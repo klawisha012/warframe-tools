@@ -1,0 +1,17 @@
+{
+  "timestamp": "2026-11-12T15:32:21.626929+00:00",
+  "executable_sha256": "dae100202115919c89440c9ef320f691113ee8dcaf01205cbd180072c35aabdb",
+  "profile": "verified_static_build_profile",
+  "schema_coverage": "observed_runtime_types_and_selected_verified_fields",
+  "snapshot_captured_at_utc": "2026-11-12T15:32:18.379655+00:00",
+  "snapshot_complete": true,
+  "snapshot_registry_stable": true,
+  "snapshot_read_errors": 0,
+  "verified_fields": 74,
+  "inferred_fields": 4057,
+  "classes_with_fields": 588,
+  "inferred_from_runs": 3,
+  "classes_omitted_from_code": [
+    "4x4FrostingTopDeco"
+  ]
+}

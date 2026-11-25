@@ -1,0 +1,10 @@
+[package]
+name = "warframe-overlay"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+eframe = { version = "0.31", default-features = false, features = ["glow", "default_fonts"] }
+rayon = "1.10"
+sha2 = "0.10"
+mlua = { version = "0.10", features = ["lua54", "vendored"] }

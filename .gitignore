@@ -1,0 +1,14 @@
+# Rust build artifacts
+target/
+target-fixed/
+
+# Python caches
+__pycache__/
+.pytest_cache/
+*.pyc
+*.pyo
+*.pyd
+
+# OS / Editor
+.DS_Store
+Thumbs.db

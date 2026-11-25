@@ -1,0 +1,797 @@
+//! Только чтение памяти Warframe (без записи и отладки): порт entity_dump / token_overlay / overlay_feed.
+//!
+//! Потоки: supervisor (поиск окна и переподключение) → watcher (раз в секунду полный снимок реестра,
+//! внутри параллельный через Rayon) + быстрый цикл 20 Гц (позиции объектов параллельно, проекция).
+//! Смещения верны для сборки с SHA-256 `EXPECTED_SHA256`.
+
+use crate::nav::{LinkBox, LinkKind};
+use crate::{names, project, rarity, Name, Object, Shared, Snapshot};
+use rayon::prelude::*;
+use sha2::{Digest, Sha256};
+use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, RwLock};
+use std::time::{Duration, Instant};
+
+type R<T> = Result<T, String>;
+
+const EXPECTED_SHA256: &str = "dae100202115919c89440c9ef320f691113ee8dcaf01205cbd180072c35aabdb";
+const CONTEXT_HANDLE_RVA: u64 = 0x2798870;
+const CONTEXT_VTABLE_RVA: u64 = 0x219CD00;
+const REGION_VTABLE_RVA: u64 = 0x21A0A28;
+const INTERN_TABLE_RVA: u64 = 0x288E610;
+const ENTITY_TYPE_RVA: u64 = 0x28BFB20;
+const CAMERA_VTABLE_RVA: u64 = 0x20B8E28;
+const MAX_BYTES: u32 = 64 * 1024 * 1024;
+const TICK: Duration = Duration::from_millis(50);
+
+#[repr(C)]
+struct ModuleEntry {
+    size: u32, module_id: u32, pid: u32, glbl: u32, proc_cnt: u32, base: usize, base_size: u32, module: isize,
+    name: [u16; 256], path: [u16; 260],
+}
+#[repr(C)] struct Rect { left: i32, top: i32, right: i32, bottom: i32 }
+#[repr(C)] struct Point { x: i32, y: i32 }
+
+#[link(name = "kernel32")]
+extern "system" {
+    fn OpenProcess(access: u32, inherit: i32, pid: u32) -> isize;
+    fn CloseHandle(handle: isize) -> i32;
+    fn ReadProcessMemory(process: isize, address: usize, buffer: *mut u8, size: usize, read: *mut usize) -> i32;
+    fn CreateToolhelp32Snapshot(flags: u32, pid: u32) -> isize;
+    fn Module32FirstW(snapshot: isize, entry: *mut ModuleEntry) -> i32;
+    fn Module32NextW(snapshot: isize, entry: *mut ModuleEntry) -> i32;
+    fn QueryFullProcessImageNameW(process: isize, flags: u32, buffer: *mut u16, len: *mut u32) -> i32;
+}
+
+#[link(name = "user32")]
+extern "system" {
+    fn EnumWindows(callback: extern "system" fn(isize, isize) -> i32, param: isize) -> i32;
+    fn IsWindowVisible(window: isize) -> i32;
+    fn IsWindow(window: isize) -> i32;
+    fn IsIconic(window: isize) -> i32;
+    fn GetWindowTextW(window: isize, buffer: *mut u16, max: i32) -> i32;
+    fn GetWindowThreadProcessId(window: isize, pid: *mut u32) -> u32;
+    fn GetClientRect(window: isize, rect: *mut Rect) -> i32;
+    fn ClientToScreen(window: isize, point: *mut Point) -> i32;
+}
+
+/// Дескриптор с правами PROCESS_QUERY_INFORMATION | PROCESS_VM_READ; ReadProcessMemory потокобезопасен.
+struct Process(isize);
+impl Drop for Process { fn drop(&mut self) { unsafe { CloseHandle(self.0); } } }
+
+impl Process {
+    fn open(pid: u32) -> R<Self> {
+        let handle = unsafe { OpenProcess(0x0400 | 0x0010, 0, pid) };
+        if handle == 0 { Err(format!("Не удалось открыть процесс {pid} (права или игра закрыта)")) } else { Ok(Self(handle)) }
+    }
+
+    fn read_into(&self, address: u64, out: &mut [u8]) -> R<()> {
+        if address == 0 { return Err("null pointer".into()); }
+        let mut got = 0usize;
+        let ok = unsafe { ReadProcessMemory(self.0, address as usize, out.as_mut_ptr(), out.len(), &mut got) };
+        if ok == 0 || got != out.len() { Err(format!("cannot read {} bytes at {address:#x}", out.len())) } else { Ok(()) }
+    }
+
+    fn bytes(&self, address: u64, len: usize) -> R<Vec<u8>> {
+        let mut buf = vec![0u8; len];
+        self.read_into(address, &mut buf)?;
+        Ok(buf)
+    }
+
+    fn q(&self, address: u64) -> R<u64> {
+        let mut b = [0u8; 8];
+        self.read_into(address, &mut b)?;
+        Ok(u64::from_le_bytes(b))
+    }
+
+    fn pos(&self, address: u64) -> R<[f32; 3]> {
+        let mut b = [0u8; 12];
+        self.read_into(address, &mut b)?;
+        Ok([f32_at(&b, 0), f32_at(&b, 4), f32_at(&b, 8)])
+    }
+
+    fn verify_build(&self) -> R<()> {
+        let mut buf = vec![0u16; 32768];
+        let mut len = buf.len() as u32;
+        if unsafe { QueryFullProcessImageNameW(self.0, 0, buf.as_mut_ptr(), &mut len) } == 0 {
+            return Err("Не удалось определить exe игры".into());
+        }
+        let path = String::from_utf16_lossy(&buf[..len as usize]);
+        let mut file = std::fs::File::open(&path).map_err(|e| format!("Не удалось прочитать {path}: {e}"))?;
+        let mut hasher = Sha256::new();
+        std::io::copy(&mut file, &mut hasher).map_err(|e| format!("Ошибка чтения {path}: {e}"))?;
+        let digest: String = hasher.finalize().iter().map(|b| format!("{b:02x}")).collect();
+        if digest == EXPECTED_SHA256 { Ok(()) } else { Err(format!("Неподдерживаемая сборка игры: {digest}")) }
+    }
+
+    fn module_base(&self, pid: u32) -> R<u64> { self.module(pid, "Warframe.x64.exe") }
+
+    fn module(&self, pid: u32, name: &str) -> R<u64> {
+        unsafe {
+            let snap = CreateToolhelp32Snapshot(0x08 | 0x10, pid);
+            if snap == -1 { return Err("Не удалось получить список модулей".into()); }
+            let mut entry: ModuleEntry = std::mem::zeroed();
+            entry.size = std::mem::size_of::<ModuleEntry>() as u32;
+            let mut ok = Module32FirstW(snap, &mut entry);
+            let mut found = None;
+            while ok != 0 {
+                let len = entry.name.iter().position(|&c| c == 0).unwrap_or(entry.name.len());
+                if String::from_utf16_lossy(&entry.name[..len]).eq_ignore_ascii_case(name) {
+                    found = Some(entry.base as u64);
+                    break;
+                }
+                ok = Module32NextW(snap, &mut entry);
+            }
+            CloseHandle(snap);
+            found.ok_or_else(|| format!("Модуль {name} не найден"))
+        }
+    }
+}
+
+impl crate::geometry::Memory for Process {
+    fn read(&self, addr: u64, out: &mut [u8]) -> bool { self.read_into(addr, out).is_ok() }
+}
+
+fn f32_at(b: &[u8], i: usize) -> f32 { f32::from_le_bytes(b[i..i + 4].try_into().unwrap()) }
+fn u64_at(b: &[u8], i: usize) -> u64 { u64::from_le_bytes(b[i..i + 8].try_into().unwrap()) }
+fn finite(v: &[f32]) -> bool { v.iter().all(|x| x.is_finite()) }
+
+extern "system" fn collect_window(window: isize, out: isize) -> i32 {
+    unsafe {
+        if IsWindowVisible(window) != 0 {
+            let mut title = [0u16; 16];
+            let n = GetWindowTextW(window, title.as_mut_ptr(), title.len() as i32);
+            if n == 8 && String::from_utf16_lossy(&title[..8]) == "Warframe" {
+                let mut pid = 0;
+                GetWindowThreadProcessId(window, &mut pid);
+                (*(out as *mut Vec<(isize, u32)>)).push((window, pid));
+            }
+        }
+    }
+    1
+}
+
+fn game_window(pid: Option<u32>) -> R<(isize, u32)> {
+    let mut found: Vec<(isize, u32)> = Vec::new();
+    unsafe { EnumWindows(collect_window, &mut found as *mut _ as isize); }
+    found.retain(|(_, owner)| pid.is_none_or(|p| p == *owner));
+    match found.as_slice() {
+        [one] => Ok(*one),
+        _ => Err(format!("Ожидалось одно окно Warframe, найдено {}; укажите --pid", found.len())),
+    }
+}
+
+// ---------- снимок реестра ----------
+
+struct TypeInfo { names: Vec<String>, is_entity: bool, categories: Vec<String>, is_level: bool, link: Option<LinkKind>, service: bool }
+
+/// Служебные сущности движка: эффекты, звук, триггеры, точки появления, свет, маркеры, навигация, косметика игрока.
+/// Корни взяты из живого снимка миссии (17 тыс. сущностей); объекты из категорий служебными не считаются.
+const SERVICE: &[&str] = &["Effect", "Sequencer", "VolumeEntity", "EngineSpawnPoint", "EngineSpawnControl",
+    "DeferredDecalProjector", "SimpleBlockingVolume", "Light", "NavMeshCutterVolume", "Hint", "AnimPath", "AnimPathKey",
+    "BaseMarkerInfo", "SkeletalClothEx", "Comment", "PortForwarder", "PortTimer", "PortCounter", "Zone", "ZoneAttribs",
+    "HitProxy", "CsgSheet", "CableAnchor", "CameraSpotBase", "HLODAggregateEntity", "PatchEntity", "LevelInfo",
+    "WeaponAttachment", "PlayerSpawn", "MultiTrackMusic", "MusicSequencer", "RegionalMusicEntity", "ParticleCaster",
+    "Camera", "Listener", "Ragdoll", "WarframeHelmetDeco", "FlightJetPack", "EffectDecoration", "Terrain", "DynamicSky",
+    "EmplacementHudEntity"];
+
+/// Тип ровно `Decoration` — безымянный статичный меш уровня (тысячи на миссию).
+fn service(h: &[String], categories: &[String]) -> bool {
+    categories.is_empty() && (h[0] == "Decoration" || h.iter().any(|x| SERVICE.contains(&x.as_str())))
+}
+
+fn categories(name: &str, h: &[String]) -> Vec<String> {
+    let has = |s: &str| h.iter().any(|x| x == s);
+    let mut c = Vec::new();
+    if name.contains("SafeDeposit") && has("Decoration") { c.push("safes"); }
+    if name.ends_with("StorageLockerCache") { c.extend(["caches", "containers"]); }
+    else if has("BaseMediumLootCrate") || name.ends_with("StorageLocker") { c.push("containers"); }
+    if matches!(name, "LoreFragmentScanDeco" | "SongFragmentScanDeco") { c.push("scan"); }
+    if has("SyndicateObjectPickup") { c.push("syndicate"); }
+    else if has("PickUp") && !has("PickUpAction") { c.push("pickups"); }
+    if matches!(name, "PanicButton" | "IntelHackAction") { c.push("interaction"); }
+    // Маркеры целей миссии и эвакуации; текущие отличаются флагом ACTIVE_FLAG (проверено на «Захвате»: из ~10
+    // ObjectiveMarkerInfo уровня флаг был только у CaptureTargetObjectiveMarker, который следует за целью).
+    if has("ObjectiveMarkerInfo") || has("ExitMarkerInfo") { c.push("objectives"); }
+    // shortcut: враг = NPC-аватар, не союзник; иерархия угадана по именам, проверить на живой игре
+    // Компаньоны игрока (стражник, кубрав, кават) тоже наследуют LotusNpcAvatar, но не враги (проверено на живой игре: SentinelAvatar).
+    // Кот из миссий 1999 (KalymosCaptureAvatar) тоже не враг: найден на живой игре рядом с игроком.
+    let companion = h.iter().any(|x| ["Sentinel", "Kubrow", "Kavat", "Predasite", "Vulpaphyla", "MoaPet", "Kalymos"].iter().any(|k| x.contains(k)));
+    if has("LotusNpcAvatar") && !companion && !has("BaseSyndicateAllyAvatar") && !name.contains("Ally") { c.push("enemies"); }
+    c.sort();
+    c.into_iter().map(String::from).collect()
+}
+
+fn resolve(p: &Process, base: u64) -> R<(u64, u64, u64)> {
+    let cell = p.q(base + CONTEXT_HANDLE_RVA)?;
+    let context = p.q(cell)?;
+    if p.q(context)? != base + CONTEXT_VTABLE_RVA { return Err("current context is unavailable or has an unexpected vtable".into()); }
+    let region = p.q(p.q(context + 0x90)?)?;
+    if p.q(region)? != base + REGION_VTABLE_RVA { return Err("RegionMgr is unavailable or has an unexpected vtable".into()); }
+    Ok((cell, context, region))
+}
+
+fn header(p: &Process, region: u64) -> R<(u64, u32)> {
+    let mut d = [0u8; 12];
+    p.read_into(region + 0x200, &mut d)?;
+    let (pointer, len) = (u64_at(&d, 0), u32::from_le_bytes(d[8..12].try_into().unwrap()));
+    if len % 8 != 0 || len > MAX_BYTES { return Err(format!("invalid registry byte length: {len}")); }
+    if len != 0 && pointer == 0 { return Err("registry has a null data pointer".into()); }
+    Ok((pointer, len))
+}
+
+fn type_info(p: &Process, base: u64, table: u64, descriptor: u64) -> R<TypeInfo> {
+    let (mut names, mut seen, mut current, mut is_entity) = (Vec::new(), Vec::new(), descriptor, false);
+    while current != 0 {
+        if seen.contains(&current) || seen.len() >= 64 { return Err("invalid type inheritance chain".into()); }
+        seen.push(current);
+        if current == base + ENTITY_TYPE_RVA { is_entity = true; }
+        let mut d = [0u8; 0x30];
+        p.read_into(current, &mut d)?;
+        let parent = u64_at(&d, 0x18);
+        let id = u32::from_le_bytes(d[0x2C..0x30].try_into().unwrap());
+        let address = p.q(table + (id & 0xFFFF) as u64 * 16)? + (id >> 16) as u64;
+        // Ограниченное чтение может зайти на нечитаемую страницу; короткие длины сохраняют имена в конце.
+        let raw = [256usize, 128, 64, 32, 16].iter().find_map(|&n| p.bytes(address, n).ok())
+            .filter(|r| r.contains(&0)).ok_or_else(|| format!("cannot read complete type name at {address:#x}"))?;
+        let end = raw.iter().position(|&b| b == 0).unwrap();
+        names.push(String::from_utf8_lossy(&raw[..end]).into_owned());
+        current = parent;
+    }
+    let categories = categories(&names[0], &names);
+    let is_level = names.iter().any(|n| n == "LevelInfo");
+    // Сущности уровня, которые соединяют части навмеша (подтверждено: их триггер-коробки касаются разных частей).
+    let link = match names[0].as_str() {
+        "DynamicNavmeshBridge" => Some(LinkKind::Bridge),
+        "NpcDoorHint" => Some(LinkKind::Door),
+        "ZarimanBreakableHatchDoorA" => Some(LinkKind::Hatch),
+        "JumpAcross" => Some(LinkKind::JumpAcross),
+        "JumpDown" => Some(LinkKind::JumpDown),
+        "JumpAction" | "WallJumpAction" => Some(LinkKind::JumpUp),
+        "TeleportAction" => Some(LinkKind::Teleport),
+        _ => None,
+    };
+    let service = service(&names, &categories);
+    Ok(TypeInfo { names, is_entity, categories, is_level, link, service })
+}
+
+struct Obj { address: u64, handle: u64, info: Arc<TypeInfo>, id: i32, position: Option<[f32; 3]> }
+struct Capture { objects: Vec<Obj>, errors: usize, stable: bool }
+enum Item { Skip, Err, Obj(Obj) }
+
+/// Снимок реестра. Проход 1 (параллельно): ячейка → объект → заголовок. Типы разрешаются по уникальным
+/// дескрипторам. Проход 2 (параллельно): позиция только у нужных объектов (камера, аватар, интерактивные).
+fn capture(p: &Process, base: u64, cache: &mut HashMap<u64, Arc<TypeInfo>>, camera: u64) -> R<Capture> {
+    let root = resolve(p, base)?;
+    let region = root.2;
+    let (pointer, len) = header(p, region)?;
+    let slots = if len > 0 { p.bytes(pointer, len as usize)? } else { Vec::new() };
+    let table = p.q(base + INTERN_TABLE_RVA)?;
+
+    let first: Vec<R<Option<(u64, u64, u64, i32)>>> = slots.par_chunks_exact(8).map(|c| {
+        let cell = u64_at(c, 0);
+        let obj = p.q(cell)?;
+        if obj == 0 { return Ok(None); }
+        let mut head = [0u8; 0x28];
+        p.read_into(obj, &mut head)?;
+        if u64_at(&head, 16) != cell { return Err("object handle changed during capture".into()); }
+        Ok(Some((cell, obj, u64_at(&head, 8), i32::from_le_bytes(head[0x18..0x1C].try_into().unwrap()))))
+    }).collect();
+
+    let descriptors: HashSet<u64> = first.iter().flatten().flatten().map(|t| t.2).collect();
+    for d in descriptors {
+        if !cache.contains_key(&d) {
+            if let Ok(info) = type_info(p, base, table, d) { cache.insert(d, Arc::new(info)); }
+        }
+    }
+    let cache = &*cache;
+    let items: Vec<Item> = first.par_iter().map(|r| {
+        let Ok(Some((cell, obj, desc, id))) = r else { return if r.is_err() { Item::Err } else { Item::Skip } };
+        let Some(info) = cache.get(desc) else { return Item::Err };
+        if *obj != camera && !info.is_entity && info.categories.is_empty() && !info.is_level && info.link.is_none() { return Item::Skip; }
+        let read = || -> R<Option<[f32; 3]>> {
+            if p.q(*cell)? != *obj { return Err("object handle changed during capture".into()); }
+            let position = if info.is_entity { Some(p.pos(*obj + 0x70)?).filter(|v| finite(v)) } else { None };
+            if p.q(*cell)? != *obj { return Err("object handle changed during capture".into()); }
+            Ok(position)
+        };
+        match read() {
+            Ok(position) => Item::Obj(Obj { address: *obj, handle: *cell, info: info.clone(), id: *id, position }),
+            Err(_) => Item::Err,
+        }
+    }).collect();
+
+    let (mut objects, mut errors) = (Vec::new(), 0);
+    for item in items { match item { Item::Obj(o) => objects.push(o), Item::Err => errors += 1, Item::Skip => {} } }
+
+    let stable = root == resolve(p, base)? && (pointer, len) == header(p, region)?
+        && slots == if len > 0 { p.bytes(pointer, len as usize)? } else { Vec::new() };
+    Ok(Capture { objects, errors, stable })
+}
+
+// ---------- кадр для быстрого цикла ----------
+
+struct Entry { address: u64, handle: u64, info: Arc<TypeInfo> }
+struct Frame {
+    camera: u64, camera_handle: u64, player: u64, player_handle: u64,
+    objects: Vec<Entry>, catalog: Arc<Vec<Object>>, names: Arc<HashMap<String, Name>>, captured: Instant, partial: bool,
+    levels: Vec<(u64, u64)>, // (адрес, дескриптор) LevelInfo: у каждого свой навмеш
+    links: Vec<(u64, u64, LinkKind)>, // сущности-связи уровня: мосты, двери, люки, прыжки
+}
+#[derive(Default)]
+struct Registry { frame: Option<Arc<Frame>>, error: Option<String> }
+
+fn describe(name: &str, hierarchy: &[&String]) -> Name {
+    let find = |n: &str| names::NAMES.iter().find(|(k, _)| *k == n).map(|(_, v)| *v);
+    if let Some(label) = find(name) {
+        let kind = if names::PUBLIC_INFERRED.contains(&name) { "inferred" } else { "description" };
+        return Name { name_ru: label.into(), kind: kind.into() };
+    }
+    for parent in hierarchy {
+        // Общие корни ничего не говорят о роли объекта.
+        if parent.as_str() != name && !matches!(parent.as_str(), "Entity" | "BaseEntity" | "Object") {
+            if let Some(label) = find(parent) { return Name { name_ru: label.into(), kind: "category".into() }; }
+        }
+    }
+    Name { name_ru: "Неизвестный объект".into(), kind: "unknown".into() }
+}
+
+/// Родитель берётся только если он общий для всех вхождений класса, иначе категория не угадывается.
+fn snapshot_names(entries: &[Entry]) -> HashMap<String, Name> {
+    let mut chains: HashMap<&str, Vec<&[String]>> = HashMap::new();
+    let mut seen = HashSet::new();
+    for e in entries {
+        if !seen.insert(Arc::as_ptr(&e.info)) { continue; }
+        for (i, name) in e.info.names.iter().enumerate() { chains.entry(name).or_default().push(&e.info.names[i..]); }
+    }
+    chains.into_iter().map(|(name, variants)| {
+        let common: Vec<&String> = variants[0].iter().filter(|x| variants.iter().all(|v| v.contains(x))).collect();
+        (name.to_owned(), describe(name, &common))
+    }).collect()
+}
+
+fn build_frame(p: &Process, base: u64, cache: &mut HashMap<u64, Arc<TypeInfo>>) -> R<Frame> {
+    let region = resolve(p, base)?.2;
+    let camera = p.q(p.q(region + 0x308)?)?;
+    if p.q(camera)? != base + CAMERA_VTABLE_RVA { return Err("Camera vtable does not match".into()); }
+    let cap = capture(p, base, cache, camera)?;
+    let cameras: Vec<&Obj> = cap.objects.iter().filter(|o| o.address == camera).collect();
+    let camera_pos = match cameras.as_slice() {
+        [c] if c.position.is_some() => c.position.unwrap(),
+        _ => return Err("Current camera was not found in the registry snapshot".into()),
+    };
+    let dist = |o: &Obj| { let q = o.position.unwrap(); (0..3).map(|i| (q[i] - camera_pos[i]).powi(2)).sum::<f32>() };
+    let player = cap.objects.iter()
+        .filter(|o| o.id >= 0 && o.position.is_some() && o.info.names.iter().any(|n| n == "TennoAvatar"))
+        .min_by(|a, b| dist(a).total_cmp(&dist(b))).ok_or("No active TennoAvatar")?;
+    // Все несервисные сущности: список в GUI показывает их с позициями этого снимка (обновляется раз в секунду).
+    let shown = |o: &&Obj| o.position.is_some() && !o.info.service;
+    let objects: Vec<Entry> = cap.objects.iter().filter(shown)
+        .map(|o| Entry { address: o.address, handle: o.handle, info: o.info.clone() }).collect();
+    let me = player.position.unwrap();
+    let catalog = cap.objects.iter().filter(shown).filter_map(|o| o.position.map(|pos| Object {
+        pos, kind: o.info.names[0].clone(), hierarchy: o.info.names.clone(), categories: o.info.categories.clone(),
+        projected: None, distance: (0..3).map(|i| (pos[i] - me[i]).powi(2)).sum::<f32>().sqrt(),
+        rarity: rarity(&o.info.names[0]), head: None })).collect();
+    let levels = cap.objects.iter().filter(|o| o.info.is_level).map(|o| (o.address, o.handle)).collect();
+    let links = cap.objects.iter().filter_map(|o| o.info.link.map(|k| (o.address, o.handle, k))).collect();
+    Ok(Frame { camera, camera_handle: cameras[0].handle, player: player.address, player_handle: player.handle,
+               names: Arc::new(snapshot_names(&objects)), objects, catalog: Arc::new(catalog), captured: Instant::now(),
+               partial: cap.errors > 0 || !cap.stable, levels, links })
+}
+
+fn sleep_unless(stop: &AtomicBool, total: Duration) {
+    let end = Instant::now() + total;
+    while !stop.load(Ordering::Relaxed) && Instant::now() < end { std::thread::sleep(TICK); }
+}
+
+const MESH_VTABLE_RVA: u64 = 0x20F5230;
+const MESH_TYPE_RVA: u64 = 0x28C3C50;
+const LEVEL_MESH_HANDLE: usize = 0x4D8;
+const MAX_ARRAY_BYTES: u32 = 16 * 1024 * 1024;
+
+/// Массив из заголовка навмеша: (указатель u64, размер u32, ёмкость u32).
+fn mesh_array(p: &Process, head: &[u8], off: usize, stride: u32) -> R<Vec<u8>> {
+    let size = u32::from_le_bytes(head[off + 8..off + 12].try_into().unwrap());
+    let cap = u32::from_le_bytes(head[off + 12..off + 16].try_into().unwrap());
+    if size == 0 || size > cap || size > MAX_ARRAY_BYTES || size % stride != 0 { return Err(format!("invalid mesh array at +{off:#x}")); }
+    p.bytes(u64_at(head, off), size as usize)
+}
+
+/// Заголовок NavMeshRuntime уровня с проверкой vtable и типа: (адрес меша, заголовок, матрица уровня).
+fn mesh_head(p: &Process, base: u64, address: u64, handle: u64) -> R<(u64, Vec<u8>, [f32; 16])> {
+    if p.q(handle)? != address { return Err("level handle changed".into()); }
+    let data = p.bytes(address, LEVEL_MESH_HANDLE + 8)?;
+    let mesh_handle = u64_at(&data, LEVEL_MESH_HANDLE);
+    let mesh = p.q(mesh_handle)?;
+    let head = p.bytes(mesh, 0x120)?;
+    if u64_at(&head, 0) != base + MESH_VTABLE_RVA || u64_at(&head, 8) != base + MESH_TYPE_RVA || u64_at(&head, 16) != mesh_handle {
+        return Err("candidate is not a validated NavMeshRuntime".into());
+    }
+    let m: [f32; 16] = std::array::from_fn(|i| f32_at(&data, 0xA0 + i * 4));
+    if !m.iter().all(|x| x.is_finite() && x.abs() < 1e6) { return Err("invalid level transform".into()); }
+    Ok((mesh, head, m))
+}
+
+fn read_mesh(p: &Process, head: &[u8], m: &[f32; 16]) -> R<crate::nav::RawMesh> {
+    let verts: Vec<[f32; 3]> = mesh_array(p, head, 0x38, 12)?.chunks_exact(12).map(|c| {
+        let (x, y, z) = (f32_at(c, 0), f32_at(c, 4), f32_at(c, 8));
+        std::array::from_fn(|k| x * m[k] + y * m[4 + k] + z * m[8 + k] + m[12 + k])
+    }).collect();
+    if !verts.iter().all(|v| finite(v) && v.iter().all(|x| x.abs() < 1e6)) { return Err("invalid mesh vertex".into()); }
+    let edges = mesh_array(p, head, 0x48, 10)?.chunks_exact(10).map(|c| {
+        let w = |i: usize| u16::from_le_bytes([c[i], c[i + 1]]);
+        [w(0), w(2), w(4), w(6)]
+    }).collect();
+    Ok(crate::nav::RawMesh { verts, edges })
+}
+
+/// Коробка триггера сущности-связи: границы в мировых координатах по смещениям +0x100 (min) и +0x110 (max).
+fn read_link_box(p: &Process, address: u64, handle: u64, kind: LinkKind) -> R<LinkBox> {
+    if p.q(handle)? != address { return Err("link handle changed".into()); }
+    let b = p.bytes(address + 0x100, 28)?; // min на +0x100 (12 байт), 4 байта выравнивания, max на +0x110
+    let lo: [f32; 3] = std::array::from_fn(|i| f32_at(&b, i * 4));
+    let hi: [f32; 3] = std::array::from_fn(|i| f32_at(&b, 16 + i * 4));
+    let sane = lo.iter().chain(&hi).all(|v| v.is_finite() && v.abs() < 5000.0) && (0..3).all(|i| lo[i] <= hi[i]);
+    if sane { Ok(LinkBox { kind, lo, hi }) } else { Err("invalid link box".into()) }
+}
+
+/// Навмеш уровня статичен: массивы перечитываются, только если изменился набор комнат, размеры массивов или связей.
+fn refresh_nav(p: &Process, base: u64, levels: &[(u64, u64)], links: &[(u64, u64, LinkKind)], key: &mut Vec<[u64; 4]>) {
+    let mut heads: Vec<_> = levels.iter().filter_map(|&(a, h)| mesh_head(p, base, a, h).ok().map(|x| (a, x))).collect();
+    heads.sort_by_key(|h| h.0);
+    heads.dedup_by_key(|h| h.0);
+    let boxes: Vec<LinkBox> = links.iter().filter_map(|&(a, h, k)| read_link_box(p, a, h, k).ok()).collect();
+    let mut new_key: Vec<[u64; 4]> = heads.iter().map(|(a, (mesh, head, _))| [*a, *mesh,
+        u32::from_le_bytes(head[0x40..0x44].try_into().unwrap()) as u64, u32::from_le_bytes(head[0x50..0x54].try_into().unwrap()) as u64]).collect();
+    let checksum = boxes.iter().flat_map(|b| b.lo.iter().chain(&b.hi)).fold(0u64, |h, v| h.wrapping_mul(31).wrapping_add(v.to_bits() as u64));
+    new_key.push([u64::MAX, boxes.len() as u64, checksum, 0]);
+    if new_key == *key { return; }
+    let raws: Vec<_> = heads.par_iter().filter_map(|(_, (_, head, m))| read_mesh(p, head, m).ok()).collect();
+    if raws.is_empty() { return; }
+    *key = new_key;
+    *crate::router::NAV.write().unwrap() = Some(Arc::new(crate::nav::Nav::build_linked(&raws, &boxes)));
+}
+
+/// Геометрия уровня из PhysX для проверки видимости; перечитывается, когда меняется набор актёров сцены
+/// (меши берутся из кэша, поэтому повторное чтение дешёвое).
+fn refresh_geometry(p: &Process, physx: u64, watch: &mut crate::geometry::StaticWatch, cache: &mut crate::geometry::MeshCache) {
+    if !watch.changed(p, physx).unwrap_or(false) { return; }
+    match crate::geometry::Geometry::read(p, physx, crate::aim::blocks_view, cache) {
+        Ok(g) => *crate::router::GEOM.write().unwrap() = Some(Arc::new(g)),
+        Err(_) => *watch = Default::default(), // повторим на следующей секунде
+    }
+}
+
+fn watch(p: &Process, pid: u32, base: u64, registry: &RwLock<Registry>, stop: &AtomicBool) {
+    let mut cache = HashMap::new();
+    let mut nav_key = Vec::new();
+    let (mut physx, mut geom_watch, mut meshes) = (None, crate::geometry::StaticWatch::default(), HashMap::new());
+    while !stop.load(Ordering::Relaxed) {
+        let result = build_frame(p, base, &mut cache);
+        let mut found = None;
+        let mut r = registry.write().unwrap();
+        match result {
+            Ok(frame) => { found = Some((frame.levels.clone(), frame.links.clone())); r.frame = Some(Arc::new(frame)); r.error = None; }
+            Err(e) => {
+                if r.frame.as_ref().is_some_and(|f| f.captured.elapsed() > Duration::from_secs(2)) { r.frame = None; }
+                r.error = Some(e);
+            }
+        }
+        drop(r);
+        if let Some((levels, links)) = found { refresh_nav(p, base, &levels, &links, &mut nav_key); }
+        if physx.is_none() { physx = p.module(pid, "PhysX.dll").ok(); }
+        if let Some(px) = physx { refresh_geometry(p, px, &mut geom_watch, &mut meshes); }
+        sleep_unless(stop, Duration::from_secs(1));
+    }
+}
+
+/// Бит флагов в заголовке объекта (+0x24): у игрока, оператора и живых врагов он есть, а у неактивных врагов-заготовок
+/// нет. Заготовки стоят на месте, в игре не видны, но наследуют LotusNpcAvatar (проверено на живой игре: 4 из 17
+/// врагов с флагами 0x08120000 против 0x081A0000/0x091A0000). Такие враги пропускаются каждый тик: флаг может появиться позже.
+const ACTIVE_FLAG: u32 = 0x80000;
+const HEAD_OFFSET: u64 = 0x4B0;
+/// Байт смерти: бит 0 встаёт в момент убийства (до падения тела); ACTIVE_FLAG снимается только через 1–3 с.
+/// Проверено на живой игре: 4 из 6 убийств — бит раньше падения головы на 0,5–1,5 с, у живых 1 ложный замер из 1009.
+const DEAD_OFFSET: u64 = 0x518;
+
+fn tick(p: &Process, hwnd: isize, pid: u32, registry: &RwLock<Registry>) -> R<Snapshot> {
+    let (frame, watch_error) = { let r = registry.read().unwrap(); (r.frame.clone(), r.error.clone()) };
+    let frame = frame.filter(|f| f.captured.elapsed() <= Duration::from_secs(5))
+        .ok_or_else(|| watch_error.clone().unwrap_or_else(|| "Поиск объектов…".into()))?;
+    if p.q(frame.camera_handle)? != frame.camera || p.q(frame.player_handle)? != frame.player {
+        return Err("Camera or player changed; refreshing".into());
+    }
+    let (mut rect, mut origin) = (Rect { left: 0, top: 0, right: 0, bottom: 0 }, Point { x: 0, y: 0 });
+    if unsafe { GetClientRect(hwnd, &mut rect) == 0 || ClientToScreen(hwnd, &mut origin) == 0 } {
+        return Err("Не удалось получить размер окна игры".into());
+    }
+    let raw = p.bytes(frame.camera + 0x4F0, 64)?;
+    let matrix: [f32; 16] = std::array::from_fn(|i| f32_at(&raw, i * 4));
+    let player = p.pos(frame.player + 0x70)?;
+    if !finite(&matrix) || !finite(&player) { return Err("Invalid camera or player coordinates".into()); }
+    // Каждый тик читаем только то, что рисуется, наводится или идёт в маршрут: сущностей на миссии десятки тысяч.
+    let sel = crate::router::SELECTION.lock().unwrap().clone();
+    let live = |e: &&Entry| !e.info.categories.is_empty() || sel.as_ref().is_some_and(|s|
+        s.exact.contains(&e.info.names[0]) || e.info.names.iter().any(|n| s.hierarchy.contains(n)));
+    let objects: Vec<Object> = frame.objects.par_iter().filter(live).filter_map(|e| {
+        if p.q(e.handle).ok()? != e.address { return None; }
+        let enemy = e.info.categories.iter().any(|c| c == "enemies");
+        if enemy || e.info.categories.iter().any(|c| c == "objectives") {
+            let mut flags = [0u8; 4];
+            p.read_into(e.address + 0x24, &mut flags).ok()?;
+            if u32::from_le_bytes(flags) & ACTIVE_FLAG == 0 { return None; }
+        }
+        if enemy {
+            let mut dead = [0u8; 1];
+            p.read_into(e.address + DEAD_OFFSET, &mut dead).ok()?;
+            if dead[0] & 1 != 0 { return None; }
+        }
+        let pos = p.pos(e.address + 0x70).ok()?;
+        if !finite(&pos) { return None; }
+        // Голова (+0x4B0, вектор x,y,z,1 в мире): у рядовых Гринир на 1,8–1,9 м над ступнями, у командира 2,0, у игрока ровно 1,6;
+        // следует за анимацией. Отбрасываем, если точка не над персонажем (другой тип NPC с иной раскладкой).
+        let head = enemy.then(|| p.pos(e.address + HEAD_OFFSET).ok()).flatten()
+            .filter(|h| finite(h) && (0.3..4.0).contains(&(h[1] - pos[1])) && (h[0] - pos[0]).hypot(h[2] - pos[2]) < 1.5);
+        let distance = (0..3).map(|i| (pos[i] - player[i]).powi(2)).sum::<f32>().sqrt();
+        Some(Object { pos, kind: e.info.names[0].clone(), hierarchy: e.info.names.clone(),
+                      categories: e.info.categories.clone(), projected: project(&matrix, &pos),
+                      distance, rarity: rarity(&e.info.names[0]), head })
+    }).collect();
+    Ok(Snapshot { pid, rect: [origin.x, origin.y, rect.right, rect.bottom], objects: Arc::new(objects),
+                  catalog: frame.catalog.clone(), names: frame.names.clone(), partial: frame.partial || watch_error.is_some(),
+                  hidden: unsafe { IsIconic(hwnd) != 0 }, updated: Instant::now(),
+                  camera: frame.camera, avatar: frame.player, matrix, player })
+}
+
+fn publish(shared: &RwLock<Shared>, result: R<Snapshot>) {
+    let mut s = shared.write().unwrap();
+    match result {
+        // Матрица и позиция игрока сбрасываются парой: обе взяты в один момент тика.
+        Ok(snapshot) => { *crate::LIVE.write().unwrap() = Some(snapshot.matrix); *crate::LIVE_PLAYER.write().unwrap() = Some(snapshot.player); s.snapshot = Some(snapshot); s.error.clear(); }
+        Err(e) => { *crate::LIVE.write().unwrap() = None; *crate::LIVE_PLAYER.write().unwrap() = None; s.snapshot = None; s.error = e; }
+    }
+}
+
+/// Запускает чтение в фоне; при закрытии игры переподключается к новому окну.
+pub fn start(shared: Arc<RwLock<Shared>>, pid: Option<u32>) {
+    std::thread::spawn(move || loop {
+        let attached = game_window(pid).and_then(|(hwnd, pid)| {
+            let process = Process::open(pid)?;
+            process.verify_build()?;
+            let base = process.module_base(pid)?;
+            Ok((hwnd, pid, process, base))
+        });
+        let (hwnd, pid, process, base) = match attached {
+            Ok(a) => a,
+            Err(e) => {
+                let fatal = e.starts_with("Неподдерживаемая");
+                publish(&shared, Err(e));
+                if fatal { return; }
+                std::thread::sleep(Duration::from_secs(1));
+                continue;
+            }
+        };
+        let registry = RwLock::new(Registry::default());
+        let stop = AtomicBool::new(false);
+        std::thread::scope(|s| {
+            s.spawn(|| watch(&process, pid, base, &registry, &stop));
+            // Быстрый поток: матрица камеры (64 байта) и позиция игрока (12 байт), ~500–1000 Гц.
+            s.spawn(|| while !stop.load(Ordering::Relaxed) {
+                let addrs = shared.read().unwrap().snapshot.as_ref().map(|s| (s.camera, s.avatar));
+                if let Some((camera, avatar)) = addrs {
+                    let player = process.pos(avatar + 0x70).ok().filter(|v| finite(v));
+                    if let Ok(raw) = process.bytes(camera + 0x4F0, 64) {
+                        let matrix: [f32; 16] = std::array::from_fn(|i| f32_at(&raw, i * 4));
+                        if finite(&matrix) { *crate::LIVE.write().unwrap() = Some(matrix); }
+                    }
+                    if player.is_some() { *crate::LIVE_PLAYER.write().unwrap() = player; }
+                }
+                std::thread::sleep(Duration::from_millis(1));
+            });
+            while unsafe { IsWindow(hwnd) } != 0 {
+                let started = Instant::now();
+                publish(&shared, tick(&process, hwnd, pid, &registry));
+                std::thread::sleep(TICK.saturating_sub(started.elapsed()));
+            }
+            stop.store(true, Ordering::Relaxed);
+        });
+        publish(&shared, Err("Окно игры закрыто; ожидание запуска".into()));
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn safes_are_a_category_and_engine_helpers_are_service() {
+        let h = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        let safe = h(&["LASxSafeDepositCaseMergedDeco", "LASxMilitaryGasContainerDeco", "Decoration", "Entity"]);
+        assert_eq!(categories(&safe[0], &safe), ["safes"]);
+        assert!(!service(&safe, &categories(&safe[0], &safe)));
+        let fx = h(&["NinetyNineInfestedSafeDepositBoxLoopSeq", "Sequencer", "Entity"]);
+        assert!(categories(&fx[0], &fx).is_empty() && service(&fx, &[]));
+        let hack = h(&["IntelHackAction", "ContextAction", "Trigger", "VolumeEntity", "Entity"]);
+        assert!(!service(&hack, &categories(&hack[0], &hack)));
+        let prop = h(&["DynamicMallSignStandingA", "Decoration", "Entity"]);
+        assert!(!service(&prop, &[]));
+        assert!(service(&h(&["Decoration", "Entity"]), &[]) && service(&h(&["InfestedPuddleDeco", "LotusEffectDecoration", "EffectDecoration", "Entity"]), &[]));
+        let cat = h(&["KalymosCaptureAvatar", "LotusNpcAvatar", "LotusAvatar", "Avatar", "Entity"]);
+        assert!(categories(&cat[0], &cat).is_empty(), "кот не враг");
+        let runner = h(&["InfestedRunner1999Avatar", "RunnerAvatar", "LotusNpcAvatar", "LotusAvatar", "Avatar", "Entity"]);
+        assert_eq!(categories(&runner[0], &runner), ["enemies"]);
+        let mark = h(&["CaptureTargetObjectiveMarker", "AttackMarkerInfo", "ObjectiveMarkerInfo", "MarkerInfo", "BaseMarkerInfo", "Entity"]);
+        assert_eq!(categories(&mark[0], &mark), ["objectives"]);
+        assert!(!service(&mark, &categories(&mark[0], &mark)), "маркер цели не служебный, хотя BaseMarkerInfo в SERVICE");
+    }
+
+    #[test]
+    #[ignore]
+    fn live_enemies() {
+        let (hwnd, pid) = game_window(None).unwrap();
+        let p = Process::open(pid).unwrap();
+        let base = p.module_base(pid).unwrap();
+        let mut cache = HashMap::new();
+        let frame = build_frame(&p, base, &mut cache).unwrap();
+        let registry = RwLock::new(Registry { frame: Some(Arc::new(frame)), error: None });
+        let snap = tick(&p, hwnd, pid, &registry).unwrap();
+        println!("player={:?}", snap.player);
+        {
+            let (levels, links) = { let r = registry.read().unwrap(); let f = r.frame.as_ref().unwrap(); (f.levels.clone(), f.links.clone()) };
+            refresh_nav(&p, base, &levels, &links, &mut Vec::new());
+            let nav = crate::router::NAV.read().unwrap().clone().unwrap();
+            let t0 = nav.locate_player(snap.player).unwrap();
+            let t = Instant::now();
+            for _ in 0..20 { std::hint::black_box(nav.search(t0, snap.player)); }
+            println!("search x20: {:?} per call: {:?}, triangles={}", t.elapsed(), t.elapsed() / 20, nav.triangles());
+        }
+        let mut v: Vec<_> = snap.objects.iter().filter(|o| o.categories.iter().any(|c| c == "enemies")).collect();
+        v.sort_by(|a, b| a.distance.total_cmp(&b.distance));
+        for o in v.iter().take(30) {
+            let nav = crate::router::NAV.read().unwrap().clone().unwrap();
+            println!("d={:.1} dy={:.1} visible={} {}", o.distance, o.pos[1] - snap.player[1], nav.visible([snap.player[0], snap.player[1] + crate::aim::HEAD, snap.player[2]], o.head.unwrap_or([o.pos[0], o.pos[1] + crate::aim::HEAD, o.pos[2]])), o.kind);
+        }
+    }
+
+    /// Геометрия PhysX: время чтения, число форм и лучи от глаз игрока по кругу и вниз для двух наборов форм —
+    /// «видимые» меши (aim::VIEW_BITS) и коллизия движения (без этих битов). Нужна запущенная игра.
+    #[test]
+    #[ignore]
+    fn live_geometry() {
+        use crate::geometry::{Geometry, ShapeInfo, FLAG_TRIGGER, FLAG_SCENE_QUERY};
+        let (hwnd, pid) = game_window(None).unwrap();
+        let p = Process::open(pid).unwrap();
+        let base = p.module_base(pid).unwrap();
+        let physx = p.module(pid, "PhysX.dll").unwrap();
+        let frame = build_frame(&p, base, &mut HashMap::new()).unwrap();
+        let registry = RwLock::new(Registry { frame: Some(Arc::new(frame)), error: None });
+        let snap = tick(&p, hwnd, pid, &registry).unwrap();
+        let eye = [snap.player[0], snap.player[1] + crate::aim::HEAD, snap.player[2]];
+        let mut cache = HashMap::new();
+        let movement = |s: &ShapeInfo| !s.dynamic && s.flags & FLAG_TRIGGER == 0 && s.flags & FLAG_SCENE_QUERY != 0 && s.query[0] & crate::aim::VIEW_BITS == 0;
+        for (name, g) in [("view", None), ("movement", Some(movement))] {
+            let t = Instant::now();
+            let geom = match g { None => Geometry::read(&p, physx, crate::aim::blocks_view, &mut cache), Some(f) => Geometry::read(&p, physx, f, &mut cache) }.unwrap();
+            let read = t.elapsed();
+            let t = Instant::now();
+            let geom2 = Geometry::read(&p, physx, |s: &ShapeInfo| if g.is_none() { crate::aim::blocks_view(s) } else { movement(s) }, &mut cache).unwrap();
+            println!("{name}: shapes={} skipped={} read {read:?}, cached re-read {:?}", geom.shapes(), geom.skipped, t.elapsed());
+            drop(geom2);
+            let down = geom.raycast(eye, [eye[0], eye[1] - 20.0, eye[2]]).map(|t| t * 20.0);
+            let up = geom.raycast(eye, [eye[0], eye[1] + 50.0, eye[2]]).map(|t| t * 50.0);
+            let t = Instant::now();
+            let ring: Vec<String> = (0..24).map(|i| {
+                let a = i as f32 * std::f32::consts::TAU / 24.0;
+                let b = [eye[0] + 60.0 * a.cos(), eye[1], eye[2] + 60.0 * a.sin()];
+                geom.raycast(eye, b).map_or("-".into(), |t| format!("{:.1}", t * 60.0))
+            }).collect();
+            println!("  floor {down:?} ceiling {up:?} ring(60 m, 15°) [{}] in {:?}", ring.join(" "), t.elapsed());
+        }
+        let mut w = crate::geometry::StaticWatch::default();
+        let t = Instant::now();
+        let first = w.changed(&p, physx).unwrap();
+        let t1 = t.elapsed();
+        let t = Instant::now();
+        let second = w.changed(&p, physx).unwrap();
+        println!("static watch: first={first} in {t1:?}, again={second} in {:?}", t.elapsed());
+        let geom = Geometry::read(&p, physx, crate::aim::blocks_view, &mut cache).unwrap();
+        let nav = crate::router::NAV.read().unwrap().clone();
+        for o in snap.objects.iter().filter(|o| o.categories.iter().any(|c| c == "enemies")).take(15) {
+            let head = o.head.unwrap_or([o.pos[0], o.pos[1] + crate::aim::HEAD, o.pos[2]]);
+            println!("  enemy d={:.1} dy={:.1} geom_visible={} nav_visible={:?} {}", o.distance, o.pos[1] - snap.player[1], !geom.blocked(eye, head), nav.as_ref().map(|n| n.visible(eye, head)), o.kind);
+        }
+    }
+
+    /// Нужна запущенная поддерживаемая игра: `cargo test --release live -- --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn live_snapshot() {
+        let (hwnd, pid) = game_window(None).unwrap();
+        let p = Process::open(pid).unwrap();
+        p.verify_build().unwrap();
+        let base = p.module_base(pid).unwrap();
+        let mut cache = HashMap::new();
+        let t = Instant::now();
+        let frame = build_frame(&p, base, &mut cache).unwrap();
+        println!("capture#1 {:?}: objects={} partial={} names={}", t.elapsed(), frame.objects.len(), frame.partial, frame.names.len());
+        let t = Instant::now();
+        let frame = build_frame(&p, base, &mut cache).unwrap();
+        println!("capture#2 {:?}: objects={} partial={}", t.elapsed(), frame.objects.len(), frame.partial);
+        let registry = RwLock::new(Registry { frame: Some(Arc::new(frame)), error: None });
+        let t = Instant::now();
+        let snap = tick(&p, hwnd, pid, &registry).unwrap();
+        println!("tick {:?}: objects={} visible={} rect={:?}", t.elapsed(), snap.objects.len(),
+                 snap.objects.iter().filter(|o| o.projected.is_some()).count(), snap.rect);
+        // Радар по матрице камеры должен согласоваться с экранной проекцией игры.
+        let basis = crate::route::radar_basis(&snap.matrix).expect("camera basis");
+        let (mut ok, mut total) = (0, 0);
+        for o in snap.objects.iter().filter(|o| o.projected.is_some()) {
+            let [sx, _] = o.projected.unwrap();
+            let r = crate::route::to_radar(basis, o.pos[0] - snap.player[0], o.pos[2] - snap.player[2]);
+            total += 1;
+            if r[1] > 0.0 && (sx - 0.5).abs() < 0.05 || (r[0] > 0.0) == (sx > 0.5) && r[1] > 0.0 { ok += 1; }
+            println!("  screen x={sx:.2} radar=({:.1},{:.1})", r[0], r[1]);
+        }
+        println!("radar/projection agreement: {ok}/{total}");
+        assert!(total - ok <= 1 + total / 30, "radar basis disagrees with projection"); // total == 0 допустим: в хабе объектов нет
+
+        // Навмеш: чтение из игры, покрытие точек, полный маршрут.
+        let (levels, links) = { let r = registry.read().unwrap(); let f = r.frame.as_ref().unwrap(); (f.levels.clone(), f.links.clone()) };
+        {
+            let boxes: Vec<_> = links.iter().filter_map(|&(a, h, k)| read_link_box(&p, a, h, k).ok()).collect();
+            println!("link boxes read: {}/{} ; first: {:?}", boxes.len(), links.len(), boxes.first());
+            let mut by_kind = std::collections::BTreeMap::new();
+            for (_, _, k) in &links { *by_kind.entry(format!("{k:?}")).or_insert(0) += 1; }
+            println!("by kind: {by_kind:?}");
+        }
+        let t = Instant::now();
+        refresh_nav(&p, base, &levels, &links, &mut Vec::new());
+        let nav = crate::router::NAV.read().unwrap().clone().expect("navmesh was not built");
+        println!("navmesh: levels={} triangles={} gap_links={} level_links={} drop_links={} (from {} entities) built in {:?}", levels.len(), nav.triangles(), nav.links, nav.entity_links, nav.drop_links, links.len(), t.elapsed());
+        let on = snap.objects.iter().filter(|o| nav.locate(o.pos).is_some()).count();
+        println!("player {:?} nearest triangle (dxz, dy, inside): {:?}", snap.player, nav.nearest_debug(snap.player));
+        println!("objects snapped to navmesh: {on}/{} ; player on navmesh: {}", snap.objects.len(), nav.locate(snap.player).is_some());
+        {
+            let pc = nav.locate_player(snap.player).map(|t| nav.component(t));
+            let mut rows: Vec<String> = Vec::new();
+            for o in snap.objects.iter() {
+                match nav.locate(o.pos) {
+                    None => rows.push(format!("{} off-mesh y={:.1}", o.kind, o.pos[1])),
+                    Some(t) if Some(nav.component(t)) != pc => rows.push(format!("{} comp_size={} dy_to_player={:.1}", o.kind, nav.component_size(t), o.pos[1] - snap.player[1])),
+                    _ => {}
+                }
+            }
+            if let Some(t) = snap.objects.iter().filter_map(|o| nav.locate(o.pos)).find(|&t| nav.component_size(t) == 587) {
+                { println!("isolated comp (size {}): nearest other comps (horiz, dy self-other, 3d, size): {:?}", nav.component_size(t), nav.nearest_other(t, 5)); }
+            }
+            println!("unreachable ({}):", rows.len());
+            for r in rows.iter().take(25) { println!("   {r}"); }
+        }
+        let sel = crate::router::Selection { exact: Default::default(), hierarchy: ["SyndicateObjectPickup".to_owned()].into(),
+            categories: ["caches", "containers", "pickups", "syndicate"].map(String::from).into(), rarity: [true; 4] };
+        let ps = nav.locate_player(snap.player).map(|t| nav.search(t, snap.player));
+        let reach = snap.objects.iter().filter(|o| ps.as_ref().zip(nav.locate(o.pos)).is_some_and(|(s, t)| nav.cost(s, t, o.pos).is_some())).count();
+        println!("objects reachable from player by navmesh: {reach}/{} ; components(top5)={:?}", snap.objects.len(), &nav.component_sizes()[..5]);
+        let mut cache = crate::router::State::default();
+        for pass in 0..3 {
+            crate::router::FULL_CHAIN.store(pass < 2, std::sync::atomic::Ordering::Relaxed);
+            let t = Instant::now();
+            let route = crate::router::compute_for_test(&snap, &sel, Some(&nav), &mut cache);
+            println!("route pass {pass}: stops={} legs={} unreachable={} skipped={} crossings={} off_mesh={} total={:.0} m in {:?}", route.stops.len(), route.legs.len(), route.unreachable, route.skipped, route.crossings, route.player_off_mesh, route.total, t.elapsed());
+        }
+        crate::router::FULL_CHAIN.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+#[cfg(test)] mod tmp_probe { // TEMPPROBE
+    use super::*;
+    #[test] #[ignore] fn all_types() {
+        let (_h, pid) = game_window(None).unwrap(); let p = Process::open(pid).unwrap(); let base = p.module_base(pid).unwrap();
+        let mut cache = HashMap::new();
+        let _ = capture(&p, base, &mut cache, 0).unwrap();
+        let mut v: Vec<String> = cache.values().map(|t| t.names.join(" < ")).collect(); v.sort(); v.dedup();
+        std::fs::write(std::env::temp_dir().join("types.txt"), v.join("\n")).unwrap();
+        println!("types {}", v.len());
+    }
+}

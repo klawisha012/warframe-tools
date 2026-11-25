@@ -1,0 +1,153 @@
+{
+  "PhysX.dll": {
+    "classes": {
+      "PxBase": {
+        "fields": {
+          "concreteType": 8,
+          "baseFlags": 10
+        },
+        "metadata": [
+          {
+            "name": "physx_4_1_source_layout",
+            "type": "Unknown"
+          }
+        ],
+        "parent": null
+      },
+      "NpPhysics": {
+        "fields": {
+          "sceneArray": 8,
+          "sceneCount": 16
+        },
+        "metadata": [
+          {
+            "name": "physx_4_1_source_layout",
+            "type": "Unknown"
+          }
+        ],
+        "parent": null
+      },
+      "NpScene": {
+        "fields": {
+          "rigidActors": 9192,
+          "rigidActorCount": 9200
+        },
+        "metadata": [
+          {
+            "name": "physx_4_1_source_layout",
+            "type": "Unknown"
+          }
+        ],
+        "parent": null
+      },
+      "NpRigidActor": {
+        "fields": {
+          "shapes": 40,
+          "shapeCount": 48,
+          "globalPose": 144
+        },
+        "metadata": [
+          {
+            "name": "physx_4_1_source_layout",
+            "type": "Unknown"
+          }
+        ],
+        "parent": null
+      },
+      "NpShape": {
+        "fields": {
+          "actor": 40,
+          "queryFilterData": 80,
+          "simulationFilterData": 96,
+          "localPose": 112,
+          "shapeFlags": 144,
+          "materialIndex": 146,
+          "geometry": 152
+        },
+        "metadata": [
+          {
+            "name": "physx_4_1_source_layout",
+            "type": "Unknown"
+          }
+        ],
+        "parent": null
+      },
+      "PxGeometry": {
+        "fields": {
+          "geometryType": 0,
+          "sphereRadius": 4,
+          "capsuleRadius": 4,
+          "capsuleHalfHeight": 8,
+          "boxHalfExtents": 4,
+          "meshScale": 4,
+          "meshScaleRotation": 16,
+          "convexMesh": 32,
+          "triangleMeshFlags": 32,
+          "triangleMesh": 40,
+          "heightField": 8,
+          "heightScale": 16,
+          "rowScale": 20,
+          "columnScale": 24
+        },
+        "metadata": [
+          {
+            "name": "physx_4_1_source_layout",
+            "type": "Unknown"
+          }
+        ],
+        "parent": null
+      },
+      "TriangleMesh": {
+        "fields": {
+          "nbVertices": 32,
+          "nbTriangles": 36,
+          "vertices": 40,
+          "triangles": 48,
+          "aabbCenterExtents": 56,
+          "extraTrigData": 80,
+          "flags": 92
+        },
+        "metadata": [
+          {
+            "name": "physx_4_1_source_layout",
+            "type": "Unknown"
+          }
+        ],
+        "parent": null
+      },
+      "ConvexMesh": {
+        "fields": {
+          "aabbCenterExtents": 32,
+          "centerOfMass": 56,
+          "nbEdges": 68,
+          "nbHullVertices": 70,
+          "nbPolygons": 71,
+          "polygons": 72
+        },
+        "metadata": [
+          {
+            "name": "physx_4_1_source_layout",
+            "type": "Unknown"
+          }
+        ],
+        "parent": null
+      },
+      "HeightField": {
+        "fields": {
+          "aabbCenterExtents": 32,
+          "rows": 56,
+          "columns": 60,
+          "samples": 80
+        },
+        "metadata": [
+          {
+            "name": "physx_4_1_source_layout",
+            "type": "Unknown"
+          }
+        ],
+        "parent": null
+      }
+    },
+    "enums": {}
+  }
+}

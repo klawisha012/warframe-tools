@@ -1,0 +1,2436 @@
+{
+  "description": "description — описание класса; inferred — вероятное игровое название; category — приблизительная категория; unknown — неизвестно.",
+  "source_snapshot": "entities.json",
+  "types": {
+    "AccessibilityAvatarHighlight": {
+      "name_ru": "Эффект",
+      "kind": "category",
+      "basis": "Effect"
+    },
+    "AggregatedDecalEntity": {
+      "name_ru": "Неизвестный объект",
+      "kind": "unknown",
+      "basis": null
+    },
+    "AmmoAutoPickUp": {
+      "name_ru": "Подбор патронов",
+      "kind": "description",
+      "basis": "AmmoAutoPickUp"
+    },
+    "AmmoPickupGlow": {
+      "name_ru": "Подсветка патронов",
+      "kind": "description",
+      "basis": "AmmoPickupGlow"
+    },
+    "AnimPath": {
+      "name_ru": "Декорация",
+      "kind": "category",
+      "basis": "Decoration"
+    },
+    "AnimPathKey": {
+      "name_ru": "Неизвестный объект",
+      "kind": "unknown",
+      "basis": null
+    },
+    "AntiAutoNavBridgeVolumeEntity": {
+      "name_ru": "Область уровня",
+      "kind": "category",
+      "basis": "VolumeEntity"
+    },
+    "ArchBurstGunAttachment": {
+      "name_ru": "Элемент оружия",
+      "kind": "category",
+      "basis": "WeaponAttachmentEx"
+    },
+    "AttackMarkerInfo": {
+      "name_ru": "Маркер цели",
+      "kind": "category",
+      "basis": "ObjectiveMarkerInfo"
+    },
+    "Avatar": {
+      "name_ru": "Персонаж",
+      "kind": "description",
+      "basis": "Avatar"
+    },
+    "AvatarHighlightEnemy": {
+      "name_ru": "Эффект",
+      "kind": "category",
+      "basis": "Effect"
+    },
+    "AvatarModifier": {
+      "name_ru": "Неизвестный объект",
+      "kind": "unknown",
+      "basis": null
+    },
+    "BallisticMuzzleFlare": {
+      "name_ru": "Блик",
+      "kind": "category",
+      "basis": "LensFlare"
+    },
+    "BallisticMuzzleLightLarge": {
+      "name_ru": "Источник света",
+      "kind": "category",
+      "basis": "Light"
+    },
+    "BaseAvatar": {
+      "name_ru": "Неизвестный объект",
+      "kind": "unknown",
+      "basis": null
+    },
+    "BaseCreditsPickup": {
+      "name_ru": "Подбираемый предмет",
+      "kind": "category",
+      "basis": "LotusPickUp"
+    },
+    "BaseDogTagPickup": {
+      "name_ru": "Жетон синдиката",
+      "kind": "description",
+      "basis": "BaseDogTagPickup"
+    },
+    "BaseDogTagPickupScript": {
+      "name_ru": "Жетон синдиката",
+      "kind": "description",
+      "basis": "BaseDogTagPickupScript"
+    },
+    "BaseEntity": {
+      "name_ru": "Базовый игровой объект",
+      "kind": "description",
+      "basis": "BaseEntity"
+    },
+    "BaseMarkerInfo": {
+      "name_ru": "Маркер",
+      "kind": "description",
+      "basis": "BaseMarkerInfo"
+    },
+    "BaseMediumLootCrate": {
+      "name_ru": "Контейнер с добычей",
+      "kind": "description",
+      "basis": "BaseMediumLootCrate"
+    },
+    "BaseNavVolume": {
+      "name_ru": "Область уровня",
+      "kind": "category",
+      "basis": "VolumeEntity"
+    },
+    "BaseSyndicateAllyAvatar": {
+      "name_ru": "NPC",
+      "kind": "category",
+      "basis": "LotusNpcAvatar"
+    },
+    "BillowingFloorSmokeLarge": {
+      "name_ru": "Эффект частиц",
+      "kind": "category",
+      "basis": "ParticleSys"
+    },
+    "BlastLightSmall": {
+      "name_ru": "Источник света",
+      "kind": "category",
+      "basis": "Light"
+    },
+    "BlasterFlare": {
+      "name_ru": "Блик",
+      "kind": "category",
+      "basis": "LensFlare"
+    },
+    "BlockingVolume": {
+      "name_ru": "Область столкновения",
+      "kind": "description",
+      "basis": "BlockingVolume"
+    },
+    "BoarEquippedClipDeco": {
+      "name_ru": "Декорация",
+      "kind": "category",
+      "basis": "Decoration"
+    },
+    "BoarGrabClipDeco": {
+      "name_ru": "Декорация",
+      "kind": "category",
+      "basis": "Decoration"
+    },
+    "BrokenLightElectricSparksOmni": {
+      "name_ru": "Эффект частиц",
+      "kind": "category",
+      "basis": "ParticleSys"
+    },
+    "CIPWaterPlaneDeco": {
+      "name_ru": "Декорация",
+      "kind": "category",
+      "basis": "Decoration"
+    },
+    "Camera": {
+      "name_ru": "Камера",
+      "kind": "description",
+      "basis": "Camera"
+    },
+    "CarrierVacuumHelper": {
+      "name_ru": "Триггер",
+      "kind": "category",
+      "basis": "Trigger"
+    },
+    "CephalonFragmentLoopSeq": {
+      "name_ru": "Эффект фрагмента Цефалона",
+      "kind": "description",
+      "basis": "CephalonFragmentLoopSeq"
+    },
+    "CephalonPickupBitsPS": {
+      "name_ru": "Эффект частиц",
+      "kind": "category",
+      "basis": "ParticleSys"
+    },
+    "CephalonPickupLensFlare": {
+      "name_ru": "Блик",
+      "kind": "category",
+      "basis": "LensFlare"
+    },
+    "Cinematic": {
+      "name_ru": "Кат-сцена",
+      "kind": "description",
+      "basis": "Cinematic"
+    },
+    "CinematicBase": {
+      "name_ru": "Неизвестный объект",
+      "kind": "unknown",
+      "basis": null
+    },
+    "CipGlacierBridgeBreakSpawner": {
+      "name_ru": "Создатель объектов",
+      "kind": "category",
+      "basis": "Spawner"
+    },
+    "CipGlacierBridgeShakeSpawner": {
+      "name_ru": "Создатель объектов",
+      "kind": "category",
+      "basis": "Spawner"
+    },
+    "CipSnowBlowingB": {
+      "name_ru": "Эффект частиц",
+      "kind": "category",
+      "basis": "ParticleSys"
+    },
+    "CipStagnantWaterVolumeTrigger": {
+      "name_ru": "Скриптовый триггер",
+      "kind": "category",
+      "basis": "ScriptTrigger"
+    },
+    "CipherAction": {
+      "name_ru": "Контекстное действие",
+      "kind": "category",
+      "basis": "ContextAction"
+    },
+    "CombatOperatorAvatar": {
+      "name_ru": "Оператор",
+      "kind": "description",
+      "basis": "CombatOperatorAvatar"
+    },
+    "ComputerStationAmbientLoopHydroDamSeq": {
+      "name_ru": "Последовательность эффектов",
+      "kind": "category",
+      "basis": "Sequencer"
+    },
+    "ComputerStationAmbientLoopSeq": {
+      "name_ru": "Последовательность эффектов",
+      "kind": "category",
+      "basis": "Sequencer"
+    },
+    "ConnectiveTrigger": {
+      "name_ru": "Область уровня",
+      "kind": "category",
+      "basis": "VolumeEntity"
+    },
+    "ContextAction": {
+      "name_ru": "Контекстное действие",
+      "kind": "description",
+      "basis": "ContextAction"
+    },
+    "CorpAmpSet1ChassisAttachmentC": {
+      "name_ru": "Элемент оружия",
+      "kind": "category",
+      "basis": "WeaponAttachmentEx"
+    },
+    "CorpAmpSet1GripAttachmentC": {
+      "name_ru": "Элемент оружия",
+      "kind": "category",
+      "basis": "WeaponAttachmentEx"
+    },
+    "CorpusHandCannonAttachment": {
+      "name_ru": "Элемент оружия",
+      "kind": "category",
+      "basis": "WeaponAttachmentEx"
+    },
+    "CorpusHandShotgunClip": {
+      "name_ru": "Декорация",
+      "kind": "category",
+      "basis": "Decoration"
+    },
+    "CorpusIcePlanetLevelInfo": {
+      "name_ru": "Данные уровня",
+      "kind": "category",
+      "basis": "LevelInfo"
+    },
+    "CorpusLootCrateCommon": {
+      "name_ru": "Обычный контейнер Корпуса",
+      "kind": "description",
+      "basis": "CorpusLootCrateCommon"
+    },
+    "CorpusLootCrateUncommon": {
+      "name_ru": "Необычный контейнер Корпуса",
+      "kind": "description",
+      "basis": "CorpusLootCrateUncommon"
+    },
+    "CorpusOneAmbMultiTrackMusic": {
+      "name_ru": "Неизвестный объект",
+      "kind": "unknown",
+      "basis": null
+    },
+    "CorpusOneCmbtMultiTrackMusic": {
+      "name_ru": "Неизвестный объект",
+      "kind": "unknown",
+      "basis": null
+    },
+    "CorpusOneMusicSequencer": {
+      "name_ru": "Неизвестный объект",
+      "kind": "unknown",
+      "basis": null
+    },
+    "CorpusPlanetZoneAttribs": {
+      "name_ru": "Параметры зоны",
+      "kind": "category",
+      "basis": "ZoneAttribs"
+    },
+    "CorpusSpacemanHelmetTopDeco": {
+      "name_ru": "Декорация",
+      "kind": "category",
+      "basis": "Decoration"
+    },
+    "CorpusStorageLocker": {
+      "name_ru": "Шкафчик Корпуса",
+      "kind": "description",
+      "basis": "CorpusStorageLocker"
+    },
+    "CorpusStorageLockerHitProxy": {
+      "name_ru": "Область попадания",
+      "kind": "category",
+      "basis": "HitProxy"
+    },
+    "CorpusZoneAttribs": {
+      "name_ru": "Параметры зоны",
+      "kind": "category",
+      "basis": "ZoneAttribs"
+    },
+    "CreditsSmallPickup": {
+      "name_ru": "Кредиты",
+      "kind": "description",
+      "basis": "CreditsSmallPickup"
+    },
+    "CritIIAttachment": {
+      "name_ru": "Элемент оружия",
+      "kind": "category",
+      "basis": "WeaponAttachmentEx"
+    },
+    "CrpBarrelChunkCDeco": {
+      "name_ru": "Декорация",
+      "kind": "category",
+      "basis": "Decoration"
+    },
+    "CrpGuildDefaultSmallInteriorMultSeq": {
+      "name_ru": "Последовательность эффектов",
+      "kind": "category",
+      "basis": "Sequencer"
+    },
+    "CrpIceBeepSeq": {
+      "name_ru": "Последовательность эффектов",
+      "kind": "category",
+      "basis": "Sequencer"
+    },
+    "CrpIceCaveWindSeq": {
+      "name_ru": "Последовательность эффектов",
+      "kind": "category",
+      "basis": "Sequencer"
+    },
+    "CrpIceCloseIceBreakSmallSeq": {
+      "name_ru": "Последовательность эффектов",
+      "kind": "category",
+      "basis": "Sequencer"
+    },
+    "CrpIceCloseIceMult": {
+      "name_ru": "Последовательность эффектов",
+      "kind": "category",
+      "basis": "Sequencer"
+    },
+    "CrpIceCoverBlockSeq": {
+      "name_ru": "Последовательность эффектов",
+      "kind": "category",
+      "basis": "Sequencer"
+    },
+    "CrpIceCritterDistantSeq": {
+      "name_ru": "Последовательность эффектов",
+      "kind": "category",
+      "basis": "Sequencer"
+    },
+    "CrpIceDeadEndTwoAmbASeq": {
+      "name_ru": "Последовательность эффектов",
+      "kind": "category",
+      "basis": "Sequencer"
+    },
+    "CrpIceDeadEndTwoAmbBSeq": {
+      "name_ru": "Последовательность эффектов",
+      "kind": "category",
+      "basis": "Sequencer"
+    },
+    "CrpIceDeadEndTwoWaterSpillASeq": {
+      "name_ru": "Последовательность эффектов",
+      "kind": "category",
+      "basis": "Sequencer"
+    },
+    "CrpIceDeadEndTwoWaterfallSmallASeq": {
+      "name_ru": "Последовательность эффектов",
+      "kind": "category",
+      "basis": "Sequencer"
+    },
+    "CrpIceDeadEndTwoWaterfallSmallBSeq": {
+      "name_ru": "Последовательность эффектов",
+      "kind": "category",
+      "basis": "Sequencer"
+    },
+    "CrpIceDistCloudExplosionSeq": {
+      "name_ru": "Последовательность эффектов",
+      "kind": "category",
+      "basis": "Sequencer"
+    },
+    "CrpIceDistantCaveMoanSeq": {
+      "name_ru": "Последовательность эффектов",
+      "kind": "category",
+      "basis": "Sequencer"
+    },
+    "CrpIceDistantIceBreakLargeMult": {
+      "name_ru": "Последовательность эффектов",
+      "kind": "category",
+      "basis": "Sequencer"
+    },
+    "CrpIceDistantIceBreakLargeTunnelMult": {
+      "name_ru": "Последовательность эффектов",
+      "kind": "category",
+      "basis": "Sequencer"
+    },
+    "CrpIceDistantIceMeltSeq": {
+      "name_ru": "Последовательность эффектов",
+      "kind": "category",
+      "basis": "Sequencer"
+    },
+    "CrpIceGlassCrackSeq": {
+      "name_ru": "Последовательность эффектов",
+      "kind": "category",
+      "basis": "Sequencer"
+    },
+    "CrpIceIntermediateSixAmbASeq": {
+      "name_ru": "Последовательность эффектов",
+      "kind": "category",
+      "basis": "Sequencer"
+    },
+    "CrpIceIntermediateSixAmbBSeq": {
+      "name_ru": "Последовательность эффектов",
+      "kind": "category",
+      "basis": "Sequencer"
+    },
+    "CrpIceIntermediateSixAmbDSeq": {
+      "name_ru": "Последовательность эффектов",
+      "kind": "category",
+      "basis": "Sequencer"
+    },
+    "CrpIceIntermediateSixAmbESeq": {
+      "name_ru": "Последовательность эффектов",
+      "kind": "category",
+      "basis": "Sequencer"
+    },
+    "CrpIceIntermediateSixBridgeCollapseBSeq": {
+      "name_ru": "Последовательность эффектов",
+      "kind": "category",
+      "basis": "Sequencer"
+    },
+    "CrpIceIntermediateSixBridgeCollapseCSeq": {
+      "name_ru": "Последовательность эффектов",
+      "kind": "category",
+      "basis": "Sequencer"
+    },
+    "CrpIceIntermediateSixElectricityLoopSeq": {
+      "name_ru": "Последовательность эффектов",
+      "kind": "category",
+      "basis": "Sequencer"
+    },
+    "CrpIceIntermediateSixMetalDebrisFallSeq": {
+      "name_ru": "Последовательность эффектов",
+      "kind": "category",
+      "basis": "Sequencer"
+    },
+    "CrpIceIntermediateSixRiverFlowFastASeq": {
+      "name_ru": "Последовательность эффектов",
+      "kind": "category",
+      "basis": "Sequencer"
+    },
+    "CrpIceIntermediateSixWaterSpillASeq": {
+      "name_ru": "Последовательность эффектов",
+      "kind": "category",
+      "basis": "Sequencer"
+    },
+    "CrpIceIntermediateSixWaterfallLargeASeq": {
+      "name_ru": "Последовательность эффектов",
+      "kind": "category",
+      "basis": "Sequencer"
+    },
+    "CrpIceIntermediateSixWaterfallLargeBSeq": {
+      "name_ru": "Последовательность эффектов",
+      "kind": "category",
+      "basis": "Sequencer"
+    },
+    "CrpIceLightFlickerSeq": {
+      "name_ru": "Последовательность эффектов",
+      "kind": "category",
+      "basis": "Sequencer"
+    },
+    "CrpIceMachMalfunctionMotorSeq": {
+      "name_ru": "Последовательность эффектов",
+      "kind": "category",
+      "basis": "Sequencer"
+    },
+    "CrpIceMetalDistMultSeq": {
+      "name_ru": "Последовательность эффектов",
+      "kind": "category",
+      "basis": "Sequencer"
+    },
+    "CrpIceMetalMultSeq": {
+      "name_ru": "Последовательность эффектов",
+      "kind": "category",
+      "basis": "Sequencer"
+    },
+    "CrpIceMetalMultSmallSeq": {
+      "name_ru": "Последовательность эффектов",
+      "kind": "category",
+      "basis": "Sequencer"
+    },
+    "CrpIceMiscMultSeq": {
+      "name_ru": "Последовательность эффектов",
+      "kind": "category",
+      "basis": "Sequencer"
+    },
+    "CrpIcePipeLoopSeq": {
+      "name_ru": "Последовательность эффектов",
+      "kind": "category",
+      "basis": "Sequencer"
+    },
+    "CrpIcePlasticMovementSeq": {
+      "name_ru": "Последовательность эффектов",
+      "kind": "category",
+      "basis": "Sequencer"
+    },
+    "CrpIceRefineryMachLoopSeq": {
+      "name_ru": "Последовательность эффектов",
+      "kind": "category",
+      "basis": "Sequencer"
+    },
+    "CrpIceRiverFlowFastASeq": {
+      "name_ru": "Последовательность эффектов",
+      "kind": "category",
+      "basis": "Sequencer"
+    },
+    "CrpIceRiverFlowFastBSeq": {
+      "name_ru": "Последовательность эффектов",
+      "kind": "category",
+      "basis": "Sequencer"
+    },
+    "CrpIceRiverSmallFlowBSeq": {
+      "name_ru": "Последовательность эффектов",
+      "kind": "category",
+      "basis": "Sequencer"
+    },
+    "CrpIceRiverSmallFlowSeq": {
+      "name_ru": "Последовательность эффектов",
+      "kind": "category",
+      "basis": "Sequencer"
+    },
+    "CrpIceSteamLoopSeq": {
+      "name_ru": "Последовательность эффектов",
+      "kind": "category",
+      "basis": "Sequencer"
+    },
+    "CrpIceWaterBrookFlowMediumLoopSeq": {
+      "name_ru": "Последовательность эффектов",
+      "kind": "category",
+      "basis": "Sequencer"
+    },
+    "CrpIceWaterDripsSeq": {
+      "name_ru": "Последовательность эффектов",
+      "kind": "category",
+      "basis": "Sequencer"
+    },
+    "CrpIceWaterLapGentleSmallSeq": {
+      "name_ru": "Последовательность эффектов",
+      "kind": "category",
+      "basis": "Sequencer"
+    },
+    "CrpIceWaterfallSeq": {
+      "name_ru": "Последовательность эффектов",
+      "kind": "category",
+      "basis": "Sequencer"
+    },
+    "CrpIceWaterfallSplashLoopSeq": {
+      "name_ru": "Последовательность эффектов",
+      "kind": "category",
+      "basis": "Sequencer"
+    },
+    "CrpIceWaterfallSplashLoopSmallSeq": {
+      "name_ru": "Последовательность эффектов",
+      "kind": "category",
+      "basis": "Sequencer"
+    },
+    "CrpLargeLightDeco": {
+      "name_ru": "Декорация",
+      "kind": "category",
+      "basis": "Decoration"
+    },
+    "CrpLaserMagFullChargeDeco": {
+      "name_ru": "Декорация",
+      "kind": "category",
+      "basis": "Decoration"
+    },
+    "CrpLaserMagFullChargeFX": {
+      "name_ru": "Создатель объектов",
+      "kind": "category",
+      "basis": "Spawner"
+    },
+    "CrpLaserMagFullChargeFlare": {
+      "name_ru": "Блик",
+      "kind": "category",
+      "basis": "LensFlare"
+    },
+    "CrpLaserMagFullChargeLight": {
+      "name_ru": "Источник света",
+      "kind": "category",
+      "basis": "Light"
+    },
+    "CrpMegaExplodingBarrel": {
+      "name_ru": "Декорация",
+      "kind": "category",
+      "basis": "Decoration"
+    },
+    "CrpMobileDefenseComputerActivateSeq": {
+      "name_ru": "Последовательность эффектов",
+      "kind": "category",
+      "basis": "Sequencer"
+    },
+    "CrpSmallLightDeco": {
+      "name_ru": "Декорация",
+      "kind": "category",
+      "basis": "Decoration"
+    },
+    "CrpSmallLightHangingDeco": {
+      "name_ru": "Декорация",
+      "kind": "category",
+      "basis": "Decoration"
+    },
+    "CrpTallCrateUncommonBDeco": {
+      "name_ru": "Декорация",
+      "kind": "category",
+      "basis": "Decoration"
+    },
+    "CrpTallCrateUncommonCDeco": {
+      "name_ru": "Декорация",
+      "kind": "category",
+      "basis": "Decoration"
+    },
+    "CrpWallMachineSeq": {
+      "name_ru": "Последовательность эффектов",
+      "kind": "category",
+      "basis": "Sequencer"
+    },
+    "CsgZone": {
+      "name_ru": "Зона уровня",
+      "kind": "category",
+      "basis": "Zone"
+    },
+    "DamageTrigger": {
+      "name_ru": "Триггер",
+      "kind": "category",
+      "basis": "Trigger"
+    },
+    "Decoration": {
+      "name_ru": "Декорация",
+      "kind": "description",
+      "basis": "Decoration"
+    },
+    "DematerializeParticlesB": {
+      "name_ru": "Эффект частиц",
+      "kind": "category",
+      "basis": "ParticleSys"
+    },
+    "DeployableCoverNavVolume": {
+      "name_ru": "Область навигации",
+      "kind": "category",
+      "basis": "DynamicNavMeshVolume"
+    },
+    "DialogTrigger": {
+      "name_ru": "Триггер",
+      "kind": "category",
+      "basis": "Trigger"
+    },
+    "DogTagBaseDecoration": {
+      "name_ru": "Модель жетона синдиката",
+      "kind": "description",
+      "basis": "DogTagBaseDecoration"
+    },
+    "DogTagBaseRareDecoration": {
+      "name_ru": "Модель жетона синдиката",
+      "kind": "category",
+      "basis": "DogTagBaseDecoration"
+    },
+    "DogTagBaseUncommonDecoration": {
+      "name_ru": "Модель жетона синдиката",
+      "kind": "category",
+      "basis": "DogTagBaseDecoration"
+    },
+    "DogTagNewLokaDecoration": {
+      "name_ru": "Модель жетона Новой Локи",
+      "kind": "description",
+      "basis": "DogTagNewLokaDecoration"
+    },
+    "DogTagNewLokaRareDecoration": {
+      "name_ru": "Модель редкого жетона Новой Локи",
+      "kind": "description",
+      "basis": "DogTagNewLokaRareDecoration"
+    },
+    "DogTagNewLokaUncommonDecoration": {
+      "name_ru": "Модель необычного жетона Новой Локи",
+      "kind": "description",
+      "basis": "DogTagNewLokaUncommonDecoration"
+    },
+    "DoorLaserGrid3x3Deco": {
+      "name_ru": "Декорация",
+      "kind": "category",
+      "basis": "Decoration"
+    },
+    "DoorLaserGrid5x3Deco": {
+      "name_ru": "Декорация",
+      "kind": "category",
+      "basis": "Decoration"
+    },
+    "DoorLaserGrid5x3DecoCSRForcefield": {
+      "name_ru": "Декорация",
+      "kind": "category",
+      "basis": "Decoration"
+    },
+    "DustMotes": {
+      "name_ru": "Эффект частиц",
+      "kind": "category",
+      "basis": "ParticleSys"
+    },
+    "DynamicNavMeshVolume": {
+      "name_ru": "Область навигации",
+      "kind": "description",
+      "basis": "DynamicNavMeshVolume"
+    },
+    "DynamicNavmeshBridge": {
+      "name_ru": "Контекстное действие",
+      "kind": "category",
+      "basis": "ContextAction"
+    },
+    "DynamicProjector": {
+      "name_ru": "Эффект",
+      "kind": "category",
+      "basis": "Effect"
+    },
+    "Effect": {
+      "name_ru": "Эффект",
+      "kind": "description",
+      "basis": "Effect"
+    },
+    "EffectDecoration": {
+      "name_ru": "Декорация",
+      "kind": "category",
+      "basis": "Decoration"
+    },
+    "ElectricArcCirclePS": {
+      "name_ru": "Эффект частиц",
+      "kind": "category",
+      "basis": "ParticleSys"
+    },
+    "ElectricBoxPS": {
+      "name_ru": "Эффект частиц",
+      "kind": "category",
+      "basis": "ParticleSys"
+    },
+    "ElectricSparksDirectional": {
+      "name_ru": "Эффект частиц",
+      "kind": "category",
+      "basis": "ParticleSys"
+    },
+    "ElectricSparksLargeDistant": {
+      "name_ru": "Эффект частиц",
+      "kind": "category",
+      "basis": "ParticleSys"
+    },
+    "ElectricSparksOmni": {
+      "name_ru": "Эффект частиц",
+      "kind": "category",
+      "basis": "ParticleSys"
+    },
+    "ElectricSparksOmniCorpus": {
+      "name_ru": "Эффект частиц",
+      "kind": "category",
+      "basis": "ParticleSys"
+    },
+    "Element": {
+      "name_ru": "Триггер",
+      "kind": "category",
+      "basis": "Trigger"
+    },
+    "EliteSpacemanAvatar": {
+      "name_ru": "Элитный солдат Корпуса",
+      "kind": "inferred",
+      "basis": "EliteSpacemanAvatar"
+    },
+    "EnemyZoneMarkerInfo": {
+      "name_ru": "Маркер цели",
+      "kind": "category",
+      "basis": "ObjectiveMarkerInfo"
+    },
+    "EnergyAutoPickUp": {
+      "name_ru": "Подбор энергии",
+      "kind": "description",
+      "basis": "EnergyAutoPickUp"
+    },
+    "EnergyIcosphereDecoSineFifty": {
+      "name_ru": "Декорация",
+      "kind": "category",
+      "basis": "Decoration"
+    },
+    "EnergyIncreaseSmall": {
+      "name_ru": "Энергия",
+      "kind": "description",
+      "basis": "EnergyIncreaseSmall"
+    },
+    "EnergyPickupSwirlDecoBig": {
+      "name_ru": "Декорация",
+      "kind": "category",
+      "basis": "Decoration"
+    },
+    "EngineSpawnControl": {
+      "name_ru": "Неизвестный объект",
+      "kind": "unknown",
+      "basis": null
+    },
+    "EngineSpawnPoint": {
+      "name_ru": "Неизвестный объект",
+      "kind": "unknown",
+      "basis": null
+    },
+    "Entity": {
+      "name_ru": "Игровой объект",
+      "kind": "description",
+      "basis": "Entity"
+    },
+    "EnvParticleSys": {
+      "name_ru": "Эффект частиц",
+      "kind": "category",
+      "basis": "ParticleSys"
+    },
+    "ErisPostMortemDebrisADeco": {
+      "name_ru": "Декорация",
+      "kind": "category",
+      "basis": "Decoration"
+    },
+    "ErisPostMortemRegionDeco": {
+      "name_ru": "Декорация",
+      "kind": "category",
+      "basis": "Decoration"
+    },
+    "ErisPostMortemSwirlA01aDeco": {
+      "name_ru": "Декорация",
+      "kind": "category",
+      "basis": "Decoration"
+    },
+    "ErisPostMortemSwirlB01aDeco": {
+      "name_ru": "Декорация",
+      "kind": "category",
+      "basis": "Decoration"
+    },
+    "ErisPostMortemSwirlC01aDeco": {
+      "name_ru": "Декорация",
+      "kind": "category",
+      "basis": "Decoration"
+    },
+    "ExcavationArrivalLeadUp": {
+      "name_ru": "Создатель объектов",
+      "kind": "category",
+      "basis": "Spawner"
+    },
+    "ExcavationArrivalLeadUpExtractor": {
+      "name_ru": "Создатель объектов",
+      "kind": "category",
+      "basis": "Spawner"
+    },
+    "ExcavationExcavatorDeploySeq": {
+      "name_ru": "Последовательность эффектов",
+      "kind": "category",
+      "basis": "Sequencer"
+    },
+    "ExcavationObjectiveMarkerInfo": {
+      "name_ru": "Маркер цели",
+      "kind": "category",
+      "basis": "ObjectiveMarkerInfo"
+    },
+    "ExcavationOrbitalLaunch": {
+      "name_ru": "Создатель объектов",
+      "kind": "category",
+      "basis": "Spawner"
+    },
+    "ExcavationOrbitalLaunchIceCeiling": {
+      "name_ru": "Создатель объектов",
+      "kind": "category",
+      "basis": "Spawner"
+    },
+    "ExcavationScannerAmbSeq": {
+      "name_ru": "Последовательность эффектов",
+      "kind": "category",
+      "basis": "Sequencer"
+    },
+    "ExcavationScannerDeployASeq": {
+      "name_ru": "Последовательность эффектов",
+      "kind": "category",
+      "basis": "Sequencer"
+    },
+    "ExcavationScannerDeployImpactASeq": {
+      "name_ru": "Последовательность эффектов",
+      "kind": "category",
+      "basis": "Sequencer"
+    },
+    "ExcavationScannerObjectiveMarkerInfo": {
+      "name_ru": "Маркер цели",
+      "kind": "category",
+      "basis": "ObjectiveMarkerInfo"
+    },
+    "ExcavationScanning": {
+      "name_ru": "Создатель объектов",
+      "kind": "category",
+      "basis": "Spawner"
+    },
+    "ExitMarkerInfo": {
+      "name_ru": "Маркер выхода",
+      "kind": "description",
+      "basis": "ExitMarkerInfo"
+    },
+    "ExplodingBarrelFrozen": {
+      "name_ru": "Декорация",
+      "kind": "category",
+      "basis": "Decoration"
+    },
+    "ExplodingTank": {
+      "name_ru": "Декорация",
+      "kind": "category",
+      "basis": "Decoration"
+    },
+    "ExplodingTankRangeDeco": {
+      "name_ru": "Декорация",
+      "kind": "category",
+      "basis": "Decoration"
+    },
+    "ExplosionBurstNoSound": {
+      "name_ru": "Создатель объектов",
+      "kind": "category",
+      "basis": "Spawner"
+    },
+    "ExtinguisherFogA": {
+      "name_ru": "Эффект частиц",
+      "kind": "category",
+      "basis": "ParticleSys"
+    },
+    "ExtractionTrigger": {
+      "name_ru": "Триггер",
+      "kind": "category",
+      "basis": "Trigger"
+    },
+    "FallingFog": {
+      "name_ru": "Эффект частиц",
+      "kind": "category",
+      "basis": "ParticleSys"
+    },
+    "FallingSnowFlakes": {
+      "name_ru": "Эффект частиц",
+      "kind": "category",
+      "basis": "ParticleSys"
+    },
+    "FallingWaterLineMed16xDeco": {
+      "name_ru": "Декорация",
+      "kind": "category",
+      "basis": "Decoration"
+    },
+    "FallingWaterSplashesDrillPS": {
+      "name_ru": "Эффект частиц",
+      "kind": "category",
+      "basis": "ParticleSys"
+    },
+    "FallingWaterSplashesPS": {
+      "name_ru": "Эффект частиц",
+      "kind": "category",
+      "basis": "ParticleSys"
+    },
+    "FierySmokeBoxLarge": {
+      "name_ru": "Эффект частиц",
+      "kind": "category",
+      "basis": "ParticleSys"
+    },
+    "FierySmokeBoxSmall": {
+      "name_ru": "Эффект частиц",
+      "kind": "category",
+      "basis": "ParticleSys"
+    },
+    "FinisherAction": {
+      "name_ru": "Контекстное действие",
+      "kind": "category",
+      "basis": "ContextAction"
+    },
+    "FinisherVision": {
+      "name_ru": "Эффект",
+      "kind": "category",
+      "basis": "Effect"
+    },
+    "FireAshPile": {
+      "name_ru": "Декорация",
+      "kind": "category",
+      "basis": "Decoration"
+    },
+    "FireAshPileC": {
+      "name_ru": "Триггер",
+      "kind": "category",
+      "basis": "Trigger"
+    },
+    "FireLight": {
+      "name_ru": "Источник света",
+      "kind": "category",
+      "basis": "Light"
+    },
+    "FireNavMeshVolume": {
+      "name_ru": "Область навигации",
+      "kind": "category",
+      "basis": "DynamicNavMeshVolume"
+    },
+    "FirePlacementAshPileCB": {
+      "name_ru": "Эффект частиц",
+      "kind": "category",
+      "basis": "ParticleSys"
+    },
+    "FirePlacementAshPileSmallB": {
+      "name_ru": "Эффект частиц",
+      "kind": "category",
+      "basis": "ParticleSys"
+    },
+    "FirePlacementLargeE": {
+      "name_ru": "Эффект частиц",
+      "kind": "category",
+      "basis": "ParticleSys"
+    },
+    "FluxRifleUpdatedClip": {
+      "name_ru": "Декорация",
+      "kind": "category",
+      "basis": "Decoration"
+    },
+    "FlyBridgeAction": {
+      "name_ru": "Контекстное действие",
+      "kind": "category",
+      "basis": "ContextAction"
+    },
+    "FullAutoShotgunAttachment": {
+      "name_ru": "Элемент оружия",
+      "kind": "category",
+      "basis": "WeaponAttachmentEx"
+    },
+    "FullBody": {
+      "name_ru": "Область попадания",
+      "kind": "category",
+      "basis": "HitProxy"
+    },
+    "FullBodyCollision": {
+      "name_ru": "Область попадания",
+      "kind": "category",
+      "basis": "HitProxy"
+    },
+    "GSYLaserSmokePSDead": {
+      "name_ru": "Эффект частиц",
+      "kind": "category",
+      "basis": "ParticleSys"
+    },
+    "GameplayObjectPickupAction": {
+      "name_ru": "Контекстное действие",
+      "kind": "category",
+      "basis": "ContextAction"
+    },
+    "GenericWaterPlane": {
+      "name_ru": "Декорация",
+      "kind": "category",
+      "basis": "Decoration"
+    },
+    "GhostSpawnWaypoint": {
+      "name_ru": "Путевая точка",
+      "kind": "category",
+      "basis": "Waypoint"
+    },
+    "GhostTowerWaypoint": {
+      "name_ru": "Путевая точка",
+      "kind": "category",
+      "basis": "Waypoint"
+    },
+    "GrenadeAttachment": {
+      "name_ru": "Элемент оружия",
+      "kind": "category",
+      "basis": "WeaponAttachmentEx"
+    },
+    "GrenadeLight": {
+      "name_ru": "Источник света",
+      "kind": "category",
+      "basis": "Light"
+    },
+    "GrineerFullBody": {
+      "name_ru": "Область попадания",
+      "kind": "category",
+      "basis": "HitProxy"
+    },
+    "GrnAsteroidSparksLoopSeq": {
+      "name_ru": "Последовательность эффектов",
+      "kind": "category",
+      "basis": "Sequencer"
+    },
+    "GrnDeployableCoverNavVolume": {
+      "name_ru": "Область навигации",
+      "kind": "category",
+      "basis": "DynamicNavMeshVolume"
+    },
+    "GubberAttach": {
+      "name_ru": "Создатель объектов",
+      "kind": "category",
+      "basis": "Spawner"
+    },
+    "Hair027RMForGameplayClothSkelClothEx": {
+      "name_ru": "Неизвестный объект",
+      "kind": "unknown",
+      "basis": null
+    },
+    "Hair027RMForGameplayDeco": {
+      "name_ru": "Декорация",
+      "kind": "category",
+      "basis": "Decoration"
+    },
+    "HairMasterDeco": {
+      "name_ru": "Декорация",
+      "kind": "category",
+      "basis": "Decoration"
+    },
+    "HallFrameDeco": {
+      "name_ru": "Декорация",
+      "kind": "category",
+      "basis": "Decoration"
+    },
+    "HeavyAmmoAutoPickUp": {
+      "name_ru": "Контекстное действие",
+      "kind": "category",
+      "basis": "ContextAction"
+    },
+    "HeavyAmmoLargePickup": {
+      "name_ru": "Тяжёлые патроны",
+      "kind": "description",
+      "basis": "HeavyAmmoLargePickup"
+    },
+    "Hint": {
+      "name_ru": "Неизвестный объект",
+      "kind": "unknown",
+      "basis": null
+    },
+    "HitProxy": {
+      "name_ru": "Область попадания",
+      "kind": "description",
+      "basis": "HitProxy"
+    },
+    "IceBreath": {
+      "name_ru": "Создатель объектов",
+      "kind": "category",
+      "basis": "Spawner"
+    },
+    "IceChunkDecoA": {
+      "name_ru": "Декорация",
+      "kind": "category",
+      "basis": "Decoration"
+    },
+    "IceConnectorEightAmbASeq": {
+      "name_ru": "Последовательность эффектов",
+      "kind": "category",
+      "basis": "Sequencer"
+    },
+    "IceConnectorEightAmbBSeq": {
+      "name_ru": "Последовательность эффектов",
+      "kind": "category",
+      "basis": "Sequencer"
+    },
+    "IceConnectorEightCaveAmbASeq": {
+      "name_ru": "Последовательность эффектов",
+      "kind": "category",
+      "basis": "Sequencer"
+    },
+    "IceConnectorEightCaveAmbBSeq": {
+      "name_ru": "Последовательность эффектов",
+      "kind": "category",
+      "basis": "Sequencer"
+    },
+    "IceConnectorOneCaveAmbASeq": {
+      "name_ru": "Последовательность эффектов",
+      "kind": "category",
+      "basis": "Sequencer"
+    },
+    "IceConnectorTwoAmbASeq": {
+      "name_ru": "Последовательность эффектов",
+      "kind": "category",
+      "basis": "Sequencer"
+    },
+    "IceConnectorTwoAmbBSeq": {
+      "name_ru": "Последовательность эффектов",
+      "kind": "category",
+      "basis": "Sequencer"
+    },
+    "IceFloorDamageElement": {
+      "name_ru": "Триггер",
+      "kind": "category",
+      "basis": "Trigger"
+    },
+    "IceFloorDamageElementSmall": {
+      "name_ru": "Триггер",
+      "kind": "category",
+      "basis": "Trigger"
+    },
+    "IceFloorDecoA": {
+      "name_ru": "Декорация",
+      "kind": "category",
+      "basis": "Decoration"
+    },
+    "IceGenericDeco": {
+      "name_ru": "Декорация",
+      "kind": "category",
+      "basis": "Decoration"
+    },
+    "IceIntermediateIceBreaksClose": {
+      "name_ru": "Последовательность эффектов",
+      "kind": "category",
+      "basis": "Sequencer"
+    },
+    "IceIntermediateThreeCaveAmbASeq": {
+      "name_ru": "Последовательность эффектов",
+      "kind": "category",
+      "basis": "Sequencer"
+    },
+    "IceIntermediateThreeCaveAmbBSeq": {
+      "name_ru": "Последовательность эффектов",
+      "kind": "category",
+      "basis": "Sequencer"
+    },
+    "IceIntermediateThreeCaveAmbCSeq": {
+      "name_ru": "Последовательность эффектов",
+      "kind": "category",
+      "basis": "Sequencer"
+    },
+    "IceIntermediateThreeCaveAmbDSeq": {
+      "name_ru": "Последовательность эффектов",
+      "kind": "category",
+      "basis": "Sequencer"
+    },
+    "IceIntermediateThreeCaveOpenAmbASeq": {
+      "name_ru": "Последовательность эффектов",
+      "kind": "category",
+      "basis": "Sequencer"
+    },
+    "IceIntermediateThreeCaveOpenAmbBSeq": {
+      "name_ru": "Последовательность эффектов",
+      "kind": "category",
+      "basis": "Sequencer"
+    },
+    "IceIntermediateThreeGearLoopSeq": {
+      "name_ru": "Последовательность эффектов",
+      "kind": "category",
+      "basis": "Sequencer"
+    },
+    "IceIntermediateThreeIntAmbASeq": {
+      "name_ru": "Последовательность эффектов",
+      "kind": "category",
+      "basis": "Sequencer"
+    },
+    "IceIntermediateThreeIntAmbBSeq": {
+      "name_ru": "Последовательность эффектов",
+      "kind": "category",
+      "basis": "Sequencer"
+    },
+    "IceIntermediateThreeIntAmbCSeq": {
+      "name_ru": "Последовательность эффектов",
+      "kind": "category",
+      "basis": "Sequencer"
+    },
+    "IceIntermediateThreeMachSparkSeq": {
+      "name_ru": "Последовательность эффектов",
+      "kind": "category",
+      "basis": "Sequencer"
+    },
+    "IceIntermediateThreeSmallStreamSeq": {
+      "name_ru": "Последовательность эффектов",
+      "kind": "category",
+      "basis": "Sequencer"
+    },
+    "IceIntermediateThreeSparkSeq": {
+      "name_ru": "Последовательность эффектов",
+      "kind": "category",
+      "basis": "Sequencer"
+    },
+    "IceIntermediateThreeSteamLoopSeq": {
+      "name_ru": "Последовательность эффектов",
+      "kind": "category",
+      "basis": "Sequencer"
+    },
+    "IceIntermediateThreeSteamLoopSmallSeq": {
+      "name_ru": "Последовательность эффектов",
+      "kind": "category",
+      "basis": "Sequencer"
+    },
+    "IceIntermediateThreeWaterLapMultSeq": {
+      "name_ru": "Последовательность эффектов",
+      "kind": "category",
+      "basis": "Sequencer"
+    },
+    "IcePillarDecoA": {
+      "name_ru": "Декорация",
+      "kind": "category",
+      "basis": "Decoration"
+    },
+    "IceSpawnTwoCaveAmbASeq": {
+      "name_ru": "Последовательность эффектов",
+      "kind": "category",
+      "basis": "Sequencer"
+    },
+    "IceSpawnTwoCaveAmbBSeq": {
+      "name_ru": "Последовательность эффектов",
+      "kind": "category",
+      "basis": "Sequencer"
+    },
+    "IceSpawnTwoCaveOpenAmbASeq": {
+      "name_ru": "Последовательность эффектов",
+      "kind": "category",
+      "basis": "Sequencer"
+    },
+    "IceSpawnTwoIntAmbASeq": {
+      "name_ru": "Последовательность эффектов",
+      "kind": "category",
+      "basis": "Sequencer"
+    },
+    "IceSteamPS": {
+      "name_ru": "Эффект частиц",
+      "kind": "category",
+      "basis": "ParticleSys"
+    },
+    "IceSteamPSSlow": {
+      "name_ru": "Эффект частиц",
+      "kind": "category",
+      "basis": "ParticleSys"
+    },
+    "InfModularSecondaryBarrelEggAttachment": {
+      "name_ru": "Элемент оружия",
+      "kind": "category",
+      "basis": "WeaponAttachmentEx"
+    },
+    "InfestedOneCmbtMultiTrackMusic": {
+      "name_ru": "Неизвестный объект",
+      "kind": "unknown",
+      "basis": null
+    },
+    "InfestedOneMusicSequencer": {
+      "name_ru": "Неизвестный объект",
+      "kind": "unknown",
+      "basis": null
+    },
+    "IntelHackAction": {
+      "name_ru": "Контекстное действие",
+      "kind": "category",
+      "basis": "ContextAction"
+    },
+    "JumpAcross": {
+      "name_ru": "Контекстное действие",
+      "kind": "category",
+      "basis": "ContextAction"
+    },
+    "JumpAction": {
+      "name_ru": "Контекстное действие",
+      "kind": "category",
+      "basis": "ContextAction"
+    },
+    "JumpDown": {
+      "name_ru": "Контекстное действие",
+      "kind": "category",
+      "basis": "ContextAction"
+    },
+    "KuvaOgrisAttachment": {
+      "name_ru": "Элемент оружия",
+      "kind": "category",
+      "basis": "WeaponAttachmentEx"
+    },
+    "LandingCraftDeco": {
+      "name_ru": "Декорация",
+      "kind": "category",
+      "basis": "Decoration"
+    },
+    "LaserDoorDamageTrigger": {
+      "name_ru": "Триггер",
+      "kind": "category",
+      "basis": "Trigger"
+    },
+    "LaserDoorHint": {
+      "name_ru": "Неизвестный объект",
+      "kind": "unknown",
+      "basis": null
+    },
+    "LaserRifleWeaponAttachment": {
+      "name_ru": "Элемент оружия",
+      "kind": "category",
+      "basis": "WeaponAttachmentEx"
+    },
+    "LensFlare": {
+      "name_ru": "Блик",
+      "kind": "description",
+      "basis": "LensFlare"
+    },
+    "LensFlareA": {
+      "name_ru": "Блик",
+      "kind": "category",
+      "basis": "LensFlare"
+    },
+    "LensFlareABlue": {
+      "name_ru": "Блик",
+      "kind": "category",
+      "basis": "LensFlare"
+    },
+    "LensFlareALightBlue": {
+      "name_ru": "Блик",
+      "kind": "category",
+      "basis": "LensFlare"
+    },
+    "LensFlareDualWarm": {
+      "name_ru": "Блик",
+      "kind": "category",
+      "basis": "LensFlare"
+    },
+    "LensFlareSimpleWide": {
+      "name_ru": "Блик",
+      "kind": "category",
+      "basis": "LensFlare"
+    },
+    "LensFlareSimpleWideWarm": {
+      "name_ru": "Блик",
+      "kind": "category",
+      "basis": "LensFlare"
+    },
+    "LevelInfo": {
+      "name_ru": "Данные уровня",
+      "kind": "description",
+      "basis": "LevelInfo"
+    },
+    "Light": {
+      "name_ru": "Источник света",
+      "kind": "description",
+      "basis": "Light"
+    },
+    "LisetJetTrailSmall": {
+      "name_ru": "Эффект",
+      "kind": "category",
+      "basis": "Effect"
+    },
+    "LisetSmall_skelDeco": {
+      "name_ru": "Декорация",
+      "kind": "category",
+      "basis": "Decoration"
+    },
+    "Listener": {
+      "name_ru": "Неизвестный объект",
+      "kind": "unknown",
+      "basis": null
+    },
+    "LockerOpenIconDeco": {
+      "name_ru": "Декорация",
+      "kind": "category",
+      "basis": "Decoration"
+    },
+    "LockerOpenIconDecoCorpus": {
+      "name_ru": "Декорация",
+      "kind": "category",
+      "basis": "Decoration"
+    },
+    "LockerReplicatedHitSwitch": {
+      "name_ru": "Контекстное действие",
+      "kind": "category",
+      "basis": "ContextAction"
+    },
+    "LokaHelmetDeco": {
+      "name_ru": "Декорация",
+      "kind": "category",
+      "basis": "Decoration"
+    },
+    "LookTrigger": {
+      "name_ru": "Неизвестный объект",
+      "kind": "unknown",
+      "basis": null
+    },
+    "LootMarkerInfo": {
+      "name_ru": "Маркер добычи",
+      "kind": "description",
+      "basis": "LootMarkerInfo"
+    },
+    "LootMarkerInfoGoldenInstinct": {
+      "name_ru": "Маркер добычи Золотого инстинкта",
+      "kind": "description",
+      "basis": "LootMarkerInfoGoldenInstinct"
+    },
+    "LoreFragmentHitProxy": {
+      "name_ru": "Область попадания",
+      "kind": "category",
+      "basis": "HitProxy"
+    },
+    "LoreFragmentMarkerInfo": {
+      "name_ru": "Маркер фрагмента",
+      "kind": "description",
+      "basis": "LoreFragmentMarkerInfo"
+    },
+    "LoreFragmentScanDeco": {
+      "name_ru": "Декорация",
+      "kind": "category",
+      "basis": "Decoration"
+    },
+    "LotusAutoPickUp": {
+      "name_ru": "Подбираемый предмет",
+      "kind": "category",
+      "basis": "PickUp"
+    },
+    "LotusAvatar": {
+      "name_ru": "Персонаж",
+      "kind": "category",
+      "basis": "Avatar"
+    },
+    "LotusCinematic": {
+      "name_ru": "Кат-сцена",
+      "kind": "category",
+      "basis": "Cinematic"
+    },
+    "LotusDynamicProjector": {
+      "name_ru": "Эффект",
+      "kind": "category",
+      "basis": "Effect"
+    },
+    "LotusEffectDecoration": {
+      "name_ru": "Декорация",
+      "kind": "category",
+      "basis": "Decoration"
+    },
+    "LotusExcavationState": {
+      "name_ru": "Неизвестный объект",
+      "kind": "unknown",
+      "basis": null
+    },
+    "LotusExplodingDecoration": {
+      "name_ru": "Декорация",
+      "kind": "category",
+      "basis": "Decoration"
+    },
+    "LotusFinisherAction": {
+      "name_ru": "Контекстное действие",
+      "kind": "category",
+      "basis": "ContextAction"
+    },
+    "LotusMeleeWeaponAttachment": {
+      "name_ru": "Элемент оружия",
+      "kind": "category",
+      "basis": "WeaponAttachmentEx"
+    },
+    "LotusNpcAvatar": {
+      "name_ru": "NPC",
+      "kind": "description",
+      "basis": "LotusNpcAvatar"
+    },
+    "LotusOperatorAvatar": {
+      "name_ru": "Варфрейм игрока",
+      "kind": "category",
+      "basis": "TennoAvatar"
+    },
+    "LotusParticleSys": {
+      "name_ru": "Эффект частиц",
+      "kind": "category",
+      "basis": "ParticleSys"
+    },
+    "LotusPickUp": {
+      "name_ru": "Подбираемый предмет",
+      "kind": "description",
+      "basis": "LotusPickUp"
+    },
+    "LotusPickUpAction": {
+      "name_ru": "Контекстное действие",
+      "kind": "category",
+      "basis": "ContextAction"
+    },
+    "LotusPickupAction": {
+      "name_ru": "Контекстное действие",
+      "kind": "category",
+      "basis": "ContextAction"
+    },
+    "LotusReviveAction": {
+      "name_ru": "Контекстное действие",
+      "kind": "category",
+      "basis": "ContextAction"
+    },
+    "LotusSentinelAvatar": {
+      "name_ru": "NPC",
+      "kind": "category",
+      "basis": "LotusNpcAvatar"
+    },
+    "LotusVaccuumHelper": {
+      "name_ru": "Триггер",
+      "kind": "category",
+      "basis": "Trigger"
+    },
+    "LotusWeaponAttachment": {
+      "name_ru": "Элемент оружия",
+      "kind": "category",
+      "basis": "WeaponAttachmentEx"
+    },
+    "LotusWeaponAttachmentBase": {
+      "name_ru": "Элемент оружия",
+      "kind": "category",
+      "basis": "WeaponAttachmentEx"
+    },
+    "LotusWeaponTrail": {
+      "name_ru": "Эффект",
+      "kind": "category",
+      "basis": "Effect"
+    },
+    "MantleUp": {
+      "name_ru": "Контекстное действие",
+      "kind": "category",
+      "basis": "ContextAction"
+    },
+    "MapConnectionSpline": {
+      "name_ru": "Эффект",
+      "kind": "category",
+      "basis": "Effect"
+    },
+    "MarkerInfo": {
+      "name_ru": "Маркер",
+      "kind": "description",
+      "basis": "MarkerInfo"
+    },
+    "MeshNavVolume": {
+      "name_ru": "Область уровня",
+      "kind": "category",
+      "basis": "VolumeEntity"
+    },
+    "MetalContHitSeq": {
+      "name_ru": "Последовательность эффектов",
+      "kind": "category",
+      "basis": "Sequencer"
+    },
+    "Mover": {
+      "name_ru": "Движущийся объект",
+      "kind": "description",
+      "basis": "Mover"
+    },
+    "MoverKey": {
+      "name_ru": "Ключ движения",
+      "kind": "description",
+      "basis": "MoverKey"
+    },
+    "MultiAvatarTrigger": {
+      "name_ru": "Триггер",
+      "kind": "category",
+      "basis": "Trigger"
+    },
+    "MultiTrackMusic": {
+      "name_ru": "Неизвестный объект",
+      "kind": "unknown",
+      "basis": null
+    },
+    "MusicSequencer": {
+      "name_ru": "Неизвестный объект",
+      "kind": "unknown",
+      "basis": null
+    },
+    "NLCastanasAttachment": {
+      "name_ru": "Элемент оружия",
+      "kind": "category",
+      "basis": "WeaponAttachmentEx"
+    },
+    "NLCastanasAttachmentOffhand": {
+      "name_ru": "Элемент оружия",
+      "kind": "category",
+      "basis": "WeaponAttachmentEx"
+    },
+    "NLCastanasPouchAttachment": {
+      "name_ru": "Элемент оружия",
+      "kind": "category",
+      "basis": "WeaponAttachmentEx"
+    },
+    "NanoSporesContainer": {
+      "name_ru": "Контейнер наноспор",
+      "kind": "description",
+      "basis": "NanoSporesContainer"
+    },
+    "NanoSporesMeleeHitProxy": {
+      "name_ru": "Область попадания",
+      "kind": "category",
+      "basis": "HitProxy"
+    },
+    "NavMeshCutterVolume": {
+      "name_ru": "Неизвестный объект",
+      "kind": "unknown",
+      "basis": null
+    },
+    "NewLokaAllyAvatarA": {
+      "name_ru": "Оперативник Новой Локи",
+      "kind": "inferred",
+      "basis": "NewLokaAllyAvatarA"
+    },
+    "NewLokaAllyAvatarB": {
+      "name_ru": "Оперативник Новой Локи",
+      "kind": "inferred",
+      "basis": "NewLokaAllyAvatarB"
+    },
+    "NewLokaDogTagPickup": {
+      "name_ru": "Жетон Новой Локи",
+      "kind": "description",
+      "basis": "NewLokaDogTagPickup"
+    },
+    "NewLokaDogTagRarePickup": {
+      "name_ru": "Редкий жетон Новой Локи",
+      "kind": "description",
+      "basis": "NewLokaDogTagRarePickup"
+    },
+    "NewLokaDogTagUncommonPickup": {
+      "name_ru": "Необычный жетон Новой Локи",
+      "kind": "description",
+      "basis": "NewLokaDogTagUncommonPickup"
+    },
+    "NpcDoorHint": {
+      "name_ru": "Неизвестный объект",
+      "kind": "unknown",
+      "basis": null
+    },
+    "NpcNavBridgeHint": {
+      "name_ru": "Неизвестный объект",
+      "kind": "unknown",
+      "basis": null
+    },
+    "NpcSpawnControl": {
+      "name_ru": "Управление появлением NPC",
+      "kind": "description",
+      "basis": "NpcSpawnControl"
+    },
+    "NpcSpawnPoint": {
+      "name_ru": "Точка появления NPC",
+      "kind": "description",
+      "basis": "NpcSpawnPoint"
+    },
+    "Object": {
+      "name_ru": "Объект",
+      "kind": "description",
+      "basis": "Object"
+    },
+    "ObjectiveMarkerInfo": {
+      "name_ru": "Маркер цели",
+      "kind": "description",
+      "basis": "ObjectiveMarkerInfo"
+    },
+    "OperatorAvatar": {
+      "name_ru": "Варфрейм игрока",
+      "kind": "category",
+      "basis": "TennoAvatar"
+    },
+    "OperatorBodySuitAMaleDeco": {
+      "name_ru": "Декорация",
+      "kind": "category",
+      "basis": "Decoration"
+    },
+    "OperatorFinisherAction": {
+      "name_ru": "Контекстное действие",
+      "kind": "category",
+      "basis": "ContextAction"
+    },
+    "OperatorHelmetAMaleOpenClothSkeletalCloth": {
+      "name_ru": "Неизвестный объект",
+      "kind": "unknown",
+      "basis": null
+    },
+    "OperatorLeggingsAMaleDeco": {
+      "name_ru": "Декорация",
+      "kind": "category",
+      "basis": "Decoration"
+    },
+    "OperatorMeleeAttachment": {
+      "name_ru": "Элемент оружия",
+      "kind": "category",
+      "basis": "WeaponAttachmentEx"
+    },
+    "OperatorSleevesAMaleDeco": {
+      "name_ru": "Декорация",
+      "kind": "category",
+      "basis": "Decoration"
+    },
+    "OroWaterSplashesPS": {
+      "name_ru": "Эффект частиц",
+      "kind": "category",
+      "basis": "ParticleSys"
+    },
+    "OutpostCameraSnow": {
+      "name_ru": "Декорация",
+      "kind": "category",
+      "basis": "Decoration"
+    },
+    "OverlayWaitForInputAction": {
+      "name_ru": "Контекстное действие",
+      "kind": "category",
+      "basis": "ContextAction"
+    },
+    "PanelADeco": {
+      "name_ru": "Декорация",
+      "kind": "category",
+      "basis": "Decoration"
+    },
+    "PanicButton": {
+      "name_ru": "Контекстное действие",
+      "kind": "category",
+      "basis": "ContextAction"
+    },
+    "PanicButtonMarkerInfo": {
+      "name_ru": "Маркер",
+      "kind": "category",
+      "basis": "MarkerInfo"
+    },
+    "PanicButtonMasterScript": {
+      "name_ru": "Скриптовый триггер",
+      "kind": "category",
+      "basis": "ScriptTrigger"
+    },
+    "PanicLight": {
+      "name_ru": "Источник света",
+      "kind": "category",
+      "basis": "Light"
+    },
+    "ParticleSys": {
+      "name_ru": "Эффект частиц",
+      "kind": "description",
+      "basis": "ParticleSys"
+    },
+    "PickUp": {
+      "name_ru": "Подбираемый предмет",
+      "kind": "description",
+      "basis": "PickUp"
+    },
+    "PickUpAction": {
+      "name_ru": "Контекстное действие",
+      "kind": "category",
+      "basis": "ContextAction"
+    },
+    "PickupGlow": {
+      "name_ru": "Подсветка предмета",
+      "kind": "description",
+      "basis": "PickupGlow"
+    },
+    "PipeExhaustIntermittenSpawnerSmall": {
+      "name_ru": "Создатель объектов",
+      "kind": "category",
+      "basis": "Spawner"
+    },
+    "PistolAmmoPickup": {
+      "name_ru": "Пистолетные патроны",
+      "kind": "description",
+      "basis": "PistolAmmoPickup"
+    },
+    "PlastidsContainer": {
+      "name_ru": "Контейнер пластид",
+      "kind": "description",
+      "basis": "PlastidsContainer"
+    },
+    "PlastidsMeleeHitProxy": {
+      "name_ru": "Область попадания",
+      "kind": "category",
+      "basis": "HitProxy"
+    },
+    "PlayerFlashLight": {
+      "name_ru": "Источник света",
+      "kind": "category",
+      "basis": "Light"
+    },
+    "PlayerLiset": {
+      "name_ru": "Декорация",
+      "kind": "category",
+      "basis": "Decoration"
+    },
+    "PlayerLisetSmall": {
+      "name_ru": "Декорация",
+      "kind": "category",
+      "basis": "Decoration"
+    },
+    "PlayerSpawn": {
+      "name_ru": "Точка появления игрока",
+      "kind": "description",
+      "basis": "PlayerSpawn"
+    },
+    "PortForwarder": {
+      "name_ru": "Неизвестный объект",
+      "kind": "unknown",
+      "basis": null
+    },
+    "PortTimer": {
+      "name_ru": "Неизвестный объект",
+      "kind": "unknown",
+      "basis": null
+    },
+    "PrimeGlaiveAttachment": {
+      "name_ru": "Элемент оружия",
+      "kind": "category",
+      "basis": "WeaponAttachmentEx"
+    },
+    "PrimeWeaponGripFX": {
+      "name_ru": "Создатель объектов",
+      "kind": "category",
+      "basis": "Spawner"
+    },
+    "PrimeWeaponGripFlare": {
+      "name_ru": "Блик",
+      "kind": "category",
+      "basis": "LensFlare"
+    },
+    "PushTrigger": {
+      "name_ru": "Триггер",
+      "kind": "category",
+      "basis": "Trigger"
+    },
+    "RandomSparksBurst": {
+      "name_ru": "Создатель объектов",
+      "kind": "category",
+      "basis": "Spawner"
+    },
+    "RareLootCrateWaypoint": {
+      "name_ru": "Точка редкого контейнера",
+      "kind": "description",
+      "basis": "RareLootCrateWaypoint"
+    },
+    "RecastNavVolume": {
+      "name_ru": "Область уровня",
+      "kind": "category",
+      "basis": "VolumeEntity"
+    },
+    "ReloadIAttachment": {
+      "name_ru": "Элемент оружия",
+      "kind": "category",
+      "basis": "WeaponAttachmentEx"
+    },
+    "ReplicatedHitSwitch": {
+      "name_ru": "Контекстное действие",
+      "kind": "category",
+      "basis": "ContextAction"
+    },
+    "RestrictableOverlayAction": {
+      "name_ru": "Контекстное действие",
+      "kind": "category",
+      "basis": "ContextAction"
+    },
+    "RifleAmmoPickup": {
+      "name_ru": "Патроны для винтовки",
+      "kind": "description",
+      "basis": "RifleAmmoPickup"
+    },
+    "RifleSpacemanAvatar": {
+      "name_ru": "NPC",
+      "kind": "category",
+      "basis": "LotusNpcAvatar"
+    },
+    "SUModularHandleAttachmentBase": {
+      "name_ru": "Элемент оружия",
+      "kind": "category",
+      "basis": "WeaponAttachmentEx"
+    },
+    "SUModularSecondaryBarrelAttachmentBase": {
+      "name_ru": "Элемент оружия",
+      "kind": "category",
+      "basis": "WeaponAttachmentEx"
+    },
+    "SUModularSecondaryHandleCAttachment": {
+      "name_ru": "Элемент оружия",
+      "kind": "category",
+      "basis": "WeaponAttachmentEx"
+    },
+    "SarynCastTrail": {
+      "name_ru": "Эффект",
+      "kind": "category",
+      "basis": "Effect"
+    },
+    "SarynPrimeExtraSkirtSkeletalCloth": {
+      "name_ru": "Неизвестный объект",
+      "kind": "unknown",
+      "basis": null
+    },
+    "SarynPrimeExtrasDeco": {
+      "name_ru": "Декорация",
+      "kind": "category",
+      "basis": "Decoration"
+    },
+    "SarynPrimeExtrasLShoulderPadTentaclesSkeletalCloth": {
+      "name_ru": "Неизвестный объект",
+      "kind": "unknown",
+      "basis": null
+    },
+    "SarynPrimeExtrasRShoulderPadTentaclesSkeletalCloth": {
+      "name_ru": "Неизвестный объект",
+      "kind": "unknown",
+      "basis": null
+    },
+    "SarynPrimeHelmetDeco": {
+      "name_ru": "Декорация",
+      "kind": "category",
+      "basis": "Decoration"
+    },
+    "SarynPrimeHelmetWormSkeletalCloth": {
+      "name_ru": "Неизвестный объект",
+      "kind": "unknown",
+      "basis": null
+    },
+    "ScriptTrigger": {
+      "name_ru": "Скриптовый триггер",
+      "kind": "description",
+      "basis": "ScriptTrigger"
+    },
+    "SentAmpSet1BarrelAttachmentA": {
+      "name_ru": "Элемент оружия",
+      "kind": "category",
+      "basis": "WeaponAttachmentEx"
+    },
+    "SentinelAvatar": {
+      "name_ru": "Страж",
+      "kind": "description",
+      "basis": "SentinelAvatar"
+    },
+    "SentinelFlare": {
+      "name_ru": "Блик",
+      "kind": "category",
+      "basis": "LensFlare"
+    },
+    "SentinelFullBody": {
+      "name_ru": "Область попадания",
+      "kind": "category",
+      "basis": "HitProxy"
+    },
+    "Sequencer": {
+      "name_ru": "Последовательность эффектов",
+      "kind": "description",
+      "basis": "Sequencer"
+    },
+    "ShipFlaresPreview": {
+      "name_ru": "Блик",
+      "kind": "category",
+      "basis": "LensFlare"
+    },
+    "ShotgunSpacemanAvatar": {
+      "name_ru": "Солдат с Детройном",
+      "kind": "inferred",
+      "basis": "ShotgunSpacemanAvatar"
+    },
+    "SimpleAnimationAction": {
+      "name_ru": "Контекстное действие",
+      "kind": "category",
+      "basis": "ContextAction"
+    },
+    "SimpleBlockingVolume": {
+      "name_ru": "Неизвестный объект",
+      "kind": "unknown",
+      "basis": null
+    },
+    "SkeletalClothEx": {
+      "name_ru": "Неизвестный объект",
+      "kind": "unknown",
+      "basis": null
+    },
+    "SmokeAboveFireAshPileC": {
+      "name_ru": "Эффект частиц",
+      "kind": "category",
+      "basis": "ParticleSys"
+    },
+    "SmokeAboveFireLarge": {
+      "name_ru": "Эффект частиц",
+      "kind": "category",
+      "basis": "ParticleSys"
+    },
+    "SnowAttach": {
+      "name_ru": "Создатель объектов",
+      "kind": "category",
+      "basis": "Spawner"
+    },
+    "SongFragmentMarkerInfo": {
+      "name_ru": "Маркер фрагмента песни",
+      "kind": "description",
+      "basis": "SongFragmentMarkerInfo"
+    },
+    "SongFragmentRings": {
+      "name_ru": "Эффект частиц",
+      "kind": "category",
+      "basis": "ParticleSys"
+    },
+    "SongFragmentScanDeco": {
+      "name_ru": "Декорация",
+      "kind": "category",
+      "basis": "Decoration"
+    },
+    "SongFragmentSpots": {
+      "name_ru": "Эффект частиц",
+      "kind": "category",
+      "basis": "ParticleSys"
+    },
+    "SoundSysVolume": {
+      "name_ru": "Звуковая область",
+      "kind": "description",
+      "basis": "SoundSysVolume"
+    },
+    "SpaceVacuumHelper": {
+      "name_ru": "Триггер",
+      "kind": "category",
+      "basis": "Trigger"
+    },
+    "SparkAndCoreSpawnerCorpus": {
+      "name_ru": "Создатель объектов",
+      "kind": "category",
+      "basis": "Spawner"
+    },
+    "SparksLight": {
+      "name_ru": "Источник света",
+      "kind": "category",
+      "basis": "Light"
+    },
+    "Spawner": {
+      "name_ru": "Создатель объектов",
+      "kind": "description",
+      "basis": "Spawner"
+    },
+    "SplineDraw": {
+      "name_ru": "Эффект",
+      "kind": "category",
+      "basis": "Effect"
+    },
+    "SquadLisetSmall": {
+      "name_ru": "Декорация",
+      "kind": "category",
+      "basis": "Decoration"
+    },
+    "StandDownAction": {
+      "name_ru": "Контекстное действие",
+      "kind": "category",
+      "basis": "ContextAction"
+    },
+    "StepDown": {
+      "name_ru": "Контекстное действие",
+      "kind": "category",
+      "basis": "ContextAction"
+    },
+    "StepUp": {
+      "name_ru": "Контекстное действие",
+      "kind": "category",
+      "basis": "ContextAction"
+    },
+    "StickyBombAttachment": {
+      "name_ru": "Элемент оружия",
+      "kind": "category",
+      "basis": "WeaponAttachmentEx"
+    },
+    "StreamingHint": {
+      "name_ru": "Неизвестный объект",
+      "kind": "unknown",
+      "basis": null
+    },
+    "SuperSpaceFlare": {
+      "name_ru": "Блик",
+      "kind": "category",
+      "basis": "LensFlare"
+    },
+    "SwordBlast": {
+      "name_ru": "Создатель объектов",
+      "kind": "category",
+      "basis": "Spawner"
+    },
+    "SwordBlastProj": {
+      "name_ru": "Эффект",
+      "kind": "category",
+      "basis": "Effect"
+    },
+    "SwordWeaponTrail": {
+      "name_ru": "Эффект",
+      "kind": "category",
+      "basis": "Effect"
+    },
+    "SyndicateDogTagRareLoopSeq": {
+      "name_ru": "Последовательность эффектов",
+      "kind": "category",
+      "basis": "Sequencer"
+    },
+    "SyndicateDogTagUncommonLoopSeq": {
+      "name_ru": "Последовательность эффектов",
+      "kind": "category",
+      "basis": "Sequencer"
+    },
+    "SyndicateObjectPickup": {
+      "name_ru": "Жетон синдиката",
+      "kind": "description",
+      "basis": "SyndicateObjectPickup"
+    },
+    "SyndicatePickupBeam": {
+      "name_ru": "Луч жетона синдиката",
+      "kind": "description",
+      "basis": "SyndicatePickupBeam"
+    },
+    "SyndicatePickupCommon": {
+      "name_ru": "Эффект частиц",
+      "kind": "category",
+      "basis": "ParticleSys"
+    },
+    "SyndicatePickupGlow": {
+      "name_ru": "Подсветка жетона синдиката",
+      "kind": "description",
+      "basis": "SyndicatePickupGlow"
+    },
+    "SyndicatePickupRare": {
+      "name_ru": "Эффект частиц",
+      "kind": "category",
+      "basis": "ParticleSys"
+    },
+    "SyndicatePickupRings": {
+      "name_ru": "Эффект жетона синдиката",
+      "kind": "description",
+      "basis": "SyndicatePickupRings"
+    },
+    "SyndicatePickupUncommon": {
+      "name_ru": "Эффект частиц",
+      "kind": "category",
+      "basis": "ParticleSys"
+    },
+    "TennoAvatar": {
+      "name_ru": "Варфрейм игрока",
+      "kind": "description",
+      "basis": "TennoAvatar"
+    },
+    "TennoFinisherAction": {
+      "name_ru": "Контекстное действие",
+      "kind": "category",
+      "basis": "ContextAction"
+    },
+    "TennoFullBodyRaycast": {
+      "name_ru": "Область попадания",
+      "kind": "category",
+      "basis": "HitProxy"
+    },
+    "TennoReplicantAllyAvatar": {
+      "name_ru": "NPC",
+      "kind": "category",
+      "basis": "LotusNpcAvatar"
+    },
+    "TennoReplicantAvatar": {
+      "name_ru": "NPC",
+      "kind": "category",
+      "basis": "LotusNpcAvatar"
+    },
+    "TennoScannerMover": {
+      "name_ru": "Движущийся объект",
+      "kind": "category",
+      "basis": "Mover"
+    },
+    "TennoVacuumHelper": {
+      "name_ru": "Триггер",
+      "kind": "category",
+      "basis": "Trigger"
+    },
+    "Terrain": {
+      "name_ru": "Поверхность уровня",
+      "kind": "description",
+      "basis": "Terrain"
+    },
+    "ThanoTechLongGunHWAttachment": {
+      "name_ru": "Элемент оружия",
+      "kind": "category",
+      "basis": "WeaponAttachmentEx"
+    },
+    "ThiefScriptTrigger": {
+      "name_ru": "Скриптовый триггер",
+      "kind": "category",
+      "basis": "ScriptTrigger"
+    },
+    "ThrusterJetDeco": {
+      "name_ru": "Декорация",
+      "kind": "category",
+      "basis": "Decoration"
+    },
+    "TnHackingDeviceAttachment": {
+      "name_ru": "Элемент оружия",
+      "kind": "category",
+      "basis": "WeaponAttachmentEx"
+    },
+    "TrailBlade035Distortion": {
+      "name_ru": "Эффект",
+      "kind": "category",
+      "basis": "Effect"
+    },
+    "TrailBlade035Prime": {
+      "name_ru": "Эффект",
+      "kind": "category",
+      "basis": "Effect"
+    },
+    "TrailBlade075Clean": {
+      "name_ru": "Эффект",
+      "kind": "category",
+      "basis": "Effect"
+    },
+    "TrailBlade075Distortion": {
+      "name_ru": "Эффект",
+      "kind": "category",
+      "basis": "Effect"
+    },
+    "TrailBlade075Prime": {
+      "name_ru": "Эффект",
+      "kind": "category",
+      "basis": "Effect"
+    },
+    "TrailRange10Clean": {
+      "name_ru": "Эффект",
+      "kind": "category",
+      "basis": "Effect"
+    },
+    "Trigger": {
+      "name_ru": "Триггер",
+      "kind": "description",
+      "basis": "Trigger"
+    },
+    "UltraRareLootCrateWaypoint": {
+      "name_ru": "Точка очень редкого контейнера",
+      "kind": "description",
+      "basis": "UltraRareLootCrateWaypoint"
+    },
+    "VaultDown": {
+      "name_ru": "Контекстное действие",
+      "kind": "category",
+      "basis": "ContextAction"
+    },
+    "VaultOver": {
+      "name_ru": "Контекстное действие",
+      "kind": "category",
+      "basis": "ContextAction"
+    },
+    "VoidTearWaypoint": {
+      "name_ru": "Путевая точка",
+      "kind": "category",
+      "basis": "Waypoint"
+    },
+    "VolumeEntity": {
+      "name_ru": "Область уровня",
+      "kind": "description",
+      "basis": "VolumeEntity"
+    },
+    "WallJumpAction": {
+      "name_ru": "Контекстное действие",
+      "kind": "category",
+      "basis": "ContextAction"
+    },
+    "WarframeHelmetDeco": {
+      "name_ru": "Декорация",
+      "kind": "category",
+      "basis": "Decoration"
+    },
+    "WaterSimInjectionTrigger": {
+      "name_ru": "Область уровня",
+      "kind": "category",
+      "basis": "VolumeEntity"
+    },
+    "WaterSimTrigger": {
+      "name_ru": "Триггер",
+      "kind": "category",
+      "basis": "Trigger"
+    },
+    "WaterSplashesPS": {
+      "name_ru": "Эффект частиц",
+      "kind": "category",
+      "basis": "ParticleSys"
+    },
+    "WaterVolumeTrigger": {
+      "name_ru": "Скриптовый триггер",
+      "kind": "category",
+      "basis": "ScriptTrigger"
+    },
+    "WaterVolumeTriggerDefaultSurface": {
+      "name_ru": "Скриптовый триггер",
+      "kind": "category",
+      "basis": "ScriptTrigger"
+    },
+    "WaterfallABasePS": {
+      "name_ru": "Эффект частиц",
+      "kind": "category",
+      "basis": "ParticleSys"
+    },
+    "WaterfallABaseSplashesPS": {
+      "name_ru": "Эффект частиц",
+      "kind": "category",
+      "basis": "ParticleSys"
+    },
+    "WaterfallBaseLrgSplashes": {
+      "name_ru": "Эффект частиц",
+      "kind": "category",
+      "basis": "ParticleSys"
+    },
+    "WaterfallBaseLrgSplashesA": {
+      "name_ru": "Эффект частиц",
+      "kind": "category",
+      "basis": "ParticleSys"
+    },
+    "Waypoint": {
+      "name_ru": "Путевая точка",
+      "kind": "description",
+      "basis": "Waypoint"
+    },
+    "WeaponAttachment": {
+      "name_ru": "Элемент оружия",
+      "kind": "description",
+      "basis": "WeaponAttachment"
+    },
+    "WeaponAttachmentEx": {
+      "name_ru": "Элемент оружия",
+      "kind": "description",
+      "basis": "WeaponAttachmentEx"
+    },
+    "WeaponPickUp": {
+      "name_ru": "Подбираемый предмет",
+      "kind": "category",
+      "basis": "LotusPickUp"
+    },
+    "WeaponTrail": {
+      "name_ru": "Эффект",
+      "kind": "category",
+      "basis": "Effect"
+    },
+    "WeatherVolume": {
+      "name_ru": "Область погоды",
+      "kind": "description",
+      "basis": "WeatherVolume"
+    },
+    "WyrmIdleSeq": {
+      "name_ru": "Последовательность эффектов",
+      "kind": "category",
+      "basis": "Sequencer"
+    },
+    "Zone": {
+      "name_ru": "Зона уровня",
+      "kind": "description",
+      "basis": "Zone"
+    },
+    "ZoneAttribs": {
+      "name_ru": "Параметры зоны",
+      "kind": "description",
+      "basis": "ZoneAttribs"
+    }
+  }
+}
