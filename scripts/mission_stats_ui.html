@@ -1,0 +1,503 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Warframe — Статистика ресурсов с миссий</title>
+<style>
+  :root {
+    --bg: #0b0e14;
+    --surface: #121722;
+    --surface-2: #182030;
+    --border: #253047;
+    --text: #e6ecf5;
+    --muted: #8b9bb4;
+    --gold: #d4af37;
+    --gold-dim: rgba(212, 175, 55, 0.16);
+    --cyan: #38bdf8;
+    --green: #34d399;
+    --red: #f87171;
+    --purple: #c084fc;
+    --amber: #fbbf24;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--text);
+    font: 14px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    font-variant-numeric: tabular-nums;
+  }
+  .wrap { max-width: 1360px; margin: 0 auto; padding: 20px 24px 48px; }
+  header {
+    display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
+    gap: 14px; padding-bottom: 18px; border-bottom: 1px solid var(--border);
+  }
+  .brand { display: flex; align-items: center; gap: 12px; }
+  .brand h1 { margin: 0; font-size: 20px; font-weight: 700; letter-spacing: 0.3px; }
+  .brand .tag {
+    font-size: 11px; text-transform: uppercase; letter-spacing: 1px;
+    padding: 3px 8px; border-radius: 4px; background: var(--gold-dim); color: var(--gold);
+    border: 1px solid rgba(212, 175, 55, 0.35);
+  }
+  .status-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+  .pill {
+    display: inline-flex; align-items: center; gap: 7px; padding: 6px 11px;
+    border-radius: 999px; background: var(--surface); border: 1px solid var(--border);
+    font-size: 12px; color: var(--muted);
+  }
+  .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--red); }
+  .dot.ok { background: var(--green); box-shadow: 0 0 8px rgba(52, 211, 153, 0.6); }
+  .dot.run { background: var(--amber); box-shadow: 0 0 8px rgba(251, 191, 36, 0.7); }
+  .inv-bar {
+    display: flex; flex-wrap: wrap; gap: 16px; margin-top: 14px; padding: 10px 14px;
+    background: var(--surface); border: 1px solid var(--border); border-radius: 10px;
+    font-size: 13px; color: var(--muted); align-items: center; justify-content: space-between;
+  }
+  .inv-vals { display: flex; flex-wrap: wrap; gap: 20px; }
+  .inv-vals strong { color: var(--text); font-weight: 600; }
+  .inv-vals .c-gold { color: var(--gold); }
+  .inv-vals .c-cyan { color: var(--cyan); }
+  .actions { display: flex; gap: 8px; flex-wrap: wrap; }
+  button, select, input {
+    font: inherit; color: var(--text); background: var(--surface-2);
+    border: 1px solid var(--border); border-radius: 7px; padding: 7px 12px;
+  }
+  button { cursor: pointer; transition: border-color .15s, background .15s; }
+  button:hover { border-color: var(--gold); }
+  button.primary { background: var(--gold-dim); border-color: rgba(212, 175, 55, 0.5); color: var(--gold); font-weight: 600; }
+  button.primary:hover { background: rgba(212, 175, 55, 0.25); }
+  button.ghost { background: transparent; padding: 4px 8px; font-size: 12px; color: var(--muted); }
+  button.ghost:hover { color: var(--red); border-color: var(--red); }
+  .toast {
+    margin-top: 10px; padding: 9px 14px; border-radius: 8px; font-size: 13px;
+    background: var(--surface-2); border-left: 3px solid var(--gold); display: none;
+  }
+  .kpis {
+    display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+    gap: 12px; margin-top: 18px;
+  }
+  .kpi {
+    background: var(--surface); border: 1px solid var(--border); border-radius: 10px;
+    padding: 14px 16px;
+  }
+  .kpi .label { font-size: 12px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.5px; }
+  .kpi .val { font-size: 24px; font-weight: 700; margin-top: 4px; }
+  .kpi .sub { font-size: 12px; color: var(--muted); margin-top: 2px; }
+  .toolbar {
+    display: flex; flex-wrap: wrap; gap: 10px; align-items: center; justify-content: space-between;
+    margin-top: 22px; padding: 12px 14px; background: var(--surface);
+    border: 1px solid var(--border); border-radius: 10px;
+  }
+  .filters { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+  .tabs { display: flex; flex-wrap: wrap; gap: 6px; }
+  .tab {
+    padding: 6px 11px; border-radius: 6px; font-size: 12px; background: transparent;
+    border: 1px solid var(--border); color: var(--muted);
+  }
+  .tab.active { background: var(--gold-dim); border-color: var(--gold); color: var(--gold); font-weight: 600; }
+  .grid {
+    display: grid; grid-template-columns: 1.15fr 1fr; gap: 18px; margin-top: 18px;
+  }
+  @media (max-width: 1020px) { .grid { grid-template-columns: 1fr; } }
+  .panel {
+    background: var(--surface); border: 1px solid var(--border); border-radius: 10px;
+    overflow: hidden; display: flex; flex-direction: column;
+  }
+  .panel-head {
+    display: flex; justify-content: space-between; align-items: center;
+    padding: 13px 16px; border-bottom: 1px solid var(--border);
+  }
+  .panel-head h2 { margin: 0; font-size: 15px; font-weight: 600; }
+  .panel-head span { font-size: 12px; color: var(--muted); }
+  .table-wrap { overflow-x: auto; max-height: 620px; overflow-y: auto; }
+  table { width: 100%; border-collapse: collapse; font-size: 13px; }
+  th, td { padding: 9px 12px; text-align: left; border-bottom: 1px solid rgba(37, 48, 71, 0.6); }
+  th {
+    position: sticky; top: 0; background: var(--surface-2); color: var(--muted);
+    font-size: 11px; text-transform: uppercase; letter-spacing: 0.5px; cursor: pointer;
+    user-select: none;
+  }
+  th.num, td.num { text-align: right; }
+  tr:hover td { background: rgba(255, 255, 255, 0.02); }
+  .bar-cell { position: relative; }
+  .bar {
+    height: 4px; border-radius: 2px; background: var(--gold); opacity: 0.7; margin-top: 4px;
+  }
+  .badge {
+    display: inline-block; padding: 2px 7px; border-radius: 4px; font-size: 11px; font-weight: 600;
+  }
+  .b-resource { background: rgba(56, 189, 248, 0.14); color: var(--cyan); }
+  .b-relic { background: rgba(212, 175, 55, 0.16); color: var(--gold); }
+  .b-mod { background: rgba(192, 132, 252, 0.16); color: var(--purple); }
+  .b-blueprint { background: rgba(52, 211, 153, 0.14); color: var(--green); }
+  .b-ayatan { background: rgba(251, 191, 36, 0.16); color: var(--amber); }
+  .b-other, .b-consumable, .b-railjack { background: rgba(139, 155, 180, 0.14); color: var(--muted); }
+  .b-succeeded { background: rgba(52, 211, 153, 0.14); color: var(--green); }
+  .b-failed, .b-aborted { background: rgba(248, 113, 113, 0.16); color: var(--red); }
+  .b-snapshot { background: rgba(56, 189, 248, 0.14); color: var(--cyan); }
+  .chips { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 4px; }
+  .chip {
+    font-size: 11px; padding: 2px 7px; border-radius: 4px;
+    background: var(--surface-2); border: 1px solid var(--border); color: var(--text);
+  }
+  .chip.neg { color: var(--red); border-color: rgba(248, 113, 113, 0.35); }
+  .chip.muted { color: var(--muted); }
+  .empty { padding: 36px 20px; text-align: center; color: var(--muted); }
+  label.chk { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; color: var(--muted); cursor: pointer; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <div class="brand">
+      <h1>Warframe Mission Loot</h1>
+      <span class="tag">Read-Only</span>
+    </div>
+    <div class="status-bar">
+      <div class="pill"><span class="dot" id="dot-wf"></span><span id="lbl-wf">Поиск Warframe...</span></div>
+      <div class="pill"><span class="dot" id="dot-ee"></span><span id="lbl-ee">EE.log</span></div>
+      <div class="pill" id="pill-active" style="display:none"><span class="dot run"></span><span id="lbl-active"></span></div>
+    </div>
+  </header>
+
+  <div class="inv-bar">
+    <div class="inv-vals" id="inv-vals">
+      <span>Инвентарь: <strong>ожидание снимка...</strong></span>
+    </div>
+    <div class="actions">
+      <button class="primary" id="btn-snap">Снимок сейчас</button>
+      <button id="btn-csv">Экспорт CSV</button>
+    </div>
+  </div>
+  <div class="toast" id="toast"></div>
+
+  <section class="kpis">
+    <div class="kpi"><div class="label">Миссий</div><div class="val" id="k-missions">0</div><div class="sub" id="k-missions-sub">—</div></div>
+    <div class="kpi"><div class="label">Время в миссиях</div><div class="val" id="k-time">0м</div><div class="sub" id="k-time-sub">ср. —</div></div>
+    <div class="kpi"><div class="label">Кредиты</div><div class="val" id="k-credits" style="color:var(--gold)">0</div><div class="sub" id="k-credits-sub">0 / ч</div></div>
+    <div class="kpi"><div class="label">Эндо</div><div class="val" id="k-endo" style="color:var(--cyan)">0</div><div class="sub" id="k-endo-sub">0 / ч</div></div>
+    <div class="kpi"><div class="label">Получено предметов</div><div class="val" id="k-items">0</div><div class="sub" id="k-items-sub">0 уникальных</div></div>
+  </section>
+
+  <div class="toolbar">
+    <div class="filters">
+      <select id="f-mission"><option value="">Все миссии</option></select>
+      <select id="f-range">
+        <option value="all">За всё время</option>
+        <option value="today">Сегодня</option>
+        <option value="24h">24 часа</option>
+        <option value="7d">7 дней</option>
+      </select>
+      <input id="f-search" type="search" placeholder="Поиск ресурса / мода / реликвии..." style="min-width:240px">
+      <label class="chk"><input type="checkbox" id="f-tracked"> Только с трекингом ресурсов</label>
+    </div>
+    <div class="tabs" id="cat-tabs">
+      <button class="tab active" data-cat="all">Все</button>
+      <button class="tab" data-cat="resource">Ресурсы</button>
+      <button class="tab" data-cat="relic">Реликвии</button>
+      <button class="tab" data-cat="mod">Моды</button>
+      <button class="tab" data-cat="blueprint">Чертежи</button>
+      <button class="tab" data-cat="ayatan">Аятан</button>
+    </div>
+  </div>
+
+  <div class="grid">
+    <div class="panel">
+      <div class="panel-head">
+        <h2>Собранные ресурсы и награды</h2>
+        <span id="res-count">0 позиций</span>
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th data-sort="name">Ресурс</th>
+              <th data-sort="category">Тип</th>
+              <th class="num" data-sort="total">Всего</th>
+              <th class="num" data-sort="per_mission">/ миссия</th>
+              <th class="num" data-sort="per_hour">/ час</th>
+            </tr>
+          </thead>
+          <tbody id="res-body"></tbody>
+        </table>
+      </div>
+    </div>
+
+    <div class="panel">
+      <div class="panel-head">
+        <h2>История миссий</h2>
+        <span id="hist-count">0 записей</span>
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Миссия</th>
+              <th class="num">Время</th>
+              <th class="num">Кредиты / Эндо</th>
+              <th></th>
+            </tr>
+          </thead>
+          <tbody id="hist-body"></tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+</div>
+
+<script>
+const state = {
+  data: null,
+  cat: "all",
+  sortKey: "total",
+  sortDir: -1,
+};
+
+const CAT_LABELS = {
+  resource: "Ресурс",
+  relic: "Реликвия",
+  mod: "Мод",
+  blueprint: "Чертёж",
+  ayatan: "Аятан",
+  consumable: "Расходник",
+  railjack: "Рэйлджек",
+  other: "Прочее",
+};
+
+const fmt = n => Number(n || 0).toLocaleString("ru-RU");
+const fmtDur = s => {
+  s = Math.round(Number(s || 0));
+  if (s < 60) return `${s}с`;
+  const m = Math.floor(s / 60), r = s % 60;
+  if (m < 60) return `${m}м ${r}с`;
+  const h = Math.floor(m / 60);
+  return `${h}ч ${m % 60}м`;
+};
+const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({ "&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;" }[c]));
+
+function showToast(msg) {
+  const el = document.getElementById("toast");
+  el.textContent = msg;
+  el.style.display = "block";
+  clearTimeout(showToast._t);
+  showToast._t = setTimeout(() => { el.style.display = "none"; }, 4500);
+}
+
+async function fetchStats() {
+  const mission = document.getElementById("f-mission").value;
+  const range = document.getElementById("f-range").value;
+  const tracked = document.getElementById("f-tracked").checked ? "1" : "0";
+  const qs = new URLSearchParams({ mission, range, tracked_only: tracked });
+  try {
+    const res = await fetch(`/api/stats?${qs}`);
+    if (!res.ok) return;
+    state.data = await res.json();
+    render();
+  } catch (_) {}
+}
+
+function render() {
+  const d = state.data;
+  if (!d) return;
+  const st = d.status || {};
+  const sum = d.summary || {};
+
+  // Status pills
+  const dotWf = document.getElementById("dot-wf");
+  dotWf.className = "dot" + (st.attached ? " ok" : "");
+  document.getElementById("lbl-wf").textContent = st.attached ? `Warframe PID ${st.pid}` : "Warframe не запущен";
+
+  const dotEe = document.getElementById("dot-ee");
+  dotEe.className = "dot" + (st.ee_log_ok ? " ok" : "");
+  document.getElementById("lbl-ee").textContent = st.ee_log_ok ? "EE.log активен" : "EE.log не найден";
+
+  const pillAct = document.getElementById("pill-active");
+  if (st.active_mission) {
+    pillAct.style.display = "inline-flex";
+    document.getElementById("lbl-active").textContent = `В миссии: ${st.active_mission.name} (${fmtDur(st.active_mission.elapsed_s)})`;
+  } else {
+    pillAct.style.display = "none";
+  }
+
+  // Current inventory
+  const inv = st.current_inventory;
+  document.getElementById("inv-vals").innerHTML = inv
+    ? `<span>Кредиты: <strong class="c-gold">${fmt(inv.credits)}</strong></span>
+       <span>Эндо: <strong class="c-cyan">${fmt(inv.endo)}</strong></span>
+       <span>Платина: <strong>${fmt(inv.platinum)}</strong></span>
+       <span>Позиций в инвентаре: <strong>${fmt(inv.unique_items)}</strong></span>`
+    : `<span>Инвентарь: <strong>${esc(st.last_error || "ожидание Warframe.x64.exe...")}</strong></span>`;
+
+  // Mission filter options (preserve selection)
+  const sel = document.getElementById("f-mission");
+  const prevVal = sel.value;
+  const names = d.mission_names || [];
+  sel.innerHTML = `<option value="">Все миссии (${names.length})</option>` +
+    names.map(n => `<option value="${esc(n)}">${esc(n)}</option>`).join("");
+  if (names.includes(prevVal)) sel.value = prevVal;
+
+  // KPIs
+  document.getElementById("k-missions").textContent = fmt(sum.total_missions);
+  document.getElementById("k-missions-sub").textContent =
+    `${fmt(sum.succeeded)} успешных · ${fmt(sum.tracked_missions)} с ресурсами`;
+  document.getElementById("k-time").textContent = fmtDur(sum.total_duration_s);
+  document.getElementById("k-time-sub").textContent = `ср. ${fmtDur(sum.avg_duration_s)} / миссия`;
+  document.getElementById("k-credits").textContent = fmt(sum.total_credits);
+  document.getElementById("k-credits-sub").textContent = `${fmt(sum.credits_per_hour)} / ч`;
+  document.getElementById("k-endo").textContent = fmt(sum.total_endo);
+  document.getElementById("k-endo-sub").textContent = `${fmt(sum.endo_per_hour)} / ч`;
+  document.getElementById("k-items").textContent = fmt(sum.total_item_drops);
+  document.getElementById("k-items-sub").textContent = `${fmt(sum.unique_items)} уникальных`;
+
+  renderResources(d.resources || []);
+  renderHistory(d.missions || []);
+}
+
+function renderResources(list) {
+  const q = document.getElementById("f-search").value.trim().toLowerCase();
+  let rows = list.filter(r =>
+    (state.cat === "all" || r.category === state.cat) &&
+    (!q || r.name.toLowerCase().includes(q) || r.item_type.toLowerCase().includes(q))
+  );
+  rows.sort((a, b) => {
+    const k = state.sortKey;
+    const av = a[k], bv = b[k];
+    if (typeof av === "string") return av.localeCompare(bv) * state.sortDir;
+    return (av - bv) * state.sortDir;
+  });
+
+  document.getElementById("res-count").textContent = `${rows.length} позиций`;
+  const tbody = document.getElementById("res-body");
+  if (!rows.length) {
+    tbody.innerHTML = `<tr><td colspan="5" class="empty">Пока нет собранных ресурсов. Пройди миссию или нажми «Снимок сейчас».</td></tr>`;
+    return;
+  }
+  const maxTotal = Math.max(...rows.map(r => r.total), 1);
+  tbody.innerHTML = rows.map(r => {
+    const pct = Math.max(2, Math.round((r.total / maxTotal) * 100));
+    const catCls = `b-${r.category}`;
+    return `<tr>
+      <td class="bar-cell" title="${esc(r.item_type)}">
+        <div><strong>${esc(r.name)}</strong></div>
+        <div class="bar" style="width:${pct}%"></div>
+      </td>
+      <td><span class="badge ${catCls}">${esc(CAT_LABELS[r.category] || r.category)}</span></td>
+      <td class="num"><strong>+${fmt(r.total)}</strong></td>
+      <td class="num">${fmt(r.per_mission)}</td>
+      <td class="num">${fmt(r.per_hour)}</td>
+    </tr>`;
+  }).join("");
+}
+
+function renderHistory(missions) {
+  document.getElementById("hist-count").textContent = `${missions.length} записей`;
+  const tbody = document.getElementById("hist-body");
+  if (!missions.length) {
+    tbody.innerHTML = `<tr><td colspan="4" class="empty">История миссий пуста.</td></tr>`;
+    return;
+  }
+  tbody.innerHTML = missions.map(m => {
+    const dt = m.iso_time ? m.iso_time.replace("T", " ").slice(0, 19) : "";
+    const items = (m.items || []).filter(i => i.delta !== 0);
+    let chipsHtml = "";
+    if (items.length) {
+      chipsHtml = `<div class="chips">` + items.slice(0, 12).map(i => {
+        const sign = i.delta > 0 ? "+" : "";
+        return `<span class="chip ${i.delta < 0 ? "neg" : ""}" title="${esc(i.item_type)}">${sign}${fmt(i.delta)} ${esc(i.name)}</span>`;
+      }).join("") + (items.length > 12 ? `<span class="chip muted">+${items.length - 12} ещё</span>` : "") + `</div>`;
+    } else if (!m.resources_tracked) {
+      chipsHtml = `<div class="chips"><span class="chip muted">из EE.log (до запуска трекера)</span></div>`;
+    }
+    return `<tr>
+      <td>
+        <div>
+          <strong>${esc(m.mission)}</strong>
+          <span class="badge b-${esc(m.result || "succeeded")}">${esc(m.result || "ok")}</span>
+          ${m.node ? `<span style="color:var(--muted);font-size:11px">${esc(m.node)}</span>` : ""}
+        </div>
+        <div style="color:var(--muted);font-size:11px">${esc(dt)}</div>
+        ${chipsHtml}
+      </td>
+      <td class="num">${fmtDur(m.duration_s)}</td>
+      <td class="num">
+        <div style="color:var(--gold)">${m.credits ? (m.credits > 0 ? "+" : "") + fmt(m.credits) : "—"}</div>
+        ${m.endo ? `<div style="color:var(--cyan);font-size:12px">+${fmt(m.endo)} Endo</div>` : ""}
+      </td>
+      <td class="num"><button class="ghost" onclick="deleteMission('${esc(m.id)}')" title="Удалить запись">×</button></td>
+    </tr>`;
+  }).join("");
+}
+
+async function deleteMission(id) {
+  const res = await fetch(`/api/missions/${encodeURIComponent(id)}`, { method: "DELETE" });
+  if (res.ok) fetchStats();
+}
+
+document.getElementById("btn-snap").addEventListener("click", async () => {
+  const btn = document.getElementById("btn-snap");
+  btn.disabled = true;
+  try {
+    const res = await fetch("/api/snapshot", { method: "POST" });
+    const data = await res.json();
+    if (!data.ok) {
+      showToast(`Ошибка: ${data.error || "не удалось прочитать инвентарь"}`);
+    } else if (data.baseline_set) {
+      showToast("Базовый снимок инвентаря зафиксирован.");
+    } else if (!data.changed) {
+      showToast("Изменений в инвентаре с прошлого снимка нет.");
+    } else {
+      const n = (data.record.items || []).length;
+      showToast(`Записано: ${fmt(data.record.credits)} кр., ${fmt(data.record.endo)} эндо, ${n} поз.`);
+    }
+    await fetchStats();
+  } finally {
+    btn.disabled = false;
+  }
+});
+
+document.getElementById("btn-csv").addEventListener("click", () => {
+  const rows = (state.data && state.data.resources) || [];
+  if (!rows.length) { showToast("Нет данных для экспорта."); return; }
+  const lines = ["name,category,item_type,total,per_mission,per_hour,missions_dropped"];
+  for (const r of rows) {
+    lines.push([r.name, r.category, r.item_type, r.total, r.per_mission, r.per_hour, r.missions_dropped]
+      .map(v => `"${String(v).replace(/"/g, '""')}"`).join(","));
+  }
+  const blob = new Blob(["\uFEFF" + lines.join("\n")], { type: "text/csv;charset=utf-8" });
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob);
+  a.download = `warframe_resources_${new Date().toISOString().slice(0, 10)}.csv`;
+  a.click();
+});
+
+document.querySelectorAll("#cat-tabs .tab").forEach(btn => {
+  btn.addEventListener("click", () => {
+    document.querySelectorAll("#cat-tabs .tab").forEach(b => b.classList.remove("active"));
+    btn.classList.add("active");
+    state.cat = btn.dataset.cat;
+    if (state.data) renderResources(state.data.resources || []);
+  });
+});
+
+document.querySelectorAll("th[data-sort]").forEach(th => {
+  th.addEventListener("click", () => {
+    const k = th.dataset.sort;
+    if (state.sortKey === k) state.sortDir *= -1;
+    else { state.sortKey = k; state.sortDir = k === "name" ? 1 : -1; }
+    if (state.data) renderResources(state.data.resources || []);
+  });
+});
+
+["f-mission", "f-range", "f-tracked"].forEach(id =>
+  document.getElementById(id).addEventListener("change", fetchStats)
+);
+document.getElementById("f-search").addEventListener("input", () => {
+  if (state.data) renderResources(state.data.resources || []);
+});
+
+fetchStats();
+setInterval(fetchStats, 3000);
+</script>
+</body>
+</html>

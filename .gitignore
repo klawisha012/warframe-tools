@@ -1,3 +1,24 @@
+# Ephemeral graphify runtime state (keep graph.json, GRAPH_REPORT.md, manifest.json)
+graphify-out/.cache/
+graphify-out/cache/
+graphify-out/.rebuild.lock
+graphify-out/.pending_changes
+graphify-out/.watch.pid
+graphify-out/watch.log*
+graphify-out/.graphify_python
+graphify-out/.graphify_build_state.json
+graphify-out/.graphify_labels.pending.json
+graphify-out/.graphify_detect.json
+graphify-out/.graphify_ast.json
+graphify-out/.graphify_semantic.json
+graphify-out/.html_stale
+graphify-out/needs_update
+graphify-out/graph.html
+graphify-out/GRAPH_TREE.html
+
+# Ephemeral agent runtime state
+.agents/.cache/
+
 # Rust build artifacts
 target/
 target-fixed/
@@ -12,3 +33,7 @@ __pycache__/
 # OS / Editor
 .DS_Store
 Thumbs.db
+
+# Runtime mission loot stats
+mission_stats.jsonl
+mission_stats.jsonl.tmp

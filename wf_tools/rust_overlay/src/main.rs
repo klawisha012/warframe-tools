@@ -13,7 +13,13 @@ mod router;
 mod aim;
 mod geometry;
 mod presets;
+mod scenarios;
 mod walk;
+mod dev_proto;
+mod dev_api;
+mod scene;
+mod cache;
+mod walk_core;
 
 #[link(name = "winmm")]
 extern "system" { fn timeBeginPeriod(ms: u32) -> u32; }
@@ -32,9 +38,11 @@ extern "system" {
     fn GetWindowThreadProcessId(window: isize, pid: *mut u32) -> u32;
     fn GetWindowLongPtrW(window: isize, index: i32) -> isize;
     fn SetWindowLongPtrW(window: isize, index: i32, value: isize) -> isize;
+    fn SetWindowPos(window: isize, after: isize, x: i32, y: i32, cx: i32, cy: i32, flags: u32) -> i32;
     fn SetLayeredWindowAttributes(window: isize, color: u32, alpha: u8, flags: u32) -> i32;
     fn ShowWindow(window: isize, cmd: i32) -> i32;
     fn IsIconic(window: isize) -> i32;
+    fn IsWindowVisible(window: isize) -> i32;
     fn PostMessageW(window: isize, msg: u32, w: usize, l: isize) -> i32;
 }
 
@@ -65,6 +73,7 @@ fn spawn_hotkeys() {
 // WGL alpha composition is driver-dependent on Windows. A color-keyed layered
 // window also makes an opaque black framebuffer transparent. Configure it
 // before showing the child so a failed setup cannot cover the user's screen.
+// Returns true when the overlay is configured and still hidden (needs Visible(true) once).
 fn configure_overlay_window() -> bool {
     let title: Vec<u16> = format!("Warframe overlay {}", std::process::id())
         .encode_utf16().chain(Some(0)).collect();
@@ -75,11 +84,22 @@ fn configure_overlay_window() -> bool {
             return false;
         }
         const GWL_EXSTYLE: i32 = -20;
-        const WS_EX_LAYERED: isize = 0x00080000;
-        const WS_EX_TRANSPARENT: isize = 0x00000020;
+        const WS_EX_LAYERED: isize = 0x0008_0000;
+        const WS_EX_TRANSPARENT: isize = 0x0000_0020;
+        const WS_EX_TOOLWINDOW: isize = 0x0000_0080;
+        const WS_EX_NOACTIVATE: isize = 0x0800_0000;
+        const REQUIRED: isize = WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE;
+        const SWP_FLAGS: u32 = 0x0001 | 0x0002 | 0x0004 | 0x0010 | 0x0020; // NOSIZE|NOMOVE|NOZORDER|NOACTIVATE|FRAMECHANGED
         let style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
-        SetWindowLongPtrW(hwnd, GWL_EXSTYLE, style | WS_EX_LAYERED | WS_EX_TRANSPARENT);
-        SetLayeredWindowAttributes(hwnd, 0, 0, 1) != 0
+        if (style & REQUIRED) != REQUIRED {
+            SetWindowLongPtrW(hwnd, GWL_EXSTYLE, style | REQUIRED);
+            // Flush cached ex-style so Windows applies click-through/no-activate immediately.
+            SetWindowPos(hwnd, 0, 0, 0, 0, 0, SWP_FLAGS);
+            if SetLayeredWindowAttributes(hwnd, 0, 0, 1) == 0 {
+                return false;
+            }
+        }
+        IsWindowVisible(hwnd) == 0
     }
 }
 
@@ -105,7 +125,7 @@ fn rarity(name: &str) -> Rarity {
 #[derive(Clone)]
 struct Name { name_ru: String, kind: String }
 #[derive(Clone)]
-struct Object { pos: [f32; 3], kind: String, hierarchy: Vec<String>, categories: Vec<String>, projected: Option<[f32; 2]>, distance: f32, rarity: Rarity, head: Option<[f32; 3]> }
+struct Object { pos: [f32; 3], kind: String, hierarchy: Vec<String>, categories: Vec<String>, projected: Option<[f32; 2]>, distance: f32, rarity: Rarity, head: Option<[f32; 3]>, service: bool }
 #[derive(Clone)]
 /// `objects` — то, что читается каждый тик (выбранное, враги, категории); `catalog` — все сущности снимка (раз в секунду).
 struct Snapshot { pid: u32, rect: [i32; 4], objects: Arc<Vec<Object>>, catalog: Arc<Vec<Object>>, names: Arc<HashMap<String, Name>>, partial: bool, hidden: bool, updated: Instant, camera: u64, avatar: u64, matrix: [f32; 16], player: [f32; 3] }
@@ -218,6 +238,21 @@ static CALIB: RwLock<Calib> = RwLock::new(Calib { ax: 173.0, ay: 117.0, scale: 2
 /// Область, которой миникарта ограничена на экране (x0, y0, x1, y1), в тех же пикселях.
 const MINIMAP_CLIP: [f32; 4] = [30.0, 36.0, 312.0, 200.0];
 
+/// Цвет участка маршрута по высоте: самый низ — зелёный, выше — жёлтый → оранжевый → красно-малиновый.
+fn height_color(y: f32, y_min: f32, span: f32) -> Color32 {
+    const STOPS: [[f32; 3]; 4] = [
+        [60.0, 230.0, 95.0],   // самый низ: зелёный
+        [245.0, 225.0, 65.0],  // средне-низкий: жёлтый
+        [255.0, 140.0, 45.0],  // средне-высокий: оранжевый
+        [245.0, 65.0, 95.0],   // самый верх: красный
+    ];
+    let t = ((y - y_min) / span).clamp(0.0, 1.0) * (STOPS.len() - 1) as f32;
+    let i = (t.floor() as usize).min(STOPS.len() - 2);
+    let f = t - i as f32;
+    let lerp = |k: usize| (STOPS[i][k] + (STOPS[i + 1][k] - STOPS[i][k]) * f).round() as u8;
+    Color32::from_rgb(lerp(0), lerp(1), lerp(2))
+}
+
 fn draw_minimap(p: &egui::Painter, rect: egui::Rect, matrix: &[f32; 16], player: [f32; 3], route: &router::Route,
                 nav: Option<&nav::Nav>, c: &Calib) {
     static LAST: std::sync::Mutex<Option<([f32; 2], [f32; 2])>> = std::sync::Mutex::new(None);
@@ -241,18 +276,53 @@ fn draw_minimap(p: &egui::Painter, rect: egui::Rect, matrix: &[f32; 16], player:
         }
         p.circle_stroke(anchor, 5.0, Stroke::new(1.5_f32, Color32::RED));
     }
-    let gold = Color32::from_rgb(255, 215, 120);
-    let sky = Color32::from_rgb(120, 200, 255);
+    let (mut y_min, mut y_max) = (player[1], player[1]);
+    for leg in &route.legs {
+        for q in &leg.pts { y_min = y_min.min(q[1]); y_max = y_max.max(q[1]); }
+    }
+    let span = (y_max - y_min).max(6.0);
     for (k, leg) in route.legs.iter().enumerate() {
-        let mut pts: Vec<Pos2> = leg.pts.iter().map(|&q| at(q)).collect();
-        // Маршрут считается 10 Гц от прошлой позиции: начало первого участка ставим на маркер игрока, чтобы не отставало.
-        if k == 0 && leg.pts.first().is_some_and(|s| (s[0] - player[0]).hypot(s[2] - player[2]) < 5.0) { pts[0] = anchor; }
-        // Ходьба сплошным золотым, прыжок или подъём по связи уровня голубым; одна ломаная на серию: стыки без щелей.
-        let mut i = 0;
-        for run in leg.jumps.chunk_by(|a, b| a == b) {
-            let Some(seg) = pts.get(i..=i + run.len()) else { break };
-            p.add(egui::Shape::line(seg.to_vec(), Stroke::new(1.8_f32, if run[0] { sky } else { gold })));
-            i += run.len();
+        let mut draw_pts: Vec<[f32; 3]> = leg.pts.clone();
+        let mut draw_jumps: Vec<bool> = leg.jumps.clone();
+        // На первом участке неизменного мирового маршрута обрезаем пройденный хвост по проекции игрока,
+        // не притягивая `pts[0]` к маркеру игрока сквозь стены (вращение карты остаётся 60+ Гц по `radar_basis`).
+        let mut offset_connector: Option<Pos2> = None;
+        if k == 0 && draw_pts.len() >= 2 {
+            if let Some((seg_i, _t, proj, dist_xz)) = router::project_on_leg(&draw_pts, player) {
+                if seg_i < draw_jumps.len() && !draw_jumps[seg_i] {
+                    let mut trimmed_pts = vec![proj];
+                    trimmed_pts.extend_from_slice(&draw_pts[seg_i + 1..]);
+                    let trimmed_jumps = draw_jumps[seg_i..].to_vec();
+                    draw_pts = trimmed_pts;
+                    draw_jumps = trimmed_jumps;
+                }
+                if dist_xz > 2.0 && dist_xz < 20.0 {
+                    offset_connector = Some(at(proj));
+                }
+            }
+        }
+        let pts: Vec<Pos2> = draw_pts.iter().map(|&q| at(q)).collect();
+        if let Some(proj_px) = offset_connector {
+            p.line_segment([anchor, proj_px], Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(200, 220, 255, 130)));
+        }
+        // Цвет каждого отрезка задаётся его средней высотой (самый низ — зелёный, выше — жёлтый → оранжевый → красный);
+        // прыжки и переходы по высоте рисуются чуть толще, а точки резкого подъёма/спуска (не лестницы) — жирной точкой.
+        for i in 0..draw_jumps.len() {
+            let (Some(&a), Some(&b)) = (pts.get(i), pts.get(i + 1)) else { break };
+            let mid_y = 0.5 * (draw_pts[i][1] + draw_pts[i + 1][1]);
+            let width: f32 = if draw_jumps[i] { 2.4 } else { 1.8 };
+            p.line_segment([a, b], Stroke::new(width, height_color(mid_y, y_min, span)));
+        }
+        for i in 0..draw_jumps.len() {
+            if !draw_jumps[i] { continue; }
+            let (Some(&a), Some(&wa), Some(&wb)) = (pts.get(i), draw_pts.get(i), draw_pts.get(i + 1)) else { continue };
+            let dy = wb[1] - wa[1];
+            if dy.abs() < 1.5 { continue; }
+            // Жирная точка в месте резкого подъёма (голубая) или спрыгивания (фиолетовая) с контрастным ободком.
+            let fill = if dy > 0.0 { Color32::from_rgb(70, 235, 255) } else { Color32::from_rgb(225, 110, 255) };
+            p.circle_filled(a, 5.2, Color32::from_rgb(15, 15, 20));
+            p.circle_filled(a, 3.8, fill);
+            p.circle_stroke(a, 4.4, Stroke::new(1.0_f32, Color32::WHITE));
         }
     }
     for (n, stop) in route.stops.iter().enumerate() {
@@ -266,12 +336,14 @@ fn draw_minimap(p: &egui::Painter, rect: egui::Rect, matrix: &[f32; 16], player:
     let mut unreachable = if route.unreachable > 0 { format!(" · недостижимо: {}", route.unreachable) } else { String::new() };
     if route.skipped > 0 { unreachable += &format!(" · не вошли: {}", route.skipped); }
     if route.crossings > 0 { unreachable += &format!(" · пересечений: {}", route.crossings); }
+    let mode_tag = match route.mode { router::RouteMode::Static => "[S]", router::RouteMode::Dynamic => "[D]" };
     let text = if !route.navmesh { "навмеш недоступен".to_owned() }
         else if route.player_off_mesh { "игрок вне навмеша".to_owned() }
         else if route.stops.is_empty() { format!("нет достижимых объектов{unreachable}") }
         else {
             let jumps = if route.jumps > 0 { format!(" · прыжков: {}", route.jumps) } else { String::new() };
-            format!("{}: {} · до 1-й {:.0} м · всего {:.0} м{jumps}{unreachable}", if route.objective { "К цели миссии" } else { "Маршрут" }, route.stops.len(), route.cum.first().copied().unwrap_or(0.0), route.total)
+            let title = route.label.unwrap_or(if route.objective { "К цели миссии" } else { "Маршрут" });
+            format!("{mode_tag} {title}: {} · до 1-й {:.0} м · всего {:.0} м{jumps}{unreachable}", route.stops.len(), route.cum.first().copied().unwrap_or(0.0), route.total)
         };
     p.ctx().layer_painter(egui::LayerId::background()).text(label_at, egui::Align2::LEFT_TOP, text, egui::FontId::proportional(13.0), Color32::WHITE);
 }
@@ -279,7 +351,7 @@ fn draw_minimap(p: &egui::Painter, rect: egui::Rect, matrix: &[f32; 16], player:
 struct App {
     shared: Arc<RwLock<Shared>>, exact: HashSet<String>, hierarchy: HashSet<String>,
     categories: HashSet<String>,
-    rarity: [bool; 4], query: String, hierarchy_mode: bool, radar: bool, calib: Calib, tab: Tab,
+    rarity: [bool; 4], query: String, hierarchy_mode: bool, hide_service: bool, radar: bool, calib: Calib, tab: Tab,
     presets: Vec<presets::Preset>, preset_name: String, preset_status: String,
 }
 
@@ -297,12 +369,13 @@ impl App {
         router::start(shared.clone());
         aim::start(shared.clone());
         walk::start(shared.clone());
+        dev_api::start(shared.clone());
         let hierarchy: HashSet<String> = ["SyndicateObjectPickup".to_owned()].into();
         // OVERLAY_SELECT=all предвыбирает все категории (удобно для проверки маршрута без кликов в GUI).
         let categories: HashSet<String> = if std::env::var("OVERLAY_SELECT").is_ok_and(|v| v == "all") {
             ["caches", "containers", "safes", "scan", "syndicate", "pickups", "interaction", "enemies"].map(String::from).into() } else { HashSet::new() };
         Self { shared, exact: HashSet::new(), hierarchy, categories,
-               rarity: [true; 4], query: String::new(), hierarchy_mode: true, radar: true, calib: Calib::from_env(), tab: Tab::Draw,
+               rarity: [true; 4], query: String::new(), hierarchy_mode: true, hide_service: true, radar: true, calib: Calib::from_env(), tab: Tab::Draw,
                presets: presets::load(), preset_name: String::new(), preset_status: String::new() }
     }
 }
@@ -333,9 +406,13 @@ impl App {
             for (i, name) in ["Обычная", "Необычная", "Редкая", "Неизвестна"].iter().enumerate() { ui.checkbox(&mut self.rarity[i], *name); }
         });
         ui.horizontal(|ui| { ui.label("Поиск:"); ui.text_edit_singleline(&mut self.query); });
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             ui.radio_value(&mut self.hierarchy_mode, true, "Иерархия");
             ui.radio_value(&mut self.hierarchy_mode, false, "Точный тип");
+            let service_count = snapshot.map_or(0, |s| s.catalog.iter().filter(|o|
+                self.rarity[o.rarity.index()] && o.service).count());
+            ui.checkbox(&mut self.hide_service, format!("Скрыть служебные ({service_count})"))
+                .on_hover_text("Убирает служебные и фоновые сущности движка (декорации, эффекты, триггеры, свет, маркеры, кат-сцены, хинты, спавнеры, игрока и спутников)");
             if ui.button("Убрать все выделенные").clicked() { self.exact.clear(); self.hierarchy.clear(); self.categories.clear(); }
         });
         let Some(snap) = snapshot else { return };
@@ -348,7 +425,7 @@ impl App {
         let mut counts = HashMap::<String, (usize, f32)>::new();
         const BASES: &[&str] = &["PickUp", "LotusPickUp", "WeaponPickUp", "SyndicateObjectPickup", "BaseDogTagPickup", "BaseDogTagPickupScript", "BaseMediumLootCrate"];
         for object in snap.catalog.iter() {
-            if !self.rarity[object.rarity.index()] { continue; }
+            if !self.rarity[object.rarity.index()] || (self.hide_service && object.service) { continue; }
             let mut add = |name: &String| { let e = counts.entry(name.clone()).or_insert((0, f32::INFINITY)); e.0 += 1; e.1 = e.1.min(object.distance); };
             if self.hierarchy_mode {
                 let names: HashSet<_> = object.hierarchy.iter().filter(|n| **n == object.kind || BASES.contains(&n.as_str())).collect();
@@ -414,7 +491,34 @@ impl App {
     /// Маршрут на миникарте игры и её калибровка.
     fn route_tab(&mut self, ui: &mut egui::Ui) {
         ui.checkbox(&mut self.radar, "Маршрут на миникарте игры");
-        ui.label("Маршрут строится от игрока до объектов, выбранных во вкладке «Отрисовка», и пересчитывается 10 раз в секунду.");
+        ui.label("Маршрут строится от игрока до объектов, выбранных во вкладке «Отрисовка», либо по активному сценарию миссии (10 Гц).");
+        {
+            let mut mode = *scenarios::MODE.lock().unwrap();
+            ui.horizontal(|ui| {
+                ui.label("Сценарий миссии:");
+                egui::ComboBox::from_id_salt("scenario_mode").selected_text(mode.title()).show_ui(ui, |ui| {
+                    ui.selectable_value(&mut mode, scenarios::Mode::Auto, "Авто")
+                        .on_hover_text("Если в «Отрисовке» выбраны объекты — ведёт к ним; иначе сам определяет Захват/Зачистку и переключает Захват → Зачистка");
+                    ui.selectable_value(&mut mode, scenarios::Mode::Manual(scenarios::ScenarioId::Capture), "Захват")
+                        .on_hover_text("Ведёт к цели захвата, затем к эвакуации; при смене плана миссии сам переключается на Зачистку");
+                    ui.selectable_value(&mut mode, scenarios::Mode::Manual(scenarios::ScenarioId::Exterminate), "Зачистка")
+                        .on_hover_text("Ведёт к ближайшему живому врагу (или маркеру зоны врагов), затем к эвакуации");
+                    ui.selectable_value(&mut mode, scenarios::Mode::Off, "Выкл")
+                        .on_hover_text("Сценарии выключены: маршрут только по выбранным объектам или общим маркерам цели");
+                });
+            });
+            *scenarios::MODE.lock().unwrap() = mode;
+            let st = scenarios::STATUS.lock().unwrap().clone();
+            if let Some(active) = st.active {
+                let text = match st.switched_from {
+                    Some(prev) if !st.phase.is_empty() => format!("Сценарий переключён: {} → {} ({})", prev.title(), active.title(), st.phase),
+                    Some(prev) => format!("Сценарий переключён: {} → {}", prev.title(), active.title()),
+                    None if !st.phase.is_empty() => format!("Активный сценарий: {}", st.phase),
+                    None => format!("Активный сценарий: {}", active.title()),
+                };
+                ui.weak(text);
+            }
+        }
         let mut full = router::FULL_CHAIN.load(std::sync::atomic::Ordering::Relaxed);
         ui.horizontal(|ui| {
             ui.label("Построение:");
@@ -430,7 +534,7 @@ impl App {
             ui.horizontal(|ui| { ui.checkbox(&mut w.on, "Автоход по маршруту"); hotkey(ui, "walkkey", &mut w.key); });
             ui.horizontal(|ui| {
                 ui.checkbox(&mut w.sprint, "Спринт (держит Shift)").on_hover_text("Нужна настройка игры по умолчанию: спринт удержанием");
-                ui.checkbox(&mut w.parkour, "Паркур").on_hover_text("Камера поворачивается по маршруту, рывки Ctrl+пробел на длинных прямых и к уступам");
+                ui.checkbox(&mut w.parkour, "Паркур").on_hover_text("Bullet Jump → Double Jump → Air Roll на чистых прямых, перекат в проёмах и обход препятствий по PhysX");
             });
         }
         ui.label("Персонаж идёт к первой остановке клавишами W/A/S/D относительно камеры. Без паркура мышь свободна; \
@@ -441,6 +545,8 @@ impl App {
                 ui.label(format!("Остановок {} · до первой {:.0} м · всего {:.0} м", r.stops.len(), r.cum.first().copied().unwrap_or(0.0), r.total));
             }
         }
+        let wst = walk::STATUS.lock().unwrap().clone();
+        if !wst.is_empty() { ui.weak(format!("Автоход: {wst}")); }
         ui.separator();
         ui.label("Калибровка миникарты:");
         ui.add(egui::Slider::new(&mut self.calib.ax, 0.0..=400.0).text("X якоря"));
@@ -470,6 +576,8 @@ fn aim_tab(ui: &mut egui::Ui) {
         ui.checkbox(&mut a.on, "Автонаведение на врагов");
         hotkey(ui, "aimkey", &mut a.key);
     });
+    ui.checkbox(&mut a.autofire, "Автострельба (ЛКМ при наведении на цель)")
+        .on_hover_text("Зажимает ЛКМ, пока автонаведение удерживает прицел на враге; отпускает при потере цели или фокуса");
     ui.checkbox(&mut a.visible_only, "Только видимые (в кадре, не за стенами и перекрытиями)");
     ui.add(egui::Slider::new(&mut a.dist, 2.0..=60.0).text("дистанция, м"));
     ui.add(egui::Slider::new(&mut a.gain, 0.05..=1.0).text("плавность (доля за тик)"));
@@ -482,9 +590,10 @@ fn aim_tab(ui: &mut egui::Ui) {
 
 impl eframe::App for App {
     fn clear_color(&self, _: &egui::Visuals) -> [f32; 4] { [0.0, 0.0, 0.0, 0.0] }
-    fn on_exit(&mut self, _: Option<&eframe::glow::Context>) { walk::release_all(); }
+    fn on_exit(&mut self, _: Option<&eframe::glow::Context>) { walk::release_all(); aim::release_all(); }
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         let (snapshot, error) = { let s = self.shared.read().unwrap(); (s.snapshot.clone(), s.error.clone()) };
+        if let Some(r) = dev_api::RADAR_CMD.lock().unwrap().take() { self.radar = r; }
         router::RADAR_ON.store(self.radar, std::sync::atomic::Ordering::Relaxed);
         *CALIB.write().unwrap() = self.calib;
         *router::SELECTION.lock().unwrap() = Some(router::Selection { exact: self.exact.clone(), hierarchy: self.hierarchy.clone(),
@@ -513,6 +622,7 @@ impl eframe::App for App {
             let viewport_id = egui::ViewportId::from_hash_of("overlay");
             let builder = egui::ViewportBuilder::default().with_title(format!("Warframe overlay {}", std::process::id())).with_decorations(false)
                 .with_transparent(true).with_always_on_top().with_mouse_passthrough(true).with_taskbar(false)
+                .with_active(false)
                 .with_visible(false)
                 .with_position(Pos2::new(snap.rect[0] as f32 / scale, snap.rect[1] as f32 / scale))
                 .with_inner_size(Vec2::new(snap.rect[2] as f32 / scale, snap.rect[3] as f32 / scale));
@@ -563,7 +673,26 @@ fn main() -> eframe::Result {
     unsafe { D3DKMTSetProcessSchedulingPriorityClass(GetCurrentProcess(), 5); }
     // eframe selects the shared OpenGL framebuffer from the root viewport's
     // transparency setting, including for transparent child viewports.
-    let options = eframe::NativeOptions { viewport: egui::ViewportBuilder::default().with_inner_size([620.0, 650.0]).with_transparent(true).with_always_on_top(), ..Default::default() };
+    let minimized = std::env::args().any(|a| a == "--minimized");
+    let mut vp = egui::ViewportBuilder::default().with_inner_size([620.0, 650.0]).with_transparent(true).with_always_on_top();
+    if minimized {
+        vp = vp.with_active(false);
+        std::thread::spawn(|| {
+            let title: Vec<u16> = "Warframe — объекты".encode_utf16().chain(Some(0)).collect();
+            for _ in 0..80 {
+                std::thread::sleep(Duration::from_millis(50));
+                unsafe {
+                    let hwnd = FindWindowW(std::ptr::null(), title.as_ptr());
+                    let mut pid = 0;
+                    if hwnd != 0 && GetWindowThreadProcessId(hwnd, &mut pid) != 0 && pid == std::process::id() {
+                        ShowWindow(hwnd, 7); // SW_SHOWMINNOACTIVE
+                        break;
+                    }
+                }
+            }
+        });
+    }
+    let options = eframe::NativeOptions { viewport: vp, ..Default::default() };
     spawn_hotkeys();
     eframe::run_native("Warframe — объекты", options, Box::new(|cc| Ok(Box::new(App::new(cc)))))
 }
@@ -574,7 +703,7 @@ mod tests {
     #[test] fn category_selection_respects_rarity_and_unions_with_manual_selection() {
         let obj = Object { pos: [0.0; 3], kind: "OrokinStorageLockerCache".into(), hierarchy: vec![],
             categories: vec!["caches".into(), "containers".into()], projected: None,
-            distance: 0.0, rarity: Rarity::Unknown, head: None };
+            distance: 0.0, rarity: Rarity::Unknown, head: None, service: false };
         let none = HashSet::new();
         let categories = ["caches".to_owned()].into();
         assert!(is_selected(&obj, &none, &none, &categories, &[true; 4]));
@@ -594,5 +723,14 @@ mod tests {
         assert_eq!(project(&m, &[0.,0.,0.]), Some([0.5,0.5]));
         let mut behind = m; behind[15] = -1.;
         assert_eq!(project(&behind, &[0.,0.,0.]), None);
+    }
+    #[test] fn height_color_goes_from_green_at_bottom_to_red_at_top() {
+        let low = height_color(0.0, 0.0, 12.0);
+        let mid = height_color(6.0, 0.0, 12.0);
+        let high = height_color(12.0, 0.0, 12.0);
+        assert!(low.g() > low.r() && low.g() > low.b(), "самый низ должен быть зелёным: {low:?}");
+        assert!(high.r() > high.g() && high.r() > high.b(), "самый верх должен быть красным: {high:?}");
+        assert_ne!(low, mid);
+        assert_ne!(mid, high);
     }
 }

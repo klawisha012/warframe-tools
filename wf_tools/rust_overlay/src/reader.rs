@@ -166,19 +166,43 @@ fn game_window(pid: Option<u32>) -> R<(isize, u32)> {
 
 struct TypeInfo { names: Vec<String>, is_entity: bool, categories: Vec<String>, is_level: bool, link: Option<LinkKind>, service: bool }
 
-/// Служебные сущности движка: эффекты, звук, триггеры, точки появления, свет, маркеры, навигация, косметика игрока.
-/// Корни взяты из живого снимка миссии (17 тыс. сущностей); объекты из категорий служебными не считаются.
-const SERVICE: &[&str] = &["Effect", "Sequencer", "VolumeEntity", "EngineSpawnPoint", "EngineSpawnControl",
-    "DeferredDecalProjector", "SimpleBlockingVolume", "Light", "NavMeshCutterVolume", "Hint", "AnimPath", "AnimPathKey",
-    "BaseMarkerInfo", "SkeletalClothEx", "Comment", "PortForwarder", "PortTimer", "PortCounter", "Zone", "ZoneAttribs",
-    "HitProxy", "CsgSheet", "CableAnchor", "CameraSpotBase", "HLODAggregateEntity", "PatchEntity", "LevelInfo",
-    "WeaponAttachment", "PlayerSpawn", "MultiTrackMusic", "MusicSequencer", "RegionalMusicEntity", "ParticleCaster",
-    "Camera", "Listener", "Ragdoll", "WarframeHelmetDeco", "FlightJetPack", "EffectDecoration", "Terrain", "DynamicSky",
-    "EmplacementHudEntity"];
+/// Базовые классы декораций, являющихся игровыми объектами (контейнеры, коллекционки, бочки, мины, цели).
+/// Остальные `Decoration` без игровой категории (интерьер корабля/Додзё, мебель, кастомизация, пропы) — служебные.
+const GAMEPLAY_DECO: &[&str] = &[
+    "BaseMediumLootCrate", "CollectibleDeco", "LoreFragmentDeco", "GameplayObject",
+    "LotusExplodingDecoration", "ExplodingTank", "ProximityMine", "Malfunction",
+    "ArachnoidSpawnerDeco", "ThumperLureItem", "VulnerableToTypeDecoration", "BardAmplifierDecoration",
+];
 
-/// Тип ровно `Decoration` — безымянный статичный меш уровня (тысячи на миссию).
+/// Небоевые/служебные аватары: игрок, оператор, витрины, спутники, союзники, корабль, меню, мотоцикл.
+const SERVICE_AVATAR: &[&str] = &[
+    "TennoAvatar", "LotusMainMenuAvatar", "Lotus2DAvatar", "LotusMirrorAvatar", "LotusCloneAvatar",
+    "Orbiter", "LotusSentinelAvatar", "PetAvatar", "LotusRoboPetAvatar",
+    "BaseSyndicateAllyAvatar", "MotorcycleAvatar", "RandomizedAvatar",
+];
+
+/// Служебные и фоновые сущности движка (эффекты, звук, триггеры, объёмы, хинты, маркеры, свет, камеры,
+/// кат-сцены, спавнеры, порты, пробы, ткань, рэгдоллы, снаряды, обвес, декор уровня/корабля, игрок и спутники).
+/// Классификация основана на полном дереве нативных классов `Entity` из `Warframe.x64.exe` и runtime-снимках.
+/// Объекты пользовательских категорий (`safes`, `caches`, `containers`, `scan`, `syndicate`, `pickups`,
+/// `interaction`, `enemies`) служебными не считаются; внутренняя категория `objectives` для маршрутизатора — служебная.
 fn service(h: &[String], categories: &[String]) -> bool {
-    categories.is_empty() && (h[0] == "Decoration" || h.iter().any(|x| SERVICE.contains(&x.as_str())))
+    if categories.iter().any(|c| !matches!(c.as_str(), "objectives" | "exit_pad" | "extraction_unlocked" | "floor_switch" | "door_control")) { return false; }
+    let name = h[0].as_str();
+    let has = |s: &str| h.iter().any(|x| x == s);
+    if has("AmmoCrate") || has("LandscapeResourceNode") { return false; }
+    if has("Decoration") {
+        return !(h.iter().any(|x| GAMEPLAY_DECO.contains(&x.as_str()))
+            || name.contains("ExplodingBarrel")
+            || name.contains("DeathOrb"));
+    }
+    if has("BaseAvatar") {
+        if has("LotusRogueSentinelAvatar") { return false; }
+        if matches!(name, "BaseAvatar" | "Avatar" | "LotusAvatar" | "RailJackAvatar") { return true; }
+        if h.iter().any(|x| SERVICE_AVATAR.contains(&x.as_str())) { return true; }
+        return ["Ally", "Kalymos", "HubAvatar", "ShipAvatar", "DisplayAvatar"].iter().any(|k| name.contains(k));
+    }
+    true
 }
 
 fn categories(name: &str, h: &[String]) -> Vec<String> {
@@ -187,18 +211,47 @@ fn categories(name: &str, h: &[String]) -> Vec<String> {
     if name.contains("SafeDeposit") && has("Decoration") { c.push("safes"); }
     if name.ends_with("StorageLockerCache") { c.extend(["caches", "containers"]); }
     else if has("BaseMediumLootCrate") || name.ends_with("StorageLocker") { c.push("containers"); }
-    if matches!(name, "LoreFragmentScanDeco" | "SongFragmentScanDeco") { c.push("scan"); }
+    if name.ends_with("ScanDeco") || has("LoreFragmentDeco") || has("CollectibleDeco") { c.push("scan"); }
     if has("SyndicateObjectPickup") { c.push("syndicate"); }
     else if has("PickUp") && !has("PickUpAction") { c.push("pickups"); }
-    if matches!(name, "PanicButton" | "IntelHackAction") { c.push("interaction"); }
-    // Маркеры целей миссии и эвакуации; текущие отличаются флагом ACTIVE_FLAG (проверено на «Захвате»: из ~10
-    // ObjectiveMarkerInfo уровня флаг был только у CaptureTargetObjectiveMarker, который следует за целью).
-    if has("ObjectiveMarkerInfo") || has("ExitMarkerInfo") { c.push("objectives"); }
-    // shortcut: враг = NPC-аватар, не союзник; иерархия угадана по именам, проверить на живой игре
-    // Компаньоны игрока (стражник, кубрав, кават) тоже наследуют LotusNpcAvatar, но не враги (проверено на живой игре: SentinelAvatar).
-    // Кот из миссий 1999 (KalymosCaptureAvatar) тоже не враг: найден на живой игре рядом с игроком.
-    let companion = h.iter().any(|x| ["Sentinel", "Kubrow", "Kavat", "Predasite", "Vulpaphyla", "MoaPet", "Kalymos"].iter().any(|k| x.contains(k)));
-    if has("LotusNpcAvatar") && !companion && !has("BaseSyndicateAllyAvatar") && !name.contains("Ally") { c.push("enemies"); }
+    if matches!(name, "PanicButton" | "IntelHackAction") || has("CipherAction") { c.push("interaction"); }
+    // Кнопки, терминалы, пульты лифтов/дверей и нажимные плиты на полу (для автоматического открытия преград).
+    let low = name.to_ascii_lowercase();
+    let is_excluded = low.contains("pickup") || low.contains("ammo") || low.contains("locker")
+        || low.contains("crate") || low.contains("zipline") || low.contains("turret") || low.contains("rampart")
+        || low.contains("jump") || low.contains("bridge") || low.contains("teleport") || low.contains("mantle")
+        || low.contains("markerinfo") || low.contains("lensflare") || low.contains("masterscript") || low.ends_with("deco");
+    if !is_excluded {
+        let is_floor_switch = low.contains("pressureplate") || low.contains("pressurepad")
+            || low.contains("floorswitch") || low.contains("floorbutton") || low.contains("floorpad")
+            || low.contains("steppad") || low.contains("switchplate") || low.contains("platetrigger")
+            || (low.contains("plate") && (low.contains("trigger") || low.contains("switch") || low.contains("orokin")));
+        if is_floor_switch {
+            c.push("floor_switch");
+        }
+        let is_door_ctrl = has("CipherAction")
+            || (has("ContextAction") && (low.contains("button") || low.contains("console") || low.contains("terminal")
+                || low.contains("elevator") || low.contains("door") || low.contains("panel") || low.contains("switch")
+                || low.contains("hack") || low.contains("lever") || low.contains("lock")))
+            || low.contains("panicbutton") || low.contains("doorswitch") || low.contains("controlpanel")
+            || low.contains("hackaction") || low.contains("elevatorbutton") || low.contains("elevatorpanel");
+        if is_door_ctrl && !is_floor_switch && !c.contains(&"interaction") {
+            c.push("door_control");
+        }
+    }
+    // Маркеры целей миссии: текущие отличаются флагом ACTIVE_FLAG.
+    // ExitMarkerInfo не получает ACTIVE_FLAG (всегда 0x00020000), поэтому он читается как `exit_pad`,
+    // а момент разблокировки эвакуации определяется по активному эффекту `NewExtractionMarker` (`extraction_unlocked`).
+    if has("ObjectiveMarkerInfo") { c.push("objectives"); }
+    if has("ExitMarkerInfo") { c.push("exit_pad"); }
+    if name == "NewExtractionMarker" { c.push("extraction_unlocked"); }
+    // Компаньоны игрока (страж, кубрау, кават, МОА), кот Калимос, мотоцикл 1999 и Орбитер наследуют LotusNpcAvatar,
+    // но врагами не являются; вражеский страж LotusRogueSentinelAvatar остаётся врагом.
+    let companion = !has("LotusRogueSentinelAvatar") && h.iter().any(|x|
+        ["Sentinel", "Kubrow", "Kavat", "Predasite", "Vulpaphyla", "MoaPet", "Kalymos"].iter().any(|k| x.contains(k)));
+    if has("LotusNpcAvatar") && !companion && !has("BaseSyndicateAllyAvatar") && !has("MotorcycleAvatar") && !has("Orbiter") && !name.contains("Ally") {
+        c.push("enemies");
+    }
     c.sort();
     c.into_iter().map(String::from).collect()
 }
@@ -243,12 +296,12 @@ fn type_info(p: &Process, base: u64, table: u64, descriptor: u64) -> R<TypeInfo>
     let is_level = names.iter().any(|n| n == "LevelInfo");
     // Сущности уровня, которые соединяют части навмеша (подтверждено: их триггер-коробки касаются разных частей).
     let link = match names[0].as_str() {
-        "DynamicNavmeshBridge" => Some(LinkKind::Bridge),
-        "NpcDoorHint" => Some(LinkKind::Door),
+        "DynamicNavmeshBridge" | "FlyBridgeAction" => Some(LinkKind::Bridge),
+        "NpcDoorHint" | "LaserDoorHint" => Some(LinkKind::Door),
         "ZarimanBreakableHatchDoorA" => Some(LinkKind::Hatch),
         "JumpAcross" => Some(LinkKind::JumpAcross),
         "JumpDown" => Some(LinkKind::JumpDown),
-        "JumpAction" | "WallJumpAction" => Some(LinkKind::JumpUp),
+        "JumpAction" | "WallJumpAction" | "MantleUp" => Some(LinkKind::JumpUp),
         "TeleportAction" => Some(LinkKind::Teleport),
         _ => None,
     };
@@ -365,15 +418,15 @@ fn build_frame(p: &Process, base: u64, cache: &mut HashMap<u64, Arc<TypeInfo>>) 
     let player = cap.objects.iter()
         .filter(|o| o.id >= 0 && o.position.is_some() && o.info.names.iter().any(|n| n == "TennoAvatar"))
         .min_by(|a, b| dist(a).total_cmp(&dist(b))).ok_or("No active TennoAvatar")?;
-    // Все несервисные сущности: список в GUI показывает их с позициями этого снимка (обновляется раз в секунду).
-    let shown = |o: &&Obj| o.position.is_some() && !o.info.service;
-    let objects: Vec<Entry> = cap.objects.iter().filter(shown)
+    // Все сущности с позицией: GUI фильтрует служебные по галочке, а быстрый цикл читает только выбранное и категории.
+    let positioned = |o: &&Obj| o.position.is_some();
+    let objects: Vec<Entry> = cap.objects.iter().filter(positioned)
         .map(|o| Entry { address: o.address, handle: o.handle, info: o.info.clone() }).collect();
     let me = player.position.unwrap();
-    let catalog = cap.objects.iter().filter(shown).filter_map(|o| o.position.map(|pos| Object {
+    let catalog = cap.objects.iter().filter(positioned).filter_map(|o| o.position.map(|pos| Object {
         pos, kind: o.info.names[0].clone(), hierarchy: o.info.names.clone(), categories: o.info.categories.clone(),
         projected: None, distance: (0..3).map(|i| (pos[i] - me[i]).powi(2)).sum::<f32>().sqrt(),
-        rarity: rarity(&o.info.names[0]), head: None })).collect();
+        rarity: rarity(&o.info.names[0]), head: None, service: o.info.service })).collect();
     let levels = cap.objects.iter().filter(|o| o.info.is_level).map(|o| (o.address, o.handle)).collect();
     let links = cap.objects.iter().filter_map(|o| o.info.link.map(|k| (o.address, o.handle, k))).collect();
     Ok(Frame { camera, camera_handle: cameras[0].handle, player: player.address, player_handle: player.handle,
@@ -414,17 +467,52 @@ fn mesh_head(p: &Process, base: u64, address: u64, handle: u64) -> R<(u64, Vec<u
     Ok((mesh, head, m))
 }
 
-fn read_mesh(p: &Process, head: &[u8], m: &[f32; 16]) -> R<crate::nav::RawMesh> {
-    let verts: Vec<[f32; 3]> = mesh_array(p, head, 0x38, 12)?.chunks_exact(12).map(|c| {
-        let (x, y, z) = (f32_at(c, 0), f32_at(c, 4), f32_at(c, 8));
-        std::array::from_fn(|k| x * m[k] + y * m[4 + k] + z * m[8 + k] + m[12 + k])
+fn read_mesh(p: &Process, head: &[u8], m: &[f32; 16]) -> R<(crate::nav::RawMesh, crate::cache::TilePlacement)> {
+    let vb = mesh_array(p, head, 0x38, 12)?;
+    let eb = mesh_array(p, head, 0x48, 10)?;
+    let tile_id = crate::cache::hash_local_tile(&vb, &eb);
+    let local = if let Some(cached) = crate::cache::load_tile_nav_from_disk(&tile_id) {
+        cached
+    } else {
+        let local_verts: Vec<[f32; 3]> = vb.chunks_exact(12).map(|c| {
+            [f32_at(c, 0), f32_at(c, 4), f32_at(c, 8)]
+        }).collect();
+        if !local_verts.iter().all(|v| finite(v) && v.iter().all(|x| x.abs() < 1e6)) {
+            return Err("invalid mesh vertex".into());
+        }
+        let edges: Vec<[u16; 4]> = eb.chunks_exact(10).map(|c| {
+            let w = |i: usize| u16::from_le_bytes([c[i], c[i + 1]]);
+            [w(0), w(2), w(4), w(6)]
+        }).collect();
+        let raw = crate::nav::RawMesh { verts: local_verts, edges };
+        crate::cache::save_tile_nav_to_disk(&tile_id, &raw);
+        raw
+    };
+    let (mut world_lo, mut world_hi) = ([f32::MAX; 3], [f32::MIN; 3]);
+    let verts: Vec<[f32; 3]> = local.verts.iter().map(|&lv| {
+        let w = crate::cache::mul_row_mat4(m, lv);
+        for k in 0..3 {
+            world_lo[k] = world_lo[k].min(w[k]);
+            world_hi[k] = world_hi[k].max(w[k]);
+        }
+        w
     }).collect();
-    if !verts.iter().all(|v| finite(v) && v.iter().all(|x| x.abs() < 1e6)) { return Err("invalid mesh vertex".into()); }
-    let edges = mesh_array(p, head, 0x48, 10)?.chunks_exact(10).map(|c| {
-        let w = |i: usize| u16::from_le_bytes([c[i], c[i + 1]]);
-        [w(0), w(2), w(4), w(6)]
-    }).collect();
-    Ok(crate::nav::RawMesh { verts, edges })
+    if !verts.iter().all(|v| finite(v) && v.iter().all(|x| x.abs() < 1e6)) {
+        return Err("invalid world mesh vertex".into());
+    }
+    let inv_matrix = crate::cache::invert_affine_mat4(m).unwrap_or([
+        1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0,
+    ]);
+    let placement = crate::cache::TilePlacement {
+        tile_id,
+        matrix: *m,
+        inv_matrix,
+        world_lo,
+        world_hi,
+        verts_n: verts.len() as u32,
+        edges_n: local.edges.len() as u32,
+    };
+    Ok((crate::nav::RawMesh { verts, edges: local.edges }, placement))
 }
 
 /// Коробка триггера сущности-связи: границы в мировых координатах по смещениям +0x100 (min) и +0x110 (max).
@@ -437,30 +525,75 @@ fn read_link_box(p: &Process, address: u64, handle: u64, kind: LinkKind) -> R<Li
     if sane { Ok(LinkBox { kind, lo, hi }) } else { Err("invalid link box".into()) }
 }
 
-/// Навмеш уровня статичен: массивы перечитываются, только если изменился набор комнат, размеры массивов или связей.
-fn refresh_nav(p: &Process, base: u64, levels: &[(u64, u64)], links: &[(u64, u64, LinkKind)], key: &mut Vec<[u64; 4]>) {
+/// Навмеш уровня статичен: массивы перечитываются, если изменился набор комнат, связей или загрузилась коллизия PhysX.
+fn refresh_nav(p: &Process, base: u64, levels: &[(u64, u64)], links: &[(u64, u64, LinkKind)],
+               coll: Option<&crate::geometry::Geometry>, key: &mut Vec<[u64; 4]>) {
     let mut heads: Vec<_> = levels.iter().filter_map(|&(a, h)| mesh_head(p, base, a, h).ok().map(|x| (a, x))).collect();
     heads.sort_by_key(|h| h.0);
     heads.dedup_by_key(|h| h.0);
-    let boxes: Vec<LinkBox> = links.iter().filter_map(|&(a, h, k)| read_link_box(p, a, h, k).ok()).collect();
+    // Ключуем `refresh_nav` по статической топологии (комнаты + отсортированные адреса/типы связей + `coll_shapes`),
+    // а НЕ по живым координатам `LinkBox` движущихся дверей/лифтов — иначе каждое открытие двери перестраивает `Nav`
+    // и сбрасывает замороженный `Static Route` (`nav_changed`).
+    let mut link_ids: Vec<(u64, u64)> = links.iter().map(|&(a, _, k)| (a, k as u64)).collect();
+    link_ids.sort_unstable();
+    link_ids.dedup();
+    let link_hash = link_ids.iter().fold(0u64, |h, &(a, k)| {
+        h.wrapping_mul(31).wrapping_add(a).wrapping_mul(31).wrapping_add(k)
+    });
     let mut new_key: Vec<[u64; 4]> = heads.iter().map(|(a, (mesh, head, _))| [*a, *mesh,
         u32::from_le_bytes(head[0x40..0x44].try_into().unwrap()) as u64, u32::from_le_bytes(head[0x50..0x54].try_into().unwrap()) as u64]).collect();
-    let checksum = boxes.iter().flat_map(|b| b.lo.iter().chain(&b.hi)).fold(0u64, |h, v| h.wrapping_mul(31).wrapping_add(v.to_bits() as u64));
-    new_key.push([u64::MAX, boxes.len() as u64, checksum, 0]);
+    // Реагируем только на сам факт загрузки PhysX (0 -> 1), а не на колебания числа форм от разбитых ящиков/контейнеров.
+    let coll_ready = coll.is_some_and(|c| c.shapes() > 100) as u64;
+    new_key.push([u64::MAX, link_ids.len() as u64, link_hash, coll_ready]);
     if new_key == *key { return; }
-    let raws: Vec<_> = heads.par_iter().filter_map(|(_, (_, head, m))| read_mesh(p, head, m).ok()).collect();
-    if raws.is_empty() { return; }
+    let boxes: Vec<LinkBox> = links.iter().filter_map(|&(a, h, k)| read_link_box(p, a, h, k).ok()).collect();
+    let loaded: Vec<_> = heads.par_iter().filter_map(|(_, (_, head, m))| read_mesh(p, head, m).ok()).collect();
+    if loaded.is_empty() { return; }
+    let (raws, placements): (Vec<_>, Vec<_>) = loaded.into_iter().unzip();
     *key = new_key;
-    *crate::router::NAV.write().unwrap() = Some(Arc::new(crate::nav::Nav::build_linked(&raws, &boxes)));
+    crate::cache::set_active_tiles(placements.clone());
+    let warm_surfaces = if let Some(coll_arc) = crate::router::COLLISION.read().unwrap().clone() {
+        let local_verts: Vec<Vec<[f32; 3]>> = raws.iter().zip(placements.iter())
+            .map(|(raw, tp)| raw.verts.iter().step_by(3).map(|&v| tp.world_to_local(v)).collect())
+            .collect();
+        crate::cache::build_world_clearance(placements.clone(), local_verts.clone(), coll_arc.clone(), |wc| {
+            *crate::router::CLEARANCE.write().unwrap() = Some(wc);
+        });
+        let raws_bg = raws.clone();
+        let boxes_bg = boxes.clone();
+        let coll_bg = coll_arc.clone();
+        crate::cache::build_world_surfaces(placements, local_verts, coll_arc, move |all_surfaces| {
+            let upgraded = Arc::new(crate::nav::Nav::build_linked_geom_surfaces(&raws_bg, &boxes_bg, Some(&coll_bg), &all_surfaces));
+            *crate::router::NAV.write().unwrap() = Some(upgraded);
+            crate::router::notify_dirty();
+        })
+    } else {
+        Vec::new()
+    };
+    *crate::router::NAV.write().unwrap() = Some(Arc::new(crate::nav::Nav::build_linked_geom_surfaces(&raws, &boxes, coll, &warm_surfaces)));
+    std::thread::spawn(|| crate::cache::enforce_cache_cap(crate::cache::CACHE_CAP_BYTES));
 }
 
-/// Геометрия уровня из PhysX для проверки видимости; перечитывается, когда меняется набор актёров сцены
-/// (меши берутся из кэша, поэтому повторное чтение дешёвое).
+/// Статическая коллизия движения из PhysX (стены, перекрытия, перила, невидимые барьеры; только `FLAG_SCENE_QUERY`,
+/// без не-запросных объёмов симуляции).
+fn blocks_movement(s: &crate::geometry::ShapeInfo) -> bool {
+    use crate::geometry::{FLAG_SCENE_QUERY, FLAG_TRIGGER};
+    !s.dynamic && s.flags & FLAG_SCENE_QUERY != 0 && s.flags & FLAG_TRIGGER == 0
+}
+
+/// Геометрия уровня из PhysX: `GEOM` для видимости наводки (`VIEW_BITS`) и `COLLISION` для паркура и связей навмеша.
+/// Меши берутся из общего кэша `cache`, поэтому оба прохода дешёвые.
 fn refresh_geometry(p: &Process, physx: u64, watch: &mut crate::geometry::StaticWatch, cache: &mut crate::geometry::MeshCache) {
     if !watch.changed(p, physx).unwrap_or(false) { return; }
-    match crate::geometry::Geometry::read(p, physx, crate::aim::blocks_view, cache) {
-        Ok(g) => *crate::router::GEOM.write().unwrap() = Some(Arc::new(g)),
-        Err(_) => *watch = Default::default(), // повторим на следующей секунде
+    match (
+        crate::geometry::Geometry::read(p, physx, crate::aim::blocks_view, cache),
+        crate::geometry::Geometry::read(p, physx, blocks_movement, cache),
+    ) {
+        (Ok(view), Ok(coll)) => {
+            *crate::router::GEOM.write().unwrap() = Some(Arc::new(view));
+            *crate::router::COLLISION.write().unwrap() = Some(Arc::new(coll));
+        }
+        _ => *watch = Default::default(), // повторим на следующей секунде
     }
 }
 
@@ -480,9 +613,38 @@ fn watch(p: &Process, pid: u32, base: u64, registry: &RwLock<Registry>, stop: &A
             }
         }
         drop(r);
-        if let Some((levels, links)) = found { refresh_nav(p, base, &levels, &links, &mut nav_key); }
         if physx.is_none() { physx = p.module(pid, "PhysX.dll").ok(); }
-        if let Some(px) = physx { refresh_geometry(p, px, &mut geom_watch, &mut meshes); }
+        if let Some(px) = physx {
+            refresh_geometry(p, px, &mut geom_watch, &mut meshes);
+            if let Some(player) = *crate::LIVE_PLAYER.read().unwrap() {
+                let door_boxes: Vec<([f32; 3], [f32; 3])> = found.as_ref().map_or_else(Vec::new, |(_, links)| {
+                    links.iter()
+                        .filter(|&&(_, _, k)| k == LinkKind::Door)
+                        .filter_map(|&(a, h, k)| read_link_box(p, a, h, k).ok())
+                        .map(|lb| (lb.lo, lb.hi))
+                        .collect()
+                });
+                let mut exclude = vec![player];
+                if let Some(frame_arc) = registry.read().unwrap().frame.clone() {
+                    for ent in &frame_arc.objects {
+                        if ent.info.categories.iter().any(|c| c == "enemies") {
+                            if let Ok(pos) = p.pos(ent.address + 0x70) {
+                                if finite(&pos) { exclude.push(pos); }
+                            }
+                        }
+                    }
+                }
+                if let Ok(dyn_obs) = crate::geometry::Geometry::read_dynamic_near(
+                    p, px, player, 28.0, &exclude, &door_boxes, &mut meshes,
+                ) {
+                    *crate::router::DYNAMIC_OBSTACLES.write().unwrap() = dyn_obs;
+                }
+            }
+        }
+        if let Some((levels, links)) = found {
+            let coll = crate::router::COLLISION.read().unwrap().clone();
+            refresh_nav(p, base, &levels, &links, coll.as_deref(), &mut nav_key);
+        }
         sleep_unless(stop, Duration::from_secs(1));
     }
 }
@@ -518,7 +680,8 @@ fn tick(p: &Process, hwnd: isize, pid: u32, registry: &RwLock<Registry>) -> R<Sn
     let objects: Vec<Object> = frame.objects.par_iter().filter(live).filter_map(|e| {
         if p.q(e.handle).ok()? != e.address { return None; }
         let enemy = e.info.categories.iter().any(|c| c == "enemies");
-        if enemy || e.info.categories.iter().any(|c| c == "objectives") {
+        let need_active = enemy || e.info.categories.iter().any(|c| c == "objectives" || c == "extraction_unlocked");
+        if need_active {
             let mut flags = [0u8; 4];
             p.read_into(e.address + 0x24, &mut flags).ok()?;
             if u32::from_le_bytes(flags) & ACTIVE_FLAG == 0 { return None; }
@@ -537,7 +700,7 @@ fn tick(p: &Process, hwnd: isize, pid: u32, registry: &RwLock<Registry>) -> R<Sn
         let distance = (0..3).map(|i| (pos[i] - player[i]).powi(2)).sum::<f32>().sqrt();
         Some(Object { pos, kind: e.info.names[0].clone(), hierarchy: e.info.names.clone(),
                       categories: e.info.categories.clone(), projected: project(&matrix, &pos),
-                      distance, rarity: rarity(&e.info.names[0]), head })
+                      distance, rarity: rarity(&e.info.names[0]), head, service: e.info.service })
     }).collect();
     Ok(Snapshot { pid, rect: [origin.x, origin.y, rect.right, rect.bottom], objects: Arc::new(objects),
                   catalog: frame.catalog.clone(), names: frame.names.clone(), partial: frame.partial || watch_error.is_some(),
@@ -613,18 +776,49 @@ mod tests {
         assert!(!service(&safe, &categories(&safe[0], &safe)));
         let fx = h(&["NinetyNineInfestedSafeDepositBoxLoopSeq", "Sequencer", "Entity"]);
         assert!(categories(&fx[0], &fx).is_empty() && service(&fx, &[]));
-        let hack = h(&["IntelHackAction", "ContextAction", "Trigger", "VolumeEntity", "Entity"]);
+        let hack = h(&["IntelHackAction", "CipherAction", "RestrictableOverlayAction", "OverlayWaitForInputAction", "ContextAction", "Trigger", "VolumeEntity", "Entity"]);
+        assert_eq!(categories(&hack[0], &hack), ["interaction"]);
         assert!(!service(&hack, &categories(&hack[0], &hack)));
-        let prop = h(&["DynamicMallSignStandingA", "Decoration", "Entity"]);
-        assert!(!service(&prop, &[]));
-        assert!(service(&h(&["Decoration", "Entity"]), &[]) && service(&h(&["InfestedPuddleDeco", "LotusEffectDecoration", "EffectDecoration", "Entity"]), &[]));
-        let cat = h(&["KalymosCaptureAvatar", "LotusNpcAvatar", "LotusAvatar", "Avatar", "Entity"]);
+        let lich_hack = h(&["InfestedLichHack", "CipherAction", "ContextAction", "Trigger", "VolumeEntity", "Entity"]);
+        assert_eq!(categories(&lich_hack[0], &lich_hack), ["interaction"]);
+        assert!(!service(&lich_hack, &categories(&lich_hack[0], &lich_hack)));
+        // Фоновые пропы, декор корабля, кат-сцены, хинты дверей и позиционеры — служебные.
+        for srv in [
+            &["Decoration", "Entity"][..],
+            &["DynamicMallSignStandingA", "Decoration", "Entity"][..],
+            &["InfestedPuddleDeco", "LotusEffectDecoration", "EffectDecoration", "Entity"][..],
+            &["LisetDecoration", "Decoration", "Entity"][..],
+            &["UIProjectorDeco", "Decoration", "Entity"][..],
+            &["LichInfestationCystCustomizationAttachment", "SuitCustomizationAttachment", "Decoration", "Entity"][..],
+            &["NpcDoorHint", "NpcNavBridgeHint", "Entity"][..],
+            &["ModStationContextActionPositioner", "Entity"][..],
+            &["Cinematic", "CinematicBase", "Entity"][..],
+            &["TennoShipAvatar", "TennoAvatar", "LotusAvatar", "Avatar", "BaseAvatar", "Entity"][..],
+            &["KubrowShipAvatar", "KubrowPetAvatar", "PetAvatar", "LotusSentinelAvatar", "LotusNpcAvatar", "LotusAvatar", "Avatar", "BaseAvatar", "Entity"][..],
+        ] {
+            let chain = h(srv);
+            let cats = categories(&chain[0], &chain);
+            assert!(service(&chain, &cats), "{} должен считаться служебным", chain[0]);
+        }
+        // Игровые декорации (бочки, контейнеры, сканирование) — не служебные.
+        let barrel = h(&["ExplodingBarrelFrozen", "ExplodingTank", "LotusExplodingDecoration", "Decoration", "Entity"]);
+        assert!(!service(&barrel, &categories(&barrel[0], &barrel)));
+        let cat = h(&["KalymosCaptureAvatar", "LotusNpcAvatar", "LotusAvatar", "Avatar", "BaseAvatar", "Entity"]);
         assert!(categories(&cat[0], &cat).is_empty(), "кот не враг");
-        let runner = h(&["InfestedRunner1999Avatar", "RunnerAvatar", "LotusNpcAvatar", "LotusAvatar", "Avatar", "Entity"]);
+        assert!(service(&cat, &[]));
+        let bike = h(&["1999MotorcycleAvatar", "MotorcycleAvatar", "LotusVehicleAvatar", "LotusNpcAvatar", "LotusAvatar", "Avatar", "BaseAvatar", "Entity"]);
+        assert!(categories(&bike[0], &bike).is_empty(), "мотоцикл не враг");
+        assert!(service(&bike, &[]));
+        let runner = h(&["InfestedRunner1999Avatar", "RunnerAvatar", "LotusNpcAvatar", "LotusAvatar", "Avatar", "BaseAvatar", "Entity"]);
         assert_eq!(categories(&runner[0], &runner), ["enemies"]);
+        assert!(!service(&runner, &categories(&runner[0], &runner)));
+        let rogue = h(&["LotusRogueSentinelAvatar", "LotusSentinelAvatar", "LotusNpcAvatar", "LotusAvatar", "Avatar", "BaseAvatar", "Entity"]);
+        assert_eq!(categories(&rogue[0], &rogue), ["enemies"]);
+        assert!(!service(&rogue, &categories(&rogue[0], &rogue)));
+        // Маркер цели остаётся в внутренней категории `objectives` для маршрутизатора, но в списке считается служебным.
         let mark = h(&["CaptureTargetObjectiveMarker", "AttackMarkerInfo", "ObjectiveMarkerInfo", "MarkerInfo", "BaseMarkerInfo", "Entity"]);
         assert_eq!(categories(&mark[0], &mark), ["objectives"]);
-        assert!(!service(&mark, &categories(&mark[0], &mark)), "маркер цели не служебный, хотя BaseMarkerInfo в SERVICE");
+        assert!(service(&mark, &categories(&mark[0], &mark)));
     }
 
     #[test]
@@ -640,7 +834,7 @@ mod tests {
         println!("player={:?}", snap.player);
         {
             let (levels, links) = { let r = registry.read().unwrap(); let f = r.frame.as_ref().unwrap(); (f.levels.clone(), f.links.clone()) };
-            refresh_nav(&p, base, &levels, &links, &mut Vec::new());
+            refresh_nav(&p, base, &levels, &links, None, &mut Vec::new());
             let nav = crate::router::NAV.read().unwrap().clone().unwrap();
             let t0 = nav.locate_player(snap.player).unwrap();
             let t = Instant::now();
@@ -704,6 +898,28 @@ mod tests {
         }
     }
 
+    #[test]
+    #[ignore]
+    fn live_dynamic_masks() {
+        use crate::geometry::{Geometry, ShapeInfo, FLAG_TRIGGER};
+        let pid = std::env::var("WF_PID").ok().and_then(|s| s.parse().ok())
+            .unwrap_or_else(|| game_window(None).expect("Warframe window not found").1);
+        let p = Process::open(pid).unwrap();
+        let physx = p.module(pid, "PhysX.dll").unwrap();
+        let mut cache = HashMap::new();
+        let dyn_g = Geometry::read(&p, physx, |s: &ShapeInfo| s.dynamic && s.flags & FLAG_TRIGGER == 0, &mut cache).unwrap();
+        let mut hist: HashMap<(u32, u8, String), usize> = HashMap::new();
+        for info in dyn_g.infos() {
+            *hist.entry((info.query[0], info.flags, format!("{:?}", info.kind))).or_default() += 1;
+        }
+        let mut items: Vec<_> = hist.into_iter().collect();
+        items.sort_by(|a, b| b.1.cmp(&a.1));
+        println!("pid={pid} total_dynamic_shapes={}", dyn_g.shapes());
+        for ((q0, flags, kind), cnt) in items.into_iter().take(25) {
+            println!("  count={cnt:4} q0={q0:#010x} flags={flags:#04x} kind={kind}");
+        }
+    }
+
     /// Нужна запущенная поддерживаемая игра: `cargo test --release live -- --ignored --nocapture`.
     #[test]
     #[ignore]
@@ -747,7 +963,7 @@ mod tests {
             println!("by kind: {by_kind:?}");
         }
         let t = Instant::now();
-        refresh_nav(&p, base, &levels, &links, &mut Vec::new());
+        refresh_nav(&p, base, &levels, &links, None, &mut Vec::new());
         let nav = crate::router::NAV.read().unwrap().clone().expect("navmesh was not built");
         println!("navmesh: levels={} triangles={} gap_links={} level_links={} drop_links={} (from {} entities) built in {:?}", levels.len(), nav.triangles(), nav.links, nav.entity_links, nav.drop_links, links.len(), t.elapsed());
         let on = snap.objects.iter().filter(|o| nav.locate(o.pos).is_some()).count();

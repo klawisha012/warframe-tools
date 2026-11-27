@@ -1,0 +1,43 @@
+{
+  "graphify-guard": {
+    "enabled": true,
+    "SessionStart": [
+      {
+        "type": "command",
+        "command": "python ./hooks/graphify_guard.py",
+        "timeout": 30
+      }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "read_file|view_file|grep_search|find_by_name|list_dir|run_command",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python ./hooks/graphify_guard.py",
+            "timeout": 30
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "read_file|view_file|write_file|edit_file|write_to_file|replace_file_content|multi_replace_file_content|run_command|call_mcp_tool",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python ./hooks/graphify_guard.py",
+            "timeout": 30
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "type": "command",
+        "command": "python ./hooks/graphify_guard.py",
+        "timeout": 30
+      }
+    ]
+  }
+}
