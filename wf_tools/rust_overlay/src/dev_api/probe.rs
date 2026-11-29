@@ -61,6 +61,29 @@ fn hold(shared: &RwLock<Shared>, mut intent: NavIntent, dir: [f32; 2], dur_ms: u
     true
 }
 
+/// Самая длинная свободная прямая из точки `p`: капсула на высоте пояса и пол под ногами каждые 2 м (до 40 м).
+fn best_runway(p: [f32; 3]) -> Option<([f32; 2], f32)> {
+    let g = crate::router::COLLISION.read().unwrap().clone().or_else(|| crate::router::GEOM.read().unwrap().clone())?;
+    let cap = crate::geometry::Capsule { radius: 0.45, height: 1.2 };
+    (0..24)
+        .map(|k| {
+            let a = k as f32 * std::f32::consts::TAU / 24.0;
+            let d = [a.sin(), a.cos()];
+            let mut free = 0.0f32;
+            while free < 40.0 {
+                let (s0, s1) = (free, free + 2.0);
+                let at = |s: f32, y: f32| [p[0] + d[0] * s, p[1] + y, p[2] + d[1] * s];
+                let floor = g.blocked(at(s1, 0.4), at(s1, -1.2));
+                if g.capsule_blocked(at(s0, 0.5), at(s1, 0.5), cap) || !floor {
+                    break;
+                }
+                free = s1;
+            }
+            (d, free)
+        })
+        .max_by(|a, b| a.1.total_cmp(&b.1))
+}
+
 pub fn run(shared: &RwLock<Shared>, kind: &str, n: u32) -> Result<serde_json::Value, String> {
     if !KINDS.contains(&kind) {
         return Err(format!("неизвестный приём '{kind}', доступны: {}", KINDS.join(", ")));
@@ -69,10 +92,13 @@ pub fn run(shared: &RwLock<Shared>, kind: &str, n: u32) -> Result<serde_json::Va
         return Err("окно Warframe не в фокусе".into());
     }
     let p0 = player(shared).ok_or("нет снимка игры")?;
-    let m = shared.read().unwrap().snapshot.as_ref().map(|s| s.matrix).ok_or("нет снимка")?;
-    let m = crate::LIVE.read().unwrap().unwrap_or(m);
-    let fl = (m[3].hypot(m[11])).max(1e-6);
-    let mut dir = [m[3] / fl, m[11] / fl];
+    // Взад-вперёд по самой длинной свободной прямой: на разгон и выбег нужно ~25 м.
+    let (mut dir, runway) = best_runway(p0).ok_or("нет геометрии уровня")?;
+    if runway < 14.0 {
+        return Err(format!("мало места для пробы: самая длинная свободная прямая {runway:.0} м (нужно ≥ 14 м)"));
+    }
+    // Разгон 0.6 с (~4 м), выбег — сколько позволяет прямая при ~18 м/с.
+    let coast_ms = (((runway - 6.0) / 18.0) * 1000.0).clamp(500.0, 1200.0) as u64;
 
     let prev_walk = crate::walk::WALK.lock().unwrap().on;
     let prev_aim = crate::aim::AIM.lock().unwrap().on;
@@ -89,8 +115,8 @@ pub fn run(shared: &RwLock<Shared>, kind: &str, n: u32) -> Result<serde_json::Va
     let mut reason = "ok";
     for _ in 0..n {
         let ok = hold(shared, idle.clone(), dir, 500, &[], 0, 0) // довернуть камеру
-            && hold(shared, run.clone(), dir, 900, &[], 0, 0) // разгон
-            && hold(shared, run.clone(), dir, 1200, &pulses, rmb_ms, crouch_ms) // приём + выбег
+            && hold(shared, run.clone(), dir, 600, &[], 0, 0) // разгон
+            && hold(shared, run.clone(), dir, coast_ms, &pulses, rmb_ms, crouch_ms) // приём + выбег
             && hold(shared, idle.clone(), dir, 300, &[], 0, 0);
         if !ok {
             reason = if RUN_CANCEL.load(Ordering::SeqCst) { "cancelled" } else { "focus_lost" };
@@ -106,7 +132,7 @@ pub fn run(shared: &RwLock<Shared>, kind: &str, n: u32) -> Result<serde_json::Va
     let p1 = player(shared).unwrap_or(p0);
     let saved = hf_record::stop(reason, 0.0, 0.0);
     Ok(serde_json::json!({
-        "kind": kind, "reps": done, "stop_reason": reason,
+        "kind": kind, "reps": done, "stop_reason": reason, "runway_m": runway,
         "drift_m": (p1[0] - p0[0]).hypot(p1[2] - p0[2]),
         "recording": saved.map(|(d, _)| d.to_string_lossy().into_owned()),
     }))
