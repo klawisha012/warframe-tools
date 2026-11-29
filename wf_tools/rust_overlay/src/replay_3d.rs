@@ -5,8 +5,8 @@
 
 use crate::geometry::DynamicObstacleKind;
 use crate::replay::{
-    nearest_point_on_route, ArcProbe, CounterfactualRollout, DecisionFrame, ReplaySession,
-    RouteSnapshot, SharedLayers,
+    nearest_point_on_route, ArcProbe, CounterfactualRollout, DecisionFrame, InspectedShape,
+    LayerVisibility, ReplaySession, RouteSnapshot, SharedLayers,
 };
 use crate::replay_2d::deviation_color;
 use crate::scene::SceneDump;
@@ -14,8 +14,11 @@ use crate::walk_core::{InteractiveBarrier, InteractiveBarrierKind};
 use eframe::egui::{self, Align2, Color32, FontId, Key, PointerButton, Pos2, Rect, Sense, Stroke, StrokeKind, Vec2};
 use eframe::glow::{self, HasContext};
 use std::sync::{Arc, Mutex};
+use wf_nav::level_render::{
+    analyze_path_clearance, pick_shape_3d, ClearanceClass, LayerKind, LevelGeometry,
+};
+use wf_nav::physx::Geometry;
 
-const MAX_COLLISION_TRIS: usize = 60_000;
 const VERT_STRIDE_FLOATS: usize = 7; // [x, y, z, r, g, b, a]
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -41,13 +44,23 @@ pub struct Viewport3DState {
     pub follow_dist: f32,
     pub follow_yaw_offset: f32,
     pub follow_pitch: f32,
+    pub layer_vis: LayerVisibility,
+    pub ceiling_cut: bool,
+    pub ceiling_cut_height: f32,
+    pub inspected: Option<InspectedShape>,
     free_initialized: bool,
     cached_world_key: (usize, u32),
+    cached_level: LevelGeometry,
+    cached_collision_geom: Option<Geometry>,
+    cached_buf_key: (LayerVisibility, Option<i32>),
     cached_col_tris: Vec<f32>,
     cached_col_wire: Vec<f32>,
     cached_nav_tris: Vec<f32>,
     cached_nav_wire: Vec<f32>,
     cached_portals: Vec<[f32; 3]>,
+    cached_route_clearance: (usize, u32, u32, Vec<ClearanceClass>),
+    cached_trail_clearance: (usize, u32, usize, Vec<ClearanceClass>),
+    last_frame: Option<DecisionFrame>,
     gl_slot: Arc<Mutex<Option<GlRenderer>>>,
 }
 
@@ -62,40 +75,118 @@ impl Default for Viewport3DState {
             follow_dist: 9.0,
             follow_yaw_offset: 0.0,
             follow_pitch: 0.42,
+            layer_vis: LayerVisibility::default(),
+            ceiling_cut: false,
+            ceiling_cut_height: 4.5,
+            inspected: None,
             free_initialized: false,
             cached_world_key: (0, u32::MAX),
+            cached_level: LevelGeometry::default(),
+            cached_collision_geom: None,
+            cached_buf_key: (LayerVisibility::default(), Some(i32::MIN)),
             cached_col_tris: Vec::new(),
             cached_col_wire: Vec::new(),
             cached_nav_tris: Vec::new(),
             cached_nav_wire: Vec::new(),
             cached_portals: Vec::new(),
+            cached_route_clearance: (0, u32::MAX, u32::MAX, Vec::new()),
+            cached_trail_clearance: (0, u32::MAX, 0, Vec::new()),
+            last_frame: None,
             gl_slot: Arc::new(Mutex::new(None)),
         }
     }
 }
 
 impl Viewport3DState {
-    fn ensure_world_cache(&mut self, world: Option<&SceneDump>, world_version: u32) {
+    fn ensure_world_cache(&mut self, world: Option<&SceneDump>, world_version: u32, player_y: f32) {
         let key = (world.map_or(0, |w| w as *const SceneDump as usize), world_version);
-        if self.cached_world_key == key {
-            return;
-        }
-        self.cached_world_key = key;
-        self.cached_col_tris.clear();
-        self.cached_col_wire.clear();
-        self.cached_nav_tris.clear();
-        self.cached_nav_wire.clear();
-        self.cached_portals.clear();
+        let world_changed = self.cached_world_key != key;
+        if world_changed {
+            self.cached_world_key = key;
+            self.cached_nav_tris.clear();
+            self.cached_nav_wire.clear();
+            self.cached_portals.clear();
+            self.cached_collision_geom = None;
+            self.inspected = None;
 
-        let Some(world) = world else {
-            return;
-        };
-        if let Some(tris) = world.collision.as_ref().map(|g| g.export_world_tris(MAX_COLLISION_TRIS)) {
-            build_collision_buffers(&tris, &mut self.cached_col_tris, &mut self.cached_col_wire);
+            if let Some(world) = world {
+                self.cached_level = LevelGeometry::build(
+                    world.collision.as_ref(),
+                    world.view.as_ref(),
+                    world.visual.as_ref(),
+                    Some(&world.nav),
+                    &world.dynamic_obstacles,
+                );
+                self.cached_collision_geom = world
+                    .collision
+                    .as_ref()
+                    .map(|g| Geometry::from_snap_simulation(g.clone()));
+                build_navmesh_buffers(
+                    &self.cached_level,
+                    &mut self.cached_nav_tris,
+                    &mut self.cached_nav_wire,
+                );
+                self.cached_portals = world.nav.portal_points();
+            } else {
+                self.cached_level = LevelGeometry::default();
+            }
         }
-        let nav_tris = world.nav.tri_vertices();
-        build_navmesh_buffers(&nav_tris, &mut self.cached_nav_tris, &mut self.cached_nav_wire);
-        self.cached_portals = world.nav.portal_points();
+
+        let cut_y = self.ceiling_cut.then_some(player_y + self.ceiling_cut_height);
+        let cut_y_dm = cut_y.map(|y| (y * 10.0).round() as i32);
+        let buf_key = (self.layer_vis, cut_y_dm);
+        if world_changed || self.cached_buf_key != buf_key {
+            self.cached_buf_key = buf_key;
+            self.cached_col_tris.clear();
+            self.cached_col_wire.clear();
+            build_level_buffers(
+                &self.cached_level,
+                self.layer_vis,
+                cut_y,
+                &mut self.cached_col_tris,
+                &mut self.cached_col_wire,
+            );
+        }
+    }
+
+    /// Unprojects `screen_pos` inside `rect` using the current 3D camera (`compute_camera_vp`)
+    /// and picks the closest shape in the cached `LevelGeometry`.
+    pub fn pick_at_screen_pos(&self, screen_pos: Pos2, rect: Rect) -> Option<InspectedShape> {
+        let default_frame = DecisionFrame::default();
+        let frame = self.last_frame.as_ref().unwrap_or(&default_frame);
+        self.pick_at_screen_pos_with_frame(screen_pos, rect, frame)
+    }
+
+    /// Variant of [`Self::pick_at_screen_pos`] taking an explicit `DecisionFrame`.
+    pub fn pick_at_screen_pos_with_frame(
+        &self,
+        screen_pos: Pos2,
+        rect: Rect,
+        frame: &DecisionFrame,
+    ) -> Option<InspectedShape> {
+        let w = rect.width().max(1.0);
+        let h = rect.height().max(1.0);
+        let aspect = (w / h).max(0.1);
+        let (_eye, vp) = compute_camera_vp(self, frame, aspect);
+        let inv_vp = invert_mat4(vp)?;
+
+        let ndc_x = ((screen_pos.x - rect.left()) / w) * 2.0 - 1.0;
+        let ndc_y = 1.0 - ((screen_pos.y - rect.top()) / h) * 2.0;
+        let p_near = unproject_ndc(inv_vp, [ndc_x, ndc_y, -1.0, 1.0])?;
+        let p_far = unproject_ndc(inv_vp, [ndc_x, ndc_y, 1.0, 1.0])?;
+        let ray_d = norm3(sub3(p_far, p_near));
+
+        let meta = pick_shape_3d(&self.cached_level, p_near, ray_d)?;
+        let world_pos = [
+            0.5 * (meta.lo[0] + meta.hi[0]),
+            0.5 * (meta.lo[1] + meta.hi[1]),
+            0.5 * (meta.lo[2] + meta.hi[2]),
+        ];
+        let clearance = self
+            .cached_collision_geom
+            .as_ref()
+            .map(|g| g.point_distance(world_pos, 10.0));
+        Some(InspectedShape { meta, clearance, world_pos })
     }
 }
 
@@ -216,6 +307,65 @@ pub fn mul_mat4(a: [f32; 16], b: [f32; 16]) -> [f32; 16] {
     out
 }
 
+/// Column-major 4x4 matrix inversion (returns `None` for singular matrices).
+fn invert_mat4(m: [f32; 16]) -> Option<[f32; 16]> {
+    let mut inv = [0.0f32; 16];
+    inv[0] = m[5] * m[10] * m[15] - m[5] * m[11] * m[14] - m[9] * m[6] * m[15]
+        + m[9] * m[7] * m[14] + m[13] * m[6] * m[11] - m[13] * m[7] * m[10];
+    inv[4] = -m[4] * m[10] * m[15] + m[4] * m[11] * m[14] + m[8] * m[6] * m[15]
+        - m[8] * m[7] * m[14] - m[12] * m[6] * m[11] + m[12] * m[7] * m[10];
+    inv[8] = m[4] * m[9] * m[15] - m[4] * m[11] * m[13] - m[8] * m[5] * m[15]
+        + m[8] * m[7] * m[13] + m[12] * m[5] * m[11] - m[12] * m[7] * m[9];
+    inv[12] = -m[4] * m[9] * m[14] + m[4] * m[10] * m[13] + m[8] * m[5] * m[14]
+        - m[8] * m[6] * m[13] - m[12] * m[5] * m[10] + m[12] * m[6] * m[9];
+    inv[1] = -m[1] * m[10] * m[15] + m[1] * m[11] * m[14] + m[9] * m[2] * m[15]
+        - m[9] * m[3] * m[14] - m[13] * m[2] * m[11] + m[13] * m[3] * m[10];
+    inv[5] = m[0] * m[10] * m[15] - m[0] * m[11] * m[14] - m[8] * m[2] * m[15]
+        + m[8] * m[3] * m[14] + m[12] * m[2] * m[11] - m[12] * m[3] * m[10];
+    inv[9] = -m[0] * m[9] * m[15] + m[0] * m[11] * m[13] + m[8] * m[1] * m[15]
+        - m[8] * m[3] * m[13] - m[12] * m[1] * m[11] + m[12] * m[3] * m[9];
+    inv[13] = m[0] * m[9] * m[14] - m[0] * m[10] * m[13] - m[8] * m[1] * m[14]
+        + m[8] * m[2] * m[13] + m[12] * m[1] * m[10] - m[12] * m[2] * m[9];
+    inv[2] = m[1] * m[6] * m[15] - m[1] * m[7] * m[14] - m[5] * m[2] * m[15]
+        + m[5] * m[3] * m[14] + m[13] * m[2] * m[7] - m[13] * m[3] * m[6];
+    inv[6] = -m[0] * m[6] * m[15] + m[0] * m[7] * m[14] + m[4] * m[2] * m[15]
+        - m[4] * m[3] * m[14] - m[12] * m[2] * m[7] + m[12] * m[3] * m[6];
+    inv[10] = m[0] * m[5] * m[15] - m[0] * m[7] * m[13] - m[4] * m[1] * m[15]
+        + m[4] * m[3] * m[13] + m[12] * m[1] * m[7] - m[12] * m[3] * m[5];
+    inv[14] = -m[0] * m[5] * m[14] + m[0] * m[6] * m[13] + m[4] * m[1] * m[14]
+        - m[4] * m[2] * m[13] - m[12] * m[1] * m[6] + m[12] * m[2] * m[5];
+    inv[3] = -m[1] * m[6] * m[11] + m[1] * m[7] * m[10] + m[5] * m[2] * m[11]
+        - m[5] * m[3] * m[10] - m[9] * m[2] * m[7] + m[9] * m[3] * m[6];
+    inv[7] = m[0] * m[6] * m[11] - m[0] * m[7] * m[10] - m[4] * m[2] * m[11]
+        + m[4] * m[3] * m[10] + m[8] * m[2] * m[7] - m[8] * m[3] * m[6];
+    inv[11] = -m[0] * m[5] * m[11] + m[0] * m[7] * m[9] + m[4] * m[1] * m[11]
+        - m[4] * m[3] * m[9] - m[8] * m[1] * m[7] + m[8] * m[3] * m[5];
+    inv[15] = m[0] * m[5] * m[10] - m[0] * m[6] * m[9] - m[4] * m[1] * m[10]
+        + m[4] * m[2] * m[9] + m[8] * m[1] * m[6] - m[8] * m[2] * m[5];
+
+    let det = m[0] * inv[0] + m[1] * inv[4] + m[2] * inv[8] + m[3] * inv[12];
+    if det.abs() < 1e-12 || !det.is_finite() {
+        return None;
+    }
+    let inv_det = 1.0 / det;
+    for v in &mut inv {
+        *v *= inv_det;
+    }
+    Some(inv)
+}
+
+fn unproject_ndc(inv_vp: [f32; 16], ndc: [f32; 4]) -> Option<[f32; 3]> {
+    let x = inv_vp[0] * ndc[0] + inv_vp[4] * ndc[1] + inv_vp[8] * ndc[2] + inv_vp[12] * ndc[3];
+    let y = inv_vp[1] * ndc[0] + inv_vp[5] * ndc[1] + inv_vp[9] * ndc[2] + inv_vp[13] * ndc[3];
+    let z = inv_vp[2] * ndc[0] + inv_vp[6] * ndc[1] + inv_vp[10] * ndc[2] + inv_vp[14] * ndc[3];
+    let w = inv_vp[3] * ndc[0] + inv_vp[7] * ndc[1] + inv_vp[11] * ndc[2] + inv_vp[15] * ndc[3];
+    if w.abs() < 1e-8 || !w.is_finite() {
+        return None;
+    }
+    let out = [x / w, y / w, z / w];
+    out.iter().all(|v| v.is_finite()).then_some(out)
+}
+
 fn frame_eye(frame: &DecisionFrame) -> [f32; 3] {
     if frame.eye[0] != 0.0 || frame.eye[1] != 0.0 || frame.eye[2] != 0.0 {
         frame.eye
@@ -282,6 +432,114 @@ fn push_tri(out: &mut Vec<f32>, a: [f32; 3], b: [f32; 3], c: [f32; 3], col: [f32
     push_vert(out, c, col);
 }
 
+#[inline]
+fn static_layer_visible(layer: LayerKind, vis: LayerVisibility) -> bool {
+    match layer {
+        LayerKind::StaticCollision => vis.static_collision,
+        LayerKind::SightGeometry => vis.sight_geometry,
+        LayerKind::VisualStatic => vis.visual_static,
+        LayerKind::HeightField => vis.heightfield,
+        LayerKind::NavMesh | LayerKind::DynamicObstacle | LayerKind::ClearanceField => false,
+    }
+}
+
+#[inline]
+fn height_ramp_rgb(h_norm: f32) -> [f32; 3] {
+    let t = h_norm.clamp(0.0, 1.0);
+    if t < 0.5 {
+        let u = t * 2.0;
+        [
+            0.22 + (0.46 - 0.22) * u,
+            0.38 + (0.52 - 0.38) * u,
+            0.34 + (0.30 - 0.34) * u,
+        ]
+    } else {
+        let u = (t - 0.5) * 2.0;
+        [
+            0.46 + (0.72 - 0.46) * u,
+            0.52 + (0.56 - 0.52) * u,
+            0.30 + (0.36 - 0.30) * u,
+        ]
+    }
+}
+
+#[inline]
+fn layer_edge_color(layer: LayerKind) -> [f32; 4] {
+    match layer {
+        LayerKind::StaticCollision => [0.64, 0.76, 0.90, 0.80],
+        LayerKind::SightGeometry => [0.35, 0.82, 0.88, 0.72],
+        LayerKind::VisualStatic => [0.54, 0.58, 0.66, 0.58],
+        LayerKind::HeightField => [0.56, 0.76, 0.48, 0.58],
+        LayerKind::DynamicObstacle => [1.0, 0.65, 0.15, 0.92],
+        LayerKind::NavMesh => [0.35, 0.80, 0.96, 0.72],
+        LayerKind::ClearanceField => [0.85, 0.35, 0.35, 0.75],
+    }
+}
+
+/// Builds flat-shaded static architectural surfaces (`shaded_out`) and crisp boundary + dihedral
+/// crease feature edges (`edges_out`) from `LevelGeometry`, respecting `LayerVisibility` and
+/// optional `ceiling_cut_y` (`player.y + ceiling_cut_height`). Zero interior coplanar diagonals.
+pub fn build_level_buffers(
+    level: &LevelGeometry,
+    vis: LayerVisibility,
+    ceiling_cut_y: Option<f32>,
+    shaded_out: &mut Vec<f32>,
+    edges_out: &mut Vec<f32>,
+) {
+    let key_light = norm3([0.42, 0.82, 0.38]);
+    let rim_light = norm3([-0.55, 0.35, -0.75]);
+    shaded_out.reserve(level.tris.len() * 3 * VERT_STRIDE_FLOATS);
+    edges_out.reserve(level.edges.len() * 2 * VERT_STRIDE_FLOATS);
+
+    for t in &level.tris {
+        if !static_layer_visible(t.layer, vis) {
+            continue;
+        }
+        if let Some(max_y) = ceiling_cut_y {
+            if t.a[1].min(t.b[1]).min(t.c[1]) > max_y {
+                continue;
+            }
+        }
+        let n = t.normal;
+        let ndl = dot3(n, key_light).abs();
+        let rim = dot3(n, rim_light).abs();
+        let up = n[1].abs();
+        let shade = (0.28 + 0.56 * ndl + 0.16 * rim).min(1.0);
+        let (base, alpha) = if let Some(h_norm) = t.height_norm {
+            (height_ramp_rgb(h_norm), 0.94)
+        } else {
+            match t.layer {
+                LayerKind::StaticCollision => {
+                    let b = if up > 0.65 {
+                        [0.34, 0.40, 0.48]
+                    } else {
+                        [0.44, 0.47, 0.54]
+                    };
+                    (b, 0.94)
+                }
+                LayerKind::SightGeometry => ([0.24, 0.46, 0.52], 0.90),
+                LayerKind::VisualStatic => ([0.36, 0.36, 0.42], 0.90),
+                LayerKind::HeightField => ([0.36, 0.48, 0.34], 0.94),
+                _ => ([0.44, 0.47, 0.54], 0.92),
+            }
+        };
+        let col = [base[0] * shade, base[1] * shade, base[2] * shade, alpha];
+        push_tri(shaded_out, t.a, t.b, t.c, col);
+    }
+
+    for e in &level.edges {
+        if !static_layer_visible(e.layer, vis) {
+            continue;
+        }
+        if let Some(max_y) = ceiling_cut_y {
+            if e.y_min > max_y {
+                continue;
+            }
+        }
+        push_line(edges_out, e.a, e.b, layer_edge_color(e.layer));
+    }
+}
+
 pub fn build_collision_buffers(
     tris: &[[[f32; 3]; 3]],
     shaded_out: &mut Vec<f32>,
@@ -313,22 +571,20 @@ pub fn build_collision_buffers(
 }
 
 pub fn build_navmesh_buffers(
-    nav_tris: &[([[f32; 3]; 3], u32)],
+    level: &LevelGeometry,
     tris_out: &mut Vec<f32>,
     wire_out: &mut Vec<f32>,
 ) {
-    tris_out.reserve(nav_tris.len() * 3 * VERT_STRIDE_FLOATS);
-    wire_out.reserve(nav_tris.len() * 6 * VERT_STRIDE_FLOATS);
+    tris_out.reserve(level.nav_tris.len() * 3 * VERT_STRIDE_FLOATS);
+    wire_out.reserve(level.nav_contours.len() * 2 * VERT_STRIDE_FLOATS);
     let lift = |p: [f32; 3]| [p[0], p[1] + 0.03, p[2]];
-    for &(t, comp) in nav_tris {
-        let hue_shift = ((comp.wrapping_mul(37)) % 5) as f32 * 0.06;
-        let fill = [0.16 + hue_shift, 0.46, 0.64 - hue_shift * 0.5, 0.34];
-        let edge = [0.35, 0.80, 0.96, 0.55];
-        let (a, b, c) = (lift(t[0]), lift(t[1]), lift(t[2]));
-        push_tri(tris_out, a, b, c, fill);
-        push_line(wire_out, a, b, edge);
-        push_line(wire_out, b, c, edge);
-        push_line(wire_out, c, a, edge);
+    let fill = [0.16, 0.46, 0.64, 0.28];
+    let edge = [0.35, 0.84, 0.98, 0.78];
+    for t in &level.nav_tris {
+        push_tri(tris_out, lift(t[0]), lift(t[1]), lift(t[2]), fill);
+    }
+    for c in &level.nav_contours {
+        push_line(wire_out, lift(c.a), lift(c.b), edge);
     }
 }
 
@@ -414,10 +670,28 @@ pub fn append_ribbon_segment(
     }
 }
 
+#[inline]
+fn clearance_override_color(cls: Option<ClearanceClass>) -> Option<[f32; 4]> {
+    match cls {
+        Some(ClearanceClass::Clip) => Some([1.0, 0.18, 0.18, 0.96]),
+        Some(ClearanceClass::Tight) => Some([1.0, 0.68, 0.12, 0.92]),
+        _ => None,
+    }
+}
+
 pub fn append_route_geometry(
     tris: &mut Vec<f32>,
     lines: &mut Vec<f32>,
     route: Option<&RouteSnapshot>,
+) {
+    append_route_geometry_with_clearance(tris, lines, route, None);
+}
+
+pub fn append_route_geometry_with_clearance(
+    tris: &mut Vec<f32>,
+    lines: &mut Vec<f32>,
+    route: Option<&RouteSnapshot>,
+    clearance: Option<&[ClearanceClass]>,
 ) {
     let Some(route) = route else {
         return;
@@ -428,8 +702,11 @@ pub fn append_route_geometry(
     for (i, w) in route.pts.windows(2).enumerate() {
         let a = [w[0][0], w[0][1] + 0.17, w[0][2]];
         let b = [w[1][0], w[1][1] + 0.17, w[1][2]];
+        let clr_override = clearance.and_then(|c| clearance_override_color(c.get(i).copied()));
         let is_jump = route.jumps.get(i).copied().unwrap_or(false);
         if is_jump {
+            let col = clr_override.unwrap_or(jump_col);
+            let line_col = clr_override.unwrap_or([1.0, 0.78, 0.45, 0.95]);
             let steps = 6usize;
             let mut prev = a;
             for s in 1..=steps {
@@ -440,14 +717,14 @@ pub fn append_route_geometry(
                     a[1] + (b[1] - a[1]) * t + arc_y,
                     a[2] + (b[2] - a[2]) * t,
                 ];
-                append_ribbon_segment(tris, prev, cur, 0.13, jump_col, true);
-                push_line(lines, prev, cur, [1.0, 0.78, 0.45, 0.95]);
+                append_ribbon_segment(tris, prev, cur, if clr_override.is_some() { 0.16 } else { 0.13 }, col, true);
+                push_line(lines, prev, cur, line_col);
                 prev = cur;
             }
         } else {
             let is_committed = i + 1 < route.committed_prefix_len;
-            let col = if is_committed { committed_col } else { dynamic_col };
-            append_ribbon_segment(tris, a, b, 0.13, col, false);
+            let col = clr_override.unwrap_or(if is_committed { committed_col } else { dynamic_col });
+            append_ribbon_segment(tris, a, b, if clr_override.is_some() { 0.16 } else { 0.13 }, col, false);
             push_line(lines, a, b, [col[0], col[1], col[2], 1.0]);
         }
     }
@@ -473,19 +750,38 @@ pub fn append_trail_geometry(
     trail_frames: &[DecisionFrame],
     active_route_version: u32,
 ) {
+    append_trail_geometry_with_clearance(tris, lines, trail_frames, active_route_version, None);
+}
+
+pub fn append_trail_geometry_with_clearance(
+    tris: &mut Vec<f32>,
+    lines: &mut Vec<f32>,
+    trail_frames: &[DecisionFrame],
+    active_route_version: u32,
+    clearance: Option<&[ClearanceClass]>,
+) {
     if trail_frames.len() < 2 {
         return;
     }
     let active_col = [1.0, 0.82, 0.28, 0.88];
     let old_col = [0.80, 0.65, 0.30, 0.40];
-    for w in trail_frames.windows(2) {
+    for (i, w) in trail_frames.windows(2).enumerate() {
         let a = [w[0].player[0], w[0].player[1] + 0.09, w[0].player[2]];
         let b = [w[1].player[0], w[1].player[1] + 0.09, w[1].player[2]];
         let is_active = w[1].route_version == active_route_version;
-        let col = if is_active { active_col } else { old_col };
-        append_ribbon_segment(tris, a, b, if is_active { 0.085 } else { 0.055 }, col, false);
-        if is_active {
-            push_line(lines, a, b, [1.0, 0.92, 0.55, 0.85]);
+        let clr_override = clearance.and_then(|c| clearance_override_color(c.get(i).copied()));
+        let col = clr_override.unwrap_or(if is_active { active_col } else { old_col });
+        let hw = if clr_override.is_some() {
+            0.11
+        } else if is_active {
+            0.085
+        } else {
+            0.055
+        };
+        append_ribbon_segment(tris, a, b, hw, col, false);
+        if is_active || clr_override.is_some() {
+            let line_col = clr_override.unwrap_or([1.0, 0.92, 0.55, 0.85]);
+            push_line(lines, a, b, line_col);
         }
     }
 }
@@ -557,20 +853,105 @@ fn append_aabb(
     }
 }
 
+fn dynamic_obstacle_color(kind: DynamicObstacleKind) -> [f32; 4] {
+    match kind {
+        DynamicObstacleKind::PopUpBarrier => [1.0, 0.65, 0.15, 0.90],
+        DynamicObstacleKind::TallPillar => [0.95, 0.30, 0.25, 0.90],
+        DynamicObstacleKind::DoorLeaf => [0.75, 0.35, 0.95, 0.90],
+        DynamicObstacleKind::MovingPlatform => [0.20, 0.85, 0.80, 0.90],
+    }
+}
+
 pub fn append_dynamic_obstacles(
     tris: &mut Vec<f32>,
     lines: &mut Vec<f32>,
     frame: &DecisionFrame,
 ) {
-    for obs in &frame.dynamic_obstacles {
-        let col = match obs.kind {
-            DynamicObstacleKind::PopUpBarrier => [1.0, 0.65, 0.15, 0.90],
-            DynamicObstacleKind::TallPillar => [0.95, 0.30, 0.25, 0.90],
-            DynamicObstacleKind::DoorLeaf => [0.75, 0.35, 0.95, 0.90],
-            DynamicObstacleKind::MovingPlatform => [0.20, 0.85, 0.80, 0.90],
-        };
-        append_aabb(tris, lines, obs.lo, obs.hi, col);
+    if frame.dynamic_obstacles.is_empty() {
+        return;
     }
+    let dyn_level = LevelGeometry::build(None, None, None, None, &frame.dynamic_obstacles);
+    let key_light = norm3([0.42, 0.82, 0.38]);
+    for t in &dyn_level.tris {
+        let col = frame
+            .dynamic_obstacles
+            .get(t.shape_idx)
+            .map_or([1.0, 0.65, 0.15, 0.90], |o| dynamic_obstacle_color(o.kind));
+        let shade = 0.45 + 0.55 * dot3(t.normal, key_light).abs();
+        push_tri(
+            tris,
+            t.a,
+            t.b,
+            t.c,
+            [col[0] * shade, col[1] * shade, col[2] * shade, col[3] * 0.32],
+        );
+    }
+    for e in &dyn_level.edges {
+        let col = frame
+            .dynamic_obstacles
+            .get(e.shape_idx)
+            .map_or([1.0, 0.65, 0.15, 0.90], |o| dynamic_obstacle_color(o.kind));
+        push_line(lines, e.a, e.b, col);
+    }
+}
+
+fn append_world_dynamic_obstacles(
+    tris: &mut Vec<f32>,
+    lines: &mut Vec<f32>,
+    level: &LevelGeometry,
+    ceiling_cut_y: Option<f32>,
+) {
+    let key_light = norm3([0.42, 0.82, 0.38]);
+    let base = layer_edge_color(LayerKind::DynamicObstacle);
+    for t in &level.tris {
+        if t.layer != LayerKind::DynamicObstacle {
+            continue;
+        }
+        if let Some(max_y) = ceiling_cut_y {
+            if t.a[1].min(t.b[1]).min(t.c[1]) > max_y {
+                continue;
+            }
+        }
+        let shade = 0.45 + 0.55 * dot3(t.normal, key_light).abs();
+        push_tri(
+            tris,
+            t.a,
+            t.b,
+            t.c,
+            [base[0] * shade, base[1] * shade, base[2] * shade, base[3] * 0.32],
+        );
+    }
+    for e in &level.edges {
+        if e.layer != LayerKind::DynamicObstacle {
+            continue;
+        }
+        if let Some(max_y) = ceiling_cut_y {
+            if e.y_min > max_y {
+                continue;
+            }
+        }
+        push_line(lines, e.a, e.b, base);
+    }
+}
+
+fn append_inspected_highlight(
+    lines: &mut Vec<f32>,
+    level: &LevelGeometry,
+    inspected: &InspectedShape,
+) {
+    let hi_col = [1.0, 0.94, 0.22, 1.0];
+    let mut drew_edge = false;
+    for e in &level.edges {
+        if e.shape_idx == inspected.meta.idx {
+            push_line(lines, e.a, e.b, hi_col);
+            drew_edge = true;
+        }
+    }
+    if !drew_edge {
+        let mut dummy_tris = Vec::new();
+        append_aabb(&mut dummy_tris, lines, inspected.meta.lo, inspected.meta.hi, hi_col);
+    }
+    append_cross(lines, inspected.world_pos, 0.35, hi_col);
 }
 
 pub fn append_interactive_barriers(
@@ -909,13 +1290,23 @@ pub fn draw_3d_viewport(
         ui.separator();
         ui.weak("Стены:");
         for (disp, label) in [
-            (CollisionDisplay::Shaded, "Заливка"),
-            (CollisionDisplay::Wireframe, "Каркас"),
+            (CollisionDisplay::Shaded, "Заливка + рёбра"),
+            (CollisionDisplay::Wireframe, "Только рёбра"),
             (CollisionDisplay::Off, "Скрыть"),
         ] {
             if ui.selectable_label(state.collision == disp, label).clicked() {
                 state.collision = disp;
             }
+        }
+        ui.separator();
+        ui.checkbox(&mut state.ceiling_cut, "Срез потолка");
+        if state.ceiling_cut {
+            ui.add(
+                egui::DragValue::new(&mut state.ceiling_cut_height)
+                    .range(1.5..=20.0)
+                    .speed(0.25)
+                    .suffix(" м"),
+            );
         }
     });
 
@@ -933,9 +1324,16 @@ pub fn draw_3d_viewport(
     // Camera interaction (FreeFly WASD/QE + right-drag, Follow orbit/zoom)
     handle_camera_input(ui, &resp, state, frame);
 
-    // Refresh static world buffers if world changed
+    // Refresh static world buffers if world, layer visibility, or ceiling cut changed
     let world = session.current_world();
-    state.ensure_world_cache(world, frame.world_version);
+    state.ensure_world_cache(world, frame.world_version, frame.player[1]);
+    state.last_frame = Some(frame.clone());
+
+    if resp.clicked_by(PointerButton::Primary) {
+        if let Some(pos) = resp.interact_pointer_pos() {
+            state.inspected = state.pick_at_screen_pos_with_frame(pos, rect, frame);
+        }
+    }
 
     let aspect = (rect.width() / rect.height().max(1.0)).max(0.1);
     let (_eye, mvp) = compute_camera_vp(state, frame, aspect);
@@ -946,11 +1344,14 @@ pub fn draw_3d_viewport(
     let mut lines = Vec::new();
 
     match state.collision {
-        CollisionDisplay::Shaded => tris_opaque.extend_from_slice(&state.cached_col_tris),
+        CollisionDisplay::Shaded => {
+            tris_opaque.extend_from_slice(&state.cached_col_tris);
+            lines.extend_from_slice(&state.cached_col_wire);
+        }
         CollisionDisplay::Wireframe => lines.extend_from_slice(&state.cached_col_wire),
         CollisionDisplay::Off => {}
     }
-    if layers.navmesh {
+    if layers.navmesh && state.layer_vis.navmesh {
         tris_alpha.extend_from_slice(&state.cached_nav_tris);
         lines.extend_from_slice(&state.cached_nav_wire);
     }
@@ -959,20 +1360,60 @@ pub fn draw_3d_viewport(
 
     let current_route = session.current_route();
     let deviation = current_route.and_then(|r| nearest_point_on_route(frame.player, r));
+    let world_ptr = world.map_or(0, |w| w as *const SceneDump as usize);
 
     if layers.route {
-        append_route_geometry(&mut tris_alpha, &mut lines, current_route);
+        let route_clearance = if state.layer_vis.clipping_overlay {
+            if let Some(r) = current_route {
+                if state.cached_route_clearance.0 != world_ptr
+                    || state.cached_route_clearance.1 != frame.world_version
+                    || state.cached_route_clearance.2 != r.version
+                {
+                    let classes = analyze_path_clearance(
+                        &r.pts,
+                        state.cached_collision_geom.as_ref(),
+                        &frame.dynamic_obstacles,
+                    );
+                    state.cached_route_clearance = (world_ptr, frame.world_version, r.version, classes);
+                }
+                Some(state.cached_route_clearance.3.as_slice())
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        append_route_geometry_with_clearance(&mut tris_alpha, &mut lines, current_route, route_clearance);
     }
     if layers.portals {
         append_portals_geometry(&mut lines, &state.cached_portals);
     }
     if layers.trail {
         let trail_end = (session.cursor + 1).min(session.replay.frames.len());
-        append_trail_geometry(
+        let trail_slice = &session.replay.frames[..trail_end];
+        let trail_clearance = if state.layer_vis.clipping_overlay && trail_slice.len() >= 2 {
+            if state.cached_trail_clearance.0 != world_ptr
+                || state.cached_trail_clearance.1 != frame.world_version
+                || state.cached_trail_clearance.2 != trail_end
+            {
+                let pts: Vec<[f32; 3]> = trail_slice.iter().map(|f| f.player).collect();
+                let classes = analyze_path_clearance(
+                    &pts,
+                    state.cached_collision_geom.as_ref(),
+                    &frame.dynamic_obstacles,
+                );
+                state.cached_trail_clearance = (world_ptr, frame.world_version, trail_end, classes);
+            }
+            Some(state.cached_trail_clearance.3.as_slice())
+        } else {
+            None
+        };
+        append_trail_geometry_with_clearance(
             &mut tris_alpha,
             &mut lines,
-            &session.replay.frames[..trail_end],
+            trail_slice,
             frame.route_version,
+            trail_clearance,
         );
     }
     if layers.deviation {
@@ -980,8 +1421,13 @@ pub fn draw_3d_viewport(
             append_deviation_geometry(&mut tris_alpha, &mut lines, frame.player, nearest, dist_m);
         }
     }
-    if layers.dynamic_obstacles {
-        append_dynamic_obstacles(&mut tris_alpha, &mut lines, frame);
+    if layers.dynamic_obstacles && state.layer_vis.dynamic_obstacles {
+        if !frame.dynamic_obstacles.is_empty() {
+            append_dynamic_obstacles(&mut tris_alpha, &mut lines, frame);
+        } else {
+            let cut_y = state.ceiling_cut.then_some(frame.player[1] + state.ceiling_cut_height);
+            append_world_dynamic_obstacles(&mut tris_alpha, &mut lines, &state.cached_level, cut_y);
+        }
     }
     if layers.interactive_barriers {
         let wb = world.map_or(&[][..], |w| w.interactive_barriers.as_slice());
@@ -997,6 +1443,9 @@ pub fn draw_3d_viewport(
             session.rollout.as_ref(),
             session.rollout_frame_at_cursor(),
         );
+    }
+    if let Some(insp) = state.inspected {
+        append_inspected_highlight(&mut lines, &state.cached_level, &insp);
     }
 
     let gl_slot = Arc::clone(&state.gl_slot);
@@ -1186,10 +1635,18 @@ mod tests {
         assert_eq!(shaded.len(), 3 * VERT_STRIDE_FLOATS);
         assert_eq!(wire.len(), 6 * VERT_STRIDE_FLOATS);
 
-        let nav_tris = vec![([[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]], 0u32)];
+        let nav_level = LevelGeometry {
+            nav_tris: vec![[[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]]],
+            nav_contours: vec![
+                wf_nav::level_render::NavContour { a: [0.0, 0.0, 0.0], b: [1.0, 0.0, 0.0], y_avg: 0.0 },
+                wf_nav::level_render::NavContour { a: [1.0, 0.0, 0.0], b: [0.0, 0.0, 1.0], y_avg: 0.0 },
+                wf_nav::level_render::NavContour { a: [0.0, 0.0, 1.0], b: [0.0, 0.0, 0.0], y_avg: 0.0 },
+            ],
+            ..Default::default()
+        };
         let mut nav_fill = Vec::new();
         let mut nav_wire = Vec::new();
-        build_navmesh_buffers(&nav_tris, &mut nav_fill, &mut nav_wire);
+        build_navmesh_buffers(&nav_level, &mut nav_fill, &mut nav_wire);
         assert_eq!(nav_fill.len(), 3 * VERT_STRIDE_FLOATS);
         assert_eq!(nav_wire.len(), 6 * VERT_STRIDE_FLOATS);
 
@@ -1266,5 +1723,146 @@ mod tests {
         append_ribbon_segment(&mut tris, [0.0, 0.0, 0.0], [0.0, 4.0, 0.0], 0.15, [1.0, 0.4, 0.2, 0.9], true);
         assert_eq!(tris.len(), 12 * VERT_STRIDE_FLOATS);
         assert!(tris.iter().all(|v| v.is_finite()));
+    }
+
+    fn test_box_tris(lo: [f32; 3], hi: [f32; 3]) -> Vec<[[f32; 3]; 3]> {
+        let [x0, y0, z0] = lo;
+        let [x1, y1, z1] = hi;
+        vec![
+            [[x0, y0, z0], [x0, y1, z0], [x1, y1, z0]], [[x0, y0, z0], [x1, y1, z0], [x1, y0, z0]],
+            [[x0, y0, z1], [x1, y0, z1], [x1, y1, z1]], [[x0, y0, z1], [x1, y1, z1], [x0, y1, z1]],
+            [[x0, y0, z0], [x1, y0, z0], [x1, y0, z1]], [[x0, y0, z0], [x1, y0, z1], [x0, y0, z1]],
+            [[x0, y1, z0], [x0, y1, z1], [x1, y1, z1]], [[x0, y1, z0], [x1, y1, z1], [x1, y1, z0]],
+            [[x0, y0, z0], [x0, y0, z1], [x0, y1, z1]], [[x0, y0, z0], [x0, y1, z1], [x0, y1, z0]],
+            [[x1, y0, z0], [x1, y1, z0], [x1, y1, z1]], [[x1, y0, z0], [x1, y1, z1], [x1, y0, z1]],
+        ]
+    }
+
+    #[test]
+    fn shaded_and_edges_only_emit_zero_interior_diagonals_and_respect_layers() {
+        use crate::replay::LayerVisibility;
+        use wf_nav::level_render::LevelGeometry;
+        use wf_nav::physx::Geometry;
+
+        // Closed cube: 12 triangles, exactly 12 architectural crease edges (0 face diagonals).
+        let cube = Geometry::from_tris(test_box_tris([0.0, 0.0, 0.0], [2.0, 2.0, 2.0])).export_snap();
+        let visual = Geometry::from_tris(vec![
+            [[5.0, 0.0, 0.0], [7.0, 0.0, 0.0], [7.0, 0.0, 2.0]],
+            [[5.0, 0.0, 0.0], [7.0, 0.0, 2.0], [5.0, 0.0, 2.0]],
+        ])
+        .export_snap();
+        let level = LevelGeometry::build(Some(&cube), None, Some(&visual), None, &[]);
+
+        let mut shaded = Vec::new();
+        let mut edges = Vec::new();
+        let vis = LayerVisibility {
+            static_collision: true,
+            visual_static: false,
+            ..LayerVisibility::default()
+        };
+        build_level_buffers(&level, vis, None, &mut shaded, &mut edges);
+        assert_eq!(shaded.len(), 12 * 3 * VERT_STRIDE_FLOATS);
+        assert_eq!(
+            edges.len(),
+            12 * 2 * VERT_STRIDE_FLOATS,
+            "closed cube must emit exactly 12 crease edges and 0 interior diagonals"
+        );
+        assert!(shaded.iter().all(|v| v.is_finite()));
+        assert!(edges.iter().all(|v| v.is_finite()));
+
+        // Enabling visual_static adds the 2 tris and 4 boundary edges (0 diagonal) of the quad.
+        shaded.clear();
+        edges.clear();
+        let vis_both = LayerVisibility {
+            static_collision: true,
+            visual_static: true,
+            ..LayerVisibility::default()
+        };
+        build_level_buffers(&level, vis_both, None, &mut shaded, &mut edges);
+        assert_eq!(shaded.len(), 14 * 3 * VERT_STRIDE_FLOATS);
+        assert_eq!(edges.len(), 16 * 2 * VERT_STRIDE_FLOATS);
+    }
+
+    #[test]
+    fn navmesh_buffers_emit_only_boundary_contours_without_internal_diagonals() {
+        use wf_nav::level_render::LevelGeometry;
+        use wf_nav::navmesh::{Nav, RawMesh};
+
+        let nav = Nav::build(&[RawMesh {
+            verts: vec![[0.0, 0.0, 0.0], [10.0, 0.0, 0.0], [10.0, 0.0, 10.0], [0.0, 0.0, 10.0]],
+            edges: vec![
+                [0, 1, 0, 0xFFFF],
+                [1, 2, 0, 0xFFFF],
+                [2, 0, 0, 1],
+                [2, 3, 1, 0xFFFF],
+                [3, 0, 1, 0xFFFF],
+            ],
+        }])
+        .export_snap();
+        let level = LevelGeometry::build(None, None, None, Some(&nav), &[]);
+
+        let mut nav_fill = Vec::new();
+        let mut nav_wire = Vec::new();
+        build_navmesh_buffers(&level, &mut nav_fill, &mut nav_wire);
+        assert_eq!(nav_fill.len(), 2 * 3 * VERT_STRIDE_FLOATS);
+        assert_eq!(
+            nav_wire.len(),
+            4 * 2 * VERT_STRIDE_FLOATS,
+            "2-tri quad navmesh must emit only 4 outer boundary contour lines, 0 internal diagonals"
+        );
+    }
+
+    #[test]
+    fn ceiling_cut_filters_geometry_above_player_plus_height() {
+        use crate::replay::LayerVisibility;
+        use wf_nav::level_render::LevelGeometry;
+        use wf_nav::physx::Geometry;
+
+        // Floor quad at y=0 and ceiling quad at y=6.0.
+        let snap = Geometry::from_tris(vec![
+            [[0.0, 0.0, 0.0], [4.0, 0.0, 0.0], [4.0, 0.0, 4.0]],
+            [[0.0, 0.0, 0.0], [4.0, 0.0, 4.0], [0.0, 0.0, 4.0]],
+            [[0.0, 6.0, 0.0], [4.0, 6.0, 0.0], [4.0, 6.0, 4.0]],
+            [[0.0, 6.0, 0.0], [4.0, 6.0, 4.0], [0.0, 6.0, 4.0]],
+        ])
+        .export_snap();
+        let level = LevelGeometry::build(Some(&snap), None, None, None, &[]);
+
+        let mut shaded = Vec::new();
+        let mut edges = Vec::new();
+        // Without ceiling cut: all 4 tris and 8 boundary edges.
+        build_level_buffers(&level, LayerVisibility::default(), None, &mut shaded, &mut edges);
+        assert_eq!(shaded.len(), 4 * 3 * VERT_STRIDE_FLOATS);
+        assert_eq!(edges.len(), 8 * 2 * VERT_STRIDE_FLOATS);
+
+        // With ceiling cut at player.y (0.0) + 4.5 = 4.5: ceiling at y=6.0 is skipped.
+        shaded.clear();
+        edges.clear();
+        build_level_buffers(&level, LayerVisibility::default(), Some(4.5), &mut shaded, &mut edges);
+        assert_eq!(shaded.len(), 2 * 3 * VERT_STRIDE_FLOATS);
+        assert_eq!(edges.len(), 4 * 2 * VERT_STRIDE_FLOATS);
+    }
+
+    #[test]
+    fn pick_at_screen_pos_hits_shape_and_misses_empty_space() {
+        use wf_nav::level_render::LevelGeometry;
+        use wf_nav::physx::Geometry;
+
+        let cube = Geometry::from_tris(test_box_tris([-1.0, 0.0, 4.0], [1.0, 2.0, 6.0])).export_snap();
+        let mut state = Viewport3DState::default();
+        state.camera_mode = CameraMode::FreeFly;
+        state.free_pos = [0.0, 1.0, 0.0];
+        state.free_yaw = 0.0; // looking along +Z
+        state.free_pitch = 0.0;
+        state.cached_level = LevelGeometry::build(Some(&cube), None, None, None, &[]);
+
+        let rect = Rect::from_min_size(Pos2::new(0.0, 0.0), Vec2::new(800.0, 600.0));
+        let hit = state.pick_at_screen_pos(Pos2::new(400.0, 300.0), rect);
+        assert!(hit.is_some(), "center screen ray must hit cube directly ahead");
+        assert_eq!(hit.unwrap().meta.kind_name, "TriMesh");
+
+        // Top-left corner misses the small cube.
+        let miss = state.pick_at_screen_pos(Pos2::new(10.0, 10.0), rect);
+        assert!(miss.is_none(), "corner ray must miss the cube");
     }
 }
