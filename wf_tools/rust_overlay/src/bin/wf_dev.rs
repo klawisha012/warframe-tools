@@ -11,7 +11,10 @@ fn print_analysis(meta: &recording::RecordMeta, a: &recording::Analysis) {
         meta.id, meta.mode, a.duration_s, a.distance_m, a.avg_speed, a.grounded_pct, a.wall_pct, a.cadence_per_10s, a.cam_accel_p95, meta.stop_reason
     );
     let b = a.speed_buckets_s;
-    println!("  скорость: <4={:.1}с 4..9={:.1}с 9..15={:.1}с 15..22={:.1}с >=22={:.1}с", b[0], b[1], b[2], b[3], b[4]);
+    println!(
+        "  скорость: <4={:.1}с 4..9={:.1}с 9..15={:.1}с 15..22={:.1}с >=22={:.1}с | выстрелов={} TTK={:.1}с",
+        b[0], b[1], b[2], b[3], b[4], a.shots, a.capture_ttk_s
+    );
     println!("  {:<22} {:>4} {:>8} {:>8} {:>8} {:>7} {:>7}", "манёвр", "n", "Δv мед", "пик", "ср500", "d600", "возд мс");
     for (k, s) in &a.per_kind {
         println!(

@@ -4451,7 +4451,7 @@
       "file_type": "code",
       "norm_label": "arbitertelemetry",
       "source_file": "wf_tools/rust_overlay/src/input_arbiter.rs",
-      "source_location": "L112"
+      "source_location": "L114"
     },
     {
       "id": "wf_tools_rust_overlay_src_input_arbiter_bullet_jump_timeline_has_exact_overlap_without_sleep",
@@ -4462,7 +4462,7 @@
       "file_type": "code",
       "norm_label": "bullet_jump_timeline_has_exact_overlap_without_sleep()",
       "source_file": "wf_tools/rust_overlay/src/input_arbiter.rs",
-      "source_location": "L935"
+      "source_location": "L937"
     },
     {
       "id": "wf_tools_rust_overlay_src_input_arbiter_cam_matrix",
@@ -4473,7 +4473,7 @@
       "file_type": "code",
       "norm_label": "cam_matrix()",
       "source_file": "wf_tools/rust_overlay/src/input_arbiter.rs",
-      "source_location": "L916"
+      "source_location": "L918"
     },
     {
       "id": "wf_tools_rust_overlay_src_input_arbiter_camerapriority",
@@ -4495,7 +4495,7 @@
       "file_type": "code",
       "norm_label": "combatintent",
       "source_file": "wf_tools/rust_overlay/src/input_arbiter.rs",
-      "source_location": "L101"
+      "source_location": "L103"
     },
     {
       "id": "wf_tools_rust_overlay_src_input_arbiter_crouch_slide_and_aim_glide_continuous_holds",
@@ -4506,7 +4506,7 @@
       "file_type": "code",
       "norm_label": "crouch_slide_and_aim_glide_continuous_holds()",
       "source_file": "wf_tools/rust_overlay/src/input_arbiter.rs",
-      "source_location": "L1047"
+      "source_location": "L1049"
     },
     {
       "id": "wf_tools_rust_overlay_src_input_arbiter_dispatch_frame",
@@ -4517,7 +4517,7 @@
       "file_type": "code",
       "norm_label": "dispatch_frame()",
       "source_file": "wf_tools/rust_overlay/src/input_arbiter.rs",
-      "source_location": "L771"
+      "source_location": "L773"
     },
     {
       "id": "wf_tools_rust_overlay_src_input_arbiter_firecommand",
@@ -4539,7 +4539,7 @@
       "file_type": "code",
       "norm_label": "firestate",
       "source_file": "wf_tools/rust_overlay/src/input_arbiter.rs",
-      "source_location": "L147"
+      "source_location": "L149"
     },
     {
       "id": "wf_tools_rust_overlay_src_input_arbiter_glide_roll_brake_and_ctrl_roll_timelines",
@@ -4550,7 +4550,7 @@
       "file_type": "code",
       "norm_label": "glide_roll_brake_and_ctrl_roll_timelines()",
       "source_file": "wf_tools/rust_overlay/src/input_arbiter.rs",
-      "source_location": "L963"
+      "source_location": "L965"
     },
     {
       "id": "wf_tools_rust_overlay_src_input_arbiter_human_assist_never_emits_wasd_rmb_r_f_or_e",
@@ -4561,7 +4561,7 @@
       "file_type": "code",
       "norm_label": "human_assist_never_emits_wasd_rmb_r_f_or_e()",
       "source_file": "wf_tools/rust_overlay/src/input_arbiter.rs",
-      "source_location": "L1169"
+      "source_location": "L1171"
     },
     {
       "id": "wf_tools_rust_overlay_src_input_arbiter_inputarbitercore",
@@ -4572,7 +4572,7 @@
       "file_type": "code",
       "norm_label": "inputarbitercore",
       "source_file": "wf_tools/rust_overlay/src/input_arbiter.rs",
-      "source_location": "L167"
+      "source_location": "L169"
     },
     {
       "id": "wf_tools_rust_overlay_src_input_arbiter_inputarbitercore_default",
@@ -4583,7 +4583,7 @@
       "file_type": "code",
       "norm_label": ".default()",
       "source_file": "wf_tools/rust_overlay/src/input_arbiter.rs",
-      "source_location": "L187"
+      "source_location": "L189"
     },
     {
       "id": "wf_tools_rust_overlay_src_input_arbiter_inputarbitercore_emit_pulse_key",
@@ -4594,7 +4594,7 @@
       "file_type": "code",
       "norm_label": ".emit_pulse_key()",
       "source_file": "wf_tools/rust_overlay/src/input_arbiter.rs",
-      "source_location": "L357"
+      "source_location": "L359"
     },
     {
       "id": "wf_tools_rust_overlay_src_input_arbiter_inputarbitercore_enqueue_pulse",
@@ -4605,7 +4605,7 @@
       "file_type": "code",
       "norm_label": ".enqueue_pulse()",
       "source_file": "wf_tools/rust_overlay/src/input_arbiter.rs",
-      "source_location": "L219"
+      "source_location": "L221"
     },
     {
       "id": "wf_tools_rust_overlay_src_input_arbiter_inputarbitercore_eval_fire",
@@ -4616,7 +4616,7 @@
       "file_type": "code",
       "norm_label": ".eval_fire()",
       "source_file": "wf_tools/rust_overlay/src/input_arbiter.rs",
-      "source_location": "L405"
+      "source_location": "L407"
     },
     {
       "id": "wf_tools_rust_overlay_src_input_arbiter_inputarbitercore_new",
@@ -4627,7 +4627,7 @@
       "file_type": "code",
       "norm_label": ".new()",
       "source_file": "wf_tools/rust_overlay/src/input_arbiter.rs",
-      "source_location": "L193"
+      "source_location": "L195"
     },
     {
       "id": "wf_tools_rust_overlay_src_input_arbiter_inputarbitercore_poll_events",
@@ -4638,7 +4638,7 @@
       "file_type": "code",
       "norm_label": ".poll_events()",
       "source_file": "wf_tools/rust_overlay/src/input_arbiter.rs",
-      "source_location": "L388"
+      "source_location": "L390"
     },
     {
       "id": "wf_tools_rust_overlay_src_input_arbiter_inputarbitercore_push_roll",
@@ -4649,7 +4649,7 @@
       "file_type": "code",
       "norm_label": ".push_roll()",
       "source_file": "wf_tools/rust_overlay/src/input_arbiter.rs",
-      "source_location": "L338"
+      "source_location": "L340"
     },
     {
       "id": "wf_tools_rust_overlay_src_input_arbiter_inputarbitercore_release_all",
@@ -4660,7 +4660,7 @@
       "file_type": "code",
       "norm_label": ".release_all()",
       "source_file": "wf_tools/rust_overlay/src/input_arbiter.rs",
-      "source_location": "L655"
+      "source_location": "L657"
     },
     {
       "id": "wf_tools_rust_overlay_src_input_arbiter_inputarbitercore_step",
@@ -4671,7 +4671,7 @@
       "file_type": "code",
       "norm_label": ".step()",
       "source_file": "wf_tools/rust_overlay/src/input_arbiter.rs",
-      "source_location": "L522"
+      "source_location": "L524"
     },
     {
       "id": "wf_tools_rust_overlay_src_input_arbiter_inputarbitercore_telemetry",
@@ -4682,7 +4682,7 @@
       "file_type": "code",
       "norm_label": ".telemetry()",
       "source_file": "wf_tools/rust_overlay/src/input_arbiter.rs",
-      "source_location": "L215"
+      "source_location": "L217"
     },
     {
       "id": "wf_tools_rust_overlay_src_input_arbiter_inputframe",
@@ -4693,7 +4693,7 @@
       "file_type": "code",
       "norm_label": "inputframe",
       "source_file": "wf_tools/rust_overlay/src/input_arbiter.rs",
-      "source_location": "L122"
+      "source_location": "L124"
     },
     {
       "id": "wf_tools_rust_overlay_src_input_arbiter_inputframe_is_empty",
@@ -4704,7 +4704,7 @@
       "file_type": "code",
       "norm_label": ".is_empty()",
       "source_file": "wf_tools/rust_overlay/src/input_arbiter.rs",
-      "source_location": "L131"
+      "source_location": "L133"
     },
     {
       "id": "wf_tools_rust_overlay_src_input_arbiter_kb_input",
@@ -4715,7 +4715,7 @@
       "file_type": "code",
       "norm_label": "kb_input()",
       "source_file": "wf_tools/rust_overlay/src/input_arbiter.rs",
-      "source_location": "L743"
+      "source_location": "L745"
     },
     {
       "id": "wf_tools_rust_overlay_src_input_arbiter_keydata",
@@ -4726,7 +4726,7 @@
       "file_type": "code",
       "norm_label": "keydata",
       "source_file": "wf_tools/rust_overlay/src/input_arbiter.rs",
-      "source_location": "L712"
+      "source_location": "L714"
     },
     {
       "id": "wf_tools_rust_overlay_src_input_arbiter_keyevent",
@@ -4737,7 +4737,7 @@
       "file_type": "code",
       "norm_label": "keyevent",
       "source_file": "wf_tools/rust_overlay/src/input_arbiter.rs",
-      "source_location": "L140"
+      "source_location": "L142"
     },
     {
       "id": "wf_tools_rust_overlay_src_input_arbiter_mouse_input",
@@ -4748,7 +4748,7 @@
       "file_type": "code",
       "norm_label": "mouse_input()",
       "source_file": "wf_tools/rust_overlay/src/input_arbiter.rs",
-      "source_location": "L761"
+      "source_location": "L763"
     },
     {
       "id": "wf_tools_rust_overlay_src_input_arbiter_mousedata",
@@ -4759,7 +4759,7 @@
       "file_type": "code",
       "norm_label": "mousedata",
       "source_file": "wf_tools/rust_overlay/src/input_arbiter.rs",
-      "source_location": "L700"
+      "source_location": "L702"
     },
     {
       "id": "wf_tools_rust_overlay_src_input_arbiter_nav_active",
@@ -4770,7 +4770,7 @@
       "file_type": "code",
       "norm_label": "nav_active()",
       "source_file": "wf_tools/rust_overlay/src/input_arbiter.rs",
-      "source_location": "L930"
+      "source_location": "L932"
     },
     {
       "id": "wf_tools_rust_overlay_src_input_arbiter_navintent",
@@ -4781,7 +4781,7 @@
       "file_type": "code",
       "norm_label": "navintent",
       "source_file": "wf_tools/rust_overlay/src/input_arbiter.rs",
-      "source_location": "L89"
+      "source_location": "L91"
     },
     {
       "id": "wf_tools_rust_overlay_src_input_arbiter_publish_combat",
@@ -4792,7 +4792,7 @@
       "file_type": "code",
       "norm_label": "publish_combat()",
       "source_file": "wf_tools/rust_overlay/src/input_arbiter.rs",
-      "source_location": "L818"
+      "source_location": "L820"
     },
     {
       "id": "wf_tools_rust_overlay_src_input_arbiter_publish_nav",
@@ -4803,7 +4803,7 @@
       "file_type": "code",
       "norm_label": "publish_nav()",
       "source_file": "wf_tools/rust_overlay/src/input_arbiter.rs",
-      "source_location": "L807"
+      "source_location": "L809"
     },
     {
       "id": "wf_tools_rust_overlay_src_input_arbiter_release_all_hardware",
@@ -4814,7 +4814,7 @@
       "file_type": "code",
       "norm_label": "release_all_hardware()",
       "source_file": "wf_tools/rust_overlay/src/input_arbiter.rs",
-      "source_location": "L832"
+      "source_location": "L834"
     },
     {
       "id": "wf_tools_rust_overlay_src_input_arbiter_release_all_releases_only_actually_pressed_keys",
@@ -4825,7 +4825,7 @@
       "file_type": "code",
       "norm_label": "release_all_releases_only_actually_pressed_keys()",
       "source_file": "wf_tools/rust_overlay/src/input_arbiter.rs",
-      "source_location": "L1244"
+      "source_location": "L1246"
     },
     {
       "id": "wf_tools_rust_overlay_src_input_arbiter_revive_hold_2200ms_is_non_blocking",
@@ -4836,7 +4836,7 @@
       "file_type": "code",
       "norm_label": "revive_hold_2200ms_is_non_blocking()",
       "source_file": "wf_tools/rust_overlay/src/input_arbiter.rs",
-      "source_location": "L1072"
+      "source_location": "L1074"
     },
     {
       "id": "wf_tools_rust_overlay_src_input_arbiter_roll_shift_tap_and_dedicated_keybind",
@@ -4847,7 +4847,7 @@
       "file_type": "code",
       "norm_label": "roll_shift_tap_and_dedicated_keybind()",
       "source_file": "wf_tools/rust_overlay/src/input_arbiter.rs",
-      "source_location": "L1007"
+      "source_location": "L1009"
     },
     {
       "id": "wf_tools_rust_overlay_src_input_arbiter_rs_arc",
@@ -4924,7 +4924,7 @@
       "file_type": "code",
       "norm_label": "semi_burst_and_charge_fire_tracks_run_without_sleep()",
       "source_file": "wf_tools/rust_overlay/src/input_arbiter.rs",
-      "source_location": "L1123"
+      "source_location": "L1125"
     },
     {
       "id": "wf_tools_rust_overlay_src_input_arbiter_start",
@@ -4935,7 +4935,7 @@
       "file_type": "code",
       "norm_label": "start()",
       "source_file": "wf_tools/rust_overlay/src/input_arbiter.rs",
-      "source_location": "L865"
+      "source_location": "L867"
     },
     {
       "id": "wf_tools_rust_overlay_src_input_arbiter_take_intents",
@@ -4946,7 +4946,7 @@
       "file_type": "code",
       "norm_label": "take_intents()",
       "source_file": "wf_tools/rust_overlay/src/input_arbiter.rs",
-      "source_location": "L842"
+      "source_location": "L844"
     },
     {
       "id": "wf_tools_rust_overlay_src_input_arbiter_telemetry",
@@ -4957,7 +4957,7 @@
       "file_type": "code",
       "norm_label": "telemetry()",
       "source_file": "wf_tools/rust_overlay/src/input_arbiter.rs",
-      "source_location": "L828"
+      "source_location": "L830"
     },
     {
       "id": "wf_tools_rust_overlay_src_input_arbiter_three_tier_camera_priority_respects_75_rad_s2_accel_cap",
@@ -4968,7 +4968,7 @@
       "file_type": "code",
       "norm_label": "three_tier_camera_priority_respects_75_rad_s2_accel_cap()",
       "source_file": "wf_tools/rust_overlay/src/input_arbiter.rs",
-      "source_location": "L1198"
+      "source_location": "L1200"
     },
     {
       "id": "wf_tools_rust_overlay_src_input_arbiter_void_sling_emits_full_timeline_and_suppresses_conflicting_pulses",
@@ -4979,7 +4979,7 @@
       "file_type": "code",
       "norm_label": "void_sling_emits_full_timeline_and_suppresses_conflicting_pulses()",
       "source_file": "wf_tools/rust_overlay/src/input_arbiter.rs",
-      "source_location": "L1283"
+      "source_location": "L1285"
     },
     {
       "id": "wf_tools_rust_overlay_src_input_arbiter_weapon_swap_suppresses_fire_during_settle_window",
@@ -4990,7 +4990,7 @@
       "file_type": "code",
       "norm_label": "weapon_swap_suppresses_fire_during_settle_window()",
       "source_file": "wf_tools/rust_overlay/src/input_arbiter.rs",
-      "source_location": "L1091"
+      "source_location": "L1093"
     },
     {
       "id": "wf_tools_rust_overlay_src_input_arbiter_wininput",
@@ -5001,7 +5001,7 @@
       "file_type": "code",
       "norm_label": "wininput",
       "source_file": "wf_tools/rust_overlay/src/input_arbiter.rs",
-      "source_location": "L729"
+      "source_location": "L731"
     },
     {
       "id": "wininputdata",
@@ -10639,55 +10639,121 @@
       "source_location": ""
     },
     {
+      "id": "into",
+      "label": "Into",
+      "_origin": "ast",
+      "community": 26,
+      "community_name": "dev_api.rs",
+      "file_type": "code",
+      "norm_label": "into",
+      "source_file": "",
+      "source_location": ""
+    },
+    {
+      "id": "wf_tools_rust_overlay_src_dev_api",
+      "label": "dev_api.rs",
+      "_origin": "ast",
+      "community": 26,
+      "community_name": "dev_api.rs",
+      "file_type": "code",
+      "norm_label": "dev_api.rs",
+      "source_file": "wf_tools/rust_overlay/src/dev_api.rs",
+      "source_location": "L1"
+    },
+    {
       "id": "wf_tools_rust_overlay_src_dev_api_apply_ctrl",
       "label": "apply_ctrl()",
       "_origin": "ast",
       "community": 26,
-      "community_name": "Shared",
+      "community_name": "dev_api.rs",
       "file_type": "code",
       "norm_label": "apply_ctrl()",
       "source_file": "wf_tools/rust_overlay/src/dev_api.rs",
       "source_location": "L1050"
     },
     {
+      "id": "wf_tools_rust_overlay_src_dev_api_bitmapinfoheader",
+      "label": "BitmapInfoHeader",
+      "_origin": "ast",
+      "community": 26,
+      "community_name": "dev_api.rs",
+      "file_type": "code",
+      "norm_label": "bitmapinfoheader",
+      "source_file": "wf_tools/rust_overlay/src/dev_api.rs",
+      "source_location": "L196"
+    },
+    {
       "id": "wf_tools_rust_overlay_src_dev_api_build_objects_response",
       "label": "build_objects_response()",
       "_origin": "ast",
       "community": 26,
-      "community_name": "Shared",
+      "community_name": "dev_api.rs",
       "file_type": "code",
       "norm_label": "build_objects_response()",
       "source_file": "wf_tools/rust_overlay/src/dev_api.rs",
       "source_location": "L995"
     },
     {
+      "id": "wf_tools_rust_overlay_src_dev_api_build_report",
+      "label": "build_report()",
+      "_origin": "ast",
+      "community": 26,
+      "community_name": "dev_api.rs",
+      "file_type": "code",
+      "norm_label": "build_report()",
+      "source_file": "wf_tools/rust_overlay/src/dev_api.rs",
+      "source_location": "L1122"
+    },
+    {
       "id": "wf_tools_rust_overlay_src_dev_api_build_route_response",
       "label": "build_route_response()",
       "_origin": "ast",
       "community": 26,
-      "community_name": "Shared",
+      "community_name": "dev_api.rs",
       "file_type": "code",
       "norm_label": "build_route_response()",
       "source_file": "wf_tools/rust_overlay/src/dev_api.rs",
       "source_location": "L839"
     },
     {
+      "id": "wf_tools_rust_overlay_src_dev_api_build_samples_response",
+      "label": "build_samples_response()",
+      "_origin": "ast",
+      "community": 26,
+      "community_name": "dev_api.rs",
+      "file_type": "code",
+      "norm_label": "build_samples_response()",
+      "source_file": "wf_tools/rust_overlay/src/dev_api.rs",
+      "source_location": "L1360"
+    },
+    {
       "id": "wf_tools_rust_overlay_src_dev_api_build_state",
       "label": "build_state()",
       "_origin": "ast",
       "community": 26,
-      "community_name": "Shared",
+      "community_name": "dev_api.rs",
       "file_type": "code",
       "norm_label": "build_state()",
       "source_file": "wf_tools/rust_overlay/src/dev_api.rs",
       "source_location": "L759"
     },
     {
+      "id": "wf_tools_rust_overlay_src_dev_api_build_state_returns_without_deadlock",
+      "label": "build_state_returns_without_deadlock()",
+      "_origin": "ast",
+      "community": 26,
+      "community_name": "dev_api.rs",
+      "file_type": "code",
+      "norm_label": "build_state_returns_without_deadlock()",
+      "source_file": "wf_tools/rust_overlay/src/dev_api.rs",
+      "source_location": "L2448"
+    },
+    {
       "id": "wf_tools_rust_overlay_src_dev_api_build_tiles_list",
       "label": "build_tiles_list()",
       "_origin": "ast",
       "community": 26,
-      "community_name": "Shared",
+      "community_name": "dev_api.rs",
       "file_type": "code",
       "norm_label": "build_tiles_list()",
       "source_file": "wf_tools/rust_overlay/src/dev_api.rs",
@@ -10698,7 +10764,7 @@
       "label": "build_trace_summary()",
       "_origin": "ast",
       "community": 26,
-      "community_name": "Shared",
+      "community_name": "dev_api.rs",
       "file_type": "code",
       "norm_label": "build_trace_summary()",
       "source_file": "wf_tools/rust_overlay/src/dev_api.rs",
@@ -10709,18 +10775,29 @@
       "label": "build_world_response()",
       "_origin": "ast",
       "community": 26,
-      "community_name": "Shared",
+      "community_name": "dev_api.rs",
       "file_type": "code",
       "norm_label": "build_world_response()",
       "source_file": "wf_tools/rust_overlay/src/dev_api.rs",
       "source_location": "L909"
     },
     {
+      "id": "wf_tools_rust_overlay_src_dev_api_crop_rect",
+      "label": "crop_rect()",
+      "_origin": "ast",
+      "community": 26,
+      "community_name": "dev_api.rs",
+      "file_type": "code",
+      "norm_label": "crop_rect()",
+      "source_file": "wf_tools/rust_overlay/src/dev_api.rs",
+      "source_location": "L361"
+    },
+    {
       "id": "wf_tools_rust_overlay_src_dev_api_execute_dump",
       "label": "execute_dump()",
       "_origin": "ast",
       "community": 26,
-      "community_name": "Shared",
+      "community_name": "dev_api.rs",
       "file_type": "code",
       "norm_label": "execute_dump()",
       "source_file": "wf_tools/rust_overlay/src/dev_api.rs",
@@ -10731,7 +10808,7 @@
       "label": "execute_run()",
       "_origin": "ast",
       "community": 26,
-      "community_name": "Shared",
+      "community_name": "dev_api.rs",
       "file_type": "code",
       "norm_label": "execute_run()",
       "source_file": "wf_tools/rust_overlay/src/dev_api.rs",
@@ -10742,29 +10819,161 @@
       "label": "handle_request()",
       "_origin": "ast",
       "community": 26,
-      "community_name": "Shared",
+      "community_name": "dev_api.rs",
       "file_type": "code",
       "norm_label": "handle_request()",
       "source_file": "wf_tools/rust_overlay/src/dev_api.rs",
       "source_location": "L2200"
     },
     {
+      "id": "wf_tools_rust_overlay_src_dev_api_json_err",
+      "label": "json_err()",
+      "_origin": "ast",
+      "community": 26,
+      "community_name": "dev_api.rs",
+      "file_type": "code",
+      "norm_label": "json_err()",
+      "source_file": "wf_tools/rust_overlay/src/dev_api.rs",
+      "source_location": "L1951"
+    },
+    {
+      "id": "wf_tools_rust_overlay_src_dev_api_net_metrics",
+      "label": "net_metrics()",
+      "_origin": "ast",
+      "community": 26,
+      "community_name": "dev_api.rs",
+      "file_type": "code",
+      "norm_label": "net_metrics()",
+      "source_file": "wf_tools/rust_overlay/src/dev_api.rs",
+      "source_location": "L1309"
+    },
+    {
+      "id": "wf_tools_rust_overlay_src_dev_api_net_speed_excludes_kneel_and_cutscene_and_splits_tiles_in_order",
+      "label": "net_speed_excludes_kneel_and_cutscene_and_splits_tiles_in_order()",
+      "_origin": "ast",
+      "community": 26,
+      "community_name": "dev_api.rs",
+      "file_type": "code",
+      "norm_label": "net_speed_excludes_kneel_and_cutscene_and_splits_tiles_in_order()",
+      "source_file": "wf_tools/rust_overlay/src/dev_api.rs",
+      "source_location": "L1345"
+    },
+    {
+      "id": "wf_tools_rust_overlay_src_dev_api_netmetrics",
+      "label": "NetMetrics",
+      "_origin": "ast",
+      "community": 26,
+      "community_name": "dev_api.rs",
+      "file_type": "code",
+      "norm_label": "netmetrics",
+      "source_file": "wf_tools/rust_overlay/src/dev_api.rs",
+      "source_location": "L1301"
+    },
+    {
+      "id": "wf_tools_rust_overlay_src_dev_api_netrow",
+      "label": "NetRow",
+      "_origin": "ast",
+      "community": 26,
+      "community_name": "dev_api.rs",
+      "file_type": "code",
+      "norm_label": "netrow",
+      "source_file": "wf_tools/rust_overlay/src/dev_api.rs",
+      "source_location": "L1293"
+    },
+    {
       "id": "wf_tools_rust_overlay_src_dev_api_now_ms",
       "label": "now_ms()",
       "_origin": "ast",
       "community": 26,
-      "community_name": "Shared",
+      "community_name": "dev_api.rs",
       "file_type": "code",
       "norm_label": "now_ms()",
       "source_file": "wf_tools/rust_overlay/src/dev_api.rs",
       "source_location": "L155"
     },
     {
+      "id": "wf_tools_rust_overlay_src_dev_api_parse_query",
+      "label": "parse_query()",
+      "_origin": "ast",
+      "community": 26,
+      "community_name": "dev_api.rs",
+      "file_type": "code",
+      "norm_label": "parse_query()",
+      "source_file": "wf_tools/rust_overlay/src/dev_api.rs",
+      "source_location": "L1865"
+    },
+    {
+      "id": "wf_tools_rust_overlay_src_dev_api_probe_active",
+      "label": "probe_active()",
+      "_origin": "ast",
+      "community": 26,
+      "community_name": "dev_api.rs",
+      "file_type": "code",
+      "norm_label": "probe_active()",
+      "source_file": "wf_tools/rust_overlay/src/dev_api.rs",
+      "source_location": "L15"
+    },
+    {
+      "id": "wf_tools_rust_overlay_src_dev_api_prune_incident_missions",
+      "label": "prune_incident_missions()",
+      "_origin": "ast",
+      "community": 26,
+      "community_name": "dev_api.rs",
+      "file_type": "code",
+      "norm_label": "prune_incident_missions()",
+      "source_file": "wf_tools/rust_overlay/src/dev_api.rs",
+      "source_location": "L673"
+    },
+    {
+      "id": "wf_tools_rust_overlay_src_dev_api_prune_incident_missions_keeps_only_last_three",
+      "label": "prune_incident_missions_keeps_only_last_three()",
+      "_origin": "ast",
+      "community": 26,
+      "community_name": "dev_api.rs",
+      "file_type": "code",
+      "norm_label": "prune_incident_missions_keeps_only_last_three()",
+      "source_file": "wf_tools/rust_overlay/src/dev_api.rs",
+      "source_location": "L2458"
+    },
+    {
+      "id": "wf_tools_rust_overlay_src_dev_api_query_parser_and_crop_rects_stay_within_window",
+      "label": "query_parser_and_crop_rects_stay_within_window()",
+      "_origin": "ast",
+      "community": 26,
+      "community_name": "dev_api.rs",
+      "file_type": "code",
+      "norm_label": "query_parser_and_crop_rects_stay_within_window()",
+      "source_file": "wf_tools/rust_overlay/src/dev_api.rs",
+      "source_location": "L2422"
+    },
+    {
+      "id": "wf_tools_rust_overlay_src_dev_api_rawkeyinput",
+      "label": "RawKeyInput",
+      "_origin": "ast",
+      "community": 26,
+      "community_name": "dev_api.rs",
+      "file_type": "code",
+      "norm_label": "rawkeyinput",
+      "source_file": "wf_tools/rust_overlay/src/dev_api.rs",
+      "source_location": "L209"
+    },
+    {
+      "id": "wf_tools_rust_overlay_src_dev_api_rawmouseinput",
+      "label": "RawMouseInput",
+      "_origin": "ast",
+      "community": 26,
+      "community_name": "dev_api.rs",
+      "file_type": "code",
+      "norm_label": "rawmouseinput",
+      "source_file": "wf_tools/rust_overlay/src/dev_api.rs",
+      "source_location": "L212"
+    },
+    {
       "id": "wf_tools_rust_overlay_src_dev_api_recorder_default",
       "label": ".default()",
       "_origin": "ast",
       "community": 26,
-      "community_name": "Shared",
+      "community_name": "dev_api.rs",
       "file_type": "code",
       "norm_label": ".default()",
       "source_file": "wf_tools/rust_overlay/src/dev_api.rs",
@@ -10775,7 +10984,7 @@
       "label": "route_summary()",
       "_origin": "ast",
       "community": 26,
-      "community_name": "Shared",
+      "community_name": "dev_api.rs",
       "file_type": "code",
       "norm_label": "route_summary()",
       "source_file": "wf_tools/rust_overlay/src/dev_api.rs",
@@ -10786,9 +10995,20 @@
       "label": "Arc",
       "_origin": "ast",
       "community": 26,
-      "community_name": "Shared",
+      "community_name": "dev_api.rs",
       "file_type": "code",
       "norm_label": "arc",
+      "source_file": "",
+      "source_location": ""
+    },
+    {
+      "id": "wf_tools_rust_overlay_src_dev_api_rs_hashmap",
+      "label": "HashMap",
+      "_origin": "ast",
+      "community": 26,
+      "community_name": "dev_api.rs",
+      "file_type": "code",
+      "norm_label": "hashmap",
       "source_file": "",
       "source_location": ""
     },
@@ -10797,7 +11017,7 @@
       "label": "HashSet",
       "_origin": "ast",
       "community": 26,
-      "community_name": "Shared",
+      "community_name": "dev_api.rs",
       "file_type": "code",
       "norm_label": "hashset",
       "source_file": "",
@@ -10808,7 +11028,7 @@
       "label": "RwLock",
       "_origin": "ast",
       "community": 26,
-      "community_name": "Shared",
+      "community_name": "dev_api.rs",
       "file_type": "code",
       "norm_label": "rwlock",
       "source_file": "",
@@ -10819,7 +11039,7 @@
       "label": "Self",
       "_origin": "ast",
       "community": 26,
-      "community_name": "Shared",
+      "community_name": "dev_api.rs",
       "file_type": "code",
       "norm_label": "self",
       "source_file": "",
@@ -10830,7 +11050,7 @@
       "label": "save_incident_map()",
       "_origin": "ast",
       "community": 26,
-      "community_name": "Shared",
+      "community_name": "dev_api.rs",
       "file_type": "code",
       "norm_label": "save_incident_map()",
       "source_file": "wf_tools/rust_overlay/src/dev_api.rs",
@@ -10841,18 +11061,29 @@
       "label": "save_scene_dump()",
       "_origin": "ast",
       "community": 26,
-      "community_name": "Shared",
+      "community_name": "dev_api.rs",
       "file_type": "code",
       "norm_label": "save_scene_dump()",
       "source_file": "wf_tools/rust_overlay/src/dev_api.rs",
       "source_location": "L1993"
     },
     {
+      "id": "wf_tools_rust_overlay_src_dev_api_scenario_mode_name",
+      "label": "scenario_mode_name()",
+      "_origin": "ast",
+      "community": 26,
+      "community_name": "dev_api.rs",
+      "file_type": "code",
+      "norm_label": "scenario_mode_name()",
+      "source_file": "wf_tools/rust_overlay/src/dev_api.rs",
+      "source_location": "L725"
+    },
+    {
       "id": "wf_tools_rust_overlay_src_dev_api_spawn_recorder",
       "label": "spawn_recorder()",
       "_origin": "ast",
       "community": 26,
-      "community_name": "Shared",
+      "community_name": "dev_api.rs",
       "file_type": "code",
       "norm_label": "spawn_recorder()",
       "source_file": "wf_tools/rust_overlay/src/dev_api.rs",
@@ -10863,7 +11094,7 @@
       "label": "start()",
       "_origin": "ast",
       "community": 26,
-      "community_name": "Shared",
+      "community_name": "dev_api.rs",
       "file_type": "code",
       "norm_label": "start()",
       "source_file": "wf_tools/rust_overlay/src/dev_api.rs",
@@ -10874,40 +11105,62 @@
       "label": "start_trace()",
       "_origin": "ast",
       "community": 26,
-      "community_name": "Shared",
+      "community_name": "dev_api.rs",
       "file_type": "code",
       "norm_label": "start_trace()",
       "source_file": "wf_tools/rust_overlay/src/dev_api.rs",
       "source_location": "L1513"
     },
     {
+      "id": "wf_tools_rust_overlay_src_dev_api_stop_trace",
+      "label": "stop_trace()",
+      "_origin": "ast",
+      "community": 26,
+      "community_name": "dev_api.rs",
+      "file_type": "code",
+      "norm_label": "stop_trace()",
+      "source_file": "wf_tools/rust_overlay/src/dev_api.rs",
+      "source_location": "L1537"
+    },
+    {
       "id": "wf_tools_rust_overlay_src_dev_api_tile_knowledge_to_dto",
       "label": "tile_knowledge_to_dto()",
       "_origin": "ast",
       "community": 26,
-      "community_name": "Shared",
+      "community_name": "dev_api.rs",
       "file_type": "code",
       "norm_label": "tile_knowledge_to_dto()",
       "source_file": "wf_tools/rust_overlay/src/dev_api.rs",
       "source_location": "L2131"
     },
     {
-      "id": "wf_tools_rust_overlay_src_dev_proto_dumpresponse",
-      "label": "DumpResponse",
+      "id": "wf_tools_rust_overlay_src_dev_api_url_decode",
+      "label": "url_decode()",
       "_origin": "ast",
       "community": 26,
-      "community_name": "Shared",
+      "community_name": "dev_api.rs",
       "file_type": "code",
-      "norm_label": "dumpresponse",
-      "source_file": "wf_tools/rust_overlay/src/dev_proto.rs",
-      "source_location": "L611"
+      "norm_label": "url_decode()",
+      "source_file": "wf_tools/rust_overlay/src/dev_api.rs",
+      "source_location": "L1876"
+    },
+    {
+      "id": "wf_tools_rust_overlay_src_dev_api_write_json",
+      "label": "write_json()",
+      "_origin": "ast",
+      "community": 26,
+      "community_name": "dev_api.rs",
+      "file_type": "code",
+      "norm_label": "write_json()",
+      "source_file": "wf_tools/rust_overlay/src/dev_api.rs",
+      "source_location": "L1935"
     },
     {
       "id": "wf_tools_rust_overlay_src_main_shared",
       "label": "Shared",
       "_origin": "ast",
       "community": 26,
-      "community_name": "Shared",
+      "community_name": "dev_api.rs",
       "file_type": "code",
       "norm_label": "shared",
       "source_file": "wf_tools/rust_overlay/src/main.rs",
@@ -11270,17 +11523,6 @@
       "source_location": "L139"
     },
     {
-      "id": "into",
-      "label": "Into",
-      "_origin": "ast",
-      "community": 30,
-      "community_name": "String",
-      "file_type": "code",
-      "norm_label": "into",
-      "source_file": "",
-      "source_location": ""
-    },
-    {
       "id": "rgbimage",
       "label": "RgbImage",
       "_origin": "ast",
@@ -11299,6 +11541,17 @@
       "community_name": "String",
       "file_type": "code",
       "norm_label": "t",
+      "source_file": "",
+      "source_location": ""
+    },
+    {
+      "id": "tcpstream",
+      "label": "TcpStream",
+      "_origin": "ast",
+      "community": 30,
+      "community_name": "String",
+      "file_type": "code",
+      "norm_label": "tcpstream",
       "source_file": "",
       "source_location": ""
     },
@@ -11323,6 +11576,17 @@
       "norm_label": "capture_screen_rect()",
       "source_file": "wf_tools/rust_overlay/src/dev_api.rs",
       "source_location": "L320"
+    },
+    {
+      "id": "wf_tools_rust_overlay_src_dev_api_do_raycast",
+      "label": "do_raycast()",
+      "_origin": "ast",
+      "community": 30,
+      "community_name": "String",
+      "file_type": "code",
+      "norm_label": "do_raycast()",
+      "source_file": "wf_tools/rust_overlay/src/dev_api.rs",
+      "source_location": "L1031"
     },
     {
       "id": "wf_tools_rust_overlay_src_dev_api_draw_circle",
@@ -11369,6 +11633,17 @@
       "source_location": "L185"
     },
     {
+      "id": "wf_tools_rust_overlay_src_dev_api_execute_reload",
+      "label": "execute_reload()",
+      "_origin": "ast",
+      "community": 30,
+      "community_name": "String",
+      "file_type": "code",
+      "norm_label": "execute_reload()",
+      "source_file": "wf_tools/rust_overlay/src/dev_api.rs",
+      "source_location": "L1957"
+    },
+    {
       "id": "wf_tools_rust_overlay_src_dev_api_jpeg_encoder_and_2d_drawing_produce_valid_compact_images",
       "label": "jpeg_encoder_and_2d_drawing_produce_valid_compact_images()",
       "_origin": "ast",
@@ -11378,17 +11653,6 @@
       "norm_label": "jpeg_encoder_and_2d_drawing_produce_valid_compact_images()",
       "source_file": "wf_tools/rust_overlay/src/dev_api.rs",
       "source_location": "L2437"
-    },
-    {
-      "id": "wf_tools_rust_overlay_src_dev_api_json_err",
-      "label": "json_err()",
-      "_origin": "ast",
-      "community": 30,
-      "community_name": "String",
-      "file_type": "code",
-      "norm_label": "json_err()",
-      "source_file": "wf_tools/rust_overlay/src/dev_api.rs",
-      "source_location": "L1951"
     },
     {
       "id": "wf_tools_rust_overlay_src_dev_api_json_ok",
@@ -11422,6 +11686,17 @@
       "norm_label": "put_px()",
       "source_file": "wf_tools/rust_overlay/src/dev_api.rs",
       "source_location": "L418"
+    },
+    {
+      "id": "wf_tools_rust_overlay_src_dev_api_read_http_request",
+      "label": "read_http_request()",
+      "_origin": "ast",
+      "community": 30,
+      "community_name": "String",
+      "file_type": "code",
+      "norm_label": "read_http_request()",
+      "source_file": "wf_tools/rust_overlay/src/dev_api.rs",
+      "source_location": "L1898"
     },
     {
       "id": "wf_tools_rust_overlay_src_dev_api_render_map_image",
@@ -11468,6 +11743,17 @@
       "source_location": ""
     },
     {
+      "id": "wf_tools_rust_overlay_src_dev_api_rs_vec",
+      "label": "Vec",
+      "_origin": "ast",
+      "community": 30,
+      "community_name": "String",
+      "file_type": "code",
+      "norm_label": "vec",
+      "source_file": "",
+      "source_location": ""
+    },
+    {
       "id": "wf_tools_rust_overlay_src_dev_api_save_strip",
       "label": "save_strip()",
       "_origin": "ast",
@@ -11501,15 +11787,15 @@
       "source_location": "L386"
     },
     {
-      "id": "wf_tools_rust_overlay_src_dev_proto_screenshotresponse",
-      "label": "ScreenshotResponse",
+      "id": "wf_tools_rust_overlay_src_dev_proto_reloadrequest",
+      "label": "ReloadRequest",
       "_origin": "ast",
       "community": 30,
       "community_name": "String",
       "file_type": "code",
-      "norm_label": "screenshotresponse",
+      "norm_label": "reloadrequest",
       "source_file": "wf_tools/rust_overlay/src/dev_proto.rs",
-      "source_location": "L408"
+      "source_location": "L590"
     },
     {
       "id": "hypotheses_4_route_stability_corridor_integrity",
@@ -12956,28 +13242,6 @@
       "source_location": "L288"
     },
     {
-      "id": "wf_tools_rust_overlay_src_dev_api_do_raycast",
-      "label": "do_raycast()",
-      "_origin": "ast",
-      "community": 4,
-      "community_name": "dev_proto.rs",
-      "file_type": "code",
-      "norm_label": "do_raycast()",
-      "source_file": "wf_tools/rust_overlay/src/dev_api.rs",
-      "source_location": "L1031"
-    },
-    {
-      "id": "wf_tools_rust_overlay_src_dev_api_execute_reload",
-      "label": "execute_reload()",
-      "_origin": "ast",
-      "community": 4,
-      "community_name": "dev_proto.rs",
-      "file_type": "code",
-      "norm_label": "execute_reload()",
-      "source_file": "wf_tools/rust_overlay/src/dev_api.rs",
-      "source_location": "L1957"
-    },
-    {
       "id": "wf_tools_rust_overlay_src_dev_proto",
       "label": "dev_proto.rs",
       "_origin": "ast",
@@ -13077,6 +13341,17 @@
       "source_location": "L602"
     },
     {
+      "id": "wf_tools_rust_overlay_src_dev_proto_dumpresponse",
+      "label": "DumpResponse",
+      "_origin": "ast",
+      "community": 4,
+      "community_name": "dev_proto.rs",
+      "file_type": "code",
+      "norm_label": "dumpresponse",
+      "source_file": "wf_tools/rust_overlay/src/dev_proto.rs",
+      "source_location": "L611"
+    },
+    {
       "id": "wf_tools_rust_overlay_src_dev_proto_dynamicobstacledto",
       "label": "DynamicObstacleDto",
       "_origin": "ast",
@@ -13097,6 +13372,28 @@
       "norm_label": "hotspot",
       "source_file": "wf_tools/rust_overlay/src/dev_proto.rs",
       "source_location": "L468"
+    },
+    {
+      "id": "wf_tools_rust_overlay_src_dev_proto_inputrequest",
+      "label": "InputRequest",
+      "_origin": "ast",
+      "community": 4,
+      "community_name": "dev_proto.rs",
+      "file_type": "code",
+      "norm_label": "inputrequest",
+      "source_file": "wf_tools/rust_overlay/src/dev_proto.rs",
+      "source_location": "L730"
+    },
+    {
+      "id": "wf_tools_rust_overlay_src_dev_proto_inputresponse",
+      "label": "InputResponse",
+      "_origin": "ast",
+      "community": 4,
+      "community_name": "dev_proto.rs",
+      "file_type": "code",
+      "norm_label": "inputresponse",
+      "source_file": "wf_tools/rust_overlay/src/dev_proto.rs",
+      "source_location": "L738"
     },
     {
       "id": "wf_tools_rust_overlay_src_dev_proto_interactivebarrierdto",
@@ -13185,17 +13482,6 @@
       "norm_label": "raycastresponse",
       "source_file": "wf_tools/rust_overlay/src/dev_proto.rs",
       "source_location": "L380"
-    },
-    {
-      "id": "wf_tools_rust_overlay_src_dev_proto_reloadrequest",
-      "label": "ReloadRequest",
-      "_origin": "ast",
-      "community": 4,
-      "community_name": "dev_proto.rs",
-      "file_type": "code",
-      "norm_label": "reloadrequest",
-      "source_file": "wf_tools/rust_overlay/src/dev_proto.rs",
-      "source_location": "L590"
     },
     {
       "id": "wf_tools_rust_overlay_src_dev_proto_reloadresponse",
@@ -13341,6 +13627,17 @@
       "source_location": "L137"
     },
     {
+      "id": "wf_tools_rust_overlay_src_dev_proto_screenshotresponse",
+      "label": "ScreenshotResponse",
+      "_origin": "ast",
+      "community": 4,
+      "community_name": "dev_proto.rs",
+      "file_type": "code",
+      "norm_label": "screenshotresponse",
+      "source_file": "wf_tools/rust_overlay/src/dev_proto.rs",
+      "source_location": "L408"
+    },
+    {
       "id": "wf_tools_rust_overlay_src_dev_proto_stateresponse",
       "label": "StateResponse",
       "_origin": "ast",
@@ -13462,6 +13759,17 @@
       "source_location": "L554"
     },
     {
+      "id": "wf_tools_rust_overlay_src_dev_proto_tracesamplesresponse",
+      "label": "TraceSamplesResponse",
+      "_origin": "ast",
+      "community": 4,
+      "community_name": "dev_proto.rs",
+      "file_type": "code",
+      "norm_label": "tracesamplesresponse",
+      "source_file": "wf_tools/rust_overlay/src/dev_proto.rs",
+      "source_location": "L546"
+    },
+    {
       "id": "wf_tools_rust_overlay_src_dev_proto_tracesummaryresponse",
       "label": "TraceSummaryResponse",
       "_origin": "ast",
@@ -13471,6 +13779,17 @@
       "norm_label": "tracesummaryresponse",
       "source_file": "wf_tools/rust_overlay/src/dev_proto.rs",
       "source_location": "L522"
+    },
+    {
+      "id": "wf_tools_rust_overlay_src_dev_proto_walkcounters",
+      "label": "WalkCounters",
+      "_origin": "ast",
+      "community": 4,
+      "community_name": "dev_proto.rs",
+      "file_type": "code",
+      "norm_label": "walkcounters",
+      "source_file": "wf_tools/rust_overlay/src/dev_proto.rs",
+      "source_location": "L91"
     },
     {
       "id": "wf_tools_rust_overlay_src_dev_proto_walkinfo",
@@ -16989,7 +17308,7 @@
       "file_type": "code",
       "norm_label": "analyze()",
       "source_file": "wf_tools/rust_overlay/src/recording.rs",
-      "source_location": "L242"
+      "source_location": "L245"
     },
     {
       "id": "wf_tools_rust_overlay_src_recording_analyze_labels_bj_glide_cancel_and_air_roll_and_measures_speed",
@@ -17000,7 +17319,7 @@
       "file_type": "code",
       "norm_label": "analyze_labels_bj_glide_cancel_and_air_roll_and_measures_speed()",
       "source_file": "wf_tools/rust_overlay/src/recording.rs",
-      "source_location": "L702"
+      "source_location": "L723"
     },
     {
       "id": "wf_tools_rust_overlay_src_recording_app_root",
@@ -17033,7 +17352,7 @@
       "file_type": "code",
       "norm_label": "estimate",
       "source_file": "wf_tools/rust_overlay/src/recording.rs",
-      "source_location": "L378"
+      "source_location": "L399"
     },
     {
       "id": "wf_tools_rust_overlay_src_recording_fit",
@@ -17044,7 +17363,7 @@
       "file_type": "code",
       "norm_label": "fit()",
       "source_file": "wf_tools/rust_overlay/src/recording.rs",
-      "source_location": "L473"
+      "source_location": "L494"
     },
     {
       "id": "wf_tools_rust_overlay_src_recording_fit_parabola",
@@ -17055,7 +17374,7 @@
       "file_type": "code",
       "norm_label": "fit_parabola()",
       "source_file": "wf_tools/rust_overlay/src/recording.rs",
-      "source_location": "L441"
+      "source_location": "L462"
     },
     {
       "id": "wf_tools_rust_overlay_src_recording_fit_recovers_sprint_bj_speed_and_gravity_from_model_generated_run",
@@ -17066,7 +17385,7 @@
       "file_type": "code",
       "norm_label": "fit_recovers_sprint_bj_speed_and_gravity_from_model_generated_run()",
       "source_file": "wf_tools/rust_overlay/src/recording.rs",
-      "source_location": "L751"
+      "source_location": "L772"
     },
     {
       "id": "wf_tools_rust_overlay_src_recording_fitreport",
@@ -17077,7 +17396,7 @@
       "file_type": "code",
       "norm_label": "fitreport",
       "source_file": "wf_tools/rust_overlay/src/recording.rs",
-      "source_location": "L384"
+      "source_location": "L405"
     },
     {
       "id": "wf_tools_rust_overlay_src_recording_fitreport_blend_into",
@@ -17088,7 +17407,7 @@
       "file_type": "code",
       "norm_label": ".blend_into()",
       "source_file": "wf_tools/rust_overlay/src/recording.rs",
-      "source_location": "L427"
+      "source_location": "L448"
     },
     {
       "id": "wf_tools_rust_overlay_src_recording_fitreport_merge",
@@ -17099,7 +17418,7 @@
       "file_type": "code",
       "norm_label": ".merge()",
       "source_file": "wf_tools/rust_overlay/src/recording.rs",
-      "source_location": "L417"
+      "source_location": "L438"
     },
     {
       "id": "wf_tools_rust_overlay_src_recording_fitreport_put",
@@ -17110,7 +17429,7 @@
       "file_type": "code",
       "norm_label": ".put()",
       "source_file": "wf_tools/rust_overlay/src/recording.rs",
-      "source_location": "L389"
+      "source_location": "L410"
     },
     {
       "id": "wf_tools_rust_overlay_src_recording_fitreport_put_runs",
@@ -17121,7 +17440,7 @@
       "file_type": "code",
       "norm_label": ".put_runs()",
       "source_file": "wf_tools/rust_overlay/src/recording.rs",
-      "source_location": "L397"
+      "source_location": "L418"
     },
     {
       "id": "wf_tools_rust_overlay_src_recording_hfsample",
@@ -17143,7 +17462,7 @@
       "file_type": "code",
       "norm_label": "hspeed()",
       "source_file": "wf_tools/rust_overlay/src/recording.rs",
-      "source_location": "L211"
+      "source_location": "L214"
     },
     {
       "id": "wf_tools_rust_overlay_src_recording_kindstats",
@@ -17209,7 +17528,7 @@
       "file_type": "code",
       "norm_label": "median()",
       "source_file": "wf_tools/rust_overlay/src/recording.rs",
-      "source_location": "L226"
+      "source_location": "L229"
     },
     {
       "id": "wf_tools_rust_overlay_src_recording_model_error",
@@ -17220,7 +17539,7 @@
       "file_type": "code",
       "norm_label": "model_error()",
       "source_file": "wf_tools/rust_overlay/src/recording.rs",
-      "source_location": "L634"
+      "source_location": "L655"
     },
     {
       "id": "wf_tools_rust_overlay_src_recording_model_error_is_zero_on_data_generated_by_the_same_model",
@@ -17231,7 +17550,7 @@
       "file_type": "code",
       "norm_label": "model_error_is_zero_on_data_generated_by_the_same_model()",
       "source_file": "wf_tools/rust_overlay/src/recording.rs",
-      "source_location": "L764"
+      "source_location": "L785"
     },
     {
       "id": "wf_tools_rust_overlay_src_recording_modelerror",
@@ -17242,7 +17561,7 @@
       "file_type": "code",
       "norm_label": "modelerror",
       "source_file": "wf_tools/rust_overlay/src/recording.rs",
-      "source_location": "L621"
+      "source_location": "L642"
     },
     {
       "id": "wf_tools_rust_overlay_src_recording_profile_key",
@@ -17264,7 +17583,7 @@
       "file_type": "code",
       "norm_label": "profile_key_sanitizes_loadout()",
       "source_file": "wf_tools/rust_overlay/src/recording.rs",
-      "source_location": "L772"
+      "source_location": "L793"
     },
     {
       "id": "wf_tools_rust_overlay_src_recording_profile_path",
@@ -17396,7 +17715,7 @@
       "file_type": "code",
       "norm_label": "sample()",
       "source_file": "wf_tools/rust_overlay/src/recording.rs",
-      "source_location": "L697"
+      "source_location": "L718"
     },
     {
       "id": "wf_tools_rust_overlay_src_recording_save",
@@ -17429,7 +17748,7 @@
       "file_type": "code",
       "norm_label": "synth()",
       "source_file": "wf_tools/rust_overlay/src/recording.rs",
-      "source_location": "L732"
+      "source_location": "L753"
     },
     {
       "id": "wf_tools_rust_overlay_src_recording_wrap_pi",
@@ -17440,7 +17759,7 @@
       "file_type": "code",
       "norm_label": "wrap_pi()",
       "source_file": "wf_tools/rust_overlay/src/recording.rs",
-      "source_location": "L234"
+      "source_location": "L237"
     },
     {
       "id": "docs_superpowers_specs_2026_11_28_movement_routing_combat_core_design",
@@ -21511,7 +21830,7 @@
       "label": "LoadoutPolicyDto",
       "_origin": "ast",
       "community": 90,
-      "community_name": "WalkCounters",
+      "community_name": "LoadoutPolicyDto",
       "file_type": "code",
       "norm_label": "loadoutpolicydto",
       "source_file": "wf_tools/rust_overlay/src/dev_proto.rs",
@@ -21522,7 +21841,7 @@
       "label": ".default()",
       "_origin": "ast",
       "community": 90,
-      "community_name": "WalkCounters",
+      "community_name": "LoadoutPolicyDto",
       "file_type": "code",
       "norm_label": ".default()",
       "source_file": "wf_tools/rust_overlay/src/dev_proto.rs",
@@ -21533,7 +21852,7 @@
       "label": "Self",
       "_origin": "ast",
       "community": 90,
-      "community_name": "WalkCounters",
+      "community_name": "LoadoutPolicyDto",
       "file_type": "code",
       "norm_label": "self",
       "source_file": "",
@@ -21544,29 +21863,18 @@
       "label": ".default()",
       "_origin": "ast",
       "community": 90,
-      "community_name": "WalkCounters",
+      "community_name": "LoadoutPolicyDto",
       "file_type": "code",
       "norm_label": ".default()",
       "source_file": "wf_tools/rust_overlay/src/dev_proto.rs",
       "source_location": "L49"
     },
     {
-      "id": "wf_tools_rust_overlay_src_dev_proto_walkcounters",
-      "label": "WalkCounters",
-      "_origin": "ast",
-      "community": 90,
-      "community_name": "WalkCounters",
-      "file_type": "code",
-      "norm_label": "walkcounters",
-      "source_file": "wf_tools/rust_overlay/src/dev_proto.rs",
-      "source_location": "L91"
-    },
-    {
       "id": "wf_tools_rust_overlay_src_dev_proto_walkcounters_delta",
       "label": ".delta()",
       "_origin": "ast",
       "community": 90,
-      "community_name": "WalkCounters",
+      "community_name": "LoadoutPolicyDto",
       "file_type": "code",
       "norm_label": ".delta()",
       "source_file": "wf_tools/rust_overlay/src/dev_proto.rs",
@@ -22507,231 +22815,33 @@
       "source_location": "L153"
     },
     {
-      "id": "tcpstream",
-      "label": "TcpStream",
-      "_origin": "ast",
-      "community": 96,
-      "community_name": "dev_api.rs",
-      "file_type": "code",
-      "norm_label": "tcpstream",
-      "source_file": "",
-      "source_location": ""
-    },
-    {
-      "id": "wf_tools_rust_overlay_src_dev_api",
-      "label": "dev_api.rs",
-      "_origin": "ast",
-      "community": 96,
-      "community_name": "dev_api.rs",
-      "file_type": "code",
-      "norm_label": "dev_api.rs",
-      "source_file": "wf_tools/rust_overlay/src/dev_api.rs",
-      "source_location": "L1"
-    },
-    {
-      "id": "wf_tools_rust_overlay_src_dev_api_bitmapinfoheader",
-      "label": "BitmapInfoHeader",
-      "_origin": "ast",
-      "community": 96,
-      "community_name": "dev_api.rs",
-      "file_type": "code",
-      "norm_label": "bitmapinfoheader",
-      "source_file": "wf_tools/rust_overlay/src/dev_api.rs",
-      "source_location": "L196"
-    },
-    {
-      "id": "wf_tools_rust_overlay_src_dev_api_build_report",
-      "label": "build_report()",
-      "_origin": "ast",
-      "community": 96,
-      "community_name": "dev_api.rs",
-      "file_type": "code",
-      "norm_label": "build_report()",
-      "source_file": "wf_tools/rust_overlay/src/dev_api.rs",
-      "source_location": "L1122"
-    },
-    {
-      "id": "wf_tools_rust_overlay_src_dev_api_build_state_returns_without_deadlock",
-      "label": "build_state_returns_without_deadlock()",
-      "_origin": "ast",
-      "community": 96,
-      "community_name": "dev_api.rs",
-      "file_type": "code",
-      "norm_label": "build_state_returns_without_deadlock()",
-      "source_file": "wf_tools/rust_overlay/src/dev_api.rs",
-      "source_location": "L2448"
-    },
-    {
-      "id": "wf_tools_rust_overlay_src_dev_api_crop_rect",
-      "label": "crop_rect()",
-      "_origin": "ast",
-      "community": 96,
-      "community_name": "dev_api.rs",
-      "file_type": "code",
-      "norm_label": "crop_rect()",
-      "source_file": "wf_tools/rust_overlay/src/dev_api.rs",
-      "source_location": "L361"
-    },
-    {
       "id": "wf_tools_rust_overlay_src_dev_api_flush_tile_visit",
       "label": "flush_tile_visit()",
       "_origin": "ast",
       "community": 96,
-      "community_name": "dev_api.rs",
+      "community_name": "Recorder",
       "file_type": "code",
       "norm_label": "flush_tile_visit()",
       "source_file": "wf_tools/rust_overlay/src/dev_api.rs",
       "source_location": "L1501"
     },
     {
-      "id": "wf_tools_rust_overlay_src_dev_api_net_metrics",
-      "label": "net_metrics()",
-      "_origin": "ast",
-      "community": 96,
-      "community_name": "dev_api.rs",
-      "file_type": "code",
-      "norm_label": "net_metrics()",
-      "source_file": "wf_tools/rust_overlay/src/dev_api.rs",
-      "source_location": "L1309"
-    },
-    {
-      "id": "wf_tools_rust_overlay_src_dev_api_net_speed_excludes_kneel_and_cutscene_and_splits_tiles_in_order",
-      "label": "net_speed_excludes_kneel_and_cutscene_and_splits_tiles_in_order()",
-      "_origin": "ast",
-      "community": 96,
-      "community_name": "dev_api.rs",
-      "file_type": "code",
-      "norm_label": "net_speed_excludes_kneel_and_cutscene_and_splits_tiles_in_order()",
-      "source_file": "wf_tools/rust_overlay/src/dev_api.rs",
-      "source_location": "L1345"
-    },
-    {
-      "id": "wf_tools_rust_overlay_src_dev_api_netmetrics",
-      "label": "NetMetrics",
-      "_origin": "ast",
-      "community": 96,
-      "community_name": "dev_api.rs",
-      "file_type": "code",
-      "norm_label": "netmetrics",
-      "source_file": "wf_tools/rust_overlay/src/dev_api.rs",
-      "source_location": "L1301"
-    },
-    {
-      "id": "wf_tools_rust_overlay_src_dev_api_netrow",
-      "label": "NetRow",
-      "_origin": "ast",
-      "community": 96,
-      "community_name": "dev_api.rs",
-      "file_type": "code",
-      "norm_label": "netrow",
-      "source_file": "wf_tools/rust_overlay/src/dev_api.rs",
-      "source_location": "L1293"
-    },
-    {
-      "id": "wf_tools_rust_overlay_src_dev_api_parse_query",
-      "label": "parse_query()",
-      "_origin": "ast",
-      "community": 96,
-      "community_name": "dev_api.rs",
-      "file_type": "code",
-      "norm_label": "parse_query()",
-      "source_file": "wf_tools/rust_overlay/src/dev_api.rs",
-      "source_location": "L1865"
-    },
-    {
-      "id": "wf_tools_rust_overlay_src_dev_api_probe_active",
-      "label": "probe_active()",
-      "_origin": "ast",
-      "community": 96,
-      "community_name": "dev_api.rs",
-      "file_type": "code",
-      "norm_label": "probe_active()",
-      "source_file": "wf_tools/rust_overlay/src/dev_api.rs",
-      "source_location": "L15"
-    },
-    {
-      "id": "wf_tools_rust_overlay_src_dev_api_prune_incident_missions",
-      "label": "prune_incident_missions()",
-      "_origin": "ast",
-      "community": 96,
-      "community_name": "dev_api.rs",
-      "file_type": "code",
-      "norm_label": "prune_incident_missions()",
-      "source_file": "wf_tools/rust_overlay/src/dev_api.rs",
-      "source_location": "L673"
-    },
-    {
-      "id": "wf_tools_rust_overlay_src_dev_api_prune_incident_missions_keeps_only_last_three",
-      "label": "prune_incident_missions_keeps_only_last_three()",
-      "_origin": "ast",
-      "community": 96,
-      "community_name": "dev_api.rs",
-      "file_type": "code",
-      "norm_label": "prune_incident_missions_keeps_only_last_three()",
-      "source_file": "wf_tools/rust_overlay/src/dev_api.rs",
-      "source_location": "L2458"
-    },
-    {
       "id": "wf_tools_rust_overlay_src_dev_api_push_event",
       "label": "push_event()",
       "_origin": "ast",
       "community": 96,
-      "community_name": "dev_api.rs",
+      "community_name": "Recorder",
       "file_type": "code",
       "norm_label": "push_event()",
       "source_file": "wf_tools/rust_overlay/src/dev_api.rs",
       "source_location": "L1096"
     },
     {
-      "id": "wf_tools_rust_overlay_src_dev_api_query_parser_and_crop_rects_stay_within_window",
-      "label": "query_parser_and_crop_rects_stay_within_window()",
-      "_origin": "ast",
-      "community": 96,
-      "community_name": "dev_api.rs",
-      "file_type": "code",
-      "norm_label": "query_parser_and_crop_rects_stay_within_window()",
-      "source_file": "wf_tools/rust_overlay/src/dev_api.rs",
-      "source_location": "L2422"
-    },
-    {
-      "id": "wf_tools_rust_overlay_src_dev_api_rawkeyinput",
-      "label": "RawKeyInput",
-      "_origin": "ast",
-      "community": 96,
-      "community_name": "dev_api.rs",
-      "file_type": "code",
-      "norm_label": "rawkeyinput",
-      "source_file": "wf_tools/rust_overlay/src/dev_api.rs",
-      "source_location": "L209"
-    },
-    {
-      "id": "wf_tools_rust_overlay_src_dev_api_rawmouseinput",
-      "label": "RawMouseInput",
-      "_origin": "ast",
-      "community": 96,
-      "community_name": "dev_api.rs",
-      "file_type": "code",
-      "norm_label": "rawmouseinput",
-      "source_file": "wf_tools/rust_overlay/src/dev_api.rs",
-      "source_location": "L212"
-    },
-    {
-      "id": "wf_tools_rust_overlay_src_dev_api_read_http_request",
-      "label": "read_http_request()",
-      "_origin": "ast",
-      "community": 96,
-      "community_name": "dev_api.rs",
-      "file_type": "code",
-      "norm_label": "read_http_request()",
-      "source_file": "wf_tools/rust_overlay/src/dev_api.rs",
-      "source_location": "L1898"
-    },
-    {
       "id": "wf_tools_rust_overlay_src_dev_api_recorder",
       "label": "Recorder",
       "_origin": "ast",
       "community": 96,
-      "community_name": "dev_api.rs",
+      "community_name": "Recorder",
       "file_type": "code",
       "norm_label": "recorder",
       "source_file": "wf_tools/rust_overlay/src/dev_api.rs",
@@ -22742,20 +22852,9 @@
       "label": "Default",
       "_origin": "ast",
       "community": 96,
-      "community_name": "dev_api.rs",
+      "community_name": "Recorder",
       "file_type": "code",
       "norm_label": "default",
-      "source_file": "",
-      "source_location": ""
-    },
-    {
-      "id": "wf_tools_rust_overlay_src_dev_api_rs_hashmap",
-      "label": "HashMap",
-      "_origin": "ast",
-      "community": 96,
-      "community_name": "dev_api.rs",
-      "file_type": "code",
-      "norm_label": "hashmap",
       "source_file": "",
       "source_location": ""
     },
@@ -22764,20 +22863,9 @@
       "label": "Instant",
       "_origin": "ast",
       "community": 96,
-      "community_name": "dev_api.rs",
+      "community_name": "Recorder",
       "file_type": "code",
       "norm_label": "instant",
-      "source_file": "",
-      "source_location": ""
-    },
-    {
-      "id": "wf_tools_rust_overlay_src_dev_api_rs_vec",
-      "label": "Vec",
-      "_origin": "ast",
-      "community": 96,
-      "community_name": "dev_api.rs",
-      "file_type": "code",
-      "norm_label": "vec",
       "source_file": "",
       "source_location": ""
     },
@@ -22786,66 +22874,22 @@
       "label": "Sample",
       "_origin": "ast",
       "community": 96,
-      "community_name": "dev_api.rs",
+      "community_name": "Recorder",
       "file_type": "code",
       "norm_label": "sample",
       "source_file": "wf_tools/rust_overlay/src/dev_api.rs",
       "source_location": "L43"
     },
     {
-      "id": "wf_tools_rust_overlay_src_dev_api_scenario_mode_name",
-      "label": "scenario_mode_name()",
-      "_origin": "ast",
-      "community": 96,
-      "community_name": "dev_api.rs",
-      "file_type": "code",
-      "norm_label": "scenario_mode_name()",
-      "source_file": "wf_tools/rust_overlay/src/dev_api.rs",
-      "source_location": "L725"
-    },
-    {
-      "id": "wf_tools_rust_overlay_src_dev_api_stop_trace",
-      "label": "stop_trace()",
-      "_origin": "ast",
-      "community": 96,
-      "community_name": "dev_api.rs",
-      "file_type": "code",
-      "norm_label": "stop_trace()",
-      "source_file": "wf_tools/rust_overlay/src/dev_api.rs",
-      "source_location": "L1537"
-    },
-    {
       "id": "wf_tools_rust_overlay_src_dev_api_storedevent",
       "label": "StoredEvent",
       "_origin": "ast",
       "community": 96,
-      "community_name": "dev_api.rs",
+      "community_name": "Recorder",
       "file_type": "code",
       "norm_label": "storedevent",
       "source_file": "wf_tools/rust_overlay/src/dev_api.rs",
       "source_location": "L79"
-    },
-    {
-      "id": "wf_tools_rust_overlay_src_dev_api_url_decode",
-      "label": "url_decode()",
-      "_origin": "ast",
-      "community": 96,
-      "community_name": "dev_api.rs",
-      "file_type": "code",
-      "norm_label": "url_decode()",
-      "source_file": "wf_tools/rust_overlay/src/dev_api.rs",
-      "source_location": "L1876"
-    },
-    {
-      "id": "wf_tools_rust_overlay_src_dev_api_write_json",
-      "label": "write_json()",
-      "_origin": "ast",
-      "community": 96,
-      "community_name": "dev_api.rs",
-      "file_type": "code",
-      "norm_label": "write_json()",
-      "source_file": "wf_tools/rust_overlay/src/dev_api.rs",
-      "source_location": "L1935"
     },
     {
       "id": "scripts_entity_names_ru",
@@ -22912,17 +22956,6 @@
       "norm_label": "read-only process memory access for warframe (no debugger, no writes). handle...",
       "source_file": "scripts/dumper/wfmem.py",
       "source_location": "L1"
-    },
-    {
-      "id": "wf_tools_rust_overlay_src_dev_api_build_samples_response",
-      "label": "build_samples_response()",
-      "_origin": "ast",
-      "community": 99,
-      "community_name": "execute_input",
-      "file_type": "code",
-      "norm_label": "build_samples_response()",
-      "source_file": "wf_tools/rust_overlay/src/dev_api.rs",
-      "source_location": "L1360"
     },
     {
       "id": "wf_tools_rust_overlay_src_dev_api_cinematics_rs_arc",
@@ -23022,39 +23055,6 @@
       "norm_label": "send_unicode_char()",
       "source_file": "wf_tools/rust_overlay/src/dev_api.rs",
       "source_location": "L226"
-    },
-    {
-      "id": "wf_tools_rust_overlay_src_dev_proto_inputrequest",
-      "label": "InputRequest",
-      "_origin": "ast",
-      "community": 99,
-      "community_name": "execute_input",
-      "file_type": "code",
-      "norm_label": "inputrequest",
-      "source_file": "wf_tools/rust_overlay/src/dev_proto.rs",
-      "source_location": "L730"
-    },
-    {
-      "id": "wf_tools_rust_overlay_src_dev_proto_inputresponse",
-      "label": "InputResponse",
-      "_origin": "ast",
-      "community": 99,
-      "community_name": "execute_input",
-      "file_type": "code",
-      "norm_label": "inputresponse",
-      "source_file": "wf_tools/rust_overlay/src/dev_proto.rs",
-      "source_location": "L738"
-    },
-    {
-      "id": "wf_tools_rust_overlay_src_dev_proto_tracesamplesresponse",
-      "label": "TraceSamplesResponse",
-      "_origin": "ast",
-      "community": 99,
-      "community_name": "execute_input",
-      "file_type": "code",
-      "norm_label": "tracesamplesresponse",
-      "source_file": "wf_tools/rust_overlay/src/dev_proto.rs",
-      "source_location": "L546"
     }
   ],
   "links": [
@@ -35847,7 +35847,7 @@
       "confidence_score": 1.0,
       "context": "call",
       "source_file": "wf_tools/rust_overlay/src/input_arbiter.rs",
-      "source_location": "L936",
+      "source_location": "L938",
       "weight": 1.0
     },
     {
@@ -35859,7 +35859,7 @@
       "confidence_score": 1.0,
       "context": "call",
       "source_file": "wf_tools/rust_overlay/src/input_arbiter.rs",
-      "source_location": "L937",
+      "source_location": "L939",
       "weight": 1.0
     },
     {
@@ -35871,7 +35871,7 @@
       "confidence_score": 1.0,
       "context": "call",
       "source_file": "wf_tools/rust_overlay/src/input_arbiter.rs",
-      "source_location": "L940",
+      "source_location": "L942",
       "weight": 1.0
     },
     {
@@ -35883,7 +35883,7 @@
       "confidence_score": 1.0,
       "context": "call",
       "source_file": "wf_tools/rust_overlay/src/input_arbiter.rs",
-      "source_location": "L942",
+      "source_location": "L944",
       "weight": 1.0
     },
     {
@@ -35895,7 +35895,7 @@
       "confidence_score": 1.0,
       "context": "call",
       "source_file": "wf_tools/rust_overlay/src/input_arbiter.rs",
-      "source_location": "L1048",
+      "source_location": "L1050",
       "weight": 1.0
     },
     {
@@ -35907,7 +35907,7 @@
       "confidence_score": 1.0,
       "context": "call",
       "source_file": "wf_tools/rust_overlay/src/input_arbiter.rs",
-      "source_location": "L1049",
+      "source_location": "L1051",
       "weight": 1.0
     },
     {
@@ -35919,7 +35919,7 @@
       "confidence_score": 1.0,
       "context": "call",
       "source_file": "wf_tools/rust_overlay/src/input_arbiter.rs",
-      "source_location": "L1052",
+      "source_location": "L1054",
       "weight": 1.0
     },
     {
@@ -35931,7 +35931,7 @@
       "confidence_score": 1.0,
       "context": "call",
       "source_file": "wf_tools/rust_overlay/src/input_arbiter.rs",
-      "source_location": "L1055",
+      "source_location": "L1057",
       "weight": 1.0
     },
     {
@@ -35943,7 +35943,7 @@
       "confidence_score": 1.0,
       "context": "call",
       "source_file": "wf_tools/rust_overlay/src/input_arbiter.rs",
-      "source_location": "L772",
+      "source_location": "L774",
       "weight": 1.0
     },
     {
@@ -35955,7 +35955,7 @@
       "confidence_score": 1.0,
       "context": "call",
       "source_file": "wf_tools/rust_overlay/src/input_arbiter.rs",
-      "source_location": "L777",
+      "source_location": "L779",
       "weight": 1.0
     },
     {
@@ -35967,24 +35967,12 @@
       "confidence_score": 1.0,
       "context": "call",
       "source_file": "wf_tools/rust_overlay/src/input_arbiter.rs",
-      "source_location": "L780",
+      "source_location": "L782",
       "weight": 1.0
     },
     {
       "source": "wf_tools_rust_overlay_src_input_arbiter_glide_roll_brake_and_ctrl_roll_timelines",
       "target": "wf_tools_rust_overlay_src_input_arbiter_inputarbitercore_default",
-      "relation": "calls",
-      "_origin": "ast",
-      "confidence": "EXTRACTED",
-      "confidence_score": 1.0,
-      "context": "call",
-      "source_file": "wf_tools/rust_overlay/src/input_arbiter.rs",
-      "source_location": "L964",
-      "weight": 1.0
-    },
-    {
-      "source": "wf_tools_rust_overlay_src_input_arbiter_glide_roll_brake_and_ctrl_roll_timelines",
-      "target": "wf_tools_rust_overlay_src_input_arbiter_inputarbitercore_step",
       "relation": "calls",
       "_origin": "ast",
       "confidence": "EXTRACTED",
@@ -35996,6 +35984,18 @@
     },
     {
       "source": "wf_tools_rust_overlay_src_input_arbiter_glide_roll_brake_and_ctrl_roll_timelines",
+      "target": "wf_tools_rust_overlay_src_input_arbiter_inputarbitercore_step",
+      "relation": "calls",
+      "_origin": "ast",
+      "confidence": "EXTRACTED",
+      "confidence_score": 1.0,
+      "context": "call",
+      "source_file": "wf_tools/rust_overlay/src/input_arbiter.rs",
+      "source_location": "L968",
+      "weight": 1.0
+    },
+    {
+      "source": "wf_tools_rust_overlay_src_input_arbiter_glide_roll_brake_and_ctrl_roll_timelines",
       "target": "wf_tools_rust_overlay_src_input_arbiter_inputarbitercore_new",
       "relation": "calls",
       "_origin": "ast",
@@ -36003,7 +36003,7 @@
       "confidence_score": 1.0,
       "context": "call",
       "source_file": "wf_tools/rust_overlay/src/input_arbiter.rs",
-      "source_location": "L969",
+      "source_location": "L971",
       "weight": 1.0
     },
     {
@@ -36015,7 +36015,7 @@
       "confidence_score": 1.0,
       "context": "call",
       "source_file": "wf_tools/rust_overlay/src/input_arbiter.rs",
-      "source_location": "L970",
+      "source_location": "L972",
       "weight": 1.0
     },
     {
@@ -36027,7 +36027,7 @@
       "confidence_score": 1.0,
       "context": "call",
       "source_file": "wf_tools/rust_overlay/src/input_arbiter.rs",
-      "source_location": "L1170",
+      "source_location": "L1172",
       "weight": 1.0
     },
     {
@@ -36039,7 +36039,7 @@
       "confidence_score": 1.0,
       "context": "call",
       "source_file": "wf_tools/rust_overlay/src/input_arbiter.rs",
-      "source_location": "L1171",
+      "source_location": "L1173",
       "weight": 1.0
     },
     {
@@ -36051,7 +36051,7 @@
       "confidence_score": 1.0,
       "context": "call",
       "source_file": "wf_tools/rust_overlay/src/input_arbiter.rs",
-      "source_location": "L1190",
+      "source_location": "L1192",
       "weight": 1.0
     },
     {
@@ -36063,7 +36063,7 @@
       "confidence_score": 1.0,
       "context": "call",
       "source_file": "wf_tools/rust_overlay/src/input_arbiter.rs",
-      "source_location": "L188",
+      "source_location": "L190",
       "weight": 1.0
     },
     {
@@ -36075,7 +36075,7 @@
       "confidence_score": 1.0,
       "context": "call",
       "source_file": "wf_tools/rust_overlay/src/input_arbiter.rs",
-      "source_location": "L253",
+      "source_location": "L255",
       "weight": 1.0
     },
     {
@@ -36087,7 +36087,7 @@
       "confidence_score": 1.0,
       "context": "call",
       "source_file": "wf_tools/rust_overlay/src/input_arbiter.rs",
-      "source_location": "L389",
+      "source_location": "L391",
       "weight": 1.0
     },
     {
@@ -36099,7 +36099,7 @@
       "confidence_score": 1.0,
       "context": "call",
       "source_file": "wf_tools/rust_overlay/src/input_arbiter.rs",
-      "source_location": "L393",
+      "source_location": "L395",
       "weight": 1.0
     },
     {
@@ -36111,7 +36111,7 @@
       "confidence_score": 1.0,
       "context": "call",
       "source_file": "wf_tools/rust_overlay/src/input_arbiter.rs",
-      "source_location": "L397",
+      "source_location": "L399",
       "weight": 1.0
     },
     {
@@ -36123,7 +36123,7 @@
       "confidence_score": 1.0,
       "context": "call",
       "source_file": "wf_tools/rust_overlay/src/input_arbiter.rs",
-      "source_location": "L656",
+      "source_location": "L658",
       "weight": 1.0
     },
     {
@@ -36135,7 +36135,7 @@
       "confidence_score": 1.0,
       "context": "call",
       "source_file": "wf_tools/rust_overlay/src/input_arbiter.rs",
-      "source_location": "L533",
+      "source_location": "L535",
       "weight": 1.0
     },
     {
@@ -36147,7 +36147,7 @@
       "confidence_score": 1.0,
       "context": "call",
       "source_file": "wf_tools/rust_overlay/src/input_arbiter.rs",
-      "source_location": "L539",
+      "source_location": "L541",
       "weight": 1.0
     },
     {
@@ -36159,7 +36159,7 @@
       "confidence_score": 1.0,
       "context": "call",
       "source_file": "wf_tools/rust_overlay/src/input_arbiter.rs",
-      "source_location": "L549",
+      "source_location": "L551",
       "weight": 1.0
     },
     {
@@ -36171,7 +36171,7 @@
       "confidence_score": 1.0,
       "context": "call",
       "source_file": "wf_tools/rust_overlay/src/input_arbiter.rs",
-      "source_location": "L600",
+      "source_location": "L602",
       "weight": 1.0
     },
     {
@@ -36183,7 +36183,7 @@
       "confidence_score": 1.0,
       "context": "call",
       "source_file": "wf_tools/rust_overlay/src/input_arbiter.rs",
-      "source_location": "L931",
+      "source_location": "L933",
       "weight": 1.0
     },
     {
@@ -36195,7 +36195,7 @@
       "confidence_score": 1.0,
       "context": "call",
       "source_file": "wf_tools/rust_overlay/src/input_arbiter.rs",
-      "source_location": "L836",
+      "source_location": "L838",
       "weight": 1.0
     },
     {
@@ -36207,7 +36207,7 @@
       "confidence_score": 1.0,
       "context": "call",
       "source_file": "wf_tools/rust_overlay/src/input_arbiter.rs",
-      "source_location": "L839",
+      "source_location": "L841",
       "weight": 1.0
     },
     {
@@ -36219,7 +36219,7 @@
       "confidence_score": 1.0,
       "context": "call",
       "source_file": "wf_tools/rust_overlay/src/input_arbiter.rs",
-      "source_location": "L1245",
+      "source_location": "L1247",
       "weight": 1.0
     },
     {
@@ -36231,7 +36231,7 @@
       "confidence_score": 1.0,
       "context": "call",
       "source_file": "wf_tools/rust_overlay/src/input_arbiter.rs",
-      "source_location": "L1246",
+      "source_location": "L1248",
       "weight": 1.0
     },
     {
@@ -36243,7 +36243,7 @@
       "confidence_score": 1.0,
       "context": "call",
       "source_file": "wf_tools/rust_overlay/src/input_arbiter.rs",
-      "source_location": "L1249",
+      "source_location": "L1251",
       "weight": 1.0
     },
     {
@@ -36255,7 +36255,7 @@
       "confidence_score": 1.0,
       "context": "call",
       "source_file": "wf_tools/rust_overlay/src/input_arbiter.rs",
-      "source_location": "L1266",
+      "source_location": "L1268",
       "weight": 1.0
     },
     {
@@ -36267,24 +36267,12 @@
       "confidence_score": 1.0,
       "context": "call",
       "source_file": "wf_tools/rust_overlay/src/input_arbiter.rs",
-      "source_location": "L1073",
+      "source_location": "L1075",
       "weight": 1.0
     },
     {
       "source": "wf_tools_rust_overlay_src_input_arbiter_revive_hold_2200ms_is_non_blocking",
       "target": "wf_tools_rust_overlay_src_input_arbiter_inputarbitercore_default",
-      "relation": "calls",
-      "_origin": "ast",
-      "confidence": "EXTRACTED",
-      "confidence_score": 1.0,
-      "context": "call",
-      "source_file": "wf_tools/rust_overlay/src/input_arbiter.rs",
-      "source_location": "L1074",
-      "weight": 1.0
-    },
-    {
-      "source": "wf_tools_rust_overlay_src_input_arbiter_revive_hold_2200ms_is_non_blocking",
-      "target": "wf_tools_rust_overlay_src_input_arbiter_nav_active",
       "relation": "calls",
       "_origin": "ast",
       "confidence": "EXTRACTED",
@@ -36296,6 +36284,18 @@
     },
     {
       "source": "wf_tools_rust_overlay_src_input_arbiter_revive_hold_2200ms_is_non_blocking",
+      "target": "wf_tools_rust_overlay_src_input_arbiter_nav_active",
+      "relation": "calls",
+      "_origin": "ast",
+      "confidence": "EXTRACTED",
+      "confidence_score": 1.0,
+      "context": "call",
+      "source_file": "wf_tools/rust_overlay/src/input_arbiter.rs",
+      "source_location": "L1078",
+      "weight": 1.0
+    },
+    {
+      "source": "wf_tools_rust_overlay_src_input_arbiter_revive_hold_2200ms_is_non_blocking",
       "target": "wf_tools_rust_overlay_src_input_arbiter_inputarbitercore_step",
       "relation": "calls",
       "_origin": "ast",
@@ -36303,7 +36303,7 @@
       "confidence_score": 1.0,
       "context": "call",
       "source_file": "wf_tools/rust_overlay/src/input_arbiter.rs",
-      "source_location": "L1079",
+      "source_location": "L1081",
       "weight": 1.0
     },
     {
@@ -36315,24 +36315,12 @@
       "confidence_score": 1.0,
       "context": "call",
       "source_file": "wf_tools/rust_overlay/src/input_arbiter.rs",
-      "source_location": "L1008",
+      "source_location": "L1010",
       "weight": 1.0
     },
     {
       "source": "wf_tools_rust_overlay_src_input_arbiter_roll_shift_tap_and_dedicated_keybind",
       "target": "wf_tools_rust_overlay_src_input_arbiter_inputarbitercore_default",
-      "relation": "calls",
-      "_origin": "ast",
-      "confidence": "EXTRACTED",
-      "confidence_score": 1.0,
-      "context": "call",
-      "source_file": "wf_tools/rust_overlay/src/input_arbiter.rs",
-      "source_location": "L1009",
-      "weight": 1.0
-    },
-    {
-      "source": "wf_tools_rust_overlay_src_input_arbiter_roll_shift_tap_and_dedicated_keybind",
-      "target": "wf_tools_rust_overlay_src_input_arbiter_nav_active",
       "relation": "calls",
       "_origin": "ast",
       "confidence": "EXTRACTED",
@@ -36344,6 +36332,18 @@
     },
     {
       "source": "wf_tools_rust_overlay_src_input_arbiter_roll_shift_tap_and_dedicated_keybind",
+      "target": "wf_tools_rust_overlay_src_input_arbiter_nav_active",
+      "relation": "calls",
+      "_origin": "ast",
+      "confidence": "EXTRACTED",
+      "confidence_score": 1.0,
+      "context": "call",
+      "source_file": "wf_tools/rust_overlay/src/input_arbiter.rs",
+      "source_location": "L1013",
+      "weight": 1.0
+    },
+    {
+      "source": "wf_tools_rust_overlay_src_input_arbiter_roll_shift_tap_and_dedicated_keybind",
       "target": "wf_tools_rust_overlay_src_input_arbiter_inputarbitercore_step",
       "relation": "calls",
       "_origin": "ast",
@@ -36351,7 +36351,7 @@
       "confidence_score": 1.0,
       "context": "call",
       "source_file": "wf_tools/rust_overlay/src/input_arbiter.rs",
-      "source_location": "L1014",
+      "source_location": "L1016",
       "weight": 1.0
     },
     {
@@ -36363,7 +36363,7 @@
       "confidence_score": 1.0,
       "context": "call",
       "source_file": "wf_tools/rust_overlay/src/input_arbiter.rs",
-      "source_location": "L1124",
+      "source_location": "L1126",
       "weight": 1.0
     },
     {
@@ -36375,7 +36375,7 @@
       "confidence_score": 1.0,
       "context": "call",
       "source_file": "wf_tools/rust_overlay/src/input_arbiter.rs",
-      "source_location": "L1128",
+      "source_location": "L1130",
       "weight": 1.0
     },
     {
@@ -36387,7 +36387,7 @@
       "confidence_score": 1.0,
       "context": "call",
       "source_file": "wf_tools/rust_overlay/src/input_arbiter.rs",
-      "source_location": "L1149",
+      "source_location": "L1151",
       "weight": 1.0
     },
     {
@@ -36399,7 +36399,7 @@
       "confidence_score": 1.0,
       "context": "call",
       "source_file": "wf_tools/rust_overlay/src/input_arbiter.rs",
-      "source_location": "L876",
+      "source_location": "L878",
       "weight": 1.0
     },
     {
@@ -36411,7 +36411,7 @@
       "confidence_score": 1.0,
       "context": "call",
       "source_file": "wf_tools/rust_overlay/src/input_arbiter.rs",
-      "source_location": "L878",
+      "source_location": "L880",
       "weight": 1.0
     },
     {
@@ -36423,7 +36423,7 @@
       "confidence_score": 1.0,
       "context": "call",
       "source_file": "wf_tools/rust_overlay/src/input_arbiter.rs",
-      "source_location": "L903",
+      "source_location": "L905",
       "weight": 1.0
     },
     {
@@ -36435,7 +36435,7 @@
       "confidence_score": 1.0,
       "context": "call",
       "source_file": "wf_tools/rust_overlay/src/input_arbiter.rs",
-      "source_location": "L906",
+      "source_location": "L908",
       "weight": 1.0
     },
     {
@@ -36447,36 +36447,12 @@
       "confidence_score": 1.0,
       "context": "call",
       "source_file": "wf_tools/rust_overlay/src/input_arbiter.rs",
-      "source_location": "L849",
+      "source_location": "L851",
       "weight": 1.0
     },
     {
       "source": "wf_tools_rust_overlay_src_input_arbiter_three_tier_camera_priority_respects_75_rad_s2_accel_cap",
       "target": "wf_tools_rust_overlay_src_input_arbiter_inputarbitercore_new",
-      "relation": "calls",
-      "_origin": "ast",
-      "confidence": "EXTRACTED",
-      "confidence_score": 1.0,
-      "context": "call",
-      "source_file": "wf_tools/rust_overlay/src/input_arbiter.rs",
-      "source_location": "L1199",
-      "weight": 1.0
-    },
-    {
-      "source": "wf_tools_rust_overlay_src_input_arbiter_three_tier_camera_priority_respects_75_rad_s2_accel_cap",
-      "target": "wf_tools_rust_overlay_src_input_arbiter_inputarbitercore_default",
-      "relation": "calls",
-      "_origin": "ast",
-      "confidence": "EXTRACTED",
-      "confidence_score": 1.0,
-      "context": "call",
-      "source_file": "wf_tools/rust_overlay/src/input_arbiter.rs",
-      "source_location": "L1200",
-      "weight": 1.0
-    },
-    {
-      "source": "wf_tools_rust_overlay_src_input_arbiter_three_tier_camera_priority_respects_75_rad_s2_accel_cap",
-      "target": "wf_tools_rust_overlay_src_input_arbiter_cam_matrix",
       "relation": "calls",
       "_origin": "ast",
       "confidence": "EXTRACTED",
@@ -36488,6 +36464,30 @@
     },
     {
       "source": "wf_tools_rust_overlay_src_input_arbiter_three_tier_camera_priority_respects_75_rad_s2_accel_cap",
+      "target": "wf_tools_rust_overlay_src_input_arbiter_inputarbitercore_default",
+      "relation": "calls",
+      "_origin": "ast",
+      "confidence": "EXTRACTED",
+      "confidence_score": 1.0,
+      "context": "call",
+      "source_file": "wf_tools/rust_overlay/src/input_arbiter.rs",
+      "source_location": "L1202",
+      "weight": 1.0
+    },
+    {
+      "source": "wf_tools_rust_overlay_src_input_arbiter_three_tier_camera_priority_respects_75_rad_s2_accel_cap",
+      "target": "wf_tools_rust_overlay_src_input_arbiter_cam_matrix",
+      "relation": "calls",
+      "_origin": "ast",
+      "confidence": "EXTRACTED",
+      "confidence_score": 1.0,
+      "context": "call",
+      "source_file": "wf_tools/rust_overlay/src/input_arbiter.rs",
+      "source_location": "L1203",
+      "weight": 1.0
+    },
+    {
+      "source": "wf_tools_rust_overlay_src_input_arbiter_three_tier_camera_priority_respects_75_rad_s2_accel_cap",
       "target": "wf_tools_rust_overlay_src_input_arbiter_inputarbitercore_step",
       "relation": "calls",
       "_origin": "ast",
@@ -36495,7 +36495,7 @@
       "confidence_score": 1.0,
       "context": "call",
       "source_file": "wf_tools/rust_overlay/src/input_arbiter.rs",
-      "source_location": "L1214",
+      "source_location": "L1216",
       "weight": 1.0
     },
     {
@@ -36507,7 +36507,7 @@
       "confidence_score": 1.0,
       "context": "call",
       "source_file": "wf_tools/rust_overlay/src/input_arbiter.rs",
-      "source_location": "L1284",
+      "source_location": "L1286",
       "weight": 1.0
     },
     {
@@ -36519,7 +36519,7 @@
       "confidence_score": 1.0,
       "context": "call",
       "source_file": "wf_tools/rust_overlay/src/input_arbiter.rs",
-      "source_location": "L1285",
+      "source_location": "L1287",
       "weight": 1.0
     },
     {
@@ -36531,36 +36531,12 @@
       "confidence_score": 1.0,
       "context": "call",
       "source_file": "wf_tools/rust_overlay/src/input_arbiter.rs",
-      "source_location": "L1311",
+      "source_location": "L1313",
       "weight": 1.0
     },
     {
       "source": "wf_tools_rust_overlay_src_input_arbiter_weapon_swap_suppresses_fire_during_settle_window",
       "target": "wf_tools_rust_overlay_src_input_arbiter_inputarbitercore_new",
-      "relation": "calls",
-      "_origin": "ast",
-      "confidence": "EXTRACTED",
-      "confidence_score": 1.0,
-      "context": "call",
-      "source_file": "wf_tools/rust_overlay/src/input_arbiter.rs",
-      "source_location": "L1092",
-      "weight": 1.0
-    },
-    {
-      "source": "wf_tools_rust_overlay_src_input_arbiter_weapon_swap_suppresses_fire_during_settle_window",
-      "target": "wf_tools_rust_overlay_src_input_arbiter_nav_active",
-      "relation": "calls",
-      "_origin": "ast",
-      "confidence": "EXTRACTED",
-      "confidence_score": 1.0,
-      "context": "call",
-      "source_file": "wf_tools/rust_overlay/src/input_arbiter.rs",
-      "source_location": "L1093",
-      "weight": 1.0
-    },
-    {
-      "source": "wf_tools_rust_overlay_src_input_arbiter_weapon_swap_suppresses_fire_during_settle_window",
-      "target": "wf_tools_rust_overlay_src_input_arbiter_inputarbitercore_default",
       "relation": "calls",
       "_origin": "ast",
       "confidence": "EXTRACTED",
@@ -36572,6 +36548,30 @@
     },
     {
       "source": "wf_tools_rust_overlay_src_input_arbiter_weapon_swap_suppresses_fire_during_settle_window",
+      "target": "wf_tools_rust_overlay_src_input_arbiter_nav_active",
+      "relation": "calls",
+      "_origin": "ast",
+      "confidence": "EXTRACTED",
+      "confidence_score": 1.0,
+      "context": "call",
+      "source_file": "wf_tools/rust_overlay/src/input_arbiter.rs",
+      "source_location": "L1095",
+      "weight": 1.0
+    },
+    {
+      "source": "wf_tools_rust_overlay_src_input_arbiter_weapon_swap_suppresses_fire_during_settle_window",
+      "target": "wf_tools_rust_overlay_src_input_arbiter_inputarbitercore_default",
+      "relation": "calls",
+      "_origin": "ast",
+      "confidence": "EXTRACTED",
+      "confidence_score": 1.0,
+      "context": "call",
+      "source_file": "wf_tools/rust_overlay/src/input_arbiter.rs",
+      "source_location": "L1096",
+      "weight": 1.0
+    },
+    {
+      "source": "wf_tools_rust_overlay_src_input_arbiter_weapon_swap_suppresses_fire_during_settle_window",
       "target": "wf_tools_rust_overlay_src_input_arbiter_inputarbitercore_step",
       "relation": "calls",
       "_origin": "ast",
@@ -36579,7 +36579,7 @@
       "confidence_score": 1.0,
       "context": "call",
       "source_file": "wf_tools/rust_overlay/src/input_arbiter.rs",
-      "source_location": "L1104",
+      "source_location": "L1106",
       "weight": 1.0
     },
     {
@@ -38307,7 +38307,7 @@
       "confidence_score": 1.0,
       "context": "call",
       "source_file": "wf_tools/rust_overlay/src/recording.rs",
-      "source_location": "L248",
+      "source_location": "L251",
       "weight": 1.0
     },
     {
@@ -38319,7 +38319,7 @@
       "confidence_score": 1.0,
       "context": "call",
       "source_file": "wf_tools/rust_overlay/src/recording.rs",
-      "source_location": "L271",
+      "source_location": "L274",
       "weight": 1.0
     },
     {
@@ -38331,7 +38331,7 @@
       "confidence_score": 1.0,
       "context": "call",
       "source_file": "wf_tools/rust_overlay/src/recording.rs",
-      "source_location": "L358",
+      "source_location": "L379",
       "weight": 1.0
     },
     {
@@ -38343,7 +38343,7 @@
       "confidence_score": 1.0,
       "context": "call",
       "source_file": "wf_tools/rust_overlay/src/recording.rs",
-      "source_location": "L718",
+      "source_location": "L739",
       "weight": 1.0
     },
     {
@@ -38355,7 +38355,7 @@
       "confidence_score": 1.0,
       "context": "call",
       "source_file": "wf_tools/rust_overlay/src/recording.rs",
-      "source_location": "L720",
+      "source_location": "L741",
       "weight": 1.0
     },
     {
@@ -38427,7 +38427,7 @@
       "confidence_score": 1.0,
       "context": "call",
       "source_file": "wf_tools/rust_overlay/src/recording.rs",
-      "source_location": "L479",
+      "source_location": "L500",
       "weight": 1.0
     },
     {
@@ -38439,7 +38439,7 @@
       "confidence_score": 1.0,
       "context": "call",
       "source_file": "wf_tools/rust_overlay/src/recording.rs",
-      "source_location": "L486",
+      "source_location": "L507",
       "weight": 1.0
     },
     {
@@ -38451,7 +38451,7 @@
       "confidence_score": 1.0,
       "context": "call",
       "source_file": "wf_tools/rust_overlay/src/recording.rs",
-      "source_location": "L500",
+      "source_location": "L521",
       "weight": 1.0
     },
     {
@@ -38463,7 +38463,7 @@
       "confidence_score": 1.0,
       "context": "call",
       "source_file": "wf_tools/rust_overlay/src/recording.rs",
-      "source_location": "L529",
+      "source_location": "L550",
       "weight": 1.0
     },
     {
@@ -38475,7 +38475,7 @@
       "confidence_score": 1.0,
       "context": "call",
       "source_file": "wf_tools/rust_overlay/src/recording.rs",
-      "source_location": "L562",
+      "source_location": "L583",
       "weight": 1.0
     },
     {
@@ -38487,7 +38487,7 @@
       "confidence_score": 1.0,
       "context": "call",
       "source_file": "wf_tools/rust_overlay/src/recording.rs",
-      "source_location": "L753",
+      "source_location": "L774",
       "weight": 1.0
     },
     {
@@ -38499,7 +38499,7 @@
       "confidence_score": 1.0,
       "context": "call",
       "source_file": "wf_tools/rust_overlay/src/recording.rs",
-      "source_location": "L753",
+      "source_location": "L774",
       "weight": 1.0
     },
     {
@@ -38511,7 +38511,7 @@
       "confidence_score": 1.0,
       "context": "call",
       "source_file": "wf_tools/rust_overlay/src/recording.rs",
-      "source_location": "L759",
+      "source_location": "L780",
       "weight": 1.0
     },
     {
@@ -38523,7 +38523,7 @@
       "confidence_score": 1.0,
       "context": "call",
       "source_file": "wf_tools/rust_overlay/src/recording.rs",
-      "source_location": "L392",
+      "source_location": "L413",
       "weight": 1.0
     },
     {
@@ -38535,7 +38535,7 @@
       "confidence_score": 1.0,
       "context": "call",
       "source_file": "wf_tools/rust_overlay/src/recording.rs",
-      "source_location": "L412",
+      "source_location": "L433",
       "weight": 1.0
     },
     {
@@ -38571,7 +38571,7 @@
       "confidence_score": 1.0,
       "context": "call",
       "source_file": "wf_tools/rust_overlay/src/recording.rs",
-      "source_location": "L636",
+      "source_location": "L657",
       "weight": 1.0
     },
     {
@@ -38583,7 +38583,7 @@
       "confidence_score": 1.0,
       "context": "call",
       "source_file": "wf_tools/rust_overlay/src/recording.rs",
-      "source_location": "L685",
+      "source_location": "L706",
       "weight": 1.0
     },
     {
@@ -38595,7 +38595,7 @@
       "confidence_score": 1.0,
       "context": "call",
       "source_file": "wf_tools/rust_overlay/src/recording.rs",
-      "source_location": "L766",
+      "source_location": "L787",
       "weight": 1.0
     },
     {
@@ -38607,7 +38607,7 @@
       "confidence_score": 1.0,
       "context": "call",
       "source_file": "wf_tools/rust_overlay/src/recording.rs",
-      "source_location": "L766",
+      "source_location": "L787",
       "weight": 1.0
     },
     {
@@ -43779,7 +43779,7 @@
       "confidence_score": 1.0,
       "context": "field",
       "source_file": "wf_tools/rust_overlay/src/input_arbiter.rs",
-      "source_location": "L118",
+      "source_location": "L120",
       "weight": 1.0
     },
     {
@@ -43791,7 +43791,7 @@
       "confidence_score": 1.0,
       "context": "field",
       "source_file": "wf_tools/rust_overlay/src/input_arbiter.rs",
-      "source_location": "L104",
+      "source_location": "L106",
       "weight": 1.0
     },
     {
@@ -43803,7 +43803,7 @@
       "confidence_score": 1.0,
       "context": "field",
       "source_file": "wf_tools/rust_overlay/src/input_arbiter.rs",
-      "source_location": "L105",
+      "source_location": "L107",
       "weight": 1.0
     },
     {
@@ -43815,7 +43815,7 @@
       "confidence_score": 1.0,
       "context": "field",
       "source_file": "wf_tools/rust_overlay/src/input_arbiter.rs",
-      "source_location": "L107",
+      "source_location": "L109",
       "weight": 1.0
     },
     {
@@ -43827,7 +43827,7 @@
       "confidence_score": 1.0,
       "context": "field",
       "source_file": "wf_tools/rust_overlay/src/input_arbiter.rs",
-      "source_location": "L168",
+      "source_location": "L170",
       "weight": 1.0
     },
     {
@@ -43839,7 +43839,7 @@
       "confidence_score": 1.0,
       "context": "field",
       "source_file": "wf_tools/rust_overlay/src/input_arbiter.rs",
-      "source_location": "L173",
+      "source_location": "L175",
       "weight": 1.0
     },
     {
@@ -43851,7 +43851,7 @@
       "confidence_score": 1.0,
       "context": "field",
       "source_file": "wf_tools/rust_overlay/src/input_arbiter.rs",
-      "source_location": "L178",
+      "source_location": "L180",
       "weight": 1.0
     },
     {
@@ -43863,7 +43863,7 @@
       "confidence_score": 1.0,
       "context": "field",
       "source_file": "wf_tools/rust_overlay/src/input_arbiter.rs",
-      "source_location": "L183",
+      "source_location": "L185",
       "weight": 1.0
     },
     {
@@ -43875,7 +43875,7 @@
       "confidence_score": 1.0,
       "context": "field",
       "source_file": "wf_tools/rust_overlay/src/input_arbiter.rs",
-      "source_location": "L123",
+      "source_location": "L125",
       "weight": 1.0
     },
     {
@@ -43887,7 +43887,7 @@
       "confidence_score": 1.0,
       "context": "field",
       "source_file": "wf_tools/rust_overlay/src/input_arbiter.rs",
-      "source_location": "L126",
+      "source_location": "L128",
       "weight": 1.0
     },
     {
@@ -43899,7 +43899,7 @@
       "confidence_score": 1.0,
       "context": "field",
       "source_file": "wf_tools/rust_overlay/src/input_arbiter.rs",
-      "source_location": "L127",
+      "source_location": "L129",
       "weight": 1.0
     },
     {
@@ -43911,7 +43911,7 @@
       "confidence_score": 1.0,
       "context": "field",
       "source_file": "wf_tools/rust_overlay/src/input_arbiter.rs",
-      "source_location": "L96",
+      "source_location": "L98",
       "weight": 1.0
     },
     {
@@ -43923,7 +43923,7 @@
       "confidence_score": 1.0,
       "context": "field",
       "source_file": "wf_tools/rust_overlay/src/input_arbiter.rs",
-      "source_location": "L97",
+      "source_location": "L99",
       "weight": 1.0
     },
     {
@@ -43935,7 +43935,7 @@
       "confidence_score": 1.0,
       "context": "field",
       "source_file": "wf_tools/rust_overlay/src/input_arbiter.rs",
-      "source_location": "L732",
+      "source_location": "L734",
       "weight": 1.0
     },
     {
@@ -44319,7 +44319,7 @@
       "confidence_score": 1.0,
       "context": "field",
       "source_file": "wf_tools/rust_overlay/src/recording.rs",
-      "source_location": "L208",
+      "source_location": "L211",
       "weight": 1.0
     },
     {
@@ -44331,7 +44331,7 @@
       "confidence_score": 1.0,
       "context": "field",
       "source_file": "wf_tools/rust_overlay/src/recording.rs",
-      "source_location": "L385",
+      "source_location": "L406",
       "weight": 1.0
     },
     {
@@ -48783,7 +48783,7 @@
       "confidence_score": 1.0,
       "context": "generic_arg",
       "source_file": "wf_tools/rust_overlay/src/input_arbiter.rs",
-      "source_location": "L107",
+      "source_location": "L109",
       "weight": 1.0
     },
     {
@@ -48795,7 +48795,7 @@
       "confidence_score": 1.0,
       "context": "generic_arg",
       "source_file": "wf_tools/rust_overlay/src/input_arbiter.rs",
-      "source_location": "L169",
+      "source_location": "L171",
       "weight": 1.0
     },
     {
@@ -48807,7 +48807,7 @@
       "confidence_score": 1.0,
       "context": "generic_arg",
       "source_file": "wf_tools/rust_overlay/src/input_arbiter.rs",
-      "source_location": "L96",
+      "source_location": "L98",
       "weight": 1.0
     },
     {
@@ -48819,7 +48819,7 @@
       "confidence_score": 1.0,
       "context": "generic_arg",
       "source_file": "wf_tools/rust_overlay/src/input_arbiter.rs",
-      "source_location": "L865",
+      "source_location": "L867",
       "weight": 1.0
     },
     {
@@ -48831,7 +48831,7 @@
       "confidence_score": 1.0,
       "context": "generic_arg",
       "source_file": "wf_tools/rust_overlay/src/input_arbiter.rs",
-      "source_location": "L865",
+      "source_location": "L867",
       "weight": 1.0
     },
     {
@@ -49587,7 +49587,7 @@
       "confidence_score": 1.0,
       "context": "generic_arg",
       "source_file": "wf_tools/rust_overlay/src/recording.rs",
-      "source_location": "L208",
+      "source_location": "L211",
       "weight": 1.0
     },
     {
@@ -49611,7 +49611,7 @@
       "confidence_score": 1.0,
       "context": "generic_arg",
       "source_file": "wf_tools/rust_overlay/src/recording.rs",
-      "source_location": "L441",
+      "source_location": "L462",
       "weight": 1.0
     },
     {
@@ -49623,7 +49623,7 @@
       "confidence_score": 1.0,
       "context": "generic_arg",
       "source_file": "wf_tools/rust_overlay/src/recording.rs",
-      "source_location": "L385",
+      "source_location": "L406",
       "weight": 1.0
     },
     {
@@ -49635,7 +49635,7 @@
       "confidence_score": 1.0,
       "context": "generic_arg",
       "source_file": "wf_tools/rust_overlay/src/recording.rs",
-      "source_location": "L385",
+      "source_location": "L406",
       "weight": 1.0
     },
     {
@@ -49647,7 +49647,7 @@
       "confidence_score": 1.0,
       "context": "generic_arg",
       "source_file": "wf_tools/rust_overlay/src/recording.rs",
-      "source_location": "L427",
+      "source_location": "L448",
       "weight": 1.0
     },
     {
@@ -49779,7 +49779,7 @@
       "confidence_score": 1.0,
       "context": "generic_arg",
       "source_file": "wf_tools/rust_overlay/src/recording.rs",
-      "source_location": "L732",
+      "source_location": "L753",
       "weight": 1.0
     },
     {
@@ -56439,7 +56439,7 @@
       "confidence_score": 1.0,
       "context": "parameter_type",
       "source_file": "wf_tools/rust_overlay/src/input_arbiter.rs",
-      "source_location": "L771",
+      "source_location": "L773",
       "weight": 1.0
     },
     {
@@ -56451,7 +56451,7 @@
       "confidence_score": 1.0,
       "context": "parameter_type",
       "source_file": "wf_tools/rust_overlay/src/input_arbiter.rs",
-      "source_location": "L357",
+      "source_location": "L359",
       "weight": 1.0
     },
     {
@@ -56463,7 +56463,7 @@
       "confidence_score": 1.0,
       "context": "parameter_type",
       "source_file": "wf_tools/rust_overlay/src/input_arbiter.rs",
-      "source_location": "L219",
+      "source_location": "L221",
       "weight": 1.0
     },
     {
@@ -56475,7 +56475,7 @@
       "confidence_score": 1.0,
       "context": "parameter_type",
       "source_file": "wf_tools/rust_overlay/src/input_arbiter.rs",
-      "source_location": "L219",
+      "source_location": "L221",
       "weight": 1.0
     },
     {
@@ -56487,7 +56487,7 @@
       "confidence_score": 1.0,
       "context": "parameter_type",
       "source_file": "wf_tools/rust_overlay/src/input_arbiter.rs",
-      "source_location": "L405",
+      "source_location": "L407",
       "weight": 1.0
     },
     {
@@ -56499,7 +56499,7 @@
       "confidence_score": 1.0,
       "context": "parameter_type",
       "source_file": "wf_tools/rust_overlay/src/input_arbiter.rs",
-      "source_location": "L388",
+      "source_location": "L390",
       "weight": 1.0
     },
     {
@@ -56511,7 +56511,7 @@
       "confidence_score": 1.0,
       "context": "parameter_type",
       "source_file": "wf_tools/rust_overlay/src/input_arbiter.rs",
-      "source_location": "L522",
+      "source_location": "L524",
       "weight": 1.0
     },
     {
@@ -56523,7 +56523,7 @@
       "confidence_score": 1.0,
       "context": "parameter_type",
       "source_file": "wf_tools/rust_overlay/src/input_arbiter.rs",
-      "source_location": "L522",
+      "source_location": "L524",
       "weight": 1.0
     },
     {
@@ -56535,7 +56535,7 @@
       "confidence_score": 1.0,
       "context": "parameter_type",
       "source_file": "wf_tools/rust_overlay/src/input_arbiter.rs",
-      "source_location": "L522",
+      "source_location": "L524",
       "weight": 1.0
     },
     {
@@ -56547,7 +56547,7 @@
       "confidence_score": 1.0,
       "context": "parameter_type",
       "source_file": "wf_tools/rust_overlay/src/input_arbiter.rs",
-      "source_location": "L522",
+      "source_location": "L524",
       "weight": 1.0
     },
     {
@@ -56559,7 +56559,7 @@
       "confidence_score": 1.0,
       "context": "parameter_type",
       "source_file": "wf_tools/rust_overlay/src/input_arbiter.rs",
-      "source_location": "L818",
+      "source_location": "L820",
       "weight": 1.0
     },
     {
@@ -56571,7 +56571,7 @@
       "confidence_score": 1.0,
       "context": "parameter_type",
       "source_file": "wf_tools/rust_overlay/src/input_arbiter.rs",
-      "source_location": "L807",
+      "source_location": "L809",
       "weight": 1.0
     },
     {
@@ -56583,7 +56583,7 @@
       "confidence_score": 1.0,
       "context": "parameter_type",
       "source_file": "wf_tools/rust_overlay/src/input_arbiter.rs",
-      "source_location": "L865",
+      "source_location": "L867",
       "weight": 1.0
     },
     {
@@ -57267,7 +57267,7 @@
       "confidence_score": 1.0,
       "context": "parameter_type",
       "source_file": "wf_tools/rust_overlay/src/recording.rs",
-      "source_location": "L242",
+      "source_location": "L245",
       "weight": 1.0
     },
     {
@@ -57303,7 +57303,7 @@
       "confidence_score": 1.0,
       "context": "parameter_type",
       "source_file": "wf_tools/rust_overlay/src/recording.rs",
-      "source_location": "L473",
+      "source_location": "L494",
       "weight": 1.0
     },
     {
@@ -57315,7 +57315,7 @@
       "confidence_score": 1.0,
       "context": "parameter_type",
       "source_file": "wf_tools/rust_overlay/src/recording.rs",
-      "source_location": "L473",
+      "source_location": "L494",
       "weight": 1.0
     },
     {
@@ -57327,7 +57327,7 @@
       "confidence_score": 1.0,
       "context": "parameter_type",
       "source_file": "wf_tools/rust_overlay/src/recording.rs",
-      "source_location": "L441",
+      "source_location": "L462",
       "weight": 1.0
     },
     {
@@ -57339,7 +57339,7 @@
       "confidence_score": 1.0,
       "context": "parameter_type",
       "source_file": "wf_tools/rust_overlay/src/recording.rs",
-      "source_location": "L427",
+      "source_location": "L448",
       "weight": 1.0
     },
     {
@@ -57351,7 +57351,7 @@
       "confidence_score": 1.0,
       "context": "parameter_type",
       "source_file": "wf_tools/rust_overlay/src/recording.rs",
-      "source_location": "L389",
+      "source_location": "L410",
       "weight": 1.0
     },
     {
@@ -57363,7 +57363,7 @@
       "confidence_score": 1.0,
       "context": "parameter_type",
       "source_file": "wf_tools/rust_overlay/src/recording.rs",
-      "source_location": "L211",
+      "source_location": "L214",
       "weight": 1.0
     },
     {
@@ -57387,7 +57387,7 @@
       "confidence_score": 1.0,
       "context": "parameter_type",
       "source_file": "wf_tools/rust_overlay/src/recording.rs",
-      "source_location": "L226",
+      "source_location": "L229",
       "weight": 1.0
     },
     {
@@ -57399,7 +57399,7 @@
       "confidence_score": 1.0,
       "context": "parameter_type",
       "source_file": "wf_tools/rust_overlay/src/recording.rs",
-      "source_location": "L634",
+      "source_location": "L655",
       "weight": 1.0
     },
     {
@@ -57411,7 +57411,7 @@
       "confidence_score": 1.0,
       "context": "parameter_type",
       "source_file": "wf_tools/rust_overlay/src/recording.rs",
-      "source_location": "L634",
+      "source_location": "L655",
       "weight": 1.0
     },
     {
@@ -57471,7 +57471,7 @@
       "confidence_score": 1.0,
       "context": "parameter_type",
       "source_file": "wf_tools/rust_overlay/src/recording.rs",
-      "source_location": "L732",
+      "source_location": "L753",
       "weight": 1.0
     },
     {
@@ -62199,7 +62199,7 @@
       "confidence_score": 1.0,
       "context": "return_type",
       "source_file": "wf_tools/rust_overlay/src/input_arbiter.rs",
-      "source_location": "L187",
+      "source_location": "L189",
       "weight": 1.0
     },
     {
@@ -62211,7 +62211,7 @@
       "confidence_score": 1.0,
       "context": "return_type",
       "source_file": "wf_tools/rust_overlay/src/input_arbiter.rs",
-      "source_location": "L193",
+      "source_location": "L195",
       "weight": 1.0
     },
     {
@@ -62223,7 +62223,7 @@
       "confidence_score": 1.0,
       "context": "return_type",
       "source_file": "wf_tools/rust_overlay/src/input_arbiter.rs",
-      "source_location": "L655",
+      "source_location": "L657",
       "weight": 1.0
     },
     {
@@ -62235,7 +62235,7 @@
       "confidence_score": 1.0,
       "context": "return_type",
       "source_file": "wf_tools/rust_overlay/src/input_arbiter.rs",
-      "source_location": "L522",
+      "source_location": "L524",
       "weight": 1.0
     },
     {
@@ -62247,7 +62247,7 @@
       "confidence_score": 1.0,
       "context": "return_type",
       "source_file": "wf_tools/rust_overlay/src/input_arbiter.rs",
-      "source_location": "L215",
+      "source_location": "L217",
       "weight": 1.0
     },
     {
@@ -62259,7 +62259,7 @@
       "confidence_score": 1.0,
       "context": "return_type",
       "source_file": "wf_tools/rust_overlay/src/input_arbiter.rs",
-      "source_location": "L743",
+      "source_location": "L745",
       "weight": 1.0
     },
     {
@@ -62271,7 +62271,7 @@
       "confidence_score": 1.0,
       "context": "return_type",
       "source_file": "wf_tools/rust_overlay/src/input_arbiter.rs",
-      "source_location": "L761",
+      "source_location": "L763",
       "weight": 1.0
     },
     {
@@ -62283,7 +62283,7 @@
       "confidence_score": 1.0,
       "context": "return_type",
       "source_file": "wf_tools/rust_overlay/src/input_arbiter.rs",
-      "source_location": "L930",
+      "source_location": "L932",
       "weight": 1.0
     },
     {
@@ -62295,7 +62295,7 @@
       "confidence_score": 1.0,
       "context": "return_type",
       "source_file": "wf_tools/rust_overlay/src/input_arbiter.rs",
-      "source_location": "L842",
+      "source_location": "L844",
       "weight": 1.0
     },
     {
@@ -62307,7 +62307,7 @@
       "confidence_score": 1.0,
       "context": "return_type",
       "source_file": "wf_tools/rust_overlay/src/input_arbiter.rs",
-      "source_location": "L842",
+      "source_location": "L844",
       "weight": 1.0
     },
     {
@@ -62319,7 +62319,7 @@
       "confidence_score": 1.0,
       "context": "return_type",
       "source_file": "wf_tools/rust_overlay/src/input_arbiter.rs",
-      "source_location": "L828",
+      "source_location": "L830",
       "weight": 1.0
     },
     {
@@ -62799,7 +62799,7 @@
       "confidence_score": 1.0,
       "context": "return_type",
       "source_file": "wf_tools/rust_overlay/src/recording.rs",
-      "source_location": "L242",
+      "source_location": "L245",
       "weight": 1.0
     },
     {
@@ -62835,7 +62835,7 @@
       "confidence_score": 1.0,
       "context": "return_type",
       "source_file": "wf_tools/rust_overlay/src/recording.rs",
-      "source_location": "L473",
+      "source_location": "L494",
       "weight": 1.0
     },
     {
@@ -62847,7 +62847,7 @@
       "confidence_score": 1.0,
       "context": "return_type",
       "source_file": "wf_tools/rust_overlay/src/recording.rs",
-      "source_location": "L441",
+      "source_location": "L462",
       "weight": 1.0
     },
     {
@@ -62859,7 +62859,7 @@
       "confidence_score": 1.0,
       "context": "return_type",
       "source_file": "wf_tools/rust_overlay/src/recording.rs",
-      "source_location": "L427",
+      "source_location": "L448",
       "weight": 1.0
     },
     {
@@ -62907,7 +62907,7 @@
       "confidence_score": 1.0,
       "context": "return_type",
       "source_file": "wf_tools/rust_overlay/src/recording.rs",
-      "source_location": "L634",
+      "source_location": "L655",
       "weight": 1.0
     },
     {
@@ -62967,7 +62967,7 @@
       "confidence_score": 1.0,
       "context": "return_type",
       "source_file": "wf_tools/rust_overlay/src/recording.rs",
-      "source_location": "L697",
+      "source_location": "L718",
       "weight": 1.0
     },
     {
@@ -63003,7 +63003,7 @@
       "confidence_score": 1.0,
       "context": "return_type",
       "source_file": "wf_tools/rust_overlay/src/recording.rs",
-      "source_location": "L732",
+      "source_location": "L753",
       "weight": 1.0
     },
     {
@@ -73843,7 +73843,7 @@
       "confidence": "EXTRACTED",
       "confidence_score": 1.0,
       "source_file": "wf_tools/rust_overlay/src/input_arbiter.rs",
-      "source_location": "L1007",
+      "source_location": "L1009",
       "weight": 1.0
     },
     {
@@ -73854,7 +73854,7 @@
       "confidence": "EXTRACTED",
       "confidence_score": 1.0,
       "source_file": "wf_tools/rust_overlay/src/input_arbiter.rs",
-      "source_location": "L101",
+      "source_location": "L103",
       "weight": 1.0
     },
     {
@@ -73865,7 +73865,7 @@
       "confidence": "EXTRACTED",
       "confidence_score": 1.0,
       "source_file": "wf_tools/rust_overlay/src/input_arbiter.rs",
-      "source_location": "L1047",
+      "source_location": "L1049",
       "weight": 1.0
     },
     {
@@ -73876,7 +73876,7 @@
       "confidence": "EXTRACTED",
       "confidence_score": 1.0,
       "source_file": "wf_tools/rust_overlay/src/input_arbiter.rs",
-      "source_location": "L1072",
+      "source_location": "L1074",
       "weight": 1.0
     },
     {
@@ -73887,18 +73887,7 @@
       "confidence": "EXTRACTED",
       "confidence_score": 1.0,
       "source_file": "wf_tools/rust_overlay/src/input_arbiter.rs",
-      "source_location": "L1091",
-      "weight": 1.0
-    },
-    {
-      "source": "wf_tools_rust_overlay_src_input_arbiter",
-      "target": "wf_tools_rust_overlay_src_input_arbiter_arbitertelemetry",
-      "relation": "contains",
-      "_origin": "ast",
-      "confidence": "EXTRACTED",
-      "confidence_score": 1.0,
-      "source_file": "wf_tools/rust_overlay/src/input_arbiter.rs",
-      "source_location": "L112",
+      "source_location": "L1093",
       "weight": 1.0
     },
     {
@@ -73909,7 +73898,18 @@
       "confidence": "EXTRACTED",
       "confidence_score": 1.0,
       "source_file": "wf_tools/rust_overlay/src/input_arbiter.rs",
-      "source_location": "L1123",
+      "source_location": "L1125",
+      "weight": 1.0
+    },
+    {
+      "source": "wf_tools_rust_overlay_src_input_arbiter",
+      "target": "wf_tools_rust_overlay_src_input_arbiter_arbitertelemetry",
+      "relation": "contains",
+      "_origin": "ast",
+      "confidence": "EXTRACTED",
+      "confidence_score": 1.0,
+      "source_file": "wf_tools/rust_overlay/src/input_arbiter.rs",
+      "source_location": "L114",
       "weight": 1.0
     },
     {
@@ -73920,7 +73920,7 @@
       "confidence": "EXTRACTED",
       "confidence_score": 1.0,
       "source_file": "wf_tools/rust_overlay/src/input_arbiter.rs",
-      "source_location": "L1169",
+      "source_location": "L1171",
       "weight": 1.0
     },
     {
@@ -73931,7 +73931,7 @@
       "confidence": "EXTRACTED",
       "confidence_score": 1.0,
       "source_file": "wf_tools/rust_overlay/src/input_arbiter.rs",
-      "source_location": "L1198",
+      "source_location": "L1200",
       "weight": 1.0
     },
     {
@@ -73942,7 +73942,7 @@
       "confidence": "EXTRACTED",
       "confidence_score": 1.0,
       "source_file": "wf_tools/rust_overlay/src/input_arbiter.rs",
-      "source_location": "L122",
+      "source_location": "L124",
       "weight": 1.0
     },
     {
@@ -73953,7 +73953,7 @@
       "confidence": "EXTRACTED",
       "confidence_score": 1.0,
       "source_file": "wf_tools/rust_overlay/src/input_arbiter.rs",
-      "source_location": "L1244",
+      "source_location": "L1246",
       "weight": 1.0
     },
     {
@@ -73964,7 +73964,7 @@
       "confidence": "EXTRACTED",
       "confidence_score": 1.0,
       "source_file": "wf_tools/rust_overlay/src/input_arbiter.rs",
-      "source_location": "L1283",
+      "source_location": "L1285",
       "weight": 1.0
     },
     {
@@ -73975,7 +73975,7 @@
       "confidence": "EXTRACTED",
       "confidence_score": 1.0,
       "source_file": "wf_tools/rust_overlay/src/input_arbiter.rs",
-      "source_location": "L140",
+      "source_location": "L142",
       "weight": 1.0
     },
     {
@@ -73986,7 +73986,7 @@
       "confidence": "EXTRACTED",
       "confidence_score": 1.0,
       "source_file": "wf_tools/rust_overlay/src/input_arbiter.rs",
-      "source_location": "L147",
+      "source_location": "L149",
       "weight": 1.0
     },
     {
@@ -73997,7 +73997,7 @@
       "confidence": "EXTRACTED",
       "confidence_score": 1.0,
       "source_file": "wf_tools/rust_overlay/src/input_arbiter.rs",
-      "source_location": "L167",
+      "source_location": "L169",
       "weight": 1.0
     },
     {
@@ -74041,7 +74041,7 @@
       "confidence": "EXTRACTED",
       "confidence_score": 1.0,
       "source_file": "wf_tools/rust_overlay/src/input_arbiter.rs",
-      "source_location": "L700",
+      "source_location": "L702",
       "weight": 1.0
     },
     {
@@ -74052,7 +74052,7 @@
       "confidence": "EXTRACTED",
       "confidence_score": 1.0,
       "source_file": "wf_tools/rust_overlay/src/input_arbiter.rs",
-      "source_location": "L712",
+      "source_location": "L714",
       "weight": 1.0
     },
     {
@@ -74063,7 +74063,7 @@
       "confidence": "EXTRACTED",
       "confidence_score": 1.0,
       "source_file": "wf_tools/rust_overlay/src/input_arbiter.rs",
-      "source_location": "L729",
+      "source_location": "L731",
       "weight": 1.0
     },
     {
@@ -74074,7 +74074,7 @@
       "confidence": "EXTRACTED",
       "confidence_score": 1.0,
       "source_file": "wf_tools/rust_overlay/src/input_arbiter.rs",
-      "source_location": "L743",
+      "source_location": "L745",
       "weight": 1.0
     },
     {
@@ -74085,7 +74085,7 @@
       "confidence": "EXTRACTED",
       "confidence_score": 1.0,
       "source_file": "wf_tools/rust_overlay/src/input_arbiter.rs",
-      "source_location": "L761",
+      "source_location": "L763",
       "weight": 1.0
     },
     {
@@ -74096,7 +74096,7 @@
       "confidence": "EXTRACTED",
       "confidence_score": 1.0,
       "source_file": "wf_tools/rust_overlay/src/input_arbiter.rs",
-      "source_location": "L771",
+      "source_location": "L773",
       "weight": 1.0
     },
     {
@@ -74107,7 +74107,7 @@
       "confidence": "EXTRACTED",
       "confidence_score": 1.0,
       "source_file": "wf_tools/rust_overlay/src/input_arbiter.rs",
-      "source_location": "L807",
+      "source_location": "L809",
       "weight": 1.0
     },
     {
@@ -74118,7 +74118,7 @@
       "confidence": "EXTRACTED",
       "confidence_score": 1.0,
       "source_file": "wf_tools/rust_overlay/src/input_arbiter.rs",
-      "source_location": "L818",
+      "source_location": "L820",
       "weight": 1.0
     },
     {
@@ -74129,7 +74129,7 @@
       "confidence": "EXTRACTED",
       "confidence_score": 1.0,
       "source_file": "wf_tools/rust_overlay/src/input_arbiter.rs",
-      "source_location": "L828",
+      "source_location": "L830",
       "weight": 1.0
     },
     {
@@ -74140,7 +74140,7 @@
       "confidence": "EXTRACTED",
       "confidence_score": 1.0,
       "source_file": "wf_tools/rust_overlay/src/input_arbiter.rs",
-      "source_location": "L832",
+      "source_location": "L834",
       "weight": 1.0
     },
     {
@@ -74151,7 +74151,7 @@
       "confidence": "EXTRACTED",
       "confidence_score": 1.0,
       "source_file": "wf_tools/rust_overlay/src/input_arbiter.rs",
-      "source_location": "L842",
+      "source_location": "L844",
       "weight": 1.0
     },
     {
@@ -74162,7 +74162,7 @@
       "confidence": "EXTRACTED",
       "confidence_score": 1.0,
       "source_file": "wf_tools/rust_overlay/src/input_arbiter.rs",
-      "source_location": "L865",
+      "source_location": "L867",
       "weight": 1.0
     },
     {
@@ -74173,7 +74173,7 @@
       "confidence": "EXTRACTED",
       "confidence_score": 1.0,
       "source_file": "wf_tools/rust_overlay/src/input_arbiter.rs",
-      "source_location": "L89",
+      "source_location": "L91",
       "weight": 1.0
     },
     {
@@ -74184,7 +74184,7 @@
       "confidence": "EXTRACTED",
       "confidence_score": 1.0,
       "source_file": "wf_tools/rust_overlay/src/input_arbiter.rs",
-      "source_location": "L916",
+      "source_location": "L918",
       "weight": 1.0
     },
     {
@@ -74195,7 +74195,7 @@
       "confidence": "EXTRACTED",
       "confidence_score": 1.0,
       "source_file": "wf_tools/rust_overlay/src/input_arbiter.rs",
-      "source_location": "L930",
+      "source_location": "L932",
       "weight": 1.0
     },
     {
@@ -74206,7 +74206,7 @@
       "confidence": "EXTRACTED",
       "confidence_score": 1.0,
       "source_file": "wf_tools/rust_overlay/src/input_arbiter.rs",
-      "source_location": "L935",
+      "source_location": "L937",
       "weight": 1.0
     },
     {
@@ -74217,7 +74217,7 @@
       "confidence": "EXTRACTED",
       "confidence_score": 1.0,
       "source_file": "wf_tools/rust_overlay/src/input_arbiter.rs",
-      "source_location": "L963",
+      "source_location": "L965",
       "weight": 1.0
     },
     {
@@ -75218,7 +75218,7 @@
       "confidence": "EXTRACTED",
       "confidence_score": 1.0,
       "source_file": "wf_tools/rust_overlay/src/recording.rs",
-      "source_location": "L211",
+      "source_location": "L214",
       "weight": 1.0
     },
     {
@@ -75229,7 +75229,7 @@
       "confidence": "EXTRACTED",
       "confidence_score": 1.0,
       "source_file": "wf_tools/rust_overlay/src/recording.rs",
-      "source_location": "L226",
+      "source_location": "L229",
       "weight": 1.0
     },
     {
@@ -75240,7 +75240,7 @@
       "confidence": "EXTRACTED",
       "confidence_score": 1.0,
       "source_file": "wf_tools/rust_overlay/src/recording.rs",
-      "source_location": "L234",
+      "source_location": "L237",
       "weight": 1.0
     },
     {
@@ -75251,7 +75251,7 @@
       "confidence": "EXTRACTED",
       "confidence_score": 1.0,
       "source_file": "wf_tools/rust_overlay/src/recording.rs",
-      "source_location": "L242",
+      "source_location": "L245",
       "weight": 1.0
     },
     {
@@ -75262,7 +75262,7 @@
       "confidence": "EXTRACTED",
       "confidence_score": 1.0,
       "source_file": "wf_tools/rust_overlay/src/recording.rs",
-      "source_location": "L378",
+      "source_location": "L399",
       "weight": 1.0
     },
     {
@@ -75273,7 +75273,7 @@
       "confidence": "EXTRACTED",
       "confidence_score": 1.0,
       "source_file": "wf_tools/rust_overlay/src/recording.rs",
-      "source_location": "L384",
+      "source_location": "L405",
       "weight": 1.0
     },
     {
@@ -75295,7 +75295,7 @@
       "confidence": "EXTRACTED",
       "confidence_score": 1.0,
       "source_file": "wf_tools/rust_overlay/src/recording.rs",
-      "source_location": "L441",
+      "source_location": "L462",
       "weight": 1.0
     },
     {
@@ -75306,7 +75306,7 @@
       "confidence": "EXTRACTED",
       "confidence_score": 1.0,
       "source_file": "wf_tools/rust_overlay/src/recording.rs",
-      "source_location": "L473",
+      "source_location": "L494",
       "weight": 1.0
     },
     {
@@ -75339,7 +75339,7 @@
       "confidence": "EXTRACTED",
       "confidence_score": 1.0,
       "source_file": "wf_tools/rust_overlay/src/recording.rs",
-      "source_location": "L621",
+      "source_location": "L642",
       "weight": 1.0
     },
     {
@@ -75350,7 +75350,7 @@
       "confidence": "EXTRACTED",
       "confidence_score": 1.0,
       "source_file": "wf_tools/rust_overlay/src/recording.rs",
-      "source_location": "L634",
+      "source_location": "L655",
       "weight": 1.0
     },
     {
@@ -75372,7 +75372,7 @@
       "confidence": "EXTRACTED",
       "confidence_score": 1.0,
       "source_file": "wf_tools/rust_overlay/src/recording.rs",
-      "source_location": "L697",
+      "source_location": "L718",
       "weight": 1.0
     },
     {
@@ -75383,7 +75383,7 @@
       "confidence": "EXTRACTED",
       "confidence_score": 1.0,
       "source_file": "wf_tools/rust_overlay/src/recording.rs",
-      "source_location": "L702",
+      "source_location": "L723",
       "weight": 1.0
     },
     {
@@ -75394,7 +75394,7 @@
       "confidence": "EXTRACTED",
       "confidence_score": 1.0,
       "source_file": "wf_tools/rust_overlay/src/recording.rs",
-      "source_location": "L732",
+      "source_location": "L753",
       "weight": 1.0
     },
     {
@@ -75405,7 +75405,7 @@
       "confidence": "EXTRACTED",
       "confidence_score": 1.0,
       "source_file": "wf_tools/rust_overlay/src/recording.rs",
-      "source_location": "L751",
+      "source_location": "L772",
       "weight": 1.0
     },
     {
@@ -75416,7 +75416,7 @@
       "confidence": "EXTRACTED",
       "confidence_score": 1.0,
       "source_file": "wf_tools/rust_overlay/src/recording.rs",
-      "source_location": "L764",
+      "source_location": "L785",
       "weight": 1.0
     },
     {
@@ -75427,7 +75427,7 @@
       "confidence": "EXTRACTED",
       "confidence_score": 1.0,
       "source_file": "wf_tools/rust_overlay/src/recording.rs",
-      "source_location": "L772",
+      "source_location": "L793",
       "weight": 1.0
     },
     {
@@ -77715,7 +77715,7 @@
       "confidence": "EXTRACTED",
       "confidence_score": 1.0,
       "source_file": "wf_tools/rust_overlay/src/input_arbiter.rs",
-      "source_location": "L186",
+      "source_location": "L188",
       "weight": 1.0
     },
     {
@@ -80795,7 +80795,7 @@
       "confidence": "EXTRACTED",
       "confidence_score": 1.0,
       "source_file": "wf_tools/rust_overlay/src/input_arbiter.rs",
-      "source_location": "L187",
+      "source_location": "L189",
       "weight": 1.0
     },
     {
@@ -80806,7 +80806,7 @@
       "confidence": "EXTRACTED",
       "confidence_score": 1.0,
       "source_file": "wf_tools/rust_overlay/src/input_arbiter.rs",
-      "source_location": "L193",
+      "source_location": "L195",
       "weight": 1.0
     },
     {
@@ -80817,7 +80817,7 @@
       "confidence": "EXTRACTED",
       "confidence_score": 1.0,
       "source_file": "wf_tools/rust_overlay/src/input_arbiter.rs",
-      "source_location": "L215",
+      "source_location": "L217",
       "weight": 1.0
     },
     {
@@ -80828,7 +80828,7 @@
       "confidence": "EXTRACTED",
       "confidence_score": 1.0,
       "source_file": "wf_tools/rust_overlay/src/input_arbiter.rs",
-      "source_location": "L219",
+      "source_location": "L221",
       "weight": 1.0
     },
     {
@@ -80839,7 +80839,7 @@
       "confidence": "EXTRACTED",
       "confidence_score": 1.0,
       "source_file": "wf_tools/rust_overlay/src/input_arbiter.rs",
-      "source_location": "L338",
+      "source_location": "L340",
       "weight": 1.0
     },
     {
@@ -80850,7 +80850,7 @@
       "confidence": "EXTRACTED",
       "confidence_score": 1.0,
       "source_file": "wf_tools/rust_overlay/src/input_arbiter.rs",
-      "source_location": "L357",
+      "source_location": "L359",
       "weight": 1.0
     },
     {
@@ -80861,7 +80861,7 @@
       "confidence": "EXTRACTED",
       "confidence_score": 1.0,
       "source_file": "wf_tools/rust_overlay/src/input_arbiter.rs",
-      "source_location": "L388",
+      "source_location": "L390",
       "weight": 1.0
     },
     {
@@ -80872,7 +80872,7 @@
       "confidence": "EXTRACTED",
       "confidence_score": 1.0,
       "source_file": "wf_tools/rust_overlay/src/input_arbiter.rs",
-      "source_location": "L405",
+      "source_location": "L407",
       "weight": 1.0
     },
     {
@@ -80883,7 +80883,7 @@
       "confidence": "EXTRACTED",
       "confidence_score": 1.0,
       "source_file": "wf_tools/rust_overlay/src/input_arbiter.rs",
-      "source_location": "L522",
+      "source_location": "L524",
       "weight": 1.0
     },
     {
@@ -80894,7 +80894,7 @@
       "confidence": "EXTRACTED",
       "confidence_score": 1.0,
       "source_file": "wf_tools/rust_overlay/src/input_arbiter.rs",
-      "source_location": "L655",
+      "source_location": "L657",
       "weight": 1.0
     },
     {
@@ -80905,7 +80905,7 @@
       "confidence": "EXTRACTED",
       "confidence_score": 1.0,
       "source_file": "wf_tools/rust_overlay/src/input_arbiter.rs",
-      "source_location": "L131",
+      "source_location": "L133",
       "weight": 1.0
     },
     {
@@ -81158,7 +81158,7 @@
       "confidence": "EXTRACTED",
       "confidence_score": 1.0,
       "source_file": "wf_tools/rust_overlay/src/recording.rs",
-      "source_location": "L389",
+      "source_location": "L410",
       "weight": 1.0
     },
     {
@@ -81169,7 +81169,7 @@
       "confidence": "EXTRACTED",
       "confidence_score": 1.0,
       "source_file": "wf_tools/rust_overlay/src/recording.rs",
-      "source_location": "L397",
+      "source_location": "L418",
       "weight": 1.0
     },
     {
@@ -81180,7 +81180,7 @@
       "confidence": "EXTRACTED",
       "confidence_score": 1.0,
       "source_file": "wf_tools/rust_overlay/src/recording.rs",
-      "source_location": "L417",
+      "source_location": "L438",
       "weight": 1.0
     },
     {
@@ -81191,7 +81191,7 @@
       "confidence": "EXTRACTED",
       "confidence_score": 1.0,
       "source_file": "wf_tools/rust_overlay/src/recording.rs",
-      "source_location": "L427",
+      "source_location": "L448",
       "weight": 1.0
     },
     {
@@ -83063,7 +83063,7 @@
       "confidence_score": 0.85,
       "context": "call",
       "source_file": "wf_tools/rust_overlay/src/input_arbiter.rs",
-      "source_location": "L626",
+      "source_location": "L628",
       "weight": 1.0
     },
     {
@@ -83691,5 +83691,5 @@
     }
   ],
   "hyperedges": [],
-  "built_at_commit": "d255bb95fdb0111f23bdc542890716007ce16dc5"
+  "built_at_commit": "8bf3c195c1f124ba64b6ae0f3bcf7f9239005426"
 }

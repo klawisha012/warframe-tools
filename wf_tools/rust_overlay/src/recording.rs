@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 // Биты `HfSample::keys` — одно определение в модели физики.
-pub use wf_nav::physics::{K_CTRL, K_E, K_RMB, K_SHIFT, K_SPACE, K_W};
+pub use wf_nav::physics::{K_CTRL, K_E, K_LMB, K_RMB, K_SHIFT, K_SPACE, K_W};
 use wf_nav::physics::{Body, Floor, PhysicsModel};
 
 /// Виртуальные коды Win32 в порядке битов выше.
@@ -205,6 +205,9 @@ pub struct Analysis {
     pub cadence_per_10s: f32,
     /// Пиковое угловое ускорение камеры (p95), рад/с².
     pub cam_accel_p95: f32,
+    /// Число выстрелов (фронтов ЛКМ) за запись и время от первого выстрела по цели Capture до её падения (с).
+    pub shots: usize,
+    pub capture_ttk_s: f32,
     pub maneuvers: Vec<Maneuver>,
 }
 
@@ -287,6 +290,24 @@ pub fn analyze(s: &[HfSample]) -> Analysis {
     };
     let disp = |i: usize, j: usize| (s[j].pos[0] - s[i].pos[0]).hypot(s[j].pos[2] - s[i].pos[2]);
     let rising = |i: usize, k: u32| s[i].keys & k != 0 && s[i - 1].keys & k == 0;
+    let mut first_cap_shot_ms: Option<u32> = None;
+    let mut cap_down_ms: Option<u32> = None;
+    for i in 1..n {
+        if rising(i, K_LMB) {
+            out.shots += 1;
+            if first_cap_shot_ms.is_none() && s[i].phase.contains("цель") {
+                first_cap_shot_ms = Some(s[i].t_ms);
+            }
+        }
+        if cap_down_ms.is_none() && s[i].phase.contains("захватить") {
+            cap_down_ms = Some(s[i].t_ms);
+        }
+    }
+    if let (Some(t0), Some(t1)) = (first_cap_shot_ms, cap_down_ms) {
+        if t1 >= t0 {
+            out.capture_ttk_s = (t1 - t0) as f32 / 1000.0;
+        }
+    }
     let mut last_bj_ms: Option<u32> = None;
     for i in 1..n {
         let air = !s[i - 1].grounded;
