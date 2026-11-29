@@ -70,7 +70,8 @@ const WALL_CLEARANCE: f32 = 1.25;
 const DP_CORNER_COST: f32 = 2.5;
 const DP_TURN_WEIGHT: f32 = 3.2;
 /// Стандартный и минимально допустимый радиус ходовой капсулы (м).
-const CORRIDOR_R_WIDE: f32 = 0.50;
+const CORRIDOR_R_WIDE: f32 = 0.68;
+const CORRIDOR_R_OPT: f32 = 0.58;
 const CORRIDOR_R: f32 = 0.45;
 const CORRIDOR_R_TIGHT: f32 = 0.36;
 
@@ -1506,7 +1507,7 @@ impl Nav {
         if run.len() == 2 {
             return (run.to_vec(), first_physx_clip(run));
         }
-        // Stage 1: предцентрирование внутренних узлов и прямое натяжение хорд по `segment_clear(CORRIDOR_R)`.
+        // Stage 1: предцентрирование внутренних узлов и прямое натяжение хорд по `segment_clear(CORRIDOR_R_OPT)`.
         let mut anchors: Vec<[f32; 3]> = run.to_vec();
         if geom.is_some() {
             for k in 1..anchors.len() - 1 {
@@ -1518,19 +1519,24 @@ impl Nav {
         while cur + 1 < anchors.len() {
             let mut next = cur + 1;
             for cand in (cur + 2..anchors.len()).rev() {
-                if self.chord_clear(&anchors, cur, cand, geom, avoid, avoid_r, CORRIDOR_R) {
+                if self.chord_clear(&anchors, cur, cand, geom, avoid, avoid_r, CORRIDOR_R_OPT) {
                     next = cand;
                     break;
                 }
             }
-            // В узких коридорах/проёмах (зазор 0.36..0.44 м) стягиваем прямую хорду по `CORRIDOR_R_TIGHT` (0.36 м),
-            // чтобы 20-метровый коридор не рассыпался на 12 зубчатых треугольных шагов по 0.7 м.
+            // В узких коридорах/проёмах (локальный зазор < 0.65 м) стягиваем прямую хорду по `CORRIDOR_R_TIGHT` (0.36 м),
+            // чтобы узкий проём проходился прямо, не срезая при этом широкие углы обратно к стене.
             if next == cur + 1 {
-                let lim = (cur + 16).min(anchors.len() - 1);
-                for cand in (cur + 2..=lim).rev() {
-                    if self.chord_clear(&anchors, cur, cand, geom, avoid, avoid_r, CORRIDOR_R_TIGHT) {
-                        next = cand;
-                        break;
+                let local_tight = (geom.is_some() || clearance.is_some())
+                    && (Self::sample_clearance(anchors[cur], geom, clearance) < 0.65
+                        || Self::sample_clearance(anchors[cur + 1], geom, clearance) < 0.65);
+                if local_tight {
+                    let lim = (cur + 16).min(anchors.len() - 1);
+                    for cand in (cur + 2..=lim).rev() {
+                        if self.chord_clear(&anchors, cur, cand, geom, avoid, avoid_r, CORRIDOR_R_TIGHT) {
+                            next = cand;
+                            break;
+                        }
                     }
                 }
             }
@@ -1565,7 +1571,7 @@ impl Nav {
                 let clear = if j == i + 1 {
                     true
                 } else {
-                    self.chord_clear(&stage1, i, j, geom, avoid, avoid_r, CORRIDOR_R)
+                    self.chord_clear(&stage1, i, j, geom, avoid, avoid_r, CORRIDOR_R_OPT)
                 };
                 if !clear { continue; }
                 let seg_len = d3(stage1[i], stage1[j]);
@@ -1587,13 +1593,18 @@ impl Nav {
                     0.0
                 };
                 let narrow_pen = if geom.is_some() || clearance.is_some() {
-                    let mid_p = [
-                        0.5 * (stage1[i][0] + stage1[j][0]),
-                        0.5 * (stage1[i][1] + stage1[j][1]),
-                        0.5 * (stage1[i][2] + stage1[j][2]),
-                    ];
-                    let c = Self::sample_clearance(mid_p, geom, clearance);
-                    if c < 0.85 { (0.85 - c) * 2.0 } else { 0.0 }
+                    let c_min = [0.25f32, 0.50, 0.75]
+                        .into_iter()
+                        .map(|t| {
+                            let p = [
+                                stage1[i][0] + (stage1[j][0] - stage1[i][0]) * t,
+                                stage1[i][1] + (stage1[j][1] - stage1[i][1]) * t,
+                                stage1[i][2] + (stage1[j][2] - stage1[i][2]) * t,
+                            ];
+                            Self::sample_clearance(p, geom, clearance)
+                        })
+                        .fold(f32::INFINITY, f32::min);
+                    if c_min < 1.0 { (1.0 - c_min) * 4.0 } else { 0.0 }
                 } else {
                     0.0
                 };
@@ -1668,9 +1679,9 @@ impl Nav {
                     let short_jog = cand == cur + 2
                         && ((pts[cur + 1][0] - a[0]).hypot(pts[cur + 1][2] - a[2]) < 1.8
                             || (c[0] - pts[cur + 1][0]).hypot(c[2] - pts[cur + 1][2]) < 1.8);
-                    // После центрирования углов Stage 3 сшиваем только при полном зазоре `CORRIDOR_R_WIDE` (0.65 м),
+                    // После центрирования углов Stage 3 сшиваем только при полном зазоре `CORRIDOR_R_WIDE` (0.68 м),
                     // чтобы не стянуть отцентрированный угол обратно в косяк стены!
-                    let req_r = if short_jog { CORRIDOR_R } else { CORRIDOR_R_WIDE };
+                    let req_r = if short_jog { 0.55 } else { CORRIDOR_R_WIDE };
                     if self.chord_clear(&pts, cur, cand, geom, avoid, avoid_r, req_r) {
                         next = cand;
                         break;
@@ -1896,10 +1907,10 @@ impl Nav {
                 .into_iter()
                 .map(|p| Self::sample_clearance(p, None, Some(wc)))
                 .fold(f32::MAX, f32::min);
-            if !c.is_finite() || c >= 1.2 {
+            if !c.is_finite() || c >= 1.5 {
                 0.0
             } else if c >= 0.45 {
-                ((1.2 - c) / 0.75).powi(2) * 3.0
+                ((1.5 - c) / 1.05).powi(2) * 4.5
             } else {
                 14.0
             }
@@ -2670,9 +2681,11 @@ mod tests {
         let (opt_l, clip_l) = nav_l.optimize_path(&raw, Some(&g_l), None);
         assert!(clip_l.is_none(), "clip_l={clip_l:?} opt_l={:?}", opt_l.pts);
         assert_eq!(Nav::audit_corridor_clips(&g_l, &opt_l.pts, &opt_l.jumps).len(), 0);
-        assert_eq!(opt_l.pts.len(), 3, "L-corridor must produce 3 vertices, got {:?}", opt_l.pts);
-        let corner_c = g_l.point_distance([opt_l.pts[1][0], 1.05, opt_l.pts[1][2]], 3.0);
-        assert!(corner_c >= 0.85, "L-corner clearance must be >= 0.85m, got {corner_c:.2} at {:?}", opt_l.pts[1]);
+        assert!(opt_l.pts.len() <= 4, "L-corridor must produce <= 4 vertices, got {:?}", opt_l.pts);
+        for pt in &opt_l.pts[1..opt_l.pts.len() - 1] {
+            let corner_c = g_l.point_distance([pt[0], 1.05, pt[2]], 3.0);
+            assert!(corner_c >= 0.85, "L-corner clearance must be >= 0.85m, got {corner_c:.2} at {pt:?}");
+        }
 
         // 2. Narrow doorframe (1.3m opening centered at x=2.0, z=5.0) between two rooms.
         let nav_d = Nav::build(&[room(0.0, 0.0, 4, 10)]);
@@ -2729,5 +2742,52 @@ mod tests {
         assert_eq!(nav.tri_count(), 2, "4-vertex quad must fan-triangulate into 2 triangles");
         assert_eq!(nav.ground(5.0, 2.0, 0.0), Some(0.0), "center of quad must have valid ground");
         assert!(nav.walkable([1.0, 0.0, 2.0], [9.0, 0.0, 2.0]), "straight chord across quad must be walkable");
+    }
+
+    #[test]
+    fn optimize_walking_run_preserves_058m_clearance_around_l_corner() {
+        let wall_x = |x: f32, z0: f32, z1: f32| vec![
+            [[x, 0.0, z0], [x, 0.0, z1], [x, 3.0, z1]],
+            [[x, 0.0, z0], [x, 3.0, z1], [x, 3.0, z0]],
+        ];
+        let wall_z = |z: f32, x0: f32, x1: f32| vec![
+            [[x0, 0.0, z], [x1, 0.0, z], [x1, 3.0, z]],
+            [[x0, 0.0, z], [x1, 3.0, z], [x0, 3.0, z]],
+        ];
+        // Открытый зал с внутренним L-углом стены в (5.0, 5.0).
+        // Прямая хорда a -> b проходит в ~0.495 м от угла (> 0.45 м, но < 0.58 м):
+        // оптимизатор обязан сохранить опорную точку угла и зазор >= 0.58 м на всём сегменте.
+        let nav = Nav::build(&[room(0.0, 0.0, 10, 10)]);
+        let mut tris = Vec::new();
+        tris.extend(wall_z(5.0, 0.0, 5.0));
+        tris.extend(wall_x(5.0, 5.0, 10.0));
+        let geom = crate::physx::Geometry::from_tris(tris);
+
+        let a = [3.0, 0.0, 2.3];
+        let mid = [6.2, 0.0, 3.8];
+        let b = [7.7, 0.0, 7.0];
+        let direct_corner_dist = segment_distance_sq([5.0, 0.0, 5.0], a, b).sqrt();
+        assert!(direct_corner_dist > CORRIDOR_R && direct_corner_dist < CORRIDOR_R_OPT);
+
+        let raw = Path {
+            pts: vec![a, mid, b],
+            jumps: vec![false, false],
+            free: vec![false, false],
+        };
+        let (opt, clip) = nav.optimize_path(&raw, Some(&geom), None);
+        assert!(clip.is_none(), "unexpected clip: {clip:?}");
+        assert_eq!(opt.pts.len(), 3, "must not snap L-corner chord to 0.495m of wall: {:?}", opt.pts);
+        for w in opt.pts.windows(2) {
+            for k in 0..=8 {
+                let t = k as f32 / 8.0;
+                let p = [
+                    w[0][0] + (w[1][0] - w[0][0]) * t,
+                    1.05,
+                    w[0][2] + (w[1][2] - w[0][2]) * t,
+                ];
+                let c = geom.point_distance(p, 3.0);
+                assert!(c >= CORRIDOR_R_OPT, "clearance dropped to {c:.3}m < 0.58m at {p:?}, pts={:?}", opt.pts);
+            }
+        }
     }
 }
