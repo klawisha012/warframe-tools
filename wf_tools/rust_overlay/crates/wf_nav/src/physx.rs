@@ -138,6 +138,62 @@ pub struct GeometrySnap {
     skipped: usize,
 }
 
+impl GeometrySnap {
+    /// Экспортирует мировые треугольники Static World Collision для 3D-визуализации (меши + AABB боксы примитивов).
+    pub fn export_world_tris(&self, max_tris: usize) -> Vec<[[f32; 3]; 3]> {
+        let mut out = Vec::new();
+        for s in &self.shapes {
+            if out.len() >= max_tris {
+                break;
+            }
+            match &s.geom {
+                GeomSnap::Mesh(idx) => {
+                    if let Some(tris) = self.meshes.get(*idx) {
+                        for t in tris {
+                            if out.len() >= max_tris {
+                                break;
+                            }
+                            let xform = |p: V| -> V {
+                                let scaled = match s.scale {
+                                    Some((sc, sq)) => {
+                                        let r = rot(sq, p);
+                                        let sr = [r[0] * sc[0], r[1] * sc[1], r[2] * sc[2]];
+                                        rot([-sq[0], -sq[1], -sq[2], sq[3]], sr)
+                                    }
+                                    None => p,
+                                };
+                                let rp = rot(s.pose.q, scaled);
+                                [rp[0] + s.pose.p[0], rp[1] + s.pose.p[1], rp[2] + s.pose.p[2]]
+                            };
+                            out.push([xform(t[0]), xform(t[1]), xform(t[2])]);
+                        }
+                    }
+                }
+                _ => {
+                    // Для примитивов (Box/Capsule/Sphere/Convex) рисуем компактный AABB-бокс (12 треугольников).
+                    let (lo, hi) = (s.lo, s.hi);
+                    let c = [
+                        [lo[0], lo[1], lo[2]], [hi[0], lo[1], lo[2]],
+                        [hi[0], hi[1], lo[2]], [lo[0], hi[1], lo[2]],
+                        [lo[0], lo[1], hi[2]], [hi[0], lo[1], hi[2]],
+                        [hi[0], hi[1], hi[2]], [lo[0], hi[1], hi[2]],
+                    ];
+                    let faces = [
+                        [0, 1, 2], [0, 2, 3], [4, 6, 5], [4, 7, 6],
+                        [0, 4, 5], [0, 5, 1], [2, 6, 7], [2, 7, 3],
+                        [0, 3, 7], [0, 7, 4], [1, 5, 6], [1, 6, 2],
+                    ];
+                    for f in faces {
+                        if out.len() >= max_tris { break; }
+                        out.push([c[f[0]], c[f[1]], c[f[2]]]);
+                    }
+                }
+            }
+        }
+        out
+    }
+}
+
 impl Geometry {
     pub fn shape_count(&self) -> usize { self.shapes.len() }
 

@@ -129,3 +129,17 @@ _Avoid_: Gun type, hand slot, equip index
 **Loadout Policy**:
 The user-configured set of allowed Weapon Slots and weapon presets governing which weapons the bot may fire, auto-swap to, or melee with in combat, with an emergency fallback when all allowed firearms are completely out of ammo and an explicit carve-out for breaking Interactive Barriers (`DestructibleGrate`) on the route.
 _Avoid_: Weapon filter, slot lock, gear config
+
+## Replay & Diagnostics
+
+**Run Replay**:
+A self-contained archive of a single autonomous bot run combining level geometry, route history, and the sequence of **Decision Frames** for frame-by-frame inspection and offline comparison.
+_Avoid_: Recording, trace dump, log
+
+**Decision Frame**:
+A single **Movement Core** tick record capturing player state, chosen action, **Maneuver Planner** candidate evaluations and rejection reasons, **Camera Arbiter** ownership, combat or **Interactive Barrier** context, and the active route version.
+_Avoid_: Tick log, trace sample, snapshot
+
+**Counterfactual Rollout**:
+An offline simulation of the current **Movement Core** over a **Run Replay**'s saved geometry starting from a chosen **Decision Frame**, overlaid against the recorded trajectory to compare past and current decisions.
+_Avoid_: Ghost sim, re-sim, replay sim

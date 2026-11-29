@@ -109,6 +109,38 @@ pub struct NavSnap {
 }
 
 impl NavSnap {
+    /// Вершины всех треугольников Navigation Mesh (`[[f32; 3]; 3]` + индекс связной компоненты).
+    pub fn tri_vertices(&self) -> Vec<([[f32; 3]; 3], u32)> {
+        self.tris
+            .iter()
+            .map(|t| {
+                let c = t.nodes.first().and_then(|&n| self.comp.get(n as usize)).copied().unwrap_or(0);
+                (t.v, c)
+            })
+            .collect()
+    }
+
+    /// Пары `(from, to, is_teleport)` для всех Off-Mesh Links (Parkour Links и телепорты).
+    pub fn off_mesh_links(&self) -> Vec<([f32; 3], [f32; 3], bool)> {
+        let mut out = Vec::with_capacity(self.jump_edges.len() + self.tele_edges.len());
+        for &(a, b) in &self.jump_edges {
+            if let (Some(&pa), Some(&pb)) = (self.mid.get(a as usize), self.mid.get(b as usize)) {
+                out.push((pa, pb, false));
+            }
+        }
+        for &(a, b) in &self.tele_edges {
+            if let (Some(&pa), Some(&pb)) = (self.mid.get(a as usize), self.mid.get(b as usize)) {
+                out.push((pa, pb, true));
+            }
+        }
+        out
+    }
+
+    /// 3D-позиции Tile Portals / Traversal Portals.
+    pub fn portal_points(&self) -> Vec<[f32; 3]> {
+        self.portals.iter().map(|&(_, _, p)| p).collect()
+    }
+
     /// Компактная бинарная сериализация (`WFN1`).
     pub fn to_bytes(&self) -> Vec<u8> {
         let mut out = Vec::with_capacity(64 + self.mid.len() * 48 + self.tris.len() * 48);

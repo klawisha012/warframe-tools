@@ -17,6 +17,7 @@ mod scenarios;
 mod walk;
 mod dev_proto;
 mod recording;
+mod replay;
 mod dev_api;
 mod scene;
 mod cache;

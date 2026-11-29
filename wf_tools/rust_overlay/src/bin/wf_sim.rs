@@ -18,6 +18,10 @@ mod vitals;
 mod walk_core;
 #[path = "../mpc.rs"]
 mod mpc;
+#[path = "../replay.rs"]
+mod replay;
+#[path = "../replay_sim.rs"]
+mod replay_sim;
 
 use dev_proto::{TuneParams, WalkCounters};
 use geometry::Geometry;
@@ -25,7 +29,7 @@ use nav::Nav;
 use rayon::prelude::*;
 use scene::SceneDump;
 use std::path::{Path, PathBuf};
-use walk_core::{right_xz, CameraArbiter, TickInput, WalkEngine};
+use walk_core::{CameraArbiter, TickInput, WalkEngine};
 use wf_nav::physics::PhysicsModel;
 
 #[derive(Clone, Debug)]
@@ -61,59 +65,6 @@ impl LoadedScene {
         let geom = dump.collision.clone().map(Geometry::from_snap_simulation);
         Ok(Self { name: dump.name.clone(), nav, geom, dump })
     }
-}
-
-/// Скольжение горизонтального перемещения `(hdx, hdz)` вдоль нормалей PhysX (до 2 итераций).
-fn slide_horizontal(g: &Geometry, pos: [f32; 3], mut hdx: f32, mut hdz: f32, vel: &mut [f32; 3], radius: f32) -> [f32; 2] {
-    let (mut cx, mut cz) = (pos[0], pos[2]);
-    for _ in 0..2 {
-        let hlen = hdx.hypot(hdz);
-        if hlen <= 1e-4 { break; }
-        let probe_d = hlen + radius;
-        let dx = hdx / hlen * probe_d;
-        let dz = hdz / hlen * probe_d;
-        let a = [cx, pos[1] + 1.0, cz];
-        if let Some((hit_t, norm)) = g.raycast_normal(a, [a[0] + dx, a[1], a[2] + dz]) {
-            let hit_dist = hit_t * probe_d;
-            let allowed = (hit_dist - radius).max(0.0);
-            cx += hdx / hlen * allowed;
-            cz += hdz / hlen * allowed;
-            let rem = (hlen - allowed).max(0.0);
-            let nlen = norm[0].hypot(norm[2]);
-            if nlen > 0.15 {
-                let (mut nx, mut nz) = (norm[0] / nlen, norm[2] / nlen);
-                if nx * dx + nz * dz > 0.0 {
-                    nx = -nx;
-                    nz = -nz;
-                }
-                // Если точка уже вплотную к стене (< radius), слегка выталкиваем наружу по нормали, чтобы не залипнуть.
-                if hit_dist < radius {
-                    let push = (radius - hit_dist).min(0.08);
-                    cx += nx * push;
-                    cz += nz * push;
-                }
-                let rdx = hdx / hlen * rem;
-                let rdz = hdz / hlen * rem;
-                let vn = vel[0] * nx + vel[2] * nz;
-                if vn < 0.0 {
-                    vel[0] = (vel[0] - nx * vn) * 0.88;
-                    vel[2] = (vel[2] - nz * vn) * 0.88;
-                }
-                let dn = rdx * nx + rdz * nz;
-                hdx = (rdx - nx * dn) * 0.92;
-                hdz = (rdz - nz * dn) * 0.92;
-            } else {
-                vel[0] *= 0.25;
-                vel[2] *= 0.25;
-                break;
-            }
-        } else {
-            cx += hdx;
-            cz += hdz;
-            break;
-        }
-    }
-    [cx, cz]
 }
 
 fn simulate(sc: &LoadedScene, tp: TuneParams, phys: PhysicsModel, max_s: f32) -> SimResult {
@@ -245,121 +196,18 @@ fn simulate_ex(sc: &LoadedScene, tp: TuneParams, phys: PhysicsModel, max_s: f32,
         yaw += cs.dyaw_rad;
         pitch = (pitch + cs.dpitch_rad).clamp(-1.35, 1.35);
 
-        let fwd = [yaw.sin(), yaw.cos()];
-        let rgt = right_xz(fwd);
-        let mut wish = [0.0f32, 0.0f32];
-        if out.keys[0] { wish[0] += fwd[0]; wish[1] += fwd[1]; }
-        if out.keys[2] { wish[0] -= fwd[0]; wish[1] -= fwd[1]; }
-        if out.keys[3] { wish[0] += rgt[0]; wish[1] += rgt[1]; }
-        if out.keys[1] { wish[0] -= rgt[0]; wish[1] -= rgt[1]; }
-        let wlen = wish[0].hypot(wish[1]);
-        if wlen > 1e-3 { wish = [wish[0] / wlen, wish[1] / wlen]; }
-
-        if out.do_bj {
-            let lxz = out.look_dir[0].hypot(out.look_dir[2]).max(1e-3);
-            let bj_pitch = out.look_dir[1].clamp(-1.0, 1.0).asin();
-            vel = phys.bj_launch([out.look_dir[0] / lxz, out.look_dir[2] / lxz], bj_pitch);
-        } else if out.do_glide_roll {
-            vel[0] += fwd[0] * phys.ctrl_roll_boost;
-            vel[2] += fwd[1] * phys.ctrl_roll_boost;
-            vel[1] = vel[1].min(phys.ctrl_roll_vy);
-        } else if out.do_air_roll {
-            vel[0] += fwd[0] * phys.air_roll_boost;
-            vel[2] += fwd[1] * phys.air_roll_boost;
-            vel[1] = vel[1].min(phys.air_roll_vy);
-        } else if out.do_brake_dj {
-            vel[0] *= 0.25;
-            vel[2] *= 0.25;
-            vel[1] = phys.double_jump_vv * 0.65;
-        } else if out.do_slam {
-            vel[0] *= 0.25;
-            vel[2] *= 0.25;
-            vel[1] = phys.slam_vy;
-        } else if out.do_wall_hop {
-            vel[1] = phys.wall_hop_vv;
-            let dir = if wlen > 1e-3 { wish } else { fwd };
-            vel[0] = dir[0] * phys.wall_hop_vh;
-            vel[2] = dir[1] * phys.wall_hop_vh;
-        } else if out.do_double_jump {
-            vel[1] = phys.double_jump_vv;
-            if wlen > 1e-3 {
-                vel[0] = wish[0] * phys.sprint_speed * 1.15;
-                vel[2] = wish[1] * phys.sprint_speed * 1.15;
-            }
-        } else if out.do_jump {
-            vel[1] = phys.jump_vv;
-            if wlen > 1e-3 {
-                vel[0] = wish[0] * phys.sprint_speed;
-                vel[2] = wish[1] * phys.sprint_speed;
-            }
-        } else if out.do_ground_roll {
-            roll_timer = phys.ground_roll_s;
-            let dir = if wlen > 1e-3 { wish } else { fwd };
-            vel[0] = dir[0] * phys.ground_roll_speed;
-            vel[2] = dir[1] * phys.ground_roll_speed;
-        } else if grounded {
-            if roll_timer > 0.0 {
-                roll_timer -= dt;
-            } else {
-                let target_spd = if out.crouch_slide {
-                    phys.slide_speed
-                } else if out.keys[4] {
-                    phys.sprint_speed
-                } else {
-                    phys.walk_speed
-                };
-                let tx = wish[0] * target_spd;
-                let tz = wish[1] * target_spd;
-                let blend = (phys.ground_accel * dt).min(1.0);
-                vel[0] += (tx - vel[0]) * blend;
-                vel[2] += (tz - vel[2]) * blend;
-            }
-        } else {
-            let drag = (1.0 - phys.air_drag * dt).max(0.0);
-            vel[0] *= drag;
-            vel[2] *= drag;
-            vel[0] += wish[0] * phys.air_control * dt;
-            vel[2] += wish[1] * phys.air_control * dt;
-        }
-
-        if !grounded || vel[1] > 0.0 {
-            let g_eff = if out.aim_glide { phys.gravity * phys.glide_gravity_scale } else { phys.gravity };
-            vel[1] -= g_eff * dt;
-        }
-
-        let mut next = [pos[0] + vel[0] * dt, pos[1] + vel[1] * dt, pos[2] + vel[2] * dt];
-        if let Some(g) = sc.geom.as_ref() {
-            let [nx, nz] = slide_horizontal(g, pos, vel[0] * dt, vel[2] * dt, &mut vel, phys.radius);
-            next[0] = nx;
-            next[2] = nz;
-            let head_h = if out.crouch_slide { 1.0 } else { 1.75 };
-            if vel[1] > 0.0 && g.blocked([pos[0], pos[1] + 0.85, pos[2]], [pos[0], next[1] + head_h, pos[2]]) {
-                next[1] = pos[1];
-                vel[1] = 0.0;
-            }
-        }
-
-        let mut landed = false;
-        if let Some(gy) = sc.nav.ground(next[0], next[2], next[1]) {
-            if next[1] <= gy + 0.05 && next[1] >= gy - 1.5 && vel[1] <= 0.0 {
-                next[1] = gy;
-                vel[1] = 0.0;
-                landed = true;
-            }
-        }
-        // Если игрок вне `Navigation Mesh` (например, в яме или на бортике), опора берётся по `Static World Collision`.
-        if !landed && vel[1] <= 0.0 {
-            if let Some(g) = sc.geom.as_ref() {
-                let top_y = pos[1] + 0.6;
-                let bot_y = next[1] - 0.15;
-                if top_y > bot_y {
-                    if let Some(t) = g.raycast([next[0], top_y, next[2]], [next[0], bot_y, next[2]]) {
-                        next[1] = top_y + (bot_y - top_y) * t;
-                        vel[1] = 0.0;
-                    }
-                }
-            }
-        }
+        let next = replay_sim::step_physics(
+            pos,
+            &mut vel,
+            &mut roll_timer,
+            yaw,
+            grounded,
+            &out,
+            &phys,
+            &sc.nav,
+            sc.geom.as_ref(),
+            dt,
+        );
 
         let step_d = (next[0] - pos[0]).hypot(next[2] - pos[2]);
         dist += step_d;
@@ -1093,5 +941,214 @@ mod tests {
         let res = simulate(&sc, TuneParams::default(), PhysicsModel::default(), 8.0);
         assert!(res.reached, "must slide under low lintel and reach goal: {res:?}");
         assert_eq!(res.counters.wall_hits, 0, "low lintel slide must have zero wall hits: {res:?}");
+    }
+
+    #[test]
+    fn decision_frame_candidates_and_phase_are_consistent_across_sim() {
+        let floor = grid_room(-2.0, 0.0, 4, 24, 0.0);
+        let geom = Geometry::from_tris(vec![
+            [[-2.0, 0.0, 0.0], [-2.0, 0.0, 24.0], [-2.0, 4.0, 24.0]],
+            [[2.0, 0.0, 0.0], [2.0, 0.0, 24.0], [2.0, 4.0, 24.0]],
+            [[-2.0, 0.0, 0.0], [2.0, 0.0, 0.0], [2.0, 0.0, 24.0]],
+            [[-2.0, 0.0, 0.0], [2.0, 0.0, 24.0], [-2.0, 0.0, 24.0]],
+        ]);
+        let nav = Nav::build_linked_geom(&[floor], &[], Some(&geom));
+        let route_pts = vec![[0.0, 0.0, 1.0], [0.0, 0.0, 22.0]];
+        let route_jumps = vec![false];
+        let stop = [0.0, 0.0, 22.0];
+        let mut eng = WalkEngine::new();
+        let tp = TuneParams::default();
+        let phys = PhysicsModel::default();
+        let mut pos = [0.0, 0.0, 1.0];
+        let mut vel = [0.0, 0.0, 0.0];
+        let mut grounded = true;
+        let mut saw_non_grounded = false;
+        let mut saw_arc_probes = false;
+
+        for step in 0..80u64 {
+            let now_ms = step * 20;
+            let out = eng.tick(&TickInput {
+                now_ms,
+                player: pos,
+                vel,
+                cam_forward: [0.0, 1.0],
+                grounded,
+                nav: Some(&nav),
+                geom: Some(&geom),
+                clearance: None,
+                dynamic_obstacles: &[],
+                interactive_barriers: &[],
+                route_pts: &route_pts,
+                route_jumps: &route_jumps,
+                stop,
+                extracting: true,
+                parkour_on: true,
+                sprint_on: true,
+                aiming: false,
+                hold_progress: false,
+                aligned_override: Some(true),
+                vitals: None,
+                combat_hint: Default::default(),
+                tp,
+            });
+
+            assert!(
+                matches!(out.maneuver_phase, "Grounded" | "Launching" | "Airborne" | "Recovery"),
+                "tick {step}: invalid maneuver_phase {:?}",
+                out.maneuver_phase
+            );
+            assert!(!out.candidates.is_empty(), "tick {step}: candidates must be non-empty");
+            let chosen_cnt = out.candidates.iter().filter(|c| c.chosen).count();
+            assert_eq!(
+                chosen_cnt, 1,
+                "tick {step}: expected exactly 1 chosen candidate, got {chosen_cnt} ({:?})",
+                out.candidates
+            );
+            for c in &out.candidates {
+                if !c.feasible {
+                    assert!(
+                        !c.reject_reason.is_empty(),
+                        "tick {step}: rejected candidate {:?} must have non-empty reject_reason",
+                        c.name
+                    );
+                }
+            }
+            if out.maneuver_phase != "Grounded" {
+                saw_non_grounded = true;
+            }
+            if out.arc_probes.iter().any(|p| p.kind == "bj")
+                && out.arc_probes.iter().any(|p| p.kind == "roll")
+                && out.arc_probes.iter().any(|p| p.kind == "ceiling")
+            {
+                saw_arc_probes = true;
+            }
+            if out.arrived {
+                break;
+            }
+
+            // Minimal physics step to drive Grounded -> Launching -> Airborne -> Grounded transitions.
+            if out.do_bj {
+                let pitch = out.look_dir[1].clamp(-0.4, 0.8).asin();
+                vel = phys.bj_launch([0.0, 1.0], pitch);
+                grounded = false;
+            } else if out.do_ground_roll {
+                vel = [0.0, 0.0, phys.sprint_speed * 1.4];
+            } else if grounded {
+                vel = [0.0, 0.0, phys.sprint_speed];
+            } else {
+                vel[1] -= phys.gravity * 0.02;
+            }
+            pos[0] += vel[0] * 0.02;
+            pos[1] += vel[1] * 0.02;
+            pos[2] += vel[2] * 0.02;
+            if pos[1] <= 0.0 {
+                pos[1] = 0.0;
+                vel[1] = 0.0;
+                grounded = true;
+            }
+        }
+
+        assert!(saw_non_grounded, "expected simulation to exercise non-Grounded maneuver_phase");
+        assert!(saw_arc_probes, "expected simulation to emit ceiling/bj/roll arc_probes");
+    }
+
+    #[test]
+    fn counterfactual_rollout_is_deterministic_and_aligns_with_replay_session() {
+        use crate::dev_proto::TraceSample;
+        use crate::replay::{ReplaySession, ReplayStore};
+        use crate::replay_sim::run_counterfactual_rollout;
+
+        let floor = grid_room(-2.0, 0.0, 4, 24, 0.0);
+        let geom = Geometry::from_tris(vec![
+            [[-2.0, 0.0, 0.0], [-2.0, 0.0, 24.0], [-2.0, 4.0, 24.0]],
+            [[2.0, 0.0, 0.0], [2.0, 0.0, 24.0], [2.0, 4.0, 24.0]],
+        ]);
+        let nav = Nav::build_linked_geom(&[floor], &[], Some(&geom));
+        let start = [0.0, 0.0, 1.0];
+        let goal = [0.0, 0.0, 20.0];
+        let mut trace_samples = Vec::new();
+        for i in 0..10u64 {
+            trace_samples.push(TraceSample {
+                ts_ms: 1000 + i * 100,
+                t_s: i as f32 * 0.1,
+                player: [0.0, 0.0, 1.0 + i as f32 * 0.5],
+                speed: 5.0,
+                grounded: true,
+                has_route: true,
+                stuck: false,
+                backtracking: false,
+                close_block: false,
+                aiming: false,
+                bj_clear: 12.0,
+                roll_clear: 12.0,
+                stop_dist: 19.0 - i as f32 * 0.5,
+                keys: [true, false, false, false, true],
+                action: "sprint".into(),
+                phase: "Эвакуация".into(),
+                bj_reject: String::new(),
+                aim_reject: String::new(),
+                tile_id: "corridor_01".into(),
+                goal_angle_deg: 0.0,
+                leg_idx: 0,
+                ceil_ok: true,
+                arc_ok: true,
+                route_mode: "static".into(),
+                route_gen: 1,
+                cam_vel: 0.0,
+                cam_accel: 0.0,
+                dyn_obs_near: 0,
+            });
+        }
+        let dump = SceneDump {
+            name: "synthetic_rollout_corridor".into(),
+            tile_id: Some("corridor_01".into()),
+            incident_kind: None,
+            ts_ms: 1000,
+            player: start,
+            matrix: [0.0; 16],
+            phase: "Эвакуация".into(),
+            nav: nav.export_snap(),
+            collision: Some(geom.export_snap()),
+            view: None,
+            route_pts: vec![start, goal],
+            route_jumps: vec![false],
+            stop: Some(goal),
+            trace_samples,
+            dynamic_obstacles: vec![],
+            interactive_barriers: vec![],
+        };
+
+        let tmp = std::env::temp_dir().join(format!(
+            "wf_sim_rollout_test_{}.wfscene",
+            std::process::id()
+        ));
+        dump.save(&tmp).expect("save synthetic wfscene");
+        let loaded = ReplayStore::load(&tmp).expect("load synthetic wfscene");
+        let _ = std::fs::remove_file(&tmp);
+
+        let r1 = run_counterfactual_rollout(&loaded, 0, 8.0).expect("rollout #1");
+        let r2 = run_counterfactual_rollout(&loaded, 0, 8.0).expect("rollout #2");
+
+        assert!(r1.reached, "rollout must reach corridor goal");
+        assert!(!r1.frames.is_empty());
+        assert_eq!(r1.frames.len(), r2.frames.len(), "deterministic frame count");
+        assert_eq!(
+            r1.frames.last().unwrap().player,
+            r2.frames.last().unwrap().player,
+            "deterministic final position"
+        );
+        let actions1: Vec<&str> = r1.frames.iter().map(|f| f.action.as_str()).collect();
+        let actions2: Vec<&str> = r2.frames.iter().map(|f| f.action.as_str()).collect();
+        assert_eq!(actions1, actions2, "deterministic actions");
+
+        // Проверяем выравнивание тиков в ReplaySession::rollout_frame_at_cursor().
+        let mut session = ReplaySession::new(loaded);
+        session.rollout = Some(r1);
+        session.seek_frame(0);
+        assert_eq!(session.rollout_frame_at_cursor().unwrap().t_ms, 0);
+        session.seek_frame(3); // t_ms = 300 ms -> rollout tick 15 (300 ms)
+        assert_eq!(session.rollout_frame_at_cursor().unwrap().t_ms, 300);
+        session.seek_frame(5); // t_ms = 500 ms -> rollout tick 25 (500 ms)
+        assert_eq!(session.rollout_frame_at_cursor().unwrap().t_ms, 500);
     }
 }

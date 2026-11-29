@@ -20,6 +20,10 @@ path = "src/bin/wf_dev.rs"
 name = "wf-sim"
 path = "src/bin/wf_sim.rs"
 
+[[bin]]
+name = "wf-replay"
+path = "src/bin/wf_replay.rs"
+
 [dependencies]
 wf_nav = { path = "crates/wf_nav" }
 eframe = { version = "0.31", default-features = false, features = ["glow", "default_fonts"] }

@@ -30,6 +30,26 @@ pub struct InteractiveBarrier {
     pub kind: InteractiveBarrierKind,
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ManeuverCandidate {
+    pub name: String,
+    pub feasible: bool,
+    pub reject_reason: String,
+    /// Оценка скорости прогресса по маршруту (`Δs / Δt`, м/с).
+    pub progress_rate: f32,
+    pub chosen: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ArcProbe {
+    pub kind: String,
+    pub points: Vec<[f32; 3]>,
+    pub clear: bool,
+    pub hit_pos: Option<[f32; 3]>,
+}
+
 pub const SECTOR: f32 = 0.383;
 pub const AT_JUMP: f32 = 1.2;
 pub const EDGE_OUT: f32 = 1.5;
@@ -641,6 +661,80 @@ pub fn ballistic_arc_check_with_dynamic(
     true
 }
 
+fn ballistic_arc_probe(
+    geom: Option<&Geometry>,
+    dynamic_obstacles: &[crate::geometry::DynamicObstacle],
+    start: [f32; 3],
+    dir_xz: [f32; 2],
+    pitch_rad: f32,
+    duration_s: f32,
+    profile: PhysicsModel,
+) -> ArcProbe {
+    let dlen = dir_xz[0].hypot(dir_xz[1]);
+    let mut points = Vec::with_capacity(6);
+    let p0 = [start[0], start[1] + 0.48, start[2]];
+    points.push(p0);
+    if dlen < 1e-4 {
+        return ArcProbe { kind: "bj".into(), points, clear: true, hit_pos: None };
+    }
+    let (dx, dz) = (dir_xz[0] / dlen, dir_xz[1] / dlen);
+    let [vx, vy, vz] = profile.bj_launch([dx, dz], pitch_rad);
+    let cap = crate::geometry::Capsule { radius: 0.36, height: 1.05 };
+    let steps = 5usize;
+    let dt = duration_s.clamp(0.18, 0.45) / steps as f32;
+    let mut prev = p0;
+    for i in 1..=steps {
+        let t = i as f32 * dt;
+        let next = [
+            start[0] + vx * t,
+            start[1] + 0.48 + vy * t - 0.5 * profile.gravity * t * t,
+            start[2] + vz * t,
+        ];
+        if i >= 3 && next[1] < start[1] + 0.25 && vy - profile.gravity * t < 0.0 {
+            points.push(next);
+            break;
+        }
+        let hit = geom.is_some_and(|g| g.capsule_blocked(prev, next, cap))
+            || capsule_hits_dynamic_ex(prev, next, cap, dynamic_obstacles, true);
+        points.push(next);
+        if hit {
+            return ArcProbe { kind: "bj".into(), points, clear: false, hit_pos: Some(next) };
+        }
+        prev = next;
+    }
+    ArcProbe { kind: "bj".into(), points, clear: true, hit_pos: None }
+}
+
+fn finalize_candidates(out: &mut TickOutput, sprint_speed: f32) {
+    for c in &mut out.candidates {
+        if !c.feasible && c.reject_reason.is_empty() {
+            c.reject_reason = "rejected".into();
+        }
+    }
+    let chosen_count = out.candidates.iter().filter(|c| c.chosen).count();
+    if chosen_count == 0 {
+        let name = if out.action.is_empty() { "Sprint" } else { out.action };
+        out.candidates.push(ManeuverCandidate {
+            name: name.to_owned(),
+            feasible: true,
+            reject_reason: String::new(),
+            progress_rate: sprint_speed.clamp(7.5, 11.5),
+            chosen: true,
+        });
+    } else if chosen_count > 1 {
+        let mut seen = false;
+        for c in &mut out.candidates {
+            if c.chosen {
+                if seen {
+                    c.chosen = false;
+                } else {
+                    seen = true;
+                }
+            }
+        }
+    }
+}
+
 /// Подбирает чистый угол возвышения `pitch_rad` для дуги `Ballistic Arc Check` (базовый или слегка скорректированный).
 pub fn pick_clear_pitch(
     geom: &Geometry,
@@ -1100,6 +1194,9 @@ pub struct TickOutput {
     pub roll_clear: f32,
     pub bj_reject: &'static str,
     pub action: &'static str,
+    pub maneuver_phase: &'static str,
+    pub candidates: Vec<ManeuverCandidate>,
+    pub arc_probes: Vec<ArcProbe>,
 }
 
 /// Явная фаза `Maneuver Commitment` (ADR-0007).
@@ -1110,6 +1207,17 @@ pub enum ManeuverPhase {
     Launching { started_ms: u64, climb: bool, want_air_roll: bool, want_double_jump: bool },
     Airborne { launched_ms: u64, climb: bool, want_air_roll: bool, want_double_jump: bool, did_air_roll: bool },
     Recovery { until_ms: u64 },
+}
+
+impl ManeuverPhase {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Grounded => "Grounded",
+            Self::Launching { .. } => "Launching",
+            Self::Airborne { .. } => "Airborne",
+            Self::Recovery { .. } => "Recovery",
+        }
+    }
 }
 
 /// Единое чистое ядро `Movement Core` для живого оверлея и офлайн 3D-симулятора `wf-sim` (без backtracking).
@@ -1477,6 +1585,13 @@ impl WalkEngine {
     }
 
     pub fn tick(&mut self, inp: &TickInput<'_>) -> TickOutput {
+        let mut out = self.tick_inner(inp);
+        out.maneuver_phase = self.maneuver.as_str();
+        finalize_candidates(&mut out, self.physics.sprint_speed);
+        out
+    }
+
+    fn tick_inner(&mut self, inp: &TickInput<'_>) -> TickOutput {
         let mut out = TickOutput {
             action: if inp.parkour_on { "бег" } else { "бег (паркур выкл)" },
             ..Default::default()
@@ -1627,10 +1742,18 @@ impl WalkEngine {
         out.goal = goal;
         out.down = down;
 
-        let ceil_above = inp.geom.is_some_and(|g| {
-            g.blocked([inp.player[0], inp.player[1] + 1.2, inp.player[2]], [inp.player[0], inp.player[1] + 2.55, inp.player[2]])
-        });
+        let ceil_p0 = [inp.player[0], inp.player[1] + 1.2, inp.player[2]];
+        let ceil_p1 = [inp.player[0], inp.player[1] + 2.55, inp.player[2]];
+        let ceil_hit_u = inp.geom.and_then(|g| g.raycast(ceil_p0, ceil_p1));
+        let ceil_above = ceil_hit_u.is_some();
         out.ceil_above = ceil_above;
+        let ceil_hit = ceil_hit_u.map(|u| [ceil_p0[0], ceil_p0[1] + (ceil_p1[1] - ceil_p0[1]) * u, ceil_p0[2]]);
+        out.arc_probes.push(ArcProbe {
+            kind: "ceiling".into(),
+            points: vec![ceil_p0, ceil_hit.unwrap_or(ceil_p1)],
+            clear: !ceil_above,
+            hit_pos: ceil_hit,
+        });
 
         let end_dxz = dxz(inp.player, end);
         let end_dy = end[1] - inp.player[1];
@@ -2169,6 +2292,34 @@ impl WalkEngine {
                 out.look_pt[1] = inp.player[1] + HEAD + d_xz * cp.tan();
             }
         }
+        // Записываем 3D-зонды (`bj`, `roll`) для визуализации в Run Replay (Ticket #32/#34).
+        let probe_dir = if urgent_arc { inp.cam_forward } else { straight_dir };
+        let probe_dur = if urgent_arc {
+            (look_xz_len / self.physics.bj_vh.max(1.0)).clamp(0.20, 0.45)
+        } else {
+            ((bj_clear - 0.8).clamp(3.0, inp.tp.arc_max_dist_m.clamp(3.2, 12.0)) / self.physics.bj_vh.max(12.0)).clamp(0.20, 0.48)
+        };
+        let mut bj_probe = ballistic_arc_probe(
+            inp.geom,
+            inp.dynamic_obstacles,
+            inp.player,
+            probe_dir,
+            clear_pitch.unwrap_or(base_pitch),
+            probe_dur,
+            self.physics,
+        );
+        bj_probe.clear = arc_ok && bj_probe.clear;
+        out.arc_probes.push(bj_probe);
+        let roll_p0 = [inp.player[0], inp.player[1] + 0.55, inp.player[2]];
+        let roll_len = roll_clear.clamp(1.0, 6.0);
+        let roll_p1 = [roll_p0[0] + straight_dir[0] * roll_len, roll_p0[1] + slope * roll_len, roll_p0[2] + straight_dir[1] * roll_len];
+        let roll_ok_probe = roll_clear >= inp.tp.roll_min;
+        out.arc_probes.push(ArcProbe {
+            kind: "roll".into(),
+            points: vec![roll_p0, roll_p1],
+            clear: roll_ok_probe,
+            hit_pos: (!roll_ok_probe).then_some(roll_p1),
+        });
         // H1.3: в лифте (`MovingPlatform`) подавляем BJ и прыжки, чтобы не застревать в потолке шахты.
         let on_elevator = inp.dynamic_obstacles.iter().any(|o| {
             o.kind == crate::geometry::DynamicObstacleKind::MovingPlatform
@@ -2508,6 +2659,83 @@ impl WalkEngine {
                 }
                 out.action = if out.aim_glide { "Aim Glide" } else { "Полёт" };
             }
+            let air_speed = speed.max(self.physics.sprint_speed);
+            let air_roll_chosen = out.do_air_roll || out.do_glide_roll;
+            let dj_chosen = out.do_double_jump;
+            let brake_chosen = out.do_brake_dj;
+            let slam_chosen = out.do_slam;
+            let hop_chosen = out.do_wall_hop;
+            let flight_chosen = !(air_roll_chosen || dj_chosen || brake_chosen || slam_chosen || hop_chosen);
+            out.candidates.push(ManeuverCandidate {
+                name: if out.aim_glide { "Aim Glide".into() } else { "Flight".into() },
+                feasible: true,
+                reject_reason: String::new(),
+                progress_rate: air_speed,
+                chosen: flight_chosen,
+            });
+            out.candidates.push(ManeuverCandidate {
+                name: if out.do_glide_roll { "Glide Roll".into() } else { "Air Roll".into() },
+                feasible: air_roll_chosen || (!did_air_roll && !inp.aiming && roll_clear >= 3.0),
+                reject_reason: if air_roll_chosen {
+                    String::new()
+                } else if did_air_roll {
+                    "already_rolled".into()
+                } else if inp.aiming {
+                    "aiming".into()
+                } else if dt_flight < air_roll_after {
+                    "wait_window".into()
+                } else if wall_ahead_air {
+                    "wall_ahead".into()
+                } else {
+                    "roll_clear".into()
+                },
+                progress_rate: (roll_clear.min(12.0) / 0.36).max(air_speed),
+                chosen: air_roll_chosen,
+            });
+            out.candidates.push(ManeuverCandidate {
+                name: "Double Jump".into(),
+                feasible: dj_chosen || (self.can_double_jump && m_climb && !inp.aiming),
+                reject_reason: if dj_chosen {
+                    String::new()
+                } else if !self.can_double_jump {
+                    "used".into()
+                } else if !m_climb {
+                    "not_climb".into()
+                } else if inp.aiming {
+                    "aiming".into()
+                } else {
+                    "wait_apex".into()
+                },
+                progress_rate: air_speed * 0.9,
+                chosen: dj_chosen,
+            });
+            if brake_chosen || wall_ahead_air {
+                out.candidates.push(ManeuverCandidate {
+                    name: "Air Redirect / Brake".into(),
+                    feasible: brake_chosen || self.can_double_jump,
+                    reject_reason: if brake_chosen { String::new() } else { "no_dj".into() },
+                    progress_rate: 0.0,
+                    chosen: brake_chosen,
+                });
+            }
+            if hop_chosen {
+                out.candidates.push(ManeuverCandidate {
+                    name: "Wall Hop".into(),
+                    feasible: true,
+                    reject_reason: String::new(),
+                    progress_rate: air_speed,
+                    chosen: true,
+                });
+            }
+            if slam_chosen {
+                out.candidates.push(ManeuverCandidate {
+                    name: "Melee Slam".into(),
+                    feasible: true,
+                    reject_reason: String::new(),
+                    progress_rate: air_speed,
+                    chosen: true,
+                });
+            }
             return out;
         }
 
@@ -2774,6 +3002,167 @@ impl WalkEngine {
                 }
             }
         }
+
+        // Телеметрия кандидатов `Maneuver Planner` для Decision Inspector (Ticket #32).
+        let sprint_rate = self.physics.sprint_speed.clamp(7.5, 11.5);
+        let roll_cd_eval = (self.last_roll_ms == 0 || inp.now_ms.saturating_sub(self.last_roll_ms) > roll_every)
+            && (self.last_bj_ms == 0 || inp.now_ms.saturating_sub(self.last_bj_ms) > 140);
+        let roll_chosen = matches!(chosen, PlannedMove::GroundRoll);
+        let bj_plain_chosen = matches!(chosen, PlannedMove::BulletJump { air_roll: false, double_jump: false, .. });
+        let bj_combo_chosen = matches!(chosen, PlannedMove::BulletJump { air_roll: true, .. });
+        let bj_climb_chosen = matches!(chosen, PlannedMove::BulletJump { double_jump: true, .. });
+        let jump_chosen = matches!(chosen, PlannedMove::Jump);
+        let sprint_chosen = matches!(chosen, PlannedMove::Sprint);
+
+        out.candidates.push(ManeuverCandidate {
+            name: if out.crouch_slide { "Sprint + Slide".into() } else { "Sprint".into() },
+            feasible: true,
+            reject_reason: String::new(),
+            progress_rate: sprint_rate,
+            chosen: sprint_chosen,
+        });
+
+        let roll_reason = if roll_chosen {
+            ""
+        } else if !inp.parkour_on {
+            "parkour_off"
+        } else if standoff_active {
+            "standoff"
+        } else if low_lintel_ahead {
+            "low_lintel"
+        } else if climb {
+            "climb"
+        } else if bj_waiting_align {
+            "wait_align_bj"
+        } else if !roll_cd_eval {
+            "roll_cd"
+        } else if !roll_straight {
+            if roll_clear < inp.tp.roll_min { "roll_clear" } else if stop_dist < roll_stop { "stop_near" } else { "roll_blocked" }
+        } else if speed >= 17.5 && !hazard_ahead && !inp.aiming {
+            "speed_high"
+        } else {
+            ""
+        };
+        let roll_feasible = roll_chosen || roll_reason.is_empty();
+        let d_roll = roll_clear.min(6.0);
+        let roll_rate = if (roll_clear >= 2.7 && speed < 17.5) || hazard_ahead {
+            (d_roll / 0.36).max(16.0)
+        } else {
+            d_roll / 0.42
+        };
+        out.candidates.push(ManeuverCandidate {
+            name: "Ground Roll".into(),
+            feasible: roll_feasible,
+            reject_reason: roll_reason.into(),
+            progress_rate: if roll_feasible { roll_rate } else { 0.0 },
+            chosen: roll_chosen,
+        });
+
+        let bj_reason = if bj_plain_chosen || bj_combo_chosen {
+            ""
+        } else if standoff_active {
+            "standoff"
+        } else if low_lintel_ahead {
+            "low_lintel"
+        } else if hazard_ahead {
+            "hazard"
+        } else if door_in_bj_range {
+            "door_ahead"
+        } else if on_elevator {
+            "elevator"
+        } else if !out.bj_reject.is_empty() {
+            out.bj_reject
+        } else if !bj_straight {
+            "bj_clear"
+        } else {
+            ""
+        };
+        let bj_feasible = bj_plain_chosen || bj_combo_chosen || bj_reason.is_empty();
+        out.candidates.push(ManeuverCandidate {
+            name: "Bullet Jump".into(),
+            feasible: bj_feasible,
+            reject_reason: bj_reason.into(),
+            progress_rate: if bj_feasible { bj_clear.min(10.5) / 0.52 } else { 0.0 },
+            chosen: bj_plain_chosen,
+        });
+
+        let combo_min = 7.5f32.max(bj_min_eff + 1.5);
+        let combo_reason = if bj_combo_chosen {
+            ""
+        } else if !bj_reason.is_empty() {
+            bj_reason
+        } else if !aligned_combo {
+            "align_combo"
+        } else if bj_clear < combo_min || roll_clear < combo_min {
+            "combo_clear"
+        } else if stop_dist < bj_stop + 2.0 {
+            "stop_near"
+        } else {
+            ""
+        };
+        let combo_feasible = bj_combo_chosen || combo_reason.is_empty();
+        out.candidates.push(ManeuverCandidate {
+            name: "BJ + Air Roll".into(),
+            feasible: combo_feasible,
+            reject_reason: combo_reason.into(),
+            progress_rate: if combo_feasible { bj_clear.min(15.5) / 0.38 } else { 0.0 },
+            chosen: bj_combo_chosen,
+        });
+
+        let climb_reason = if bj_climb_chosen {
+            ""
+        } else if !urgent_bj {
+            "no_climb"
+        } else if !steer {
+            "parkour_off"
+        } else if !aligned {
+            "align"
+        } else if blocked_ceiling {
+            "ceiling"
+        } else if !arc_ok {
+            "arc_blocked"
+        } else if !bj_cd_ok {
+            "bj_cd"
+        } else if on_elevator {
+            "elevator"
+        } else if door_in_bj_range {
+            "door_ahead"
+        } else {
+            ""
+        };
+        let climb_feasible = bj_climb_chosen || climb_reason.is_empty();
+        out.candidates.push(ManeuverCandidate {
+            name: "Climb BJ + DJ".into(),
+            feasible: climb_feasible,
+            reject_reason: climb_reason.into(),
+            progress_rate: if climb_feasible { (climb_dy + 6.0) / 0.55 } else { 0.0 },
+            chosen: bj_climb_chosen,
+        });
+
+        let jump_reason = if jump_chosen {
+            ""
+        } else if on_elevator {
+            "elevator"
+        } else if blocked_ceiling {
+            "ceiling"
+        } else if standoff_active || near_target {
+            "near_target"
+        } else if inp.now_ms.saturating_sub(self.last_jump_ms) <= 420 {
+            "jump_cd"
+        } else if !knee_blocked_slow && !(climb && !steer) && !(down && (close_block || chest_wall) && speed < 3.5 && !ceil_above) {
+            "no_step"
+        } else {
+            ""
+        };
+        let jump_feasible = jump_chosen || jump_reason.is_empty();
+        out.candidates.push(ManeuverCandidate {
+            name: "Jump".into(),
+            feasible: jump_feasible,
+            reject_reason: jump_reason.into(),
+            progress_rate: if jump_feasible { sprint_rate * 0.9 } else { 0.0 },
+            chosen: jump_chosen,
+        });
+
         out
     }
 }

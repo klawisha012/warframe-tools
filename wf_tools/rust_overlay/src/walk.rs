@@ -249,6 +249,10 @@ pub fn start(shared: Arc<RwLock<Shared>>) {
         // Катсцена эвакуации видна по углу к цели прошлого тика; стрельба держит монитор прогресса не дольше 2 с.
         let mut prev_goal_angle = 0.0f32;
         let mut firing_since: Option<Instant> = None;
+        let mut replay_writer: Option<crate::replay::ReplayWriter> = None;
+        let mut replay_start: Option<Instant> = None;
+        let mut replay_world_ptrs: (usize, usize) = (0, 0);
+        let mut replay_route_gen: u64 = 0;
 
         loop {
             std::thread::sleep(Duration::from_millis(20));
@@ -273,6 +277,31 @@ pub fn start(shared: Arc<RwLock<Shared>>) {
                 capture_wait_since = None;
                 (elevator_ride, last_elev_console) = (None, None);
                 trail.clear();
+                let run_id = format!("run_{}", crate::replay::now_unix_ms());
+                let phase = crate::scenarios::STATUS.lock().unwrap().phase;
+                let loadout = format!("{:?}", crate::aim::AIM.lock().unwrap().loadout);
+                replay_writer = crate::replay::ReplayWriter::create(
+                    &crate::replay::replays_root(),
+                    &run_id,
+                    phase,
+                    &loadout,
+                )
+                .ok();
+                replay_start = Some(now);
+                replay_world_ptrs = (0, 0);
+                replay_route_gen = 0;
+            }
+            if !cfg.on && was_on {
+                if let Some(w) = replay_writer.take() {
+                    let phase = crate::scenarios::STATUS.lock().unwrap().phase;
+                    let reason = if phase.contains("Заверш") || phase.contains("Эвакуац") {
+                        "completed"
+                    } else {
+                        "stopped"
+                    };
+                    let _ = w.finish(reason);
+                }
+                replay_start = None;
             }
             was_on = cfg.on;
             if !cfg.on {
@@ -883,6 +912,106 @@ pub fn start(shared: Arc<RwLock<Shared>>) {
                 );
             }
             let cur_tile_id = crate::cache::locate_tile(player).map_or_else(String::new, |(t, _)| t.tile_id);
+            if let Some(w) = replay_writer.as_mut() {
+                if let Some(n) = nav.as_ref() {
+                    let ptrs = (
+                        Arc::as_ptr(n) as usize,
+                        geom.as_ref().map_or(0, |g| Arc::as_ptr(g) as usize),
+                    );
+                    if n.triangles() > 0 && ptrs != replay_world_ptrs {
+                        let dump = crate::scene::SceneDump {
+                            name: format!("world_v{}", w.current_world_version() + u32::from(replay_world_ptrs.0 != 0)),
+                            tile_id: (!cur_tile_id.is_empty()).then(|| cur_tile_id.clone()),
+                            incident_kind: None,
+                            ts_ms: crate::replay::now_unix_ms(),
+                            player,
+                            matrix,
+                            phase: crate::scenarios::STATUS.lock().unwrap().phase.to_owned(),
+                            nav: n.export_snap(),
+                            collision: geom.as_deref().map(|g| g.export_snap()),
+                            view: None,
+                            route_pts: leg.pts.clone(),
+                            route_jumps: leg.jumps.clone(),
+                            stop: Some(stop),
+                            trace_samples: Vec::new(),
+                            dynamic_obstacles: dyn_obs.clone(),
+                            interactive_barriers: barriers.clone(),
+                        };
+                        if w.write_world(&dump).is_ok() {
+                            replay_world_ptrs = ptrs;
+                        }
+                    }
+                }
+                if route.generation != 0 && replay_route_gen != route.generation {
+                    // shortcut: Route does not currently expose exact Committed Prefix length separately;
+                    // Static routes commit the entire leg, Dynamic routes approximate the leading half.
+                    let committed = if route.mode == crate::router::RouteMode::Static {
+                        leg.pts.len()
+                    } else {
+                        (leg.pts.len() / 2).max(2).min(leg.pts.len())
+                    };
+                    let _ = w.push_route(crate::replay::RouteSnapshot {
+                        version: 0,
+                        generation: route.generation,
+                        mode: route.mode.as_str().to_owned(),
+                        rebuild_reason: route.rebuild_reason.to_owned(),
+                        committed_prefix_len: committed,
+                        pts: leg.pts.clone(),
+                        jumps: leg.jumps.clone(),
+                        stop: Some(stop),
+                    });
+                    replay_route_gen = route.generation;
+                }
+                let eye = crate::reader::eye_from_matrix(&matrix).unwrap_or([player[0], player[1] + 1.5, player[2]]);
+                let (yaw, pitch) = crate::replay::yaw_pitch_from_matrix(&matrix);
+                let t_ms = replay_start.map_or(0, |s| s.elapsed().as_millis() as u32);
+                let phase_str = crate::scenarios::STATUS.lock().unwrap().phase.to_owned();
+                let aim_rej = crate::aim::reject_reason().to_owned();
+                let weapon_slot = format!("{:?}", crate::LIVE_WEAPON.read().unwrap().active_slot);
+                let _ = w.push_frame(crate::replay::DecisionFrame {
+                    idx: 0,
+                    t_ms,
+                    ts_ms: crate::replay::now_unix_ms(),
+                    world_version: w.current_world_version(),
+                    route_version: w.current_route_version(),
+                    player,
+                    vel,
+                    eye,
+                    yaw,
+                    pitch,
+                    speed,
+                    grounded,
+                    keys: out.keys,
+                    action: action_text.to_owned(),
+                    phase: phase_str,
+                    tile_id: cur_tile_id.clone(),
+                    maneuver_phase: out.maneuver_phase.to_owned(),
+                    candidates: out.candidates.clone(),
+                    camera_owner: format!("{:?}", arb_tel.active_priority),
+                    camera_reason: if out.critical_camera { "critical_parkour".into() } else if combat_hint.engaged_firing { "combat_aim".into() } else { "navigation".into() },
+                    cam_vel: arb_tel.cam_vel,
+                    cam_accel: arb_tel.cam_accel,
+                    combat_target: combat_hint.close_melee_target.or_else(|| combat_hint.hold_standoff_from.map(|(p, _)| p)),
+                    weapon_slot,
+                    active_barrier: out.interactive_target.and_then(|t| barriers.iter().min_by(|a, b| d3(a.pos, t).total_cmp(&d3(b.pos, t))).copied()),
+                    arc_probes: out.arc_probes.clone(),
+                    dynamic_obstacles: dyn_obs.clone(),
+                    dynamic_obstacles_delta: false,
+                    stuck: engine.stuck_ms(now_ms) >= 800,
+                    backtracking: out.backtracking,
+                    close_block: out.close_block,
+                    aiming: combat_hint.engaged_firing,
+                    ceil_ok: out.ceil_ok,
+                    arc_ok: out.arc_ok,
+                    bj_clear: out.bj_clear,
+                    roll_clear: out.roll_clear,
+                    stop_dist,
+                    goal_angle_deg: out.goal_angle_deg,
+                    leg_idx: out.leg_idx,
+                    bj_reject: out.bj_reject.to_owned(),
+                    aim_reject: aim_rej,
+                });
+            }
             *TELEMETRY.write().unwrap() = Some(Telemetry {
                 action: action_text.into(),
                 backtracking: out.backtracking,

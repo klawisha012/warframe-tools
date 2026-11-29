@@ -73,6 +73,7 @@ fn usage() {
            bench <MISSION> [--runs N] [--duration SEC] [--parkour on|off] [--sprint on|off] [--aim on|off] [--autofire on|off]\n\
            compare [MISSION]                             Сравнение последнего прогона в runs.jsonl с лучшим/предыдущим\n\
            dump [NAME] [--tile] [--pin]                  Сохранить компактный бинарный дамп (.wfscene) для wf-sim\n\
+           replay [last|<ID>|<PATH>]                     Открыть Run Replay или .wfscene в wf-replay\n\
            tiles list | inspect <ID> | mark-avoid [ID] [x y z] [--radius R] | clear-avoid [ID] | stats\n\
            reload [--build] [--regress] [--timeout SEC]  Пересборка, регрессия, перезапуск (--minimized) и ожидание attach\n\
            cancel                                        Экстренная остановка активного run и walk"
@@ -269,6 +270,24 @@ fn run_cmd(port: u16, json_mode: bool, args: &[String]) -> Result<(), String> {
             if json_mode { println!("{body}"); return Ok(()); }
             let p: PingResponse = serde_json::from_str(&body).map_err(|e| e.to_string())?;
             println!("OK v{} port={} attached={} err='{}'", p.version, p.port, p.attached, p.error);
+        }
+        "replay" => {
+            let target = args.get(1).map(|s| s.as_str());
+            let exe_dir = std::env::current_exe()
+                .ok()
+                .and_then(|p| p.parent().map(|d| d.to_path_buf()));
+            let replay_bin = exe_dir
+                .as_ref()
+                .map(|d| d.join(if cfg!(windows) { "wf-replay.exe" } else { "wf-replay" }))
+                .filter(|p| p.exists())
+                .unwrap_or_else(|| std::path::PathBuf::from(if cfg!(windows) { "wf-replay.exe" } else { "wf-replay" }));
+            let mut cmd = std::process::Command::new(&replay_bin);
+            if let Some(t) = target {
+                cmd.arg(t);
+            }
+            cmd.spawn()
+                .map_err(|e| format!("не удалось запустить {}: {e} (собери `cargo build --bin wf-replay`)", replay_bin.display()))?;
+            println!("Запущен {} {}", replay_bin.display(), target.unwrap_or("last"));
         }
         "state" => {
             let body = check(http_call(port, "GET", "/state", None, 5))?;
