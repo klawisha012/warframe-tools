@@ -246,6 +246,7 @@ pub fn start(shared: Arc<RwLock<Shared>>) {
             (None::<Instant>, None::<Instant>, None::<Instant>);
         let mut elevator_ride = None::<(f32, Instant)>;
         let mut last_elev_console = None::<([f32; 3], Instant)>;
+        let mut last_off_corridor_replan_at: Option<Instant> = None;
         // Катсцена эвакуации видна по углу к цели прошлого тика; стрельба держит монитор прогресса не дольше 2 с.
         let mut prev_goal_angle = 0.0f32;
         let mut firing_since: Option<Instant> = None;
@@ -276,6 +277,7 @@ pub fn start(shared: Arc<RwLock<Shared>>) {
                 last_transference_fix_at = None;
                 capture_wait_since = None;
                 (elevator_ride, last_elev_console) = (None, None);
+                last_off_corridor_replan_at = None;
                 trail.clear();
                 let run_id = format!("run_{}", crate::replay::now_unix_ms());
                 let phase = crate::scenarios::STATUS.lock().unwrap().phase;
@@ -496,7 +498,8 @@ pub fn start(shared: Arc<RwLock<Shared>>) {
                     aligned_override: None,
                     tp,
                 });
-                if out.replan {
+                if out.replan && last_off_corridor_replan_at.is_none_or(|t| t.elapsed() >= Duration::from_millis(1500)) {
+                    last_off_corridor_replan_at = Some(now);
                     crate::router::request_invalidation(RouteInvalidation::OffCorridor);
                 }
                 let mut pulses = Vec::new();
@@ -842,7 +845,8 @@ pub fn start(shared: Arc<RwLock<Shared>>) {
                 }
             }
 
-            if out.replan {
+            if out.replan && last_off_corridor_replan_at.is_none_or(|t| t.elapsed() >= Duration::from_millis(1500)) {
+                last_off_corridor_replan_at = Some(now);
                 crate::router::request_invalidation(RouteInvalidation::OffCorridor);
             }
             prev_goal_angle = out.goal_angle_deg;
