@@ -134,7 +134,7 @@ struct Name { name_ru: String, kind: String }
 struct Object { pos: [f32; 3], kind: String, hierarchy: Vec<String>, categories: Vec<String>, projected: Option<[f32; 2]>, distance: f32, rarity: Rarity, head: Option<[f32; 3]>, service: bool }
 #[derive(Clone)]
 /// `objects` — то, что читается каждый тик (выбранное, враги, категории); `catalog` — все сущности снимка (раз в секунду).
-struct Snapshot { pid: u32, rect: [i32; 4], objects: Arc<Vec<Object>>, catalog: Arc<Vec<Object>>, names: Arc<HashMap<String, Name>>, partial: bool, hidden: bool, updated: Instant, frame_captured: Instant, in_operator: bool, camera: u64, avatar: u64, matrix: [f32; 16], player: [f32; 3] }
+struct Snapshot { pid: u32, rect: [i32; 4], objects: Arc<Vec<Object>>, catalog: Arc<Vec<Object>>, names: Arc<HashMap<String, Name>>, partial: bool, hidden: bool, updated: Instant, #[allow(dead_code)] frame_captured: Instant, in_operator: bool, camera: u64, avatar: u64, matrix: [f32; 16], player: [f32; 3] }
 // Матрица камеры, которую быстрый поток обновляет сотни раз в секунду; позиции объектов приходят с 20 Гц.
 static LIVE: RwLock<Option<[f32; 16]>> = RwLock::new(None);
 // Позиция игрока из того же быстрого потока: миникарта якорится на игроке, и с позицией 20 Гц при живом повороте путь съезжал.

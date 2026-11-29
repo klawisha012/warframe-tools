@@ -74,7 +74,9 @@ pub enum ActionPulse {
     WeaponSwapF,
     #[allow(dead_code)]
     SpeedBuff2,
+    #[allow(dead_code)]
     SlingDash,
+    #[allow(dead_code)]
     SlingChain,
     Transference5,
     /// Перекат с зажатым Ctrl (в воздухе — дальше обычного).

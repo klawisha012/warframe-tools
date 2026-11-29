@@ -232,14 +232,6 @@ fn should_melee_at_stop(
     (is_capture || (is_exterminate && has_enemy_near_stop)) && (!ranged_autofire || close_melee)
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum VoidSlingPhase {
-    Idle,
-    Entering { since: Instant, slings_left: u8 },
-    Slinging { since: Instant, slings_left: u8, chained: bool },
-    Exiting { since: Instant, last_press: Instant, retries: u8 },
-}
-
 pub fn start(shared: Arc<RwLock<Shared>>) {
     std::thread::spawn(move || {
         let boot = Instant::now();
@@ -249,10 +241,7 @@ pub fn start(shared: Arc<RwLock<Shared>>) {
         let mut last_route_gen = 0u64;
         let mut trail: VecDeque<(Instant, [f32; 3])> = VecDeque::new();
         let (mut last_label, mut target) = (None::<&'static str>, None::<[f32; 3]>);
-        let mut last_buff_at: Option<Instant> = None;
-        let mut last_sling_at: Option<Instant> = None;
         let mut last_transference_fix_at: Option<Instant> = None;
-        let mut sling_phase = VoidSlingPhase::Idle;
         let (mut capture_wait_since, mut last_interact_at, mut last_revive_at) =
             (None::<Instant>, None::<Instant>, None::<Instant>);
         let mut elevator_ride = None::<(f32, Instant)>;
@@ -280,10 +269,7 @@ pub fn start(shared: Arc<RwLock<Shared>>) {
                 clear_blocked_zones();
                 engine.reset_all();
                 (last_label, target) = (None, None);
-                last_buff_at = None;
-                last_sling_at = None;
                 last_transference_fix_at = None;
-                sling_phase = VoidSlingPhase::Idle;
                 capture_wait_since = None;
                 (elevator_ride, last_elev_console) = (None, None);
                 trail.clear();
@@ -296,7 +282,6 @@ pub fn start(shared: Arc<RwLock<Shared>>) {
                 engine.reset_all();
                 mpc_worker.clear();
                 elevator_ride = None;
-                sling_phase = VoidSlingPhase::Idle;
                 trail.clear();
                 if let Ok(mut st) = STATUS.lock() { st.clear(); }
                 *TELEMETRY.write().unwrap() = Some(Telemetry { counters: engine.counters, ..Telemetry::default() });
@@ -733,8 +718,7 @@ pub fn start(shared: Arc<RwLock<Shared>>) {
             }
 
             let barriers = collect_barriers(&snap, player);
-            let sling_in_flight = sling_phase != VoidSlingPhase::Idle
-                || last_sling_at.is_some_and(|t| t.elapsed() < Duration::from_millis(1100));
+            let sling_in_flight = false;
             let in_extract_cutscene = extracting
                 && ((stop_dist < 18.0 && prev_goal_angle.abs() > 140.0) || (stop_dist < 5.5 && speed < 0.8));
             if !combat_hint.engaged_firing {
@@ -835,146 +819,35 @@ pub fn start(shared: Arc<RwLock<Shared>>) {
             prev_goal_angle = out.goal_angle_deg;
 
             // Передаём все импульсы и клавиши в единый 250 Гц `InputArbiter` (ноль `thread::sleep`).
+            // Void Sling и Molt [2] выключены (универсальный бот под любой фрейм); держим только защиту от случайного Оператора.
             let mut pulses = extra_pulses;
             let mut operator_stuck = false;
-            // Замкнутый автомат Operator Void Sling (с 20 Гц контролем `snap.in_operator` и воздушной цепочкой до 4 слингов).
-            match sling_phase {
-                VoidSlingPhase::Idle => {
-                    // Входим в Оператора на длинных прямых (`bj_clear >= 18 м, stop_dist > 34 м`), где 2–4 слинга
-                    // подряд дают 35–50 м/с и кратно окупают накладные расходы Переноса `[5]`.
-                    let want_void_sling = !snap.in_operator
-                        && cfg.parkour
-                        && !in_capture_kneel
-                        && !combat_hint.engaged_firing
-                        && !engine.recovering()
-                        && !out.waiting_door
-                        && grounded
-                        && out.aligned
-                        && out.goal_angle_deg.abs() < 11.0
-                        && out.bj_clear >= 18.0
-                        && out.ceil_ok
-                        && !out.ceil_above
-                        && stop_dist > 34.0
-                        && last_sling_at.is_none_or(|t| t.elapsed() >= Duration::from_millis(900));
-                    if want_void_sling {
-                        let slings_left = if stop_dist > 70.0 { 4 } else if stop_dist > 48.0 { 3 } else { 2 };
-                        pulses.push(ActionPulse::Transference5);
-                        engine.counters.void_slings += 1;
-                        sling_phase = VoidSlingPhase::Entering { since: now, slings_left };
-                        last_sling_at = Some(now);
-                    } else if snap.in_operator
-                        && last_sling_at.is_none_or(|t| snap.frame_captured > t + Duration::from_millis(260))
-                        && last_transference_fix_at.is_none_or(|t| t.elapsed() >= Duration::from_millis(320))
-                    {
-                        operator_stuck = true;
-                        pulses.push(ActionPulse::Transference5);
-                        last_transference_fix_at = Some(now);
-                    }
-                }
-                VoidSlingPhase::Entering { since, slings_left } => {
-                    if in_capture_kneel || combat_hint.engaged_firing {
-                        if snap.in_operator {
-                            pulses.push(ActionPulse::Transference5);
-                            sling_phase = VoidSlingPhase::Exiting { since: now, last_press: now, retries: 0 };
-                        } else {
-                            sling_phase = VoidSlingPhase::Idle;
-                        }
-                    } else if (snap.in_operator && since.elapsed() >= Duration::from_millis(65))
-                        || since.elapsed() >= Duration::from_millis(190)
-                    {
-                        pulses.push(ActionPulse::SlingDash);
-                        sling_phase = VoidSlingPhase::Slinging {
-                            since: now,
-                            slings_left: slings_left.saturating_sub(1),
-                            chained: false,
-                        };
-                        last_sling_at = Some(now);
-                    }
-                }
-                VoidSlingPhase::Slinging { since, slings_left, chained } => {
-                    let wait_ms = if chained { 340 } else { 390 };
-                    if since.elapsed() >= Duration::from_millis(wait_ms) {
-                        let can_chain = slings_left > 0
-                            && !in_capture_kneel
-                            && !combat_hint.engaged_firing
-                            && !out.waiting_door
-                            && !out.close_block
-                            && out.bj_clear >= 13.0
-                            && out.goal_angle_deg.abs() < 16.0
-                            && stop_dist > 22.0;
-                        if can_chain {
-                            pulses.push(ActionPulse::SlingChain);
-                            engine.counters.void_slings += 1;
-                            sling_phase = VoidSlingPhase::Slinging {
-                                since: now,
-                                slings_left: slings_left - 1,
-                                chained: true,
-                            };
-                            last_sling_at = Some(now);
-                        } else {
-                            pulses.push(ActionPulse::Transference5);
-                            sling_phase = VoidSlingPhase::Exiting {
-                                since: now,
-                                last_press: now,
-                                retries: 0,
-                            };
-                            last_sling_at = Some(now);
-                        }
-                    }
-                }
-                VoidSlingPhase::Exiting { since, last_press, retries } => {
-                    if !snap.in_operator && since.elapsed() >= Duration::from_millis(80) {
-                        sling_phase = VoidSlingPhase::Idle;
-                        last_sling_at = Some(now);
-                    } else if snap.in_operator && last_press.elapsed() >= Duration::from_millis(240) && retries < 5 {
-                        pulses.push(ActionPulse::Transference5);
-                        sling_phase = VoidSlingPhase::Exiting {
-                            since,
-                            last_press: now,
-                            retries: retries + 1,
-                        };
-                        last_sling_at = Some(now);
-                    } else if since.elapsed() >= Duration::from_millis(1400) {
-                        sling_phase = VoidSlingPhase::Idle;
-                        last_sling_at = Some(now);
-                    }
-                }
-            }
-            let sling_busy = sling_phase != VoidSlingPhase::Idle || operator_stuck;
-            // Одноручный бафф скорости `[2]` (Molt/Speed, +50% скорости без анимации): держим почти 100% аптайм (5.0 с).
-            if !sling_busy
-                && !snap.in_operator
-                && cfg.parkour
-                && !in_capture_kneel
-                && !combat_hint.engaged_firing
-                && !engine.recovering()
-                && !out.waiting_door
-                && stop_dist > 14.0
-                && speed >= 2.5
-                && out.goal_angle_deg.abs() < 35.0
-                && out.bj_clear >= 5.0
-                && vitals.energy.is_none_or(|e| e >= 50.0)
-                && last_buff_at.is_none_or(|t| t.elapsed() >= Duration::from_millis(5000))
+            if snap.in_operator
+                && last_transference_fix_at.is_none_or(|t| t.elapsed() >= Duration::from_millis(320))
             {
-                pulses.push(ActionPulse::SpeedBuff2);
-                engine.counters.speed_buffs += 1;
-                last_buff_at = Some(now);
+                operator_stuck = true;
+                pulses.push(ActionPulse::Transference5);
+                last_transference_fix_at = Some(now);
             }
             if out.do_revive_hold {
                 pulses.push(ActionPulse::ReviveHoldX);
-            } else if out.do_melee {
+            } else if out.do_melee || out.do_slam {
                 pulses.push(ActionPulse::MeleeE);
             } else if out.do_interact_x {
                 pulses.push(ActionPulse::InteractX);
-            } else if !sling_busy {
+            } else if !operator_stuck {
                 if out.do_landing_slide {
                     pulses.push(ActionPulse::LandingSlide);
+                } else if out.do_brake_dj {
+                    pulses.push(ActionPulse::BrakeDoubleJump);
                 } else if out.do_bj {
                     pulses.push(ActionPulse::BulletJump);
                 } else if out.do_wall_hop {
                     pulses.push(ActionPulse::WallHop);
                 } else if out.do_double_jump || out.do_jump {
                     pulses.push(ActionPulse::Jump);
+                } else if out.do_glide_roll {
+                    pulses.push(ActionPulse::GlideRoll { glide_ms: 50, ctrl: true });
                 } else if out.do_air_roll {
                     pulses.push(ActionPulse::AirRoll);
                 } else if out.do_ground_roll {
@@ -984,8 +857,6 @@ pub fn start(shared: Arc<RwLock<Shared>>) {
 
             let action_text = if operator_stuck {
                 "Возврат из Оператора [5]"
-            } else if sling_phase != VoidSlingPhase::Idle {
-                "Void Sling [5]"
             } else {
                 out.action
             };
@@ -993,10 +864,10 @@ pub fn start(shared: Arc<RwLock<Shared>>) {
             crate::input_arbiter::publish_nav(NavIntent {
                 active: true,
                 keys: out.keys,
-                crouch_slide: out.crouch_slide && !sling_busy,
-                aim_glide: out.aim_glide && !sling_busy,
+                crouch_slide: out.crouch_slide && !operator_stuck,
+                aim_glide: out.aim_glide && !operator_stuck,
                 look_pt: cfg.parkour.then_some(out.look_pt),
-                critical_camera: cfg.parkour && (out.critical_camera || sling_phase != VoidSlingPhase::Idle),
+                critical_camera: cfg.parkour && out.critical_camera,
                 pulses,
                 roll_scan_override: None,
             });

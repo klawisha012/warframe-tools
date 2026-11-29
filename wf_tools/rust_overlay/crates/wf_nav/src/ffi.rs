@@ -150,9 +150,10 @@ fn map_action(action: MpcAction) -> (i32, f32) {
         MpcAction::Slide => (WF_NAV_ACTION_SLIDE, 0.0),
         MpcAction::GroundRoll => (WF_NAV_ACTION_GROUND_ROLL, 0.0),
         MpcAction::BulletJump { pitch_rad } => (WF_NAV_ACTION_BULLET_JUMP, pitch_rad),
-        MpcAction::AirRoll => (WF_NAV_ACTION_AIR_ROLL, 0.0),
+        MpcAction::AirRoll | MpcAction::GlideRoll => (WF_NAV_ACTION_AIR_ROLL, 0.0),
         MpcAction::AimGlide => (WF_NAV_ACTION_AIM_GLIDE, 0.0),
-        MpcAction::DoubleJump => (WF_NAV_ACTION_DOUBLE_JUMP, 0.0),
+        MpcAction::DoubleJump | MpcAction::BrakeDoubleJump => (WF_NAV_ACTION_DOUBLE_JUMP, 0.0),
+        MpcAction::MeleeSlam => (WF_NAV_ACTION_AIR_COAST, -1.0),
         MpcAction::WallHop => (WF_NAV_ACTION_WALL_HOP, 0.0),
         MpcAction::AirCoast => (WF_NAV_ACTION_AIR_COAST, 0.0),
     }

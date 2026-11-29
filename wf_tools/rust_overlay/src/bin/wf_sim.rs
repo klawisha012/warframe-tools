@@ -259,10 +259,22 @@ fn simulate_ex(sc: &LoadedScene, tp: TuneParams, phys: PhysicsModel, max_s: f32,
             let lxz = out.look_dir[0].hypot(out.look_dir[2]).max(1e-3);
             let bj_pitch = out.look_dir[1].clamp(-1.0, 1.0).asin();
             vel = phys.bj_launch([out.look_dir[0] / lxz, out.look_dir[2] / lxz], bj_pitch);
+        } else if out.do_glide_roll {
+            vel[0] += fwd[0] * phys.ctrl_roll_boost;
+            vel[2] += fwd[1] * phys.ctrl_roll_boost;
+            vel[1] = vel[1].min(phys.ctrl_roll_vy);
         } else if out.do_air_roll {
             vel[0] += fwd[0] * phys.air_roll_boost;
             vel[2] += fwd[1] * phys.air_roll_boost;
             vel[1] = vel[1].min(phys.air_roll_vy);
+        } else if out.do_brake_dj {
+            vel[0] *= 0.25;
+            vel[2] *= 0.25;
+            vel[1] = phys.double_jump_vv * 0.65;
+        } else if out.do_slam {
+            vel[0] *= 0.25;
+            vel[2] *= 0.25;
+            vel[1] = phys.slam_vy;
         } else if out.do_wall_hop {
             vel[1] = phys.wall_hop_vv;
             let dir = if wlen > 1e-3 { wish } else { fwd };

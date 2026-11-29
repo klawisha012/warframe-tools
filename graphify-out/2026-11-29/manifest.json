@@ -564,9 +564,9 @@
     "semantic_hash": ""
   },
   "wf_tools/rust_overlay/src/bin/wf_sim.rs": {
-    "mtime": 1795971310.8672292,
-    "seen": 1795971327.2222612,
-    "ast_hash": "054a63d859f10293a6ba4a68509312d7",
+    "mtime": 1795972188.5796134,
+    "seen": 1795972199.2231433,
+    "ast_hash": "db7301fcb9a9a42819bf0f1c5505bc71",
     "semantic_hash": ""
   },
   "wf_tools/rust_overlay/src/cache.rs": {
@@ -660,15 +660,15 @@
     "semantic_hash": ""
   },
   "wf_tools/rust_overlay/src/walk.rs": {
-    "mtime": 1795971545.6717155,
-    "seen": 1795971556.3343737,
-    "ast_hash": "ab3d0408c5e53d5b7f12a8c3764f9db8",
+    "mtime": 1795972176.366104,
+    "seen": 1795972186.9744034,
+    "ast_hash": "0a3528b0f734e20e43019217c02323d8",
     "semantic_hash": ""
   },
   "wf_tools/rust_overlay/src/walk_core.rs": {
-    "mtime": 1795971283.3215897,
-    "seen": 1795971292.0875049,
-    "ast_hash": "0e4a3fd26ca67ef2e7de18b8ec554329",
+    "mtime": 1795972284.5316162,
+    "seen": 1795972289.2602046,
+    "ast_hash": "70b0d2f2afe6b5cef9298149eac0b4e8",
     "semantic_hash": ""
   },
   "wf_tools/syndicate_tokens_41792.json": {
@@ -864,9 +864,9 @@
     "semantic_hash": ""
   },
   "wf_tools/rust_overlay/crates/wf_nav/src/ffi.rs": {
-    "mtime": 1795951930.5672703,
-    "seen": 1795951935.14736,
-    "ast_hash": "69afae6eb3ebc44ec7c34fb176af40c2",
+    "mtime": 1795972224.1383142,
+    "seen": 1795972237.6556575,
+    "ast_hash": "45104dec5c806cb04bfd7a6c150dfb1e",
     "semantic_hash": ""
   },
   "wf_tools/rust_overlay/crates/wf_nav/src/theta_star.rs": {
@@ -888,9 +888,9 @@
     "semantic_hash": ""
   },
   "wf_tools/rust_overlay/crates/wf_nav/src/mpc.rs": {
-    "mtime": 1795951930.568271,
-    "seen": 1795951935.14736,
-    "ast_hash": "cdfd9ae80d1696d50563350dd3829324",
+    "mtime": 1795972290.4151003,
+    "seen": 1795972294.9347925,
+    "ast_hash": "d309193a23f1ab12ac943307945d16bb",
     "semantic_hash": ""
   },
   "wf_tools/rust_overlay/crates/wf_nav/src/navmesh.rs": {
@@ -942,9 +942,9 @@
     "semantic_hash": ""
   },
   "wf_tools/rust_overlay/src/dev_api/probe.rs": {
-    "mtime": 1795952781.1335263,
-    "seen": 1795952792.927457,
-    "ast_hash": "84968bc3a6f0c6d27209b8f9be7acc99",
+    "mtime": 1795971843.2241237,
+    "seen": 1795971853.9210458,
+    "ast_hash": "727a6b589dfee8284f2c852675e11c99",
     "semantic_hash": ""
   }
 }

@@ -31,6 +31,12 @@ pub enum MpcAction {
     GroundRoll,
     BulletJump { pitch_rad: f32 },
     AirRoll,
+    /// Отмена анимации BJ через ПКМ + перекат Ctrl+Shift (плотнее по вертикали, дальше по горизонтали).
+    GlideRoll,
+    /// Тормоз в воздухе обратным двойным прыжком перед дверью или резким поворотом.
+    BrakeDoubleJump,
+    /// Слэм ближним боем вниз на резких спусках.
+    MeleeSlam,
     AimGlide,
     DoubleJump,
     WallHop,
@@ -46,6 +52,9 @@ impl MpcAction {
                 | (Self::GroundRoll, Self::GroundRoll)
                 | (Self::BulletJump { .. }, Self::BulletJump { .. })
                 | (Self::AirRoll, Self::AirRoll)
+                | (Self::GlideRoll, Self::GlideRoll)
+                | (Self::BrakeDoubleJump, Self::BrakeDoubleJump)
+                | (Self::MeleeSlam, Self::MeleeSlam)
                 | (Self::AimGlide, Self::AimGlide)
                 | (Self::DoubleJump, Self::DoubleJump)
                 | (Self::WallHop, Self::WallHop)
@@ -60,6 +69,9 @@ impl MpcAction {
             Self::GroundRoll => "MPC Roll",
             Self::BulletJump { .. } => "MPC BJ",
             Self::AirRoll => "MPC AirRoll",
+            Self::GlideRoll => "MPC GlideRoll",
+            Self::BrakeDoubleJump => "MPC BrakeDJ",
+            Self::MeleeSlam => "MPC Slam",
             Self::AimGlide => "MPC AimGlide",
             Self::DoubleJump => "MPC DoubleJump",
             Self::WallHop => "MPC WallHop",
@@ -323,12 +335,37 @@ fn simulate_action(
         MpcAction::AirRoll => {
             let cur_h = st.vel[0].hypot(st.vel[2]);
             let target_h = (cur_h + phys.air_roll_boost).min(phys.bj_vh * 1.48).max(17.5);
-            // AirRoll перенаправляет горизонтальный вектор к текущему сегменту маршрута.
             st.vel[0] = dir[0] * target_h;
             st.vel[2] = dir[1] * target_h;
             st.vel[1] = st.vel[1].min(phys.air_roll_vy);
             st.can_air_roll = false;
             (0.36, Capsule::AIRBORNE, phys.gravity * 0.85, false)
+        }
+        MpcAction::GlideRoll => {
+            // ПКМ мгновенно гасит вертикальный подъём и анимацию BJ, затем перекат Ctrl+Shift даёт больший импульс.
+            let cur_h = st.vel[0].hypot(st.vel[2]);
+            let target_h = (cur_h + phys.ctrl_roll_boost).min(phys.bj_vh * 1.65).max(19.0);
+            st.vel[0] = dir[0] * target_h;
+            st.vel[2] = dir[1] * target_h;
+            st.vel[1] = st.vel[1].min(phys.ctrl_roll_vy);
+            st.can_air_roll = false;
+            (0.38, Capsule::AIRBORNE, phys.gravity * 0.78, false)
+        }
+        MpcAction::BrakeDoubleJump => {
+            // Обратный двойной прыжок гасит горизонтальную инерцию и позволяет точно попасть в дверь/поворот.
+            let cur_h = st.vel[0].hypot(st.vel[2]);
+            let target_h = (cur_h * 0.25).min(phys.sprint_speed * 0.65);
+            st.vel[0] = dir[0] * target_h;
+            st.vel[2] = dir[1] * target_h;
+            st.vel[1] = phys.double_jump_vv * 0.65;
+            st.can_double_jump = false;
+            (0.28, Capsule::AIRBORNE, phys.gravity, false)
+        }
+        MpcAction::MeleeSlam => {
+            st.vel[0] *= 0.25;
+            st.vel[2] *= 0.25;
+            st.vel[1] = phys.slam_vy;
+            (0.30, Capsule::AIRBORNE, phys.gravity, false)
         }
         MpcAction::AimGlide => {
             // AimGlide снижает гравитацию и позволяет вести огонь в полёте без потери импульса.
@@ -511,13 +548,29 @@ fn candidate_actions(
         out.push(MpcAction::Sprint);
     } else {
         if st.can_air_roll {
+            if !climb_need {
+                out.push(MpcAction::GlideRoll);
+            }
             out.push(MpcAction::AirRoll);
         }
         if req.combat_hint.want_aim_glide || req.combat_hint.engaged_firing || st.vel[1] < 0.5 {
             out.push(MpcAction::AimGlide);
         }
-        if st.can_double_jump && (climb_need || st.vel[1] < 1.5) {
-            out.push(MpcAction::DoubleJump);
+        if st.can_double_jump {
+            let vh = st.vel[0].hypot(st.vel[2]);
+            let align = if vh > 2.0 { (st.vel[0] * dir[0] + st.vel[2] * dir[1]) / vh } else { 1.0 };
+            if vh > 10.0 && align < 0.72 {
+                out.push(MpcAction::BrakeDoubleJump);
+            }
+            if climb_need || st.vel[1] < 1.5 {
+                out.push(MpcAction::DoubleJump);
+            }
+        }
+        if !climb_need && st.vel[1] < -1.0 {
+            let end_y = req.route_pts[(st.seg + 1).min(req.route_pts.len() - 1)][1];
+            if end_y < st.pos[1] - 2.5 {
+                out.push(MpcAction::MeleeSlam);
+            }
         }
         if has_side_wall(geom, st.pos, dir).is_some() {
             out.push(MpcAction::WallHop);
@@ -924,8 +977,8 @@ mod tests {
             plan.steps
         );
         assert!(
-            plan.has_step(|a| matches!(a, MpcAction::AirRoll)),
-            "expected AirRoll chained after BJ, got {:?}",
+            plan.has_step(|a| matches!(a, MpcAction::GlideRoll | MpcAction::AirRoll)),
+            "expected GlideRoll/AirRoll chained after BJ, got {:?}",
             plan.steps
         );
         assert!(plan.effective_speed > 14.0, "eff_speed={}", plan.effective_speed);

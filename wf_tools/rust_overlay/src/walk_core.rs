@@ -1062,6 +1062,9 @@ pub struct TickOutput {
     pub do_bj: bool,
     pub do_double_jump: bool,
     pub do_air_roll: bool,
+    pub do_glide_roll: bool,
+    pub do_brake_dj: bool,
+    pub do_slam: bool,
     pub do_ground_roll: bool,
     pub do_landing_slide: bool,
     pub do_jump: bool,
@@ -2347,15 +2350,16 @@ impl WalkEngine {
                     self.air_redirected = true;
                     self.last_air_redirect_ms = inp.now_ms;
                     out.action = "Air Redirect (Roll)";
-                } else if self.can_double_jump && inp.now_ms.saturating_sub(self.last_bj_ms) > 160 && roll_clear >= 4.0 && out.goal_angle_deg.abs() > 30.0 {
-                    out.do_double_jump = true;
+                } else if self.can_double_jump && speed > 7.5 && inp.now_ms.saturating_sub(self.last_bj_ms) > 120 {
+                    // Впереди стена/поворот на высокой скорости: гасим инерцию обратным двойным прыжком (тормоз).
+                    out.do_brake_dj = true;
                     self.counters.air_redirects += 1;
                     self.can_double_jump = false;
                     self.air_redirected = true;
                     self.last_air_redirect_ms = inp.now_ms;
-                    out.action = "Air Redirect";
+                    out.action = "Brake DJ";
                 } else {
-                    // Впереди стена, а камера ещё не вышла в чистый проём: тормозим в воздухе [S] вместо влёта в стену с +7 м/с!
+                    // Впереди стена, двойной прыжок уже потрачен: тормозим в воздухе [S].
                     out.keys[0] = false;
                     out.keys[2] = true;
                     out.keys[4] = false;
@@ -2363,6 +2367,23 @@ impl WalkEngine {
                     self.last_air_redirect_ms = inp.now_ms;
                     out.action = "Air Brake";
                 }
+            } else if fresh_mpc.is_some_and(|p| matches!(p.first(), Some(crate::mpc::MpcAction::BrakeDoubleJump)))
+                && self.can_double_jump && speed > 10.0 && !inp.aiming
+            {
+                out.do_brake_dj = true;
+                self.counters.double_jumps += 1;
+                self.can_double_jump = false;
+                self.double_at_ms = None;
+                out.action = "MPC Brake DJ";
+            } else if (fresh_mpc.is_some_and(|p| matches!(p.first(), Some(crate::mpc::MpcAction::MeleeSlam)))
+                || (down && !m_climb && end[1] < inp.player[1] - 3.0 && end_dxz < 6.5))
+                && inp.vel[1] < -1.0 && !wall_ahead_air && !inp.aiming && !m_climb
+                && inp.now_ms.saturating_sub(self.last_bj_ms) > 180
+            {
+                // Быстрый спуск вниз слэмом ближнего боя вместо долгого падения.
+                out.do_slam = true;
+                out.look_pt = [end[0], end[1] - 1.5, end[2]];
+                out.action = "Melee Slam";
             } else if want_double_jump && self.can_double_jump && !inp.aiming
                 && dt_flight >= double_after
                 && m_climb && (inp.vel[1] <= (if climb_dy > 2.2 { 3.0 } else { 1.5 }) || dt_flight >= double_after + 140) && end[1] - inp.player[1] > 0.6
@@ -2386,7 +2407,7 @@ impl WalkEngine {
                     && landing_runway_clear_at_speed(inp.nav, inp.geom, inp.player, straight_dir, slope, bj_clear, path_straight, true, speed))
                 || (!m_climb && aligned && out.goal_angle_deg.abs() < 26.0 && speed < 5.5 && roll_clear >= 3.2 && stop_dist >= roll_stop && dt_flight >= 140)
                 || (!m_climb && aligned && out.goal_angle_deg.abs() < 26.0 && speed < 3.2 && roll_clear >= 4.0 && stop_dist >= roll_stop && dt_flight >= 40)
-                || fresh_mpc.is_some_and(|p| matches!(p.first(), Some(crate::mpc::MpcAction::AirRoll)) && out.goal_angle_deg.abs() < 26.0))
+                || fresh_mpc.is_some_and(|p| matches!(p.first(), Some(crate::mpc::MpcAction::AirRoll | crate::mpc::MpcAction::GlideRoll)) && out.goal_angle_deg.abs() < 26.0))
                 && !did_air_roll && !inp.aiming && (dt_flight >= air_roll_after || (speed < 3.2 && dt_flight >= 40 && aligned && roll_clear >= 4.0)) {
                 let roll_need = inp.tp.bj_roll.min(3.5).max(3.0);
                 // Горизонтальная проверка 3D-капсулы Air Roll (4.5 м вперёд на уровне тела — без влёта в стену).
@@ -2408,7 +2429,14 @@ impl WalkEngine {
                     };
                     out.action = "Полёт";
                 } else if (m_climb || roll_clear >= roll_need) && air_arc_clear && stop_dist >= roll_stop && !wall_ahead_air {
-                    out.do_air_roll = true;
+                    // На плоских коридорах: ПКМ-отмена анимации + Ctrl+Shift перекат (выше скорость и ниже дуга).
+                    if m_climb {
+                        out.do_air_roll = true;
+                        out.action = "Air Roll";
+                    } else {
+                        out.do_glide_roll = true;
+                        out.action = "Glide Roll";
+                    }
                     self.counters.air_rolls += 1;
                     self.last_roll_ms = inp.now_ms;
                     self.maneuver = ManeuverPhase::Airborne {
@@ -2418,7 +2446,6 @@ impl WalkEngine {
                         want_double_jump,
                         did_air_roll: true,
                     };
-                    out.action = "Air Roll";
                 } else {
                     out.action = "Полёт";
                 }
@@ -2565,7 +2592,7 @@ impl WalkEngine {
                         if !hazard_ahead && steer && aligned && !blocked_ceiling && bj_cd_ok && bj_straight =>
                     {
                         let want_ar = aligned_combo
-                            && plan.has_step(|a| matches!(a, MpcAction::AirRoll))
+                            && plan.has_step(|a| matches!(a, MpcAction::AirRoll | MpcAction::GlideRoll))
                             && landing_runway_clear_at_speed(inp.nav, inp.geom, inp.player, straight_dir, slope, bj_clear, path_straight, true, speed)
                             && stop_dist >= bj_stop + 2.0;
                         let want_dj = plan.has_step(|a| matches!(a, MpcAction::DoubleJump));
@@ -2833,7 +2860,7 @@ mod tests {
         let o_air_early = eng_long.tick(&make_inp(180, &long_pts, &[false], [0.0, 0.0, 20.0], false, [0.0, 5.0, 16.0], Some(true), false, tp));
         assert!(!o_air_early.do_air_roll, "Air Roll must wait for flight window >= 140ms");
         let o_air_ok = eng_long.tick(&make_inp(260, &long_pts, &[false], [0.0, 0.0, 20.0], false, [0.0, 2.0, 16.0], Some(true), false, tp));
-        assert!(o_air_ok.do_air_roll, "Air Roll fires inside flight window when clear");
+        assert!(o_air_ok.do_glide_roll, "flat corridor fires Glide Roll (RMB cancel + Ctrl+Shift) inside flight window");
 
         let med_pts = [[0.0, 0.0, 0.0], [0.0, 0.0, 6.5], [15.0, 0.0, 6.5]];
         let mut eng_med = WalkEngine::new();
