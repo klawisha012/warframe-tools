@@ -25,45 +25,8 @@ const MAX_AVOID_PER_TILE: usize = 16;
 /// Идентификатор сборки игры для авто-инвалидации кэша при патче Warframe.
 pub const BUILD_TAG: &str = "dae100202115919c";
 
-/// Размещение одной комнаты (`LevelInfo`) в текущем процедурном сиде миссии.
-#[derive(Clone, Debug)]
-pub struct TilePlacement {
-    pub tile_id: String,
-    /// Матрица `local -> world` (row-major как в `reader.rs`: `x*m[0..3] + y*m[4..7] + z*m[8..11] + m[12..15]`).
-    pub matrix: [f32; 16],
-    /// Обратная матрица `world -> local` для проекции позиции игрока/инцидентов в локальные координаты тайла.
-    pub inv_matrix: [f32; 16],
-    pub world_lo: [f32; 3],
-    pub world_hi: [f32; 3],
-    pub verts_n: u32,
-    pub edges_n: u32,
-}
-
-impl TilePlacement {
-    pub fn local_to_world(&self, p: [f32; 3]) -> [f32; 3] {
-        mul_row_mat4(&self.matrix, p)
-    }
-
-    pub fn world_to_local(&self, p: [f32; 3]) -> [f32; 3] {
-        mul_row_mat4(&self.inv_matrix, p)
-    }
-
-    pub fn contains_world(&self, p: [f32; 3], margin: f32) -> bool {
-        p[0] >= self.world_lo[0] - margin
-            && p[0] <= self.world_hi[0] + margin
-            && p[1] >= self.world_lo[1] - margin
-            && p[1] <= self.world_hi[1] + margin
-            && p[2] >= self.world_lo[2] - margin
-            && p[2] <= self.world_hi[2] + margin
-    }
-
-    pub fn volume(&self) -> f32 {
-        let dx = (self.world_hi[0] - self.world_lo[0]).max(0.1);
-        let dy = (self.world_hi[1] - self.world_lo[1]).max(0.1);
-        let dz = (self.world_hi[2] - self.world_lo[2]).max(0.1);
-        dx * dy * dz
-    }
-}
+#[allow(unused_imports)]
+pub use wf_nav::{mul_row_mat4, TilePlacement};
 
 /// Текущие размещённые тайлы загруженного уровня.
 pub static ACTIVE_TILES: RwLock<Vec<TilePlacement>> = RwLock::new(Vec::new());
@@ -214,28 +177,13 @@ pub fn build_world_surfaces(
     geom: Arc<crate::geometry::Geometry>,
     on_complete: impl Fn(Vec<(TilePlacement, Arc<crate::geometry::TileSurfaceGraph>)>) + Send + Sync + 'static,
 ) -> Vec<(TilePlacement, Arc<crate::geometry::TileSurfaceGraph>)> {
-    use rayon::prelude::*;
     let epoch = SURFACE_EPOCH.fetch_add(1, Ordering::SeqCst) + 1;
     let total = placements.len();
-    let pairs: Vec<_> = placements.into_iter().zip(local_verts.into_iter()).collect();
-    let loaded: Vec<_> = pairs
-        .into_par_iter()
-        .map(|(tp, verts)| {
-            let hit = load_surface_graph(&tp.tile_id).map(Arc::new);
-            (tp, verts, hit)
-        })
-        .collect();
-    let mut ready = Vec::new();
-    let mut cold = Vec::new();
-    for (tp, verts, hit) in loaded {
-        if let Some(sg) = hit {
-            ready.push((tp, sg));
-        } else {
-            cold.push((tp, verts));
-        }
-    }
-    *SURFACE_STATUS.write().unwrap() = (ready.len(), cold.len(), total);
-    let initial = ready.clone();
+    // shortcut: surface disk/RAM cache disabled, build fresh from live 3D PhysX
+    let mut cold: Vec<_> = placements.into_iter().zip(local_verts.into_iter()).collect();
+    let ready: Vec<(TilePlacement, Arc<crate::geometry::TileSurfaceGraph>)> = Vec::new();
+    *SURFACE_STATUS.write().unwrap() = (0, cold.len(), total);
+    let initial = Vec::new();
     if cold.is_empty() {
         return initial;
     }
@@ -254,7 +202,6 @@ pub fn build_world_surfaces(
                 return;
             }
             let sg = crate::geometry::TileSurfaceGraph::build_for_tile(&tp, &verts, &geom);
-            save_surface_graph(&tp.tile_id, &sg);
             all.push((tp, Arc::new(sg)));
             remaining = remaining.saturating_sub(1);
             *SURFACE_STATUS.write().unwrap() = (all.len(), remaining, total);
@@ -304,28 +251,9 @@ pub fn build_world_clearance(
     geom: Arc<crate::geometry::Geometry>,
     on_update: impl Fn(Arc<crate::geometry::WorldClearance>) + Send + Sync + 'static,
 ) {
-    use rayon::prelude::*;
     let epoch = CLEARANCE_EPOCH.fetch_add(1, Ordering::SeqCst) + 1;
-    let pairs: Vec<_> = placements.into_iter().zip(local_verts.into_iter()).collect();
-    let loaded: Vec<_> = pairs
-        .into_par_iter()
-        .map(|(tp, verts)| {
-            let hit = load_clearance(&tp.tile_id).map(Arc::new);
-            (tp, verts, hit)
-        })
-        .collect();
-    let mut ready = Vec::new();
-    let mut cold = Vec::new();
-    for (tp, verts, hit) in loaded {
-        if let Some(cf) = hit {
-            ready.push((tp, cf));
-        } else {
-            cold.push((tp, verts));
-        }
-    }
-    if !ready.is_empty() {
-        on_update(Arc::new(crate::geometry::WorldClearance { tiles: ready.clone() }));
-    }
+    // shortcut: clearance disk/RAM cache disabled, build fresh from live 3D PhysX
+    let mut cold: Vec<_> = placements.into_iter().zip(local_verts.into_iter()).collect();
     if cold.is_empty() {
         return;
     }
@@ -337,13 +265,12 @@ pub fn build_world_clearance(
         });
     }
     std::thread::spawn(move || {
-        let mut all = ready;
+        let mut all = Vec::with_capacity(cold.len());
         for (tp, verts) in cold {
             if CLEARANCE_EPOCH.load(Ordering::SeqCst) != epoch {
                 return;
             }
             let cf = crate::geometry::ClearanceField::build_for_tile(&tp, &verts, &geom);
-            save_clearance(&tp.tile_id, &cf);
             all.push((tp, Arc::new(cf)));
             if CLEARANCE_EPOCH.load(Ordering::SeqCst) == epoch {
                 on_update(Arc::new(crate::geometry::WorldClearance { tiles: all.clone() }));
@@ -448,14 +375,6 @@ pub fn disk_summary() -> DiskCacheSummary {
 }
 
 // ---------- Математика 4×4 (row-vector v * M) ----------
-
-pub fn mul_row_mat4(m: &[f32; 16], p: [f32; 3]) -> [f32; 3] {
-    [
-        p[0] * m[0] + p[1] * m[4] + p[2] * m[8] + m[12],
-        p[0] * m[1] + p[1] * m[5] + p[2] * m[9] + m[13],
-        p[0] * m[2] + p[1] * m[6] + p[2] * m[10] + m[14],
-    ]
-}
 
 /// Обратная аффинная матрица 4×4 (для row-vector `v' = v * R + t`).
 pub fn invert_affine_mat4(m: &[f32; 16]) -> Option<[f32; 16]> {
@@ -868,7 +787,7 @@ pub fn clear_tile_avoid(tile_id: Option<&str>) -> usize {
     removed
 }
 
-/// Проецирует все подтверждённые (`manual || hits >= 2`) локальные avoid-зоны активных тайлов в мировые координаты.
+/// Проецирует подтверждённые зоны `respawn_pit` активных тайлов в мировые координаты.
 pub fn persistent_world_avoid_zones() -> Vec<[f32; 3]> {
     ensure_loaded();
     let tiles = ACTIVE_TILES.read().unwrap();
@@ -881,7 +800,7 @@ pub fn persistent_world_avoid_zones() -> Vec<[f32; 3]> {
     for tile in tiles.iter() {
         let Some(tk) = map.get(&tile.tile_id) else { continue };
         for spot in &tk.avoid_spots {
-            if spot.is_active() {
+            if spot.is_active() && spot.last_reason == "respawn_pit" {
                 out.push(tile.local_to_world(spot.local_pos));
             }
         }
@@ -935,17 +854,12 @@ mod tests {
         };
         set_active_tiles(vec![tile]);
 
-        // Первый инцидент: hits=1, ещё не активен автоматически.
+        // Обычные временные инциденты ("stuck"/"backtrack") больше не попадают в persistent_world_avoid_zones.
         let h1 = record_tile_incident(id, [2.0, 1.0, 3.0], "stuck", 3.5, false);
         assert_eq!(h1, 1);
-        assert!(persistent_world_avoid_zones().is_empty(), "1 хит не должен сразу штрафовать комнату");
-
-        // Второй инцидент рядом (< 2.5 м): hits=2, проецируется в мировые координаты (102, 6, 203).
         let h2 = record_tile_incident(id, [2.4, 1.0, 3.2], "stuck", 3.5, false);
         assert_eq!(h2, 2);
-        let zones = persistent_world_avoid_zones();
-        assert_eq!(zones.len(), 1);
-        assert!((zones[0][0] - 102.0).abs() < 0.01 && (zones[0][1] - 6.0).abs() < 0.01 && (zones[0][2] - 203.0).abs() < 0.01);
+        assert!(persistent_world_avoid_zones().is_empty(), "не-respawn_pit инциденты не должны отравлять постоянный кеш");
 
         // Статистика и очистка.
         record_tile_visit(id, 4.5, 12.2);
@@ -955,10 +869,12 @@ mod tests {
         assert_eq!(clear_tile_avoid(Some(id)), 1);
         assert!(persistent_world_avoid_zones().is_empty());
 
-        // Обнаруженная `Respawn Pit` активируется сразу с 1-го падения и видна в active_respawn_pits_count().
+        // Обнаруженная `Respawn Pit` активируется сразу с 1-го падения и видна в persistent_world_avoid_zones().
         assert_eq!(record_respawn_pit([105.0, 5.0, 206.0]).as_deref(), Some(id));
         assert_eq!(active_respawn_pits_count(), 1);
-        assert_eq!(persistent_world_avoid_zones().len(), 1);
+        let zones = persistent_world_avoid_zones();
+        assert_eq!(zones.len(), 1);
+        assert!((zones[0][0] - 105.0).abs() < 0.01 && (zones[0][1] - 5.0).abs() < 0.01 && (zones[0][2] - 206.0).abs() < 0.01);
 
         let _ = std::fs::remove_dir_all(&tmp);
     }

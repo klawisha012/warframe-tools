@@ -368,6 +368,8 @@ fn capture(p: &Process, base: u64, cache: &mut HashMap<u64, Arc<TypeInfo>>, came
 struct Entry { address: u64, handle: u64, info: Arc<TypeInfo> }
 struct Frame {
     camera: u64, camera_handle: u64, player: u64, player_handle: u64,
+    in_operator: bool,
+    avatars: Vec<(u64, u64, bool)>, // все TennoAvatar (адрес, handle, is_operator) для 20 Гц переключения Варфрейм/Оператор
     objects: Vec<Entry>, catalog: Arc<Vec<Object>>, names: Arc<HashMap<String, Name>>, captured: Instant, partial: bool,
     levels: Vec<(u64, u64)>, // (адрес, дескриптор) LevelInfo: у каждого свой навмеш
     links: Vec<(u64, u64, LinkKind)>, // сущности-связи уровня: мосты, двери, люки, прыжки
@@ -429,7 +431,14 @@ fn build_frame(p: &Process, base: u64, cache: &mut HashMap<u64, Arc<TypeInfo>>) 
         rarity: rarity(&o.info.names[0]), head: None, service: o.info.service })).collect();
     let levels = cap.objects.iter().filter(|o| o.info.is_level).map(|o| (o.address, o.handle)).collect();
     let links = cap.objects.iter().filter_map(|o| o.info.link.map(|k| (o.address, o.handle, k))).collect();
+    let is_op = |o: &Obj| o.info.names.iter().any(|n| n.contains("Operator") || n.contains("Drifter"));
+    let in_operator = is_op(player);
+    let avatars = cap.objects.iter()
+        .filter(|o| o.id >= 0 && o.position.is_some() && o.info.names.iter().any(|n| n == "TennoAvatar"))
+        .map(|o| (o.address, o.handle, is_op(o)))
+        .collect();
     Ok(Frame { camera, camera_handle: cameras[0].handle, player: player.address, player_handle: player.handle,
+               in_operator, avatars,
                names: Arc::new(snapshot_names(&objects)), objects, catalog: Arc::new(catalog), captured: Instant::now(),
                partial: cap.errors > 0 || !cap.stable, levels, links })
 }
@@ -471,23 +480,18 @@ fn read_mesh(p: &Process, head: &[u8], m: &[f32; 16]) -> R<(crate::nav::RawMesh,
     let vb = mesh_array(p, head, 0x38, 12)?;
     let eb = mesh_array(p, head, 0x48, 10)?;
     let tile_id = crate::cache::hash_local_tile(&vb, &eb);
-    let local = if let Some(cached) = crate::cache::load_tile_nav_from_disk(&tile_id) {
-        cached
-    } else {
-        let local_verts: Vec<[f32; 3]> = vb.chunks_exact(12).map(|c| {
-            [f32_at(c, 0), f32_at(c, 4), f32_at(c, 8)]
-        }).collect();
-        if !local_verts.iter().all(|v| finite(v) && v.iter().all(|x| x.abs() < 1e6)) {
-            return Err("invalid mesh vertex".into());
-        }
-        let edges: Vec<[u16; 4]> = eb.chunks_exact(10).map(|c| {
-            let w = |i: usize| u16::from_le_bytes([c[i], c[i + 1]]);
-            [w(0), w(2), w(4), w(6)]
-        }).collect();
-        let raw = crate::nav::RawMesh { verts: local_verts, edges };
-        crate::cache::save_tile_nav_to_disk(&tile_id, &raw);
-        raw
-    };
+    // shortcut: disk tile cache disabled, re-enable once 3D orientation stabilizes
+    let local_verts: Vec<[f32; 3]> = vb.chunks_exact(12).map(|c| {
+        [f32_at(c, 0), f32_at(c, 4), f32_at(c, 8)]
+    }).collect();
+    if !local_verts.iter().all(|v| finite(v) && v.iter().all(|x| x.abs() < 1e6)) {
+        return Err("invalid mesh vertex".into());
+    }
+    let edges: Vec<[u16; 4]> = eb.chunks_exact(10).map(|c| {
+        let w = |i: usize| u16::from_le_bytes([c[i], c[i + 1]]);
+        [w(0), w(2), w(4), w(6)]
+    }).collect();
+    let local = crate::nav::RawMesh { verts: local_verts, edges };
     let (mut world_lo, mut world_hi) = ([f32::MAX; 3], [f32::MIN; 3]);
     let verts: Vec<[f32; 3]> = local.verts.iter().map(|&lv| {
         let w = crate::cache::mul_row_mat4(m, lv);
@@ -531,21 +535,23 @@ fn refresh_nav(p: &Process, base: u64, levels: &[(u64, u64)], links: &[(u64, u64
     let mut heads: Vec<_> = levels.iter().filter_map(|&(a, h)| mesh_head(p, base, a, h).ok().map(|x| (a, x))).collect();
     heads.sort_by_key(|h| h.0);
     heads.dedup_by_key(|h| h.0);
-    // Ключуем `refresh_nav` по статической топологии (комнаты + отсортированные адреса/типы связей + `coll_shapes`),
-    // а НЕ по живым координатам `LinkBox` движущихся дверей/лифтов — иначе каждое открытие двери перестраивает `Nav`
-    // и сбрасывает замороженный `Static Route` (`nav_changed`).
-    let mut link_ids: Vec<(u64, u64)> = links.iter().map(|&(a, _, k)| (a, k as u64)).collect();
-    link_ids.sort_unstable();
-    link_ids.dedup();
-    let link_hash = link_ids.iter().fold(0u64, |h, &(a, k)| {
-        h.wrapping_mul(31).wrapping_add(a).wrapping_mul(31).wrapping_add(k)
-    });
+    // Ключуем `refresh_nav` только по статическим комнатам (`LevelInfo`) и факту загрузки PhysX (`coll_ready`: 0 -> 1).
+    // Потоковые сущности-связи (`links`) читаются при сборке, но не триггерят повторные пересборки `Nav` в ходе миссии.
     let mut new_key: Vec<[u64; 4]> = heads.iter().map(|(a, (mesh, head, _))| [*a, *mesh,
         u32::from_le_bytes(head[0x40..0x44].try_into().unwrap()) as u64, u32::from_le_bytes(head[0x50..0x54].try_into().unwrap()) as u64]).collect();
-    // Реагируем только на сам факт загрузки PhysX (0 -> 1), а не на колебания числа форм от разбитых ящиков/контейнеров.
     let coll_ready = coll.is_some_and(|c| c.shapes() > 100) as u64;
-    new_key.push([u64::MAX, link_ids.len() as u64, link_hash, coll_ready]);
+    new_key.push([u64::MAX, 0, 0, coll_ready]);
     if new_key == *key { return; }
+    // Защита от транзиентных пропусков 1–2 комнат при `ReadProcessMemory` внутри той же миссии:
+    // если PhysX уже загружен и >= 80% комнат совпадают по адресу с текущим `key`, не перестраиваем `Nav`.
+    if coll_ready == 1 && key.last().is_some_and(|k| k[0] == u64::MAX && k[3] == 1) && key.len() >= 3 && new_key.len() >= 3 {
+        let prev_addrs: HashSet<u64> = key.iter().filter(|k| k[0] != u64::MAX).map(|k| k[0]).collect();
+        let cur_n = new_key.len() - 1;
+        let overlap = new_key.iter().filter(|k| k[0] != u64::MAX && prev_addrs.contains(&k[0])).count();
+        if overlap * 5 >= cur_n.max(prev_addrs.len()) * 4 {
+            return;
+        }
+    }
     let boxes: Vec<LinkBox> = links.iter().filter_map(|&(a, h, k)| read_link_box(p, a, h, k).ok()).collect();
     let loaded: Vec<_> = heads.par_iter().filter_map(|(_, (_, head, m))| read_mesh(p, head, m).ok()).collect();
     if loaded.is_empty() { return; }
@@ -571,14 +577,17 @@ fn refresh_nav(p: &Process, base: u64, levels: &[(u64, u64)], links: &[(u64, u64
         Vec::new()
     };
     *crate::router::NAV.write().unwrap() = Some(Arc::new(crate::nav::Nav::build_linked_geom_surfaces(&raws, &boxes, coll, &warm_surfaces)));
-    std::thread::spawn(|| crate::cache::enforce_cache_cap(crate::cache::CACHE_CAP_BYTES));
 }
 
-/// Статическая коллизия движения из PhysX (стены, перекрытия, перила, невидимые барьеры; только `FLAG_SCENE_QUERY`,
-/// без не-запросных объёмов симуляции).
+/// Статическая коллизия движения из PhysX (стены, перекрытия, перила, полы):
+/// строго твёрдые формы симуляции (`FLAG_SIMULATION | FLAG_SCENE_QUERY`, без триггеров и
+/// без 68-метровых не-твёрдых `flags=0x02` query-объёмов / декоративных hitscan-мешей).
 fn blocks_movement(s: &crate::geometry::ShapeInfo) -> bool {
-    use crate::geometry::{FLAG_SCENE_QUERY, FLAG_TRIGGER};
-    !s.dynamic && s.flags & FLAG_SCENE_QUERY != 0 && s.flags & FLAG_TRIGGER == 0
+    use crate::geometry::{FLAG_SCENE_QUERY, FLAG_SIMULATION, FLAG_TRIGGER};
+    !s.dynamic
+        && s.flags & FLAG_SIMULATION != 0
+        && s.flags & FLAG_SCENE_QUERY != 0
+        && s.flags & FLAG_TRIGGER == 0
 }
 
 /// Геометрия уровня из PhysX: `GEOM` для видимости наводки (`VIEW_BITS`) и `COLLISION` для паркура и связей навмеша.
@@ -671,7 +680,32 @@ fn tick(p: &Process, hwnd: isize, pid: u32, registry: &RwLock<Registry>) -> R<Sn
     }
     let raw = p.bytes(frame.camera + 0x4F0, 64)?;
     let matrix: [f32; 16] = std::array::from_fn(|i| f32_at(&raw, i * 4));
-    let player = p.pos(frame.player + 0x70)?;
+    // 20 Гц выбор активного аватара (Варфрейм vs Оператор) по близости к камере — убирает 1-секундную задержку Void Sling.
+    let (mut active_avatar, mut player, mut in_operator, mut frame_captured) =
+        (frame.player, p.pos(frame.player + 0x70)?, frame.in_operator, frame.captured);
+    if frame.avatars.len() >= 2 {
+        if let Ok(cam_pos) = p.pos(frame.camera + 0x70) {
+            if finite(&cam_pos) {
+                let mut best: Option<(f32, u64, [f32; 3], bool)> = None;
+                for &(addr, handle, is_op) in &frame.avatars {
+                    if p.q(handle).ok() != Some(addr) { continue; }
+                    if let Ok(pos) = p.pos(addr + 0x70) {
+                        if !finite(&pos) { continue; }
+                        let d2 = (0..3).map(|i| (pos[i] - cam_pos[i]).powi(2)).sum::<f32>();
+                        if best.is_none_or(|b| d2 < b.0) {
+                            best = Some((d2, addr, pos, is_op));
+                        }
+                    }
+                }
+                if let Some((_, addr, pos, is_op)) = best {
+                    active_avatar = addr;
+                    player = pos;
+                    in_operator = is_op;
+                    frame_captured = Instant::now();
+                }
+            }
+        }
+    }
     if !finite(&matrix) || !finite(&player) { return Err("Invalid camera or player coordinates".into()); }
     // Каждый тик читаем только то, что рисуется, наводится или идёт в маршрут: сущностей на миссии десятки тысяч.
     let sel = crate::router::SELECTION.lock().unwrap().clone();
@@ -705,7 +739,8 @@ fn tick(p: &Process, hwnd: isize, pid: u32, registry: &RwLock<Registry>) -> R<Sn
     Ok(Snapshot { pid, rect: [origin.x, origin.y, rect.right, rect.bottom], objects: Arc::new(objects),
                   catalog: frame.catalog.clone(), names: frame.names.clone(), partial: frame.partial || watch_error.is_some(),
                   hidden: unsafe { IsIconic(hwnd) != 0 }, updated: Instant::now(),
-                  camera: frame.camera, avatar: frame.player, matrix, player })
+                  frame_captured, in_operator,
+                  camera: frame.camera, avatar: active_avatar, matrix, player })
 }
 
 fn publish(shared: &RwLock<Shared>, result: R<Snapshot>) {
@@ -755,7 +790,15 @@ pub fn start(shared: Arc<RwLock<Shared>>, pid: Option<u32>) {
             });
             while unsafe { IsWindow(hwnd) } != 0 {
                 let started = Instant::now();
-                publish(&shared, tick(&process, hwnd, pid, &registry));
+                let res = tick(&process, hwnd, pid, &registry);
+                if let Ok(ref snap) = res {
+                    // Stage 3A: подтверждённые цепочки (HP, щит, энергия, reserve_ammo); экспериментальные
+                    // поля (ammo_in_clip, channel slot, TennoAvatar+0x518) выключены до живой проверки.
+                    let (v, w) = crate::vitals::read_vitals_and_weapon(&process, base, snap.avatar, None, false);
+                    *crate::LIVE_VITALS.write().unwrap() = v;
+                    *crate::LIVE_WEAPON.write().unwrap() = w;
+                }
+                publish(&shared, res);
                 std::thread::sleep(TICK.saturating_sub(started.elapsed()));
             }
             stop.store(true, Ordering::Relaxed);

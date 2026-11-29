@@ -15,17 +15,19 @@ use crate::Object;
 use std::time::{Duration, Instant};
 
 /// Задержка перед запасным переключением Захват → Зачистка, если цель исчезла, но нет ни выхода, ни `EnemyZoneMarkerInfo`.
-const FALLBACK_SWITCH_DELAY: Duration = Duration::from_millis(3500);
+/// 11 с перекрывают нормальную реплику Лотус после анимации захвата [X] (4–7 с) до появления `NewExtractionMarker`.
+const FALLBACK_SWITCH_DELAY: Duration = Duration::from_millis(11_000);
 
 pub struct Capture {
     saw_target: bool,
+    saw_downed: bool,
     extraction_unlocked: bool,
     target_lost_at: Option<Instant>,
 }
 
 impl Capture {
     pub fn new() -> Self {
-        Self { saw_target: false, extraction_unlocked: false, target_lost_at: None }
+        Self { saw_target: false, saw_downed: false, extraction_unlocked: false, target_lost_at: None }
     }
 }
 
@@ -38,6 +40,7 @@ impl Scenario for Capture {
 
     fn reset(&mut self) {
         self.saw_target = false;
+        self.saw_downed = false;
         self.extraction_unlocked = false;
         self.target_lost_at = None;
     }
@@ -51,6 +54,10 @@ impl Scenario for Capture {
             self.saw_target = true;
             self.target_lost_at = None;
             let downed = capture.iter().any(|o| is_capture_downed_marker(o));
+            if downed {
+                self.saw_downed = true;
+            }
+            let in_capture = downed || self.saw_downed;
             return Step::Active(Directive {
                 targets: capture,
                 fallback: Vec::new(),
@@ -59,8 +66,8 @@ impl Scenario for Capture {
                 fallback_snap: 15.0,
                 mark_visited: false,
                 extraction: false,
-                phase: if downed { "Захват: захватить [X]" } else { "Захват: цель" },
-                action: if downed { ActionHint::Interact { scan: 0x2D, dist: 2.8 } } else { ActionHint::None },
+                phase: if in_capture { "Захват: захватить [X]" } else { "Захват: цель" },
+                action: if in_capture { ActionHint::Interact { scan: 0x2D, dist: 2.8 } } else { ActionHint::None },
             });
         }
 
@@ -110,7 +117,7 @@ impl Scenario for Capture {
                 fallback_snap: 15.0,
                 mark_visited: false,
                 extraction: false,
-                phase: "Захват: цель",
+                phase: if self.saw_downed { "Захват: захватить [X]" } else { "Захват: цель" },
                 action: ActionHint::None,
             });
         }

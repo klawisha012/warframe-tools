@@ -8,6 +8,7 @@
 //! - фоновый «чёрный ящик» 20 Гц с авто-триггерами событий и кольцевым буфером кадров;
 //! - «горячий» тюнинг параметров (`/tune`), управление (`/ctrl`) и безопасный таймер автотеста (`/run`).
 
+mod cinematics;
 use crate::dev_proto::*;
 use crate::{Shared, Snapshot};
 use image::codecs::jpeg::JpegEncoder;
@@ -22,6 +23,7 @@ use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const MAX_CAPTURE_FILES: usize = 30;
+const MAX_INCIDENT_MISSIONS: usize = 3;
 const MAX_SAMPLES: usize = 2400; // 120 с на 20 Гц
 const MAX_EVENTS: usize = 200;
 const THUMB_W: u32 = 480;
@@ -61,6 +63,7 @@ struct Sample {
     arc_ok: bool,
     route_mode: String,
     route_gen: u64,
+    rebuild_reason: String,
     cam_vel: f32,
     cam_accel: f32,
     dyn_obs_near: usize,
@@ -100,6 +103,9 @@ struct Recorder {
     cur_tile_since: Instant,
     cur_tile_spd_sum: f32,
     cur_tile_samples: usize,
+    mission_id: u64,
+    in_mission: bool,
+    last_nav_tris: usize,
 }
 
 impl Default for Recorder {
@@ -130,6 +136,9 @@ impl Default for Recorder {
             cur_tile_since: now,
             cur_tile_spd_sum: 0.0,
             cur_tile_samples: 0,
+            mission_id: now_ms(),
+            in_mission: false,
+            last_nav_tris: 0,
         }
     }
 }
@@ -246,7 +255,8 @@ fn key_to_scancode(name: &str) -> Option<u16> {
 fn execute_input(shared: &RwLock<Shared>, req: &InputRequest) -> Result<InputResponse, String> {
     let snap = shared.read().unwrap().snapshot.clone().ok_or("нет активного снимка игры")?;
     if snap.hidden || !crate::aim::game_focused(snap.pid) {
-        return Err("окно Warframe не в фокусе — ввод заблокирован для безопасности".into());
+        let fg = crate::aim::foreground_pid();
+        return Err(format!("окно Warframe не в фокусе — ввод заблокирован для безопасности (hidden={} fg_pid={} wf_pid={})", snap.hidden, fg, snap.pid));
     }
     let [ox, oy, w, h] = snap.rect;
     match req {
@@ -549,20 +559,11 @@ fn render_map_image(shared: &RwLock<Shared>, radius: f32, size: u32, north_up: b
         }
     }
 
-    // 4. Штрафные зоны тупиков (красные окружности).
-    let avoid_r = crate::walk::avoid_radius();
-    for z in crate::walk::active_avoid_zones() {
+    // 4. Временные заблокированные зоны (красные окружности).
+    for (z, zr) in crate::walk::active_blocked_zones() {
         let (zx, zy) = to_px(z);
-        draw_circle(&mut img, zx, zy, (avoid_r * scale).round().max(4.0) as i32, [255, 65, 95]);
+        draw_circle(&mut img, zx, zy, (zr * scale).round().max(4.0) as i32, [255, 65, 95]);
         draw_disc(&mut img, zx, zy, 3, [255, 65, 95]);
-    }
-
-    // 5. Хлебные крошки пройденного пути (бирюзовая линия).
-    let crumbs = crate::walk::crumbs_snapshot();
-    for w in crumbs.windows(2) {
-        let (x0, y0) = to_px(w[0]);
-        let (x1, y1) = to_px(w[1]);
-        draw_line(&mut img, x0, y0, x1, y1, [50, 165, 165], 1);
     }
 
     // 5.5. Живые `Dynamic Obstacle` (барьеры, колонны, двери, платформы) и `Interactive Barrier` (решётки/консоли).
@@ -663,15 +664,35 @@ fn render_map_image(shared: &RwLock<Shared>, radius: f32, size: u32, north_up: b
     Ok((img, player))
 }
 
-/// Сохраняет тактическую карту навмеша (`map_*.png`) при трудности в папку Windows `Изображения\warframe-issues`.
-fn save_incident_map(shared: &RwLock<Shared>, kind: &str, tile_key: &str) {
+fn prune_incident_missions(base_dir: &Path, keep: usize) {
+    let Ok(rd) = std::fs::read_dir(base_dir) else { return };
+    let mut dirs: Vec<(u64, PathBuf)> = rd.flatten()
+        .filter_map(|e| {
+            let p = e.path();
+            if !p.is_dir() { return None; }
+            let id = p.file_name()?.to_str()?.strip_prefix("mission_")?.parse::<u64>().ok()?;
+            Some((id, p))
+        })
+        .collect();
+    if dirs.len() <= keep { return; }
+    dirs.sort_by_key(|(id, _)| *id);
+    for (_, p) in dirs.iter().take(dirs.len() - keep) {
+        let _ = std::fs::remove_dir_all(p);
+    }
+}
+
+/// Сохраняет тактическую карту навмеша (`map_*.png`) при трудности в папку Windows `Изображения\warframe-issues\mission_<id>`,
+/// оставляя скриншоты только за последние `MAX_INCIDENT_MISSIONS` миссий.
+fn save_incident_map(shared: &RwLock<Shared>, mission_id: u64, kind: &str, tile_key: &str) {
     let Ok((img, _)) = render_map_image(shared, 35.0, 512, true, false) else { return };
-    let dir = std::env::var_os("USERPROFILE")
+    let base_dir = std::env::var_os("USERPROFILE")
         .map(|u| PathBuf::from(u).join("Pictures").join("warframe-issues"))
         .unwrap_or_else(capture_dir);
+    let dir = base_dir.join(format!("mission_{mission_id}"));
     let _ = std::fs::create_dir_all(&dir);
     let path = dir.join(format!("map_{}_{}_{}.png", now_ms(), kind, tile_key));
     let _ = img.save(&path);
+    prune_incident_missions(&base_dir, MAX_INCIDENT_MISSIONS);
 }
 
 fn take_map(shared: &RwLock<Shared>, radius: f32, size: u32, north_up: bool, show_clearance: bool) -> Result<MapResponse, String> {
@@ -771,6 +792,11 @@ fn build_state(shared: &RwLock<Shared>) -> StateResponse {
         radar_on: crate::router::RADAR_ON.load(Ordering::Relaxed),
         aim_on: acfg.on,
         autofire_on: acfg.autofire,
+        loadout: LoadoutPolicyDto {
+            primary: acfg.loadout.primary,
+            secondary: acfg.loadout.secondary,
+            melee: acfg.loadout.melee,
+        },
         scenario: ScenarioInfo {
             mode: scenario_mode_name(sc_mode).into(),
             active: sc_st.active.map(|id| id.title().into()),
@@ -786,7 +812,7 @@ fn build_state(shared: &RwLock<Shared>) -> StateResponse {
             wall_ahead_air: tel.wall_ahead_air, close_block: tel.close_block,
             aligned: tel.aligned, aiming: tel.aiming,
             stop_dist: tel.stop_dist, stop_dy: tel.stop_dy,
-            keys: tel.keys, avoid_zones: crate::walk::active_avoid_zones(),
+            keys: tel.keys, avoid_zones: crate::walk::active_blocked_positions(),
             bj_reject: tel.bj_reject,
             aim_reject: tel.aim_reject,
             tile_id: tel.tile_id,
@@ -824,7 +850,8 @@ fn build_route_response(do_audit: bool) -> RouteResponse {
             .map_or((Vec::new(), Vec::new()), |l| (l.pts.clone(), l.jumps.clone()));
         let checked_segments = full_jumps.iter().filter(|&&j| !j).count();
         let wall_clips = geom.as_deref().map_or_else(Vec::new, |g| {
-            crate::nav::Nav::audit_corridor_clips(g, &full_pts, &full_jumps)
+            let exempt = nav.as_deref().map_or(&[][..], |n| n.exempt_boxes());
+            crate::nav::Nav::audit_corridor_clips_ex(g, &full_pts, &full_jumps, exempt)
                 .into_iter()
                 .map(|(seg_idx, hit_t, hit_pos)| RouteWallClip {
                     seg_idx,
@@ -1021,10 +1048,17 @@ fn apply_ctrl(req: &CtrlRequest) {
         if let Some(v) = req.parkour { w.parkour = v; }
         if let Some(v) = req.sprint { w.sprint = v; }
     }
-    if req.aim.is_some() || req.autofire.is_some() {
+    let loadout_changed = req.allow_primary.is_some() || req.allow_secondary.is_some() || req.allow_melee.is_some();
+    if req.aim.is_some() || req.autofire.is_some() || loadout_changed {
         let mut a = crate::aim::AIM.lock().unwrap();
         if let Some(v) = req.aim { a.on = v; }
         if let Some(v) = req.autofire { a.autofire = v; }
+        if let Some(v) = req.allow_primary { a.loadout.primary = v; }
+        if let Some(v) = req.allow_secondary { a.loadout.secondary = v; }
+        if let Some(v) = req.allow_melee { a.loadout.melee = v; }
+    }
+    if loadout_changed {
+        crate::aim::save_loadout();
     }
     if let Some(v) = req.radar {
         crate::router::RADAR_ON.store(v, Ordering::Relaxed);
@@ -1044,7 +1078,7 @@ fn apply_ctrl(req: &CtrlRequest) {
             crate::router::notify_dirty();
         }
     }
-    if req.clear_avoid == Some(true) { crate::walk::clear_avoid_zones(); }
+    if req.clear_avoid == Some(true) { crate::walk::clear_blocked_zones(); }
     if req.clear_visited == Some(true) {
         crate::walk::VISITED.lock().unwrap().clear();
         crate::router::notify_dirty();
@@ -1286,6 +1320,9 @@ fn build_trace_summary() -> TraceSummaryResponse {
     let mut bj_map: HashMap<String, usize> = HashMap::new();
     let mut aim_map: HashMap<String, usize> = HashMap::new();
     let mut act_map: HashMap<String, usize> = HashMap::new();
+    let mut reb_map: HashMap<String, usize> = HashMap::new();
+    let mut slow_map: HashMap<String, usize> = HashMap::new();
+    let mut spd_buckets = [0usize; 5]; // <4, 4..9, 9..15, 15..22, >=22
     let mut cam_vels = Vec::with_capacity(n);
     let mut cam_accs = Vec::with_capacity(n);
     let mut prev_gen: Option<u64> = None;
@@ -1294,7 +1331,25 @@ fn build_trace_summary() -> TraceSummaryResponse {
         let spd = if s.speed.is_finite() && s.speed <= 45.0 { s.speed } else { 0.0 };
         let in_cutscene = s.phase.contains("эвакуация") && s.stop_dist < 6.0 && spd < 0.8;
         spd_sum += spd;
-        if spd < 4.0 && !in_cutscene { slow_n += 1; }
+        let sb = if spd < 4.0 { 0 } else if spd < 9.0 { 1 } else if spd < 15.0 { 2 } else if spd < 22.0 { 3 } else { 4 };
+        spd_buckets[sb] += 1;
+        if spd < 4.0 && !in_cutscene {
+            slow_n += 1;
+            let key = if s.phase.contains("захватить") && s.stop_dist < 4.5 {
+                "capture_kneel".to_owned()
+            } else if s.action == "Дверь (ожидание)" {
+                "door_wait".to_owned()
+            } else if s.stuck {
+                format!("stuck:{}", s.action)
+            } else if s.close_block {
+                format!("cb:{}", s.action)
+            } else if !s.bj_reject.is_empty() {
+                format!("{}:{}", s.action, s.bj_reject)
+            } else {
+                s.action.clone()
+            };
+            *slow_map.entry(key).or_default() += 1;
+        }
         if s.action == "Дверь (ожидание)" { door_n += 1; }
         if s.aiming { aim_n += 1; }
         if s.close_block && !in_cutscene { cb_n += 1; }
@@ -1306,7 +1361,11 @@ fn build_trace_summary() -> TraceSummaryResponse {
         cam_accs.push(s.cam_accel);
         if s.route_gen != 0 {
             if let Some(pg) = prev_gen {
-                if s.route_gen != pg { route_rebuilds += 1; }
+                if s.route_gen != pg {
+                    route_rebuilds += 1;
+                    let key = if s.rebuild_reason.is_empty() { "unknown" } else { s.rebuild_reason.as_str() };
+                    *reb_map.entry(key.to_owned()).or_default() += 1;
+                }
             }
             prev_gen = Some(s.route_gen);
         }
@@ -1330,6 +1389,9 @@ fn build_trace_summary() -> TraceSummaryResponse {
         bj_rejects: sort_hist(bj_map),
         aim_rejects: sort_hist(aim_map),
         actions: sort_hist(act_map),
+        rebuild_reasons: sort_hist(reb_map),
+        slow_breakdown: sort_hist(slow_map).into_iter().map(|(k, c)| (k, c as f32 * dt_s)).collect(),
+        speed_buckets_s: spd_buckets.map(|c| c as f32 * dt_s),
         cam_vel_p50: pct(&cam_vels, 0.50),
         cam_vel_p95: pct(&cam_vels, 0.95),
         cam_accel_p50: pct(&cam_accs, 0.50),
@@ -1370,6 +1432,9 @@ fn start_trace(clear: bool, auto_dump: bool) {
         rec.cur_tile_since = rec.started_at;
         rec.cur_tile_spd_sum = 0.0;
         rec.cur_tile_samples = 0;
+        rec.mission_id = now_ms().max(rec.mission_id + 1);
+        rec.in_mission = true;
+        rec.last_nav_tris = 0;
         crate::cache::clear_last_run_dir();
     }
     rec.auto_dump = auto_dump;
@@ -1427,7 +1492,13 @@ fn spawn_recorder(shared: Arc<RwLock<Shared>>) {
             std::thread::sleep(Duration::from_millis(50)); // 20 Гц
             let now = Instant::now();
             let snap_opt: Option<Snapshot> = shared.read().unwrap().snapshot.clone();
-            let Some(snap) = snap_opt else { continue };
+            let Some(snap) = snap_opt else {
+                if let Some(rec) = RECORDER.lock().unwrap().as_mut() {
+                    rec.in_mission = false;
+                    rec.last_nav_tris = 0;
+                }
+                continue;
+            };
             let player = crate::LIVE_PLAYER.read().unwrap().unwrap_or(snap.player);
             let tel = crate::walk::telemetry();
             let route = route_summary();
@@ -1448,6 +1519,14 @@ fn spawn_recorder(shared: Arc<RwLock<Shared>>) {
             let mut g = RECORDER.lock().unwrap();
             let rec = g.get_or_insert_with(Recorder::default);
             if !rec.recording { continue; }
+            let nav_tris = crate::router::NAV.read().unwrap().as_ref().map_or(0, |n| n.triangles());
+            if nav_tris >= 800 {
+                if !rec.in_mission || (rec.last_nav_tris >= 800 && nav_tris.abs_diff(rec.last_nav_tris) > 300) {
+                    rec.mission_id = now_ms().max(rec.mission_id + 1);
+                }
+                rec.in_mission = true;
+                rec.last_nav_tris = nav_tris;
+            }
             if let Some(th) = new_thumb {
                 rec.last_thumb = now;
                 rec.thumbs.push_back((now, th.clone()));
@@ -1488,7 +1567,8 @@ fn spawn_recorder(shared: Arc<RwLock<Shared>>) {
                 bj_reject: tel.bj_reject.clone(), aim_reject: tel.aim_reject.clone(),
                 tile_id: cur_tile_id.clone(), goal_angle_deg: tel.goal_angle_deg, leg_idx: tel.leg_idx,
                 ceil_ok: tel.ceil_ok, arc_ok: tel.arc_ok, route_mode: route.mode.clone(),
-                route_gen: route.generation, cam_vel: tel.cam_vel, cam_accel: tel.cam_accel,
+                route_gen: route.generation, rebuild_reason: route.rebuild_reason.clone(),
+                cam_vel: tel.cam_vel, cam_accel: tel.cam_accel,
                 dyn_obs_near: tel.dyn_obs_near, wall_clips: route.wall_clips,
             });
             while rec.samples.len() > MAX_SAMPLES { rec.samples.pop_front(); }
@@ -1538,7 +1618,7 @@ fn spawn_recorder(shared: Arc<RwLock<Shared>>) {
                 if now.saturating_duration_since(rec.last_map_save) >= Duration::from_secs(4) {
                     rec.last_map_save = now;
                     let tile_key = if cur_tile_id.is_empty() { "unknown".to_owned() } else { cur_tile_id.clone() };
-                    Some((kind, tile_key))
+                    Some((rec.mission_id, kind, tile_key))
                 } else {
                     None
                 }
@@ -1568,9 +1648,9 @@ fn spawn_recorder(shared: Arc<RwLock<Shared>>) {
                     let _ = save_scene_dump(&sh, &name, true, false, Some(kind));
                 });
             }
-            if let Some((kind, tile_key)) = spawn_map {
+            if let Some((mission_id, kind, tile_key)) = spawn_map {
                 let sh = shared.clone();
-                std::thread::spawn(move || save_incident_map(&sh, kind, &tile_key));
+                std::thread::spawn(move || save_incident_map(&sh, mission_id, kind, &tile_key));
             }
         }
     });
@@ -1590,6 +1670,9 @@ fn execute_run(shared: &RwLock<Shared>, req: &RunRequest) -> RunResponse {
         sprint: req.sprint,
         aim: req.aim,
         autofire: req.autofire,
+        allow_primary: req.allow_primary,
+        allow_secondary: req.allow_secondary,
+        allow_melee: req.allow_melee,
         radar: Some(true),
         scenario: req.scenario.clone(),
         clear_avoid: Some(true),
@@ -1605,6 +1688,16 @@ fn execute_run(shared: &RwLock<Shared>, req: &RunRequest) -> RunResponse {
         if RUN_CANCEL.load(Ordering::SeqCst) {
             stop_reason = "cancelled".into();
             break;
+        }
+        // Мгновенно завершаем прогон при фиксации исхода миссии по `EE.log` — без 10-секундной катсцены и ложного `focus_lost`.
+        if started.elapsed() > Duration::from_secs(5) {
+            if let Some(outcome) = cinematics::finish_since(started) {
+                stop_reason = match outcome {
+                    cinematics::MissionOutcome::Succeeded(_) => "mission_complete".into(),
+                    cinematics::MissionOutcome::Failed => "mission_failed".into(),
+                };
+                break;
+            }
         }
         let snap = shared.read().unwrap().snapshot.clone();
         if snap.is_none() {
@@ -1650,11 +1743,26 @@ fn execute_run(shared: &RwLock<Shared>, req: &RunRequest) -> RunResponse {
         let mut a = crate::aim::AIM.lock().unwrap();
         a.on = prev_aim.on;
         a.autofire = prev_aim.autofire;
+        a.loadout = prev_aim.loadout;
     }
     crate::walk::release_all();
     crate::aim::release_all();
     let report = stop_trace();
-    RunResponse { stop_reason, report }
+    let finish = cinematics::finish_since(started);
+    let gameplay_s = match finish {
+        Some(cinematics::MissionOutcome::Succeeded(seconds)) => seconds,
+        Some(cinematics::MissionOutcome::Failed) => {
+            stop_reason = "mission_failed".into();
+            None
+        }
+        None => {
+            if req.require_mission_success && stop_reason == "mission_complete" {
+                stop_reason = "snapshot_lost".into();
+            }
+            None
+        }
+    };
+    RunResponse { stop_reason, report, gameplay_s, elapsed_s: started.elapsed().as_secs_f64() }
 }
 
 // ---------- Минималистичный HTTP/1.1 сервер (127.0.0.1) ----------
@@ -2143,6 +2251,14 @@ fn handle_request(shared: &RwLock<Shared>, port: u16, method: &str, target: &str
             let eid = q.get("event_id").and_then(|v| v.parse().ok());
             match save_strip(eid) { Ok(r) => json_ok(&r), Err(e) => json_err(400, e) }
         }
+        ("POST", "/mission/arm") => {
+            let Some(pid) = shared.read().unwrap().snapshot.as_ref().map(|s| s.pid) else {
+                return json_err(400, "нет активного снимка игры");
+            };
+            cinematics::arm(pid);
+            json_ok(&serde_json::json!({"ok": true}))
+        }
+        ("GET", "/mission/ready") => json_ok(&cinematics::ready()),
         ("POST", "/run") => match serde_json::from_slice::<RunRequest>(body) {
             Ok(req) => json_ok(&execute_run(shared, &req)),
             Err(e) => json_err(400, format!("bad run json: {e}")),
@@ -2163,6 +2279,7 @@ fn handle_request(shared: &RwLock<Shared>, port: u16, method: &str, target: &str
 }
 
 pub fn start(shared: Arc<RwLock<Shared>>) {
+    cinematics::start(shared.clone());
     spawn_recorder(shared.clone());
     let port: u16 = std::env::var("WF_DEV_PORT").ok().and_then(|s| s.parse().ok()).unwrap_or(DEFAULT_PORT);
     std::thread::spawn(move || {
@@ -2217,5 +2334,29 @@ mod tests {
         assert_eq!(key_to_scancode("esc"), Some(0x01));
         assert_eq!(key_to_scancode("x"), Some(0x2D));
         assert_eq!(key_to_scancode("unknown_key"), None);
+    }
+
+    #[test]
+    fn prune_incident_missions_keeps_only_last_three() {
+        let root = std::env::temp_dir().join(format!("wf_prune_missions_test_{}", now_ms()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        for id in [100u64, 200, 300, 400, 500] {
+            let d = root.join(format!("mission_{id}"));
+            std::fs::create_dir_all(&d).unwrap();
+            std::fs::write(d.join("map_1_stuck_abc.png"), b"png").unwrap();
+        }
+        std::fs::write(root.join("keep_me.txt"), b"ok").unwrap();
+
+        prune_incident_missions(&root, MAX_INCIDENT_MISSIONS);
+
+        for id in [100u64, 200] {
+            assert!(!root.join(format!("mission_{id}")).exists(), "mission_{id} should be pruned");
+        }
+        for id in [300u64, 400, 500] {
+            assert!(root.join(format!("mission_{id}")).exists(), "mission_{id} should be kept");
+        }
+        assert!(root.join("keep_me.txt").exists());
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

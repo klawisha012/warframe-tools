@@ -1,0 +1,12 @@
+[package]
+name = "wf_nav"
+version = "0.1.0"
+edition = "2021"
+
+[lib]
+name = "wf_nav"
+crate-type = ["rlib", "cdylib"]
+
+[dependencies]
+rayon = "1.10"
+serde = { version = "1", features = ["derive"] }

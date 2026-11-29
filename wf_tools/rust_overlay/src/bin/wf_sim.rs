@@ -12,8 +12,12 @@ mod geometry;
 mod nav;
 #[path = "../scene.rs"]
 mod scene;
+#[path = "../vitals.rs"]
+mod vitals;
 #[path = "../walk_core.rs"]
 mod walk_core;
+#[path = "../mpc.rs"]
+mod mpc;
 
 use dev_proto::{TuneParams, WalkCounters};
 use geometry::Geometry;
@@ -81,7 +85,7 @@ impl LoadedScene {
     fn load(path: &Path) -> Result<Self, String> {
         let dump = SceneDump::load(path)?;
         let nav = Nav::from_snap(dump.nav.clone());
-        let geom = dump.collision.clone().map(Geometry::from_snap);
+        let geom = dump.collision.clone().map(Geometry::from_snap_simulation);
         Ok(Self { name: dump.name.clone(), nav, geom, dump })
     }
 }
@@ -104,7 +108,11 @@ fn slide_horizontal(g: &Geometry, pos: [f32; 3], mut hdx: f32, mut hdz: f32, vel
             let rem = (hlen - allowed).max(0.0);
             let nlen = norm[0].hypot(norm[2]);
             if nlen > 0.15 {
-                let (nx, nz) = (norm[0] / nlen, norm[2] / nlen);
+                let (mut nx, mut nz) = (norm[0] / nlen, norm[2] / nlen);
+                if nx * dx + nz * dz > 0.0 {
+                    nx = -nx;
+                    nz = -nz;
+                }
                 // Если точка уже вплотную к стене (< radius), слегка выталкиваем наружу по нормали, чтобы не залипнуть.
                 if hit_dist < radius {
                     let push = (radius - hit_dist).min(0.08);
@@ -136,6 +144,10 @@ fn slide_horizontal(g: &Geometry, pos: [f32; 3], mut hdx: f32, mut hdz: f32, vel
 }
 
 fn simulate(sc: &LoadedScene, tp: TuneParams, phys: PhysicsParams, max_s: f32) -> SimResult {
+    simulate_ex(sc, tp, phys, max_s, std::env::var_os("WF_SIM_TRACE").is_some())
+}
+
+fn simulate_ex(sc: &LoadedScene, tp: TuneParams, phys: PhysicsParams, max_s: f32, trace: bool) -> SimResult {
     let mut eng = WalkEngine::new();
     let mut cam = CameraArbiter::new();
     let mut pos = sc.dump.player;
@@ -149,6 +161,10 @@ fn simulate(sc: &LoadedScene, tp: TuneParams, phys: PhysicsParams, max_s: f32) -
     };
     let mut pitch = 0.0f32;
     let stop = sc.dump.stop.or_else(|| sc.dump.route_pts.last().copied()).unwrap_or(pos);
+    if let Some(gt) = sc.nav.locate(stop) {
+        let ff = wf_nav::flow_field::LocalFlowField::build(&sc.nav, gt, stop, None, 35.0, None, &[], 0.0);
+        eng.set_flow_field(Some(std::sync::Arc::new(ff)));
+    }
     let dt = 0.02f32;
     let max_ticks = (max_s / dt) as u64;
     let mut dist = 0.0f32;
@@ -160,12 +176,36 @@ fn simulate(sc: &LoadedScene, tp: TuneParams, phys: PhysicsParams, max_s: f32) -
     let mut prev_yaw_vel = 0.0f32;
     let mut max_cam_accel = 0.0f32;
 
+    let mut route_pts = sc.dump.route_pts.clone();
+    let mut route_jumps = sc.dump.route_jumps.clone();
+    let mut avoid_zones: Vec<[f32; 3]> = Vec::new();
+    let mut prog_anchor = pos;
+    let mut last_prog_ms = 0u64;
+    let mut stuck_since_ms: Option<u64> = None;
+    let mut stuck_origin: Option<[f32; 3]> = None;
+
     for tick in 0..max_ticks {
         ticks_run = tick + 1;
         let now_ms = tick * 20;
         let cam_fwd = [yaw.sin(), yaw.cos()];
         let ground_y = sc.nav.ground(pos[0], pos[2], pos[1]);
         let grounded = walk_core::is_grounded(sc.geom.as_ref(), ground_y, pos, vel[1]);
+        if (pos[0] - prog_anchor[0]).hypot(pos[2] - prog_anchor[2]) >= 2.6 || (pos[1] - prog_anchor[1]).abs() >= 1.8 {
+            prog_anchor = pos;
+            last_prog_ms = now_ms;
+        }
+        let raw_stuck = now_ms.saturating_sub(last_prog_ms) >= 1000;
+        let escaped = stuck_origin.is_none_or(|o| (o[0] - pos[0]).hypot(o[2] - pos[2]) >= 1.2) || vel[0].hypot(vel[2]) >= 4.2;
+        let is_stuck = raw_stuck || (stuck_since_ms.is_some() && !escaped);
+        let stuck_for_ms = if is_stuck {
+            let s0 = *stuck_since_ms.get_or_insert(now_ms);
+            if stuck_origin.is_none() { stuck_origin = Some(pos); }
+            now_ms.saturating_sub(s0).max(if raw_stuck { 700 } else { 0 })
+        } else {
+            stuck_since_ms = None;
+            stuck_origin = None;
+            0
+        };
 
         let inp = TickInput {
             now_ms,
@@ -175,21 +215,50 @@ fn simulate(sc: &LoadedScene, tp: TuneParams, phys: PhysicsParams, max_s: f32) -
             grounded,
             nav: Some(&sc.nav),
             geom: sc.geom.as_ref(),
+            clearance: None,
             dynamic_obstacles: &sc.dump.dynamic_obstacles,
             interactive_barriers: &sc.dump.interactive_barriers,
-            route_pts: &sc.dump.route_pts,
-            route_jumps: &sc.dump.route_jumps,
+            route_pts: &route_pts,
+            route_jumps: &route_jumps,
             stop,
             extracting: true,
             parkour_on: true,
             sprint_on: true,
             aiming: false,
-            stuck: false,
-            stuck_for_ms: 0,
+            stuck: is_stuck,
+            stuck_for_ms,
             aligned_override: None,
+            vitals: None,
+            combat_hint: walk_core::CombatMovementHint::default(),
             tp,
         };
         let out = eng.tick(&inp);
+        if let Some(ban_pt) = out.forward_blocked.or(out.banned_link) {
+            avoid_zones.push(ban_pt);
+            if avoid_zones.len() > 8 { avoid_zones.remove(0); }
+            if let (Some(st), Some(gt)) = (sc.nav.locate(pos), sc.nav.locate(stop)) {
+                let s = sc.nav.search_avoiding_portal_ex(st, pos, &avoid_zones, 2.6, 250.0, None, None, None, Some((gt, stop)));
+                if let Some((_, end_tri)) = sc.nav.cost(&s, gt, stop) {
+                    let raw = sc.nav.path_raw(&s, end_tri, stop);
+                    let opt = sc.nav.optimize_path_avoiding(&raw, sc.geom.as_ref(), None, &avoid_zones, 2.6).0;
+                    if opt.pts.len() >= 2 {
+                        route_pts = opt.pts;
+                        route_jumps = opt.jumps;
+                        eng.reset_leg();
+                    }
+                }
+            }
+        }
+        if trace && (tick % 25 == 0 || tick < 5 || out.do_bj || out.do_air_roll || out.do_ground_roll || out.do_jump || out.forward_blocked.is_some() || out.banned_link.is_some()) {
+            let ks: String = ['W','A','S','D','^'].iter().zip(out.keys).map(|(c, on)| if on { *c } else { '.' }).collect();
+            println!(
+                "  {:5.2}s pos=({:6.1},{:5.1},{:6.1}) spd={:4.1} vy={:+4.1} g={} cb={} bj={:4.1} rl={:4.1} ang={:+4.0}° leg={}/{} rem={:5.1} [{ks}] {} | rej={} fb={} ban={}",
+                tick as f32 * dt, pos[0], pos[1], pos[2], vel[0].hypot(vel[2]), vel[1],
+                grounded as u8, out.close_block as u8, out.bj_clear, out.roll_clear,
+                out.goal_angle_deg, out.leg_idx, sc.dump.route_pts.len().saturating_sub(1), out.rem,
+                out.action, out.bj_reject, out.forward_blocked.is_some() as u8, out.banned_link.is_some() as u8
+            );
+        }
         if out.arrived {
             reached = true;
             break;
@@ -228,6 +297,11 @@ fn simulate(sc: &LoadedScene, tp: TuneParams, phys: PhysicsParams, max_s: f32) -
             vel[0] += fwd[0] * phys.air_roll_boost;
             vel[2] += fwd[1] * phys.air_roll_boost;
             vel[1] = vel[1].min(1.0);
+        } else if out.do_wall_hop {
+            vel[1] = phys.jump_y * 1.1;
+            let dir = if wlen > 1e-3 { wish } else { fwd };
+            vel[0] = dir[0] * phys.sprint_speed * 1.25;
+            vel[2] = dir[1] * phys.sprint_speed * 1.25;
         } else if out.do_double_jump {
             vel[1] = phys.double_jump_y;
             if wlen > 1e-3 {
@@ -249,7 +323,13 @@ fn simulate(sc: &LoadedScene, tp: TuneParams, phys: PhysicsParams, max_s: f32) -
             if roll_timer > 0.0 {
                 roll_timer -= dt;
             } else {
-                let target_spd = if out.keys[4] { phys.sprint_speed } else { phys.walk_speed };
+                let target_spd = if out.crouch_slide {
+                    phys.sprint_speed * 1.25
+                } else if out.keys[4] {
+                    phys.sprint_speed
+                } else {
+                    phys.walk_speed
+                };
                 let tx = wish[0] * target_spd;
                 let tz = wish[1] * target_spd;
                 let blend = (phys.ground_accel * dt).min(1.0);
@@ -265,7 +345,8 @@ fn simulate(sc: &LoadedScene, tp: TuneParams, phys: PhysicsParams, max_s: f32) -
         }
 
         if !grounded || vel[1] > 0.0 {
-            vel[1] -= phys.gravity * dt;
+            let g_eff = if out.aim_glide { phys.gravity * 0.35 } else { phys.gravity };
+            vel[1] -= g_eff * dt;
         }
 
         let mut next = [pos[0] + vel[0] * dt, pos[1] + vel[1] * dt, pos[2] + vel[2] * dt];
@@ -273,7 +354,8 @@ fn simulate(sc: &LoadedScene, tp: TuneParams, phys: PhysicsParams, max_s: f32) -
             let [nx, nz] = slide_horizontal(g, pos, vel[0] * dt, vel[2] * dt, &mut vel, phys.radius);
             next[0] = nx;
             next[2] = nz;
-            if vel[1] > 0.0 && g.blocked([pos[0], pos[1] + 1.4, pos[2]], [pos[0], next[1] + 1.75, pos[2]]) {
+            let head_h = if out.crouch_slide { 1.0 } else { 1.75 };
+            if vel[1] > 0.0 && g.blocked([pos[0], pos[1] + 0.85, pos[2]], [pos[0], next[1] + head_h, pos[2]]) {
                 next[1] = pos[1];
                 vel[1] = 0.0;
             }
@@ -349,10 +431,12 @@ fn main() {
     }
     match args[0].as_str() {
         "run" => {
-            if args.len() < 2 { eprintln!("usage: wf-sim run <scene>"); std::process::exit(1); }
+            if args.len() < 2 { eprintln!("usage: wf-sim run <scene> [--trace] [--max-s N]"); std::process::exit(1); }
             let sc = LoadedScene::load(&PathBuf::from(&args[1])).unwrap_or_else(|e| { eprintln!("Ошибка: {e}"); std::process::exit(1); });
+            let trace = args.iter().any(|a| a == "--trace");
+            let max_s = args.windows(2).find(|w| w[0] == "--max-s").and_then(|w| w[1].parse::<f32>().ok()).unwrap_or(120.0);
             let tp = TuneParams::default();
-            let res = simulate(&sc, tp, PhysicsParams::default(), 120.0);
+            let res = simulate_ex(&sc, tp, PhysicsParams::default(), max_s, trace);
             println!(
                 "Сцена '{}' ({} точек): reached={} time={:.2}с dist={:.1}м avg={:.2}м/с stuck={:.2}с | BJ={} AirRoll={} Roll={} Jump={} wh={}",
                 sc.name, sc.dump.route_pts.len(), res.reached, res.duration_s, res.distance_m, res.avg_speed, res.stuck_s,
@@ -517,6 +601,226 @@ fn main() {
                 std::process::exit(1);
             }
         }
+        "bench-nav" => {
+            let mut list: Vec<(PathBuf, bool)> = Vec::new();
+            collect_scenes(&cache::pinned_dir(), true, &mut list);
+            collect_scenes(&cache::last_run_dir(), false, &mut list);
+            if list.is_empty() {
+                println!("wf-sim bench-nav: нет сохранённых сцен");
+                return;
+            }
+            let (mut a_ms_sum, mut b_ms_sum) = (0.0f64, 0.0f64);
+            let (mut a_clips_sum, mut b_clips_sum) = (0usize, 0usize);
+            let (mut a_pts_sum, mut b_pts_sum) = (0usize, 0usize);
+            let (mut a_len_sum, mut b_len_sum) = (0.0f32, 0.0f32);
+            let mut n = 0usize;
+            for (path, _) in &list {
+                let Ok(sc) = LoadedScene::load(path) else { continue };
+                let start = sc.dump.player;
+                let goal = sc.dump.stop.or_else(|| sc.dump.route_pts.last().copied()).unwrap_or(start);
+                let (Some(st), Some(gt)) = (sc.nav.locate(start), sc.nav.locate(goal)) else { continue };
+                let hpa = wf_nav::hpa::HpaGraph::build(&sc.nav, &[]);
+                let iters = 10u32;
+
+                // Baseline A*: search_avoiding_portal_ex + optimize_path_avoiding
+                let t_a = std::time::Instant::now();
+                let mut a_path = None;
+                for _ in 0..iters {
+                    let s = sc.nav.search_avoiding_portal_ex(st, start, &[], 0.0, 0.0, None, None, None, Some((gt, goal)));
+                    if let Some((_, end)) = sc.nav.cost(&s, gt, goal) {
+                        let raw = sc.nav.path_raw(&s, end, goal);
+                        a_path = Some(sc.nav.optimize_path_avoiding(&raw, sc.geom.as_ref(), None, &[], 0.0).0);
+                    }
+                }
+                let a_ms = t_a.elapsed().as_secs_f64() * 1000.0 / iters as f64;
+
+                // Three-tier: HPA* + Lazy Theta*
+                let t_b = std::time::Instant::now();
+                let mut b_path = None;
+                for _ in 0..iters {
+                    b_path = wf_nav::plan_three_tier(
+                        &sc.nav, Some(&hpa), sc.geom.as_ref(), None,
+                        st, start, gt, goal, &[], 0.0, 0.0, None, None,
+                    );
+                }
+                let b_ms = t_b.elapsed().as_secs_f64() * 1000.0 / iters as f64;
+
+                if let (Some(ap), Some(bp)) = (a_path, b_path) {
+                    let ac = sc.geom.as_ref().map_or(0, |g| nav::Nav::audit_corridor_clips_ex(g, &ap.pts, &ap.jumps, sc.nav.exempt_boxes()).len());
+                    let bc = sc.geom.as_ref().map_or(0, |g| nav::Nav::audit_corridor_clips_ex(g, &bp.pts, &bp.jumps, sc.nav.exempt_boxes()).len());
+                    let al = ap.length();
+                    let bl = bp.length();
+                    println!(
+                        "  {:28} | A*: {:5.2}ms pts={:2} len={:5.1}m clips={} | HPA+Theta*: {:5.2}ms pts={:2} len={:5.1}m clips={}",
+                        sc.name, a_ms, ap.pts.len(), al, ac, b_ms, bp.pts.len(), bl, bc
+                    );
+                    a_ms_sum += a_ms; b_ms_sum += b_ms;
+                    a_clips_sum += ac; b_clips_sum += bc;
+                    a_pts_sum += ap.pts.len(); b_pts_sum += bp.pts.len();
+                    a_len_sum += al; b_len_sum += bl;
+                    n += 1;
+                }
+            }
+            if n > 0 {
+                println!(
+                    "Итого bench-nav ({n} сцен): A* avg={:.2}ms pts={a_pts_sum} len={a_len_sum:.1}m clips={a_clips_sum} | HPA*+LazyTheta* avg={:.2}ms pts={b_pts_sum} len={b_len_sum:.1}m clips={b_clips_sum}",
+                    a_ms_sum / n as f64, b_ms_sum / n as f64
+                );
+            }
+        }
+        "inspect-point" => {
+            if args.len() < 5 {
+                eprintln!("использование: wf-sim inspect-point <scene> <x> <y> <z>");
+                return;
+            }
+            let target = &args[1];
+            let p = [
+                args[2].parse::<f32>().unwrap_or(0.0),
+                args[3].parse::<f32>().unwrap_or(0.0),
+                args[4].parse::<f32>().unwrap_or(0.0),
+            ];
+            let mut list = Vec::new();
+            collect_scenes(&cache::pinned_dir(), true, &mut list);
+            collect_scenes(&cache::last_run_dir(), false, &mut list);
+            if let Some((path, _)) = list.iter().find(|(p, _)| p.to_string_lossy().contains(target)) {
+                let sc = LoadedScene::load(path).expect("load scene");
+                if let Some(ref g) = sc.geom {
+                    if args[2] == "stats" {
+                        let mut hist = std::collections::BTreeMap::<(u8, String), usize>::new();
+                        for info in g.infos() {
+                            *hist.entry((info.flags, format!("{:?}", info.kind))).or_default() += 1;
+                        }
+                        println!("flags/kind histogram in {} ({} shapes):", sc.name, g.shapes());
+                        for ((f, k), c) in hist {
+                            println!("  flags={f:#04x} kind={k:12} count={c}");
+                        }
+                        return;
+                    }
+                    let hits = g.shapes_near(p, 0.6);
+                    println!("shapes_near({p:?}, r=0.6) in {}: {} hits", sc.name, hits.len());
+                    for (info, lo, hi, dist) in hits.iter().take(15) {
+                        println!(
+                            "  d={dist:.3}m kind={:?} flags={:#04x} q0={:#010x} ext=({:.1},{:.1},{:.1}) lo=({:.1},{:.1},{:.1}) hi=({:.1},{:.1},{:.1})",
+                            info.kind, info.flags, info.query[0],
+                            hi[0]-lo[0], hi[1]-lo[1], hi[2]-lo[2],
+                            lo[0], lo[1], lo[2], hi[0], hi[1], hi[2]
+                        );
+                    }
+                }
+            } else {
+                eprintln!("сцена '{target}' не найдена");
+            }
+        }
+        "diagnose-route" => {
+            let target = args.get(1).map(String::as_str).unwrap_or("hallway_zigzag");
+            let mut list = Vec::new();
+            collect_scenes(&cache::pinned_dir(), true, &mut list);
+            collect_scenes(&cache::last_run_dir(), false, &mut list);
+            let Some((path, _)) = list.iter().find(|(p, _)| p.to_string_lossy().contains(target)) else {
+                eprintln!("сцена '{target}' не найдена");
+                return;
+            };
+            let sc = LoadedScene::load(path).expect("load scene");
+            let start = sc.dump.player;
+            let goal = sc.dump.stop.or_else(|| sc.dump.route_pts.last().copied()).unwrap_or(start);
+            let (Some(st), Some(gt)) = (sc.nav.locate(start), sc.nav.locate(goal)) else {
+                eprintln!("start/goal off-mesh");
+                return;
+            };
+            let s = sc.nav.search_avoiding_portal_ex(st, start, &[], 0.0, 0.0, None, None, None, Some((gt, goal)));
+            let Some((_, end)) = sc.nav.cost(&s, gt, goal) else {
+                eprintln!("no path");
+                return;
+            };
+            let raw = sc.nav.path_raw(&s, end, goal);
+            let raw_jumps = raw.jumps.iter().filter(|&&j| j).count();
+            let (opt, clip) = sc.nav.optimize_path_avoiding(&raw, sc.geom.as_ref(), None, &[], 0.0);
+            let opt_jumps = opt.jumps.iter().filter(|&&j| j).count();
+            let mut len_buckets = [0usize; 5]; // <1, 1..3, 3..6, 6..12, >=12
+            let mut flat_fail = 0usize;
+            let mut walk_fail = 0usize;
+            let mut sweep45_fail = 0usize;
+            let mut sweep36_fail = 0usize;
+            let mut clear_kept = 0usize;
+            let mut sharp_turn = 0usize;
+            let mut gentle_kept = 0usize;
+            for i in 0..opt.pts.len().saturating_sub(1) {
+                let d = (opt.pts[i + 1][0] - opt.pts[i][0]).hypot(opt.pts[i + 1][2] - opt.pts[i][2]);
+                let b = if d < 1.0 { 0 } else if d < 3.0 { 1 } else if d < 6.0 { 2 } else if d < 12.0 { 3 } else { 4 };
+                len_buckets[b] += 1;
+            }
+            for i in 1..opt.pts.len().saturating_sub(1) {
+                if opt.jumps[i - 1] || opt.jumps[i] { continue; }
+                let (a, b, c) = (opt.pts[i - 1], opt.pts[i], opt.pts[i + 1]);
+                let v1 = [b[0] - a[0], b[2] - a[2]];
+                let v2 = [c[0] - b[0], c[2] - b[2]];
+                let l1 = v1[0].hypot(v1[1]);
+                let l2 = v2[0].hypot(v2[1]);
+                let cos = if l1 > 1e-3 && l2 > 1e-3 { ((v1[0] * v2[0] + v1[1] * v2[1]) / (l1 * l2)).clamp(-1.0, 1.0) } else { 1.0 };
+                if cos < 0.82 { sharp_turn += 1; } else { gentle_kept += 1; }
+                let t = if l1 + l2 > 1e-3 { l1 / (l1 + l2) } else { 0.5 };
+                let flat_ok = (b[1] - (a[1] + (c[1] - a[1]) * t)).abs() <= 0.50;
+                if !flat_ok { flat_fail += 1; continue; }
+                if !sc.nav.walkable(a, c) { walk_fail += 1; continue; }
+                if let Some(ref g) = sc.geom {
+                    if g.corridor_sweep(a, c, 0.45).is_some() {
+                        sweep45_fail += 1;
+                        if g.corridor_sweep(a, c, 0.36).is_some() { sweep36_fail += 1; }
+                        continue;
+                    }
+                }
+                clear_kept += 1;
+            }
+            println!(
+                "diagnose-route '{}': raw_pts={} (jumps={}) -> opt_pts={} (jumps={}) len={:.1}m clip={:?}",
+                sc.name, raw.pts.len(), raw_jumps, opt.pts.len(), opt_jumps, opt.length(), clip.is_some()
+            );
+            let raw_no_ground = raw.pts.iter().filter(|p| sc.nav.ground(p[0], p[2], p[1]).is_none_or(|g| (g - p[1]).abs() > 1.0)).count();
+            let opt_no_ground = opt.pts.iter().filter(|p| sc.nav.ground(p[0], p[2], p[1]).is_none_or(|g| (g - p[1]).abs() > 1.0)).count();
+            println!("  ground_coverage: raw_missing_ground={raw_no_ground}/{} | opt_missing_ground={opt_no_ground}/{} | tris={}",
+                raw.pts.len(), opt.pts.len(), sc.nav.tri_count());
+            println!(
+                "  seg_len_buckets: <1m={} | 1..3m={} | 3..6m={} | 6..12m={} | >=12m={}",
+                len_buckets[0], len_buckets[1], len_buckets[2], len_buckets[3], len_buckets[4]
+            );
+            println!(
+                "  kept_corners (angle>35°={} <=35°={}): flat_y_fail={} walkable_fail={} sweep45_fail={} (sweep36_fail={}) clear_but_kept={}",
+                sharp_turn, gentle_kept, flat_fail, walk_fail, sweep45_fail, sweep36_fail, clear_kept
+            );
+            // Print first 20 short non-jump vertices with angle & failure reason for deep inspection.
+            let mut shown = 0;
+            for i in 1..opt.pts.len().saturating_sub(1) {
+                if opt.jumps[i - 1] || opt.jumps[i] { continue; }
+                let (a, b, c) = (opt.pts[i - 1], opt.pts[i], opt.pts[i + 1]);
+                let l1 = (b[0] - a[0]).hypot(b[2] - a[2]);
+                let l2 = (c[0] - b[0]).hypot(c[2] - b[2]);
+                if l1 > 4.0 && l2 > 4.0 { continue; }
+                let ang = if l1 > 1e-3 && l2 > 1e-3 {
+                    (((b[0] - a[0]) * (c[0] - b[0]) + (b[2] - a[2]) * (c[2] - b[2])) / (l1 * l2)).clamp(-1.0, 1.0).acos().to_degrees()
+                } else { 0.0 };
+                let t = if l1 + l2 > 1e-3 { l1 / (l1 + l2) } else { 0.5 };
+                let dy = (b[1] - (a[1] + (c[1] - a[1]) * t)).abs();
+                let walk_ok = sc.nav.walkable(a, c);
+                let s45 = sc.geom.as_ref().and_then(|g| g.corridor_sweep(a, c, 0.45));
+                let s36 = sc.geom.as_ref().and_then(|g| g.corridor_sweep(a, c, 0.36));
+                println!(
+                    "    pt#{i:3} ({:.1},{:.1},{:.1}) l1={:.1} l2={:.1} ang={:4.0}° dy={:.2} walk={} s45={:?} s36={:?}",
+                    b[0], b[1], b[2], l1, l2, ang, dy, walk_ok, s45.map(|u| (u * 100.0).round() / 100.0), s36.map(|u| (u * 100.0).round() / 100.0)
+                );
+                if shown == 3 || shown == 14 {
+                    let ga = sc.nav.ground(a[0], a[2], a[1]);
+                    let gb = sc.nav.ground(b[0], b[2], b[1]);
+                    let gc = sc.nav.ground(c[0], c[2], c[1]);
+                    let pa = sc.geom.as_ref().and_then(|g| g.raycast([a[0], a[1] + 0.8, a[2]], [a[0], a[1] - 1.2, a[2]]).map(|u| a[1] + 0.8 - u * 2.0));
+                    let pb = sc.geom.as_ref().and_then(|g| g.raycast([b[0], b[1] + 0.8, b[2]], [b[0], b[1] - 1.2, b[2]]).map(|u| b[1] + 0.8 - u * 2.0));
+                    let pc = sc.geom.as_ref().and_then(|g| g.raycast([c[0], c[1] + 0.8, c[2]], [c[0], c[1] - 1.2, c[2]]).map(|u| c[1] + 0.8 - u * 2.0));
+                    println!("      DETAIL a_y={:.2} nav={:?} physx={:?} | b_y={:.2} nav={:?} physx={:?} | c_y={:.2} nav={:?} physx={:?}",
+                        a[1], ga, pa, b[1], gb, pb, c[1], gc, pc);
+                }
+                shown += 1;
+                if shown >= 20 { break; }
+            }
+        }
         other => eprintln!("неизвестная команда wf-sim: {other}"),
     }
 }
@@ -580,9 +884,8 @@ mod tests {
         let g_tri = nav.locate(goal).unwrap();
         let search = nav.search(s_tri, start);
         let (_, end_n) = nav.cost(&search, g_tri, goal).unwrap();
-        let mut path = nav.path(&search, end_n, goal);
-        nav.smooth_geom(&mut path, Some(&geom));
-        nav.simplify_with_clearance(&mut path, Some(&geom), None, 5.5);
+        let raw = nav.path_raw(&search, end_n, goal);
+        let (path, _) = nav.optimize_path(&raw, Some(&geom), None);
 
         let dump = SceneDump {
             name: "synthetic_corner_popup".into(),
@@ -696,8 +999,7 @@ mod tests {
         let exit2 = [2.0, 5.0, 2.5];
         let s2 = nav.search_avoiding_portal(nav.locate(start2).unwrap(), start2, &[], 0.0, 0.0, Some(exit2[1]), None);
         let (_, e2) = nav.cost(&s2, nav.locate(exit2).unwrap(), exit2).unwrap();
-        let mut p2 = nav.path(&s2, e2, exit2);
-        nav.smooth_geom(&mut p2, None);
+        let p2 = nav.path(&s2, e2, exit2);
         let dump2 = SceneDump {
             name: "synthetic_two_floor_same".into(),
             tile_id: None, incident_kind: None, ts_ms: 0,
@@ -717,8 +1019,7 @@ mod tests {
         let exit1 = [3.0, 0.0, 8.5];
         let s1 = nav.search_avoiding_portal(nav.locate(start_l).unwrap(), start_l, &[], 0.0, 0.0, Some(exit1[1]), None);
         let (_, e1) = nav.cost(&s1, nav.locate(exit1).unwrap(), exit1).unwrap();
-        let mut p1 = nav.path(&s1, e1, exit1);
-        nav.smooth_geom(&mut p1, None);
+        let p1 = nav.path(&s1, e1, exit1);
         let dump1 = SceneDump {
             name: "synthetic_two_floor_drop".into(),
             tile_id: None, incident_kind: None, ts_ms: 0,
@@ -749,8 +1050,8 @@ mod tests {
         let goal = [3.0, 0.0, 8.3];
         let s = nav.search_avoiding_portal(nav.locate(start).unwrap(), start, &[], 0.0, 0.0, Some(goal[1]), None);
         let (_, end) = nav.cost(&s, nav.locate(goal).unwrap(), goal).expect("air-bridge path on 1 floor");
-        let mut path = nav.path(&s, end, goal);
-        nav.smooth_geom(&mut path, Some(&floor_slab));
+        let raw = nav.path_raw(&s, end, goal);
+        let (path, _) = nav.optimize_path(&raw, Some(&floor_slab), None);
         assert!(path.pts.iter().all(|q| q[1] < 2.5), "path must stay on 1 floor: {:?}", path.pts);
         let dump = SceneDump {
             name: "synthetic_broken_1f_air_bridge".into(),
@@ -765,5 +1066,30 @@ mod tests {
         assert!(res.reached, "must fly straight across broken 1st floor via air-bridge: {res:?}");
         assert_eq!(res.counters.wall_hits, 0);
         assert!(res.max_cam_accel <= 75.0, "bounded cam accel: {}", res.max_cam_accel);
+    }
+
+    #[test]
+    fn sim_e2e_crouch_slides_under_low_lintel_corridor() {
+        let floor = grid_room(-2.0, 0.0, 4, 16, 0.0);
+        // Low lintel ceiling at y=1.35 across z=5..9: requires CrouchSlide to pass smoothly without wall_hits.
+        let lintel = Geometry::from_tris(vec![
+            [[-2.0, 1.35, 5.0], [2.0, 1.35, 5.0], [2.0, 1.35, 9.0]],
+            [[-2.0, 1.35, 5.0], [2.0, 1.35, 9.0], [-2.0, 1.35, 9.0]],
+        ]);
+        let nav = Nav::build_linked_geom(&[floor], &[], Some(&lintel));
+        let start = [0.0, 0.0, 1.0];
+        let goal = [0.0, 0.0, 14.5];
+        let dump = SceneDump {
+            name: "synthetic_low_lintel".into(),
+            tile_id: None, incident_kind: None, ts_ms: 0,
+            player: start, matrix: [0.0; 16], phase: "Эвакуация".into(),
+            nav: nav.export_snap(), collision: Some(lintel.export_snap()), view: None,
+            route_pts: vec![start, goal], route_jumps: vec![false], stop: Some(goal),
+            trace_samples: vec![], dynamic_obstacles: vec![], interactive_barriers: vec![],
+        };
+        let sc = LoadedScene { name: dump.name.clone(), nav, geom: Some(lintel), dump };
+        let res = simulate(&sc, TuneParams::default(), PhysicsParams::default(), 8.0);
+        assert!(res.reached, "must slide under low lintel and reach goal: {res:?}");
+        assert_eq!(res.counters.wall_hits, 0, "low lintel slide must have zero wall hits: {res:?}");
     }
 }

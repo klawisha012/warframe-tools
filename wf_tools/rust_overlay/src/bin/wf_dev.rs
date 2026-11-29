@@ -25,7 +25,7 @@ fn usage() {
            map [--radius 35] [--size 512] [--north] [--clearance]  2D-рентген PNG (+ динамика, порталы, опц. Clearance Field)\n\
            trace start [--keep] | stop | report | summary | events [--kind K] [--limit N] | samples [--event ID] [--window S] [--limit N] | strip [--event ID]\n\
            tune get | set key=val [key=val...] | reset | list | save <NAME> | load <NAME>\n\
-           ctrl [--walk on|off] [--parkour on|off] [--sprint on|off] [--aim on|off] [--autofire on|off] [--radar on|off]\n\
+           ctrl [--walk on|off] [--parkour on|off] [--sprint on|off] [--aim on|off] [--autofire on|off] [--primary on|off] [--secondary on|off] [--melee on|off] [--radar on|off]\n\
                 [--scenario auto|capture|exterminate|off] [--clear-avoid] [--clear-visited]\n\
            input key <K> [--hold MS] | click <nx> <ny> [--right] [--double] | move <nx> <ny> | type <TEXT>\n\
            mission list | save <NAME> <STEP...> | launch <NAME> [--wait SEC] | abort [--timeout SEC] | restart <NAME> [--wait SEC] | wait [--timeout SEC]\n\
@@ -133,8 +133,8 @@ fn print_report(r: &TraceReport) {
     );
     let c = &r.counters;
     println!(
-        "Паркур: BJ={} · DJ={} · AirRoll={} · Roll={} · AirRedirect={} · Jump={} | Инциденты: wall_hits={} · stuck={} · backtracks={} · route_refreshes={}",
-        c.bullet_jumps, c.double_jumps, c.air_rolls, c.ground_rolls, c.air_redirects, c.jumps,
+        "Паркур: BJ={} · DJ={} · AirRoll={} · Roll={} · AirRedirect={} · Jump={} · Buff={} · Sling={} | Инциденты: wall_hits={} · stuck={} · backtracks={} · route_refreshes={}",
+        c.bullet_jumps, c.double_jumps, c.air_rolls, c.ground_rolls, c.air_redirects, c.jumps, c.speed_buffs, c.void_slings,
         c.wall_hits, c.stuck_events, c.backtracks, c.route_refreshes
     );
     let tl = &r.time_loss;
@@ -419,6 +419,15 @@ fn run_cmd(port: u16, json_mode: bool, args: &[String]) -> Result<(), String> {
                     if !s.bj_rejects.is_empty() { println!("  bj_reject: {}", fmt_hist(&s.bj_rejects)); }
                     if !s.aim_rejects.is_empty() { println!("  aim_reject: {}", fmt_hist(&s.aim_rejects)); }
                     if !s.actions.is_empty() { println!("  actions: {}", fmt_hist(&s.actions)); }
+                    if !s.rebuild_reasons.is_empty() { println!("  rebuilds: {}", fmt_hist(&s.rebuild_reasons)); }
+                    let b = s.speed_buckets_s;
+                    if b.iter().sum::<f32>() > 0.1 {
+                        println!("  speed_s: <4={:.1}s | 4..9={:.1}s | 9..15={:.1}s | 15..22={:.1}s | >=22={:.1}s", b[0], b[1], b[2], b[3], b[4]);
+                    }
+                    if !s.slow_breakdown.is_empty() {
+                        let sb = s.slow_breakdown.iter().take(8).map(|(k, sec)| format!("{k}={sec:.1}s")).collect::<Vec<_>>().join(", ");
+                        println!("  slow_breakdown: {sb}");
+                    }
                 }
                 "events" => {
                     let (mut kind, mut limit) = (String::new(), 30usize);
@@ -541,6 +550,9 @@ fn run_cmd(port: u16, json_mode: bool, args: &[String]) -> Result<(), String> {
                     "--sprint" if i + 1 < args.len() => { req.sprint = Some(parse_bool(&args[i + 1])?); i += 2; }
                     "--aim" if i + 1 < args.len() => { req.aim = Some(parse_bool(&args[i + 1])?); i += 2; }
                     "--autofire" if i + 1 < args.len() => { req.autofire = Some(parse_bool(&args[i + 1])?); i += 2; }
+                    "--primary" if i + 1 < args.len() => { req.allow_primary = Some(parse_bool(&args[i + 1])?); i += 2; }
+                    "--secondary" if i + 1 < args.len() => { req.allow_secondary = Some(parse_bool(&args[i + 1])?); i += 2; }
+                    "--melee" if i + 1 < args.len() => { req.allow_melee = Some(parse_bool(&args[i + 1])?); i += 2; }
                     "--radar" if i + 1 < args.len() => { req.radar = Some(parse_bool(&args[i + 1])?); i += 2; }
                     "--scenario" if i + 1 < args.len() => { req.scenario = Some(args[i + 1].clone()); i += 2; }
                     "--clear-avoid" => { req.clear_avoid = Some(true); i += 1; }
@@ -552,7 +564,12 @@ fn run_cmd(port: u16, json_mode: bool, args: &[String]) -> Result<(), String> {
             let body = check(http_call(port, "POST", "/ctrl", Some(&payload), 5))?;
             if json_mode { println!("{body}"); return Ok(()); }
             let s: StateResponse = serde_json::from_str(&body).map_err(|e| e.to_string())?;
-            println!("OK: walk={} parkour={} sprint={} aim={} autofire={} radar={} scenario={}", s.walk.on, s.walk.parkour, s.walk.sprint, s.aim_on, s.autofire_on, s.radar_on, s.scenario.mode);
+            println!(
+                "OK: walk={} parkour={} sprint={} aim={} autofire={} loadout=[P:{} S:{} M:{}] radar={} scenario={}",
+                s.walk.on, s.walk.parkour, s.walk.sprint, s.aim_on, s.autofire_on,
+                s.loadout.primary, s.loadout.secondary, s.loadout.melee,
+                s.radar_on, s.scenario.mode
+            );
         }
         "run" => {
             let mut req = RunRequest { duration_s: 15.0, auto_dump: true, ..RunRequest::default() };
@@ -568,6 +585,9 @@ fn run_cmd(port: u16, json_mode: bool, args: &[String]) -> Result<(), String> {
                     "--sprint" if i + 1 < args.len() => { req.sprint = Some(parse_bool(&args[i + 1])?); i += 2; }
                     "--aim" if i + 1 < args.len() => { req.aim = Some(parse_bool(&args[i + 1])?); i += 2; }
                     "--autofire" if i + 1 < args.len() => { req.autofire = Some(parse_bool(&args[i + 1])?); i += 2; }
+                    "--primary" if i + 1 < args.len() => { req.allow_primary = Some(parse_bool(&args[i + 1])?); i += 2; }
+                    "--secondary" if i + 1 < args.len() => { req.allow_secondary = Some(parse_bool(&args[i + 1])?); i += 2; }
+                    "--melee" if i + 1 < args.len() => { req.allow_melee = Some(parse_bool(&args[i + 1])?); i += 2; }
                     "--scenario" if i + 1 < args.len() => { req.scenario = Some(args[i + 1].clone()); i += 2; }
                     "--auto-dump" if i + 1 < args.len() => { req.auto_dump = parse_bool(&args[i + 1])?; i += 2; }
                     other => return Err(format!("неизвестный флаг run: {other}")),
@@ -657,9 +677,7 @@ fn run_cmd(port: u16, json_mode: bool, args: &[String]) -> Result<(), String> {
                     }
                     let map = load_missions(&path);
                     let steps = map.get(&name).ok_or_else(|| format!("миссия '{name}' не сохранена; используй `wf-dev mission save`"))?;
-                    for step in steps {
-                        exec_mission_step(port, step)?;
-                    }
+                    launch_steps(port, steps)?;
                     if wait_s > 0 {
                         let st = wait_mission_loaded(port, wait_s)?;
                         if json_mode { println!("{}", serde_json::to_string(&st).unwrap()); return Ok(()); }
@@ -688,7 +706,7 @@ fn run_cmd(port: u16, json_mode: bool, args: &[String]) -> Result<(), String> {
                     let _ = abort_to_orbiter(port, 40)?;
                     let map = load_missions(&path);
                     let steps = map.get(&name).ok_or_else(|| format!("миссия '{name}' не сохранена"))?;
-                    for step in steps { exec_mission_step(port, step)?; }
+                    launch_steps(port, steps)?;
                     let st = wait_mission_loaded(port, wait_s)?;
                     if json_mode { println!("{}", serde_json::to_string(&st).unwrap()); return Ok(()); }
                     println!("Миссия '{name}' перезапущена: nav={} objectives={} enemies={} phase='{}'", st.counts.nav_tris, st.counts.objectives, st.counts.enemies, st.scenario.phase);
@@ -877,8 +895,12 @@ fn run_cmd(port: u16, json_mode: bool, args: &[String]) -> Result<(), String> {
                 sprint: Some(true),
                 aim: Some(true),
                 autofire: Some(true),
+                allow_primary: None,
+                allow_secondary: None,
+                allow_melee: None,
                 scenario: None,
                 auto_dump: true,
+                require_mission_success: true,
             };
             let mut i = 2;
             while i < args.len() {
@@ -889,6 +911,9 @@ fn run_cmd(port: u16, json_mode: bool, args: &[String]) -> Result<(), String> {
                     "--sprint" if i + 1 < args.len() => { req.sprint = Some(parse_bool(&args[i + 1])?); i += 2; }
                     "--aim" if i + 1 < args.len() => { req.aim = Some(parse_bool(&args[i + 1])?); i += 2; }
                     "--autofire" if i + 1 < args.len() => { req.autofire = Some(parse_bool(&args[i + 1])?); i += 2; }
+                    "--primary" if i + 1 < args.len() => { req.allow_primary = Some(parse_bool(&args[i + 1])?); i += 2; }
+                    "--secondary" if i + 1 < args.len() => { req.allow_secondary = Some(parse_bool(&args[i + 1])?); i += 2; }
+                    "--melee" if i + 1 < args.len() => { req.allow_melee = Some(parse_bool(&args[i + 1])?); i += 2; }
                     "--scenario" if i + 1 < args.len() => { req.scenario = Some(args[i + 1].clone()); i += 2; }
                     other => return Err(format!("неизвестный флаг bench: {other}")),
                 }
@@ -900,8 +925,16 @@ fn run_cmd(port: u16, json_mode: bool, args: &[String]) -> Result<(), String> {
             let mut results: Vec<RunResponse> = Vec::new();
             for r_idx in 1..=runs {
                 let _ = abort_to_orbiter(port, 45)?;
-                for step in &steps { exec_mission_step(port, step)?; }
-                let _ = wait_mission_loaded(port, 60)?;
+                launch_steps(port, &steps)?;
+                if let Err(first_error) = wait_mission_loaded(port, 60) {
+                    // A return to the Orbiter can consume input while the HUD is still initializing.
+                    // Retry only when a fresh snapshot confirms that there is no active mission.
+                    wait_orbiter(port, 5).map_err(|_| first_error)?;
+                    if !json_mode { eprintln!("Орбитер открыт, повторяем запуск '{name}'"); }
+                    launch_steps(port, &steps)?;
+                    wait_mission_loaded(port, 60)?;
+                }
+                wait_player_control(port);
                 let payload = serde_json::to_string(&req).unwrap();
                 let timeout = (req.duration_s.ceil() as u64).saturating_add(15);
                 let body = check(http_call(port, "POST", "/run", Some(&payload), timeout))?;
@@ -909,9 +942,26 @@ fn run_cmd(port: u16, json_mode: bool, args: &[String]) -> Result<(), String> {
                 append_run_log(&runs_log_file(), &name, &res);
                 if !json_mode {
                     println!("=== Bench {name} #{r_idx}/{runs}: {} ({:.1}с, {:.1}м, {:.1}м/с, wh={}, bt={}) ===",
-                        res.stop_reason, res.report.duration_s, res.report.distance_m, res.report.avg_speed,
+                        res.stop_reason, run_elapsed(&res), res.report.distance_m, res.report.avg_speed,
                         res.report.counters.wall_hits, res.report.counters.backtracks);
+                    if let Some(s) = res.gameplay_s { println!("Управление → эвакуация: {s:.2} с"); }
                     print_report(&res.report);
+                    if let Ok((200, sbody)) = http_call(port, "GET", "/trace/summary", None, 5) {
+                        if let Ok(sum) = serde_json::from_str::<TraceSummaryResponse>(&sbody) {
+                            let b = sum.speed_buckets_s;
+                            if b.iter().sum::<f32>() > 0.1 {
+                                println!("  speed_s: <4={:.1}s | 4..9={:.1}s | 9..15={:.1}s | 15..22={:.1}s | >=22={:.1}s", b[0], b[1], b[2], b[3], b[4]);
+                            }
+                            if !sum.slow_breakdown.is_empty() {
+                                let sb = sum.slow_breakdown.iter().take(6).map(|(k, sec)| format!("{k}={sec:.1}s")).collect::<Vec<_>>().join(", ");
+                                println!("  slow_breakdown: {sb}");
+                            }
+                            if !sum.bj_rejects.is_empty() {
+                                let br = sum.bj_rejects.iter().take(5).map(|(k, cnt)| format!("{k}={cnt}")).collect::<Vec<_>>().join(", ");
+                                println!("  bj_reject: {br}");
+                            }
+                        }
+                    }
                 }
                 results.push(res);
             }
@@ -919,7 +969,12 @@ fn run_cmd(port: u16, json_mode: bool, args: &[String]) -> Result<(), String> {
                 println!("{}", serde_json::to_string(&results).unwrap());
                 return Ok(());
             }
-            let completes: Vec<f32> = results.iter().filter(|r| r.stop_reason == "mission_complete").map(|r| r.report.duration_s).collect();
+            let completes: Vec<f32> = results.iter().filter(|r| r.stop_reason == "mission_complete").map(run_elapsed).collect();
+            let gameplay: Vec<f64> = results.iter().filter(|r| r.stop_reason == "mission_complete")
+                .filter_map(|r| r.gameplay_s).collect();
+            println!("От управления до эвакуации: <70 с {}/{runs}, <60 с {}/{runs}, измерено {}",
+                gameplay.iter().filter(|&&s| s < 70.0).count(),
+                gameplay.iter().filter(|&&s| s < 60.0).count(), gameplay.len());
             let cur_best = completes.iter().copied().fold(f32::INFINITY, f32::min);
             println!(
                 "\nИтого bench '{name}': завершено {}/{runs} · лучшее={:.1}с · пред.лучшее={:?}",
@@ -986,6 +1041,36 @@ fn save_missions(path: &std::path::Path, map: &std::collections::BTreeMap<String
     std::fs::write(path, text).map_err(|e| format!("write {}: {e}", path.display()))
 }
 
+fn launch_steps(port: u16, steps: &[String]) -> Result<(), String> {
+    check(http_call(port, "POST", "/mission/arm", Some("{}"), 5))?;
+    for step in steps { exec_mission_step(port, step)?; }
+    Ok(())
+}
+
+// Allow manual or other mission types with different intro assets to run without a log-derived time.
+fn wait_player_control(port: u16) {
+    let deadline = std::time::Instant::now() + Duration::from_secs(9);
+    while std::time::Instant::now() < deadline {
+        if check(http_call(port, "GET", "/mission/ready", None, 2)).is_ok_and(|body| body == "true") {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(55));
+    }
+}
+
+fn post_input_retry(port: u16, payload: &str, timeout_s: u64) -> Result<String, String> {
+    let deadline = std::time::Instant::now() + Duration::from_secs(6);
+    loop {
+        match http_call(port, "POST", "/input", Some(payload), timeout_s) {
+            Ok((code, body)) if (200..300).contains(&code) => return Ok(body),
+            Ok((400, body)) if body.contains("нет активного снимка игры") && std::time::Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(250));
+            }
+            other => return check(other),
+        }
+    }
+}
+
 fn exec_mission_step(port: u16, step: &str) -> Result<(), String> {
     let (op, arg) = step.split_once(':').ok_or_else(|| format!("некорректный шаг '{step}' (ожидалось op:arg)"))?;
     match op {
@@ -995,23 +1080,23 @@ fn exec_mission_step(port: u16, step: &str) -> Result<(), String> {
         }
         "key" => {
             let req = InputRequest::Key { key: arg.to_owned(), hold_ms: 55 };
-            check(http_call(port, "POST", "/input", Some(&serde_json::to_string(&req).unwrap()), 10))?;
+            post_input_retry(port, &serde_json::to_string(&req).unwrap(), 10)?;
         }
         "click" | "dclick" | "rclick" => {
             let (xs, ys) = arg.split_once(',').ok_or_else(|| format!("click nx,ny: '{arg}'"))?;
             let (nx, ny) = (xs.parse::<f32>().map_err(|_| "nx")?, ys.parse::<f32>().map_err(|_| "ny")?);
             let req = InputRequest::Click { nx, ny, right: op == "rclick", double: op == "dclick" };
-            check(http_call(port, "POST", "/input", Some(&serde_json::to_string(&req).unwrap()), 10))?;
+            post_input_retry(port, &serde_json::to_string(&req).unwrap(), 10)?;
         }
         "move" => {
             let (xs, ys) = arg.split_once(',').ok_or_else(|| format!("move nx,ny: '{arg}'"))?;
             let (nx, ny) = (xs.parse::<f32>().map_err(|_| "nx")?, ys.parse::<f32>().map_err(|_| "ny")?);
             let req = InputRequest::Move { nx, ny };
-            check(http_call(port, "POST", "/input", Some(&serde_json::to_string(&req).unwrap()), 10))?;
+            post_input_retry(port, &serde_json::to_string(&req).unwrap(), 10)?;
         }
         "type" => {
             let req = InputRequest::Type { text: arg.to_owned() };
-            check(http_call(port, "POST", "/input", Some(&serde_json::to_string(&req).unwrap()), 10))?;
+            post_input_retry(port, &serde_json::to_string(&req).unwrap(), 10)?;
         }
         _ => return Err(format!("неизвестный шаг миссии: '{step}'")),
     }
@@ -1045,6 +1130,10 @@ fn best_logged_duration(path: &std::path::Path, mission: &str) -> Option<f32> {
         .fold(None, |acc, d| Some(acc.map_or(d, |b: f32| b.min(d))))
 }
 
+fn run_elapsed(res: &RunResponse) -> f32 {
+    if res.elapsed_s > 0.0 { res.elapsed_s as f32 } else { res.report.duration_s }
+}
+
 fn append_run_log(path: &std::path::Path, mission: &str, res: &RunResponse) {
     let ts_ms = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -1053,7 +1142,10 @@ fn append_run_log(path: &std::path::Path, mission: &str, res: &RunResponse) {
         "ts_ms": ts_ms,
         "mission": mission,
         "stop_reason": res.stop_reason,
-        "duration_s": res.report.duration_s,
+        "duration_s": run_elapsed(res),
+        "trace_duration_s": res.report.duration_s,
+        "gameplay_s": res.gameplay_s,
+        "elapsed_s": res.elapsed_s,
         "distance_m": res.report.distance_m,
         "avg_speed": res.report.avg_speed,
         "wall_hits": res.report.counters.wall_hits,
@@ -1073,7 +1165,7 @@ fn wait_orbiter(port: u16, timeout_s: u64) -> Result<StateResponse, String> {
     while std::time::Instant::now() < deadline {
         if let Ok(body) = check(http_call(port, "GET", "/state", None, 5)) {
             if let Ok(st) = serde_json::from_str::<StateResponse>(&body) {
-                if st.attached && st.counts.nav_tris > 100 && st.counts.nav_tris <= 750 && st.counts.enemies == 0 {
+                if st.attached && st.counts.nav_tris > 100 && st.counts.nav_tris <= 750 && st.counts.objectives == 0 && st.counts.exits == 0 && st.counts.enemies <= 2 {
                     return Ok(st);
                 }
             }
@@ -1084,20 +1176,32 @@ fn wait_orbiter(port: u16, timeout_s: u64) -> Result<StateResponse, String> {
 }
 
 fn abort_to_orbiter(port: u16, timeout_s: u64) -> Result<StateResponse, String> {
-    if let Ok(body) = check(http_call(port, "GET", "/state", None, 5)) {
-        if let Ok(st) = serde_json::from_str::<StateResponse>(&body) {
-            if st.attached && st.counts.nav_tris > 100 && st.counts.nav_tris <= 750 && st.counts.enemies == 0 {
-                let _ = exec_mission_step(port, "click:0.920,0.935");
-                std::thread::sleep(Duration::from_millis(700));
-                return Ok(st);
+    let probe_deadline = std::time::Instant::now() + Duration::from_secs(4);
+    let initial_state = loop {
+        if let Ok(body) = check(http_call(port, "GET", "/state", None, 5)) {
+            if let Ok(st) = serde_json::from_str::<StateResponse>(&body) {
+                if st.attached {
+                    break Some(st);
+                }
             }
-            if st.attached && st.counts.nav_tris > 800 {
-                exec_mission_step(port, "key:esc")?;
-                std::thread::sleep(Duration::from_millis(600));
-                exec_mission_step(port, "click:0.17,0.80")?;
-                std::thread::sleep(Duration::from_millis(500));
-                exec_mission_step(port, "key:enter")?;
-            }
+        }
+        if std::time::Instant::now() >= probe_deadline {
+            break None;
+        }
+        std::thread::sleep(Duration::from_millis(250));
+    };
+    if let Some(st) = initial_state {
+        if st.counts.nav_tris > 100 && st.counts.nav_tris <= 750 && st.counts.objectives == 0 && st.counts.exits == 0 && st.counts.enemies <= 2 {
+            let _ = exec_mission_step(port, "click:0.920,0.935");
+            std::thread::sleep(Duration::from_millis(700));
+            return Ok(st);
+        }
+        if st.counts.nav_tris > 800 {
+            exec_mission_step(port, "key:esc")?;
+            std::thread::sleep(Duration::from_millis(600));
+            exec_mission_step(port, "click:0.17,0.80")?;
+            std::thread::sleep(Duration::from_millis(500));
+            exec_mission_step(port, "key:enter")?;
         }
     }
     let first_wait = (timeout_s / 2).max(12);

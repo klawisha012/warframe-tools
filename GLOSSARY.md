@@ -2,6 +2,10 @@
 
 Domain language for location sensing, 3D pathfinding, and Warframe movement automation.
 
+## Mission timing
+
+**Gameplay time** covers the interval from regaining control after landing to the start of the extraction cinematic in a successfully completed mission. It includes pursuit, interaction with the capture target, and travel to extraction.
+
 ## World Model
 
 **Tile**:
@@ -42,8 +46,12 @@ _Avoid_: Kill volume, void hole, reset trap
 
 ## Traversal & Control
 
+**Off-Mesh Link**:
+Any non-walking traversal connection between two walkable surfaces—including a **Parkour Link**, teleport, elevator, or **Interactive Barrier** passage—that cannot be shortcut by straight-line walking.
+_Avoid_: Special edge, jump connection, link hack
+
 **Parkour Link**:
-A synthetic 3D traversal edge connecting two walkable surfaces via a Warframe maneuver (drop-down, balcony climb, window pass-through, or pit escape) where no standard walking edge exists.
+A synthetic 3D **Off-Mesh Link** connecting two walkable surfaces via a Warframe maneuver (drop-down, balcony climb, window pass-through, or pit escape) where no standard walking edge exists.
 _Avoid_: Jump edge, drop link, shortcut
 
 **Traversal Portal**:
@@ -99,3 +107,25 @@ _Avoid_: Tail path, target suffix
 **Corridor Integrity Guard**:
 The publication invariant verifying that every walking segment of a route passes 3D standing-capsule clearance against Static World Collision before the route is handed to Movement Core or drawn on the minimap.
 _Avoid_: Wall check, visibility filter
+
+**Hierarchical Pathfinding (HPA*)**:
+Two-level macro routing over a **Tile** cluster graph connected by **Tile Portals**, producing a room-level corridor before local refinement.
+_Avoid_: Macro graph, room A*, cluster cache
+
+**Any-Angle Path (Lazy Theta*)**:
+A continuous-heading surface route whose segments connect non-adjacent walkable points whenever line-of-sight clearance holds, stopping at **Off-Mesh Link** boundaries.
+_Avoid_: Smoothed A*, string-pulled path, raw theta
+
+**Flow Field**:
+A local 3D steering and cost-to-go vector field over a **Tile** or bounded neighborhood combining navigation distance with **Clearance Field** wall repulsion for constant-time direction queries.
+_Avoid_: Potential field, heat map, steering grid
+
+## Combat & Loadout
+
+**Weapon Slot**:
+One of the Warframe's three discrete weapon slots read from game state—Primary, Secondary, or Melee—determining which weapon profile and input action apply.
+_Avoid_: Gun type, hand slot, equip index
+
+**Loadout Policy**:
+The user-configured set of allowed Weapon Slots and weapon presets governing which weapons the bot may fire, auto-swap to, or melee with in combat, with an emergency fallback when all allowed firearms are completely out of ammo and an explicit carve-out for breaking Interactive Barriers (`DestructibleGrate`) on the route.
+_Avoid_: Weapon filter, slot lock, gear config

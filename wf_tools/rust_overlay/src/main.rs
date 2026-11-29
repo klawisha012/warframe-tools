@@ -20,6 +20,10 @@ mod dev_api;
 mod scene;
 mod cache;
 mod walk_core;
+mod mpc;
+mod vitals;
+mod combat_core;
+mod input_arbiter;
 
 #[link(name = "winmm")]
 extern "system" { fn timeBeginPeriod(ms: u32) -> u32; }
@@ -109,6 +113,7 @@ enum Rarity { Common, Uncommon, Rare, Unknown }
 impl Rarity {
     fn name(self) -> &'static str { match self { Self::Common => "common", Self::Uncommon => "uncommon", Self::Rare => "rare", Self::Unknown => "unknown" } }
     fn index(self) -> usize { match self { Self::Common => 0, Self::Uncommon => 1, Self::Rare => 2, Self::Unknown => 3 } }
+    #[allow(dead_code)]
     fn color(self) -> Color32 { match self {
         Self::Common => Color32::LIGHT_GRAY, Self::Uncommon => Color32::from_rgb(112, 207, 239),
         Self::Rare => Color32::from_rgb(255, 215, 120), Self::Unknown => Color32::from_rgb(166, 189, 195),
@@ -128,11 +133,25 @@ struct Name { name_ru: String, kind: String }
 struct Object { pos: [f32; 3], kind: String, hierarchy: Vec<String>, categories: Vec<String>, projected: Option<[f32; 2]>, distance: f32, rarity: Rarity, head: Option<[f32; 3]>, service: bool }
 #[derive(Clone)]
 /// `objects` — то, что читается каждый тик (выбранное, враги, категории); `catalog` — все сущности снимка (раз в секунду).
-struct Snapshot { pid: u32, rect: [i32; 4], objects: Arc<Vec<Object>>, catalog: Arc<Vec<Object>>, names: Arc<HashMap<String, Name>>, partial: bool, hidden: bool, updated: Instant, camera: u64, avatar: u64, matrix: [f32; 16], player: [f32; 3] }
+struct Snapshot { pid: u32, rect: [i32; 4], objects: Arc<Vec<Object>>, catalog: Arc<Vec<Object>>, names: Arc<HashMap<String, Name>>, partial: bool, hidden: bool, updated: Instant, frame_captured: Instant, in_operator: bool, camera: u64, avatar: u64, matrix: [f32; 16], player: [f32; 3] }
 // Матрица камеры, которую быстрый поток обновляет сотни раз в секунду; позиции объектов приходят с 20 Гц.
 static LIVE: RwLock<Option<[f32; 16]>> = RwLock::new(None);
 // Позиция игрока из того же быстрого потока: миникарта якорится на игроке, и с позицией 20 Гц при живом повороте путь съезжал.
 static LIVE_PLAYER: RwLock<Option<[f32; 3]>> = RwLock::new(None);
+// Живые показатели игрока и оружия (read-only цепочки из `vitals.rs`, обновляются 20 Гц).
+static LIVE_VITALS: RwLock<vitals::PlayerVitals> = RwLock::new(vitals::PlayerVitals {
+    hp: None,
+    base_max_hp: None,
+    shield: None,
+    energy: None,
+    dead: None,
+});
+static LIVE_WEAPON: RwLock<vitals::WeaponState> = RwLock::new(vitals::WeaponState {
+    active_slot: vitals::WeaponSlot::Primary,
+    clip_size: None,
+    ammo_in_clip: None,
+    reserve_ammo: None,
+});
 struct Shared { snapshot: Option<Snapshot>, error: String }
 
 fn project(m: &[f32; 16], p: &[f32; 3]) -> Option<[f32; 2]> {
@@ -216,35 +235,13 @@ fn run_lua(objs: &[LuaObj]) -> Result<Vec<Cmd>, String> {
     })
 }
 
-/// Наложение на родную миникарту игры (слева сверху). Миникарта повёрнута по камере (вперёд = вверх) и
-/// якорится на маркере игрока. Размеры заданы в пикселях при высоте окна 1080 и масштабируются под окно.
-/// Значения подобраны автоматически: контур навмеша, спроецированный по памяти игры, совмещён с контурами
-/// миникарты на снимке (масштаб ≈ 2,37 пикс/м, карта повёрнута вперёд-вверх, зеркала нет, остаток поворота ≈ −2,6°).
-#[derive(Clone, Copy)]
-struct Calib { ax: f32, ay: f32, scale: f32, rot: f32, debug: bool }
-impl Default for Calib { fn default() -> Self { Self { ax: 173.0, ay: 117.0, scale: 2.37, rot: -2.6, debug: false } } }
-impl Calib {
-    /// Начальные значения из `MM_CALIB="x,y,пикс/м,поворот,контур(0|1)"`; остальное берётся по умолчанию.
-    fn from_env() -> Self {
-        let mut c = Self::default();
-        if let Ok(v) = std::env::var("MM_CALIB") {
-            let n: Vec<f32> = v.split(',').filter_map(|x| x.trim().parse().ok()).collect();
-            if let [ax, ay, scale, rot, dbg] = n[..] { c = Self { ax, ay, scale, rot, debug: dbg != 0.0 }; }
-        }
-        c
-    }
-}
-static CALIB: RwLock<Calib> = RwLock::new(Calib { ax: 173.0, ay: 117.0, scale: 2.37, rot: -2.6, debug: false });
-/// Область, которой миникарта ограничена на экране (x0, y0, x1, y1), в тех же пикселях.
-const MINIMAP_CLIP: [f32; 4] = [30.0, 36.0, 312.0, 200.0];
-
-/// Цвет участка маршрута по высоте: самый низ — зелёный, выше — жёлтый → оранжевый → красно-малиновый.
+/// Цвет участка маршрута по высоте (используется `dev_api` для карт трассировки `wf-dev`).
 fn height_color(y: f32, y_min: f32, span: f32) -> Color32 {
     const STOPS: [[f32; 3]; 4] = [
-        [60.0, 230.0, 95.0],   // самый низ: зелёный
-        [245.0, 225.0, 65.0],  // средне-низкий: жёлтый
-        [255.0, 140.0, 45.0],  // средне-высокий: оранжевый
-        [245.0, 65.0, 95.0],   // самый верх: красный
+        [60.0, 230.0, 95.0],
+        [245.0, 225.0, 65.0],
+        [255.0, 140.0, 45.0],
+        [245.0, 65.0, 95.0],
     ];
     let t = ((y - y_min) / span).clamp(0.0, 1.0) * (STOPS.len() - 1) as f32;
     let i = (t.floor() as usize).min(STOPS.len() - 2);
@@ -253,105 +250,10 @@ fn height_color(y: f32, y_min: f32, span: f32) -> Color32 {
     Color32::from_rgb(lerp(0), lerp(1), lerp(2))
 }
 
-fn draw_minimap(p: &egui::Painter, rect: egui::Rect, matrix: &[f32; 16], player: [f32; 3], route: &router::Route,
-                nav: Option<&nav::Nav>, c: &Calib) {
-    static LAST: std::sync::Mutex<Option<([f32; 2], [f32; 2])>> = std::sync::Mutex::new(None);
-    // Камера, глядящая строго вниз, базиса не даёт: остаёмся при последнем направлении.
-    let basis = { let mut last = LAST.lock().unwrap(); if let Some(b) = route::radar_basis(matrix) { *last = Some(b); } *last };
-    let Some(basis) = basis else { return };
-    let u = rect.height() / 1080.0;
-    let origin = rect.left_top();
-    let anchor = origin + Vec2::new(c.ax, c.ay) * u;
-    let clip = egui::Rect::from_min_max(origin + Vec2::new(MINIMAP_CLIP[0], MINIMAP_CLIP[1]) * u, origin + Vec2::new(MINIMAP_CLIP[2], MINIMAP_CLIP[3]) * u);
-    let label_at = Pos2::new(clip.left() + 4.0, clip.bottom() + 2.0);
-    let p = p.with_clip_rect(clip);
-    let (sin, cos) = c.rot.to_radians().sin_cos();
-    let at = |q: [f32; 3]| {
-        let v = route::to_radar(basis, q[0] - player[0], q[2] - player[2]);
-        anchor + Vec2::new(v[0] * cos - v[1] * sin, -(v[0] * sin + v[1] * cos)) * (c.scale * u)
-    };
-    if c.debug {
-        for (a, b) in nav.map(|n| n.boundary()).unwrap_or_default() {
-            p.line_segment([at(*a), at(*b)], Stroke::new(0.8_f32, Color32::from_rgb(255, 0, 255)));
-        }
-        p.circle_stroke(anchor, 5.0, Stroke::new(1.5_f32, Color32::RED));
-    }
-    let (mut y_min, mut y_max) = (player[1], player[1]);
-    for leg in &route.legs {
-        for q in &leg.pts { y_min = y_min.min(q[1]); y_max = y_max.max(q[1]); }
-    }
-    let span = (y_max - y_min).max(6.0);
-    for (k, leg) in route.legs.iter().enumerate() {
-        let mut draw_pts: Vec<[f32; 3]> = leg.pts.clone();
-        let mut draw_jumps: Vec<bool> = leg.jumps.clone();
-        // На первом участке неизменного мирового маршрута обрезаем пройденный хвост по проекции игрока,
-        // не притягивая `pts[0]` к маркеру игрока сквозь стены (вращение карты остаётся 60+ Гц по `radar_basis`).
-        let mut offset_connector: Option<Pos2> = None;
-        if k == 0 && draw_pts.len() >= 2 {
-            if let Some((seg_i, _t, proj, dist_xz)) = router::project_on_leg(&draw_pts, player) {
-                if seg_i < draw_jumps.len() && !draw_jumps[seg_i] {
-                    let mut trimmed_pts = vec![proj];
-                    trimmed_pts.extend_from_slice(&draw_pts[seg_i + 1..]);
-                    let trimmed_jumps = draw_jumps[seg_i..].to_vec();
-                    draw_pts = trimmed_pts;
-                    draw_jumps = trimmed_jumps;
-                }
-                if dist_xz > 2.0 && dist_xz < 20.0 {
-                    offset_connector = Some(at(proj));
-                }
-            }
-        }
-        let pts: Vec<Pos2> = draw_pts.iter().map(|&q| at(q)).collect();
-        if let Some(proj_px) = offset_connector {
-            p.line_segment([anchor, proj_px], Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(200, 220, 255, 130)));
-        }
-        // Цвет каждого отрезка задаётся его средней высотой (самый низ — зелёный, выше — жёлтый → оранжевый → красный);
-        // прыжки и переходы по высоте рисуются чуть толще, а точки резкого подъёма/спуска (не лестницы) — жирной точкой.
-        for i in 0..draw_jumps.len() {
-            let (Some(&a), Some(&b)) = (pts.get(i), pts.get(i + 1)) else { break };
-            let mid_y = 0.5 * (draw_pts[i][1] + draw_pts[i + 1][1]);
-            let width: f32 = if draw_jumps[i] { 2.4 } else { 1.8 };
-            p.line_segment([a, b], Stroke::new(width, height_color(mid_y, y_min, span)));
-        }
-        for i in 0..draw_jumps.len() {
-            if !draw_jumps[i] { continue; }
-            let (Some(&a), Some(&wa), Some(&wb)) = (pts.get(i), draw_pts.get(i), draw_pts.get(i + 1)) else { continue };
-            let dy = wb[1] - wa[1];
-            if dy.abs() < 1.5 { continue; }
-            // Жирная точка в месте резкого подъёма (голубая) или спрыгивания (фиолетовая) с контрастным ободком.
-            let fill = if dy > 0.0 { Color32::from_rgb(70, 235, 255) } else { Color32::from_rgb(225, 110, 255) };
-            p.circle_filled(a, 5.2, Color32::from_rgb(15, 15, 20));
-            p.circle_filled(a, 3.8, fill);
-            p.circle_stroke(a, 4.4, Stroke::new(1.0_f32, Color32::WHITE));
-        }
-    }
-    for (n, stop) in route.stops.iter().enumerate() {
-        let pt = at(stop.pos);
-        p.circle_filled(pt, 3.0, stop.rarity.color());
-        if n < 9 {
-            let dist = route.cum.get(n).map_or(String::new(), |d| format!(" {d:.0}"));
-            p.text(pt + Vec2::new(5.0, -5.0), egui::Align2::LEFT_BOTTOM, format!("{}{dist}", n + 1), egui::FontId::proportional(11.0), Color32::WHITE);
-        }
-    }
-    let mut unreachable = if route.unreachable > 0 { format!(" · недостижимо: {}", route.unreachable) } else { String::new() };
-    if route.skipped > 0 { unreachable += &format!(" · не вошли: {}", route.skipped); }
-    if route.crossings > 0 { unreachable += &format!(" · пересечений: {}", route.crossings); }
-    let mode_tag = match route.mode { router::RouteMode::Static => "[S]", router::RouteMode::Dynamic => "[D]" };
-    let text = if !route.navmesh { "навмеш недоступен".to_owned() }
-        else if route.player_off_mesh { "игрок вне навмеша".to_owned() }
-        else if route.stops.is_empty() { format!("нет достижимых объектов{unreachable}") }
-        else {
-            let jumps = if route.jumps > 0 { format!(" · прыжков: {}", route.jumps) } else { String::new() };
-            let title = route.label.unwrap_or(if route.objective { "К цели миссии" } else { "Маршрут" });
-            format!("{mode_tag} {title}: {} · до 1-й {:.0} м · всего {:.0} м{jumps}{unreachable}", route.stops.len(), route.cum.first().copied().unwrap_or(0.0), route.total)
-        };
-    p.ctx().layer_painter(egui::LayerId::background()).text(label_at, egui::Align2::LEFT_TOP, text, egui::FontId::proportional(13.0), Color32::WHITE);
-}
-
 struct App {
     shared: Arc<RwLock<Shared>>, exact: HashSet<String>, hierarchy: HashSet<String>,
     categories: HashSet<String>,
-    rarity: [bool; 4], query: String, hierarchy_mode: bool, hide_service: bool, radar: bool, calib: Calib, tab: Tab,
+    rarity: [bool; 4], query: String, hierarchy_mode: bool, hide_service: bool, radar: bool, tab: Tab,
     presets: Vec<presets::Preset>, preset_name: String, preset_status: String,
 }
 
@@ -367,6 +269,7 @@ impl App {
         let pid = std::env::args().skip_while(|a| a != "--pid").nth(1).and_then(|v| v.parse().ok());
         reader::start(shared.clone(), pid);
         router::start(shared.clone());
+        input_arbiter::start(shared.clone());
         aim::start(shared.clone());
         walk::start(shared.clone());
         dev_api::start(shared.clone());
@@ -375,13 +278,13 @@ impl App {
         let categories: HashSet<String> = if std::env::var("OVERLAY_SELECT").is_ok_and(|v| v == "all") {
             ["caches", "containers", "safes", "scan", "syndicate", "pickups", "interaction", "enemies"].map(String::from).into() } else { HashSet::new() };
         Self { shared, exact: HashSet::new(), hierarchy, categories,
-               rarity: [true; 4], query: String::new(), hierarchy_mode: true, hide_service: true, radar: true, calib: Calib::from_env(), tab: Tab::Draw,
+               rarity: [true; 4], query: String::new(), hierarchy_mode: true, hide_service: true, radar: true, tab: Tab::Draw,
                presets: presets::load(), preset_name: String::new(), preset_status: String::new() }
     }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Tab { Draw, Route, Aim }
+enum Tab { Draw, Route, Aim, Loadout }
 
 impl App {
     /// Отрисовка меток: какие объекты выбраны (выбор общий с маршрутом).
@@ -490,7 +393,7 @@ impl App {
 
     /// Маршрут на миникарте игры и её калибровка.
     fn route_tab(&mut self, ui: &mut egui::Ui) {
-        ui.checkbox(&mut self.radar, "Маршрут на миникарте игры");
+        ui.checkbox(&mut self.radar, "Трассировка маршрута (wf-dev / автоход)");
         ui.label("Маршрут строится от игрока до объектов, выбранных во вкладке «Отрисовка», либо по активному сценарию миссии (10 Гц).");
         {
             let mut mode = *scenarios::MODE.lock().unwrap();
@@ -547,13 +450,6 @@ impl App {
         }
         let wst = walk::STATUS.lock().unwrap().clone();
         if !wst.is_empty() { ui.weak(format!("Автоход: {wst}")); }
-        ui.separator();
-        ui.label("Калибровка миникарты:");
-        ui.add(egui::Slider::new(&mut self.calib.ax, 0.0..=400.0).text("X якоря"));
-        ui.add(egui::Slider::new(&mut self.calib.ay, 0.0..=400.0).text("Y якоря"));
-        ui.add(egui::Slider::new(&mut self.calib.scale, 0.05..=2.0).logarithmic(true).text("пикс/м"));
-        ui.add(egui::Slider::new(&mut self.calib.rot, -180.0..=180.0).text("поворот °"));
-        ui.checkbox(&mut self.calib.debug, "Контур навмеша (для подгонки)");
     }
 }
 
@@ -588,14 +484,86 @@ fn aim_tab(ui: &mut egui::Ui) {
     });
 }
 
+fn loadout_tab(ui: &mut egui::Ui) {
+    ui.label("Разрешённые слоты оружия для бота (снятая галочка блокирует слот в бою).");
+    ui.weak("Если у всех разрешённых огнестрелов кончатся патроны (0/0), бот временно задействует запасное оружие. Ломание решёток [E] на маршруте не блокируется.");
+    ui.separator();
+
+    let weapon = *LIVE_WEAPON.read().unwrap();
+    let slot_name = match weapon.active_slot {
+        vitals::WeaponSlot::Primary => "Основное",
+        vitals::WeaponSlot::Secondary => "Вторичное",
+        vitals::WeaponSlot::Melee => "Ближний бой",
+        vitals::WeaponSlot::Unknown(_) => "Неизвестно",
+    };
+    ui.weak(format!("Сейчас в руках: {slot_name}"));
+    ui.add_space(4.0);
+
+    let preset_label = |p: combat_core::WeaponPreset| match p {
+        combat_core::WeaponPreset::HitscanAuto => "Хитскан автомат",
+        combat_core::WeaponPreset::HitscanSemi => "Хитскан полуавтомат",
+        combat_core::WeaponPreset::ProjectileAuto => "Снаряды автомат",
+        combat_core::WeaponPreset::AoELauncher => "Взрывное (AoE)",
+        combat_core::WeaponPreset::Beam => "Лучевое",
+        combat_core::WeaponPreset::BowCharge => "Лук / зарядное",
+    };
+    let all_presets = [
+        combat_core::WeaponPreset::HitscanAuto,
+        combat_core::WeaponPreset::HitscanSemi,
+        combat_core::WeaponPreset::ProjectileAuto,
+        combat_core::WeaponPreset::AoELauncher,
+        combat_core::WeaponPreset::Beam,
+        combat_core::WeaponPreset::BowCharge,
+    ];
+
+    let mut changed = false;
+    {
+        let mut a = aim::AIM.lock().unwrap();
+        ui.horizontal(|ui| {
+            changed |= ui.checkbox(&mut a.loadout.primary, "Основное оружие").changed();
+            ui.add_enabled_ui(a.loadout.primary, |ui| {
+                egui::ComboBox::from_id_salt("primary_preset")
+                    .selected_text(preset_label(a.primary_preset))
+                    .show_ui(ui, |ui| {
+                        for p in all_presets {
+                            changed |= ui.selectable_value(&mut a.primary_preset, p, preset_label(p)).changed();
+                        }
+                    });
+            });
+        });
+        ui.horizontal(|ui| {
+            changed |= ui.checkbox(&mut a.loadout.secondary, "Вторичное оружие").changed();
+            ui.add_enabled_ui(a.loadout.secondary, |ui| {
+                egui::ComboBox::from_id_salt("secondary_preset")
+                    .selected_text(preset_label(a.secondary_preset))
+                    .show_ui(ui, |ui| {
+                        for p in all_presets {
+                            changed |= ui.selectable_value(&mut a.secondary_preset, p, preset_label(p)).changed();
+                        }
+                    });
+            });
+        });
+        changed |= ui.checkbox(&mut a.loadout.melee, "Ближний бой (в бою)").changed();
+    }
+    if changed {
+        aim::save_loadout();
+    }
+
+    ui.separator();
+    ui.weak("Прочие механики (скоро):");
+    let mut stub = false;
+    ui.add_enabled(false, egui::Checkbox::new(&mut stub, "Способности (1–4) — скоро"));
+    ui.add_enabled(false, egui::Checkbox::new(&mut stub, "Оператор — скоро"));
+    ui.add_enabled(false, egui::Checkbox::new(&mut stub, "Арчган — скоро"));
+}
+
 impl eframe::App for App {
     fn clear_color(&self, _: &egui::Visuals) -> [f32; 4] { [0.0, 0.0, 0.0, 0.0] }
-    fn on_exit(&mut self, _: Option<&eframe::glow::Context>) { walk::release_all(); aim::release_all(); }
+    fn on_exit(&mut self, _: Option<&eframe::glow::Context>) { walk::release_all(); aim::release_all(); input_arbiter::release_all_hardware(); }
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         let (snapshot, error) = { let s = self.shared.read().unwrap(); (s.snapshot.clone(), s.error.clone()) };
         if let Some(r) = dev_api::RADAR_CMD.lock().unwrap().take() { self.radar = r; }
         router::RADAR_ON.store(self.radar, std::sync::atomic::Ordering::Relaxed);
-        *CALIB.write().unwrap() = self.calib;
         *router::SELECTION.lock().unwrap() = Some(router::Selection { exact: self.exact.clone(), hierarchy: self.hierarchy.clone(),
             categories: self.categories.clone(), rarity: self.rarity });
         egui::CentralPanel::default().show(ctx, |ui| {
@@ -609,12 +577,14 @@ impl eframe::App for App {
                 ui.selectable_value(&mut self.tab, Tab::Draw, "Отрисовка");
                 ui.selectable_value(&mut self.tab, Tab::Route, "Маршрут");
                 ui.selectable_value(&mut self.tab, Tab::Aim, "Наводка");
+                ui.selectable_value(&mut self.tab, Tab::Loadout, "Снаряжение");
             });
             ui.separator();
             match self.tab {
                 Tab::Draw => self.draw_tab(ui, snapshot.as_ref()),
                 Tab::Route => self.route_tab(ui),
                 Tab::Aim => aim_tab(ui),
+                Tab::Loadout => loadout_tab(ui),
             }
         });
         if let Some(snap) = snapshot.filter(|s| !s.hidden && s.updated.elapsed() < Duration::from_secs(3) && s.rect[2] > 0 && s.rect[3] > 0) {
@@ -628,7 +598,6 @@ impl eframe::App for App {
                 .with_inner_size(Vec2::new(snap.rect[2] as f32 / scale, snap.rect[3] as f32 / scale));
             let exact = self.exact.clone(); let hierarchy = self.hierarchy.clone(); let rarities = self.rarity;
             let categories = self.categories.clone(); let shared = self.shared.clone();
-            let radar = self.radar;
             ctx.show_viewport_deferred(viewport_id, builder, move |ctx, _| {
                 let painter = ctx.layer_painter(egui::LayerId::background());
                 let rect = ctx.screen_rect();
@@ -647,12 +616,6 @@ impl eframe::App for App {
                     Ok(cmds) => for c in cmds { c.draw(&painter); },
                     Err(e) => { painter.text(Pos2::new(10.0, 10.0), egui::Align2::LEFT_TOP, format!("overlay.lua: {e}"),
                         egui::FontId::proportional(14.0), Color32::RED); }
-                }
-                if radar {
-                    let route = router::ROUTE.read().unwrap().clone().unwrap_or_default();
-                    let nav = router::NAV.read().unwrap().clone();
-                    let player = LIVE_PLAYER.read().unwrap().unwrap_or(snap.player);
-                    draw_minimap(&painter, rect, &matrix, player, &route, nav.as_deref(), &CALIB.read().unwrap());
                 }
                 ctx.request_repaint(); // темп задаёт vsync окна
             });

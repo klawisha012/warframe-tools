@@ -4,7 +4,7 @@
 //! пересчитывается только поиск от игрока. Точка вне навмеша или в недостижимой комнате получает
 //! прямой отрезок со штрафом в матрице расстояний, чтобы планировщик предпочитал настоящие пути.
 
-use crate::nav::{Nav, Path, Search};
+use crate::nav::{segment_distance_sq, Nav, Path, Search};
 use crate::{is_selected, route, Object, Rarity, Shared};
 use rayon::prelude::*;
 use std::collections::HashSet;
@@ -15,11 +15,35 @@ use std::time::{Duration, Instant};
 /// Событийное пробуждение потока `router.rs` при изменении `avoid_gen`, фазы, `VISITED` или `ctrl`.
 static ROUTER_WAKE: (Mutex<bool>, Condvar) = (Mutex::new(false), Condvar::new());
 
+/// Типизированный запрос немедленной перестройки маршрута от `walk` / `walk_core` (Single Route Owner).
+#[allow(dead_code)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RouteInvalidation {
+    ForwardBlocked,
+    BannedLink,
+    WallSeparated,
+    OffCorridor,
+}
+
+static PENDING_INVALIDATION: Mutex<Option<RouteInvalidation>> = Mutex::new(None);
+
 pub fn notify_dirty() {
     if let Ok(mut dirty) = ROUTER_WAKE.0.lock() {
         *dirty = true;
         ROUTER_WAKE.1.notify_all();
     }
+}
+
+#[allow(dead_code)]
+pub fn request_invalidation(ev: RouteInvalidation) {
+    if let Ok(mut slot) = PENDING_INVALIDATION.lock() {
+        *slot = Some(ev);
+    }
+    notify_dirty();
+}
+
+fn take_invalidation() -> Option<RouteInvalidation> {
+    PENDING_INVALIDATION.lock().ok().and_then(|mut slot| slot.take())
 }
 
 /// Режим жизненного цикла маршрута (ADR-0005):
@@ -48,6 +72,8 @@ pub static GEOM: RwLock<Option<Arc<crate::geometry::Geometry>>> = RwLock::new(No
 pub static COLLISION: RwLock<Option<Arc<crate::geometry::Geometry>>> = RwLock::new(None);
 /// Потайловое 3D-поле зазоров (`Clearance Field`), кэшированное на диск и строящееся без блокировки старта.
 pub static CLEARANCE: RwLock<Option<Arc<crate::geometry::WorldClearance>>> = RwLock::new(None);
+/// Локальный `Flow Field` для активного/целевого `Tile` (ADR-0008), питает `Movement Core` и `MPC`.
+pub static FLOW_FIELD: RwLock<Option<Arc<wf_nav::flow_field::LocalFlowField>>> = RwLock::new(None);
 /// Живой локальный слой `Dynamic Obstacle` (25–30 м вокруг игрока: выдвигаемые барьеры, колонны, двери, лифты).
 pub static DYNAMIC_OBSTACLES: RwLock<Vec<crate::geometry::DynamicObstacle>> = RwLock::new(Vec::new());
 pub static ROUTE: RwLock<Option<Arc<Route>>> = RwLock::new(None);
@@ -62,7 +88,7 @@ const MAX_POINTS: usize = 400;
 pub struct Selection { pub exact: HashSet<String>, pub hierarchy: HashSet<String>, pub categories: HashSet<String>, pub rarity: [bool; 4] }
 
 #[derive(Clone)]
-pub struct Stop { pub pos: [f32; 3], pub rarity: Rarity }
+pub struct Stop { pub pos: [f32; 3], #[allow(dead_code)] pub rarity: Rarity }
 #[derive(Clone)]
 pub struct Leg { pub pts: Vec<[f32; 3]>, pub jumps: Vec<bool> }
 /// `unreachable` — выбранные объекты, до которых от игрока нет пути по навмешу (в маршрут не входят).
@@ -73,7 +99,10 @@ pub struct Route {
     pub cum: Vec<f32>, pub total: f32,
     pub jumps: usize, pub navmesh: bool, pub unreachable: usize, pub player_off_mesh: bool,
     /// Не вошли в цепочку из-за лимита точек; пары участков, которые не удалось распутать.
-    pub skipped: usize, pub crossings: usize,
+    #[allow(dead_code)]
+    pub skipped: usize,
+    #[allow(dead_code)]
+    pub crossings: usize,
     /// Выбранных объектов нет, маршрут ведёт к целям миссии или активному сценарию.
     pub objective: bool,
     /// Подпись активного сценария и фазы (например, «Захват: цель», «Зачистка: ближайший враг»).
@@ -92,7 +121,7 @@ pub struct Route {
     pub exit_portal_y: Option<f32>,
 }
 
-pub struct Cache { nav_id: usize, avoid_key: Vec<[u32; 3]>, key: Vec<[u32; 3]>, searches: Vec<Search> }
+pub struct Cache { nav_id: usize, clearance_tiles: usize, avoid_key: Vec<[u32; 3]>, key: Vec<[u32; 3]>, searches: Vec<Search> }
 /// Память между тиками: поиски от объектов, последний треугольник игрока, кэш `Static`/`Dynamic` маршрута и сценарии.
 #[derive(Default)]
 pub struct State {
@@ -103,7 +132,6 @@ pub struct State {
     level_id: usize,
     extraction_latched: bool,
     order: Vec<[f32; 3]>,
-    first: Option<Path>,
     scenarios: crate::scenarios::Manager,
     generation: u64,
     cached_route: Option<Route>,
@@ -111,25 +139,20 @@ pub struct State {
     cached_mode: RouteMode,
     cached_label: Option<&'static str>,
     cached_goal: Option<[f32; 3]>,
-    cached_avoid_gen: u64,
+    cached_blocked_gen: u64,
     cached_visited_len: usize,
     cached_sel_sig: u64,
     cached_at: Option<Instant>,
     cached_target_tile: Option<String>,
+    last_exit_portal: Option<(String, f32)>,
+    hpa: Option<(usize, usize, wf_nav::hpa::HpaGraph)>,
 }
 
-/// Гистерезис: прошлый порядок обхода, цель и первый участок держатся, пока новый вариант не короче на 5 % + 3 м.
-/// Без него почти равные варианты чередовались от каждого шага игрока или врага, и маршрут перестраивался целиком.
+/// Гистерезис: прошлый порядок обхода и цель держатся, пока новый вариант не короче на 5 % + 3 м.
 const SLACK: f32 = 1.05;
 const SLACK_M: f32 = 3.0;
 /// Объект считается тем же, если между тиками сдвинулся меньше (враги ходят).
 const SAME_POINT: f32 = 2.0;
-/// Прошлый первый участок держится, пока игрок не дальше STICK_M от его первых STICK_SCAN метров
-/// (с запасом на связку паркура Ctrl+Space+Shift: 15–18 м/с и уход в сторону/вверх по дуге).
-const STICK_M: f32 = 5.5;
-const STICK_SCAN: f32 = 45.0;
-/// Минимальное расстояние между плавными промежуточными опорными точками маршрута (м).
-const WAYPOINT_SPACING: f32 = 5.5;
 
 fn d3(a: [f32; 3], b: [f32; 3]) -> f32 { (0..3).map(|i| (a[i] - b[i]).powi(2)).sum::<f32>().sqrt() }
 
@@ -156,20 +179,13 @@ fn keep_order(prev: &[[f32; 3]], pts: &[[f32; 3]], d: &[Vec<f32>], fresh: Vec<us
     if route::length(d, &old) <= route::length(d, &fresh) * SLACK + SLACK_M { old } else { fresh }
 }
 
-/// Расстояние в плане (XZ) от точки до отрезка ab.
-fn seg_dist(p: [f32; 3], a: [f32; 3], b: [f32; 3]) -> f32 {
-    let (dx, dz) = (b[0] - a[0], b[2] - a[2]);
-    let l2 = dx * dx + dz * dz;
-    let t = if l2 > 1e-9 { (((p[0] - a[0]) * dx + (p[2] - a[2]) * dz) / l2).clamp(0.0, 1.0) } else { 0.0 };
-    (p[0] - a[0] - t * dx).hypot(p[2] - a[2] - t * dz)
-}
-
 /// Ближайшая проекция игрока `p` на ломаную участка `pts`: `(seg_idx, t, proj_pt, dist_xz)`.
-/// Предпочитает сегменты на том же этаже (`|dy| < 4.5`), чтобы миникарта и проверка коридора не прыгали между этажами.
+/// Предпочитает сегменты на том же этаже и учитывает перепад высоты при сравнении кандидатов.
 pub fn project_on_leg(pts: &[[f32; 3]], p: [f32; 3]) -> Option<(usize, f32, [f32; 3], f32)> {
     if pts.len() < 2 { return None; }
     let mut best_same: Option<(usize, f32, [f32; 3], f32)> = None;
     let mut best_any: Option<(usize, f32, [f32; 3], f32)> = None;
+    let score = |q: [f32; 3], d: f32| d * d + (q[1] - p[1]).powi(2);
     for i in 0..pts.len() - 1 {
         let (a, b) = (pts[i], pts[i + 1]);
         let (dx, dz) = (b[0] - a[0], b[2] - a[2]);
@@ -177,64 +193,14 @@ pub fn project_on_leg(pts: &[[f32; 3]], p: [f32; 3]) -> Option<(usize, f32, [f32
         let t = if l2 > 1e-9 { (((p[0] - a[0]) * dx + (p[2] - a[2]) * dz) / l2).clamp(0.0, 1.0) } else { 0.0 };
         let proj = [a[0] + dx * t, a[1] + (b[1] - a[1]) * t, a[2] + dz * t];
         let d_xz = (p[0] - proj[0]).hypot(p[2] - proj[2]);
-        if best_any.is_none_or(|b| d_xz < b.3) {
+        if best_any.is_none_or(|b| score(proj, d_xz) < score(b.2, b.3)) {
             best_any = Some((i, t, proj, d_xz));
         }
-        if (proj[1] - p[1]).abs() < 4.5 && best_same.is_none_or(|b| d_xz < b.3) {
+        if (proj[1] - p[1]).abs() < 4.5 && best_same.is_none_or(|b| score(proj, d_xz) < score(b.2, b.3)) {
             best_same = Some((i, t, proj, d_xz));
         }
     }
     best_same.or(best_any)
-}
-
-/// Первый участок (от игрока к первой остановке): прошлый, подрезанный до игрока, если цель та же, игрок идёт вдоль
-/// него, он не проходит через свежую зону тупика `avoid`, а подвязка `player → old.pts[s+1]` и хвост `→ goal`
-/// проходят проверку 3D-капсулой по `Static World Collision` (без пробоя стен!).
-fn settle_first(
-    nv: &Nav,
-    geom: Option<&crate::geometry::Geometry>,
-    prev: Option<&Path>,
-    player: [f32; 3],
-    avoid: &[[f32; 3]],
-    fresh: &mut Path,
-) {
-    let Some(old) = prev else { return };
-    let goal = *fresh.pts.last().unwrap();
-    if d3(*old.pts.last().unwrap(), goal) >= SAME_POINT { return; }
-    let (mut walked, mut best) = (0.0, None::<(f32, usize)>);
-    for s in 0..old.jumps.len() {
-        if walked > STICK_SCAN || old.jumps[s] { break; }
-        let dist = seg_dist(player, old.pts[s], old.pts[s + 1]);
-        if best.is_none_or(|(b, _)| dist < b) { best = Some((dist, s)); }
-        walked += d3(old.pts[s], old.pts[s + 1]);
-    }
-    let Some((_, mut s)) = best.filter(|b| b.0 < STICK_M) else { return };
-    // Если следующая промежуточная не-прыжковая точка осталась вплотную (или позади на скорости паркура), перешагиваем её.
-    while s + 1 < old.jumps.len() && !old.jumps[s + 1]
-        && (old.pts[s + 1][0] - player[0]).hypot(old.pts[s + 1][2] - player[2]) < 1.5
-    {
-        s += 1;
-    }
-    // Если старый участок ведёт через свежую точку тупика — отказываемся от него в пользу нового обходного пути.
-    let avoid_r = crate::walk::avoid_radius();
-    if !avoid.is_empty() && old.pts[s + 1..].iter().any(|&q| avoid.iter().any(|&a| d3(q, a) < avoid_r)) {
-        return;
-    }
-    if !nv.walkable(player, old.pts[s + 1])
-        || geom.is_some_and(|g| g.corridor_sweep(player, old.pts[s + 1], 0.36).is_some())
-    {
-        return;
-    }
-    let mut c = Path { pts: std::iter::once(player).chain(old.pts[s + 1..].iter().copied()).collect(),
-        jumps: std::iter::once(false).chain(old.jumps[s + 1..].iter().copied()).collect(),
-        free: std::iter::once(false).chain(old.free[s + 1..].iter().copied()).collect() };
-    if c.pts.len() >= 2 {
-        let prev_last = c.pts[c.pts.len() - 2];
-        if geom.is_none_or(|g| g.corridor_sweep(prev_last, goal, 0.36).is_none()) {
-            *c.pts.last_mut().unwrap() = goal;
-        }
-    }
-    if c.length() <= fresh.length() * SLACK + SLACK_M { *fresh = c; }
 }
 
 /// MM_FAKE=1: подкладывает до 12 точек на навмеше рядом с игроком, чтобы проверить маршрут там, где реальных объектов нет.
@@ -287,14 +253,18 @@ fn build_with_lifecycle(
     visited_len: usize,
 ) -> Route {
     let mode = classify_route_mode(label, objective);
+    if !player.iter().all(|v| v.is_finite()) {
+        return state.cached_route.clone().unwrap_or_else(|| {
+            Route { unreachable: selected.len(), objective, label, mark_visited, mode, ..Route::default() }
+        });
+    }
     let Some(nv) = nav else {
         state.cached_route = None;
         return Route { unreachable: selected.len(), objective, label, mark_visited, mode, ..Route::default() };
     };
     let nav_id = Arc::as_ptr(nv) as usize;
     let tp = crate::walk::tune();
-    let avoid_gen = crate::walk::avoid_gen();
-    let avoid_r = crate::walk::avoid_radius();
+    let blocked_gen = crate::walk::blocked_gen();
     let now = Instant::now();
 
     // Дешёвая оценка позиции текущей цели для dirty-check (0 Dijkstra в покое).
@@ -305,8 +275,16 @@ fn build_with_lifecycle(
 
     let mut rebuild_reason: &'static str = "init";
     let mut prefix_anchor: Option<(Path, [f32; 3])> = None;
+    let invalidation = take_invalidation();
 
-    if let Some(ref cached) = state.cached_route {
+    if let Some(inv) = invalidation {
+        rebuild_reason = match inv {
+            RouteInvalidation::ForwardBlocked => "invalidation_forward_blocked",
+            RouteInvalidation::BannedLink => "invalidation_banned_link",
+            RouteInvalidation::WallSeparated => "invalidation_wall_separated",
+            RouteInvalidation::OffCorridor => "invalidation_off_corridor",
+        };
+    } else if let Some(ref cached) = state.cached_route {
         let same_ctx = state.cached_nav_id == nav_id
             && state.cached_label == label
             && state.cached_mode == mode
@@ -358,14 +336,25 @@ fn build_with_lifecycle(
         } else {
             let leg0 = &cached.legs[0];
             let proj = project_on_leg(&leg0.pts, player);
+            let player_grounded = crate::walk::telemetry().grounded;
             let off_corridor = proj.is_none_or(|(_, _, pr, d_xz)| {
-                d_xz > tp.static_off_corridor_m.clamp(3.0, 20.0) || (pr[1] - player[1]).abs() > 4.5
+                d_xz > tp.static_off_corridor_m.clamp(3.0, 20.0)
+                    || (player_grounded && (pr[1] - player[1]).abs() > 4.5)
+                    || (player_grounded && d_xz > 7.5 && (pr[1] - player[1]).abs() < 0.8
+                        && state.cached_at.is_none_or(|t| t.elapsed() >= Duration::from_millis(1600))
+                        && COLLISION.read().unwrap().as_deref().is_some_and(|g| {
+                            g.blocked(
+                                [player[0], player[1] + 1.05, player[2]],
+                                [pr[0], pr[1] + 1.05, pr[2]],
+                            )
+                        }))
             });
-            let avoid_changed = avoid_gen != state.cached_avoid_gen;
-            let avoid_hits_corridor = avoid_changed && {
-                let az = crate::walk::active_avoid_zones();
+            let blocked_changed = blocked_gen != state.cached_blocked_gen;
+            let blocked_hits_corridor = blocked_changed && {
+                let bz = crate::walk::active_blocked_zones();
                 let start_i = proj.map_or(0, |p| p.0);
-                leg0.pts[start_i..].iter().any(|&q| az.iter().any(|&a| d3(q, a) < avoid_r + 1.0))
+                leg0.pts[start_i..].windows(2)
+                    .any(|edge| bz.iter().any(|&(p, r)| segment_distance_sq(p, edge[0], edge[1]) < (r + 1.0).powi(2)))
             };
             let goal_drift = match (state.cached_goal, primary_goal) {
                 (Some(cg), Some(pg)) => d3(cg, pg),
@@ -375,12 +364,12 @@ fn build_with_lifecycle(
 
             if off_corridor {
                 rebuild_reason = "off_corridor";
-            } else if avoid_hits_corridor {
-                rebuild_reason = "avoid_zone";
+            } else if blocked_hits_corridor {
+                rebuild_reason = "blocked_zone";
             } else if mode == RouteMode::Static {
                 if goal_drift <= 1.8 {
                     // `Static Route`: 0 Гц перестроек в покое!
-                    state.cached_avoid_gen = avoid_gen;
+                    state.cached_blocked_gen = blocked_gen;
                     return cached.clone();
                 }
                 rebuild_reason = "goal_changed";
@@ -390,7 +379,7 @@ fn build_with_lifecycle(
                 let tile_changed = target_tile.is_some() && state.cached_target_tile != target_tile;
                 let drift_thresh = tp.dyn_target_drift_m.clamp(2.0, 20.0);
                 if cooldown || (goal_drift < drift_thresh && !tile_changed) {
-                    state.cached_avoid_gen = avoid_gen;
+                    state.cached_blocked_gen = blocked_gen;
                     return cached.clone();
                 }
                 rebuild_reason = if tile_changed { "target_tile" } else { "target_drift" };
@@ -453,7 +442,7 @@ fn build_with_lifecycle(
         state.cached_mode = mode;
         state.cached_label = label;
         state.cached_goal = primary_goal.or_else(|| r.stops.first().map(|s| s.pos));
-        state.cached_avoid_gen = avoid_gen;
+        state.cached_blocked_gen = blocked_gen;
         state.cached_visited_len = visited_len;
         state.cached_sel_sig = sel_sig;
         state.cached_at = Some(now);
@@ -501,6 +490,7 @@ fn compute(snap: &crate::Snapshot, sel: &Selection, nav: Option<&Arc<Nav>>, stat
         state.extraction_latched = false;
         if state.last_nav_tris != nav_tris {
             state.cached_route = None;
+            state.last_exit_portal = None;
         }
         state.last_nav_tris = nav_tris;
         state.level_id = state.level_id.wrapping_add(1).max(1);
@@ -590,6 +580,32 @@ const EXTRACTION_SNAP: f32 = 30.0;
 /// `snap` — на сколько метров объект вне навмеша притягивается к ближайшему треугольнику части игрока (0 — нет).
 /// `full` — true: полная цепочка обхода; false: путь только до ближайшего объекта по длине пути.
 /// `allow_any_fallback` — для эвакуации разрешает привязку к ближайшему достижимому полу даже при перекрытом луче.
+fn capture_approach(geom: &crate::geometry::Geometry, from: [f32; 3], target: [f32; 3]) -> Option<Vec<[f32; 3]>> {
+    let dx = target[0] - from[0];
+    let dz = target[2] - from[2];
+    let distance = dx.hypot(dz);
+    if !(1.85..=12.0).contains(&distance) || (target[1] - from[1]).abs() > 2.5 {
+        return None;
+    }
+    let travel = distance - 0.8;
+    let samples = travel.ceil() as usize;
+    let mut points = Vec::with_capacity(samples);
+    let mut prev = from;
+    for i in 1..=samples {
+        let t = travel * i as f32 / (distance * samples as f32);
+        let (x, z) = (from[0] + dx * t, from[2] + dz * t);
+        let upper = prev[1] + 0.65;
+        let floor = geom.raycast([x, upper, z], [x, prev[1] - 0.65, z])?;
+        let next = [x, upper - 1.3 * floor, z];
+        if geom.corridor_sweep(prev, next, crate::geometry::Capsule::STANDING.radius).is_some() {
+            return None;
+        }
+        points.push(next);
+        prev = next;
+    }
+    ((prev[1] - target[1]).abs() < 1.4).then_some(points)
+}
+
 fn build(
     player: [f32; 3],
     selected: &[&Object],
@@ -604,11 +620,13 @@ fn build(
     let nav_id = Arc::as_ptr(nv) as usize;
     if state.last_nav != nav_id {
         state.last_nav = nav_id;
-        crate::walk::clear_avoid_zones();
+        state.last_exit_portal = None;
+        crate::walk::clear_blocked_zones();
     }
     if selected.is_empty() { return Route { navmesh: true, ..Route::default() }; }
-    let mut avoid = crate::walk::active_avoid_zones();
-    avoid.extend(crate::cache::persistent_world_avoid_zones());
+    let blocked = crate::walk::active_blocked_zones();
+    let blocked_r = blocked.iter().map(|&(_, r)| r).fold(0.0f32, f32::max);
+    let avoid: Vec<[f32; 3]> = blocked.into_iter().map(|(p, _)| p).collect();
     // В прыжке или на нестандартной поверхности игрок бывает вне навмеша: до 3 с держимся за последний треугольник.
     // Выше 3 м над полом (рывок, прыжок через провал) берём треугольник, с которого прыгнули: пол под игроком в полёте
     // бывает этажом ниже, и путь от него вёл назад к лестнице.
@@ -619,14 +637,82 @@ fn build(
             .or_else(|| state.last_player.filter(|&(id, _, at)| id == nav_id && at.elapsed() < Duration::from_secs(3)).map(|x| x.1))
             .or_else(|| nv.locate_player(player)),
     }
-    let Some(ptri) = ptri else {
+    let Some(mut ptri) = ptri else {
         return Route { navmesh: true, player_off_mesh: true, unreachable: selected.len(), ..Route::default() };
     };
-    let pcomp = nv.component(ptri);
-    let (avoid_r, avoid_pen) = (crate::walk::avoid_radius(), crate::walk::avoid_penalty());
-    let mut psearch = nv.search_avoiding(ptri, player, &avoid, avoid_r, avoid_pen);
+    let mut pcomp = nv.component(ptri);
+    let (avoid_r, avoid_pen) = (crate::walk::avoid_radius().max(blocked_r), crate::walk::active_blocked_penalty());
     let coll = COLLISION.read().unwrap().clone();
     let geom_ref = coll.as_deref();
+    let clearance = CLEARANCE.read().unwrap().clone();
+    let active_tile = crate::cache::locate_tile(player).map(|(t, _)| t);
+    let tile_box = active_tile.as_ref().map(|tp| (tp.world_lo, tp.world_hi));
+    // Для одиночной цели (!full) предсказываем (goal_hint, exit_portal_y) по кэшу тайла,
+    // чтобы обойтись одним проходом A* вместо двух полных Дейкстр.
+    let mut single_goal = if !full && selected.len() == 1 {
+        let pos = selected[0].pos;
+        nv.locate(pos)
+            .filter(|&t| nv.component(t) == pcomp)
+            .map(|t| (t, pos))
+            .or_else(|| nv.nearest_in_clear(pos, pcomp, None, snap, geom_ref, allow_any_fallback))
+    } else {
+        None
+    };
+    // Если игрок оказался на изолированном островке/тайле навмеша (`pcomp` не содержит ни одной цели),
+    // 1) притягиваем старт к компоненте цели в радиусе `EXTRACTION_SNAP` (30 м),
+    // 2) иначе ведём к ближайшему к цели краю `pcomp` (обычно закрытая дверь на стыке тайлов), чтобы пройти в `ecomp`.
+    let mut frontier_goal: Option<(u32, [f32; 3])> = None;
+    if !full && !selected.is_empty() && single_goal.is_none() {
+        let any_in_pcomp = selected.iter().any(|o| {
+            nv.locate(o.pos).is_some_and(|t| nv.component(t) == pcomp)
+                || nv.nearest_in_clear(o.pos, pcomp, None, snap, geom_ref, allow_any_fallback).is_some()
+        });
+        if !any_in_pcomp {
+            let mut bridged = false;
+            for o in selected {
+                if let Some(et) = nv.locate(o.pos).or_else(|| nv.locate_player(o.pos)) {
+                    let ecomp = nv.component(et);
+                    if ecomp != pcomp {
+                        if let Some((pt_alt, _)) = nv.nearest_in_clear(player, ecomp, None, 55.0, geom_ref, true) {
+                            ptri = pt_alt;
+                            pcomp = ecomp;
+                            if selected.len() == 1 {
+                                single_goal = Some((et, o.pos));
+                            }
+                            bridged = true;
+                            break;
+                        }
+                    }
+                }
+            }
+            if !bridged {
+                if let Some(o) = selected.first() {
+                    if let Some((ft, fpt)) = nv.nearest_in_clear(o.pos, pcomp, None, 500.0, geom_ref, true) {
+                        if d3(fpt, player) > 1.2 {
+                            frontier_goal = Some((ft, fpt));
+                            if selected.len() == 1 {
+                                single_goal = Some((ft, fpt));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    let predicted_exit_y = if !full {
+        match (&active_tile, single_goal) {
+            (Some(tp), Some((_, gpt))) if tp.contains_world(gpt, 1.5) => Some(gpt[1]),
+            (Some(tp), _) => state.last_exit_portal.as_ref().filter(|(id, _)| id == &tp.tile_id).map(|&(_, y)| y),
+            (None, Some((_, gpt))) => Some(gpt[1]),
+            (None, None) => None,
+        }
+    } else {
+        None
+    };
+    let mut psearch = nv.search_avoiding_portal_ex(
+        ptri, player, &avoid, avoid_r, avoid_pen,
+        predicted_exit_y, tile_box, clearance.as_deref(), single_goal,
+    );
     let collect_cand = |comp: u32, search: &Search| -> Vec<(&Object, u32, [f32; 3])> {
         selected.iter().filter_map(|&o|
             nv.locate(o.pos)
@@ -642,12 +728,23 @@ fn build(
         let target_comp = selected.iter().find_map(|o| nv.locate(o.pos).map(|t| nv.component(t)));
         if let Some(tc) = target_comp.filter(|&tc| tc != pcomp) {
             if let Some((alt_tri, alt_pt)) = nv.nearest_in_clear(player, tc, None, 15.0, None, true) {
-                psearch = nv.search_avoiding(alt_tri, alt_pt, &avoid, avoid_r, avoid_pen);
+                psearch = nv.search_avoiding_portal_ex(
+                    alt_tri, alt_pt, &avoid, avoid_r, avoid_pen,
+                    None, None, clearance.as_deref(), None,
+                );
                 cand = collect_cand(tc, &psearch);
             }
         }
+        if cand.is_empty() {
+            if let (Some((ft, fpt)), Some(&o0)) = (frontier_goal, selected.first()) {
+                if nv.cost(&psearch, ft, fpt).is_some() {
+                    cand.push((o0, ft, fpt));
+                }
+            }
+        }
     }
-    let unreachable = selected.len() - cand.len();
+    let used_frontier = frontier_goal.is_some();
+    let unreachable = if used_frontier { selected.len() } else { selected.len() - cand.len() };
     cand.sort_by(|a, b| a.0.distance.total_cmp(&b.0.distance));
     let skipped = if full { cand.len().saturating_sub(MAX_POINTS) } else { 0 };
     if full { cand.truncate(MAX_POINTS); }
@@ -666,41 +763,85 @@ fn build(
         let walking = crate::walk::active();
         if let Some(k) = state.order.first().and_then(|&q| matched(q, &pts, &vec![false; n]))
             .filter(|&k| costs[k].is_some_and(|c| walking || c.0 <= best * SLACK + SLACK_M)) { i = k; }
-        let mut path = nv.path(&psearch, costs[i].unwrap().1, pts[i]);
-        // Портально-зависимая корректировка этажей (ADR-0006): определяем высоту выходного `Tile Portal`
-        // текущей комнаты (или цели, если она в той же комнате) и пересчитываем участок с учётом этажа выхода.
-        let active_tile = crate::cache::locate_tile(player).map(|(t, _)| t);
-        let (exit_portal_y, tile_box) = if let Some(ref tp) = active_tile {
-            let y = if tp.contains_world(pts[i], 1.5) {
+        let mut raw_path = nv.path_raw(&psearch, costs[i].unwrap().1, pts[i]);
+        // Портально-зависимая корректировка этажей (ADR-0006): проверяем фактический выходной `Tile Portal`
+        // и запускаем повторный A*, только если высота выхода отличается от предсказанной более чем на 1.5 м.
+        let exit_portal_y = if let Some(ref tp) = active_tile {
+            if tp.contains_world(pts[i], 1.5) {
                 Some(pts[i][1])
             } else {
-                path.pts.iter()
+                raw_path.pts.iter()
                     .find(|&&p| !tp.contains_world(p, 0.5))
                     .map(|p| p[1])
                     .or(Some(pts[i][1]))
-            };
-            (y, Some((tp.world_lo, tp.world_hi)))
+            }
         } else {
-            (Some(pts[i][1]), None)
+            Some(pts[i][1])
         };
-        if let Some(py) = exit_portal_y {
-            let psearch_portal = nv.search_avoiding_portal(ptri, player, &avoid, avoid_r, avoid_pen, Some(py), tile_box);
-            if let Some((_, pend)) = nv.cost(&psearch_portal, tris[i], pts[i]) {
-                path = nv.path(&psearch_portal, pend, pts[i]);
+        if let (Some(ref tp), Some(py)) = (&active_tile, exit_portal_y) {
+            if !tp.contains_world(pts[i], 1.5) {
+                state.last_exit_portal = Some((tp.tile_id.clone(), py));
             }
         }
-        let geom = COLLISION.read().unwrap().clone().or_else(|| GEOM.read().unwrap().clone());
-        let clearance = CLEARANCE.read().unwrap().clone();
-        // Если для `Dynamic Route` есть замороженный `Committed Prefix`, пересшиваем только `Dynamic Tail` от якоря.
+        let need_portal_rerun = match (predicted_exit_y, exit_portal_y) {
+            (Some(pred), Some(actual)) => (pred - actual).abs() > 1.5,
+            (None, Some(_)) => true,
+            _ => false,
+        };
+        if need_portal_rerun {
+            if let Some(py) = exit_portal_y {
+                let psearch_portal = nv.search_avoiding_portal_ex(
+                    ptri, player, &avoid, avoid_r, avoid_pen,
+                    Some(py), tile_box, clearance.as_deref(), Some((tris[i], pts[i])),
+                );
+                if let Some((_, pend)) = nv.cost(&psearch_portal, tris[i], pts[i]) {
+                    raw_path = nv.path_raw(&psearch_portal, pend, pts[i]);
+                }
+            }
+        }
+        let geom = coll.or_else(|| GEOM.read().unwrap().clone());
+        // Поддерживаем кэш HPA* для текущего `Nav` (ADR-0008).
+        let nav_tris = nv.tri_count();
+        if state.hpa.as_ref().is_none_or(|(id, nt, _)| *id != nav_id || *nt != nav_tris) {
+            let tiles = crate::cache::active_tiles();
+            state.hpa = Some((nav_id, nav_tris, wf_nav::hpa::HpaGraph::build(&nv, &tiles)));
+        }
+        let hpa_ref = state.hpa.as_ref().map(|(_, _, g)| g);
+        // Обновляем локальный Flow Field для активной цели (ADR-0008).
+        let ff = Arc::new(wf_nav::flow_field::LocalFlowField::build(
+            &nv,
+            tris[i],
+            pts[i],
+            tile_box,
+            35.0,
+            clearance.as_deref(),
+            &avoid,
+            avoid_r,
+        ));
+        *FLOW_FIELD.write().unwrap() = Some(ff);
+
+        // Если для `Dynamic Route` есть замороженный `Committed Prefix`, пересшиваем только `Dynamic Tail` от якоря
+        // через трёхуровневый планировщик (HPA* -> Lazy Theta*).
         if let Some((prefix, anchor)) = prefix_anchor {
             if let Some(atri) = nv.locate(anchor) {
-                let asearch = nv.search_avoiding_portal(atri, anchor, &avoid, avoid_r, avoid_pen, exit_portal_y, tile_box);
-                if let Some((_, aend)) = nv.cost(&asearch, tris[i], pts[i]) {
-                    let raw_tail = nv.path(&asearch, aend, pts[i]);
-                    let mut tail = raw_tail.clone();
-                    nv.smooth_geom(&mut tail, geom.as_deref());
-                    nv.simplify_with_clearance(&mut tail, geom.as_deref(), clearance.as_deref(), WAYPOINT_SPACING);
-                    let _ = nv.guard_corridor_integrity(&raw_tail, &mut tail, geom.as_deref());
+                if let Some(mut tail) = wf_nav::plan_three_tier(
+                    &nv, hpa_ref, geom.as_deref(), clearance.as_deref(),
+                    atri, anchor, tris[i], pts[i],
+                    &avoid, avoid_r, avoid_pen, exit_portal_y, tile_box,
+                ) {
+                    let tail_clips = geom.as_deref().map(|g| Nav::audit_corridor_clips_ex(g, &tail.pts, &tail.jumps, nv.exempt_boxes())).unwrap_or_default();
+                    if let Some(&(_, _, clip_pt)) = tail_clips.first() {
+                        let mut retry_avoid = avoid.clone();
+                        retry_avoid.push(clip_pt);
+                        if let Some(opt_retry) = wf_nav::plan_three_tier(
+                            &nv, hpa_ref, geom.as_deref(), clearance.as_deref(),
+                            atri, anchor, tris[i], pts[i],
+                            &retry_avoid, avoid_r.max(2.0), avoid_pen.max(200.0), exit_portal_y, tile_box,
+                        ) {
+                            let new_c = geom.as_deref().map_or(0, |g| Nav::audit_corridor_clips_ex(g, &opt_retry.pts, &opt_retry.jumps, nv.exempt_boxes()).len());
+                            if new_c < tail_clips.len() { tail = opt_retry; }
+                        }
+                    }
                     if tail.pts.len() >= 2 {
                         let mut spliced_pts = prefix.pts;
                         let mut spliced_jumps = prefix.jumps;
@@ -709,8 +850,8 @@ fn build(
                         spliced_jumps.extend_from_slice(&tail.jumps);
                         spliced_free.extend_from_slice(&tail.free);
                         let spliced = Path { pts: spliced_pts, jumps: spliced_jumps, free: spliced_free };
-                        let clips = geom.as_deref().map_or(0, |g| Nav::audit_corridor_clips(g, &spliced.pts, &spliced.jumps).len());
-                        (state.order, state.first) = (vec![pts[i]], Some(spliced.clone()));
+                        let clips = geom.as_deref().map_or(0, |g| Nav::audit_corridor_clips_ex(g, &spliced.pts, &spliced.jumps, nv.exempt_boxes()).len());
+                        state.order = vec![pts[i]];
                         let mut r = finish(vec![stop(i)], vec![Some(spliced)], unreachable, 0, 0);
                         r.wall_clips = clips;
                         r.exit_portal_y = exit_portal_y;
@@ -719,13 +860,38 @@ fn build(
                 }
             }
         }
-        let raw_path = path.clone();
-        nv.smooth_geom(&mut path, geom.as_deref());
-        nv.simplify_with_clearance(&mut path, geom.as_deref(), clearance.as_deref(), WAYPOINT_SPACING);
-        settle_first(nv, geom.as_deref(), state.first.as_ref(), player, &avoid, &mut path);
-        let clips = nv.guard_corridor_integrity(&raw_path, &mut path, geom.as_deref());
-        (state.order, state.first) = (vec![pts[i]], Some(path.clone()));
-        let mut r = finish(vec![stop(i)], vec![Some(path)], unreachable, 0, 0);
+        // WANS Global Planner: A* (`raw_path`, уже с учётом `exit_portal_y`) -> Corridor-First Funnel/DP
+        // и 1 повторный A* только при обнаружении клипа `Corridor Integrity Guard` (без дублирования поиска).
+        let (mut path, unres_clip) = nv.optimize_path_avoiding(&raw_path, geom.as_deref(), clearance.as_deref(), &avoid, avoid_r);
+        let init_clips = geom.as_deref().map(|g| Nav::audit_corridor_clips_ex(g, &path.pts, &path.jumps, nv.exempt_boxes())).unwrap_or_default();
+        if let Some(clip_pt) = init_clips.first().map(|&(_, _, pt)| pt).or(unres_clip) {
+            if !init_clips.is_empty() {
+                let mut retry_avoid = avoid.clone();
+                retry_avoid.push(clip_pt);
+                if let Some(opt_retry) = wf_nav::plan_three_tier(
+                    &nv, hpa_ref, geom.as_deref(), clearance.as_deref(),
+                    ptri, player, tris[i], pts[i],
+                    &retry_avoid, avoid_r.max(2.0), avoid_pen.max(200.0), exit_portal_y, tile_box,
+                ) {
+                    let new_clips = geom.as_deref().map_or(0, |g| Nav::audit_corridor_clips_ex(g, &opt_retry.pts, &opt_retry.jumps, nv.exempt_boxes()).len());
+                    if new_clips < init_clips.len() {
+                        path = opt_retry;
+                    }
+                }
+            }
+        }
+        let clips = geom.as_deref().map_or(0, |g| Nav::audit_corridor_clips_ex(g, &path.pts, &path.jumps, nv.exempt_boxes()).len());
+        let mut destination = stop(i);
+        if crate::scenarios::is_capture_downed_marker(cand[i].0) {
+            if let Some(approach) = geom.as_deref().zip(path.pts.last()).and_then(|(g, &p)| capture_approach(g, p, cand[i].0.pos)) {
+                path.jumps.extend(std::iter::repeat_n(false, approach.len()));
+                path.free.extend(std::iter::repeat_n(false, approach.len()));
+                path.pts.extend(approach);
+                destination.pos = *path.pts.last().unwrap();
+            }
+        }
+        state.order = vec![pts[i]];
+        let mut r = finish(vec![destination], vec![Some(path)], unreachable, 0, 0);
         r.wall_clips = clips;
         r.exit_portal_y = exit_portal_y;
         return r;
@@ -733,11 +899,12 @@ fn build(
 
     let key: Vec<[u32; 3]> = pts.iter().map(|p| p.map(f32::to_bits)).collect();
     let avoid_key: Vec<[u32; 3]> = avoid.iter().map(|p| p.map(f32::to_bits)).collect();
-    if state.cache.as_ref().is_none_or(|c| c.nav_id != nav_id || c.key != key || c.avoid_key != avoid_key) {
+    let clearance_tiles = clearance.as_ref().map_or(0, |c| c.tiles.len());
+    if state.cache.as_ref().is_none_or(|c| c.nav_id != nav_id || c.clearance_tiles != clearance_tiles || c.key != key || c.avoid_key != avoid_key) {
         let searches = pts.par_iter().zip(tris.par_iter())
-            .map(|(&p, &t)| nv.search_avoiding(t, p, &avoid, avoid_r, avoid_pen))
+            .map(|(&p, &t)| nv.search_avoiding_portal_ex(t, p, &avoid, avoid_r, avoid_pen, None, None, clearance.as_deref(), None))
             .collect();
-        state.cache = Some(Cache { nav_id, avoid_key, key, searches });
+        state.cache = Some(Cache { nav_id, clearance_tiles, avoid_key, key, searches });
     }
     let c = state.cache.as_ref().unwrap();
 
@@ -762,9 +929,9 @@ fn build(
     }
     // Ломаная участка i→j по навмешу; если путь есть только обратно (спуск без подъёма), берём его развёрнутым.
     let leg = |i: usize, j: usize| -> Option<Path> {
-        if let Some((_, end)) = mesh_cost(i, j) { return Some(nv.path(search_of(i), end, pos_of(j))); }
+        if let Some((_, end)) = mesh_cost(i, j) { return Some(nv.path_raw(search_of(i), end, pos_of(j))); }
         let (_, end) = mesh_cost(j, i)?;
-        let mut p = nv.path(search_of(j), end, pos_of(i));
+        let mut p = nv.path_raw(search_of(j), end, pos_of(i));
         p.reverse();
         Some(p)
     };
@@ -779,21 +946,14 @@ fn build(
     let clearance = CLEARANCE.read().unwrap().clone();
     let total_clips: usize = legs.par_iter_mut().map(|p| {
         if let Some(p) = p {
-            let raw = p.clone();
-            nv.smooth_geom(p, geom.as_deref());
-            nv.simplify_with_clearance(p, geom.as_deref(), clearance.as_deref(), WAYPOINT_SPACING);
-            nv.guard_corridor_integrity(&raw, p, geom.as_deref())
+            let (opt, _) = nv.optimize_path_avoiding(p, geom.as_deref(), clearance.as_deref(), &avoid, avoid_r);
+            *p = opt;
+            geom.as_deref().map_or(0, |g| Nav::audit_corridor_clips_ex(g, &p.pts, &p.jumps, nv.exempt_boxes()).len())
         } else {
             0
         }
     }).sum();
-    if let Some(Some(first)) = legs.first_mut() {
-        let raw_first = first.clone();
-        settle_first(nv, geom.as_deref(), state.first.as_ref(), player, &avoid, first);
-        let _ = nv.guard_corridor_integrity(&raw_first, first, geom.as_deref());
-    }
     state.order = nodes[1..].iter().map(|&j| pts[j - 1]).collect();
-    state.first = legs.first().cloned().flatten();
     let mut r = finish(nodes[1..].iter().map(|&j| stop(j - 1)).collect(), legs, unreachable, skipped, crossings);
     r.wall_clips = total_clips;
     r
@@ -932,6 +1092,27 @@ pub fn start(shared: Arc<RwLock<Shared>>) {
 mod tests {
     use super::*;
 
+    #[test]
+    fn capture_approach_needs_continuous_floor_and_body_clearance() {
+        let a = [0.0, 0.0, 0.0];
+        let target = [8.5, 0.2, 0.0];
+        let floor = |end| vec![
+            [[-1.0, 0.0, -2.0], [end, 0.0, 2.0], [end, 0.0, -2.0]],
+            [[-1.0, 0.0, -2.0], [-1.0, 0.0, 2.0], [end, 0.0, 2.0]],
+        ];
+        let open = crate::geometry::Geometry::from_tris(floor(9.0));
+        let approach = capture_approach(&open, a, target).unwrap();
+        assert!(d3(*approach.last().unwrap(), target) < 1.0);
+        let gap = crate::geometry::Geometry::from_tris(floor(3.0));
+        assert!(capture_approach(&gap, a, target).is_none());
+        let mut blocked = floor(9.0);
+        blocked.extend([
+            [[4.0, 0.0, -2.0], [4.0, 2.5, -2.0], [4.0, 2.5, 2.0]],
+            [[4.0, 0.0, -2.0], [4.0, 2.5, 2.0], [4.0, 0.0, 2.0]],
+        ]);
+        assert!(capture_approach(&crate::geometry::Geometry::from_tris(blocked), a, target).is_none());
+    }
+
     fn line(a: [f32; 3], b: [f32; 3]) -> Option<Path> { Some(Path { pts: vec![a, b], jumps: vec![false], free: vec![false] }) }
 
     #[test]
@@ -972,29 +1153,13 @@ mod tests {
     }
 
     #[test]
-    fn first_leg_sticks_while_the_player_follows_it() {
-        let nav = Nav::build(&[crate::nav::RawMesh { verts: vec![[0.0, 0.0, 0.0], [20.0, 0.0, 0.0], [20.0, 0.0, 20.0], [0.0, 0.0, 20.0]],
-            edges: vec![[0, 1, 0, 0xFFFF], [1, 2, 0, 0xFFFF], [2, 0, 0, 1], [2, 3, 1, 0xFFFF], [3, 0, 1, 0xFFFF]] }]);
-        let path = |pts: Vec<[f32; 3]>| Path { jumps: vec![false; pts.len() - 1], free: vec![false; pts.len() - 1], pts };
-        let old = path(vec![[2.0, 0.0, 2.0], [10.0, 0.0, 4.0], [18.0, 0.0, 18.0]]);
-        let alt = path(vec![[3.0, 0.0, 2.0], [8.0, 0.0, 10.0], [18.0, 0.0, 18.0]]); // почти той же длины
-        let mut p = alt.clone();
-        settle_first(&nav, None, Some(&old), [3.0, 0.0, 2.0], &[], &mut p);
-        assert_eq!(p.pts, vec![[3.0, 0.0, 2.0], [10.0, 0.0, 4.0], [18.0, 0.0, 18.0]]);
-        let mut p = path(vec![[3.0, 0.0, 15.0], [18.0, 0.0, 18.0]]);
-        settle_first(&nav, None, Some(&old), [3.0, 0.0, 15.0], &[], &mut p); // игрок ушёл от старого пути
-        assert_eq!(p.pts.len(), 2);
-        let mut p = path(vec![[3.0, 0.0, 2.0], [5.0, 0.0, 18.0]]);
-        settle_first(&nav, None, Some(&old), [3.0, 0.0, 2.0], &[], &mut p); // другая цель
-        assert_eq!(p.pts, vec![[3.0, 0.0, 2.0], [5.0, 0.0, 18.0]]);
-    }
-
-    #[test]
     fn static_route_stays_frozen_until_invalidation_and_corridor_guard_catches_wall_clip() {
         let nav = Arc::new(Nav::build(&[crate::nav::RawMesh {
             verts: vec![[0.0, 0.0, 0.0], [30.0, 0.0, 0.0], [30.0, 0.0, 10.0], [0.0, 0.0, 10.0]],
             edges: vec![[0, 1, 0, 0xFFFF], [1, 2, 0, 0xFFFF], [2, 0, 0, 1], [2, 3, 1, 0xFFFF], [3, 0, 1, 0xFFFF]],
         }]));
+        let _guard = ROUTER_TEST_LOCK.lock().unwrap();
+        let _ = take_invalidation();
         let exit_obj = Object {
             pos: [28.0, 0.0, 5.0], kind: "ExitMarkerInfo".into(), hierarchy: vec!["ExitMarkerInfo".into()],
             categories: vec!["objectives".into()], projected: None, distance: 26.0, rarity: Rarity::Unknown, head: None, service: true,
@@ -1002,6 +1167,7 @@ mod tests {
         let snap1 = crate::Snapshot {
             pid: 1, rect: [0; 4], objects: Arc::new(vec![exit_obj]), catalog: Arc::new(vec![]),
             names: Arc::new(Default::default()), partial: false, hidden: false, updated: Instant::now(),
+            frame_captured: Instant::now(), in_operator: false,
             camera: 0, avatar: 0, matrix: [0.0; 16], player: [2.0, 0.0, 5.0],
         };
         let sel = Selection { exact: Default::default(), hierarchy: Default::default(), categories: Default::default(), rarity: [true; 4] };
@@ -1032,8 +1198,12 @@ mod tests {
         assert_eq!(clips.len(), 1, "audit must detect walking segment cutting through wall");
     }
 
+    static ROUTER_TEST_LOCK: Mutex<()> = Mutex::new(());
+
     #[test]
     fn background_physx_surface_upgrade_preserves_committed_prefix_underfoot() {
+        let _guard = ROUTER_TEST_LOCK.lock().unwrap();
+        let _ = take_invalidation();
         let mk_nav = || Arc::new(Nav::build(&[crate::nav::RawMesh {
             verts: vec![[0.0, 0.0, 0.0], [45.0, 0.0, 0.0], [45.0, 0.0, 10.0], [0.0, 0.0, 10.0]],
             edges: vec![[0, 1, 0, 0xFFFF], [1, 2, 0, 0xFFFF], [2, 0, 0, 1], [2, 3, 1, 0xFFFF], [3, 0, 1, 0xFFFF]],
@@ -1047,6 +1217,7 @@ mod tests {
         let snap = crate::Snapshot {
             pid: 1, rect: [0; 4], objects: Arc::new(vec![exit_obj]), catalog: Arc::new(vec![]),
             names: Arc::new(Default::default()), partial: false, hidden: false, updated: Instant::now(),
+            frame_captured: Instant::now(), in_operator: false,
             camera: 0, avatar: 0, matrix: [0.0; 16], player: [3.0, 0.0, 5.0],
         };
         let sel = Selection { exact: Default::default(), hierarchy: Default::default(), categories: Default::default(), rarity: [true; 4] };
@@ -1088,6 +1259,8 @@ mod tests {
             pos: [3.0, 0.0, 2.0], kind: "CorpusLootCrateCommon".into(), hierarchy: vec!["CorpusLootCrateCommon".into()],
             categories: vec!["containers".into()], projected: None, distance: 2.0, rarity: Rarity::Common, head: None, service: false,
         };
+        let _guard = ROUTER_TEST_LOCK.lock().unwrap();
+        let _ = take_invalidation();
         let exit_obj = Object {
             pos: [25.0, 0.0, 8.0], kind: "ExitMarkerInfo".into(), hierarchy: vec!["ExitMarkerInfo".into(), "MarkerInfo".into()],
             categories: vec!["objectives".into()], projected: None, distance: 25.0, rarity: Rarity::Unknown, head: None, service: true,
@@ -1095,6 +1268,7 @@ mod tests {
         let snap = crate::Snapshot {
             pid: 1, rect: [0; 4], objects: Arc::new(vec![crate_obj, exit_obj]), catalog: Arc::new(vec![]),
             names: Arc::new(Default::default()), partial: false, hidden: false, updated: std::time::Instant::now(),
+            frame_captured: std::time::Instant::now(), in_operator: false,
             camera: 0, avatar: 0, matrix: [0.0; 16], player: [1.0, 0.0, 2.0],
         };
         let sel = Selection { exact: Default::default(), hierarchy: Default::default(),
@@ -1120,5 +1294,40 @@ mod tests {
         let r2 = compute(&snap2, &sel, Some(&nav), &mut State::default());
         assert_eq!(r2.stops.len(), 1, "эвакуация за краем навмеша должна притягиваться к ближайшему достижимому полу");
         assert_eq!(r2.label, Some("Эвакуация"));
+    }
+
+    #[test]
+    fn route_invalidation_forces_static_route_rebuild() {
+        let _guard = ROUTER_TEST_LOCK.lock().unwrap();
+        let _ = take_invalidation();
+        let nav = Arc::new(Nav::build(&[crate::nav::RawMesh {
+            verts: vec![[0.0, 0.0, 0.0], [30.0, 0.0, 0.0], [30.0, 0.0, 10.0], [0.0, 0.0, 10.0]],
+            edges: vec![[0, 1, 0, 0xFFFF], [1, 2, 0, 0xFFFF], [2, 0, 0, 1], [2, 3, 1, 0xFFFF], [3, 0, 1, 0xFFFF]],
+        }]));
+        let exit_obj = Object {
+            pos: [28.0, 0.0, 5.0], kind: "ExitMarkerInfo".into(), hierarchy: vec!["ExitMarkerInfo".into()],
+            categories: vec!["objectives".into()], projected: None, distance: 26.0, rarity: Rarity::Unknown, head: None, service: true,
+        };
+        let snap = crate::Snapshot {
+            pid: 1, rect: [0; 4], objects: Arc::new(vec![exit_obj]), catalog: Arc::new(vec![]),
+            names: Arc::new(Default::default()), partial: false, hidden: false, updated: Instant::now(),
+            frame_captured: Instant::now(), in_operator: false,
+            camera: 0, avatar: 0, matrix: [0.0; 16], player: [2.0, 0.0, 5.0],
+        };
+        let sel = Selection { exact: Default::default(), hierarchy: Default::default(), categories: Default::default(), rarity: [true; 4] };
+        *crate::scenarios::MODE.lock().unwrap() = crate::scenarios::Mode::Auto;
+        *crate::LIVE_PLAYER.write().unwrap() = None;
+        let mut st = State::default();
+        let r1 = compute(&snap, &sel, Some(&nav), &mut st);
+        assert_eq!(r1.generation, 1);
+
+        let snap_same = crate::Snapshot { player: [5.0, 0.0, 5.0], ..snap };
+        let r2 = compute(&snap_same, &sel, Some(&nav), &mut st);
+        assert_eq!(r2.generation, 1, "Static Route stays cached without invalidation");
+
+        request_invalidation(RouteInvalidation::WallSeparated);
+        let r3 = compute(&snap_same, &sel, Some(&nav), &mut st);
+        assert_eq!(r3.generation, 2, "RouteInvalidation must force immediate rebuild");
+        assert_eq!(r3.rebuild_reason, "invalidation_wall_separated");
     }
 }

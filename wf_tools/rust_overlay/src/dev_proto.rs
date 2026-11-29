@@ -49,37 +49,37 @@ impl Default for TuneParams {
     fn default() -> Self {
         Self {
             lookahead_min: 2.5,
-            lookahead_max: 8.2,
-            bj_min: 6.0,
-            bj_double: 18.0,
-            bj_roll: 4.2,
+            lookahead_max: 8.6,
+            bj_min: 5.1,
+            bj_double: 15.0,
+            bj_roll: 4.0,
             roll_min: 3.3,
-            bj_stop: 5.0,
+            bj_stop: 4.0,
             roll_stop: 2.5,
-            look_up_flat: -0.30,
+            look_up_flat: -0.34,
             look_up_climb: 1.35,
-            bj_shoulder: 0.26,
-            ceil_min_clear: 1.35,
+            bj_shoulder: 0.25,
+            ceil_min_clear: 1.20,
             avoid_radius: 2.4,
-            avoid_penalty: 200.0,
+            avoid_penalty: 220.0,
             backtrack_after_ms: 700,
-            bj_every_ms: 180,
-            roll_every_ms: 220,
+            bj_every_ms: 100,
+            roll_every_ms: 115,
             air_roll_after_ms: 90,
-            double_after_ms: 160,
+            double_after_ms: 140,
             wall_strafe_gain: 1.20,
             muzzle_clear_m: 4.5,
             route_lock_drift: 8.0,
             route_lock_off_path: 9.0,
-            cam_omega: 20.5,
-            cam_max_vel: 10.2,
-            cam_max_accel: 50.0,
+            cam_omega: 21.0,
+            cam_max_vel: 14.5,
+            cam_max_accel: 68.0,
             cam_px_per_rad: 420.0,
-            static_off_corridor_m: 10.0,
+            static_off_corridor_m: 14.0,
             dyn_target_drift_m: 7.5,
             dyn_replan_ms: 900,
-            arc_max_dist_m: 4.4,
-            air_redirect_delay_ms: 300,
+            arc_max_dist_m: 4.0,
+            air_redirect_delay_ms: 280,
             door_wait_gap_m: 2.05,
         }
     }
@@ -99,6 +99,8 @@ pub struct WalkCounters {
     pub backtracks: u64,
     pub wall_hits: u64,
     pub route_refreshes: u64,
+    pub speed_buffs: u64,
+    pub void_slings: u64,
 }
 
 impl WalkCounters {
@@ -114,6 +116,8 @@ impl WalkCounters {
             backtracks: self.backtracks.saturating_sub(prev.backtracks),
             wall_hits: self.wall_hits.saturating_sub(prev.wall_hits),
             route_refreshes: self.route_refreshes.saturating_sub(prev.route_refreshes),
+            speed_buffs: self.speed_buffs.saturating_sub(prev.speed_buffs),
+            void_slings: self.void_slings.saturating_sub(prev.void_slings),
         }
     }
 }
@@ -196,6 +200,20 @@ pub struct RouteSummary {
     pub wall_clips: usize,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct LoadoutPolicyDto {
+    pub primary: bool,
+    pub secondary: bool,
+    pub melee: bool,
+}
+
+impl Default for LoadoutPolicyDto {
+    fn default() -> Self {
+        Self { primary: true, secondary: true, melee: true }
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct StateResponse {
     pub attached: bool,
@@ -214,6 +232,8 @@ pub struct StateResponse {
     pub aim_on: bool,
     #[serde(default)]
     pub autofire_on: bool,
+    #[serde(default)]
+    pub loadout: LoadoutPolicyDto,
     pub scenario: ScenarioInfo,
     pub walk: WalkInfo,
     pub route: RouteSummary,
@@ -372,6 +392,12 @@ pub struct CtrlRequest {
     pub sprint: Option<bool>,
     pub aim: Option<bool>,
     pub autofire: Option<bool>,
+    #[serde(default)]
+    pub allow_primary: Option<bool>,
+    #[serde(default)]
+    pub allow_secondary: Option<bool>,
+    #[serde(default)]
+    pub allow_melee: Option<bool>,
     pub radar: Option<bool>,
     pub scenario: Option<String>,
     pub clear_avoid: Option<bool>,
@@ -492,6 +518,7 @@ pub struct TraceSample {
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
 pub struct TraceSummaryResponse {
     pub samples: usize,
     pub duration_s: f32,
@@ -500,6 +527,9 @@ pub struct TraceSummaryResponse {
     pub bj_rejects: Vec<(String, usize)>,
     pub aim_rejects: Vec<(String, usize)>,
     pub actions: Vec<(String, usize)>,
+    pub rebuild_reasons: Vec<(String, usize)>,
+    pub slow_breakdown: Vec<(String, f32)>,
+    pub speed_buckets_s: [f32; 5],
     pub cam_vel_p50: f32,
     pub cam_vel_p95: f32,
     pub cam_accel_p50: f32,
@@ -655,15 +685,27 @@ pub struct RunRequest {
     pub sprint: Option<bool>,
     pub aim: Option<bool>,
     pub autofire: Option<bool>,
+    #[serde(default)]
+    pub allow_primary: Option<bool>,
+    #[serde(default)]
+    pub allow_secondary: Option<bool>,
+    #[serde(default)]
+    pub allow_melee: Option<bool>,
     pub scenario: Option<String>,
     #[serde(default = "default_true")]
     pub auto_dump: bool,
+    #[serde(default)]
+    pub require_mission_success: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct RunResponse {
     pub stop_reason: String,
     pub report: TraceReport,
+    #[serde(default)]
+    pub gameplay_s: Option<f64>,
+    #[serde(default)]
+    pub elapsed_s: f64,
 }
 
 /// Запрос на эмуляцию ввода в окне игры (только когда Warframe в фокусе).

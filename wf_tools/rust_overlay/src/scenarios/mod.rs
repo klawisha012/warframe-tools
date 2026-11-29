@@ -330,11 +330,13 @@ mod tests {
         let f1 = vec![cap_target, enemy.clone()];
         assert_eq!(mgr.tick(Mode::Manual(ScenarioId::Capture), 1, &f1, t0).unwrap().phase, "Захват: цель");
 
-        // Цель пропала, выхода нет, враги живы: через > 3.5 с запасной триггер переключает на Зачистку.
+        // Цель пропала, выхода нет, враги живы: до 11 с держим Захват (реплика Лотус), затем переключаем на Зачистку.
         let f2 = vec![enemy];
         let _ = mgr.tick(Mode::Manual(ScenarioId::Capture), 1, &f2, t0 + std::time::Duration::from_secs(1));
         assert_eq!(mgr.active, Some(ScenarioId::Capture));
-        let d = mgr.tick(Mode::Manual(ScenarioId::Capture), 1, &f2, t0 + std::time::Duration::from_secs(5)).expect("fallback switch");
+        let _ = mgr.tick(Mode::Manual(ScenarioId::Capture), 1, &f2, t0 + std::time::Duration::from_secs(7));
+        assert_eq!(mgr.active, Some(ScenarioId::Capture));
+        let d = mgr.tick(Mode::Manual(ScenarioId::Capture), 1, &f2, t0 + std::time::Duration::from_secs(13)).expect("fallback switch");
         assert_eq!(mgr.active, Some(ScenarioId::Exterminate));
         assert_eq!(mgr.switched_from, Some(ScenarioId::Capture));
         assert_eq!(d.phase, "Зачистка: ближайший враг");

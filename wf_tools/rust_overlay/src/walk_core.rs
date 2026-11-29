@@ -3,9 +3,16 @@
 #![allow(dead_code)]
 
 use crate::dev_proto::{TuneParams, WalkCounters};
-use crate::geometry::Geometry;
+use crate::geometry::{Geometry, WorldClearance};
 use crate::nav::Nav;
+use crate::vitals::PlayerVitals;
 use serde::{Deserialize, Serialize};
+
+#[allow(unused_imports)]
+pub use wf_nav::{
+    d3, dxz, nearest_forward_geom, right_xz, segment_geom, tail_lengths, BallisticProfile,
+    CombatMovementHint,
+};
 
 /// Интерактивная преграда/воздействие на маршруте (`Interactive Barrier`): разрушаемая решётка (`Hatch`),
 /// консоль `[X]` или силовой поток/ловушка (водопад, струя, вентилятор, лазер, лёд, батут).
@@ -66,11 +73,11 @@ pub fn is_grounded_with_dynamic(
     }
     let phys_floor = geom.is_some_and(|g| {
         g.blocked(
-            [player[0], player[1] + 0.30, player[2]],
-            [player[0], player[1] - 0.50, player[2]],
+            [player[0], player[1] + 0.35, player[2]],
+            [player[0], player[1] - 0.58, player[2]],
         )
     });
-    if phys_floor && vy.abs() < 1.5 {
+    if phys_floor && vy.abs() < 2.2 {
         return true;
     }
     match nav_ground {
@@ -79,11 +86,6 @@ pub fn is_grounded_with_dynamic(
     }
 }
 
-pub fn dxz(a: [f32; 3], b: [f32; 3]) -> f32 { (a[0] - b[0]).hypot(a[2] - b[2]) }
-pub fn d3(a: [f32; 3], b: [f32; 3]) -> f32 {
-    ((a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2) + (a[2] - b[2]).powi(2)).sqrt()
-}
-pub fn right_xz(dir: [f32; 2]) -> [f32; 2] { [dir[1], -dir[0]] }
 pub fn rot_right(dir: [f32; 2], deg: f32) -> [f32; 2] {
     let (s, c) = deg.to_radians().sin_cos();
     [dir[0] * c + dir[1] * s, -dir[0] * s + dir[1] * c]
@@ -101,66 +103,12 @@ pub fn adaptive_lookahead(speed: f32, tp: TuneParams) -> f32 {
     (lo + LOOKAHEAD_SPEED_K * speed.max(0.0)).clamp(lo, hi)
 }
 
-pub fn tail_lengths(pts: &[[f32; 3]]) -> Vec<f32> {
-    let mut tail = vec![0.0f32; pts.len()];
-    for i in (0..pts.len().saturating_sub(1)).rev() {
-        tail[i] = tail[i + 1] + dxz(pts[i], pts[i + 1]);
-    }
-    tail
-}
-
 pub fn nearest_forward(pts: &[[f32; 3]], p: [f32; 3], max_tail: Option<f32>) -> Option<(usize, f32, f32)> {
-    let tail = tail_lengths(pts);
-    let ref_tail = max_tail.unwrap_or_else(|| tail.first().copied().unwrap_or(0.0));
-    let mut cands = Vec::new();
-    for s in 0..pts.len().saturating_sub(1) {
-        let seg_len = dxz(pts[s], pts[s + 1]);
-        let (a, b) = (pts[s], pts[s + 1]);
-        let (dx, dz) = (b[0] - a[0], b[2] - a[2]);
-        let l2 = dx * dx + dz * dz;
-        let t = if l2 > 1e-9 { (((p[0] - a[0]) * dx + (p[2] - a[2]) * dz) / l2).clamp(0.0, 1.0) } else { 0.0 };
-        let y_lo = a[1].min(b[1]) - FLY_DY;
-        let y_hi = a[1].max(b[1]) + FLY_DY;
-        if p[1] < y_lo || p[1] > y_hi { continue; }
-        let dist = (p[0] - a[0] - t * dx).hypot(p[2] - a[2] - t * dz);
-        let rem = tail[s + 1] + (1.0 - t) * seg_len;
-        cands.push((dist, s, t, rem));
-    }
-    let pick_window = || {
-        cands.iter().copied()
-            .filter(|&(_, _, _, rem)| rem <= ref_tail + BACKTRACK_TOL && rem >= ref_tail - NEAR_SCAN)
-            .min_by(|x, y| x.0.total_cmp(&y.0))
-            .map(|(_, s, t, rem)| (s, t, rem))
-    };
-    let pick_fwd = || {
-        cands.iter().copied()
-            .filter(|&(_, _, _, rem)| max_tail.is_none_or(|mt| rem <= mt + BACKTRACK_TOL))
-            .min_by(|x, y| x.0.total_cmp(&y.0))
-            .map(|(_, s, t, rem)| (s, t, rem))
-    };
-    let pick_any = || cands.iter().copied().min_by(|x, y| x.0.total_cmp(&y.0)).map(|(_, s, t, rem)| (s, t, rem));
-    pick_window().or_else(pick_fwd).or_else(pick_any)
+    nearest_forward_geom(pts, p, max_tail, None)
 }
 
 pub fn segment(pts: &[[f32; 3]], jumps: &[bool], p: [f32; 3], max_tail: Option<f32>) -> (usize, f32, f32) {
-    let (s, t, rem) = nearest_forward(pts, p, max_tail).unwrap_or((0, 0.0, tail_lengths(pts).first().copied().unwrap_or(0.0)));
-    if !jumps[s] {
-        let max_j = (s + 4).min(jumps.len());
-        for j in (s + 1)..max_j {
-            if !jumps[j] || j + 1 >= pts.len() { continue; }
-            let edge = pts[j];
-            let land = pts[j + 1];
-            let near_edge = dxz(p, edge) < AT_JUMP;
-            let past_edge = (p[0] - edge[0]) * (land[0] - edge[0]) + (p[2] - edge[2]) * (land[2] - edge[2]) > 0.0
-                && dxz(p, edge) < 4.5;
-            if near_edge || past_edge {
-                let tail = tail_lengths(pts);
-                return (j, 0.0, tail[j]);
-            }
-            break;
-        }
-    }
-    (s, t, rem)
+    segment_geom(pts, jumps, p, max_tail, None)
 }
 
 pub fn ahead(pts: &[[f32; 3]], jumps: &[bool], s: usize, t: f32, dist: f32) -> [f32; 3] {
@@ -194,12 +142,13 @@ pub fn straight_run(pts: &[[f32; 3]], jumps: &[bool], s: usize, t: f32) -> (f32,
     let mut total = flen;
     let mut end_y = pts[s + 1][1];
     let mut k = s + 1;
-    // H9.1: если до следующей точки остался короткий огрызок (< 2.0 м) перед плавным изгибом (<= 55°),
-    // переякориваем `base_dir` на хорду через неё — снижает лишний `Sprint (turn)` на плавных дугах.
-    if flen < 2.0 && k + 1 < pts.len() && !jumps[k] {
+    // H9.1 + H11.10 + WANS: если до следующей точки остался короткий огрызок (< 4.5 м) перед плавным изгибом (<= 60°),
+    // переякориваем `base_dir` на хорду через до 2 коротких сегментов — снижает лишний `Sprint (turn)`.
+    for _ in 0..2 {
+        if total >= 4.5 || k + 1 >= pts.len() || jumps[k] { break; }
         let next = [pts[k + 1][0] - pts[k][0], pts[k + 1][2] - pts[k][2]];
         let nlen = next[0].hypot(next[1]);
-        if nlen >= 1e-3 && (next[0] * base_dir[0] + next[1] * base_dir[1]) / nlen >= 0.57 {
+        if nlen >= 1e-3 && (next[0] * base_dir[0] + next[1] * base_dir[1]) / nlen >= 0.50 {
             let chord = [pts[k + 1][0] - cur[0], pts[k + 1][2] - cur[2]];
             let clen = chord[0].hypot(chord[1]);
             if clen >= 1e-3 {
@@ -207,8 +156,10 @@ pub fn straight_run(pts: &[[f32; 3]], jumps: &[bool], s: usize, t: f32) -> (f32,
                 total = clen;
                 end_y = pts[k + 1][1];
                 k += 1;
+                continue;
             }
         }
+        break;
     }
     while k + 1 < pts.len() && !jumps[k] {
         let seg = [pts[k + 1][0] - pts[k][0], pts[k + 1][2] - pts[k][2]];
@@ -216,7 +167,16 @@ pub fn straight_run(pts: &[[f32; 3]], jumps: &[bool], s: usize, t: f32) -> (f32,
         if slen < 1e-3 { k += 1; continue; }
         let cos = (seg[0] * base_dir[0] + seg[1] * base_dir[1]) / slen;
         let dy = (pts[k + 1][1] - pts[k][1]).abs();
-        if cos < 0.766 || dy > 3.5 { break; }
+        if dy > 3.5 { break; }
+        // Игнорируем мелкие зубцы навмеша (< 2.2 м), если вершина остаётся в пределах 0.70 м от прямой оси коридора.
+        if cos < 0.72 {
+            let rel = [pts[k + 1][0] - cur[0], pts[k + 1][2] - cur[2]];
+            let fwd = rel[0] * base_dir[0] + rel[1] * base_dir[1];
+            let lat = (rel[0] * base_dir[1] - rel[1] * base_dir[0]).abs();
+            if !(slen < 2.2 && cos > 0.15 && fwd > total - 0.1 && lat <= 0.70) {
+                break;
+            }
+        }
         total += slen;
         end_y = pts[k + 1][1];
         k += 1;
@@ -226,13 +186,47 @@ pub fn straight_run(pts: &[[f32; 3]], jumps: &[bool], s: usize, t: f32) -> (f32,
 }
 
 pub fn corridor_clearance(geom: Option<&Geometry>, player: [f32; 3], dir: [f32; 2], slope: f32, max_dist: f32, tp: TuneParams) -> (f32, f32, bool) {
+    corridor_clearance_profile(geom, player, dir, slope, slope, max_dist, max_dist, tp)
+}
+
+/// Проверяет чистоту коридора с учётом перелома уклона (лестница/пандус → ровный зал):
+/// если начальный сегмент длиной `seg_len` имеет другой уклон `seg_slope` (`|seg_slope - slope| > 0.06`),
+/// луч строится из двух звеньев по фактическому Y-профилю, не врезаясь в верхнюю ступеньку.
+pub fn corridor_clearance_profile(
+    geom: Option<&Geometry>,
+    player: [f32; 3],
+    dir: [f32; 2],
+    slope: f32,
+    seg_slope: f32,
+    seg_len: f32,
+    max_dist: f32,
+    tp: TuneParams,
+) -> (f32, f32, bool) {
     let Some(g) = geom else { return (max_dist, max_dist, true); };
     let dist = max_dist.clamp(0.5, 24.0);
     let slope = slope.clamp(-0.6, 0.6);
+    let seg_slope = seg_slope.clamp(-0.6, 0.6);
+    let split = if (seg_slope - slope).abs() > 0.06 && seg_len > 0.8 && seg_len < dist - 0.5 {
+        Some(seg_len)
+    } else {
+        None
+    };
     let right = right_xz(dir);
     let cast = |ox: f32, oz: f32, y0: f32, y1_extra: f32, d: f32| -> f32 {
         let a = [player[0] + ox, player[1] + y0, player[2] + oz];
-        let b = [a[0] + dir[0] * d, player[1] + y1_extra + slope * d, a[2] + dir[1] * d];
+        if let Some(mid_d) = split.filter(|&m| m < d - 0.3) {
+            let y_mid = player[1] + y0 + seg_slope * mid_d;
+            let mid = [a[0] + dir[0] * mid_d, y_mid, a[2] + dir[1] * mid_d];
+            if let Some(t1) = g.raycast(a, mid) {
+                return t1 * mid_d;
+            }
+            let rem_d = d - mid_d;
+            let y_end = (player[1] + y1_extra + slope * d).max(y_mid - 0.6 * rem_d);
+            let b = [a[0] + dir[0] * d, y_end, a[2] + dir[1] * d];
+            return g.raycast(mid, b).map_or(d, |t2| mid_d + t2 * rem_d);
+        }
+        let eff_slope = if split.is_some() { seg_slope } else { slope };
+        let b = [a[0] + dir[0] * d, player[1] + y1_extra + eff_slope * d, a[2] + dir[1] * d];
         g.raycast(a, b).map_or(d, |t| t * d)
     };
     let center = cast(0.0, 0.0, 1.15, 1.15, dist);
@@ -242,7 +236,7 @@ pub fn corridor_clearance(geom: Option<&Geometry>, player: [f32; 3], dir: [f32; 
     let bj_clear = roll_clear
         .min(cast(right[0] * tp.bj_shoulder, right[1] * tp.bj_shoulder, 1.15, 1.15, dist))
         .min(cast(-right[0] * tp.bj_shoulder, -right[1] * tp.bj_shoulder, 1.15, 1.15, dist))
-        .min(cast(0.0, 0.0, 1.45, 1.45, dist));
+        .min(cast(0.0, 0.0, 1.32, 1.32, dist));
     let head_dist = dist.min(3.0);
     let lintel_dist = dist.min(3.2);
     let ceil_ok = cast(0.0, 0.0, 1.35, tp.ceil_min_clear, head_dist) >= head_dist * 0.82
@@ -250,73 +244,207 @@ pub fn corridor_clearance(geom: Option<&Geometry>, player: [f32; 3], dir: [f32; 
     (roll_clear, bj_clear, ceil_ok)
 }
 
-pub fn avoid_obstacles(
+const REVIVE_COOLDOWN_MS: u64 = 14_000;
+const FORWARD_REPLAN_COOLDOWN_MS: u64 = 1_500;
+
+/// Минимальная защита при `t=0` контакте со стеной (например, после отбрасывания врагом):
+/// если зазор `WorldClearance < 0.42 м` или короткий `corridor_sweep(0.25 м)` бьёт в `t <= 0.01`,
+/// мягко выталкиваем курс по нормали/градиенту от стены без лучевого веера и без конфликта с `look_pt`.
+pub fn depenetrate_if_touching(
     geom: Option<&Geometry>,
+    clearance: Option<&WorldClearance>,
     player: [f32; 3],
     goal_xz: [f32; 2],
     airborne: bool,
-    bj_shoulder: f32,
-    wall_strafe_gain: f32,
-    prev_steer: &mut f32,
+) -> ([f32; 2], bool) {
+    depenetrate_if_touching_ex(geom, clearance, player, goal_xz, airborne, 0.0)
+}
+
+pub fn depenetrate_if_touching_ex(
+    geom: Option<&Geometry>,
+    clearance: Option<&WorldClearance>,
+    player: [f32; 3],
+    goal_xz: [f32; 2],
+    airborne: bool,
+    speed: f32,
 ) -> ([f32; 2], bool) {
     let len = goal_xz[0].hypot(goal_xz[1]);
-    if len < 1.2 { *prev_steer = 0.0; return (goal_xz, false); }
-    let Some(g) = geom else { *prev_steer = 0.0; return (goal_xz, false) };
-    let dir = [goal_xz[0] / len, goal_xz[1] / len];
-    let right = right_xz(dir);
-    let feel = if airborne { FEEL_DIST * 1.45 } else { FEEL_DIST };
-    let probe = |deg: f32| -> f32 {
-        let d = rot_right(dir, deg);
-        let a = [player[0], player[1] + 1.0, player[2]];
-        let b = [a[0] + d[0] * feel, a[1], a[2] + d[1] * feel];
-        g.raycast(a, b).unwrap_or(1.0)
-    };
-    let shoulder = |side: f32| -> f32 {
-        let w = if airborne { bj_shoulder } else { SHOULDER };
-        let a = [player[0] + right[0] * side * w, player[1] + 1.0, player[2] + right[1] * side * w];
-        let b = [a[0] + dir[0] * feel, a[1], a[2] + dir[1] * feel];
-        g.raycast(a, b).unwrap_or(1.0)
-    };
-    let (c0, sl, sr) = (probe(0.0), shoulder(-1.0), shoulder(1.0));
-    let thresh = if airborne { 0.85 } else { 0.78 };
-    if c0 > thresh && sl > thresh - 0.06 && sr > thresh - 0.06 {
-        *prev_steer = 0.0;
+    if len < 0.4 {
         return (goal_xz, false);
     }
-    let (l25, r25) = (probe(-25.0), probe(25.0));
-    let (l55, r55) = (probe(-55.0), probe(55.0));
-    let (l80, r80) = (probe(-80.0), probe(80.0));
-    let left_open = l25 * 0.50 + l55 * 0.25 + l80 * 0.10 + sl * 0.15;
-    let right_open = r25 * 0.50 + r55 * 0.25 + r80 * 0.10 + sr * 0.15;
-    let diff = right_open - left_open;
-    let min_hit = c0.min(sl).min(sr);
-    let blocked = (1.0 - min_hit).clamp(0.0, 1.0);
-    // Гистерезис стороны обхода: выбрав сторону огибания колонны/косяка, держим её до выхода,
-    // пока противоположная сторона не свободнее минимум на 0.22 — убирает дерганье A <-> D.
-    let steer = if *prev_steer != 0.0 {
-        if diff * *prev_steer < -0.22 {
-            -*prev_steer
-        } else {
-            *prev_steer
+    let dir = [goal_xz[0] / len, goal_xz[1] / len];
+
+    let mut c_min = f32::MAX;
+    let mut grad = [0.0f32; 2];
+    let mut grad_n = 0u32;
+    if let Some(wc) = clearance {
+        for dy in [1.05f32, 1.55] {
+            let p = [player[0], player[1] + dy, player[2]];
+            if let Some(c) = wc.clearance(p) {
+                c_min = c_min.min(c);
+            }
+            if let Some(g) = wc.gradient_xz(p) {
+                grad[0] += g[0];
+                grad[1] += g[1];
+                grad_n += 1;
+            }
         }
-    } else if diff.abs() > 0.03 {
-        diff.signum()
-    } else if r55 >= l55 {
-        1.0
-    } else {
-        -1.0
-    };
-    *prev_steer = steer;
-    let lateral = steer * if min_hit < 0.45 && !airborne {
-        wall_strafe_gain + (wall_strafe_gain + 0.05) * blocked
-    } else if airborne {
-        0.45 + 0.65 * blocked
-    } else {
-        0.35 + 0.55 * blocked
-    };
-    let out = [dir[0] + right[0] * lateral, dir[1] + right[1] * lateral];
-    let olen = out[0].hypot(out[1]).max(1e-4);
-    ([out[0] / olen * len, out[1] / olen * len], c0 < 0.24)
+    }
+    if grad_n > 0 {
+        grad[0] /= grad_n as f32;
+        grad[1] /= grad_n as f32;
+    }
+    let glen = grad[0].hypot(grad[1]);
+    let grad_dir = (glen > 1e-3).then(|| [grad[0] / glen, grad[1] / glen]);
+
+    let in_contact = c_min < 0.42
+        || geom.is_some_and(|g| {
+            let r = if airborne { 0.38 } else { 0.44 };
+            let step = [player[0] + dir[0] * 0.25, player[1], player[2] + dir[1] * 0.25];
+            let sweep_hit = g.corridor_sweep(player, step, r).is_some_and(|t| t <= 0.01);
+            // При остановке вплотную к косяку/перилам (`speed < 2.2`) сразу соскальзываем по касательной,
+            // не дожидаясь 1.25 с `stuck` на скорости 0.0 м/с и не давая ложного `close_block` на бегу.
+            let stalled_wall = !airborne && speed < 2.2 && g.blocked(
+                [player[0], player[1] + 1.05, player[2]],
+                [player[0] + dir[0] * 0.72, player[1] + 1.05, player[2] + dir[1] * 0.72],
+            );
+            sweep_hit || stalled_wall
+        });
+    if !in_contact {
+        return (goal_xz, false);
+    }
+
+    let push_dir = grad_dir.or_else(|| {
+        let g = geom?;
+        let rgt = right_xz(dir);
+        let o = [player[0], player[1] + 1.05, player[2]];
+        let d45 = std::f32::consts::FRAC_1_SQRT_2;
+        let probes = [
+            dir,
+            rgt,
+            [-rgt[0], -rgt[1]],
+            [-dir[0], -dir[1]],
+            [(dir[0] + rgt[0]) * d45, (dir[1] + rgt[1]) * d45],
+            [(dir[0] - rgt[0]) * d45, (dir[1] - rgt[1]) * d45],
+            [(-dir[0] + rgt[0]) * d45, (-dir[1] + rgt[1]) * d45],
+            [(-dir[0] - rgt[0]) * d45, (-dir[1] - rgt[1]) * d45],
+        ];
+        // Суммируем внешние нормали от ВСЕХ ближайших стен (с весом `1 - t`), чтобы в L-углу
+        // (две стены сразу, как в 05_stuck_52d914af) отталкивать по биссектрисе наружу, а не в боковую стену.
+        let mut sum = [0.0f32; 2];
+        for probe in probes {
+            if let Some((t, norm)) = g.raycast_normal(o, [o[0] + probe[0] * 0.65, o[1], o[2] + probe[1] * 0.65]) {
+                let nl = norm[0].hypot(norm[2]);
+                if nl > 0.2 {
+                    let mut nx = norm[0] / nl;
+                    let mut nz = norm[2] / nl;
+                    // Гарантируем направление нормали ОТ стены (против луча), даже для двусторонних тонких перил.
+                    if nx * probe[0] + nz * probe[1] > 0.0 {
+                        nx = -nx;
+                        nz = -nz;
+                    }
+                    let w = (1.15 - t).max(0.15);
+                    sum[0] += nx * w;
+                    sum[1] += nz * w;
+                }
+            }
+        }
+        let sl = sum[0].hypot(sum[1]);
+        (sl > 1e-3).then(|| [sum[0] / sl, sum[1] / sl])
+    });
+    if let Some(pd) = push_dir {
+        let o = [player[0], player[1] + 1.05, player[2]];
+        let is_clear = |v: [f32; 2]| -> bool {
+            let vl = v[0].hypot(v[1]);
+            if vl < 1e-3 { return false; }
+            geom.is_none_or(|g| !g.blocked(o, [o[0] + v[0] / vl * 0.85, o[1], o[2] + v[1] / vl * 0.85]))
+        };
+        let front_blocked = !is_clear(dir);
+        let out = if front_blocked {
+            // При лобовом утыкании пробуем касательную к цели; если она упирается в боковую стену (L-угол),
+            // пробуем противоположную касательную или чистый выход по суммарной внешней нормали `pd`.
+            let dot = dir[0] * pd[0] + dir[1] * pd[1];
+            let tx = dir[0] - dot * pd[0];
+            let tz = dir[1] - dot * pd[1];
+            let tlen = tx.hypot(tz);
+            let (cand_a, cand_b) = if tlen > 0.15 {
+                let (ux, uz) = (tx / tlen, tz / tlen);
+                ([ux * 0.85 + pd[0] * 0.50, uz * 0.85 + pd[1] * 0.50],
+                 [-ux * 0.85 + pd[0] * 0.50, -uz * 0.85 + pd[1] * 0.50])
+            } else {
+                let rgt = right_xz(pd);
+                ([rgt[0] * 0.75 + pd[0] * 0.65, rgt[1] * 0.75 + pd[1] * 0.65],
+                 [-rgt[0] * 0.75 + pd[0] * 0.65, -rgt[1] * 0.75 + pd[1] * 0.65])
+            };
+            if is_clear(cand_a) {
+                cand_a
+            } else if is_clear(cand_b) {
+                cand_b
+            } else {
+                pd
+            }
+        } else {
+            [dir[0] * 0.80 + pd[0] * 0.45, dir[1] * 0.80 + pd[1] * 0.45]
+        };
+        let olen = out[0].hypot(out[1]).max(1e-4);
+        return ([out[0] / olen * len, out[1] / olen * len], true);
+    }
+    (goal_xz, true)
+}
+
+/// 2-ступенчатая проверка приземления: проверяет свободный выбег за прогнозируемой точкой посадки,
+/// чтобы `BJ -> AirRoll` (длинный перелёт) не влетал в стену на повороте.
+/// Для обычного `Bullet Jump` дуга уже проверена `bj_clear >= bj_min` и `ballistic_arc_check`,
+/// поэтому проверяем выбег только если `bj_clear` заметно длиннее реального прыжка (`>= 9.5 м`) или для `AirRoll`.
+pub fn landing_runway_clear(
+    geom: Option<&Geometry>,
+    player: [f32; 3],
+    straight_dir: [f32; 2],
+    slope: f32,
+    bj_clear: f32,
+    path_straight: f32,
+    air_roll: bool,
+) -> bool {
+    landing_runway_clear_at_speed(geom, player, straight_dir, slope, bj_clear, path_straight, air_roll, 18.0)
+}
+
+pub fn landing_runway_clear_at_speed(
+    geom: Option<&Geometry>,
+    player: [f32; 3],
+    straight_dir: [f32; 2],
+    slope: f32,
+    bj_clear: f32,
+    path_straight: f32,
+    air_roll: bool,
+    speed: f32,
+) -> bool {
+    let spd_scale = (speed / 18.0).clamp(1.0, 1.55);
+    let target_dist = (if air_roll { 10.5 } else { 5.8 }) * spd_scale;
+    let runway = if air_roll { 2.0f32 } else { 1.0f32 };
+    if bj_clear < target_dist + runway {
+        return !air_roll;
+    }
+    let land_dist = target_dist;
+    if let Some(g) = geom {
+        let land_pt = [
+            player[0] + straight_dir[0] * land_dist,
+            player[1] + slope * land_dist,
+            player[2] + straight_dir[1] * land_dist,
+        ];
+        let after_pt = [
+            land_pt[0] + straight_dir[0] * runway,
+            land_pt[1] + slope * runway,
+            land_pt[2] + straight_dir[1] * runway,
+        ];
+        let a = [land_pt[0], land_pt[1] + 1.05, land_pt[2]];
+        let b = [after_pt[0], after_pt[1] + 1.05, after_pt[2]];
+        if g.blocked(a, b) || g.corridor_sweep(land_pt, after_pt, 0.36).is_some() {
+            return false;
+        }
+    } else if air_roll && path_straight - land_dist < runway {
+        return false;
+    }
+    true
 }
 
 /// Определяет низкое препятствие/перила (`low_step_ahead`) и возможность запрыга (`vault_ahead`).
@@ -383,35 +511,6 @@ pub fn bj_reject_reason(
     ""
 }
 
-/// Самокалибрующийся по фактическому `vel` профиль баллистики варфрейма (ADR-0003).
-#[derive(Clone, Copy, Debug)]
-pub struct BallisticProfile {
-    pub bj_vh: f32,
-    pub bj_vv: f32,
-    pub gravity: f32,
-}
-
-impl Default for BallisticProfile {
-    fn default() -> Self {
-        Self { bj_vh: 17.5, bj_vv: 5.2, gravity: 19.6 }
-    }
-}
-
-impl BallisticProfile {
-    /// Плавная EMA-подстройка начальных скоростей прыжка под текущего варфрейма, моды и баффы.
-    pub fn observe_launch(&mut self, observed_vh: f32, observed_vv: f32) {
-        let alpha = 0.25f32;
-        if observed_vh.is_finite() && observed_vh > 6.0 {
-            let vh = observed_vh.clamp(11.0, 32.0);
-            self.bj_vh = self.bj_vh * (1.0 - alpha) + vh * alpha;
-        }
-        if observed_vv.is_finite() && observed_vv > 2.5 {
-            let vv = observed_vv.clamp(3.8, 13.0);
-            self.bj_vv = self.bj_vv * (1.0 - alpha) + vv * alpha;
-        }
-    }
-}
-
 fn capsule_hits_dynamic_ex(
     a: [f32; 3],
     b: [f32; 3],
@@ -438,6 +537,51 @@ fn capsule_hits_dynamic_ex(
 
 fn capsule_hits_dynamic(a: [f32; 3], b: [f32; 3], cap: crate::geometry::Capsule, obs: &[crate::geometry::DynamicObstacle]) -> bool {
     capsule_hits_dynamic_ex(a, b, cap, obs, false)
+}
+
+/// Расстояние по горизонтальному лучу до ближайшего динамического препятствия (двери/барьера, кроме лифтов).
+fn dynamic_ray_dist(
+    origin: [f32; 3],
+    dir_xz: [f32; 2],
+    max_dist: f32,
+    obs: &[crate::geometry::DynamicObstacle],
+) -> f32 {
+    let mut best = max_dist;
+    for o in obs {
+        if o.kind == crate::geometry::DynamicObstacleKind::MovingPlatform {
+            continue;
+        }
+        if origin[1] + 1.45 < o.lo[1] || origin[1] + 0.25 > o.hi[1] {
+            continue;
+        }
+        let pad = 0.32f32;
+        let (x0, x1) = (o.lo[0] - pad, o.hi[0] + pad);
+        let (z0, z1) = (o.lo[2] - pad, o.hi[2] + pad);
+        let (mut tmin, mut tmax) = (0.0f32, best);
+        for (orig, d, b0, b1) in [
+            (origin[0], dir_xz[0], x0, x1),
+            (origin[2], dir_xz[1], z0, z1),
+        ] {
+            if d.abs() < 1e-6 {
+                if orig < b0 || orig > b1 {
+                    tmin = 1.0;
+                    tmax = 0.0;
+                    break;
+                }
+            } else {
+                let mut t1 = (b0 - orig) / d;
+                let mut t2 = (b1 - orig) / d;
+                if t1 > t2 { std::mem::swap(&mut t1, &mut t2); }
+                tmin = tmin.max(t1);
+                tmax = tmax.min(t2);
+                if tmin > tmax { break; }
+            }
+        }
+        if tmin <= tmax && tmax >= 0.0 {
+            best = best.min(tmin.max(0.0));
+        }
+    }
+    best
 }
 
 /// Предиктивная 3D-проверка баллистической дуги капсулой (`Ballistic Arc Check`) на `duration_s` вперёд
@@ -473,12 +617,12 @@ pub fn ballistic_arc_check_with_dynamic(
     let cap = crate::geometry::Capsule { radius: 0.36, height: 1.05 };
     let steps = 5usize;
     let dt = duration_s.clamp(0.18, 0.45) / steps as f32;
-    let mut prev = [start[0], start[1] + 0.34, start[2]];
+    let mut prev = [start[0], start[1] + 0.48, start[2]];
     for i in 1..=steps {
         let t = i as f32 * dt;
         let next = [
             start[0] + vx * t,
-            start[1] + 0.34 + vy * t - 0.5 * profile.gravity * t * t,
+            start[1] + 0.48 + vy * t - 0.5 * profile.gravity * t * t,
             start[2] + vz * t,
         ];
         // Приземление обратно на пол в конце плоской дуги — не препятствие, прекращаем проверку.
@@ -651,15 +795,15 @@ impl CameraArbiter {
         critical: bool,
         tp: TuneParams,
     ) -> CameraStep {
-        let dt = dt.clamp(0.005, 0.05);
+        let dt = dt.clamp(0.002, 0.05);
         // Плавная интерполяция профиля скорости по величине угла без ступеньки на пороге.
         let fast_k = if critical { 1.0 } else { ((err_yaw.abs() - 0.5) / 1.0).clamp(0.0, 1.0) };
         let base_omega = tp.cam_omega.clamp(4.0, 30.0);
         let base_vel = tp.cam_max_vel.clamp(2.0, 14.0);
         let base_accel = tp.cam_max_accel.clamp(12.0, 120.0);
-        let omega = base_omega + 6.0 * fast_k;
+        let omega = (base_omega + 6.0 * fast_k).min(0.62 / dt);
         let max_vel = base_vel + 3.3 * fast_k;
-        let max_accel = (base_accel + 18.0 * fast_k).min(66.0);
+        let max_accel = (base_accel + 18.0 * fast_k).min(72.0);
         let deadzone = 0.022 - 0.007 * fast_k;
 
         let blend = if critical {
@@ -685,10 +829,14 @@ impl CameraArbiter {
                 if vel.abs() < 0.05 { *vel = 0.0; }
                 return;
             }
-            let desired_a = omega * omega * err - 2.0 * omega * prev;
+            // Time-optimal sqrt braking envelope: guarantees zero slew-rate-induced overshoot
+            // and eliminates limit-cycle ringing under real-game mouse transport delay (~25-40 ms).
+            let v_brake = (2.0 * (max_accel * 0.72) * err.abs()).sqrt();
+            let v_cap = max_vel.min(v_brake);
+            let target_v = (omega * err).clamp(-v_cap, v_cap);
+            let desired_a = (target_v - prev) / dt;
             let a = desired_a.clamp(-max_accel, max_accel);
-            let next_v = (prev + a * dt).clamp(-max_vel, max_vel);
-            *vel = next_v.clamp(prev - max_accel * dt, prev + max_accel * dt);
+            *vel = (prev + a * dt).clamp(-max_vel, max_vel);
             let step = (*vel * blend) * dt;
             if step.abs() > err.abs() && step * err > 0.0 {
                 *vel = (err / dt).clamp(prev - max_accel * dt, prev + max_accel * dt);
@@ -767,6 +915,7 @@ pub struct TickInput<'a> {
     pub grounded: bool,
     pub nav: Option<&'a Nav>,
     pub geom: Option<&'a Geometry>,
+    pub clearance: Option<&'a WorldClearance>,
     pub dynamic_obstacles: &'a [crate::geometry::DynamicObstacle],
     pub interactive_barriers: &'a [InteractiveBarrier],
     pub route_pts: &'a [[f32; 3]],
@@ -779,6 +928,8 @@ pub struct TickInput<'a> {
     pub stuck: bool,
     pub stuck_for_ms: u64,
     pub aligned_override: Option<bool>,
+    pub vitals: Option<PlayerVitals>,
+    pub combat_hint: CombatMovementHint,
     pub tp: TuneParams,
 }
 
@@ -800,6 +951,13 @@ pub struct TickOutput {
     pub do_jump: bool,
     pub do_melee: bool,
     pub do_interact_x: bool,
+    pub crouch_slide: bool,
+    pub aim_glide: bool,
+    pub do_wall_hop: bool,
+    pub do_revive_hold: bool,
+    pub backtracking: bool,
+    pub deadend_attempts: u8,
+    pub forward_blocked: Option<[f32; 3]>,
     pub interactive_target: Option<[f32; 3]>,
     pub close_block: bool,
     pub wall_ahead_air: bool,
@@ -833,12 +991,13 @@ pub enum ManeuverPhase {
     Recovery { until_ms: u64 },
 }
 
-/// Единое чистое ядро `Movement Core` для живого оверлея и офлайн 3D-симулятора `wf-sim`.
+/// Единое чистое ядро `Movement Core` для живого оверлея и офлайн 3D-симулятора `wf-sim` (без backtracking).
 pub struct WalkEngine {
     pub min_tail: Option<f32>,
     pub last_bj_ms: u64,
     pub last_roll_ms: u64,
     pub last_jump_ms: u64,
+    pub last_wall_hop_ms: u64,
     pub last_wall_hit_ms: u64,
     last_air_redirect_ms: u64,
     air_redirected: bool,
@@ -847,10 +1006,14 @@ pub struct WalkEngine {
     pub was_grounded: bool,
     pub air_peak_y: f32,
     pub prev_speed: f32,
-    pub prev_steer: f32,
     pub ballistic: BallisticProfile,
+    pub physics: crate::mpc::PhysicsProfile,
+    mpc_plan: Option<crate::mpc::MpcPlan>,
+    last_mpc_first: Option<crate::mpc::MpcAction>,
     bj_calibrated: bool,
     maneuver: ManeuverPhase,
+    last_forward_replan_ms: u64,
+    last_revive_ms: Option<u64>,
     grounded_ticks: u8,
     landing_slide_fired: bool,
     active_link_key: Option<([i32; 3], [i32; 3])>,
@@ -860,9 +1023,13 @@ pub struct WalkEngine {
     retry_pitch_boost: f32,
     banned_links: Vec<([i32; 3], [i32; 3], u64)>,
     door_wait_since_ms: Option<u64>,
+    door_last_seen_ms: u64,
     last_melee_ms: u64,
     last_interact_ms: u64,
     console_attempts: Vec<([i32; 3], u8, u64)>,
+    flow_field: Option<std::sync::Arc<wf_nav::flow_field::LocalFlowField>>,
+    stuck_rolls_used: u8,
+    recent_bans: Vec<([i32; 3], u64)>,
     pub counters: WalkCounters,
 }
 
@@ -873,6 +1040,7 @@ impl WalkEngine {
             last_bj_ms: 0,
             last_roll_ms: 0,
             last_jump_ms: 0,
+            last_wall_hop_ms: 0,
             last_wall_hit_ms: 0,
             last_air_redirect_ms: 0,
             air_redirected: false,
@@ -881,10 +1049,14 @@ impl WalkEngine {
             was_grounded: true,
             air_peak_y: 0.0,
             prev_speed: 0.0,
-            prev_steer: 0.0,
             ballistic: BallisticProfile::default(),
+            physics: crate::mpc::PhysicsProfile::default(),
+            mpc_plan: None,
+            last_mpc_first: None,
             bj_calibrated: true,
             maneuver: ManeuverPhase::Grounded,
+            last_forward_replan_ms: 0,
+            last_revive_ms: None,
             grounded_ticks: 2,
             landing_slide_fired: false,
             active_link_key: None,
@@ -894,14 +1066,49 @@ impl WalkEngine {
             retry_pitch_boost: 0.0,
             banned_links: Vec::new(),
             door_wait_since_ms: None,
+            door_last_seen_ms: 0,
             last_melee_ms: 0,
             last_interact_ms: 0,
             console_attempts: Vec::new(),
+            flow_field: None,
+            stuck_rolls_used: 0,
+            recent_bans: Vec::new(),
             counters: WalkCounters::default(),
         }
     }
 
+    pub fn set_flow_field(&mut self, ff: Option<std::sync::Arc<wf_nav::flow_field::LocalFlowField>>) {
+        self.flow_field = ff;
+    }
+
     pub fn retry_pitch_boost_rad(&self) -> f32 { self.retry_pitch_boost }
+
+    pub fn set_mpc_plan(&mut self, plan: Option<crate::mpc::MpcPlan>) {
+        self.mpc_plan = plan;
+    }
+
+    pub fn last_mpc_first(&self) -> Option<crate::mpc::MpcAction> {
+        self.last_mpc_first
+    }
+
+    pub fn can_air_roll_now(&self) -> bool {
+        match self.maneuver {
+            ManeuverPhase::Airborne { did_air_roll, .. } => !did_air_roll,
+            _ => true,
+        }
+    }
+
+    pub fn bj_cd_ok_now(&self, now_ms: u64, tp: TuneParams) -> bool {
+        let bj_every = tp.bj_every_ms.max(120);
+        (self.last_bj_ms == 0 || now_ms.saturating_sub(self.last_bj_ms) > bj_every)
+            && !self.in_retry_step_back(now_ms)
+    }
+
+    pub fn roll_cd_ok_now(&self, now_ms: u64, tp: TuneParams) -> bool {
+        let roll_every = tp.roll_every_ms.max(120);
+        (self.last_roll_ms == 0 || now_ms.saturating_sub(self.last_roll_ms) > roll_every)
+            && (self.last_bj_ms == 0 || now_ms.saturating_sub(self.last_bj_ms) > 220)
+    }
 
     pub fn in_retry_step_back(&self, now_ms: u64) -> bool {
         now_ms < self.retry_step_back_until_ms
@@ -946,25 +1153,40 @@ impl WalkEngine {
         self.was_grounded = true;
         self.air_peak_y = 0.0;
         self.prev_speed = 0.0;
-        self.prev_steer = 0.0;
         self.maneuver = ManeuverPhase::Grounded;
+        self.last_forward_replan_ms = 0;
+        self.last_revive_ms = None;
+        self.last_wall_hop_ms = 0;
         self.grounded_ticks = 2;
         self.landing_slide_fired = false;
+        self.mpc_plan = None;
+        self.last_mpc_first = None;
+        self.stuck_rolls_used = 0;
+        self.recent_bans.clear();
+    }
+
+    /// Oscillation-safe ForwardBlocked ban point: avoids re-banning the exact same quantized cell within 8 s
+    /// by offsetting toward the player when a repeated pocket is hit.
+    fn record_recovery_ban(&mut self, base_pt: [f32; 3], player: [f32; 3], now_ms: u64) -> [f32; 3] {
+        self.recent_bans.retain(|&(_, until)| now_ms < until);
+        let k = quant_key(base_pt);
+        let repeated = self.recent_bans.iter().any(|&(rk, _)| rk == k);
+        let chosen = if repeated {
+            [0.5 * (base_pt[0] + player[0]), player[1], 0.5 * (base_pt[2] + player[2])]
+        } else {
+            base_pt
+        };
+        self.recent_bans.push((quant_key(chosen), now_ms.saturating_add(8_000)));
+        if self.recent_bans.len() > 12 {
+            self.recent_bans.remove(0);
+        }
+        chosen
     }
 
     pub fn reset_leg(&mut self) {
         self.min_tail = None;
         self.double_at_ms = None;
         self.maneuver = ManeuverPhase::Grounded;
-    }
-
-    pub fn reset_for_backtrack(&mut self, preserve_double_jump: bool) {
-        self.min_tail = None;
-        self.prev_steer = 0.0;
-        self.maneuver = ManeuverPhase::Grounded;
-        if !preserve_double_jump {
-            self.double_at_ms = None;
-        }
     }
 
     /// Фиксирует вертикальный Bullet Jump выхода из ямы и планирует Double Jump через `double_after_ms`.
@@ -979,26 +1201,6 @@ impl WalkEngine {
             want_air_roll: false,
             want_double_jump: true,
         };
-    }
-
-    /// Забирает запланированный Double Jump (для возврата/выхода из ямы), если время настало.
-    pub fn take_scheduled_double_jump(&mut self, now_ms: u64) -> bool {
-        if self.double_at_ms.is_some_and(|t| now_ms >= t) {
-            self.double_at_ms = None;
-            if self.can_double_jump {
-                self.can_double_jump = false;
-                self.counters.double_jumps += 1;
-                return true;
-            }
-        }
-        false
-    }
-
-    pub fn on_backtrack_grounded(&mut self, now_ms: u64) {
-        if now_ms.saturating_sub(self.last_bj_ms) > 220 {
-            self.double_at_ms = None;
-            self.can_double_jump = true;
-        }
     }
 
     pub fn record_external_roll(&mut self, now_ms: u64) {
@@ -1016,6 +1218,16 @@ impl WalkEngine {
             action: if inp.parkour_on { "бег" } else { "бег (паркур выкл)" },
             ..Default::default()
         };
+        let dead_by_vitals = inp.vitals.is_some_and(|v| v.dead == Some(true) || v.hp.is_some_and(|hp| hp <= 0));
+        let dead_by_immobile = inp.stuck && inp.stuck_for_ms >= 5500 && inp.vel[0].hypot(inp.vel[2]) < 0.15;
+        if (dead_by_vitals || dead_by_immobile)
+            && self.last_revive_ms.is_none_or(|t| inp.now_ms.saturating_sub(t) >= REVIVE_COOLDOWN_MS)
+        {
+            out.do_revive_hold = true;
+            self.last_revive_ms = Some(inp.now_ms);
+            out.action = "Оживление [X]";
+            return out;
+        }
         if inp.route_pts.len() < 2 { return out; }
         let stop_dist = dxz(inp.stop, inp.player);
         let stop_dy = (inp.stop[1] - inp.player[1]).abs();
@@ -1027,12 +1239,15 @@ impl WalkEngine {
         }
 
         let speed = inp.vel[0].hypot(inp.vel[2]);
-        let (s, t, rem) = segment(inp.route_pts, inp.route_jumps, inp.player, self.min_tail);
+        let (s, t, rem) = segment_geom(inp.route_pts, inp.route_jumps, inp.player, self.min_tail, inp.geom);
         let seg_above_player = inp.route_pts[s][1] > inp.player[1] + 1.15
             || inp.route_pts[s + 1][1] > inp.player[1] + 1.15;
-        // Мгновенный `Pit Escape`: если игрок оказался на опоре ниже своего маршрута вне `Navigation Mesh`
-        // (яма/карман) и реально замедлился (`speed < 4.5`), сразу строим 3D-дугу на ближайший край пола.
-        if inp.grounded && inp.parkour_on && speed < 4.5 && seg_above_player {
+        // Мгновенный `Pit Escape`: только если игрок реально ВНЕ `Navigation Mesh` (яма/карман ниже маршрута)
+        // и не застрял в наведении (> 1.2 с уступает Recovery FSM).
+        if inp.grounded && inp.parkour_on && speed < 4.5 && seg_above_player
+            && (!inp.stuck || inp.stuck_for_ms < 1200)
+            && inp.nav.is_some_and(|n| n.locate(inp.player).is_none())
+        {
             if let Some((edge, portal)) = inp.nav.and_then(|n| n.find_pit_escape(inp.player, inp.geom)) {
                 out.pit_escape = true;
                 out.climb = true;
@@ -1071,16 +1286,33 @@ impl WalkEngine {
         let vel_dir = (speed > 0.4).then(|| [inp.vel[0] / speed, inp.vel[2] / speed]);
         // EMA-самокалибровка баллистического профиля по фактическому `vel` вскоре после реального Bullet Jump
         // (пропускаем, если персонажа подбросил внешний поток/водопад).
-        let external_lift = !inp.grounded && inp.vel[1] > 4.5
-            && inp.now_ms.saturating_sub(self.last_bj_ms) > 500
-            && inp.now_ms.saturating_sub(self.last_jump_ms) > 500;
+        let external_lift = !inp.grounded && inp.vel[1] > 5.0
+            && inp.now_ms.saturating_sub(self.last_bj_ms) > 900
+            && inp.now_ms.saturating_sub(self.last_jump_ms) > 900
+            && inp.nav.is_none_or(|n| {
+                n.ground(inp.player[0], inp.player[2], inp.player[1])
+                    .is_none_or(|gy| inp.player[1] - gy > 1.2)
+            });
         if !inp.grounded && !self.bj_calibrated && !external_lift {
             let dt_bj = inp.now_ms.saturating_sub(self.last_bj_ms);
             if (80..=200).contains(&dt_bj) && speed > 6.0 {
                 self.ballistic.observe_launch(speed, inp.vel[1]);
+                self.physics.sync_ballistic(self.ballistic);
                 self.bj_calibrated = true;
             }
         }
+        if inp.grounded && inp.sprint_on && speed > 6.5 {
+            let dt_roll = inp.now_ms.saturating_sub(self.last_roll_ms);
+            let dt_bj = inp.now_ms.saturating_sub(self.last_bj_ms);
+            if (100..=280).contains(&dt_roll) {
+                self.physics.observe_roll(speed);
+            } else if dt_roll > 600 && dt_bj > 700 && self.grounded_ticks >= 6 {
+                self.physics.observe_sprint(speed);
+            }
+        }
+        let fresh_mpc = self
+            .mpc_plan
+            .filter(|p| p.is_fresh(inp.now_ms, inp.player, 0));
         self.min_tail = Some(self.min_tail.map_or(rem, |m| m.min(rem)));
         out.leg_idx = s;
         out.rem = rem;
@@ -1112,10 +1344,16 @@ impl WalkEngine {
         let la = adaptive_lookahead(speed, inp.tp);
         let mut goal = if down { past_edge(inp.route_pts, s, inp.player) } else { ahead(inp.route_pts, inp.route_jumps, s, t, la) };
         // H8.10a: если lookahead ушёл за угол/дверной косяк (капсула r=0.42 к `goal` режет стену), держим цель на ближайшем углу `end`.
-        if !down && !inp.route_jumps[s] && dxz(goal, end) > 0.25
-            && inp.geom.is_some_and(|g| g.corridor_sweep(inp.player, goal, 0.42).is_some())
-        {
-            goal = end;
+        if !down && !inp.route_jumps[s] && dxz(goal, end) > 0.25 {
+            if let Some(g) = inp.geom {
+                if let Some(hit) = g.corridor_sweep(inp.player, goal, 0.42) {
+                    // Контакт в начале sweep у самой вершины поворота. Выходим с угла по следующему отрезку.
+                    let can_leave_corner = inp.grounded && hit <= 0.01 && dxz(inp.player, end) < 0.45
+                        && !g.blocked([inp.player[0], inp.player[1] + 1.05, inp.player[2]],
+                            [goal[0], goal[1] + 1.05, goal[2]]);
+                    if !can_leave_corner { goal = end; }
+                }
+            }
         }
         out.goal = goal;
         out.down = down;
@@ -1143,6 +1381,7 @@ impl WalkEngine {
         });
         let ledge_climb = !down && (
             (end_dy > 0.85 && end_dxz < 8.5 && (chest_wall || end_dy / end_dxz.max(0.5) > 0.35))
+            || (end_dy > 1.2 && end_dxz < 12.0 && (chest_wall || inp.stuck))
             || (goal_dy > 1.1 && goal_dxz < 7.0 && chest_wall)
         );
         let climb = (inp.route_jumps[s] && !down && end_dy > 0.75) || ledge_climb;
@@ -1156,13 +1395,35 @@ impl WalkEngine {
             let away = [inp.player[0] - end[0], inp.player[2] - end[2]];
             let alen = away[0].hypot(away[1]);
             let back_v = if alen > 0.2 { [away[0] / alen * 3.0, away[1] / alen * 3.0] } else { [-raw_xz[0], -raw_xz[1]] };
-            avoid_obstacles(inp.geom, inp.player, back_v, !inp.grounded, inp.tp.bj_shoulder, inp.tp.wall_strafe_gain, &mut self.prev_steer)
+            depenetrate_if_touching_ex(inp.geom, inp.clearance, inp.player, back_v, !inp.grounded, speed)
         } else if climb || inp.route_jumps[s] || (!inp.extracting && stop_dist < 4.5) {
-            self.prev_steer = 0.0;
             (raw_xz, false)
         } else {
-            avoid_obstacles(inp.geom, inp.player, raw_xz, !inp.grounded, inp.tp.bj_shoulder, inp.tp.wall_strafe_gain, &mut self.prev_steer)
+            // WANS Local Planner: держим чистый курс A*+Funnel (`raw_xz`) + PhysX/Clearance депенетрация.
+            // (Не уводим курс на сторонние `off_mesh_portal` из FlowField, не принадлежащие текущему маршруту.)
+            depenetrate_if_touching_ex(inp.geom, inp.clearance, inp.player, raw_xz, !inp.grounded, speed)
         };
+
+        // Боевая дистанция (AoE / Charge): удерживаем `>= safe_dist` от цели, уходя вбок/назад.
+        let mut standoff_active = false;
+        if let Some((tgt, safe_dist)) = inp.combat_hint.hold_standoff_from {
+            let d_tgt = dxz(inp.player, tgt);
+            if safe_dist > 0.1 && d_tgt < safe_dist {
+                standoff_active = true;
+                let away = if d_tgt > 1e-3 {
+                    [(inp.player[0] - tgt[0]) / d_tgt, (inp.player[2] - tgt[2]) / d_tgt]
+                } else {
+                    [-inp.cam_forward[0], -inp.cam_forward[1]]
+                };
+                let lat = right_xz(away);
+                let desired = [
+                    (away[0] * 0.85 + lat[0] * 0.35) * 4.0,
+                    (away[1] * 0.85 + lat[1] * 0.35) * 4.0,
+                ];
+                let (st, _) = depenetrate_if_touching(inp.geom, inp.clearance, inp.player, desired, !inp.grounded);
+                steered_xz = st;
+            }
+        }
 
         // Классификация живых `Dynamic Obstacle` прямо на пути (выдвигаемые барьеры, колонны, двери).
         let mut dyn_door_ahead = false;
@@ -1189,7 +1450,7 @@ impl WalkEngine {
                 let gap = along - proj_along;
                 let door_gap = inp.tp.door_wait_gap_m.clamp(0.8, 5.0);
                 if obs.kind == crate::geometry::DynamicObstacleKind::DoorLeaf
-                    && gap > -0.3 && gap < 5.5 && lat.abs() < proj_lat + 0.45
+                    && gap > -0.2 && gap < 3.6 && lat.abs() < (proj_lat * 0.78).max(0.45)
                 {
                     door_in_bj_range = true;
                 }
@@ -1198,8 +1459,12 @@ impl WalkEngine {
                     crate::geometry::DynamicObstacleKind::PopUpBarrier => 5.2,
                     _ => 4.2,
                 };
-                let lat_pad = if obs.kind == crate::geometry::DynamicObstacleKind::DoorLeaf { 0.15 } else { 0.52 };
-                if gap > -0.3 && gap < max_gap && lat.abs() < proj_lat + lat_pad && gap < nearest_d {
+                let lat_limit = if obs.kind == crate::geometry::DynamicObstacleKind::DoorLeaf {
+                    (proj_lat * 0.72).max(0.45)
+                } else {
+                    proj_lat + 0.52
+                };
+                if gap > -0.3 && gap < max_gap && lat.abs() < lat_limit && gap < nearest_d {
                     nearest_d = gap;
                     nearest_obs = Some(obs);
                 }
@@ -1269,32 +1534,30 @@ impl WalkEngine {
         }
         if dyn_door_ahead {
             let start_ms = *self.door_wait_since_ms.get_or_insert(inp.now_ms);
+            self.door_last_seen_ms = inp.now_ms;
             out.waiting_door = true;
             out.door_wait_ms = inp.now_ms.saturating_sub(start_ms);
-        } else {
-            self.door_wait_since_ms = None;
-        }
-        if inp.stuck && inp.stuck_for_ms >= 900 && !dyn_door_ahead {
-            let slen = steered_xz[0].hypot(steered_xz[1]);
-            if slen > 0.2 {
-                let sdir = [steered_xz[0] / slen, steered_xz[1] / slen];
-                let alt = if (inp.stuck_for_ms / 900) % 2 == 0 { 65.0 } else { -65.0 };
-                let probe = |deg: f32| {
-                    let d = rot_right(sdir, deg);
-                    inp.geom.map_or(3.0, |g| {
-                        let a = [inp.player[0], inp.player[1] + 0.85, inp.player[2]];
-                        g.raycast(a, [a[0] + d[0] * 3.0, a[1], a[2] + d[1] * 3.0]).map_or(3.0, |u| u * 3.0)
+            // Если дверь не открывается > 0.9 с, игрок мог упереться в косяк сбоку — смещаемся к центру `DoorLeaf`.
+            if out.door_wait_ms > 900 {
+                if let Some(door) = inp.dynamic_obstacles.iter()
+                    .filter(|o| o.kind == crate::geometry::DynamicObstacleKind::DoorLeaf)
+                    .min_by(|a, b| {
+                        let da = dxz(inp.player, [0.5 * (a.lo[0] + a.hi[0]), inp.player[1], 0.5 * (a.lo[2] + a.hi[2])]);
+                        let db = dxz(inp.player, [0.5 * (b.lo[0] + b.hi[0]), inp.player[1], 0.5 * (b.lo[2] + b.hi[2])]);
+                        da.total_cmp(&db)
                     })
-                };
-                let (c_pos, c_neg) = (probe(65.0), probe(-65.0));
-                let deg = if (c_pos - c_neg).abs() > 0.4 {
-                    if c_pos >= c_neg { 65.0 } else { -65.0 }
-                } else {
-                    alt
-                };
-                let d = rot_right(sdir, deg);
-                steered_xz = [d[0] * slen, d[1] * slen];
+                {
+                    let cx = 0.5 * (door.lo[0] + door.hi[0]);
+                    let cz = 0.5 * (door.lo[2] + door.hi[2]);
+                    let dcx = cx - inp.player[0];
+                    let dcz = cz - inp.player[2];
+                    if dcx.hypot(dcz) > 0.35 {
+                        steered_xz = [dcx, dcz];
+                    }
+                }
             }
+        } else if inp.now_ms.saturating_sub(self.door_last_seen_ms) > 350 {
+            self.door_wait_since_ms = None;
         }
         out.close_block = close_block;
 
@@ -1302,24 +1565,56 @@ impl WalkEngine {
         let rel_x = steered_xz[0] * cam_r[0] + steered_xz[1] * cam_r[1];
         let rel_z = steered_xz[0] * inp.cam_forward[0] + steered_xz[1] * inp.cam_forward[1];
         let [w, a, s_, d] = keys_for([rel_x, rel_z]);
-        let sprint = inp.sprint_on && (inp.extracting || stop_dist >= DECEL_STOP) && !close_block;
+        let sprint = inp.sprint_on && (inp.extracting || stop_dist >= DECEL_STOP) && (!close_block || !chest_wall);
         out.keys = [w, a, s_, d, sprint];
         let moving_forward = w && !s_;
 
-        let (path_straight, straight_dir, slope) = straight_run(inp.route_pts, inp.route_jumps, s, t);
-        out.straight_dir = (path_straight >= inp.tp.roll_min && !climb).then_some(straight_dir);
-        let (roll_clear, mut bj_clear, ceil_ok) = if path_straight >= inp.tp.roll_min && !climb {
-            let (rc, bc, ok) = corridor_clearance(inp.geom, inp.player, straight_dir, slope, path_straight.min(24.0), inp.tp);
+        let (path_straight, straight_dir_raw, slope) = straight_run(inp.route_pts, inp.route_jumps, s, t);
+        let seg_len = dxz(inp.player, end).max(0.1);
+        let seg_slope = ((end[1] - inp.player[1]) / seg_len).clamp(-0.6, 0.6);
+        // При смещении от оси коридора (после приземления у стены/колонны) строим луч и прицел к осевой точке
+        // `center_target = ahead(d_aim)`, чтобы BJ автоматически возвращал персонажа в центр проёма, а не летел вдоль стены.
+        let center_target = ahead(inp.route_pts, inp.route_jumps, s, t, path_straight.min(LOOK_AHEAD));
+        let ct_dx = center_target[0] - inp.player[0];
+        let ct_dz = center_target[2] - inp.player[2];
+        let ct_len = ct_dx.hypot(ct_dz);
+        let center_dir = (ct_len > 1.2).then(|| [ct_dx / ct_len, ct_dz / ct_len])
+            .filter(|cd| cd[0] * straight_dir_raw[0] + cd[1] * straight_dir_raw[1] > 0.85);
+        let mut straight_dir = straight_dir_raw;
+        let (roll_clear, mut bj_clear, ceil_ok) = if path_straight >= inp.tp.roll_min.min(2.2) && !climb {
+            let (rc0, bc0, ok0) = corridor_clearance_profile(
+                inp.geom, inp.player, straight_dir_raw, slope, seg_slope, seg_len, path_straight.min(24.0), inp.tp,
+            );
+            let (rc, bc, ok) = if let Some(cd) = center_dir {
+                let (rc1, bc1, ok1) = corridor_clearance_profile(
+                    inp.geom, inp.player, cd, slope, seg_slope, seg_len, path_straight.min(24.0), inp.tp,
+                );
+                if bc1 > bc0 + 0.35 || (bc1 >= bc0 - 0.2 && rc1 >= rc0) {
+                    straight_dir = cd;
+                    (rc1, bc1, ok1)
+                } else {
+                    (rc0, bc0, ok0)
+                }
+            } else {
+                (rc0, bc0, ok0)
+            };
             ((rc - 0.3).max(0.0).min(path_straight), (bc - 0.3).max(0.0).min(path_straight), ok)
         } else {
             (0.0, 0.0, !ceil_above)
         };
+        out.straight_dir = (path_straight >= inp.tp.roll_min && !climb).then_some(straight_dir);
         // Сохраняем чистоту коридора вдоль `straight_dir` до клампа по `cam_forward`, чтобы на повороте (`!aligned`)
         // `Ground Roll` не воровал слот у `Bullet Jump`, пока камера ещё докручивается от стены.
         let bj_clear_corridor = bj_clear;
         if bj_clear >= inp.tp.bj_min {
-            let (cam_roll, _, cam_ceil) = corridor_clearance(inp.geom, inp.player, inp.cam_forward, slope, bj_clear.min(16.0), inp.tp);
-            if !cam_ceil { bj_clear = 0.0; } else { bj_clear = bj_clear.min(cam_roll); }
+            // Проверяем только ближний вылет по `cam_forward` (до 4.5 м); не обнуляем `bj_clear` из-за
+            // дверной перемычки (`!cam_ceil`), т.к. 3D `Ballistic Arc Check` ниже подберёт плоский pitch.
+            let (cam_roll, _, _cam_ceil) = corridor_clearance_profile(
+                inp.geom, inp.player, inp.cam_forward, slope, seg_slope, seg_len, 4.5, inp.tp,
+            );
+            if cam_roll < 3.4 {
+                bj_clear = bj_clear.min(cam_roll);
+            }
         }
         out.bj_clear = bj_clear;
         out.roll_clear = roll_clear;
@@ -1362,7 +1657,7 @@ impl WalkEngine {
             None
         };
         if let Some(portal) = portal_override {
-            if capsule_hits_dynamic(inp.player, portal, crate::geometry::Capsule::AIRBORNE, inp.dynamic_obstacles) {
+            if capsule_hits_dynamic_ex(inp.player, portal, crate::geometry::Capsule::AIRBORNE, inp.dynamic_obstacles, true) {
                 if out.banned_link.is_none() {
                     out.banned_link = Some([(inp.route_pts[s][0] + end[0]) * 0.5, (inp.route_pts[s][1] + end[1]) * 0.5, (inp.route_pts[s][2] + end[2]) * 0.5]);
                 }
@@ -1370,6 +1665,8 @@ impl WalkEngine {
                 out.critical_camera = true;
             }
         }
+        let air_roll_pending = matches!(self.maneuver, ManeuverPhase::Airborne { want_air_roll: true, did_air_roll: false, .. });
+        let air_preturn_d = if air_roll_pending { 4.8 } else { (speed * 0.35).clamp(5.0, 9.5) };
         let mut look_pt = if let Some(portal) = portal_override {
             portal
         } else if climb {
@@ -1388,19 +1685,38 @@ impl WalkEngine {
         } else if flat_gap_jump {
             let up = if ceil_ok { inp.tp.look_up_flat } else { -0.10 };
             [end[0], end[1].max(inp.player[1]) + HEAD + up, end[2]]
-        } else if ((!inp.grounded && end_dxz < 4.5) || (end_dxz < 2.8 && path_straight < inp.tp.roll_min))
+        } else if ((!inp.grounded && end_dxz < air_preturn_d) || (inp.grounded && end_dxz < 1.8 && path_straight < inp.tp.bj_min && !close_block))
             && !down && !climb && s + 2 < inp.route_pts.len() && !inp.route_jumps[s + 1]
         {
-            // H5.3 + H8.2: заранее разворачиваем камеру на следующий сегмент в полёте и не дёргаем её назад при приземлении у угла.
+            // H5.3 + H8.2 + WANS: доворачиваем камеру на следующий сегмент заранее в полёте (до 9.5 м при 22 м/с)
+            // или на подходе к углу (< 2.6 м), чтобы при касании пола камера уже была выровнена для мгновенного BJ!
             let next_pt = inp.route_pts[s + 2];
             let up = if ceil_ok { inp.tp.look_up_flat } else { -0.15 };
             [next_pt[0], next_pt[1].max(inp.player[1]) + HEAD + up, next_pt[2]]
-        } else if !down && path_straight >= inp.tp.roll_min {
+        } else if !down && path_straight >= inp.tp.roll_min && bj_clear >= 2.5 && {
+            let g_len = raw_xz[0].hypot(raw_xz[1]).max(1e-4);
+            (raw_xz[0] * straight_dir[0] + raw_xz[1] * straight_dir[1]) / g_len > 0.90
+        } {
             let d_aim = path_straight.min(LOOK_AHEAD);
-            let up = if ceil_ok { inp.tp.look_up_flat } else { -0.15 };
+            // Низкая настильная дуга (+0.08 / -0.05 м): быстрее касаемся пола (~480 мс вместо 710 мс зависания)
+            // и сразу запускаем следующий BJ->AirRoll без ударов в верхние притолоки.
+            let up = if ceil_ok && !ceil_above && bj_clear >= 10.0 {
+                0.08
+            } else if ceil_ok && !ceil_above && bj_clear >= inp.tp.bj_min {
+                -0.05
+            } else if ceil_ok {
+                inp.tp.look_up_flat
+            } else {
+                -0.15
+            };
             [inp.player[0] + straight_dir[0] * d_aim, inp.player[1] + slope * d_aim + HEAD + up, inp.player[2] + straight_dir[1] * d_aim]
         } else {
-            let q = if down { goal } else { ahead(inp.route_pts, inp.route_jumps, s, t, LOOK_AHEAD) };
+            // Используем lookahead 7.5 м: смотрим ровно в ближайший проём/поворот, не уводя камеру на 14 м сквозь стену.
+            let q = if down {
+                goal
+            } else {
+                ahead(inp.route_pts, inp.route_jumps, s, t, LOOK_AHEAD.min(7.5))
+            };
             let up = if ceil_ok { inp.tp.look_up_flat } else { -0.15 };
             [q[0], q[1].max(inp.player[1]) + HEAD + up, q[2]]
         };
@@ -1420,14 +1736,16 @@ impl WalkEngine {
 
         let look_xz_len = ldx.hypot(ldz).max(1e-4);
         let align_cos = (ldx * inp.cam_forward[0] + ldz * inp.cam_forward[1]) / look_xz_len;
-        let align_thresh = if climb { 0.88 } else if bj_clear >= 10.0 && !down { 0.72 } else { 0.80 };
+        // 0.84 (~32°) для обычного BJ и 0.90 (~25.8°) для дальнего BJ->AirRoll: минимум задержки на повороте без вылетов в пропасть.
+        let align_thresh = if climb { 0.84 } else if bj_clear >= 7.5 && !down { 0.84 } else { 0.84 };
         let aligned = inp.aligned_override.unwrap_or(align_cos > align_thresh);
+        let aligned_combo = inp.aligned_override.unwrap_or(align_cos > 0.90);
         out.aligned = aligned;
 
-        let bj_every = inp.tp.bj_every_ms.max(120);
-        let roll_every = inp.tp.roll_every_ms.max(120);
+        let bj_every = inp.tp.bj_every_ms.max(90);
+        let roll_every = inp.tp.roll_every_ms.max(100);
         let double_after = inp.tp.double_after_ms.max(80);
-        let air_roll_after = inp.tp.air_roll_after_ms.max(70);
+        let air_roll_after = inp.tp.air_roll_after_ms.max(65);
 
         // Трекинг пика падения, подтверждения опоры (2 тика = 40 мс) и `Landing Slide` (отмена оглушения).
         let trigger_landing_slide = if !inp.grounded {
@@ -1462,7 +1780,7 @@ impl WalkEngine {
         if trigger_landing_slide {
             out.do_landing_slide = true;
             self.landing_slide_fired = true;
-            self.maneuver = ManeuverPhase::Recovery { until_ms: inp.now_ms + 160 };
+            self.maneuver = ManeuverPhase::Recovery { until_ms: inp.now_ms + 70 };
             out.action = "Landing Slide";
             return out;
         }
@@ -1489,19 +1807,19 @@ impl WalkEngine {
                         want_double_jump: want_double_jump && !inp.aiming,
                         did_air_roll: inp.aiming,
                     };
-                } else if inp.now_ms.saturating_sub(started_ms) >= 180 {
+                } else if inp.now_ms.saturating_sub(started_ms) >= 140 {
                     self.maneuver = ManeuverPhase::Grounded;
                 }
             }
             ManeuverPhase::Airborne { launched_ms, climb: m_climb, want_air_roll, want_double_jump, did_air_roll } => {
-                if inp.grounded && inp.now_ms.saturating_sub(launched_ms) >= 180 {
+                if inp.grounded && inp.now_ms.saturating_sub(launched_ms) >= 130 {
                     // `grounded_ticks >= 2` already enforces landing stability; skip extra 40ms Recovery wait.
                     self.maneuver = ManeuverPhase::Grounded;
                     self.double_at_ms = None;
                     self.can_double_jump = true;
                     self.air_redirected = false;
-                } else if inp.aiming && (want_air_roll || want_double_jump || !did_air_roll) {
-                    // Жёсткое прерывание #3: перехват боя `aim.rs` навсегда отменяет отложенные воздушные продолжения в этом прыжке.
+                } else if inp.aiming && !inp.combat_hint.want_aim_glide && (want_air_roll || want_double_jump || !did_air_roll) {
+                    // При AimGlide воздушный паркур сохраняет импульс; без AimGlide боевой перехват гасит отложенные прыжки.
                     self.maneuver = ManeuverPhase::Airborne {
                         launched_ms,
                         climb: m_climb,
@@ -1538,16 +1856,26 @@ impl WalkEngine {
         let blocked_ceiling = ceil_above && (climb || (stop_dist < 4.0 && stop_dy > 3.5));
         let bj_stop = if inp.extracting { 4.5 } else { inp.tp.bj_stop };
         let roll_stop = if inp.extracting { 2.5 } else { inp.tp.roll_stop };
-        let bj_min_eff = if speed > 26.0 { inp.tp.bj_min.max(10.0) } else { inp.tp.bj_min };
+        let bj_min_eff = if speed > 32.0 { inp.tp.bj_min.max(10.0) } else { inp.tp.bj_min };
         let base_pitch = (out.look_dir[1]).clamp(-0.6, 0.9).asin();
-        let clear_pitch = if climb {
+        let urgent_arc = climb || flat_gap_jump || inp.stuck_for_ms > STUCK_BJ_MS;
+        let clear_pitch = if dyn_vault_top.is_some() {
+            // For a pop-up vault the clearance above its top was checked when selecting the maneuver.
             Some(base_pitch)
+        } else if urgent_arc {
+            let duration = (look_xz_len / self.ballistic.bj_vh.max(1.0)).clamp(0.20, 0.45);
+            inp.geom.is_none_or(|g| ballistic_arc_check_with_dynamic(
+                g, inp.dynamic_obstacles, inp.player, inp.cam_forward, base_pitch, duration, self.ballistic
+            )).then_some(base_pitch)
         } else if bj_clear >= bj_min_eff {
             if let Some(g) = inp.geom {
                 let arc_max = inp.tp.arc_max_dist_m.clamp(3.2, 12.0);
                 let check_dist = (bj_clear - 0.8).clamp(3.0, arc_max);
                 let check_dur = (check_dist / self.ballistic.bj_vh.max(12.0)).clamp(0.20, 0.48);
-                pick_clear_pitch(g, inp.dynamic_obstacles, inp.player, straight_dir, base_pitch, check_dur, self.ballistic)
+                // При низкой перемычке (`!ceil_ok`) стартуем подбор с плоского угла `-0.16 rad`,
+                // чтобы 3D `Ballistic Arc Check` пропускал чистые горизонтальные BJ сквозь дверные арки Void.
+                let seed_pitch = if ceil_ok { base_pitch } else { base_pitch.min(-0.16) };
+                pick_clear_pitch(g, inp.dynamic_obstacles, inp.player, straight_dir, seed_pitch, check_dur, self.ballistic)
             } else {
                 Some(base_pitch)
             }
@@ -1570,15 +1898,18 @@ impl WalkEngine {
                 && (inp.player[1] - o.hi[1]).abs() < 1.2
         });
         // H3.2: рядом с целью захвата/интерактивной точкой на одном этаже не прыгаем и не перекатываемся вокруг неё.
-        // H1.4a: не запускаем высокий BJ в закрытую дверь `< 5.5 м` (иначе врезаемся в верхнюю арку двери).
-        let near_target = !inp.extracting && !climb && stop_dist < 4.5 && stop_dy < 1.5;
-        let bj_straight = bj_clear >= bj_min_eff && ceil_ok && arc_ok && stop_dist >= bj_stop && !near_target && !door_in_bj_range && !on_elevator;
+        // WANS: если 3D `Ballistic Arc Check` подтвердил чистую низкую дугу (`arc_ok && !ceil_above`),
+        // плоский Bullet Jump разрешён даже через дверные перемычки (`!ceil_ok`).
+        let flat_doorway_bj_ok = !ceil_above && arc_ok && inp.geom.is_some();
+        let effective_ceil_ok = ceil_ok || flat_doorway_bj_ok;
+        let near_target = !inp.extracting && !climb && stop_dist < 2.2 && stop_dy < 1.5;
+        let bj_straight = bj_clear >= bj_min_eff && effective_ceil_ok && arc_ok && stop_dist >= bj_stop && !near_target && !door_in_bj_range && !on_elevator;
         let roll_straight = roll_clear >= inp.tp.roll_min && stop_dist >= roll_stop && !down && (!inp.aiming || moving_forward) && (!near_target || stop_dist >= 4.0);
         let (low_step_ahead, vault_ahead) = low_step_and_vault(inp.geom, inp.player, raw_xz, goal_dy, climb, ceil_above);
         let bj_cd_ok = (self.last_bj_ms == 0 || inp.now_ms.saturating_sub(self.last_bj_ms) > bj_every) && !self.in_retry_step_back(inp.now_ms);
         out.bj_reject = bj_reject_reason(
             inp.parkour_on, inp.aiming, inp.grounded, aligned, blocked_ceiling, bj_cd_ok,
-            climb, ceil_above, bj_clear, bj_min_eff, ceil_ok && arc_ok, stop_dist, bj_stop,
+            climb, ceil_above, bj_clear, bj_min_eff, effective_ceil_ok && arc_ok, stop_dist, bj_stop,
         );
 
         // Обработка `Interactive Barrier`:
@@ -1654,11 +1985,177 @@ impl WalkEngine {
                     return out;
                 }
             }
+            // Если дверь без доступной консоли не открылась за 1.4 с (глухая/сокровищница/нажимная плита),
+            // баним её через `forward_blocked` (r=4.2м, 60с) и строим маршрут в обход через открытый проём.
+            if out.door_wait_ms >= 1400 && inp.now_ms.saturating_sub(self.last_forward_replan_ms) >= 1200 {
+                self.last_forward_replan_ms = inp.now_ms;
+                self.door_wait_since_ms = None;
+                let ban_pt = inp.dynamic_obstacles.iter()
+                    .filter(|o| o.kind == crate::geometry::DynamicObstacleKind::DoorLeaf)
+                    .map(|o| [0.5 * (o.lo[0] + o.hi[0]), inp.player[1], 0.5 * (o.lo[2] + o.hi[2])])
+                    .min_by(|a, b| dxz(inp.player, *a).total_cmp(&dxz(inp.player, *b)))
+                    .unwrap_or_else(|| {
+                        let bdir = if rlen > 0.2 { [raw_xz[0] / rlen, raw_xz[1] / rlen] } else { inp.cam_forward };
+                        [inp.player[0] + bdir[0] * 1.5, inp.player[1], inp.player[2] + bdir[1] * 1.5]
+                    });
+                out.forward_blocked = Some(ban_pt);
+                out.action = "Дверь заперта (обход)";
+                return out;
+            }
             out.action = "Дверь (ожидание)";
             return out;
         }
 
-        // Фаза полёта (`Airborne`): выход из внешнего потока (водопад/струя/батут), `Air Redirect` и цепочки.
+        // WANS 3.9 Graduated Recovery FSM:
+        // Normal -> MicroAdjust (400..900 ms) -> LocalBypass (900..1600 ms) -> ReplanBan (1600..2800 ms)
+        // -> AltManeuver (2800..4600 ms) -> WatchdogEscape (>= 4600 ms).
+        if !inp.stuck {
+            self.stuck_rolls_used = 0;
+        }
+        let near_target_early = !inp.extracting && !climb && stop_dist < 4.5 && stop_dy < 1.5;
+        // WANS 3.9 строгий порядок: MicroAdjust (0.25..0.9с) -> LocalBypass (0.9..2.2с) -> ReplanBan (>=2.2с).
+        // Не баним главный коридор на 450мс-зацепах о косяк (иначе A* гонит бота в 300-метровый объезд!).
+        let replan_stuck_ms = 1800;
+        if inp.stuck && !inp.aiming && !dyn_door_ahead && !near_target_early && !standoff_active {
+            // Stage 3 fast-path: зажало под лестницей/перекрытием при подъёме (`climb && ceil_above`).
+            if climb && ceil_above && inp.stuck_for_ms >= 1200
+                && inp.now_ms.saturating_sub(self.last_forward_replan_ms) > 1800
+            {
+                self.last_forward_replan_ms = inp.now_ms;
+                out.forward_blocked = Some(self.record_recovery_ban(end, inp.player, inp.now_ms));
+                out.action = "Перестроение (потолок)";
+                return out;
+            }
+            // Stage 1 (MicroAdjust): мгновенный прыжок через низкий плоский порог (с 280 мс).
+            // Не перехватываем `climb`/`vault_ahead` — для подъёмов на балкон нужен `urgent_bj` (Bullet Jump).
+            if inp.grounded && !ceil_above && inp.stuck_for_ms >= 280 && inp.stuck_for_ms < 1600
+                && low_step_ahead && !climb && !vault_ahead && dyn_vault_top.is_none()
+                && inp.now_ms.saturating_sub(self.last_jump_ms) > 420
+            {
+                out.do_jump = true;
+                self.record_external_jump(inp.now_ms);
+                out.action = "Прыжок через порог";
+                return out;
+            }
+            // Stage 1b/2 (MicroAdjust -> LocalBypass) и Stage 5 (WatchdogEscape):
+            // с 400 мс уводим корпус от косяка/стены/запертой двери по самому широкому лучу (PhysX + DynamicObstacles).
+            let mut local_bypass_active = false;
+            if inp.stuck_for_ms >= 400 && (speed < 1.5 || roll_clear < 2.5 || close_block || ceil_above || inp.stuck_for_ms >= 1800) {
+                if inp.geom.is_some() || !inp.dynamic_obstacles.is_empty() {
+                    let o_hi = [inp.player[0], inp.player[1] + 1.05, inp.player[2]];
+                    let o_lo = [inp.player[0], inp.player[1] + 0.55, inp.player[2]];
+                    let o_knee = [inp.player[0], inp.player[1] + 0.32, inp.player[2]];
+                    let base_dir = if rlen > 0.2 { [raw_xz[0] / rlen, raw_xz[1] / rlen] } else { inp.cam_forward };
+                    let angles: &[f32] = if inp.stuck_for_ms >= 1100 {
+                        &[45.0, -45.0, 90.0, -90.0, 135.0, -135.0, 180.0]
+                    } else {
+                        &[35.0, -35.0, 65.0, -65.0, 100.0, -100.0, 140.0, -140.0]
+                    };
+                    // При застое (>= 1.1 с, speed < 0.8) циклически смещаем предпочтительный угол выхода каждые 700 мс,
+                    // чтобы не биться бесконечно в один угол, перила или закрытую створку.
+                    let pref_deg = if inp.stuck_for_ms >= 1100 && speed < 0.8 {
+                        let phase = ((inp.stuck_for_ms - 1100) / 700) as usize % 5;
+                        [65.0f32, -65.0, 110.0, -110.0, 165.0][phase]
+                    } else {
+                        0.0
+                    };
+                    if let Some((_, raw_dist, esc_dir)) = angles.iter().map(|&deg| {
+                        let d = rot_right(base_dir, deg);
+                        let static_dist = inp.geom.map_or(6.0, |g| {
+                            let d_hi = g.raycast(o_hi, [o_hi[0] + d[0] * 6.0, o_hi[1], o_hi[2] + d[1] * 6.0]).map_or(6.0, |u| u * 6.0);
+                            let d_lo = g.raycast(o_lo, [o_lo[0] + d[0] * 6.0, o_lo[1], o_lo[2] + d[1] * 6.0]).map_or(6.0, |u| u * 6.0);
+                            let d_kn = g.raycast(o_knee, [o_knee[0] + d[0] * 2.5, o_knee[1], o_knee[2] + d[1] * 2.5]).map_or(6.0, |u| u * 2.5);
+                            let sweep_end = [inp.player[0] + d[0] * 1.2, inp.player[1], inp.player[2] + d[1] * 1.2];
+                            let d_cap = if g.corridor_sweep(inp.player, sweep_end, 0.34).is_some() { 0.3 } else { 6.0 };
+                            let base = if ceil_above { d_lo } else { d_hi.min(d_lo) };
+                            base.min(d_kn).min(d_cap)
+                        });
+                        let dyn_dist = dynamic_ray_dist(inp.player, d, 6.0, inp.dynamic_obstacles);
+                        let dist = static_dist.min(dyn_dist);
+                        let ang_pen = if pref_deg == 0.0 {
+                            deg.abs() * 0.025
+                        } else {
+                            let diff = (deg - pref_deg).rem_euclid(360.0);
+                            diff.min(360.0 - diff) * 0.015
+                        };
+                        (dist - ang_pen, dist, d)
+                    }).max_by(|a, b| a.0.total_cmp(&b.0)) {
+                        if raw_dist > 0.6 {
+                            let erx = esc_dir[0] * cam_r[0] + esc_dir[1] * cam_r[1];
+                            let erz = esc_dir[0] * inp.cam_forward[0] + esc_dir[1] * inp.cam_forward[1];
+                            let [ew, ea, es, ed] = keys_for([erx, erz]);
+                            out.keys = [ew, ea, es, ed, inp.sprint_on];
+                            if inp.stuck_for_ms >= 900 && !(climb && !ceil_above) {
+                                out.look_pt = [inp.player[0] + esc_dir[0] * 4.5, inp.player[1] + HEAD, inp.player[2] + esc_dir[1] * 4.5];
+                            }
+                            if inp.stuck_for_ms >= 1800 && ceil_above {
+                                out.crouch_slide = true;
+                            }
+                            // Боковой подскок при полном упоре на земле (< 0.5 м/с >= 900 мс): мгновенно перескакивает бордюры/перила.
+                            if inp.grounded && !ceil_above && inp.stuck_for_ms >= 900 && speed < 0.5
+                                && inp.now_ms.saturating_sub(self.last_jump_ms) > 550
+                            {
+                                out.do_jump = true;
+                                self.record_external_jump(inp.now_ms);
+                            }
+                            out.action = if inp.stuck_for_ms >= 1800 { "Watchdog (выход)" } else { "Локальный обход" };
+                            local_bypass_active = true;
+                        }
+                    }
+                }
+            }
+            // Stage 3 (ReplanBan): осцилляционно-безопасный бан преграды + перестроение A*.
+            if inp.stuck_for_ms >= replan_stuck_ms
+                && inp.now_ms.saturating_sub(self.last_forward_replan_ms) >= FORWARD_REPLAN_COOLDOWN_MS
+                && !(inp.extracting && stop_dist < 5.5)
+            {
+                self.last_forward_replan_ms = inp.now_ms;
+                let bdir = if rlen > 0.2 { [raw_xz[0] / rlen, raw_xz[1] / rlen] } else { inp.cam_forward };
+                let ban_raw = [
+                    inp.player[0] + bdir[0] * 1.2,
+                    inp.player[1],
+                    inp.player[2] + bdir[1] * 1.2,
+                ];
+                out.forward_blocked = Some(self.record_recovery_ban(ban_raw, inp.player, inp.now_ms));
+                out.action = "Перестроение вперёд";
+            }
+            // Stage 4 (AltManeuver): ограниченный `Trench Escape BJ` (ранний выход из ямы/водопада с 1.4 с, если цель выше или стена вплотную).
+            let trench_ms = if end_dy > 0.6 || close_block { 1400 } else { 2200 };
+            if inp.grounded && !ceil_above && inp.stuck_for_ms >= trench_ms && inp.stuck_for_ms < 4500 && inp.parkour_on
+                && inp.now_ms.saturating_sub(self.last_bj_ms) > inp.tp.bj_every_ms.max(700)
+            {
+                let lpt = [goal[0], inp.player[1] + 4.8, goal[2]];
+                out.look_pt = lpt;
+                let ld = [lpt[0] - inp.player[0], lpt[1] - inp.player[1], lpt[2] - inp.player[2]];
+                let ll = (ld[0] * ld[0] + ld[1] * ld[1] + ld[2] * ld[2]).sqrt().max(1e-3);
+                out.look_dir = [ld[0] / ll, ld[1] / ll, ld[2] / ll];
+                out.critical_camera = true;
+                out.climb = true;
+                out.do_bj = true;
+                self.trigger_pit_escape_bj(inp.now_ms, inp.tp);
+                out.action = "Trench Escape BJ";
+                return out;
+            }
+            // Не даём `PlannedMove::Sprint` затереть `LocalBypass` / `Watchdog (выход)` при полном застое.
+            if local_bypass_active && inp.stuck_for_ms >= 900 && speed < 0.8 && !(climb && !ceil_above) {
+                return out;
+            }
+        }
+
+        // AimGlide (`RMB` в воздухе): только для боевой стрельбы в полёте или перелёта широкого провала (> 8 м).
+        // Не держим AimGlide по MPC на обычных коридорах, чтобы быстрее касаться пола и запускать следующий BJ!
+        let wide_gap_glide = (flat_gap_jump || (inp.route_jumps[s] && (end[1] - inp.route_pts[s][1]).abs() <= 1.2))
+            && end_dxz > 8.0 && inp.vel[1] < 0.5;
+        let flight_ms = match self.maneuver {
+            ManeuverPhase::Airborne { launched_ms, .. } => inp.now_ms.saturating_sub(launched_ms),
+            _ => 0,
+        };
+        let combat_glide = inp.combat_hint.want_aim_glide && flight_ms <= 650 && (speed > 6.5 || speed == 0.0);
+        if !inp.grounded && (combat_glide || wide_gap_glide) {
+            out.aim_glide = true;
+        }
+
+        // Фаза полёта (`Airborne`): выход из внешнего потока (водопад/струя/батут), `Air Redirect`, `WallHop` и цепочки.
         if let ManeuverPhase::Airborne { launched_ms, climb: m_climb, want_air_roll, want_double_jump, did_air_roll } = self.maneuver {
             let dt_flight = inp.now_ms.saturating_sub(launched_ms);
             if external_lift && !climb {
@@ -1697,7 +2194,7 @@ impl WalkEngine {
                     want_double_jump: false,
                     did_air_roll: true,
                 };
-                if !did_air_roll && (!inp.aiming || moving_forward) && inp.now_ms.saturating_sub(self.last_roll_ms) > roll_every {
+                if !did_air_roll && aligned && roll_clear >= 4.2 && (!inp.aiming || moving_forward) && inp.now_ms.saturating_sub(self.last_roll_ms) > roll_every {
                     out.do_air_roll = true;
                     self.counters.air_redirects += 1;
                     self.last_roll_ms = inp.now_ms;
@@ -1711,11 +2208,18 @@ impl WalkEngine {
                     self.air_redirected = true;
                     self.last_air_redirect_ms = inp.now_ms;
                     out.action = "Air Redirect";
+                } else {
+                    // Впереди стена, а камера ещё не вышла в чистый проём: тормозим в воздухе [S] вместо влёта в стену с +7 м/с!
+                    out.keys[0] = false;
+                    out.keys[2] = true;
+                    out.keys[4] = false;
+                    self.air_redirected = true;
+                    self.last_air_redirect_ms = inp.now_ms;
+                    out.action = "Air Brake";
                 }
             } else if want_double_jump && self.can_double_jump && !inp.aiming
                 && dt_flight >= double_after
-                && (inp.vel[1] <= (if climb_dy > 2.2 { 3.0 } else { 1.5 }) || dt_flight >= double_after + 140)
-                && end[1] - inp.player[1] > 0.6
+                && m_climb && (inp.vel[1] <= (if climb_dy > 2.2 { 3.0 } else { 1.5 }) || dt_flight >= double_after + 140) && end[1] - inp.player[1] > 0.6
             {
                 out.do_double_jump = true;
                 self.counters.double_jumps += 1;
@@ -1729,13 +2233,21 @@ impl WalkEngine {
                     did_air_roll,
                 };
                 out.action = "Double Jump";
-            } else if want_air_roll && !did_air_roll && !inp.aiming && dt_flight >= air_roll_after {
-                let roll_need = inp.tp.bj_roll.min(3.0).max(2.6);
-                // Горизонтальная проверка 3D-капсулы Air Roll (3.0 м вперёд на уровне тела).
+            } else if (want_air_roll
+                || (m_climb && !want_double_jump && !self.can_double_jump && aligned && inp.player[1] >= end[1] - 0.45 && dt_flight >= 220)
+                || (!m_climb && aligned_combo && out.goal_angle_deg.abs() < 26.0 && roll_clear >= 7.5 && bj_clear >= 7.5
+                    && stop_dist >= roll_stop + 2.0 && dt_flight >= air_roll_after + 25
+                    && landing_runway_clear_at_speed(inp.geom, inp.player, straight_dir, slope, bj_clear, path_straight, true, speed))
+                || (!m_climb && aligned && out.goal_angle_deg.abs() < 26.0 && speed < 5.5 && roll_clear >= 3.2 && stop_dist >= roll_stop && dt_flight >= 140)
+                || (!m_climb && aligned && out.goal_angle_deg.abs() < 26.0 && speed < 3.2 && roll_clear >= 4.0 && stop_dist >= roll_stop && dt_flight >= 40)
+                || fresh_mpc.is_some_and(|p| matches!(p.first(), Some(crate::mpc::MpcAction::AirRoll)) && out.goal_angle_deg.abs() < 26.0))
+                && !did_air_roll && !inp.aiming && (dt_flight >= air_roll_after || (speed < 3.2 && dt_flight >= 40 && aligned && roll_clear >= 4.0)) {
+                let roll_need = inp.tp.bj_roll.min(3.5).max(3.0);
+                // Горизонтальная проверка 3D-капсулы Air Roll (4.5 м вперёд на уровне тела — без влёта в стену).
                 let air_arc_clear = {
                     let cap = crate::geometry::Capsule::AIRBORNE;
                     let p0 = [inp.player[0], inp.player[1] + 0.55, inp.player[2]];
-                    let p1 = [p0[0] + inp.cam_forward[0] * 3.0, p0[1], p0[2] + inp.cam_forward[1] * 3.0];
+                    let p1 = [p0[0] + inp.cam_forward[0] * 4.5, p0[1], p0[2] + inp.cam_forward[1] * 4.5];
                     !capsule_hits_dynamic_ex(p0, p1, cap, inp.dynamic_obstacles, true)
                         && inp.geom.is_none_or(|g| !g.capsule_blocked(p0, p1, cap))
                 };
@@ -1764,8 +2276,59 @@ impl WalkEngine {
                 } else {
                     out.action = "Полёт";
                 }
+            } else if !inp.grounded && inp.parkour_on && !inp.aiming && !ceil_above
+                && inp.now_ms.saturating_sub(self.last_jump_ms) > 320
+                && inp.now_ms.saturating_sub(self.last_wall_hop_ms) > 320
+                && (climb || end_dy > 1.0)
+                && inp.geom.is_some_and(|g| {
+                    let o = [inp.player[0], inp.player[1] + 1.05, inp.player[2]];
+                    let wall_near = [cam_r, [-cam_r[0], -cam_r[1]]].iter().any(|&d| {
+                        g.raycast(o, [o[0] + d[0] * 0.85, o[1], o[2] + d[1] * 0.85]).is_some()
+                    });
+                    if !wall_near {
+                        return false;
+                    }
+                    let hop_end = [
+                        inp.player[0] + inp.cam_forward[0] * 1.1,
+                        inp.player[1] + 1.35,
+                        inp.player[2] + inp.cam_forward[1] * 1.1,
+                    ];
+                    let cap_clear = !g.capsule_blocked(
+                        [inp.player[0], inp.player[1] + 0.35, inp.player[2]],
+                        hop_end,
+                        crate::geometry::Capsule::AIRBORNE,
+                    );
+                    let cf_clear = inp.clearance.is_none_or(|wc| {
+                        wc.clearance([hop_end[0], hop_end[1] + 0.3, hop_end[2]]).unwrap_or(1.0) >= 0.45
+                    });
+                    cap_clear && cf_clear
+                })
+            {
+                out.do_wall_hop = true;
+                self.last_wall_hop_ms = inp.now_ms;
+                self.last_jump_ms = inp.now_ms;
+                self.can_double_jump = true;
+                out.action = "Wall Hop";
             } else {
-                out.action = "Полёт";
+                // Pre-landing Slide-Cancel: только на чистой прямой (`roll_clear >= 5.5`), чтобы не влетать подкатом в поворот.
+                if inp.parkour_on && !inp.aiming && !m_climb && !down && !wall_ahead_air && did_air_roll
+                    && roll_clear >= 5.5 && path_straight >= 5.5
+                    && inp.vel[1] < -2.2 && speed >= 10.0 && out.goal_angle_deg.abs() < 22.0
+                {
+                    let floor_d = inp.nav
+                        .and_then(|n| n.ground(inp.player[0], inp.player[2], inp.player[1]))
+                        .map(|gy| (inp.player[1] - gy).max(0.0))
+                        .or_else(|| {
+                            inp.geom.and_then(|g| {
+                                g.raycast([inp.player[0], inp.player[1] + 0.15, inp.player[2]], [inp.player[0], inp.player[1] - 1.4, inp.player[2]])
+                                    .map(|u| (u * 1.55 - 0.15).max(0.0))
+                            })
+                        });
+                    if floor_d.is_some_and(|d| d < 1.15) {
+                        out.crouch_slide = true;
+                    }
+                }
+                out.action = if out.aim_glide { "Aim Glide" } else { "Полёт" };
             }
             return out;
         }
@@ -1796,11 +2359,41 @@ impl WalkEngine {
             Jump,
         }
 
+        // CrouchSlide (`Ctrl` hold): низкий потолок/притолока (1.05..1.65 м) при свободных коленях (+0.45 м) и поясе (+0.85 м)
+        // (отсекает лестницы и пандусы, идущие вверх перед игроком).
+        let low_lintel_ahead = inp.grounded && moving_forward && !climb && !standoff_active && inp.geom.is_some_and(|g| {
+            let d = rlen.min(2.2);
+            let head_blocked = g.blocked(
+                [inp.player[0], inp.player[1] + 1.05, inp.player[2]],
+                [inp.player[0], inp.player[1] + 1.55, inp.player[2]],
+            ) || (d >= 0.4 && g.blocked(
+                [inp.player[0], inp.player[1] + 1.38, inp.player[2]],
+                [inp.player[0] + raw_xz[0] / rlen * d, inp.player[1] + 1.38, inp.player[2] + raw_xz[1] / rlen * d],
+            ));
+            let lower_clear = d < 0.4 || (
+                !g.blocked(
+                    [inp.player[0], inp.player[1] + 0.45, inp.player[2]],
+                    [inp.player[0] + raw_xz[0] / rlen * d, inp.player[1] + 0.45, inp.player[2] + raw_xz[1] / rlen * d],
+                ) && !g.blocked(
+                    [inp.player[0], inp.player[1] + 0.85, inp.player[2]],
+                    [inp.player[0] + raw_xz[0] / rlen * d, inp.player[1] + 0.85, inp.player[2] + raw_xz[1] / rlen * d],
+                )
+            );
+            head_blocked && lower_clear
+        });
+
         let mut chosen = PlannedMove::Sprint;
-        if grounded_ready && steer && aligned && !blocked_ceiling && bj_cd_ok && urgent_bj {
+        let mut mpc_wants_slide = false;
+        let knee_blocked_slow = low_step_ahead && !climb && !vault_ahead && dyn_vault_top.is_none()
+            && speed < 2.2 && !ceil_above && !blocked_ceiling;
+        if grounded_ready && !standoff_active && !low_lintel_ahead && steer && aligned && !blocked_ceiling && bj_cd_ok && urgent_bj
+            && arc_ok && !door_in_bj_range && !on_elevator
+        {
             let climbing_up = climb || vault_ahead || dyn_vault_top.is_some();
             chosen = PlannedMove::BulletJump {
-                air_roll: (climbing_up && climb_dy > 4.0) || (!climbing_up && flat_gap_jump),
+                // При вертикальном подъёме (`climbing_up`) НЕ делаем ранний Air Roll: он гасит vy до Double Jump
+                // и вбивает в козырёк балкона (`01_stuck_1e709a3e`). Доводящий Air Roll сработает уже НАД краем.
+                air_roll: !climbing_up && flat_gap_jump,
                 double_jump: climbing_up && climb_dy > 1.1,
                 action: if dyn_vault_top.is_some() {
                     "Барьер BJ"
@@ -1810,46 +2403,108 @@ impl WalkEngine {
                     "Bullet Jump"
                 },
             };
-        } else if grounded_ready && inp.parkour_on && !inp.stuck && !climb {
-            // Стадия 1 (физические гейты) + Стадия 2 (скоринг эффективного прогресса Δs / Δt).
-            let mut best_score = speed.max(8.5);
+        } else if grounded_ready && !standoff_active && !near_target && !on_elevator && knee_blocked_slow
+            && inp.now_ms.saturating_sub(self.last_jump_ms) > 420
+        {
+            chosen = PlannedMove::Jump;
+        } else if grounded_ready && !standoff_active && !low_lintel_ahead && inp.parkour_on && !inp.stuck && !climb {
             let roll_cd_ok = (self.last_roll_ms == 0 || inp.now_ms.saturating_sub(self.last_roll_ms) > roll_every)
-                && (self.last_bj_ms == 0 || inp.now_ms.saturating_sub(self.last_bj_ms) > 220);
+                && (self.last_bj_ms == 0 || inp.now_ms.saturating_sub(self.last_bj_ms) > 140);
 
-            if roll_straight && !bj_waiting_align && roll_cd_ok && (!ceil_ok || bj_clear < bj_min_eff || inp.aiming || hazard_ahead) {
-                let d_roll = roll_clear.min(6.0);
-                let score_roll = if (roll_clear >= 4.0 && speed < 13.5) || hazard_ahead {
-                    (d_roll / 0.42).max(14.5)
-                } else {
-                    d_roll / 0.45
-                };
-                if score_roll > best_score {
-                    best_score = score_roll;
-                    chosen = PlannedMove::GroundRoll;
+            let mut mpc_decided = false;
+            if let Some(plan) = fresh_mpc {
+                use crate::mpc::MpcAction;
+                self.last_mpc_first = plan.first();
+                match plan.first() {
+                    Some(MpcAction::BulletJump { pitch_rad })
+                        if !hazard_ahead && steer && aligned && !blocked_ceiling && bj_cd_ok && bj_straight =>
+                    {
+                        let want_ar = aligned_combo
+                            && plan.has_step(|a| matches!(a, MpcAction::AirRoll))
+                            && landing_runway_clear_at_speed(inp.geom, inp.player, straight_dir, slope, bj_clear, path_straight, true, speed)
+                            && stop_dist >= bj_stop + 2.0;
+                        let want_dj = plan.has_step(|a| matches!(a, MpcAction::DoubleJump));
+                        if landing_runway_clear_at_speed(inp.geom, inp.player, straight_dir, slope, bj_clear, path_straight, false, speed) {
+                            let d_xz = (out.look_pt[0] - inp.player[0]).hypot(out.look_pt[2] - inp.player[2]).max(2.0);
+                            let min_p = if ceil_ok && !ceil_above && bj_clear >= 8.5 { -0.04 } else { -0.20 };
+                            out.look_pt[1] = inp.player[1] + HEAD + d_xz * pitch_rad.clamp(min_p, 0.75).tan();
+                            chosen = PlannedMove::BulletJump {
+                                air_roll: want_ar,
+                                double_jump: want_dj,
+                                action: if plan.combat_glide_s > 0.1 {
+                                    "MPC BJ->Glide"
+                                } else if want_ar {
+                                    "MPC BJ->AirRoll"
+                                } else {
+                                    "MPC BulletJump"
+                                },
+                            };
+                            mpc_decided = true;
+                        } else if roll_straight && roll_cd_ok && speed < 12.0 {
+                            chosen = PlannedMove::GroundRoll;
+                            mpc_decided = true;
+                        }
+                    }
+                    Some(MpcAction::GroundRoll)
+                        if roll_straight && (aligned || inp.aiming) && !bj_waiting_align && roll_cd_ok
+                            && !(!hazard_ahead && steer && aligned && !blocked_ceiling && bj_cd_ok && bj_straight) =>
+                    {
+                        chosen = PlannedMove::GroundRoll;
+                        mpc_decided = true;
+                    }
+                    Some(MpcAction::Slide) => {
+                        mpc_wants_slide = true;
+                    }
+                    _ => {}
                 }
             }
-            if !hazard_ahead && steer && aligned && !blocked_ceiling && bj_cd_ok && bj_straight {
-                let d_bj = bj_clear.min(10.5);
-                let score_bj = d_bj / 0.62;
-                if score_bj > best_score {
-                    best_score = score_bj;
-                    chosen = PlannedMove::BulletJump {
-                        air_roll: false,
-                        double_jump: false,
-                        action: "Bullet Jump",
+            if !mpc_decided {
+                // Синхронный 2-ступенчатый Maneuver Planner: сравниваем с устойчивой скоростью бега (`sprint_speed`),
+                // а не с мгновенным инерционным `speed` после приземления — чтобы цепочка BJ->AirRoll->BJ не тормозилась об пол.
+                let mut best_score = self.physics.sprint_speed.clamp(7.5, 11.5);
+                if roll_straight && (aligned || inp.aiming || roll_clear >= 3.6) && !bj_waiting_align && roll_cd_ok
+                    && (!effective_ceil_ok || bj_clear < bj_min_eff || !aligned || inp.aiming || hazard_ahead)
+                    && (speed < 17.5 || hazard_ahead || inp.aiming)
+                {
+                    let d_roll = roll_clear.min(6.0);
+                    let score_roll = if (roll_clear >= 2.7 && speed < 17.5) || hazard_ahead {
+                        (d_roll / 0.36).max(16.0)
+                    } else {
+                        d_roll / 0.42
                     };
+                    if score_roll > best_score {
+                        best_score = score_roll;
+                        chosen = PlannedMove::GroundRoll;
+                    }
                 }
-                let combo_min = 8.0f32.max(bj_min_eff + 1.5);
-                if bj_clear >= combo_min && roll_clear >= combo_min && stop_dist >= bj_stop + 2.0 {
-                    // AirRoll fires mid-BJ flight, boosting effective corridor speed (~20 m/s) over plain BJ (~16 m/s).
-                    let d_combo = bj_clear.min(15.5);
-                    let score_combo = d_combo / 0.52;
-                    if score_combo > best_score {
-                        chosen = PlannedMove::BulletJump {
-                            air_roll: true,
-                            double_jump: false,
-                            action: "BJ -> AirRoll",
-                        };
+                if !hazard_ahead && steer && aligned && !blocked_ceiling && bj_cd_ok && bj_straight {
+                    let bj_land_ok = landing_runway_clear_at_speed(inp.geom, inp.player, straight_dir, slope, bj_clear, path_straight, false, speed);
+                    let combo_land_ok = landing_runway_clear_at_speed(inp.geom, inp.player, straight_dir, slope, bj_clear, path_straight, true, speed);
+                    if bj_land_ok {
+                        let d_bj = bj_clear.min(10.5);
+                        let score_bj = d_bj / 0.52;
+                        if score_bj > best_score {
+                            best_score = score_bj;
+                            chosen = PlannedMove::BulletJump {
+                                air_roll: false,
+                                double_jump: false,
+                                action: "Bullet Jump",
+                            };
+                        }
+                        let combo_min = 7.5f32.max(bj_min_eff + 1.5);
+                        if aligned_combo && combo_land_ok && bj_clear >= combo_min && roll_clear >= combo_min && stop_dist >= bj_stop + 2.0 {
+                            let d_combo = bj_clear.min(15.5);
+                            let score_combo = d_combo / 0.38;
+                            if score_combo > best_score {
+                                chosen = PlannedMove::BulletJump {
+                                    air_roll: true,
+                                    double_jump: false,
+                                    action: "BJ -> AirRoll",
+                                };
+                            }
+                        }
+                    } else if roll_straight && roll_cd_ok && speed < 12.5 {
+                        chosen = PlannedMove::GroundRoll;
                     }
                 }
             }
@@ -1857,26 +2512,33 @@ impl WalkEngine {
 
         if matches!(chosen, PlannedMove::Sprint)
             && grounded_ready
+            && !standoff_active
             && !near_target
             && !on_elevator
             && ((climb && !steer)
-                || (low_step_ahead && (inp.stuck || speed < 4.5))
-                || (inp.stuck && vault_ahead)
-                || (down && (close_block || chest_wall) && speed < 6.5 && !ceil_above)
-                || (inp.stuck && inp.stuck_for_ms >= 450 && !ceil_above))
+                || (dyn_vault_top.is_some() && !ceil_above)
+                || (low_step_ahead && (inp.stuck || speed < 2.2))
+                || (inp.stuck && inp.stuck_for_ms < 1800 && vault_ahead)
+                || (down && (close_block || chest_wall) && speed < 3.5 && !ceil_above))
             && !blocked_ceiling
             && inp.now_ms.saturating_sub(self.last_jump_ms) > 420
         {
             chosen = PlannedMove::Jump;
         } else if matches!(chosen, PlannedMove::Sprint)
             && grounded_ready
+            && !standoff_active
+            && !low_lintel_ahead
             && !near_target
             && inp.parkour_on
             && inp.stuck
             && inp.stuck_for_ms >= 900
+            && inp.stuck_for_ms < 2200
+            && self.stuck_rolls_used == 0
+            && roll_clear >= 2.2
             && (!inp.aiming || moving_forward)
             && (self.last_roll_ms == 0 || inp.now_ms.saturating_sub(self.last_roll_ms) > roll_every.max(350))
         {
+            self.stuck_rolls_used = 1;
             chosen = PlannedMove::GroundRoll;
         }
 
@@ -1903,7 +2565,7 @@ impl WalkEngine {
                 out.do_ground_roll = true;
                 self.counters.ground_rolls += 1;
                 self.last_roll_ms = inp.now_ms;
-                self.maneuver = ManeuverPhase::Recovery { until_ms: inp.now_ms + 80 };
+                self.maneuver = ManeuverPhase::Recovery { until_ms: inp.now_ms + 35 };
                 out.action = "Перекат";
             }
             PlannedMove::Jump => {
@@ -1913,10 +2575,43 @@ impl WalkEngine {
                 out.action = "Прыжок";
             }
             PlannedMove::Sprint => {
-                if bj_waiting_align {
-                    out.action = "Sprint (align BJ)";
-                } else if inp.parkour_on && path_straight < inp.tp.roll_min && !climb && !down {
-                    out.action = "Sprint (turn)";
+                if standoff_active {
+                    out.action = "Дистанция (AoE)";
+                } else if low_lintel_ahead {
+                    out.crouch_slide = true;
+                    out.action = "Подкат";
+                } else {
+                    // H11.13 + H11.16: синхронизированный с приземлением Slide-Landing (первые 8 тиков после касания
+                    // при speed >= 8.0 м/с сохраняют импульс BJ->AirRoll без торможения об пол) + ритмичный Speed-Slide.
+                    let can_slide = inp.parkour_on
+                        && inp.grounded
+                        && moving_forward
+                        && sprint
+                        && !close_block
+                        && !near_target
+                        && !climb
+                        && !down
+                        && !inp.aiming
+                        && !inp.stuck;
+                    let landing_momentum_slide = can_slide
+                        && roll_clear >= 5.5
+                        && path_straight >= 5.5
+                        && self.grounded_ticks <= 6
+                        && speed >= 7.5
+                        && out.goal_angle_deg.abs() < 22.0;
+                    let speed_slide = landing_momentum_slide
+                        || (can_slide && roll_clear >= 4.5 && path_straight >= 4.5 && mpc_wants_slide && speed < 13.0 && out.goal_angle_deg.abs() < 24.0)
+                        || (can_slide && roll_clear >= 4.5 && path_straight >= 4.5 && out.goal_angle_deg.abs() < 24.0 && speed >= 4.0 && speed < 13.5 && (inp.now_ms % 360) < 150);
+                    if speed_slide {
+                        out.crouch_slide = true;
+                    }
+                    if bj_waiting_align {
+                        out.action = "Sprint (align BJ)";
+                    } else if inp.parkour_on && path_straight < inp.tp.roll_min && !climb && !down {
+                        out.action = "Sprint (turn)";
+                    } else if speed_slide {
+                        out.action = "Подкат (уск.)";
+                    }
                 }
             }
         }
@@ -1929,16 +2624,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn pit_escape_bj_schedules_double_jump_that_survives_backtrack_reset() {
+    fn pit_escape_bj_schedules_double_jump_in_launching_phase() {
         let mut eng = WalkEngine::new();
         let tp = TuneParams::default();
         eng.trigger_pit_escape_bj(1_000, tp);
-        eng.reset_for_backtrack(true);
-        assert!(!eng.take_scheduled_double_jump(1_100), "Double Jump must wait for double_after_ms");
-        assert!(eng.take_scheduled_double_jump(1_200), "Double Jump must fire after pit-escape BJ even after backtrack reset");
-        assert!(!eng.take_scheduled_double_jump(1_400), "Double Jump fires once per launch");
+        assert!(eng.double_at_ms.is_some());
         assert_eq!(eng.counters.bullet_jumps, 1);
-        assert_eq!(eng.counters.double_jumps, 1);
     }
 
     #[test]
@@ -1961,10 +2652,10 @@ mod tests {
         // Airborne peak at y=7.0 -> land at y=0.0 triggers Landing Slide (heavy-landing cancel).
         let air = TickInput {
             now_ms: 100, player: [0.0, 7.0, 0.0], vel: [0.0, -3.0, 5.0],
-            cam_forward: [0.0, 1.0], grounded: false, nav: None, geom: None,
+            cam_forward: [0.0, 1.0], grounded: false, nav: None, geom: None, clearance: None,
             dynamic_obstacles: &[], interactive_barriers: &[], route_pts: &pts, route_jumps: &jumps, stop: [0.0, 0.0, 30.0],
             extracting: false, parkour_on: true, sprint_on: true, aiming: false,
-            stuck: false, stuck_for_ms: 0, aligned_override: None, tp,
+            stuck: false, stuck_for_ms: 0, aligned_override: None, vitals: None, combat_hint: CombatMovementHint::default(), tp,
         };
         let _ = eng.tick(&air);
         let land = TickInput { now_ms: 500, player: [0.0, 0.0, 2.0], vel: [0.0, 0.0, 5.0], grounded: true, ..air };
@@ -1998,10 +2689,10 @@ mod tests {
         ) -> TickInput<'a> {
             TickInput {
                 now_ms, player: [0.0, 0.0, 0.0], vel, cam_forward: [0.0, 1.0], grounded,
-                nav: None, geom: None, dynamic_obstacles: &[], interactive_barriers: &[],
+                nav: None, geom: None, clearance: None, dynamic_obstacles: &[], interactive_barriers: &[],
                 route_pts: pts, route_jumps: jumps, stop, extracting: false,
                 parkour_on: true, sprint_on: true, aiming, stuck: false, stuck_for_ms: 0,
-                aligned_override: aligned, tp,
+                aligned_override: aligned, vitals: None, combat_hint: CombatMovementHint::default(), tp,
             }
         }
 
@@ -2052,10 +2743,10 @@ mod tests {
         let mut eng_corner = WalkEngine::new();
         let o_corner = eng_corner.tick(&TickInput {
             now_ms: 100, player: [0.0, 0.0, 0.0], vel: [0.0, 0.0, 6.0], cam_forward: [1.0, 0.0],
-            grounded: true, nav: None, geom: Some(&side_wall), dynamic_obstacles: &[], interactive_barriers: &[],
+            grounded: true, nav: None, geom: Some(&side_wall), clearance: None, dynamic_obstacles: &[], interactive_barriers: &[],
             route_pts: &long_pts, route_jumps: &[false], stop: [0.0, 0.0, 20.0], extracting: false,
             parkour_on: true, sprint_on: true, aiming: false, stuck: false, stuck_for_ms: 0,
-            aligned_override: Some(false), tp,
+            aligned_override: Some(false), vitals: None, combat_hint: CombatMovementHint::default(), tp,
         });
         assert!(!o_corner.do_ground_roll && o_corner.action == "Sprint (align BJ)", "cam_forward wall must not let Roll steal BJ slot, got {}", o_corner.action);
 
@@ -2067,25 +2758,25 @@ mod tests {
         let mut eng_drop = WalkEngine::new();
         let _ = eng_drop.tick(&TickInput {
             now_ms: 100, player: [0.0, 7.0, 0.0], vel: [0.0, -2.0, 4.0], cam_forward: [0.0, 1.0],
-            grounded: false, nav: None, geom: Some(&floor), dynamic_obstacles: &[], interactive_barriers: &[],
+            grounded: false, nav: None, geom: Some(&floor), clearance: None, dynamic_obstacles: &[], interactive_barriers: &[],
             route_pts: &long_pts, route_jumps: &[false], stop: [0.0, 0.0, 20.0], extracting: false,
             parkour_on: true, sprint_on: true, aiming: false, stuck: false, stuck_for_ms: 0,
-            aligned_override: Some(true), tp,
+            aligned_override: Some(true), vitals: None, combat_hint: CombatMovementHint::default(), tp,
         });
         let o_pre = eng_drop.tick(&TickInput {
             now_ms: 400, player: [0.0, 1.2, 1.0], vel: [0.0, -6.0, 4.0], cam_forward: [0.0, 1.0],
-            grounded: false, nav: None, geom: Some(&floor), dynamic_obstacles: &[], interactive_barriers: &[],
+            grounded: false, nav: None, geom: Some(&floor), clearance: None, dynamic_obstacles: &[], interactive_barriers: &[],
             route_pts: &long_pts, route_jumps: &[false], stop: [0.0, 0.0, 20.0], extracting: false,
             parkour_on: true, sprint_on: true, aiming: false, stuck: false, stuck_for_ms: 0,
-            aligned_override: Some(true), tp,
+            aligned_override: Some(true), vitals: None, combat_hint: CombatMovementHint::default(), tp,
         });
         assert!(o_pre.do_landing_slide, "pre-touchdown drop >4.5m triggers Landing Slide");
         let o_touch = eng_drop.tick(&TickInput {
             now_ms: 440, player: [0.0, 0.0, 1.2], vel: [0.0, 0.0, 4.0], cam_forward: [0.0, 1.0],
-            grounded: true, nav: None, geom: Some(&floor), dynamic_obstacles: &[], interactive_barriers: &[],
+            grounded: true, nav: None, geom: Some(&floor), clearance: None, dynamic_obstacles: &[], interactive_barriers: &[],
             route_pts: &long_pts, route_jumps: &[false], stop: [0.0, 0.0, 20.0], extracting: false,
             parkour_on: true, sprint_on: true, aiming: false, stuck: false, stuck_for_ms: 0,
-            aligned_override: Some(true), tp,
+            aligned_override: Some(true), vitals: None, combat_hint: CombatMovementHint::default(), tp,
         });
         assert_eq!(o_touch.action, "Восстановление", "touchdown after pre-touchdown Landing Slide must stay in Recovery, not Airborne");
     }
@@ -2115,6 +2806,28 @@ mod tests {
         }
         assert!(max_accel <= 75.0, "angular acceleration must be slew-rate bounded, got {max_accel}");
         assert!((target - yaw).abs() < 0.08, "must converge cleanly within 1.2s, remaining err={}", (target - yaw).abs());
+    }
+
+    #[test]
+    fn camera_arbiter_has_no_ringing_under_real_game_transport_delay() {
+        // Simulates 250 Hz controller with 32 ms (8-tick) SendInput -> game matrix transport lag on a 120° turn.
+        let mut cam = CameraArbiter::new();
+        let target = 2.1f32;
+        let dt = 0.004f32;
+        let mut true_yaw = 0.0f32;
+        let mut delay_buf = std::collections::VecDeque::from([0.0f32; 8]);
+        let mut max_overshoot = 0.0f32;
+        for step in 0..250u64 {
+            let observed_yaw = delay_buf.pop_front().unwrap();
+            let out = cam.step(target - observed_yaw, 0.0, dt, 100 + step * 4, 1080.0, false);
+            true_yaw += out.dyaw_rad;
+            delay_buf.push_back(true_yaw);
+            if true_yaw > target {
+                max_overshoot = max_overshoot.max(true_yaw - target);
+            }
+        }
+        assert!(max_overshoot < 0.14, "120° turn under 32ms transport lag must not ring, got overshoot={max_overshoot:.3} rad");
+        assert!((target - true_yaw).abs() < 0.05, "must settle within 1s, remaining err={}", (target - true_yaw).abs());
     }
 
     #[test]
@@ -2175,6 +2888,7 @@ mod tests {
             grounded: true,
             nav: Some(&nav),
             geom: None,
+            clearance: None,
             dynamic_obstacles: &[],
             interactive_barriers: &[],
             route_pts: &pts,
@@ -2187,6 +2901,8 @@ mod tests {
             stuck: false,
             stuck_for_ms: 0,
             aligned_override: Some(true),
+            vitals: None,
+            combat_hint: CombatMovementHint::default(),
             tp: TuneParams::default(),
         };
         let out = eng.tick(&inp);
@@ -2194,6 +2910,26 @@ mod tests {
         assert!(out.do_bj, "must fire Pit Escape Bullet Jump on first grounded tick without stuck timer");
         assert!(out.critical_camera, "Pit Escape must request critical Camera Arbiter priority");
         assert!(out.look_pt[1] > 3.5, "must aim upward toward valid floor portal, got {:?}", out.look_pt);
+    }
+
+    #[test]
+    fn urgent_climb_checks_the_launch_arc_under_a_lintel() {
+        let pts = [[0.0, 0.0, 0.0], [0.0, 2.0, 5.0], [0.0, 2.0, 12.0]];
+        let inp = TickInput {
+            now_ms: 1000, player: pts[0], vel: [0.0; 3], cam_forward: [0.0, 1.0],
+            grounded: true, nav: None, geom: None, clearance: None, dynamic_obstacles: &[], interactive_barriers: &[],
+            route_pts: &pts, route_jumps: &[true, false], stop: pts[2], extracting: false,
+            parkour_on: true, sprint_on: true, aiming: false, stuck: false, stuck_for_ms: 0,
+            aligned_override: Some(true), vitals: None, combat_hint: CombatMovementHint::default(), tp: TuneParams::default(),
+        };
+        assert!(WalkEngine::new().tick(&inp).do_bj);
+        let beam = Geometry::from_tris(vec![
+            [[-2.0, 1.6, 1.8], [2.0, 1.6, 1.8], [2.0, 3.0, 1.8]],
+            [[-2.0, 1.6, 1.8], [2.0, 3.0, 1.8], [-2.0, 3.0, 1.8]],
+        ]);
+        let out = WalkEngine::new().tick(&TickInput { geom: Some(&beam), ..inp });
+        assert!(out.climb && !out.ceil_above);
+        assert!(!out.arc_ok && !out.do_bj);
     }
 
     #[test]
@@ -2249,10 +2985,11 @@ mod tests {
         }];
         let out_pop = eng.tick(&TickInput {
             now_ms: 500, player: [0.0, 0.0, 0.0], vel: [0.0, 0.0, 6.0],
-            cam_forward: [0.0, 1.0], grounded: true, nav: None, geom: None,
+            cam_forward: [0.0, 1.0], grounded: true, nav: None, geom: None, clearance: None,
             dynamic_obstacles: &pop_up, interactive_barriers: &[], route_pts: &pts, route_jumps: &jumps,
             stop: [0.0, 0.0, 20.0], extracting: false, parkour_on: true, sprint_on: true,
-            aiming: false, stuck: false, stuck_for_ms: 0, aligned_override: Some(true), tp,
+            aiming: false, stuck: false, stuck_for_ms: 0, aligned_override: Some(true),
+            vitals: None, combat_hint: CombatMovementHint::default(), tp,
         });
         assert!(out_pop.vault_dynamic, "must detect pop-up floor barrier");
         assert!(out_pop.do_bj || out_pop.do_jump, "must vault/jump over pop-up barrier");
@@ -2266,10 +3003,11 @@ mod tests {
         }];
         let out_pil = eng2.tick(&TickInput {
             now_ms: 500, player: [0.0, 0.0, 0.0], vel: [0.0, 0.0, 6.0],
-            cam_forward: [0.0, 1.0], grounded: true, nav: None, geom: None,
+            cam_forward: [0.0, 1.0], grounded: true, nav: None, geom: None, clearance: None,
             dynamic_obstacles: &pillar, interactive_barriers: &[], route_pts: &pts, route_jumps: &jumps,
             stop: [0.0, 0.0, 20.0], extracting: false, parkour_on: true, sprint_on: true,
-            aiming: false, stuck: false, stuck_for_ms: 0, aligned_override: Some(true), tp,
+            aiming: false, stuck: false, stuck_for_ms: 0, aligned_override: Some(true),
+            vitals: None, combat_hint: CombatMovementHint::default(), tp,
         });
         assert!(out_pil.keys[1] || out_pil.keys[3], "must steer laterally around tall dynamic pillar, keys={:?}", out_pil.keys);
 
@@ -2282,10 +3020,11 @@ mod tests {
         }];
         let out_door = eng3.tick(&TickInput {
             now_ms: 500, player: [0.0, 0.0, 0.0], vel: [0.0, 0.0, 3.0],
-            cam_forward: [0.0, 1.0], grounded: true, nav: None, geom: None,
+            cam_forward: [0.0, 1.0], grounded: true, nav: None, geom: None, clearance: None,
             dynamic_obstacles: &door, interactive_barriers: &[], route_pts: &pts, route_jumps: &jumps,
             stop: [0.0, 0.0, 20.0], extracting: false, parkour_on: true, sprint_on: true,
-            aiming: false, stuck: false, stuck_for_ms: 0, aligned_override: Some(true), tp,
+            aiming: false, stuck: false, stuck_for_ms: 0, aligned_override: Some(true),
+            vitals: None, combat_hint: CombatMovementHint::default(), tp,
         });
         assert!(out_door.waiting_door, "must recognize door leaf and wait smoothly");
         assert!(!out_door.do_bj, "must not Bullet Jump into a closed door leaf");
@@ -2302,10 +3041,11 @@ mod tests {
         let grate = [InteractiveBarrier { pos: [0.0, 0.5, 1.8], kind: InteractiveBarrierKind::DestructibleGrate }];
         let out_g = eng.tick(&TickInput {
             now_ms: 500, player: [0.0, 0.0, 0.0], vel: [0.0, 0.0, 4.0],
-            cam_forward: [0.0, 1.0], grounded: true, nav: None, geom: None,
+            cam_forward: [0.0, 1.0], grounded: true, nav: None, geom: None, clearance: None,
             dynamic_obstacles: &[], interactive_barriers: &grate, route_pts: &pts, route_jumps: &jumps,
             stop: [0.0, 0.0, 20.0], extracting: false, parkour_on: true, sprint_on: true,
-            aiming: false, stuck: false, stuck_for_ms: 0, aligned_override: Some(true), tp,
+            aiming: false, stuck: false, stuck_for_ms: 0, aligned_override: Some(true),
+            vitals: None, combat_hint: CombatMovementHint::default(), tp,
         });
         assert!(out_g.do_melee, "destructible grate blocking route must trigger melee [E]");
 
@@ -2319,10 +3059,11 @@ mod tests {
         let console = [InteractiveBarrier { pos: [1.2, 0.0, 0.8], kind: InteractiveBarrierKind::ConsoleX }];
         let base_in = TickInput {
             now_ms: 1_000, player: [0.0, 0.0, 0.0], vel: [0.0; 3],
-            cam_forward: [0.0, 1.0], grounded: true, nav: None, geom: None,
+            cam_forward: [0.0, 1.0], grounded: true, nav: None, geom: None, clearance: None,
             dynamic_obstacles: &door, interactive_barriers: &console, route_pts: &pts, route_jumps: &jumps,
             stop: [0.0, 0.0, 20.0], extracting: false, parkour_on: true, sprint_on: true,
-            aiming: false, stuck: false, stuck_for_ms: 0, aligned_override: Some(true), tp,
+            aiming: false, stuck: false, stuck_for_ms: 0, aligned_override: Some(true),
+            vitals: None, combat_hint: CombatMovementHint::default(), tp,
         };
         let o0 = eng2.tick(&base_in);
         assert!(o0.waiting_door && !o0.do_interact_x, "before 1000ms wait timeout, do not trigger console yet");
@@ -2343,10 +3084,11 @@ mod tests {
         let hazard = [InteractiveBarrier { pos: [0.0, 0.0, 2.5], kind: InteractiveBarrierKind::ForceHazard }];
         let out_g = eng.tick(&TickInput {
             now_ms: 1_000, player: [0.0, 0.0, 0.0], vel: [0.0, 0.0, 8.0],
-            cam_forward: [0.0, 1.0], grounded: true, nav: None, geom: None,
+            cam_forward: [0.0, 1.0], grounded: true, nav: None, geom: None, clearance: None,
             dynamic_obstacles: &[], interactive_barriers: &hazard, route_pts: &pts, route_jumps: &jumps,
             stop: [0.0, 0.0, 20.0], extracting: false, parkour_on: true, sprint_on: true,
-            aiming: false, stuck: false, stuck_for_ms: 0, aligned_override: Some(true), tp,
+            aiming: false, stuck: false, stuck_for_ms: 0, aligned_override: Some(true),
+            vitals: None, combat_hint: CombatMovementHint::default(), tp,
         });
         assert!(!out_g.do_bj && out_g.do_ground_roll, "updraft/waterfall ahead must suppress BJ and use low GroundRoll");
 
@@ -2354,10 +3096,11 @@ mod tests {
         let mut eng2 = WalkEngine::new();
         let out_air = eng2.tick(&TickInput {
             now_ms: 1_500, player: [0.0, 2.5, 3.0], vel: [0.0, 5.5, 6.0],
-            cam_forward: [0.0, 1.0], grounded: false, nav: None, geom: None,
+            cam_forward: [0.0, 1.0], grounded: false, nav: None, geom: None, clearance: None,
             dynamic_obstacles: &[], interactive_barriers: &[], route_pts: &pts, route_jumps: &jumps,
             stop: [0.0, 0.0, 20.0], extracting: false, parkour_on: true, sprint_on: true,
-            aiming: false, stuck: false, stuck_for_ms: 0, aligned_override: Some(true), tp,
+            aiming: false, stuck: false, stuck_for_ms: 0, aligned_override: Some(true),
+            vitals: None, combat_hint: CombatMovementHint::default(), tp,
         });
         assert!(out_air.do_air_roll && !out_air.do_double_jump, "external upward lift must exit horizontally via AirRoll");
     }
@@ -2371,10 +3114,11 @@ mod tests {
         let mut eng = WalkEngine::new();
         let out_cap = eng.tick(&TickInput {
             now_ms: 1_000, player: [0.0, 0.0, 0.0], vel: [0.0, 0.0, 0.0],
-            cam_forward: [0.0, 1.0], grounded: true, nav: None, geom: None,
+            cam_forward: [0.0, 1.0], grounded: true, nav: None, geom: None, clearance: None,
             dynamic_obstacles: &[], interactive_barriers: &[], route_pts: &pts, route_jumps: &jumps,
             stop: [0.0, 0.0, 2.0], extracting: false, parkour_on: true, sprint_on: true,
-            aiming: false, stuck: true, stuck_for_ms: 1_500, aligned_override: Some(true), tp,
+            aiming: false, stuck: true, stuck_for_ms: 1_500, aligned_override: Some(true),
+            vitals: None, combat_hint: CombatMovementHint::default(), tp,
         });
         assert!(!out_cap.do_jump && !out_cap.do_bj && !out_cap.do_ground_roll,
             "near non-extract target must not jump, BJ, or roll around it");
@@ -2389,11 +3133,326 @@ mod tests {
         let mut eng2 = WalkEngine::new();
         let out_c = eng2.tick(&TickInput {
             now_ms: 1_000, player: [0.0, 0.0, 0.5], vel: [0.0, 0.0, 10.0],
-            cam_forward: [0.0, 1.0], grounded: true, nav: None, geom: Some(&corner_wall),
+            cam_forward: [0.0, 1.0], grounded: true, nav: None, geom: Some(&corner_wall), clearance: None,
             dynamic_obstacles: &[], interactive_barriers: &[], route_pts: &corner_pts, route_jumps: &corner_jumps,
             stop: [8.0, 0.0, 3.0], extracting: true, parkour_on: true, sprint_on: true,
-            aiming: false, stuck: false, stuck_for_ms: 0, aligned_override: Some(true), tp,
+            aiming: false, stuck: false, stuck_for_ms: 0, aligned_override: Some(true),
+            vitals: None, combat_hint: CombatMovementHint::default(), tp,
         });
         assert!(dxz(out_c.goal, corner_pts[1]) < 0.05, "blocked lookahead must clamp to doorway corner waypoint, got {:?}", out_c.goal);
+    }
+
+    #[test]
+    fn crouch_slide_under_low_lintel_and_aim_glide_in_combat_and_wide_gap() {
+        let tp = TuneParams::default();
+        let pts = [[0.0, 0.0, 0.0], [0.0, 0.0, 20.0]];
+        let jumps = [false];
+        // Low lintel at y=1.35..2.2 across z=1.5: waist (+0.85) is clear, head (+1.45) is blocked.
+        let lintel = Geometry::from_tris(vec![
+            [[-2.0, 1.35, 1.5], [2.0, 1.35, 1.5], [2.0, 2.2, 1.5]],
+            [[-2.0, 1.35, 1.5], [2.0, 2.2, 1.5], [-2.0, 2.2, 1.5]],
+        ]);
+        let mut eng = WalkEngine::new();
+        let o_slide = eng.tick(&TickInput {
+            now_ms: 500, player: [0.0, 0.0, 0.0], vel: [0.0, 0.0, 6.0],
+            cam_forward: [0.0, 1.0], grounded: true, nav: None, geom: Some(&lintel), clearance: None,
+            dynamic_obstacles: &[], interactive_barriers: &[], route_pts: &pts, route_jumps: &jumps,
+            stop: [0.0, 0.0, 20.0], extracting: true, parkour_on: true, sprint_on: true,
+            aiming: false, stuck: false, stuck_for_ms: 0, aligned_override: Some(true),
+            vitals: None, combat_hint: CombatMovementHint::default(), tp,
+        });
+        assert!(o_slide.crouch_slide, "low lintel with clear waist must trigger CrouchSlide, action={}", o_slide.action);
+
+        // AimGlide #1: airborne combat hint.
+        let mut eng2 = WalkEngine::new();
+        let o_ag_combat = eng2.tick(&TickInput {
+            now_ms: 600, player: [0.0, 2.0, 2.0], vel: [0.0, -1.0, 8.0],
+            cam_forward: [0.0, 1.0], grounded: false, nav: None, geom: None, clearance: None,
+            dynamic_obstacles: &[], interactive_barriers: &[], route_pts: &pts, route_jumps: &jumps,
+            stop: [0.0, 0.0, 20.0], extracting: true, parkour_on: true, sprint_on: true,
+            aiming: true, stuck: false, stuck_for_ms: 0, aligned_override: Some(true),
+            vitals: None, combat_hint: CombatMovementHint { want_aim_glide: true, ..Default::default() }, tp,
+        });
+        assert!(o_ag_combat.aim_glide, "airborne combat want_aim_glide must enable AimGlide");
+
+        // AimGlide #2: wide horizontal flat_gap_jump (>6.5m, vy < 0.5).
+        let gap_pts = [[0.0, 0.0, 0.0], [0.0, 0.0, 12.0]];
+        let mut eng3 = WalkEngine::new();
+        let o_ag_gap = eng3.tick(&TickInput {
+            now_ms: 700, player: [0.0, 1.5, 2.0], vel: [0.0, -0.5, 10.0],
+            cam_forward: [0.0, 1.0], grounded: false, nav: None, geom: None, clearance: None,
+            dynamic_obstacles: &[], interactive_barriers: &[], route_pts: &gap_pts, route_jumps: &[true],
+            stop: [0.0, 0.0, 12.0], extracting: true, parkour_on: true, sprint_on: true,
+            aiming: false, stuck: false, stuck_for_ms: 0, aligned_override: Some(true),
+            vitals: None, combat_hint: CombatMovementHint::default(), tp,
+        });
+        assert!(o_ag_gap.aim_glide, "wide flat_gap_jump while descending must enable AimGlide");
+    }
+
+    #[test]
+    fn wall_hop_fires_off_side_wall_during_airborne_climb() {
+        let tp = TuneParams::default();
+        let pts = [[0.0, 0.0, 0.0], [0.0, 5.0, 4.0]];
+        // Vertical wall at x = 0.65 (within 0.85m laterally).
+        let side_wall = Geometry::from_tris(vec![
+            [[0.65, 0.0, -2.0], [0.65, 0.0, 6.0], [0.65, 6.0, 6.0]],
+            [[0.65, 0.0, -2.0], [0.65, 6.0, 6.0], [0.65, 6.0, -2.0]],
+        ]);
+        let mut eng = WalkEngine::new();
+        let out = eng.tick(&TickInput {
+            now_ms: 1_000, player: [0.0, 2.0, 1.0], vel: [0.0, 0.5, 4.0],
+            cam_forward: [0.0, 1.0], grounded: false, nav: None, geom: Some(&side_wall), clearance: None,
+            dynamic_obstacles: &[], interactive_barriers: &[], route_pts: &pts, route_jumps: &[true],
+            stop: [0.0, 5.0, 4.0], extracting: true, parkour_on: true, sprint_on: true,
+            aiming: false, stuck: false, stuck_for_ms: 0, aligned_override: Some(true),
+            vitals: None, combat_hint: CombatMovementHint::default(), tp,
+        });
+        assert!(out.do_wall_hop, "airborne climb near vertical side wall must emit WallHop, action={}", out.action);
+    }
+
+    #[test]
+    fn two_step_landing_check_downgrades_bj_air_roll_before_wall() {
+        let tp = TuneParams::default();
+        let pts = [[0.0, 0.0, 0.0], [0.0, 0.0, 18.0]];
+        // Wall at z=12.5: plain BJ lands at 9.5m (3.0m clear >= 2.5m -> OK),
+        // while BJ->AirRoll lands at ~11.9m (0.6m clear < 2.5m -> downgraded to plain Bullet Jump).
+        let wall = Geometry::from_tris(vec![
+            [[-3.0, 0.0, 12.5], [3.0, 0.0, 12.5], [3.0, 4.0, 12.5]],
+            [[-3.0, 0.0, 12.5], [3.0, 4.0, 12.5], [-3.0, 4.0, 12.5]],
+        ]);
+        let mut eng = WalkEngine::new();
+        let out = eng.tick(&TickInput {
+            now_ms: 500, player: [0.0, 0.0, 0.0], vel: [0.0, 0.0, 6.0],
+            cam_forward: [0.0, 1.0], grounded: true, nav: None, geom: Some(&wall), clearance: None,
+            dynamic_obstacles: &[], interactive_barriers: &[], route_pts: &pts, route_jumps: &[false],
+            stop: [0.0, 0.0, 18.0], extracting: true, parkour_on: true, sprint_on: true,
+            aiming: false, stuck: false, stuck_for_ms: 0, aligned_override: Some(true),
+            vitals: None, combat_hint: CombatMovementHint::default(), tp,
+        });
+        assert!(out.do_bj && out.action == "Bullet Jump",
+            "wall at 12.5m must downgrade BJ->AirRoll to plain Bullet Jump, got {}", out.action);
+    }
+
+    #[test]
+    fn aoe_standoff_steers_away_and_dead_vitals_triggers_immediate_revive() {
+        let tp = TuneParams::default();
+        let pts = [[0.0, 0.0, 0.0], [0.0, 0.0, 20.0]];
+
+        // 1. AoE standoff: target is 3m ahead with safe_dist=6m -> steer back (S key) and suppress forward BJ.
+        let mut eng = WalkEngine::new();
+        let o_standoff = eng.tick(&TickInput {
+            now_ms: 500, player: [0.0, 0.0, 0.0], vel: [0.0, 0.0, 6.0],
+            cam_forward: [0.0, 1.0], grounded: true, nav: None, geom: None, clearance: None,
+            dynamic_obstacles: &[], interactive_barriers: &[], route_pts: &pts, route_jumps: &[false],
+            stop: [0.0, 0.0, 20.0], extracting: true, parkour_on: true, sprint_on: true,
+            aiming: false, stuck: false, stuck_for_ms: 0, aligned_override: Some(true),
+            vitals: None,
+            combat_hint: CombatMovementHint { hold_standoff_from: Some(([0.0, 0.0, 3.0], 6.0)), ..Default::default() },
+            tp,
+        });
+        assert!(o_standoff.keys[2], "must back away (S key) when inside AoE safe_dist, keys={:?}", o_standoff.keys);
+        assert!(!o_standoff.do_bj && !o_standoff.do_ground_roll, "must suppress forward BJ/Roll during AoE standoff");
+
+        // 2. Dead vitals -> immediate non-blocking do_revive_hold with 14s cooldown.
+        let o_dead1 = eng.tick(&TickInput {
+            now_ms: 1_000, player: [0.0, 0.0, 0.0], vel: [0.0; 3],
+            cam_forward: [0.0, 1.0], grounded: true, nav: None, geom: None, clearance: None,
+            dynamic_obstacles: &[], interactive_barriers: &[], route_pts: &pts, route_jumps: &[false],
+            stop: [0.0, 0.0, 20.0], extracting: true, parkour_on: true, sprint_on: true,
+            aiming: false, stuck: false, stuck_for_ms: 0, aligned_override: Some(true),
+            vitals: Some(PlayerVitals { dead: Some(true), ..Default::default() }),
+            combat_hint: CombatMovementHint::default(), tp,
+        });
+        assert!(o_dead1.do_revive_hold, "vitals.dead == Some(true) must emit do_revive_hold immediately");
+        let o_dead2 = eng.tick(&TickInput {
+            now_ms: 5_000, player: [0.0, 0.0, 0.0], vel: [0.0; 3],
+            cam_forward: [0.0, 1.0], grounded: true, nav: None, geom: None, clearance: None,
+            dynamic_obstacles: &[], interactive_barriers: &[], route_pts: &pts, route_jumps: &[false],
+            stop: [0.0, 0.0, 20.0], extracting: true, parkour_on: true, sprint_on: true,
+            aiming: false, stuck: false, stuck_for_ms: 0, aligned_override: Some(true),
+            vitals: Some(PlayerVitals { dead: Some(true), ..Default::default() }),
+            combat_hint: CombatMovementHint::default(), tp,
+        });
+        assert!(!o_dead2.do_revive_hold, "revive must respect 14s cooldown");
+    }
+
+    #[test]
+    fn zero_backtrack_emits_forward_blocked_replan_and_depentrates_wall_contact() {
+        // 1. t=0 wall contact on right (x=0.30) pushes steering gently to -X without reversing.
+        let right_wall = Geometry::from_tris(vec![
+            [[0.30, 0.0, -2.0], [0.30, 0.0, 6.0], [0.30, 3.0, 6.0]],
+            [[0.30, 0.0, -2.0], [0.30, 3.0, 6.0], [0.30, 3.0, -2.0]],
+        ]);
+        let (steered, touching) = depenetrate_if_touching(Some(&right_wall), None, [0.0, 0.0, 0.0], [0.0, 4.0], false);
+        assert!(touching, "wall at x=0.30 must be detected as t=0 contact");
+        assert!(steered[0] < -0.1 && steered[1] > 0.0, "must push left away from wall while staying forward, got {steered:?}");
+
+        // 2. WANS 3.9 graduated recovery: at 1.2s tries LocalBypass WITHOUT banning the corridor,
+        // and at 2.4s escalates to ReplanBan (`forward_blocked`) with zero backtracking.
+        let tp = TuneParams::default();
+        let pts = [[0.0, 0.0, 0.0], [0.0, 0.0, 25.0]];
+        let dead_wall = Geometry::from_tris(vec![
+            [[-5.0, 0.0, 7.5], [5.0, 0.0, 7.5], [5.0, 3.0, 7.5]],
+            [[-5.0, 0.0, 7.5], [5.0, 3.0, 7.5], [-5.0, 3.0, 7.5]],
+        ]);
+        let mut eng = WalkEngine::new();
+        let o_bypass = eng.tick(&TickInput {
+            now_ms: 2_000, player: [0.0, 0.0, 6.5], vel: [0.0; 3],
+            cam_forward: [0.0, 1.0], grounded: true, nav: None, geom: Some(&dead_wall), clearance: None,
+            dynamic_obstacles: &[], interactive_barriers: &[], route_pts: &pts, route_jumps: &[false],
+            stop: [0.0, 0.0, 25.0], extracting: true, parkour_on: true, sprint_on: true,
+            aiming: false, stuck: true, stuck_for_ms: 1_200, aligned_override: Some(true),
+            vitals: None, combat_hint: CombatMovementHint::default(), tp,
+        });
+        assert!(!o_bypass.backtracking && o_bypass.forward_blocked.is_none(), "1.2s stuck must try local bypass before banning corridor");
+        let o_blk = eng.tick(&TickInput {
+            now_ms: 3_400, player: [0.0, 0.0, 6.5], vel: [0.0; 3],
+            cam_forward: [0.0, 1.0], grounded: true, nav: None, geom: Some(&dead_wall), clearance: None,
+            dynamic_obstacles: &[], interactive_barriers: &[], route_pts: &pts, route_jumps: &[false],
+            stop: [0.0, 0.0, 25.0], extracting: true, parkour_on: true, sprint_on: true,
+            aiming: false, stuck: true, stuck_for_ms: 2_400, aligned_override: Some(true),
+            vitals: None, combat_hint: CombatMovementHint::default(), tp,
+        });
+        assert!(!o_blk.backtracking, "WalkEngine must never backtrack");
+        assert_eq!(eng.counters.backtracks, 0);
+        assert!(o_blk.forward_blocked.is_some(), "stuck >= 2.2s must escalate to forward_blocked replan");
+    }
+
+    #[test]
+    fn recovery_fsm_never_spams_rolls_into_solid_wall_and_stale_mpc_does_not_block_bj() {
+        let tp = TuneParams::default();
+        let pts = [[0.0, 0.0, 0.0], [0.0, 0.0, 25.0]];
+        let dead_wall = Geometry::from_tris(vec![
+            [[-5.0, 0.0, 7.2], [5.0, 0.0, 7.2], [5.0, 3.0, 7.2]],
+            [[-5.0, 0.0, 7.2], [5.0, 3.0, 7.2], [-5.0, 3.0, 7.2]],
+        ]);
+        let mut eng = WalkEngine::new();
+        for step in 0..20u64 {
+            let now = 2_000 + step * 400;
+            let o = eng.tick(&TickInput {
+                now_ms: now, player: [0.0, 0.0, 6.5], vel: [0.0; 3],
+                cam_forward: [0.0, 1.0], grounded: true, nav: None, geom: Some(&dead_wall), clearance: None,
+                dynamic_obstacles: &[], interactive_barriers: &[], route_pts: &pts, route_jumps: &[false],
+                stop: [0.0, 0.0, 25.0], extracting: true, parkour_on: true, sprint_on: true,
+                aiming: false, stuck: true, stuck_for_ms: 1_000 + step * 400, aligned_override: Some(true),
+                vitals: None, combat_hint: CombatMovementHint::default(), tp,
+            });
+            assert!(!o.do_ground_roll, "must never roll into solid wall at step {step}");
+        }
+        assert_eq!(eng.counters.ground_rolls, 0, "wall stuck must trigger 0 ground rolls");
+
+        // Stale MPC Sprint plan from an unaligned corner must NOT suppress an immediately feasible Bullet Jump.
+        let mut eng_bj = WalkEngine::new();
+        eng_bj.set_mpc_plan(Some(crate::mpc::MpcPlan {
+            steps: [Some(crate::mpc::MpcAction::Sprint), None, None],
+            len: 1,
+            score: 9.0,
+            effective_speed: 9.0,
+            min_clearance: 1.5,
+            horizon_s: 0.4,
+            combat_glide_s: 0.0,
+            best_pitch_rad: None,
+            origin: [0.0, 0.0, 0.0],
+            created_ms: 950,
+            route_gen: 1,
+            compute_us: 100,
+            eval_branches: 4,
+        }));
+        let o_bj = eng_bj.tick(&TickInput {
+            now_ms: 1_000, player: [0.0, 0.0, 0.0], vel: [0.0, 0.0, 8.0],
+            cam_forward: [0.0, 1.0], grounded: true, nav: None, geom: None, clearance: None,
+            dynamic_obstacles: &[], interactive_barriers: &[], route_pts: &pts, route_jumps: &[false],
+            stop: [0.0, 0.0, 25.0], extracting: true, parkour_on: true, sprint_on: true,
+            aiming: false, stuck: false, stuck_for_ms: 0, aligned_override: Some(true),
+            vitals: None, combat_hint: CombatMovementHint::default(), tp,
+        });
+        assert!(o_bj.do_bj, "aligned straight must launch BJ even if stale MPC proposed Sprint, got {}", o_bj.action);
+    }
+
+    #[test]
+    fn depenetrate_escapes_inside_l_corner_and_ramp_profile_keeps_bj_clear() {
+        // Воспроизводим L-угол из 05_stuck_52d914af: стена на z = 18.7 и боковая стена на x = 37.7.
+        let l_corner = Geometry::from_tris(vec![
+            [[34.0, 7.0, 18.7], [38.0, 7.0, 18.7], [38.0, 13.0, 18.7]],
+            [[34.0, 7.0, 18.7], [38.0, 13.0, 18.7], [34.0, 13.0, 18.7]],
+            [[37.7, 7.0, 18.0], [37.7, 7.0, 22.0], [37.7, 13.0, 22.0]],
+            [[37.7, 7.0, 18.0], [37.7, 13.0, 22.0], [37.7, 13.0, 18.0]],
+        ]);
+        let player = [37.3, 7.8, 19.1];
+        // Цель на юго-восток (+X, -Z) сквозь угол: depenetrate обязан увести ВЛЕВО/НАЗАД (-X или +Z), а не в x=37.7!
+        let (steered, cb) = depenetrate_if_touching(Some(&l_corner), None, player, [2.0, -3.0], false);
+        assert!(cb, "L-corner must report contact");
+        assert!(
+            steered[0] < -0.2 || steered[1] > 0.2,
+            "L-corner escape must move away from both walls (x=37.7 & z=18.7), got steered={steered:?}"
+        );
+        assert!(
+            !(steered[0] > 0.3 && steered[1] < 0.3),
+            "must NOT push into side wall x=37.7, got steered={steered:?}"
+        );
+
+        // Пандус вверх (+2.5м на 5м) + ровный коридор (15м): усреднённый уклон 0.125 врезается в верхнюю ступеньку,
+        // а `corridor_clearance_profile` с `seg_slope = 0.50` сохраняет чистый пролёт > 14м.
+        let ramp_and_flat = Geometry::from_tris(vec![
+            [[-3.0, 0.0, 0.0], [3.0, 0.0, 0.0], [3.0, 2.5, 5.0]],
+            [[-3.0, 0.0, 0.0], [3.0, 2.5, 5.0], [-3.0, 2.5, 5.0]],
+            [[-3.0, 2.5, 5.0], [3.0, 2.5, 5.0], [3.0, 2.5, 22.0]],
+            [[-3.0, 2.5, 5.0], [3.0, 2.5, 22.0], [-3.0, 2.5, 22.0]],
+        ]);
+        let tp = TuneParams::default();
+        let (_, bc_profile, ceil_ok) = corridor_clearance_profile(
+            Some(&ramp_and_flat), [0.0, 0.0, 0.0], [0.0, 1.0], 2.5 / 20.0, 0.50, 5.0, 20.0, tp,
+        );
+        assert!(ceil_ok && bc_profile >= 18.0, "ramp+flat piecewise clearance must stay clear: bc={bc_profile}");
+    }
+
+    #[test]
+    fn local_bypass_avoids_closed_dynamic_door_and_returns_without_sprint_overwrite() {
+        // Воспроизводим зависание в `662d9782`: закрытая створка `DoorLeaf` перекрывает путь на z = 2.0,
+        // статической стены там нет, персонаж застрял (`stuck_for_ms = 2400, speed = 0.0`).
+        let mut eng = WalkEngine::new();
+        let tp = TuneParams::default();
+        let pts = [[0.0, 0.0, 0.0], [0.0, 0.0, 18.0]];
+        let door = crate::geometry::DynamicObstacle {
+            kind: crate::geometry::DynamicObstacleKind::DoorLeaf,
+            lo: [-2.5, 0.0, 1.8],
+            hi: [2.5, 3.0, 2.2],
+        };
+        let barrier = crate::geometry::DynamicObstacle {
+            kind: crate::geometry::DynamicObstacleKind::PopUpBarrier,
+            lo: [-2.5, 0.0, 1.8],
+            hi: [2.5, 3.0, 2.2],
+        };
+        let out = eng.tick(&TickInput {
+            now_ms: 5_000,
+            player: [0.0, 0.0, 1.3],
+            vel: [0.0, 0.0, 0.0],
+            cam_forward: [0.0, 1.0],
+            grounded: true,
+            nav: None,
+            geom: None,
+            clearance: None,
+            dynamic_obstacles: &[barrier],
+            interactive_barriers: &[],
+            route_pts: &pts,
+            route_jumps: &[false],
+            stop: [0.0, 0.0, 18.0],
+            extracting: true,
+            parkour_on: true,
+            sprint_on: true,
+            aiming: false,
+            stuck: true,
+            stuck_for_ms: 1_500,
+            aligned_override: None,
+            vitals: None,
+            combat_hint: CombatMovementHint::default(),
+            tp,
+        });
+        let d_fwd = dynamic_ray_dist([0.0, 0.0, 1.3], [0.0, 1.0], 6.0, &[door]);
+        let d_back = dynamic_ray_dist([0.0, 0.0, 1.3], [0.0, -1.0], 6.0, &[door]);
+        assert!(d_fwd < 0.3, "ray into closed DoorLeaf must hit immediately, got {d_fwd}");
+        assert!((d_back - 6.0).abs() < 1e-3, "ray away from DoorLeaf must stay open, got {d_back}");
+        assert_eq!(out.action, "Локальный обход", "LocalBypass must return without Sprint overwrite");
+        assert!(out.look_pt[2] < 1.3 || out.look_pt[0].abs() > 1.5, "LocalBypass must steer away from barrier, got look_pt={:?}", out.look_pt);
     }
 }

@@ -13,14 +13,20 @@ use super::{
 use crate::Object;
 use std::time::Instant;
 
-pub struct Exterminate;
+pub struct Exterminate {
+    extraction_unlocked: bool,
+}
 
 impl Exterminate {
-    pub fn new() -> Self { Self }
+    pub fn new() -> Self { Self { extraction_unlocked: false } }
 }
 
 impl Scenario for Exterminate {
     fn id(&self) -> ScenarioId { ScenarioId::Exterminate }
+
+    fn reset(&mut self) {
+        self.extraction_unlocked = false;
+    }
 
     fn detect(&self, objects: &[Object]) -> Option<u8> {
         objects.iter().any(is_enemy_zone_marker).then_some(80)
@@ -30,13 +36,23 @@ impl Scenario for Exterminate {
         let zones: Vec<&Object> = objects.iter()
             .filter(|o| is_enemy_zone_marker(o) || is_attack_marker(o))
             .collect();
+        // При смене плана Лотус (Захват -> Зачистка) старый маркер выхода может висеть рядом с EnemyZoneMarkerInfo:
+        // пока активны зоны/маркеры атаки, эвакуация НЕ разблокирована!
+        if !zones.is_empty() {
+            self.extraction_unlocked = false;
+        } else if is_extraction_unlocked(objects) {
+            self.extraction_unlocked = true;
+        }
         let exits: Vec<&Object> = objects.iter().filter(|o| is_exit_marker(o)).collect();
+        let unlock_markers: Vec<&Object> = objects.iter()
+            .filter(|o| o.categories.iter().any(|c| c == "extraction_unlocked"))
+            .collect();
 
-        // Квота убийств выполнена: эвакуация разблокирована (`NewExtractionMarker` или активный `ExitMarkerInfo`).
-        if !exits.is_empty() && is_extraction_unlocked(objects) {
+        // Квота убийств выполнена: эвакуация разблокирована (защёлкиваем, чтобы не мигать обратно в «к врагам»).
+        if !exits.is_empty() && self.extraction_unlocked {
             return Step::Active(Directive {
                 targets: exits,
-                fallback: Vec::new(),
+                fallback: unlock_markers,
                 style: RoutingStyle::Nearest,
                 snap: 30.0,
                 fallback_snap: 30.0,
