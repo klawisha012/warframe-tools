@@ -10,7 +10,7 @@ use rayon::prelude::*;
 use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, Mutex, OnceLock, RwLock};
 use std::time::{Duration, Instant};
 
 type R<T> = Result<T, String>;
@@ -610,6 +610,8 @@ pub fn read_visual_static(
     crate::geometry::Geometry::read(mem, physx, is_visual_static, cache).map(|g| g.export_snap())
 }
 
+static VISUAL_MESH_CACHE: OnceLock<Mutex<crate::geometry::MeshCache>> = OnceLock::new();
+
 /// Возвращает актуальный снимок `Visual Static Geometry` для сохранения `SceneDump` / `Run Replay`:
 /// берёт кэшированный `VISUAL_STATIC` или выполняет разовое чтение из процесса по требованию.
 pub fn capture_visual_static() -> Option<crate::geometry::GeometrySnap> {
@@ -618,7 +620,10 @@ pub fn capture_visual_static() -> Option<crate::geometry::GeometrySnap> {
     }
     let (pid, physx) = (*PHYSX_TARGET.read().unwrap())?;
     let proc = Process::open(pid).ok()?;
-    let mut cache = HashMap::new();
+    let mut cache = VISUAL_MESH_CACHE
+        .get_or_init(|| Mutex::new(HashMap::new()))
+        .lock()
+        .unwrap();
     read_visual_static(&proc, physx, &mut cache).ok()
 }
 

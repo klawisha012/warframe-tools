@@ -263,20 +263,6 @@ struct HudSegment {
 }
 
 #[inline]
-fn hud_layer_visible(layer: wf_nav::level_render::LayerKind, vis: &replay::LayerVisibility) -> bool {
-    use wf_nav::level_render::LayerKind;
-    match layer {
-        LayerKind::StaticCollision => vis.static_collision,
-        LayerKind::SightGeometry => vis.sight_geometry,
-        LayerKind::VisualStatic => vis.visual_static,
-        LayerKind::HeightField => vis.heightfield,
-        LayerKind::NavMesh => vis.navmesh,
-        LayerKind::DynamicObstacle => vis.dynamic_obstacles,
-        LayerKind::ClearanceField => vis.clearance_field,
-    }
-}
-
-#[inline]
 fn hud_layer_style(layer: wf_nav::level_render::LayerKind) -> (Color32, f32) {
     use wf_nav::level_render::LayerKind;
     // Strictly non-black RGB values so Win32 LWA_COLORKEY never punches holes in lines.
@@ -329,7 +315,7 @@ fn collect_hud_screen_segments(
     };
 
     for e in &level.edges {
-        if hud_layer_visible(e.layer, vis) {
+        if vis.is_visible(e.layer) {
             push_seg(e.a, e.b, e.layer);
         }
     }

@@ -669,7 +669,9 @@ pub fn analyze_path_clearance(
     out
 }
 
-/// Sutherland-Hodgman 5-plane clip in homogeneous clip space (`z >= 1e-3 * w`, `-w <= x <= w`, `-w <= y <= w`),
+/// Sutherland-Hodgman 6-plane clip in homogeneous clip space (`w >= 0.01`, `z >= 0.0`,
+/// `-w <= x <= w`, `-w <= y <= w`), compatible with Warframe's reverse-Z VP matrix where
+/// `z/w = near/dist` drops below `1e-3` beyond ~50 m (up to the 150 m HUD slider),
 /// returning normalized `0..1` screen coordinates matching `main.rs::project()`.
 pub fn project_clip_segment(vp: &[f32; 16], a: V, b: V) -> Option<([f32; 2], [f32; 2])> {
     let to_clip = |p: V| -> [f32; 4] {
@@ -694,8 +696,8 @@ pub fn project_clip_segment(vp: &[f32; 16], a: V, b: V) -> Option<([f32; 2], [f3
         ]
     };
     let planes: [fn([f32; 4]) -> f32; 6] = [
-        |c| c[3] - 1e-3,            // w >= 1e-3
-        |c| c[2] - 1e-3 * c[3],     // z >= 1e-3 * w
+        |c| c[3] - 1e-2,            // w >= 0.01
+        |c| c[2],                   // z >= 0.0 (reverse-Z safe beyond 50 m)
         |c| c[0] + c[3],            // x >= -w
         |c| c[3] - c[0],            // x <= w
         |c| c[1] + c[3],            // y >= -w
@@ -741,8 +743,22 @@ pub fn pick_shape_2d(
     y_range: Option<(f32, f32)>,
     tol: f32,
 ) -> Option<ShapeMeta> {
+    pick_shape_2d_filtered(level, x, z, y_range, tol, |_| true)
+}
+
+pub fn pick_shape_2d_filtered(
+    level: &LevelGeometry,
+    x: f32,
+    z: f32,
+    y_range: Option<(f32, f32)>,
+    tol: f32,
+    visible: impl Fn(LayerKind) -> bool,
+) -> Option<ShapeMeta> {
     let mut best: Option<(f32, usize)> = None;
     for e in &level.edges {
+        if !visible(e.layer) {
+            continue;
+        }
         if let Some((ylo, yhi)) = y_range {
             if e.y_max < ylo || e.y_min > yhi {
                 continue;
@@ -758,6 +774,9 @@ pub fn pick_shape_2d(
     }
     let mut best_box: Option<(f32, ShapeMeta)> = None;
     for s in &level.shapes {
+        if !visible(s.layer) {
+            continue;
+        }
         if let Some((ylo, yhi)) = y_range {
             if s.hi[1] < ylo || s.lo[1] > yhi {
                 continue;
@@ -820,27 +839,56 @@ fn ray_aabb(ro: V, rd: V, lo: V, hi: V) -> Option<f32> {
 }
 
 pub fn pick_shape_3d(level: &LevelGeometry, ray_o: V, ray_d: V) -> Option<ShapeMeta> {
+    pick_shape_3d_filtered(level, ray_o, ray_d, None, |_| true).map(|(m, _)| m)
+}
+
+pub fn pick_shape_3d_filtered(
+    level: &LevelGeometry,
+    ray_o: V,
+    ray_d: V,
+    ceiling_cut_y: Option<f32>,
+    visible: impl Fn(LayerKind) -> bool,
+) -> Option<(ShapeMeta, V)> {
     let rd = normalize(ray_d)?;
+    let hit_point = |t: f32| -> V {
+        [ray_o[0] + rd[0] * t, ray_o[1] + rd[1] * t, ray_o[2] + rd[2] * t]
+    };
     let mut best: Option<(f32, usize)> = None;
     for t in &level.tris {
+        if !visible(t.layer) {
+            continue;
+        }
+        if let Some(max_y) = ceiling_cut_y {
+            if t.a[1].min(t.b[1]).min(t.c[1]) > max_y {
+                continue;
+            }
+        }
         if let Some(hit_t) = ray_tri(ray_o, rd, t.a, t.b, t.c) {
             if best.is_none_or(|(bt, _)| hit_t < bt) {
                 best = Some((hit_t, t.shape_idx));
             }
         }
     }
-    if let Some((_, idx)) = best {
-        return level.shapes.get(idx).copied();
+    if let Some((hit_t, idx)) = best {
+        return level.shapes.get(idx).copied().map(|s| (s, hit_point(hit_t)));
     }
     let mut best_aabb: Option<(f32, ShapeMeta)> = None;
     for s in &level.shapes {
+        if !visible(s.layer) {
+            continue;
+        }
+        if let Some(max_y) = ceiling_cut_y {
+            if s.lo[1] > max_y {
+                continue;
+            }
+        }
         if let Some(hit_t) = ray_aabb(ray_o, rd, s.lo, s.hi) {
             if best_aabb.is_none_or(|(bt, _)| hit_t < bt) {
                 best_aabb = Some((hit_t, *s));
             }
         }
     }
-    best_aabb.map(|(_, s)| s)
+    best_aabb.map(|(hit_t, s)| (s, hit_point(hit_t)))
 }
 
 #[cfg(test)]
@@ -1053,5 +1101,85 @@ mod tests {
         assert!((p1[0] - 0.5).abs() < 1e-3 && (p1[1] - 0.5).abs() < 1e-3);
         // Segment completely behind camera -> None.
         assert!(project_clip_segment(&vp, [0.0, 0.0, -5.0], [0.0, 0.0, -1.0]).is_none());
+    }
+
+    #[test]
+    fn project_clip_segment_supports_reverse_z_at_120m() {
+        // Warframe-style reverse-Z VP: x_clip = x, y_clip = y, z_clip = near (0.05), w_clip = z.
+        // At dist = 120 m, z/w = 0.05 / 120 = 4.17e-4 < 1e-3 (old plane would wrongly clip it out).
+        let near = 0.05_f32;
+        let vp: [f32; 16] = [
+            1.0, 0.0, 0.0, 0.0,
+            0.0, 1.0, 0.0, 0.0,
+            0.0, 0.0, 0.0, 1.0,
+            0.0, 0.0, near, 0.0,
+        ];
+        let (p0, p1) = project_clip_segment(&vp, [-10.0, 0.0, 120.0], [10.0, 0.0, 120.0])
+            .expect("120 m reverse-Z segment must NOT be clipped out");
+        assert!(p0[0] > 0.0 && p0[0] < 0.5 && p1[0] > 0.5 && p1[0] < 1.0);
+        assert!((p0[1] - 0.5).abs() < 1e-4 && (p1[1] - 0.5).abs() < 1e-4);
+        // Behind camera (w < 0.01) still clipped out.
+        assert!(project_clip_segment(&vp, [-1.0, 0.0, -2.0], [1.0, 0.0, -1.0]).is_none());
+    }
+
+    #[test]
+    fn filtered_picking_skips_hidden_layers_and_ceiling_cut_and_returns_exact_hit_point() {
+        let wall = Geometry::from_tris(box_tris([4.0, 0.0, 4.0], [6.0, 2.0, 6.0])).export_snap();
+        // Ceiling slab at y = 6..6.5 directly in front of a ray from above, plus a hidden sight box in front of the wall.
+        let sight_front = Geometry::from_tris(box_tris([2.0, 0.0, 4.0], [3.0, 2.0, 6.0])).export_snap();
+        let ceiling = Geometry::from_tris(box_tris([4.0, 6.0, 4.0], [6.0, 6.5, 6.0])).export_snap();
+        let lvl = LevelGeometry::build(Some(&wall), Some(&sight_front), Some(&ceiling), None, &[]);
+
+        // 2D filtered pick: when SightGeometry is hidden, clicking x=2.5 misses it.
+        assert!(pick_shape_2d_filtered(&lvl, 2.5, 5.0, None, 0.25, |l| l == LayerKind::SightGeometry).is_some());
+        assert!(pick_shape_2d_filtered(&lvl, 2.5, 5.0, None, 0.25, |l| l != LayerKind::SightGeometry).is_none());
+
+        // 3D filtered pick: ray along +X from [0, 1, 5] hits sight_front at x=2 when visible,
+        // or skips it and hits wall at exact front face x=4.0 (NOT AABB center x=5.0) when hidden.
+        let (hit_sight, pos_sight) = pick_shape_3d_filtered(
+            &lvl,
+            [0.0, 1.0, 5.0],
+            [1.0, 0.0, 0.0],
+            None,
+            |_| true,
+        )
+        .expect("should hit sight_front");
+        assert_eq!(hit_sight.layer, LayerKind::SightGeometry);
+        assert!((pos_sight[0] - 2.0).abs() < 1e-3 && (pos_sight[1] - 1.0).abs() < 1e-3);
+
+        let (hit_wall, pos_wall) = pick_shape_3d_filtered(
+            &lvl,
+            [0.0, 1.0, 5.0],
+            [1.0, 0.0, 0.0],
+            None,
+            |l| l != LayerKind::SightGeometry,
+        )
+        .expect("should skip hidden SightGeometry and hit wall");
+        assert_eq!(hit_wall.layer, LayerKind::StaticCollision);
+        assert!((pos_wall[0] - 4.0).abs() < 1e-3 && (pos_wall[1] - 1.0).abs() < 1e-3 && (pos_wall[2] - 5.0).abs() < 1e-3);
+
+        // 3D ceiling cut: ray straight down from [5, 10, 5] hits ceiling (y=6.5) without cut,
+        // and skips ceiling to hit wall top (y=2.0) when ceiling_cut_y = 4.5.
+        let (hit_no_cut, pos_no_cut) = pick_shape_3d_filtered(
+            &lvl,
+            [5.0, 10.0, 5.0],
+            [0.0, -1.0, 0.0],
+            None,
+            |_| true,
+        )
+        .expect("no cut hits ceiling");
+        assert_eq!(hit_no_cut.layer, LayerKind::VisualStatic);
+        assert!((pos_no_cut[1] - 6.5).abs() < 1e-3);
+
+        let (hit_cut, pos_cut) = pick_shape_3d_filtered(
+            &lvl,
+            [5.0, 10.0, 5.0],
+            [0.0, -1.0, 0.0],
+            Some(4.5),
+            |_| true,
+        )
+        .expect("ceiling cut skips ceiling and hits wall top");
+        assert_eq!(hit_cut.layer, LayerKind::StaticCollision);
+        assert!((pos_cut[1] - 2.0).abs() < 1e-3);
     }
 }
