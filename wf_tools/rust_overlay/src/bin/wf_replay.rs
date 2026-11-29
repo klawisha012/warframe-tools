@@ -13,6 +13,8 @@ mod mpc;
 #[allow(dead_code)]
 #[path = "../nav.rs"]
 mod nav;
+#[path = "../recording.rs"]
+mod recording;
 #[path = "../replay.rs"]
 mod replay;
 #[path = "../replay_2d.rs"]
@@ -31,9 +33,10 @@ mod vitals;
 mod walk_core;
 
 use eframe::egui::{self, Color32, CornerRadius, Key, Stroke, Vec2};
-use replay::{CounterfactualRollout, ReplayEntry, ReplaySession, ReplayStore, SharedLayers};
+use replay::{CounterfactualRollout, ReplayEntry, ReplaySession, ReplayStore, RolloutEntry, SharedLayers};
 use replay_2d::Map2DState;
 use replay_3d::Viewport3DState;
+use rollout::RoutePlanMode;
 use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver};
 
@@ -47,15 +50,15 @@ fn apply_theme(ctx: &egui::Context) {
     visuals.selection.stroke = Stroke::new(1.0_f32, Color32::from_rgb(110, 185, 255));
     visuals.widgets.noninteractive.bg_fill = Color32::from_rgb(22, 27, 38);
     visuals.widgets.noninteractive.bg_stroke = Stroke::new(1.0_f32, Color32::from_rgb(38, 47, 64));
-    visuals.widgets.noninteractive.corner_radius = CornerRadius::same(5);
+    visuals.widgets.noninteractive.corner_radius = CornerRadius::same(6);
     visuals.widgets.inactive.bg_fill = Color32::from_rgb(28, 35, 48);
     visuals.widgets.inactive.bg_stroke = Stroke::new(1.0_f32, Color32::from_rgb(46, 57, 76));
-    visuals.widgets.inactive.corner_radius = CornerRadius::same(5);
+    visuals.widgets.inactive.corner_radius = CornerRadius::same(6);
     visuals.widgets.hovered.bg_fill = Color32::from_rgb(38, 48, 66);
     visuals.widgets.hovered.bg_stroke = Stroke::new(1.0_f32, Color32::from_rgb(76, 104, 146));
-    visuals.widgets.hovered.corner_radius = CornerRadius::same(5);
+    visuals.widgets.hovered.corner_radius = CornerRadius::same(6);
     visuals.widgets.active.bg_fill = Color32::from_rgb(46, 98, 168);
-    visuals.widgets.active.corner_radius = CornerRadius::same(5);
+    visuals.widgets.active.corner_radius = CornerRadius::same(6);
     ctx.set_visuals(visuals);
 
     let mut style = (*ctx.style()).clone();
@@ -67,6 +70,7 @@ fn apply_theme(ctx: &egui::Context) {
 struct ReplayApp {
     store: ReplayStore,
     entries: Vec<ReplayEntry>,
+    rollouts: Vec<RolloutEntry>,
     session: Option<ReplaySession>,
     status: String,
     last_frame_time: std::time::Instant,
@@ -75,6 +79,7 @@ struct ReplayApp {
     view_3d: Viewport3DState,
     compare_rollout: bool,
     sim_duration_s: f32,
+    route_mode: RoutePlanMode,
     pending_rollout: Option<Receiver<Result<CounterfactualRollout, String>>>,
 }
 
@@ -85,6 +90,7 @@ impl ReplayApp {
         let mut app = Self {
             store,
             entries,
+            rollouts: Vec::new(),
             session: None,
             status: String::new(),
             last_frame_time: std::time::Instant::now(),
@@ -93,6 +99,7 @@ impl ReplayApp {
             view_3d: Viewport3DState::default(),
             compare_rollout: false,
             sim_duration_s: 10.0,
+            route_mode: RoutePlanMode::ReplanCurrent,
             pending_rollout: None,
         };
         let target = app.store.resolve_target(initial_target.as_deref());
@@ -116,6 +123,11 @@ impl ReplayApp {
                     loaded.frames.len(),
                     loaded.meta.duration_s
                 );
+                self.rollouts = if path.is_dir() {
+                    ReplayStore::list_rollouts(path)
+                } else {
+                    Vec::new()
+                };
                 self.session = Some(ReplaySession::new(loaded));
                 self.pending_rollout = None;
                 self.compare_rollout = false;
@@ -126,7 +138,7 @@ impl ReplayApp {
         }
     }
 
-    fn trigger_rollout(&mut self) {
+    fn trigger_rollout(&mut self, full_mission: bool) {
         let Some(sess) = &self.session else { return };
         if sess.frame_count() == 0 {
             return;
@@ -134,12 +146,24 @@ impl ReplayApp {
         let path = sess.replay.path.clone();
         let start_idx = sess.cursor;
         let max_s = self.sim_duration_s;
+        let mode = self.route_mode;
         let (tx, rx) = mpsc::channel();
         self.pending_rollout = Some(rx);
-        self.status = format!("Симуляция от кадра {}…", start_idx + 1);
+        self.status = if full_mission {
+            format!("Симуляция миссии ({})…", mode.as_str())
+        } else {
+            format!("Симуляция от кадра {} ({})…", start_idx + 1, mode.as_str())
+        };
         std::thread::spawn(move || {
-            let res = ReplayStore::load(&path)
-                .and_then(|loaded| rollout::run_counterfactual_rollout(&loaded, start_idx, max_s));
+            let res = ReplayStore::load(&path).and_then(|loaded| {
+                let phys = recording::load_profile(&recording::profile_key(&loaded.meta.loadout));
+                let tp = dev_proto::TuneParams::default();
+                if full_mission {
+                    rollout::run_mission_benchmark_rollout(&loaded, mode, tp, phys)
+                } else {
+                    rollout::run_counterfactual_rollout_ex(&loaded, start_idx, max_s, mode, tp, phys)
+                }
+            });
             let _ = tx.send(res);
         });
     }
@@ -219,13 +243,78 @@ impl ReplayApp {
                     }
                 }
                 ui.separator();
-                let can_sim = self.session.is_some() && self.pending_rollout.is_none();
+                let mut load_rollout_path: Option<PathBuf> = None;
+                if !self.rollouts.is_empty() {
+                    let active_roll = self
+                        .session
+                        .as_ref()
+                        .and_then(|s| s.rollout.as_ref())
+                        .map(|r| {
+                            if r.name.is_empty() {
+                                format!("live ({:.1} с)", r.total_gameplay_s)
+                            } else {
+                                format!("{} ({:.1} с)", r.name, r.total_gameplay_s)
+                            }
+                        })
+                        .unwrap_or_else(|| "Симуляции…".into());
+                    egui::ComboBox::from_id_salt("rollout_picker")
+                        .selected_text(active_roll)
+                        .width(170.0)
+                        .show_ui(ui, |ui| {
+                            for r in &self.rollouts {
+                                let badge = if r.gate_passed { "PASS" } else { "FAIL" };
+                                let txt = format!(
+                                    "{} [{badge}] {:.1} с · {:.1} м/с · clips={}",
+                                    r.name, r.total_gameplay_s, r.net_speed, r.wall_clips
+                                );
+                                if ui.selectable_label(false, txt).clicked() {
+                                    load_rollout_path = Some(r.path.clone());
+                                }
+                            }
+                        });
+                }
+                if let Some(rp) = load_rollout_path {
+                    match ReplayStore::load_rollout(&rp) {
+                        Ok(r) => {
+                            let label = if r.name.is_empty() { "rollout".into() } else { r.name.clone() };
+                            let dur = r.total_gameplay_s;
+                            if let Some(sess) = &mut self.session {
+                                sess.rollout = Some(r);
+                            }
+                            self.compare_rollout = true;
+                            self.status = format!("Загружена симуляция {label} ({dur:.1} с)");
+                        }
+                        Err(e) => self.status = format!("Ошибка загрузки симуляции: {e}"),
+                    }
+                }
+                let mode_label = match self.route_mode {
+                    RoutePlanMode::ReplanCurrent => "Маршрут: Перестройка",
+                    RoutePlanMode::Recorded => "Маршрут: Записанный",
+                };
                 if ui
-                    .add_enabled(can_sim, egui::Button::new("Симуляция отсюда"))
-                    .on_hover_text("Запустить прогон текущего планировщика из выбранного кадра")
+                    .button(mode_label)
+                    .on_hover_text("Переключить режим маршрута для симуляции")
                     .clicked()
                 {
-                    self.trigger_rollout();
+                    self.route_mode = match self.route_mode {
+                        RoutePlanMode::ReplanCurrent => RoutePlanMode::Recorded,
+                        RoutePlanMode::Recorded => RoutePlanMode::ReplanCurrent,
+                    };
+                }
+                let can_sim = self.session.is_some() && self.pending_rollout.is_none();
+                if ui
+                    .add_enabled(can_sim, egui::Button::new("Симуляция миссии"))
+                    .on_hover_text("Запустить Mission Benchmark Rollout по всему прогону")
+                    .clicked()
+                {
+                    self.trigger_rollout(true);
+                }
+                if ui
+                    .add_enabled(can_sim, egui::Button::new("Отсюда"))
+                    .on_hover_text("Запустить короткую симуляцию от текущего кадра")
+                    .clicked()
+                {
+                    self.trigger_rollout(false);
                 }
                 ui.add(
                     egui::DragValue::new(&mut self.sim_duration_s)

@@ -508,9 +508,20 @@ pub fn draw_2d_navmesh(
         }
     }
 
-    // Призрак Counterfactual Rollout
+    // Призрак Counterfactual Rollout / Mission Benchmark Rollout (маршрут + траектория)
     if layers.rollout_ghost {
         if let Some(rollout) = &session.rollout {
+            // Перестроенные маршруты симуляции (ярко-голубой)
+            let sim_route_stroke = Stroke::new(2.0_f32, Color32::from_rgb(55, 225, 255));
+            for pr in &rollout.planned_routes {
+                for w in pr.pts.windows(2) {
+                    let a = to_s(w[0][0], w[0][2]);
+                    let b = to_s(w[1][0], w[1][2]);
+                    if rect.intersects(Rect::from_two_pos(a, b)) {
+                        painter.line_segment([a, b], sim_route_stroke);
+                    }
+                }
+            }
             if rollout.frames.len() >= 2 {
                 let ghost_stroke = Stroke::new(2.0_f32, Color32::from_rgb(235, 95, 235));
                 for w in rollout.frames.windows(2) {

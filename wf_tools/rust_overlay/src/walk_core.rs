@@ -177,10 +177,10 @@ pub fn straight_run(pts: &[[f32; 3]], jumps: &[bool], s: usize, t: f32) -> (f32,
     let mut total = flen;
     let mut end_y = pts[s + 1][1];
     let mut k = s + 1;
-    // Переякориваем короткий огрызок (< 4.0 м) только при плавном изгибе (<= 30°, cos >= 0.86),
+    // Переякориваем короткий огрызок (< 4.5 м) только при плавном изгибе (<= 30°, cos >= 0.86),
     // чтобы не склеивать повороты в «ложную прямую» и не прыгать поперёк угла.
     for _ in 0..2 {
-        if total >= 4.0 || k + 1 >= pts.len() || jumps[k] { break; }
+        if total >= 4.5 || k + 1 >= pts.len() || jumps[k] { break; }
         let next = [pts[k + 1][0] - pts[k][0], pts[k + 1][2] - pts[k][2]];
         let nlen = next[0].hypot(next[1]);
         if nlen >= 1e-3 && (next[0] * base_dir[0] + next[1] * base_dir[1]) / nlen >= 0.86 {
@@ -1806,12 +1806,19 @@ impl WalkEngine {
         out.climb_dy = climb_dy;
         out.critical_camera = climb && !ceil_above && inp.grounded;
 
-        let track_xz = if !down && !climb && !inp.route_jumps[s] && cross_track_m > 0.35 {
+        let axis_clear = inp.geom.is_none_or(|g| {
+            let y = inp.player[1] + 0.95;
+            !g.blocked(
+                [inp.player[0], y, inp.player[2]],
+                [inp.player[0] + to_axis_xz[0], y, inp.player[2] + to_axis_xz[1]],
+            )
+        });
+        let track_xz = if self.rec.step == 0 && !down && !climb && !inp.route_jumps[s] && cross_track_m > 0.35 && axis_clear {
             let r_len = raw_xz[0].hypot(raw_xz[1]).max(1e-4);
             let ax_dir = [to_axis_xz[0] / cross_track_m, to_axis_xz[1] / cross_track_m];
             let fwd_dir = [raw_xz[0] / r_len, raw_xz[1] / r_len];
             // Плавный возврат на ось маршрута (Stanley-компонента): тянет обратно при смещении 0.35..2.5 м,
-            // работает и на земле, и при воздушном подруливании WASD.
+            // работает и на земле, и при воздушном подруливании WASD (только если путь к оси не перекрыт стеной).
             let pull = ((cross_track_m - 0.35) / 2.15).clamp(0.0, 1.0) * 0.65;
             let bx = fwd_dir[0] * (1.0 - pull * 0.35) + ax_dir[0] * pull;
             let bz = fwd_dir[1] * (1.0 - pull * 0.35) + ax_dir[1] * pull;
@@ -2174,10 +2181,10 @@ impl WalkEngine {
 
         let look_xz_len = ldx.hypot(ldz).max(1e-4);
         let align_cos = (ldx * inp.cam_forward[0] + ldz * inp.cam_forward[1]) / look_xz_len;
-        // 0.84 (~32°) для обычного BJ и 0.90 (~25.8°) для дальнего BJ->AirRoll: минимум задержки на повороте без вылетов в пропасть.
-        let align_thresh = if climb { 0.84 } else if bj_clear >= 7.5 && !down { 0.84 } else { 0.84 };
+        // 0.94 (~20°) для горизонтального BJ, 0.965 (~15°) для дальнего BJ->AirRoll, 0.86 (~31°) для подъёма.
+        let align_thresh = if climb { 0.86 } else { 0.94 };
         let aligned = inp.aligned_override.unwrap_or(align_cos > align_thresh);
-        let aligned_combo = inp.aligned_override.unwrap_or(align_cos > 0.90);
+        let aligned_combo = inp.aligned_override.unwrap_or(align_cos > 0.965);
         out.aligned = aligned;
 
         let bj_every = inp.tp.bj_every_ms.max(90);
@@ -2369,8 +2376,18 @@ impl WalkEngine {
         let flat_doorway_bj_ok = !ceil_above && arc_ok && inp.geom.is_some();
         let effective_ceil_ok = ceil_ok || flat_doorway_bj_ok;
         let near_target = !inp.extracting && !climb && stop_dist < 2.2 && stop_dy < 1.5;
-        let bj_straight = bj_clear >= bj_min_eff && effective_ceil_ok && arc_ok && stop_dist >= bj_stop && !near_target && !door_in_bj_range && !on_elevator;
-        let roll_straight = roll_clear >= inp.tp.roll_min && stop_dist >= roll_stop && !down && (!inp.aiming || moving_forward) && (!near_target || stop_dist >= 4.0);
+        let straight_r = right_xz(straight_dir);
+        let lat_speed = (inp.vel[0] * straight_r[0] + inp.vel[2] * straight_r[1]).abs();
+        let bj_off_axis = cross_track_m > 1.6;
+        let bj_lat_drift = lat_speed > 3.5;
+        let bj_axis_ok = path_straight >= bj_min_eff && !bj_off_axis && !bj_lat_drift;
+        let combo_min = 12.5f32.max(bj_min_eff + 3.5);
+        let bj_straight = bj_clear >= bj_min_eff && bj_axis_ok
+            && effective_ceil_ok && arc_ok && stop_dist >= bj_stop
+            && !near_target && !door_in_bj_range && !on_elevator;
+        let roll_straight = roll_clear >= inp.tp.roll_min && path_straight >= inp.tp.roll_min
+            && cross_track_m <= 1.8 && stop_dist >= roll_stop && !down
+            && (!inp.aiming || moving_forward) && (!near_target || stop_dist >= 4.0);
         let (low_step_ahead, vault_ahead) = low_step_and_vault(inp.geom, inp.player, raw_xz, goal_dy, climb, ceil_above);
         let bj_cd_ok = (self.last_bj_ms == 0 || inp.now_ms.saturating_sub(self.last_bj_ms) > bj_every) && !self.in_retry_step_back(inp.now_ms);
         out.bj_reject = bj_reject_reason(
@@ -2781,8 +2798,10 @@ impl WalkEngine {
             return out;
         }
 
-        // Двухступенчатый `Maneuver Planner` на земле (мгновенный старт на первом подтверждённом тике опоры).
+        // Двухступенчатый `Maneuver Planner` на земле:
+        // срочные подъёмы/ямы и перекат стартуют на 1-м тике опоры; горизонтальный `BJ` после прыжка ждёт 2 тика (40 мс).
         let grounded_ready = self.grounded_ticks >= 1;
+        let bj_grounded_ok = self.grounded_ticks >= 2 || self.last_bj_ms == 0;
         let urgent_bj = (climb && !ceil_above)
             || (flat_gap_jump && !ceil_above)
             || dyn_vault_top.is_some();
@@ -2790,7 +2809,8 @@ impl WalkEngine {
         // Запрет «воровства слота»: используем чистоту коридора по `straight_dir` (`bj_clear_corridor`),
         // чтобы на выходе из поворота (камера ещё смотрит в стену) `Ground Roll` не воровал слот у `BJ`.
         let bj_waiting_align = steer && !aligned && !blocked_ceiling && bj_cd_ok
-            && bj_clear_corridor >= bj_min_eff && ceil_ok && stop_dist >= bj_stop && !climb && !down;
+            && bj_clear_corridor >= bj_min_eff && bj_axis_ok
+            && ceil_ok && stop_dist >= bj_stop && !climb && !down;
 
         #[derive(Clone, Copy, PartialEq, Eq)]
         enum PlannedMove {
@@ -2858,9 +2878,11 @@ impl WalkEngine {
                 self.last_mpc_first = plan.first();
                 match plan.first() {
                     Some(MpcAction::BulletJump { pitch_rad })
-                        if !hazard_ahead && steer && aligned && !blocked_ceiling && bj_cd_ok && bj_straight =>
+                        if bj_grounded_ok && !hazard_ahead && steer && aligned && !blocked_ceiling && bj_cd_ok && bj_straight =>
                     {
                         let want_ar = aligned_combo
+                            && path_straight >= combo_min
+                            && bj_clear >= combo_min
                             && plan.has_step(|a| matches!(a, MpcAction::AirRoll | MpcAction::GlideRoll))
                             && landing_runway_clear_at_speed(inp.nav, inp.geom, inp.player, straight_dir, slope, bj_clear, path_straight, true, speed)
                             && stop_dist >= bj_stop + 2.0;
@@ -2888,7 +2910,7 @@ impl WalkEngine {
                     }
                     Some(MpcAction::GroundRoll)
                         if roll_straight && (aligned || inp.aiming) && !bj_waiting_align && roll_cd_ok
-                            && !(!hazard_ahead && steer && aligned && !blocked_ceiling && bj_cd_ok && bj_straight) =>
+                            && !(bj_grounded_ok && !hazard_ahead && steer && aligned && !blocked_ceiling && bj_cd_ok && bj_straight) =>
                     {
                         chosen = PlannedMove::GroundRoll;
                         mpc_decided = true;
@@ -2903,22 +2925,22 @@ impl WalkEngine {
                 // Синхронный 2-ступенчатый Maneuver Planner: сравниваем с устойчивой скоростью бега (`sprint_speed`),
                 // а не с мгновенным инерционным `speed` после приземления — чтобы цепочка BJ->AirRoll->BJ не тормозилась об пол.
                 let mut best_score = self.physics.sprint_speed.clamp(7.5, 11.5);
-                if roll_straight && (aligned || inp.aiming || roll_clear >= 3.6) && !bj_waiting_align && roll_cd_ok
+                if roll_straight && (aligned || inp.aiming || roll_clear >= 4.5) && !bj_waiting_align && roll_cd_ok
                     && (!effective_ceil_ok || bj_clear < bj_min_eff || !aligned || inp.aiming || hazard_ahead)
                     && (speed < 17.5 || hazard_ahead || inp.aiming)
                 {
                     let d_roll = roll_clear.min(6.0);
-                    let score_roll = if (roll_clear >= 2.7 && speed < 17.5) || hazard_ahead {
-                        (d_roll / 0.36).max(16.0)
+                    let score_roll = if (roll_clear >= 4.5 && speed < 17.5) || hazard_ahead {
+                        (d_roll / 0.38).max(12.5)
                     } else {
-                        d_roll / 0.42
+                        d_roll / 0.48
                     };
                     if score_roll > best_score {
                         best_score = score_roll;
                         chosen = PlannedMove::GroundRoll;
                     }
                 }
-                if !hazard_ahead && steer && aligned && !blocked_ceiling && bj_cd_ok && bj_straight {
+                if bj_grounded_ok && !hazard_ahead && steer && aligned && !blocked_ceiling && bj_cd_ok && bj_straight {
                     let bj_land_ok = landing_runway_clear_at_speed(inp.nav, inp.geom, inp.player, straight_dir, slope, bj_clear, path_straight, false, speed);
                     let combo_land_ok = landing_runway_clear_at_speed(inp.nav, inp.geom, inp.player, straight_dir, slope, bj_clear, path_straight, true, speed);
                     if bj_land_ok {
@@ -2932,8 +2954,7 @@ impl WalkEngine {
                                 action: "Bullet Jump",
                             };
                         }
-                        let combo_min = 7.5f32.max(bj_min_eff + 1.5);
-                        if aligned_combo && combo_land_ok && bj_clear >= combo_min && roll_clear >= combo_min && stop_dist >= bj_stop + 2.0 {
+                        if aligned_combo && combo_land_ok && path_straight >= combo_min && bj_clear >= combo_min && roll_clear >= combo_min && stop_dist >= bj_stop + 2.0 {
                             let d_combo = bj_clear.min(15.5);
                             let score_combo = d_combo / 0.38;
                             if score_combo > best_score {
@@ -3073,7 +3094,15 @@ impl WalkEngine {
         } else if !roll_cd_eval {
             "roll_cd"
         } else if !roll_straight {
-            if roll_clear < inp.tp.roll_min { "roll_clear" } else if stop_dist < roll_stop { "stop_near" } else { "roll_blocked" }
+            if roll_clear < inp.tp.roll_min || path_straight < inp.tp.roll_min {
+                "roll_clear"
+            } else if cross_track_m > 1.8 {
+                "off_axis"
+            } else if stop_dist < roll_stop {
+                "stop_near"
+            } else {
+                "roll_blocked"
+            }
         } else if speed >= 17.5 && !hazard_ahead && !inp.aiming {
             "speed_high"
         } else {
@@ -3081,10 +3110,10 @@ impl WalkEngine {
         };
         let roll_feasible = roll_chosen || roll_reason.is_empty();
         let d_roll = roll_clear.min(6.0);
-        let roll_rate = if (roll_clear >= 2.7 && speed < 17.5) || hazard_ahead {
-            (d_roll / 0.36).max(16.0)
+        let roll_rate = if (roll_clear >= 4.5 && speed < 17.5) || hazard_ahead {
+            (d_roll / 0.38).max(12.5)
         } else {
-            d_roll / 0.42
+            d_roll / 0.48
         };
         out.candidates.push(ManeuverCandidate {
             name: "Ground Roll".into(),
@@ -3106,6 +3135,10 @@ impl WalkEngine {
             "door_ahead"
         } else if on_elevator {
             "elevator"
+        } else if bj_off_axis {
+            "off_axis"
+        } else if bj_lat_drift {
+            "lat_drift"
         } else if !out.bj_reject.is_empty() {
             out.bj_reject
         } else if !bj_straight {
@@ -3122,14 +3155,13 @@ impl WalkEngine {
             chosen: bj_plain_chosen,
         });
 
-        let combo_min = 7.5f32.max(bj_min_eff + 1.5);
         let combo_reason = if bj_combo_chosen {
             ""
         } else if !bj_reason.is_empty() {
             bj_reason
         } else if !aligned_combo {
             "align_combo"
-        } else if bj_clear < combo_min || roll_clear < combo_min {
+        } else if path_straight < combo_min || bj_clear < combo_min || roll_clear < combo_min {
             "combo_clear"
         } else if stop_dist < bj_stop + 2.0 {
             "stop_near"
@@ -3292,10 +3324,10 @@ mod tests {
         let o_air_ok = eng_long.tick(&make_inp(260, &long_pts, &[false], [0.0, 0.0, 20.0], false, [0.0, 2.0, 16.0], Some(true), false, tp));
         assert!(o_air_ok.do_glide_roll, "flat corridor fires Glide Roll (RMB cancel + Ctrl+Shift) inside flight window");
 
-        let med_pts = [[0.0, 0.0, 0.0], [0.0, 0.0, 6.5], [15.0, 0.0, 6.5]];
+        let med_pts = [[0.0, 0.0, 0.0], [0.0, 0.0, 9.0], [18.0, 0.0, 9.0]];
         let mut eng_med = WalkEngine::new();
-        let o_med = eng_med.tick(&make_inp(100, &med_pts, &[false, false], [15.0, 0.0, 6.5], true, [0.0, 0.0, 6.0], Some(true), false, tp));
-        assert!(o_med.do_bj && o_med.action == "Bullet Jump", "6.5m before turn picks clean BJ without AirRoll, got {}", o_med.action);
+        let o_med = eng_med.tick(&make_inp(100, &med_pts, &[false, false], [18.0, 0.0, 9.0], true, [0.0, 0.0, 6.0], Some(true), false, tp));
+        assert!(o_med.do_bj && o_med.action == "Bullet Jump", "9.0m before turn picks clean BJ without AirRoll, got {}", o_med.action);
 
         let short_pts = [[0.0, 0.0, 0.0], [0.0, 0.0, 5.0], [15.0, 0.0, 5.0]];
         let mut eng_short = WalkEngine::new();
@@ -4051,5 +4083,69 @@ mod tests {
         assert!(d_fwd < 0.3, "ray into closed DoorLeaf must hit immediately, got {d_fwd}");
         assert!((d_back - 6.0).abs() < 1e-3, "ray away from DoorLeaf must stay open, got {d_back}");
         assert!(out.look_pt[2] < 1.3 || out.look_pt[0].abs() > 1.5, "escape must steer away from barrier, got look_pt={:?}", out.look_pt);
+    }
+
+    #[test]
+    fn straight_run_stops_at_45_degree_turn() {
+        // Короткий отрезок 3 м + поворот на 45° + ещё 15 м: не должен склеиваться в 18 м «прямую».
+        let pts = [[0.0, 0.0, 0.0], [0.0, 0.0, 3.0], [10.6, 0.0, 13.6]];
+        let jumps = [false, false];
+        let (len, _, _) = straight_run(&pts, &jumps, 0, 0.0);
+        assert!(len < 4.0, "45-degree turn must break straight_run, got {len}");
+    }
+
+    #[test]
+    fn horizontal_bj_blocked_when_off_axis_drifting_or_misaligned() {
+        let tp = TuneParams::default();
+        let pts = [[0.0, 0.0, 0.0], [0.0, 0.0, 25.0]];
+        let jumps = [false];
+        let base = |player: [f32; 3], vel: [f32; 3], cam_forward: [f32; 2], aligned_override: Option<bool>| TickInput {
+            now_ms: 100, player, vel, cam_forward, grounded: true,
+            nav: None, geom: None, clearance: None, dynamic_obstacles: &[], interactive_barriers: &[],
+            route_pts: &pts, route_jumps: &jumps, stop: [0.0, 0.0, 25.0], extracting: false,
+            parkour_on: true, sprint_on: true, aiming: false, hold_progress: false,
+            aligned_override, vitals: None, combat_hint: CombatMovementHint::default(), tp,
+        };
+
+        // 1. Боковое смещение 2.0 м от оси -> off_axis блокирует BJ
+        let mut eng_off = WalkEngine::new();
+        let o_off = eng_off.tick(&base([2.0, 0.0, 1.0], [0.0, 0.0, 6.0], [0.0, 1.0], Some(true)));
+        assert!(!o_off.do_bj, "off-axis player (>1.6m) must not launch horizontal BJ");
+        assert!(
+            o_off.candidates.iter().any(|c| c.name == "Bullet Jump" && c.reject_reason == "off_axis"),
+            "expected off_axis reject reason, got {:?}", o_off.candidates
+        );
+
+        // 2. Сильный боковой снос 4.5 м/с -> lat_drift блокирует BJ
+        let mut eng_drift = WalkEngine::new();
+        let o_drift = eng_drift.tick(&base([0.2, 0.0, 1.0], [4.5, 0.0, 6.0], [0.0, 1.0], Some(true)));
+        assert!(!o_drift.do_bj, "high lateral drift must block horizontal BJ");
+        assert!(
+            o_drift.candidates.iter().any(|c| c.name == "Bullet Jump" && c.reject_reason == "lat_drift"),
+            "expected lat_drift reject reason, got {:?}", o_drift.candidates
+        );
+
+        // 3. Камера повёрнута на 25° от маршрута -> align (< 0.94) блокирует BJ
+        let rad25 = 25.0_f32.to_radians();
+        let mut eng_ang = WalkEngine::new();
+        let o_ang = eng_ang.tick(&base([0.0, 0.0, 1.0], [0.0, 0.0, 6.0], [rad25.sin(), rad25.cos()], None));
+        assert!(!o_ang.do_bj, "25-degree camera misalignment must block horizontal BJ");
+    }
+
+    #[test]
+    fn cross_track_axis_correction_steers_back_to_route() {
+        let tp = TuneParams::default();
+        let pts = [[0.0, 0.0, 0.0], [0.0, 0.0, 25.0]];
+        let jumps = [false];
+        // Игрок смещён на +2.0 м вправо (+X) при взгляде строго вдоль +Z -> должен нажать A (влево к оси) + W.
+        let mut eng = WalkEngine::new();
+        let out = eng.tick(&TickInput {
+            now_ms: 100, player: [2.0, 0.0, 2.0], vel: [0.0, 0.0, 6.0], cam_forward: [0.0, 1.0], grounded: true,
+            nav: None, geom: None, clearance: None, dynamic_obstacles: &[], interactive_barriers: &[],
+            route_pts: &pts, route_jumps: &jumps, stop: [0.0, 0.0, 25.0], extracting: false,
+            parkour_on: true, sprint_on: true, aiming: false, hold_progress: false,
+            aligned_override: None, vitals: None, combat_hint: CombatMovementHint::default(), tp,
+        });
+        assert!(out.keys[0] && out.keys[1], "displaced +X must press W+A to return to axis, got keys={:?}", out.keys);
     }
 }

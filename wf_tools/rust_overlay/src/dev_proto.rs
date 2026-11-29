@@ -50,10 +50,10 @@ impl Default for TuneParams {
         Self {
             lookahead_min: 2.5,
             lookahead_max: 8.6,
-            bj_min: 5.1,
+            bj_min: 8.0,
             bj_double: 15.0,
             bj_roll: 4.0,
-            roll_min: 3.3,
+            roll_min: 4.5,
             bj_stop: 4.0,
             roll_stop: 2.5,
             look_up_flat: -0.34,

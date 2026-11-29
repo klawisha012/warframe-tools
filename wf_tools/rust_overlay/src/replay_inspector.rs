@@ -33,26 +33,26 @@ fn action_color(f: &DecisionFrame) -> Color32 {
     }
 }
 
+const EVENT_STYLES: &[(&str, Color32, &str)] = &[
+    ("incident", Color32::from_rgb(255, 68, 68), "Инцидент"),
+    ("stuck", Color32::from_rgb(245, 115, 70), "Застревание"),
+    ("close_block", Color32::from_rgb(245, 185, 55), "Упор в стену"),
+    ("route_rebuild", Color32::from_rgb(90, 200, 255), "Перестройка"),
+    ("tile_change", Color32::from_rgb(168, 128, 255), "Смена тайла"),
+];
+
 fn event_color(kind: &str) -> Color32 {
-    match kind {
-        "incident" => Color32::from_rgb(255, 68, 68),
-        "stuck" => Color32::from_rgb(245, 115, 70),
-        "close_block" => Color32::from_rgb(245, 185, 55),
-        "route_rebuild" => Color32::from_rgb(90, 200, 255),
-        "tile_change" => Color32::from_rgb(168, 128, 255),
-        _ => Color32::from_rgb(190, 190, 190),
-    }
+    EVENT_STYLES
+        .iter()
+        .find(|(k, _, _)| *k == kind)
+        .map_or(Color32::from_rgb(190, 190, 190), |(_, c, _)| *c)
 }
 
 fn event_label_ru(kind: &str) -> &'static str {
-    match kind {
-        "incident" => "Инцидент",
-        "stuck" => "Застревание",
-        "close_block" => "Упор в стену",
-        "route_rebuild" => "Перестройка",
-        "tile_change" => "Смена тайла",
-        _ => "Событие",
-    }
+    EVENT_STYLES
+        .iter()
+        .find(|(k, _, _)| *k == kind)
+        .map_or("Событие", |(_, _, l)| *l)
 }
 
 fn translate_route_mode(mode: &str) -> String {
@@ -84,6 +84,18 @@ fn translate_reason(reason: &str) -> String {
         "critical_parkour" => "Критичный паркур".into(),
         "combat_aim" => "Прицеливание в бою".into(),
         "navigation" => "Навигация".into(),
+        "off_axis" => "Сход с оси маршрута".into(),
+        "lat_drift" => "Сильный боковой снос".into(),
+        "align" => "Нет выравнивания".into(),
+        "align_combo" => "Угол велик для комбо".into(),
+        "bj_clear" => "Мало места для BJ".into(),
+        "combo_clear" => "Мало места для комбо".into(),
+        "roll_clear" => "Мало места для переката".into(),
+        "wait_align_bj" => "Ждёт выравнивания BJ".into(),
+        "stop_near" => "Близко к цели".into(),
+        "bj_cd" => "Перезарядка BJ".into(),
+        "roll_cd" => "Перезарядка переката".into(),
+        "roll_blocked" => "Перекат заблокирован".into(),
         other => other.to_owned(),
     }
 }
@@ -327,11 +339,53 @@ pub fn draw_inspector(ui: &mut egui::Ui, session: &ReplaySession, compare_rollou
             }
         });
 
-        // Карточка 5: Сравнение «Тогда vs Сейчас» при активном Counterfactual Rollout
+        // Карточка 5: Сводка Mission Benchmark Rollout и сравнение «Тогда vs Сейчас»
         if *compare_rollout {
+            if let Some(roll) = &session.rollout {
+                card_frame().show(ui, |ui| {
+                    let gate_col = if roll.gate_passed {
+                        Color32::from_rgb(85, 225, 132)
+                    } else {
+                        Color32::from_rgb(245, 95, 92)
+                    };
+                    ui.horizontal_wrapped(|ui| {
+                        ui.strong(format!(
+                            "Симуляция [{}] ({})",
+                            if roll.name.is_empty() { "live" } else { &roll.name },
+                            roll.route_mode
+                        ));
+                        draw_pill(
+                            ui,
+                            if roll.gate_passed { "GATE PASS" } else { "GATE FAIL" },
+                            gate_col,
+                            gate_col.gamma_multiply(0.16),
+                        );
+                    });
+                    ui.monospace(format!(
+                        "Время: сим {:.1}с (ход {:.1}с + оверхед {:.1}с) vs запись {:.1}с · {:.1} м/с",
+                        roll.total_gameplay_s,
+                        roll.duration_s,
+                        roll.overhead_s,
+                        roll.recorded_gameplay_s,
+                        roll.net_speed
+                    ));
+                    ui.monospace(format!(
+                        "Маршрут: сим {:.0}м ({} прыжк.) vs запись {:.0}м ({} прыжк.) · clips={} · cam_a={:.0}",
+                        roll.route_length_m,
+                        roll.route_jumps,
+                        roll.recorded_route_length_m,
+                        roll.recorded_route_jumps,
+                        roll.wall_clips,
+                        roll.cam_accel_max
+                    ));
+                    if !roll.gate_notes.is_empty() {
+                        ui.colored_label(gate_col, format!("Гейт: {}", roll.gate_notes.join(", ")));
+                    }
+                });
+            }
             if let Some(now_f) = session.rollout_frame_at_cursor() {
                 card_frame().show(ui, |ui| {
-                    ui.strong("Сравнение: Тогда vs Сейчас");
+                    ui.strong("Сравнение: Тогда vs Сейчас (кадр)");
                     let d_pos = ((f.player[0] - now_f.player[0]).powi(2)
                         + (f.player[1] - now_f.player[1]).powi(2)
                         + (f.player[2] - now_f.player[2]).powi(2))
@@ -380,6 +434,11 @@ pub fn draw_inspector(ui: &mut egui::Ui, session: &ReplaySession, compare_rollou
                             ui.monospace(format_keys(now_f.keys));
                             ui.end_row();
 
+                            ui.monospace("Камера");
+                            ui.monospace(format!("{} ({})", f.camera_owner, translate_reason(&f.camera_reason)));
+                            ui.monospace(format!("{} ({})", now_f.camera_owner, translate_reason(&now_f.camera_reason)));
+                            ui.end_row();
+
                             let then_win = f.candidates.iter().find(|c| c.chosen)
                                 .map_or("—".to_owned(), |c| format!("{} ({:.1})", c.name, c.progress_rate));
                             let now_win = now_f.candidates.iter().find(|c| c.chosen)
@@ -387,6 +446,15 @@ pub fn draw_inspector(ui: &mut egui::Ui, session: &ReplaySession, compare_rollou
                             ui.monospace("Победитель");
                             ui.monospace(then_win);
                             ui.monospace(now_win);
+                            ui.end_row();
+
+                            let then_rej: Vec<String> = f.candidates.iter().filter(|c| !c.feasible)
+                                .map(|c| format!("{}:{}", c.name, translate_reason(&c.reject_reason))).collect();
+                            let now_rej: Vec<String> = now_f.candidates.iter().filter(|c| !c.feasible)
+                                .map(|c| format!("{}:{}", c.name, translate_reason(&c.reject_reason))).collect();
+                            ui.monospace("Отклонено");
+                            ui.monospace(if then_rej.is_empty() { "—".into() } else { then_rej.join(", ") });
+                            ui.monospace(if now_rej.is_empty() { "—".into() } else { now_rej.join(", ") });
                             ui.end_row();
                         });
                 });
@@ -462,16 +530,10 @@ pub fn draw_timeline(ui: &mut egui::Ui, session: &mut ReplaySession) {
             total_ms as f32 / 1000.0
         ));
 
-        // Компактная легенда маркеров событий справа
+        // Компактная легенда маркеров событий справа (из единой таблицы EVENT_STYLES)
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            for (kind, label) in [
-                ("tile_change", "Тайл"),
-                ("route_rebuild", "Маршрут"),
-                ("close_block", "Упор"),
-                ("stuck", "Застревание"),
-                ("incident", "Инцидент"),
-            ] {
-                ui.label(RichText::new(format!("● {label}")).size(11.0).color(event_color(kind)));
+            for &(_, col, label) in EVENT_STYLES.iter().rev() {
+                ui.label(RichText::new(format!("● {label}")).size(11.0).color(col));
             }
         });
     });
