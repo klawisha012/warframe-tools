@@ -2087,6 +2087,7 @@ fn save_scene_dump(
         nav: nav_snap,
         collision: coll_snap,
         view: view_snap,
+        visual: (!tile_only).then(crate::reader::capture_visual_static).flatten(),
         route_pts,
         route_jumps,
         stop,

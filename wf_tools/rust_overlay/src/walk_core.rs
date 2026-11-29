@@ -1873,8 +1873,8 @@ impl WalkEngine {
             let fdir = [raw_xz[0] / rlen, raw_xz[1] / rlen];
             let rdir = right_xz(fdir);
             let mut nearest_d = f32::MAX;
-            let mut nearest_obs: Option<crate::geometry::DynamicObstacle> = None;
-            for &obs in inp.dynamic_obstacles {
+            let mut nearest_obs: Option<&crate::geometry::DynamicObstacle> = None;
+            for obs in inp.dynamic_obstacles {
                 if obs.hi[1] < inp.player[1] + 0.25 || obs.lo[1] > inp.player[1] + 2.0 { continue; }
                 let cx = 0.5 * (obs.lo[0] + obs.hi[0]);
                 let cz = 0.5 * (obs.lo[2] + obs.hi[2]);
@@ -3556,6 +3556,8 @@ mod tests {
             lo: [-1.5, 0.0, 1.8],
             hi: [1.5, 1.3, 2.3],
             kind: crate::geometry::DynamicObstacleKind::PopUpBarrier,
+            pose: None,
+            shape: None,
         }];
         let out_pop = eng.tick(&TickInput {
             now_ms: 500, player: [0.0, 0.0, 0.0], vel: [0.0, 0.0, 6.0],
@@ -3574,6 +3576,8 @@ mod tests {
             lo: [-0.4, 0.0, 1.8],
             hi: [0.8, 3.2, 2.4],
             kind: crate::geometry::DynamicObstacleKind::TallPillar,
+            pose: None,
+            shape: None,
         }];
         let out_pil = eng2.tick(&TickInput {
             now_ms: 500, player: [0.0, 0.0, 0.0], vel: [0.0, 0.0, 6.0],
@@ -3591,6 +3595,8 @@ mod tests {
             lo: [-1.8, 0.0, 1.8],
             hi: [1.8, 2.8, 2.2],
             kind: crate::geometry::DynamicObstacleKind::DoorLeaf,
+            pose: None,
+            shape: None,
         }];
         let out_door = eng3.tick(&TickInput {
             now_ms: 500, player: [0.0, 0.0, 0.0], vel: [0.0, 0.0, 3.0],
@@ -3629,6 +3635,8 @@ mod tests {
             lo: [-1.8, 0.0, 1.8],
             hi: [1.8, 2.8, 2.2],
             kind: crate::geometry::DynamicObstacleKind::DoorLeaf,
+            pose: None,
+            shape: None,
         }];
         let console = [InteractiveBarrier { pos: [1.2, 0.0, 0.8], kind: InteractiveBarrierKind::ConsoleX }];
         let base_in = TickInput {
@@ -4017,11 +4025,15 @@ mod tests {
             kind: crate::geometry::DynamicObstacleKind::DoorLeaf,
             lo: [-2.5, 0.0, 1.8],
             hi: [2.5, 3.0, 2.2],
+            pose: None,
+            shape: None,
         };
         let barrier = crate::geometry::DynamicObstacle {
             kind: crate::geometry::DynamicObstacleKind::PopUpBarrier,
             lo: [-2.5, 0.0, 1.8],
             hi: [2.5, 3.0, 2.2],
+            pose: None,
+            shape: None,
         };
         let base = TickInput {
             now_ms: 0, player: [0.0, 0.0, 1.3], vel: [0.0; 3], cam_forward: [0.0, 1.0], grounded: true,
@@ -4034,7 +4046,7 @@ mod tests {
             .map(|t| eng.tick(&TickInput { now_ms: t, ..base }))
             .find(|o| o.action == "Выход: шаг вбок")
             .expect("ступень 2 лестницы: шаг в открытую сторону");
-        let d_fwd = dynamic_ray_dist([0.0, 0.0, 1.3], [0.0, 1.0], 6.0, &[door]);
+        let d_fwd = dynamic_ray_dist([0.0, 0.0, 1.3], [0.0, 1.0], 6.0, &[door.clone()]);
         let d_back = dynamic_ray_dist([0.0, 0.0, 1.3], [0.0, -1.0], 6.0, &[door]);
         assert!(d_fwd < 0.3, "ray into closed DoorLeaf must hit immediately, got {d_fwd}");
         assert!((d_back - 6.0).abs() < 1e-3, "ray away from DoorLeaf must stay open, got {d_back}");

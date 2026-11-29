@@ -10,7 +10,7 @@ use crate::walk_core::InteractiveBarrier;
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 
-const SCENE_MAGIC: &[u8; 4] = b"WFS1";
+const SCENE_MAGIC: &[u8; 4] = b"WFS2";
 
 #[derive(Clone, Serialize, Deserialize)]
 pub struct SceneDump {
@@ -26,6 +26,8 @@ pub struct SceneDump {
     pub nav: NavSnap,
     pub collision: Option<GeometrySnap>,
     pub view: Option<GeometrySnap>,
+    #[serde(default)]
+    pub visual: Option<GeometrySnap>,
     pub route_pts: Vec<[f32; 3]>,
     pub route_jumps: Vec<bool>,
     pub stop: Option<[f32; 3]>,
@@ -105,8 +107,11 @@ impl SceneDump {
         let nav_bytes = self.nav.to_bytes();
         let coll_bytes = self.collision.as_ref().map(|g| g.to_bytes()).unwrap_or_default();
         let view_bytes = self.view.as_ref().map(|g| g.to_bytes()).unwrap_or_default();
+        let vis_bytes = self.visual.as_ref().map(|g| g.to_bytes()).unwrap_or_default();
 
-        let mut out = Vec::with_capacity(20 + meta_bytes.len() + nav_bytes.len() + coll_bytes.len() + view_bytes.len());
+        let mut out = Vec::with_capacity(
+            24 + meta_bytes.len() + nav_bytes.len() + coll_bytes.len() + view_bytes.len() + vis_bytes.len(),
+        );
         out.extend_from_slice(SCENE_MAGIC);
         out.extend_from_slice(&(meta_bytes.len() as u32).to_le_bytes());
         out.extend_from_slice(&meta_bytes);
@@ -116,21 +121,23 @@ impl SceneDump {
         out.extend_from_slice(&coll_bytes);
         out.extend_from_slice(&(view_bytes.len() as u32).to_le_bytes());
         out.extend_from_slice(&view_bytes);
+        out.extend_from_slice(&(vis_bytes.len() as u32).to_le_bytes());
+        out.extend_from_slice(&vis_bytes);
 
         std::fs::write(path, &out).map_err(|e| format!("write {}: {e}", path.display()))?;
         Ok(out.len())
     }
 
-    /// Загружает дамп (поддерживает и компактный бинарный `WFS1`, и старый JSON).
+    /// Загружает дамп (поддерживает компактный бинарный `WFS2` и JSON).
     pub fn load(path: &Path) -> Result<Self, String> {
         let bytes = std::fs::read(path).map_err(|e| format!("read {}: {e}", path.display()))?;
         if bytes.len() >= 8 && &bytes[0..4] == SCENE_MAGIC {
             let mut off = 4usize;
             let take_chunk = |o: &mut usize| -> Result<&[u8], String> {
-                let len_sl = bytes.get(*o..*o + 4).ok_or("truncated length in WFS1")?;
+                let len_sl = bytes.get(*o..*o + 4).ok_or("truncated length in WFS2")?;
                 *o += 4;
                 let len = u32::from_le_bytes(len_sl.try_into().unwrap()) as usize;
-                let sl = bytes.get(*o..*o + len).ok_or("truncated payload in WFS1")?;
+                let sl = bytes.get(*o..*o + len).ok_or("truncated payload in WFS2")?;
                 *o += len;
                 Ok(sl)
             };
@@ -138,6 +145,7 @@ impl SceneDump {
             let nav_b = take_chunk(&mut off)?;
             let coll_b = take_chunk(&mut off)?;
             let view_b = take_chunk(&mut off)?;
+            let vis_b = take_chunk(&mut off)?;
             let meta: SceneMetaOwned = serde_json::from_slice(meta_b).map_err(|e| format!("parse meta: {e}"))?;
             let nav = NavSnap::from_bytes(nav_b).ok_or("parse binary NavSnap failed")?;
             let collision = if coll_b.is_empty() {
@@ -150,6 +158,11 @@ impl SceneDump {
             } else {
                 Some(GeometrySnap::from_bytes(view_b).ok_or("parse binary view failed")?)
             };
+            let visual = if vis_b.is_empty() {
+                None
+            } else {
+                Some(GeometrySnap::from_bytes(vis_b).ok_or("parse binary visual failed")?)
+            };
             return Ok(SceneDump {
                 name: meta.name,
                 tile_id: meta.tile_id,
@@ -161,6 +174,7 @@ impl SceneDump {
                 nav,
                 collision,
                 view,
+                visual,
                 route_pts: meta.route_pts,
                 route_jumps: meta.route_jumps,
                 stop: meta.stop,
@@ -198,11 +212,20 @@ mod tests {
     use crate::nav::{Nav, RawMesh};
 
     #[test]
-    fn binary_wfs1_scene_dump_roundtrips_compactly() {
+    fn binary_wfs2_scene_dump_roundtrips_visual_and_dynamic_primitives() {
+        use crate::geometry::{DynamicObstacleKind, DynamicShape, Geometry, Iso};
         let nav = Nav::build(&[RawMesh {
             verts: vec![[0.0, 0.0, 0.0], [10.0, 0.0, 0.0], [10.0, 0.0, 10.0], [0.0, 0.0, 10.0]],
             edges: vec![[0, 1, 0, 0xFFFF], [1, 2, 0, 0xFFFF], [2, 0, 0, 1], [2, 3, 1, 0xFFFF], [3, 0, 1, 0xFFFF]],
         }]);
+        let vis_geom = Geometry::from_tris(vec![[[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]]]);
+        let dyn_obs = DynamicObstacle {
+            lo: [2.0, 0.0, 2.0],
+            hi: [4.0, 2.0, 3.0],
+            kind: DynamicObstacleKind::PopUpBarrier,
+            pose: Some(Iso { q: [0.0, 0.0, 0.0, 1.0], p: [3.0, 1.0, 2.5] }),
+            shape: Some(DynamicShape::Box([1.0, 1.0, 0.5])),
+        };
         let dump = SceneDump {
             name: "test_tile".into(),
             tile_id: Some("0123456789abcdef".into()),
@@ -214,21 +237,29 @@ mod tests {
             nav: nav.export_snap_box([-1.0, -2.0, -1.0], [11.0, 4.0, 11.0]),
             collision: None,
             view: None,
+            visual: Some(vis_geom.export_snap()),
             route_pts: vec![[1.0, 0.0, 1.0], [9.0, 0.0, 9.0]],
             route_jumps: vec![false],
             stop: Some([9.0, 0.0, 9.0]),
             trace_samples: vec![],
-            dynamic_obstacles: vec![],
+            dynamic_obstacles: vec![dyn_obs],
             interactive_barriers: vec![],
         };
-        let path = std::env::temp_dir().join("wf_test_scene_roundtrip.wfscene");
+        let path = std::env::temp_dir().join("wf_test_scene_roundtrip_wfs2.wfscene");
         let nbytes = dump.save(&path).unwrap();
-        assert!(nbytes > 20 && nbytes < 4096, "compact binary size: {nbytes}");
+        assert!(nbytes > 24 && nbytes < 4096, "compact binary size: {nbytes}");
+        let raw = std::fs::read(&path).unwrap();
+        assert_eq!(&raw[0..4], b"WFS2");
         let loaded = SceneDump::load(&path).unwrap();
         assert_eq!(loaded.name, "test_tile");
         assert_eq!(loaded.tile_id.as_deref(), Some("0123456789abcdef"));
         assert_eq!(loaded.incident_kind.as_deref(), Some("stuck"));
         assert_eq!(Nav::from_snap(loaded.nav).triangles(), 2);
+        assert!(loaded.visual.is_some(), "visual layer must roundtrip in WFS2");
+        assert_eq!(Geometry::from_snap(loaded.visual.unwrap()).shape_count(), 1);
+        assert_eq!(loaded.dynamic_obstacles.len(), 1);
+        assert_eq!(loaded.dynamic_obstacles[0].shape, Some(DynamicShape::Box([1.0, 1.0, 0.5])));
+        assert!(loaded.dynamic_obstacles[0].pose.is_some());
         let _ = std::fs::remove_file(&path);
         let mut clipped = dump;
         clipped.route_pts = vec![[0.0, 0.0, 0.0], [4.0, 0.0, 0.0], [20.0, 0.0, 0.0]];

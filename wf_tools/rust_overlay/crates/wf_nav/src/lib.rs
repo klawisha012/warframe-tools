@@ -5,6 +5,7 @@ pub mod corridor;
 pub mod ffi;
 pub mod flow_field;
 pub mod hpa;
+pub mod level_render;
 pub mod mpc;
 pub mod navmesh;
 pub mod off_mesh;

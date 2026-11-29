@@ -590,10 +590,50 @@ fn blocks_movement(s: &crate::geometry::ShapeInfo) -> bool {
         && s.flags & FLAG_TRIGGER == 0
 }
 
+static PHYSX_TARGET: RwLock<Option<(u32, u64)>> = RwLock::new(None);
+
+/// Дополнительная статическая геометрия (`Visual Static Geometry`, ADR-0011):
+/// не-триггерные статические формы вне `Static World Collision` и `Sight Geometry`.
+pub fn is_visual_static(s: &crate::geometry::ShapeInfo) -> bool {
+    !s.dynamic
+        && s.flags & crate::geometry::FLAG_TRIGGER == 0
+        && !blocks_movement(s)
+        && !crate::aim::blocks_view(s)
+}
+
+/// Читает `Visual Static Geometry` из PhysX, переиспользуя общий `MeshCache`.
+pub fn read_visual_static(
+    mem: &impl crate::geometry::Memory,
+    physx: u64,
+    cache: &mut crate::geometry::MeshCache,
+) -> Result<crate::geometry::GeometrySnap, String> {
+    crate::geometry::Geometry::read(mem, physx, is_visual_static, cache).map(|g| g.export_snap())
+}
+
+/// Возвращает актуальный снимок `Visual Static Geometry` для сохранения `SceneDump` / `Run Replay`:
+/// берёт кэшированный `VISUAL_STATIC` или выполняет разовое чтение из процесса по требованию.
+pub fn capture_visual_static() -> Option<crate::geometry::GeometrySnap> {
+    if let Some(cached) = crate::router::VISUAL_STATIC.read().unwrap().as_ref() {
+        return Some((**cached).clone());
+    }
+    let (pid, physx) = (*PHYSX_TARGET.read().unwrap())?;
+    let proc = Process::open(pid).ok()?;
+    let mut cache = HashMap::new();
+    read_visual_static(&proc, physx, &mut cache).ok()
+}
+
 /// Геометрия уровня из PhysX: `GEOM` для видимости наводки (`VIEW_BITS`) и `COLLISION` для паркура и связей навмеша.
 /// Меши берутся из общего кэша `cache`, поэтому оба прохода дешёвые.
 fn refresh_geometry(p: &Process, physx: u64, watch: &mut crate::geometry::StaticWatch, cache: &mut crate::geometry::MeshCache) {
-    if !watch.changed(p, physx).unwrap_or(false) { return; }
+    let hud_geom = crate::router::LIVE_HUD_GEOM_ENABLED.load(Ordering::Relaxed);
+    if !watch.changed(p, physx).unwrap_or(false) {
+        if hud_geom && crate::router::VISUAL_STATIC.read().unwrap().is_none() {
+            if let Ok(vis) = read_visual_static(p, physx, cache) {
+                *crate::router::VISUAL_STATIC.write().unwrap() = Some(Arc::new(vis));
+            }
+        }
+        return;
+    }
     match (
         crate::geometry::Geometry::read(p, physx, crate::aim::blocks_view, cache),
         crate::geometry::Geometry::read(p, physx, blocks_movement, cache),
@@ -601,6 +641,12 @@ fn refresh_geometry(p: &Process, physx: u64, watch: &mut crate::geometry::Static
         (Ok(view), Ok(coll)) => {
             *crate::router::GEOM.write().unwrap() = Some(Arc::new(view));
             *crate::router::COLLISION.write().unwrap() = Some(Arc::new(coll));
+            if hud_geom {
+                *crate::router::VISUAL_STATIC.write().unwrap() =
+                    read_visual_static(p, physx, cache).ok().map(Arc::new);
+            } else {
+                *crate::router::VISUAL_STATIC.write().unwrap() = None;
+            }
         }
         _ => *watch = Default::default(), // повторим на следующей секунде
     }
@@ -622,7 +668,12 @@ fn watch(p: &Process, pid: u32, base: u64, registry: &RwLock<Registry>, stop: &A
             }
         }
         drop(r);
-        if physx.is_none() { physx = p.module(pid, "PhysX.dll").ok(); }
+        if physx.is_none() {
+            physx = p.module(pid, "PhysX.dll").ok();
+            if let Some(px) = physx {
+                *PHYSX_TARGET.write().unwrap() = Some((pid, px));
+            }
+        }
         if let Some(px) = physx {
             refresh_geometry(p, px, &mut geom_watch, &mut meshes);
             if let Some(player) = *crate::LIVE_PLAYER.read().unwrap() {

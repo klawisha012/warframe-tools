@@ -1200,6 +1200,8 @@ mod tests {
                 lo: [2.0, 0.0, 2.0],
                 hi: [3.0, 2.0, 3.0],
                 kind: DynamicObstacleKind::PopUpBarrier,
+                pose: None,
+                shape: None,
             }],
             arc_probes: vec![
                 ArcProbe {

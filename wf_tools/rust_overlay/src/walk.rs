@@ -791,7 +791,7 @@ pub fn start(shared: Arc<RwLock<Shared>>) {
                 let (sub_pts, sub_jumps) = crate::mpc::slice_local_route(&leg.pts, &leg.jumps, player, 12);
                 let near_dyn: Vec<_> = dyn_obs
                     .iter()
-                    .copied()
+                    .cloned()
                     .filter(|o| {
                         let cx = 0.5 * (o.lo[0] + o.hi[0]);
                         let cz = 0.5 * (o.lo[2] + o.hi[2]);
@@ -929,7 +929,8 @@ pub fn start(shared: Arc<RwLock<Shared>>) {
                             phase: crate::scenarios::STATUS.lock().unwrap().phase.to_owned(),
                             nav: n.export_snap(),
                             collision: geom.as_deref().map(|g| g.export_snap()),
-                            view: None,
+                            view: crate::router::GEOM.read().unwrap().as_deref().map(|g| g.export_snap()),
+                            visual: crate::reader::capture_visual_static(),
                             route_pts: leg.pts.clone(),
                             route_jumps: leg.jumps.clone(),
                             stop: Some(stop),

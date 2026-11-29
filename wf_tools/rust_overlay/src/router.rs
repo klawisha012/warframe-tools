@@ -70,6 +70,11 @@ pub static NAV: RwLock<Option<Arc<Nav>>> = RwLock::new(None);
 pub static GEOM: RwLock<Option<Arc<crate::geometry::Geometry>>> = RwLock::new(None);
 /// Полная статическая коллизия движения из PhysX (стены, перила, проёмы, перекрытия); для `walk` и `nav`.
 pub static COLLISION: RwLock<Option<Arc<crate::geometry::Geometry>>> = RwLock::new(None);
+/// Дополнительная статическая геометрия уровня (`Visual Static Geometry`, ADR-0011):
+/// читается только при включённом live 3D HUD или при захвате сцены / `Run Replay`.
+pub static VISUAL_STATIC: RwLock<Option<Arc<crate::geometry::GeometrySnap>>> = RwLock::new(None);
+/// Включает live 3D HUD отрисовку геометрии уровня и подгрузку `VISUAL_STATIC`.
+pub static LIVE_HUD_GEOM_ENABLED: AtomicBool = AtomicBool::new(false);
 /// Потайловое 3D-поле зазоров (`Clearance Field`), кэшированное на диск и строящееся без блокировки старта.
 pub static CLEARANCE: RwLock<Option<Arc<crate::geometry::WorldClearance>>> = RwLock::new(None);
 /// Локальный `Flow Field` для активного/целевого `Tile` (ADR-0008), питает `Movement Core` и `MPC`.

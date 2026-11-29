@@ -141,6 +141,11 @@ impl NavSnap {
         self.portals.iter().map(|&(_, _, p)| p).collect()
     }
 
+    /// Внешние и внутренние (отверстия) граничные рёбра Navigation Mesh (без внутренних диагоналей).
+    pub fn boundary_edges(&self) -> &[([f32; 3], [f32; 3])] {
+        &self.boundary
+    }
+
     /// Компактная бинарная сериализация (`WFN1`).
     pub fn to_bytes(&self) -> Vec<u8> {
         let mut out = Vec::with_capacity(64 + self.mid.len() * 48 + self.tris.len() * 48);

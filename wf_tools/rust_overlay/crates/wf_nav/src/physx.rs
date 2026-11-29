@@ -52,12 +52,26 @@ pub enum DynamicObstacleKind {
     MovingPlatform,
 }
 
+/// Точная форма динамического коллайдера в локальной системе актёра (`DynamicObstacle::pose`).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub enum DynamicShape {
+    Box([f32; 3]),
+    Sphere(f32),
+    Capsule { radius: f32, half: f32 },
+    Convex { verts: Vec<[f32; 3]>, faces: Vec<Vec<u8>> },
+    Aabb,
+}
+
 /// Живой динамический коллайдер в локальном слое вокруг игрока (25–30 м).
-#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct DynamicObstacle {
     pub lo: [f32; 3],
     pub hi: [f32; 3],
     pub kind: DynamicObstacleKind,
+    #[serde(default)]
+    pub pose: Option<Iso>,
+    #[serde(default)]
+    pub shape: Option<DynamicShape>,
 }
 
 /// Отбирает только реальные твёрдые динамические преграды окружения, отсекая view-меши, триггеры и NPC/ragdoll капсулы.
@@ -102,40 +116,48 @@ enum Geom {
     Sphere(f32),
     Capsule { radius: f32, half: f32 }, // ось — локальная X
     Box(V),
-    Convex(Vec<[f32; 4]>), // плоскости n·x + d = 0, внутри n·x + d <= 0
+    Convex {
+        planes: Vec<[f32; 4]>, // плоскости n·x + d = 0, внутри n·x + d <= 0
+        verts: Vec<[f32; 3]>,
+        faces: Vec<Vec<u8>>,
+    },
     Mesh(Arc<Mesh>),
-    Height { rows: usize, cols: usize, dx: f32, dz: f32, h: Vec<f32> },
+    Height { rows: usize, cols: usize, dx: f32, dz: f32, h: Vec<f32>, holes: Vec<u8> },
 }
 
-#[derive(Clone, Copy, Serialize, Deserialize)]
-struct Iso { q: [f32; 4], p: V }
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Iso { pub q: [f32; 4], pub p: V }
 
 #[derive(Clone, Serialize, Deserialize)]
-enum GeomSnap {
+pub(crate) enum GeomSnap {
     Sphere(f32),
     Capsule { radius: f32, half: f32 },
     Box(V),
-    Convex(Vec<[f32; 4]>),
+    Convex {
+        planes: Vec<[f32; 4]>,
+        verts: Vec<[f32; 3]>,
+        faces: Vec<Vec<u8>>,
+    },
     Mesh(usize),
-    Height { rows: usize, cols: usize, dx: f32, dz: f32, h: Vec<f32> },
+    Height { rows: usize, cols: usize, dx: f32, dz: f32, h: Vec<f32>, holes: Vec<u8> },
 }
 
 #[derive(Clone, Serialize, Deserialize)]
-struct ShapeSnap {
-    geom: GeomSnap,
-    pose: Iso,
-    scale: Option<(V, [f32; 4])>,
-    lo: V,
-    hi: V,
-    info: ShapeInfo,
+pub(crate) struct ShapeSnap {
+    pub(crate) geom: GeomSnap,
+    pub(crate) pose: Iso,
+    pub(crate) scale: Option<(V, [f32; 4])>,
+    pub(crate) lo: V,
+    pub(crate) hi: V,
+    pub(crate) info: ShapeInfo,
 }
 
 /// Сериализуемый снимок PhysX-геометрии (с дедупликацией общих мешей по индексу).
 #[derive(Clone, Serialize, Deserialize)]
 pub struct GeometrySnap {
-    meshes: Vec<Vec<[V; 3]>>,
-    shapes: Vec<ShapeSnap>,
-    skipped: usize,
+    pub(crate) meshes: Vec<Vec<[V; 3]>>,
+    pub(crate) shapes: Vec<ShapeSnap>,
+    pub(crate) skipped: usize,
 }
 
 impl GeometrySnap {
@@ -220,7 +242,11 @@ impl Geometry {
                 Geom::Sphere(r) => GeomSnap::Sphere(*r),
                 Geom::Capsule { radius, half } => GeomSnap::Capsule { radius: *radius, half: *half },
                 Geom::Box(h) => GeomSnap::Box(*h),
-                Geom::Convex(p) => GeomSnap::Convex(p.clone()),
+                Geom::Convex { planes, verts, faces } => GeomSnap::Convex {
+                    planes: planes.clone(),
+                    verts: verts.clone(),
+                    faces: faces.clone(),
+                },
                 Geom::Mesh(m) => {
                     let ptr = Arc::as_ptr(m) as usize;
                     let idx = *mesh_ids.entry(ptr).or_insert_with(|| {
@@ -230,8 +256,8 @@ impl Geometry {
                     });
                     GeomSnap::Mesh(idx)
                 }
-                Geom::Height { rows, cols, dx, dz, h } => GeomSnap::Height {
-                    rows: *rows, cols: *cols, dx: *dx, dz: *dz, h: h.clone(),
+                Geom::Height { rows, cols, dx, dz, h, holes } => GeomSnap::Height {
+                    rows: *rows, cols: *cols, dx: *dx, dz: *dz, h: h.clone(), holes: holes.clone(),
                 },
             };
             shapes.push(ShapeSnap { geom, pose: s.pose, scale: s.scale, lo: s.lo, hi: s.hi, info: s.info });
@@ -253,9 +279,9 @@ impl Geometry {
                 GeomSnap::Sphere(r) => Geom::Sphere(r),
                 GeomSnap::Capsule { radius, half } => Geom::Capsule { radius, half },
                 GeomSnap::Box(h) => Geom::Box(h),
-                GeomSnap::Convex(p) => Geom::Convex(p),
+                GeomSnap::Convex { planes, verts, faces } => Geom::Convex { planes, verts, faces },
                 GeomSnap::Mesh(idx) => Geom::Mesh(meshes[idx].clone()),
-                GeomSnap::Height { rows, cols, dx, dz, h } => Geom::Height { rows, cols, dx, dz, h },
+                GeomSnap::Height { rows, cols, dx, dz, h, holes } => Geom::Height { rows, cols, dx, dz, h, holes },
             };
             Shape { geom, pose: s.pose, scale: s.scale, lo: s.lo, hi: s.hi, info: s.info }
         }).collect();
@@ -264,10 +290,10 @@ impl Geometry {
 }
 
 impl GeometrySnap {
-    /// Компактная бинарная сериализация (`WFG1`, raw LE floats/ints — в ~10× меньше и ~30× быстрее JSON).
+    /// Компактная бинарная сериализация (`WFG2`, raw LE floats/ints — в ~10× меньше и ~30× быстрее JSON).
     pub fn to_bytes(&self) -> Vec<u8> {
         let mut out = Vec::with_capacity(64 + self.shapes.len() * 80);
-        out.extend_from_slice(b"WFG1");
+        out.extend_from_slice(b"WFG2");
         out.extend_from_slice(&(self.skipped as u32).to_le_bytes());
         out.extend_from_slice(&(self.meshes.len() as u32).to_le_bytes());
         for m in &self.meshes {
@@ -291,16 +317,23 @@ impl GeometrySnap {
                     out.push(2);
                     for c in h { out.extend_from_slice(&c.to_le_bytes()); }
                 }
-                GeomSnap::Convex(planes) => {
+                GeomSnap::Convex { planes, verts, faces } => {
                     out.push(3);
                     out.extend_from_slice(&(planes.len() as u32).to_le_bytes());
                     for pl in planes { for c in pl { out.extend_from_slice(&c.to_le_bytes()); } }
+                    out.extend_from_slice(&(verts.len() as u32).to_le_bytes());
+                    for v in verts { for c in v { out.extend_from_slice(&c.to_le_bytes()); } }
+                    out.extend_from_slice(&(faces.len() as u32).to_le_bytes());
+                    for f in faces {
+                        out.extend_from_slice(&(f.len() as u32).to_le_bytes());
+                        out.extend_from_slice(f);
+                    }
                 }
                 GeomSnap::Mesh(idx) => {
                     out.push(4);
                     out.extend_from_slice(&(*idx as u32).to_le_bytes());
                 }
-                GeomSnap::Height { rows, cols, dx, dz, h } => {
+                GeomSnap::Height { rows, cols, dx, dz, h, holes } => {
                     out.push(5);
                     out.extend_from_slice(&(*rows as u32).to_le_bytes());
                     out.extend_from_slice(&(*cols as u32).to_le_bytes());
@@ -308,6 +341,8 @@ impl GeometrySnap {
                     out.extend_from_slice(&dz.to_le_bytes());
                     out.extend_from_slice(&(h.len() as u32).to_le_bytes());
                     for v in h { out.extend_from_slice(&v.to_le_bytes()); }
+                    out.extend_from_slice(&(holes.len() as u32).to_le_bytes());
+                    out.extend_from_slice(holes);
                 }
             }
             for c in s.pose.q { out.extend_from_slice(&c.to_le_bytes()); }
@@ -335,7 +370,7 @@ impl GeometrySnap {
     }
 
     pub fn from_bytes(data: &[u8]) -> Option<Self> {
-        if data.len() < 12 || &data[0..4] != b"WFG1" { return None; }
+        if data.len() < 12 || &data[0..4] != b"WFG2" { return None; }
         let mut off = 4usize;
         let ru8 = |o: &mut usize| -> Option<u8> { let b = *data.get(*o)?; *o += 1; Some(b) };
         let ru32 = |o: &mut usize| -> Option<u32> {
@@ -371,7 +406,20 @@ impl GeometrySnap {
                     for _ in 0..np {
                         planes.push([rf32(&mut off)?, rf32(&mut off)?, rf32(&mut off)?, rf32(&mut off)?]);
                     }
-                    GeomSnap::Convex(planes)
+                    let nv = ru32(&mut off)? as usize;
+                    let mut verts = Vec::with_capacity(nv);
+                    for _ in 0..nv {
+                        verts.push([rf32(&mut off)?, rf32(&mut off)?, rf32(&mut off)?]);
+                    }
+                    let nf = ru32(&mut off)? as usize;
+                    let mut faces = Vec::with_capacity(nf);
+                    for _ in 0..nf {
+                        let flen = ru32(&mut off)? as usize;
+                        let sl = data.get(off..off + flen)?;
+                        off += flen;
+                        faces.push(sl.to_vec());
+                    }
+                    GeomSnap::Convex { planes, verts, faces }
                 }
                 4 => GeomSnap::Mesh(ru32(&mut off)? as usize),
                 5 => {
@@ -382,7 +430,10 @@ impl GeometrySnap {
                     let nh = ru32(&mut off)? as usize;
                     let mut h = Vec::with_capacity(nh);
                     for _ in 0..nh { h.push(rf32(&mut off)?); }
-                    GeomSnap::Height { rows, cols, dx, dz, h }
+                    let nholes = ru32(&mut off)? as usize;
+                    let sl = data.get(off..off + nholes)?;
+                    off += nholes;
+                    GeomSnap::Height { rows, cols, dx, dz, h, holes: sl.to_vec() }
                 }
                 _ => return None,
             };
@@ -877,7 +928,7 @@ fn sub(a: V, b: V) -> V { [a[0] - b[0], a[1] - b[1], a[2] - b[2]] }
 fn mul(a: V, k: f32) -> V { [a[0] * k, a[1] * k, a[2] * k] }
 fn dot(a: V, b: V) -> f32 { a[0] * b[0] + a[1] * b[1] + a[2] * b[2] }
 fn cross(a: V, b: V) -> V { [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]] }
-fn rot(q: [f32; 4], v: V) -> V {
+pub(crate) fn rot(q: [f32; 4], v: V) -> V {
     let u = [q[0], q[1], q[2]];
     let t = mul(cross(u, v), 2.0);
     add(add(v, mul(t, q[3])), cross(u, t))
@@ -890,12 +941,12 @@ fn qmul(a: [f32; 4], b: [f32; 4]) -> [f32; 4] {
      a[3] * b[3] - a[0] * b[0] - a[1] * b[1] - a[2] * b[2]]
 }
 impl Iso {
-    fn apply(&self, v: V) -> V { add(rot(self.q, v), self.p) }
-    fn inverse_apply(&self, v: V) -> V { rot(conj(self.q), sub(v, self.p)) }
+    pub fn apply(&self, v: V) -> V { add(rot(self.q, v), self.p) }
+    pub fn inverse_apply(&self, v: V) -> V { rot(conj(self.q), sub(v, self.p)) }
     fn then(&self, local: &Iso) -> Iso { Iso { q: qmul(self.q, local.q), p: self.apply(local.p) } }
 }
 /// `PxMeshScale`: масштаб вдоль осей, повёрнутых на `r`: v' = Rᵀ·S·R·v.
-fn scale_apply((s, r): (V, [f32; 4]), v: V) -> V { let w = rot(r, v); rot(conj(r), [w[0] * s[0], w[1] * s[1], w[2] * s[2]]) }
+pub(crate) fn scale_apply((s, r): (V, [f32; 4]), v: V) -> V { let w = rot(r, v); rot(conj(r), [w[0] * s[0], w[1] * s[1], w[2] * s[2]]) }
 fn scale_inverse((s, r): (V, [f32; 4]), v: V) -> V { let w = rot(r, v); rot(conj(r), [w[0] / s[0], w[1] / s[1], w[2] / s[2]]) }
 
 /// Предвычисленные обратные компоненты направления луча для быстрого `seg_box_inv` (H6.4).
@@ -1328,7 +1379,7 @@ impl Shape {
                 (0.0..=1.0).contains(&t).then_some(t)
             }
             Geom::Capsule { radius, half } => { let (t, d2) = seg_axis(la, d, *half); (d2 <= radius * radius).then_some(t) }
-            Geom::Convex(planes) => {
+            Geom::Convex { planes, .. } => {
                 let (mut t0, mut t1) = (0.0f32, 1.0f32);
                 for pl in planes {
                     let n = [pl[0], pl[1], pl[2]];
@@ -1341,17 +1392,19 @@ impl Shape {
                 Some(t0)
             }
             Geom::Mesh(m) => m.hit(la, d, any),
-            Geom::Height { rows, cols, dx, dz, h } => {
+            Geom::Height { rows, cols, dx, dz, h, holes } => {
                 // Шаг вдоль отрезка — половина ячейки; точка ниже поверхности (билинейно) — пересечение.
                 let len = d[0].hypot(d[2]);
                 let steps = ((len / (dx.min(*dz) * 0.5)).ceil() as usize).clamp(1, 4096);
                 let at = |r: usize, c: usize| h[r * cols + c];
+                let is_hole = |r: usize, c: usize| holes.get(r * cols + c).copied().unwrap_or(0) != 0;
                 for i in 0..=steps {
                     let t = i as f32 / steps as f32;
                     let p = add(la, mul(d, t));
                     let (fr, fc) = (p[0] / dx, p[2] / dz);
                     if fr < 0.0 || fc < 0.0 || fr >= (*rows - 1) as f32 || fc >= (*cols - 1) as f32 { continue; }
                     let (r, c) = (fr as usize, fc as usize);
+                    if is_hole(r, c) || is_hole(r + 1, c) || is_hole(r, c + 1) || is_hole(r + 1, c + 1) { continue; }
                     let (u, v) = (fr - r as f32, fc - c as f32);
                     let y = at(r, c) * (1.0 - u) * (1.0 - v) + at(r + 1, c) * u * (1.0 - v) + at(r, c + 1) * (1.0 - u) * v + at(r + 1, c + 1) * u * v;
                     if p[1] < y { return Some(t); }
@@ -1395,7 +1448,7 @@ impl Shape {
                 n = mul(n, 1.0 / len);
                 (t0, n)
             }
-            Geom::Convex(planes) => {
+            Geom::Convex { planes, .. } => {
                 let (mut t0, mut t1) = (0.0f32, 1.0f32);
                 let mut enter_n = [0.0f32, 1.0, 0.0];
                 for pl in planes {
@@ -1433,7 +1486,7 @@ impl Shape {
             Geom::Box(h) => (mul(*h, -1.0), *h),
             Geom::Sphere(r) => ([-r; 3], [*r; 3]),
             Geom::Capsule { radius: r, half } => ([-half - r, -r, -r], [half + r, *r, *r]),
-            Geom::Convex(_) | Geom::Mesh(_) | Geom::Height { .. } => (self.lo, self.hi), // заполнены при чтении
+            Geom::Convex { .. } | Geom::Mesh(_) | Geom::Height { .. } => (self.lo, self.hi), // заполнены при чтении
         }
     }
 
@@ -1456,7 +1509,7 @@ impl Shape {
                 let d = ((lp[0] - ax).powi(2) + lp[1] * lp[1] + lp[2] * lp[2]).sqrt();
                 (d - radius).max(0.0).powi(2)
             }
-            Geom::Convex(planes) => {
+            Geom::Convex { planes, .. } => {
                 let mut max_sd = 0.0f32;
                 for pl in planes {
                     let sd = pl[0] * lp[0] + pl[1] * lp[1] + pl[2] * lp[2] + pl[3];
@@ -1465,12 +1518,16 @@ impl Shape {
                 max_sd * max_sd
             }
             Geom::Mesh(m) => m.point_dist_sq(lp, local_max_d2),
-            Geom::Height { rows, cols, dx, dz, h } => {
+            Geom::Height { rows, cols, dx, dz, h, holes } => {
                 let (fr, fc) = (lp[0] / dx, lp[2] / dz);
                 if fr < 0.0 || fc < 0.0 || fr >= (*rows - 1) as f32 || fc >= (*cols - 1) as f32 {
                     return max_d2;
                 }
                 let (r, c) = (fr as usize, fc as usize);
+                let is_hole = |rr: usize, cc: usize| holes.get(rr * cols + cc).copied().unwrap_or(0) != 0;
+                if is_hole(r, c) || is_hole(r + 1, c) || is_hole(r, c + 1) || is_hole(r + 1, c + 1) {
+                    return max_d2;
+                }
                 let (u, v) = (fr - r as f32, fc - c as f32);
                 let at = |rr: usize, cc: usize| h[rr * cols + cc];
                 let y = at(r, c) * (1.0 - u) * (1.0 - v) + at(r + 1, c) * u * (1.0 - v) + at(r, c + 1) * (1.0 - u) * v + at(r + 1, c + 1) * u * v;
@@ -1946,7 +2003,20 @@ impl Geometry {
                     && hi[2] >= dlo[2] - 0.8 && lo[2] <= dhi[2] + 0.8
             });
             let kind = classify_dynamic_box(lo, hi, center[1], near_door);
-            out.push(DynamicObstacle { lo, hi, kind });
+            let shape = match &s.geom {
+                Geom::Box(h) => DynamicShape::Box(*h),
+                Geom::Sphere(r) => DynamicShape::Sphere(*r),
+                Geom::Capsule { radius, half } => DynamicShape::Capsule { radius: *radius, half: *half },
+                Geom::Convex { verts, faces, .. } if !verts.is_empty() => {
+                    let scaled_verts = match s.scale {
+                        Some(sc) => verts.iter().map(|&v| scale_apply(sc, v)).collect(),
+                        None => verts.clone(),
+                    };
+                    DynamicShape::Convex { verts: scaled_verts, faces: faces.clone() }
+                }
+                _ => DynamicShape::Aabb,
+            };
+            out.push(DynamicObstacle { lo, hi, kind, pose: Some(s.pose), shape: Some(shape) });
         }
         Ok(out)
     }
@@ -2008,15 +2078,56 @@ fn read_shape<M: Memory>(r: &Rd<M>, s: u64, actor: Iso, dynamic: bool, keep: &im
             let m = u64_at(0xB8);
             if r.u16(m + 8)? != T_CONVEX { return None; }
             let hb = r.bytes(m + 0x44, 12)?;
+            let nb_edges = u16::from_le_bytes([hb[0], hb[1]]) as usize;
             let (nv, np) = (hb[2] as usize, hb[3] as usize);
             let polys = u64::from_le_bytes(hb[4..12].try_into().unwrap());
-            let data = r.bytes(polys, np * 20 + nv * 12)?;
+            let base_len = np * 20 + nv * 12;
+            let data = r.bytes(polys, base_len)?;
             let fl = |o: usize| f32::from_le_bytes(data[o..o + 4].try_into().unwrap());
             let planes: Vec<[f32; 4]> = (0..np).map(|i| std::array::from_fn(|k| fl(i * 20 + k * 4))).collect();
             (lo, hi) = ([f32::MAX; 3], [f32::MIN; 3]);
-            for i in 0..nv { for k in 0..3 { let x = fl(np * 20 + i * 12 + k * 4); lo[k] = lo[k].min(x); hi[k] = hi[k].max(x); } }
+            let mut verts = Vec::with_capacity(nv);
+            for i in 0..nv {
+                let v = [fl(np * 20 + i * 12), fl(np * 20 + i * 12 + 4), fl(np * 20 + i * 12 + 8)];
+                for k in 0..3 { lo[k] = lo[k].min(v[k]); hi[k] = hi[k].max(v[k]); }
+                verts.push(v);
+            }
             if nv == 0 || planes.is_empty() { return None; }
-            (Geom::Convex(planes), mesh_scale()?)
+            let mut max_vref_end = 0usize;
+            let mut poly_refs = Vec::with_capacity(np);
+            let mut refs_ok = true;
+            for i in 0..np {
+                let po = i * 20;
+                let vref = u16::from_le_bytes([data[po + 16], data[po + 17]]) as usize;
+                let nverts = data[po + 18] as usize;
+                if nverts < 3 || nverts > nv {
+                    refs_ok = false;
+                    break;
+                }
+                max_vref_end = max_vref_end.max(vref.saturating_add(nverts));
+                poly_refs.push((vref, nverts));
+            }
+            let faces = if refs_ok && max_vref_end > 0 && max_vref_end <= 4096 {
+                let vdata_off = base_len + nb_edges * 2 + nv * 3;
+                if let Some(vdata) = r.bytes(polys + vdata_off as u64, max_vref_end) {
+                    let mut parsed = Vec::with_capacity(np);
+                    let mut all_valid = true;
+                    for &(vref, nverts) in &poly_refs {
+                        let sl = &vdata[vref..vref + nverts];
+                        if sl.iter().any(|&idx| (idx as usize) >= nv) {
+                            all_valid = false;
+                            break;
+                        }
+                        parsed.push(sl.to_vec());
+                    }
+                    if all_valid { parsed } else { Vec::new() }
+                } else {
+                    Vec::new()
+                }
+            } else {
+                Vec::new()
+            };
+            (Geom::Convex { planes, verts, faces }, mesh_scale()?)
         }
         Kind::Mesh => {
             let m = u64_at(0xC0);
@@ -2055,10 +2166,24 @@ fn read_shape<M: Memory>(r: &Rd<M>, s: u64, actor: Iso, dynamic: bool, keep: &im
             let (rows, cols) = (r.u32(hf + 0x38)? as usize, r.u32(hf + 0x3C)? as usize);
             if rows < 2 || cols < 2 || rows * cols > MAX_MESH as usize { return None; }
             let sb = r.bytes(r.q(hf + 0x50)?, rows * cols * 4)?;
-            let h: Vec<f32> = sb.chunks_exact(4).map(|c| i16::from_le_bytes([c[0], c[1]]) as f32 * hs).collect();
-            let (mn, mx) = h.iter().fold((f32::MAX, f32::MIN), |(a, b2), &x| (a.min(x), b2.max(x)));
+            let mut h = Vec::with_capacity(rows * cols);
+            let mut holes = Vec::with_capacity(rows * cols);
+            let (mut mn, mut mx) = (f32::MAX, f32::MIN);
+            for c in sb.chunks_exact(4) {
+                let raw_h = i16::from_le_bytes([c[0], c[1]]);
+                let mat0 = c[2] & 0x7F;
+                let hole = u8::from(mat0 == 127 || raw_h <= -30000);
+                let y = raw_h as f32 * hs;
+                if hole == 0 {
+                    mn = mn.min(y);
+                    mx = mx.max(y);
+                }
+                h.push(y);
+                holes.push(hole);
+            }
+            if mn > mx { (mn, mx) = (0.0, 0.0); }
             (lo, hi) = ([0.0, mn, 0.0], [(rows - 1) as f32 * dx, mx, (cols - 1) as f32 * dz]);
-            (Geom::Height { rows, cols, dx, dz, h }, None)
+            (Geom::Height { rows, cols, dx, dz, h, holes }, None)
         }
     };
     out.push(Shape { geom, pose, scale, lo, hi, info });
@@ -2083,11 +2208,11 @@ mod tests {
         let mesh = shape(Geom::Mesh(Arc::new(quad)), Iso { q: ID.q, p: [20.0, 0.0, 0.0] }, Some(([1.0, 1.0, 3.0], ID.q)), qlo, qhi, Kind::Mesh);
         // Куб-выпуклый меш со стороной 2 в x = 30.
         let cube: Vec<[f32; 4]> = vec![[1.0, 0.0, 0.0, -1.0], [-1.0, 0.0, 0.0, -1.0], [0.0, 1.0, 0.0, -1.0], [0.0, -1.0, 0.0, -1.0], [0.0, 0.0, 1.0, -1.0], [0.0, 0.0, -1.0, -1.0]];
-        let convex = shape(Geom::Convex(cube), Iso { q: ID.q, p: [30.0, 1.0, 0.0] }, None, [-1.0; 3], [1.0; 3], Kind::Convex);
+        let convex = shape(Geom::Convex { planes: cube, verts: vec![], faces: vec![] }, Iso { q: ID.q, p: [30.0, 1.0, 0.0] }, None, [-1.0; 3], [1.0; 3], Kind::Convex);
         let capsule = shape(Geom::Capsule { radius: 0.5, half: 1.0 }, Iso { q: ID.q, p: [40.0, 1.0, 0.0] }, None, [0.0; 3], [0.0; 3], Kind::Capsule);
         let sphere = shape(Geom::Sphere(0.5), Iso { q: ID.q, p: [50.0, 1.0, 0.0] }, None, [0.0; 3], [0.0; 3], Kind::Sphere);
         // Карта высот 3×3 с шагом 1 м и холмом 2 м в центре, начало в (60, 0, -1).
-        let hill = shape(Geom::Height { rows: 3, cols: 3, dx: 1.0, dz: 1.0, h: vec![0., 0., 0., 0., 2., 0., 0., 0., 0.] },
+        let hill = shape(Geom::Height { rows: 3, cols: 3, dx: 1.0, dz: 1.0, h: vec![0., 0., 0., 0., 2., 0., 0., 0., 0.], holes: vec![0; 9] },
                          Iso { q: ID.q, p: [60.0, 0.0, -1.0] }, None, [0.0, 0.0, 0.0], [2.0, 2.0, 2.0], Kind::HeightField);
         let g = Geometry::from_shapes(vec![wall, mesh, convex, capsule, sphere, hill], 0);
         let hits = |x0: f32, x1: f32, y: f32, z: f32| g.blocked([x0, y, z], [x1, y, z]);
@@ -2142,10 +2267,67 @@ mod tests {
 
         let snap = g.export_snap_box([3.0, -1.0, -3.0], [7.0, 4.0, 3.0]);
         let bin = snap.to_bytes();
-        let snap2 = GeometrySnap::from_bytes(&bin).expect("WFG1 decode");
+        assert_eq!(&bin[0..4], b"WFG2");
+        let snap2 = GeometrySnap::from_bytes(&bin).expect("WFG2 decode");
         let g2 = Geometry::from_snap(snap2);
         assert_eq!(g2.shape_count(), 1);
         assert!(g2.blocked([0.0, 1.0, 0.0], [10.0, 1.0, 0.0]));
+    }
+
+    #[test]
+    fn wfg2_roundtrip_preserves_heightfield_holes_and_convex_verts_faces() {
+        let convex = shape(
+            Geom::Convex {
+                planes: vec![[0.0, 1.0, 0.0, -1.0]],
+                verts: vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0], [0.0, 1.0, 0.0]],
+                faces: vec![vec![0, 1, 2], vec![0, 1, 3]],
+            },
+            ID,
+            None,
+            [0.0; 3],
+            [1.0; 3],
+            Kind::Convex,
+        );
+        let hf = shape(
+            Geom::Height {
+                rows: 2,
+                cols: 2,
+                dx: 2.0,
+                dz: 2.0,
+                h: vec![0.0, 1.0, -32768.0, 2.0],
+                holes: vec![0, 0, 1, 0],
+            },
+            ID,
+            None,
+            [0.0, 0.0, 0.0],
+            [2.0, 2.0, 2.0],
+            Kind::HeightField,
+        );
+        let g = Geometry::from_shapes(vec![convex, hf], 0);
+        let bin = g.export_snap().to_bytes();
+        assert_eq!(&bin[0..4], b"WFG2");
+        // Legacy WFG1 header must be rejected.
+        let mut legacy = bin.clone();
+        legacy[3] = b'1';
+        assert!(GeometrySnap::from_bytes(&legacy).is_none());
+
+        let decoded = GeometrySnap::from_bytes(&bin).expect("WFG2 decode");
+        assert_eq!(decoded.shapes.len(), 2);
+        match &decoded.shapes[0].geom {
+            GeomSnap::Convex { planes, verts, faces } => {
+                assert_eq!(planes.len(), 1);
+                assert_eq!(verts.len(), 4);
+                assert_eq!(faces, &vec![vec![0, 1, 2], vec![0, 1, 3]]);
+            }
+            _ => panic!("expected Convex"),
+        }
+        match &decoded.shapes[1].geom {
+            GeomSnap::Height { rows, cols, holes, .. } => {
+                assert_eq!((*rows, *cols), (2, 2));
+                assert_eq!(holes, &vec![0, 0, 1, 0]);
+            }
+            _ => panic!("expected Height"),
+        }
     }
 
     #[test]

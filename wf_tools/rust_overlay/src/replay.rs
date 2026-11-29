@@ -17,6 +17,42 @@ pub const DEFAULT_MAX_BYTES: u64 = 2 * 1024 * 1024 * 1024; // 2 GiB
 const FRAMES_MAGIC: &[u8; 4] = b"WFR1";
 const FLUSH_INTERVAL_MS: u64 = 1000;
 
+/// Общие переключатели видимости слоёв геометрии уровня в `wf-replay` (2D, 3D и инспектор, ADR-0011).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LayerVisibility {
+    pub static_collision: bool,
+    pub sight_geometry: bool,
+    pub visual_static: bool,
+    pub heightfield: bool,
+    pub navmesh: bool,
+    pub dynamic_obstacles: bool,
+    pub clearance_field: bool,
+    pub clipping_overlay: bool,
+}
+
+impl Default for LayerVisibility {
+    fn default() -> Self {
+        Self {
+            static_collision: true,
+            sight_geometry: false,
+            visual_static: true,
+            heightfield: true,
+            navmesh: true,
+            dynamic_obstacles: true,
+            clearance_field: false,
+            clipping_overlay: true,
+        }
+    }
+}
+
+/// Выбранная кликом форма уровня для отображения метаданных в инспекторе `wf-replay`.
+#[derive(Clone, Copy, Debug)]
+pub struct InspectedShape {
+    pub meta: wf_nav::level_render::ShapeMeta,
+    pub clearance: Option<f32>,
+    pub world_pos: [f32; 3],
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct RouteSnapshot {
@@ -1052,6 +1088,7 @@ mod tests {
             nav: nav.export_snap_box([-1.0, -2.0, -1.0], [nav_size + 1.0, 4.0, nav_size + 1.0]),
             collision: None,
             view: None,
+            visual: None,
             route_pts: vec![[1.0, 0.0, 1.0], [nav_size - 1.0, 0.0, nav_size - 1.0]],
             route_jumps: vec![false],
             stop: Some([nav_size - 1.0, 0.0, nav_size - 1.0]),
