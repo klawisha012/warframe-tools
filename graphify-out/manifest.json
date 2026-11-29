@@ -558,9 +558,9 @@
     "semantic_hash": ""
   },
   "wf_tools/rust_overlay/src/bin/wf_dev.rs": {
-    "mtime": 1795945763.0635283,
-    "seen": 1795945774.8176508,
-    "ast_hash": "a0f57e8c2530f1303c87e90e187d6e36",
+    "mtime": 1795950414.0196667,
+    "seen": 1795950425.7966862,
+    "ast_hash": "af2c0c796199053b419dfee9068d276b",
     "semantic_hash": ""
   },
   "wf_tools/rust_overlay/src/bin/wf_sim.rs": {
@@ -576,15 +576,15 @@
     "semantic_hash": ""
   },
   "wf_tools/rust_overlay/src/dev_api.rs": {
-    "mtime": 1795947076.5755143,
-    "seen": 1795947087.8292055,
-    "ast_hash": "77dbf21b64cced7726abb213f5e18c96",
+    "mtime": 1795950397.4466622,
+    "seen": 1795950401.5807016,
+    "ast_hash": "94a182297c6989c40a8b0a5a07cf88d0",
     "semantic_hash": ""
   },
   "wf_tools/rust_overlay/src/dev_proto.rs": {
-    "mtime": 1795946747.900118,
-    "seen": 1795946751.834549,
-    "ast_hash": "f77c05cf4ee7227db6c938e0cf639b12",
+    "mtime": 1795950336.8636906,
+    "seen": 1795950348.6100087,
+    "ast_hash": "388bd513db1197b6358860bb4eed0fa1",
     "semantic_hash": ""
   },
   "wf_tools/rust_overlay/src/geometry.rs": {

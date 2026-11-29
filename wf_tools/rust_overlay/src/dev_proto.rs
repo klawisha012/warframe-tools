@@ -568,6 +568,22 @@ pub struct TraceReport {
     pub hotspots: Vec<Hotspot>,
     pub events_by_kind: std::collections::BTreeMap<String, usize>,
     pub recent_events: Vec<TraceEvent>,
+    /// Дистанция / (время − кнелинг Capture `[X]` − катсцена эвакуации): метрика, не зависящая от длины карты.
+    pub net_speed: f32,
+    pub kneel_s: f32,
+    pub cutscene_s: f32,
+    /// Чистая скорость по тайлам в порядке прохождения.
+    pub tiles: Vec<TileSpeed>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TileSpeed {
+    pub tile_id: String,
+    pub duration_s: f32,
+    pub distance_m: f32,
+    pub avg_speed: f32,
+    pub grounded_pct: f32,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]

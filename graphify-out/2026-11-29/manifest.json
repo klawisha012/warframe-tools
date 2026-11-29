@@ -576,15 +576,15 @@
     "semantic_hash": ""
   },
   "wf_tools/rust_overlay/src/dev_api.rs": {
-    "mtime": 1795947076.5755143,
-    "seen": 1795947087.8292055,
-    "ast_hash": "77dbf21b64cced7726abb213f5e18c96",
+    "mtime": 1795950397.4466622,
+    "seen": 1795950401.5807016,
+    "ast_hash": "94a182297c6989c40a8b0a5a07cf88d0",
     "semantic_hash": ""
   },
   "wf_tools/rust_overlay/src/dev_proto.rs": {
-    "mtime": 1795946747.900118,
-    "seen": 1795946751.834549,
-    "ast_hash": "f77c05cf4ee7227db6c938e0cf639b12",
+    "mtime": 1795950336.8636906,
+    "seen": 1795950348.6100087,
+    "ast_hash": "388bd513db1197b6358860bb4eed0fa1",
     "semantic_hash": ""
   },
   "wf_tools/rust_overlay/src/geometry.rs": {
@@ -918,9 +918,9 @@
     "semantic_hash": ""
   },
   "docs/superpowers/specs/2026-11-29-human-level-movement-design.md": {
-    "mtime": 1795949570.4913971,
-    "seen": 1795949581.042371,
-    "ast_hash": "f926f352485bac6b81f48c89015a0dbf",
+    "mtime": 1795950024.327153,
+    "seen": 1795950036.1196022,
+    "ast_hash": "bddce98ce0c1403fbc123c27737bcaf5",
     "semantic_hash": ""
   }
 }

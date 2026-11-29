@@ -139,6 +139,18 @@ fn print_report(r: &TraceReport) {
     );
     let tl = &r.time_loss;
     println!(
+        "Чистая скорость: {:.1} м/с (без кнелинга [X] {:.1}с и катсцены {:.1}с)",
+        r.net_speed, r.kneel_s, r.cutscene_s
+    );
+    if !r.tiles.is_empty() {
+        let mut slow: Vec<&TileSpeed> = r.tiles.iter().filter(|t| t.duration_s >= 1.0).collect();
+        slow.sort_by(|a, b| a.avg_speed.total_cmp(&b.avg_speed));
+        let line: Vec<String> = slow.iter().take(5)
+            .map(|t| format!("{}… {:.1}с {:.1}м/с земля {:.0}%", &t.tile_id[..t.tile_id.len().min(8)], t.duration_s, t.avg_speed, t.grounded_pct))
+            .collect();
+        println!("Медленные тайлы: {}", line.join(" · "));
+    }
+    println!(
         "Потери времени: slow(<4м/с)={:.1}с · close_block={:.1}с · aiming={:.1}с · backtrack={:.1}с · no_route={:.1}с · refreshes={}",
         tl.slow_s, tl.close_block_s, tl.aiming_s, tl.backtrack_s, tl.no_route_s, tl.route_refreshes
     );

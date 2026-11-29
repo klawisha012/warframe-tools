@@ -24,7 +24,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 const MAX_CAPTURE_FILES: usize = 30;
 const MAX_INCIDENT_MISSIONS: usize = 3;
-const MAX_SAMPLES: usize = 2400; // 120 с на 20 Гц
+const MAX_SAMPLES: usize = 12000; // 600 с на 20 Гц (раньше 120 с: длинные прогоны теряли начало)
 const MAX_EVENTS: usize = 200;
 const THUMB_W: u32 = 480;
 const THUMB_H: u32 = 270;
@@ -1244,6 +1244,22 @@ fn build_report(rec: &Recorder) -> TraceReport {
     let mut by_kind: BTreeMap<String, usize> = BTreeMap::new();
     for e in &rec.events { *by_kind.entry(e.info.kind.clone()).or_default() += 1; }
     let recent_events = rec.events.iter().rev().take(15).map(|e| e.info.clone()).collect();
+    let rows: Vec<NetRow> = rec.samples.iter().enumerate().map(|(i, s)| {
+        let step = if i > 0 {
+            let p = &rec.samples[i - 1];
+            let d = (s.player[0] - p.player[0]).hypot(s.player[2] - p.player[2]);
+            if d < 12.0 { d } else { 0.0 }
+        } else { 0.0 };
+        let spd = if s.speed.is_finite() && s.speed <= 45.0 { s.speed } else { 0.0 };
+        NetRow {
+            step,
+            grounded: s.grounded,
+            kneel: s.phase.contains("захватить") && s.stop_dist < 4.5 && spd < 4.0,
+            cutscene: s.phase.contains("эвакуация") && s.stop_dist < 6.0 && spd < 0.8,
+            tile: s.tile_id.as_str(),
+        }
+    }).collect();
+    let net = net_metrics(&rows, dt_sample);
     TraceReport {
         recording: rec.recording,
         duration_s,
@@ -1261,6 +1277,77 @@ fn build_report(rec: &Recorder) -> TraceReport {
         hotspots,
         events_by_kind: by_kind,
         recent_events,
+        net_speed: net.net_speed,
+        kneel_s: net.kneel_s,
+        cutscene_s: net.cutscene_s,
+        tiles: net.tiles,
+    }
+}
+
+struct NetRow<'a> {
+    step: f32,
+    grounded: bool,
+    kneel: bool,
+    cutscene: bool,
+    tile: &'a str,
+}
+
+struct NetMetrics {
+    net_speed: f32,
+    kneel_s: f32,
+    cutscene_s: f32,
+    tiles: Vec<TileSpeed>,
+}
+
+/// Чистая скорость без кнелинга `[X]` и катсцены + скорости по тайлам в порядке прохождения.
+fn net_metrics(rows: &[NetRow], dt: f32) -> NetMetrics {
+    let (mut dist, mut kneel_n, mut cut_n) = (0.0f32, 0usize, 0usize);
+    let mut tiles: Vec<(TileSpeed, usize, usize)> = Vec::new(); // (dto, samples, grounded)
+    for r in rows {
+        dist += r.step;
+        if r.kneel { kneel_n += 1; }
+        if r.cutscene { cut_n += 1; }
+        if r.tile.is_empty() { continue; }
+        if tiles.last().is_none_or(|t| t.0.tile_id != r.tile) {
+            tiles.push((TileSpeed { tile_id: r.tile.to_owned(), ..Default::default() }, 0, 0));
+        }
+        let t = tiles.last_mut().unwrap();
+        t.0.distance_m += r.step;
+        t.1 += 1;
+        if r.grounded { t.2 += 1; }
+    }
+    let total_s = rows.len().saturating_sub(1) as f32 * dt;
+    let active_s = total_s - (kneel_n + cut_n) as f32 * dt;
+    NetMetrics {
+        net_speed: if active_s > 0.5 { dist / active_s } else { 0.0 },
+        kneel_s: kneel_n as f32 * dt,
+        cutscene_s: cut_n as f32 * dt,
+        tiles: tiles.into_iter().map(|(mut t, n, g)| {
+            t.duration_s = n as f32 * dt;
+            t.avg_speed = if t.duration_s > 0.0 { t.distance_m / t.duration_s } else { 0.0 };
+            t.grounded_pct = if n > 0 { g as f32 * 100.0 / n as f32 } else { 0.0 };
+            t
+        }).collect(),
+    }
+}
+
+#[cfg(test)]
+mod net_metrics_tests {
+    use super::*;
+
+    #[test]
+    fn net_speed_excludes_kneel_and_cutscene_and_splits_tiles_in_order() {
+        let row = |step, kneel, cutscene, tile| NetRow { step, grounded: true, kneel, cutscene, tile };
+        // 10 м/с на тайле A (1 с), 1 с кнелинга на B, 1 с катсцены на B: 11 проб по 0.1 с... шаг 1 м на пробу.
+        let mut rows = vec![row(0.0, false, false, "A")];
+        rows.extend((0..10).map(|_| row(1.0, false, false, "A")));
+        rows.extend((0..10).map(|_| row(0.0, true, false, "B")));
+        rows.extend((0..10).map(|_| row(0.0, false, true, "B")));
+        let m = net_metrics(&rows, 0.1);
+        assert!((m.kneel_s - 1.0).abs() < 1e-4 && (m.cutscene_s - 1.0).abs() < 1e-4);
+        assert!((m.net_speed - 10.0).abs() < 0.01, "net={}", m.net_speed);
+        assert_eq!(m.tiles.iter().map(|t| t.tile_id.as_str()).collect::<Vec<_>>(), ["A", "B"]);
+        assert!((m.tiles[0].avg_speed - 10.0 / 1.1).abs() < 0.01);
     }
 }
 
