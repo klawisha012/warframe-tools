@@ -18,6 +18,8 @@ mod vitals;
 mod walk_core;
 #[path = "../mpc.rs"]
 mod mpc;
+#[path = "../recording.rs"]
+mod recording;
 #[path = "../replay.rs"]
 mod replay;
 #[path = "../rollout.rs"]
@@ -271,6 +273,127 @@ fn main() {
                 sc.name, sc.dump.route_pts.len(), res.reached, res.duration_s, res.distance_m, res.avg_speed, res.stuck_s,
                 res.counters.bullet_jumps, res.counters.air_rolls, res.counters.ground_rolls, res.counters.jumps, res.counters.wall_hits
             );
+        }
+        "replay-bench" => {
+            let recorded_only = args.iter().any(|a| a == "--recorded-route");
+            let sweep = args.iter().any(|a| a == "--sweep");
+            let save_name = args.windows(2).find(|w| w[0] == "--save").map(|w| w[1].clone());
+            let mut targets: Vec<PathBuf> = Vec::new();
+            let store = replay::ReplayStore::default_store();
+            let mut i = 1usize;
+            while i < args.len() {
+                match args[i].as_str() {
+                    "--recorded-route" | "--sweep" => i += 1,
+                    "--save" => i += 2,
+                    s => {
+                        match store.resolve_target(Some(s)) {
+                            Ok(p) => targets.push(p),
+                            Err(e) => { eprintln!("Ошибка: {e}"); std::process::exit(1); }
+                        }
+                        i += 1;
+                    }
+                }
+            }
+            if targets.is_empty() {
+                for entry in store.list().into_iter().take(2) {
+                    targets.push(entry.path);
+                }
+            }
+            if targets.is_empty() {
+                eprintln!("wf-sim replay-bench: нет записанных Run Replays");
+                std::process::exit(1);
+            }
+            let mode = if recorded_only { rollout::RoutePlanMode::Recorded } else { rollout::RoutePlanMode::ReplanCurrent };
+            let loaded: Vec<(PathBuf, replay::LoadedReplay, PhysicsModel)> = targets
+                .into_iter()
+                .map(|p| {
+                    let lr = replay::ReplayStore::load(&p).unwrap_or_else(|e| { eprintln!("Ошибка {}: {e}", p.display()); std::process::exit(1); });
+                    let phys = recording::load_profile(&recording::profile_key(&lr.meta.loadout));
+                    (p, lr, phys)
+                })
+                .collect();
+
+            if sweep {
+                let mut grid: Vec<TuneParams> = Vec::new();
+                for &bj_min in &[3.8f32, 4.5, 5.2] {
+                    for &bj_every in &[160u64, 200, 260] {
+                        for &air_roll in &[80u64, 95, 120] {
+                            let mut tp = TuneParams::default();
+                            tp.bj_min = bj_min;
+                            tp.bj_every_ms = bj_every;
+                            tp.air_roll_after_ms = air_roll;
+                            grid.push(tp);
+                        }
+                    }
+                }
+                let t0 = std::time::Instant::now();
+                let mut scored: Vec<(f32, f32, usize, TuneParams)> = grid
+                    .into_par_iter()
+                    .map(|tp| {
+                        let (mut t_sum, mut spd_sum, mut pass_n) = (0.0f32, 0.0f32, 0usize);
+                        for (_, lr, phys) in &loaded {
+                            if let Ok(r) = rollout::run_mission_benchmark_rollout(lr, mode, tp, *phys) {
+                                t_sum += r.total_gameplay_s + if r.gate_passed { 0.0 } else { 120.0 };
+                                spd_sum += r.net_speed;
+                                if r.gate_passed { pass_n += 1; }
+                            }
+                        }
+                        (t_sum / loaded.len() as f32, spd_sum / loaded.len() as f32, pass_n, tp)
+                    })
+                    .collect();
+                scored.sort_by(|a, b| a.0.total_cmp(&b.0));
+                println!("replay-bench sweep: {} комбинаций × {} реплеев за {:.2}с", scored.len(), loaded.len(), t0.elapsed().as_secs_f32());
+                for (rank, (avg_t, avg_spd, pass_n, tp)) in scored.iter().take(5).enumerate() {
+                    println!(
+                        "  #{}: avg_gameplay={:.1}с net={:.1}м/с gate={}/{} | bj_min={} bj_every_ms={} air_roll_after_ms={}",
+                        rank + 1, avg_t, avg_spd, pass_n, loaded.len(), tp.bj_min, tp.bj_every_ms, tp.air_roll_after_ms
+                    );
+                }
+            } else {
+                let tp = TuneParams::default();
+                for (path, lr, phys) in &loaded {
+                    match rollout::run_mission_benchmark_rollout(lr, mode, tp, *phys) {
+                        Ok(mut r) => {
+                            let delta_pct = if r.recorded_gameplay_s > 1.0 {
+                                (r.total_gameplay_s - r.recorded_gameplay_s) / r.recorded_gameplay_s * 100.0
+                            } else { 0.0 };
+                            let gate_tag = if r.gate_passed { "PASS" } else { "FAIL" };
+                            println!(
+                                "[{gate_tag}] {} [{}]: sim={:.1}с (move={:.1}с + ovh={:.1}с) vs real={:.1}с ({:+.1}%) | net={:.1}м/с | route={:.0}м (rec={:.0}м) jumps={} (rec={}) clips={} | stuck={:.1}с slow={:.1}с cam_a={:.0}",
+                                lr.meta.id, r.route_mode, r.total_gameplay_s, r.duration_s, r.overhead_s,
+                                r.recorded_gameplay_s, delta_pct, r.net_speed,
+                                r.route_length_m, r.recorded_route_length_m, r.route_jumps, r.recorded_route_jumps,
+                                r.wall_clips, r.stuck_s, r.slow_s, r.cam_accel_max
+                            );
+                            if !r.gate_notes.is_empty() {
+                                println!("  gate notes: {}", r.gate_notes.join(", "));
+                            }
+                            let mut bj_rej: std::collections::BTreeMap<&str, usize> = std::collections::BTreeMap::new();
+                            for f in &r.frames {
+                                if !f.bj_reject.is_empty() {
+                                    *bj_rej.entry(f.bj_reject.as_str()).or_default() += 1;
+                                }
+                            }
+                            let mut top_rej: Vec<(&str, usize)> = bj_rej.into_iter().collect();
+                            top_rej.sort_by(|a, b| b.1.cmp(&a.1));
+                            if !top_rej.is_empty() {
+                                let s: Vec<String> = top_rej.into_iter().take(5).map(|(k, v)| format!("{k}={v}")).collect();
+                                println!("  bj_reject: {}", s.join(", "));
+                            }
+                            if let Some(ref name) = save_name {
+                                r.name = name.clone();
+                                if path.is_dir() {
+                                    match replay::ReplayStore::save_rollout(path, name, &r) {
+                                        Ok(sp) => println!("  saved rollout: {}", sp.display()),
+                                        Err(e) => eprintln!("  save rollout error: {e}"),
+                                    }
+                                }
+                            }
+                        }
+                        Err(e) => eprintln!("[ERR] {}: {e}", lr.meta.id),
+                    }
+                }
+            }
         }
         "calibrate" => {
             if args.len() < 2 { eprintln!("usage: wf-sim calibrate <scene>"); std::process::exit(1); }
@@ -1142,5 +1265,15 @@ mod tests {
         assert_eq!(session.rollout_frame_at_cursor().unwrap().t_ms, 300);
         session.seek_frame(5); // t_ms = 500 ms -> rollout tick 25 (500 ms)
         assert_eq!(session.rollout_frame_at_cursor().unwrap().t_ms, 500);
+    }
+
+    #[test]
+    fn mission_benchmark_rollout_and_optimization_gate() {
+        let (ok, notes) = rollout::check_optimization_gate(0, 60.0, true, 1.0);
+        assert!(ok && notes.is_empty());
+        let (ok_clip, notes_clip) = rollout::check_optimization_gate(2, 60.0, true, 1.0);
+        assert!(!ok_clip && notes_clip.iter().any(|n| n.contains("wall_clips")));
+        let (ok_cam, notes_cam) = rollout::check_optimization_gate(0, 92.0, true, 1.0);
+        assert!(!ok_cam && notes_cam.iter().any(|n| n.contains("cam_accel_max")));
     }
 }

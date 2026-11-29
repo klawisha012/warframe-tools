@@ -199,12 +199,40 @@ pub fn draw_inspector(ui: &mut egui::Ui, session: &ReplaySession, compare_rollou
             ui.weak("No route snapshot.");
         }
 
-        // Секция сравнения «Тогда vs Сейчас» при активном Counterfactual Rollout
+        // Секция сравнения «Тогда vs Сейчас» при активном Counterfactual Rollout / Mission Benchmark Rollout
         if *compare_rollout {
-            if let Some(now_f) = session.rollout_frame_at_cursor() {
+            if let Some(roll) = &session.rollout {
                 ui.add_space(6.0);
                 ui.separator();
-                ui.strong("Compare Then vs Now");
+                let gate_col = if roll.gate_passed {
+                    Color32::from_rgb(90, 225, 130)
+                } else {
+                    Color32::from_rgb(245, 95, 95)
+                };
+                ui.horizontal(|ui| {
+                    ui.strong(format!(
+                        "Rollout [{}] ({})",
+                        if roll.name.is_empty() { "live" } else { &roll.name },
+                        roll.route_mode
+                    ));
+                    ui.colored_label(gate_col, if roll.gate_passed { "GATE PASS" } else { "GATE FAIL" });
+                });
+                ui.monospace(format!(
+                    "Gameplay: sim {:.1}s (move {:.1}s + ovh {:.1}s) vs rec {:.1}s | net {:.1} m/s",
+                    roll.total_gameplay_s, roll.duration_s, roll.overhead_s, roll.recorded_gameplay_s, roll.net_speed
+                ));
+                ui.monospace(format!(
+                    "Route:    sim {:.0}m ({} jumps) vs rec {:.0}m ({} jumps) | clips={} | cam_a={:.0}",
+                    roll.route_length_m, roll.route_jumps, roll.recorded_route_length_m, roll.recorded_route_jumps,
+                    roll.wall_clips, roll.cam_accel_max
+                ));
+                if !roll.gate_notes.is_empty() {
+                    ui.colored_label(gate_col, format!("Gate: {}", roll.gate_notes.join(", ")));
+                }
+            }
+            if let Some(now_f) = session.rollout_frame_at_cursor() {
+                ui.add_space(4.0);
+                ui.strong("Compare Then vs Now (Tick)");
                 let d_pos = ((f.player[0] - now_f.player[0]).powi(2)
                     + (f.player[1] - now_f.player[1]).powi(2)
                     + (f.player[2] - now_f.player[2]).powi(2))

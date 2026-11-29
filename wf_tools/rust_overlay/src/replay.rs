@@ -115,13 +115,42 @@ pub struct TimelineEvent {
     pub detail: String,
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
 pub struct CounterfactualRollout {
+    pub name: String,
+    pub route_mode: String,
     pub start_frame_idx: usize,
     pub start_t_ms: u32,
+    pub planned_routes: Vec<RouteSnapshot>,
     pub frames: Vec<DecisionFrame>,
     pub reached: bool,
     pub duration_s: f32,
+    pub overhead_s: f32,
+    pub total_gameplay_s: f32,
+    pub recorded_gameplay_s: f32,
+    pub route_length_m: f32,
+    pub recorded_route_length_m: f32,
+    pub route_jumps: usize,
+    pub recorded_route_jumps: usize,
+    pub wall_clips: usize,
+    pub stuck_s: f32,
+    pub slow_s: f32,
+    pub cam_accel_max: f32,
+    pub net_speed: f32,
+    pub gate_passed: bool,
+    pub gate_notes: Vec<String>,
+}
+
+#[derive(Clone, Debug)]
+pub struct RolloutEntry {
+    pub name: String,
+    pub path: PathBuf,
+    pub route_mode: String,
+    pub total_gameplay_s: f32,
+    pub net_speed: f32,
+    pub wall_clips: usize,
+    pub gate_passed: bool,
 }
 
 pub struct LoadedReplay {
@@ -566,6 +595,62 @@ impl ReplayStore {
                 Err(format!("replay or scene not found: '{s}'"))
             }
         }
+    }
+
+    pub fn save_rollout(
+        replay_dir: &Path,
+        name: &str,
+        rollout: &CounterfactualRollout,
+    ) -> Result<PathBuf, String> {
+        let dir = replay_dir.join("rollouts");
+        fs::create_dir_all(&dir).map_err(|e| format!("mkdir {}: {e}", dir.display()))?;
+        let clean: String = name
+            .chars()
+            .map(|c| if c.is_ascii_alphanumeric() || matches!(c, '-' | '_') { c } else { '_' })
+            .take(64)
+            .collect();
+        let file = if clean.is_empty() { "rollout".to_owned() } else { clean };
+        let path = dir.join(format!("{file}.json"));
+        let bytes = serde_json::to_vec(rollout).map_err(|e| format!("serialize rollout: {e}"))?;
+        fs::write(&path, bytes).map_err(|e| format!("write {}: {e}", path.display()))?;
+        Ok(path)
+    }
+
+    pub fn list_rollouts(replay_dir: &Path) -> Vec<RolloutEntry> {
+        let dir = replay_dir.join("rollouts");
+        let Ok(rd) = fs::read_dir(&dir) else {
+            return Vec::new();
+        };
+        let mut entries = Vec::new();
+        for item in rd.flatten() {
+            let p = item.path();
+            if p.extension().and_then(|s| s.to_str()) != Some("json") {
+                continue;
+            }
+            let Ok(raw) = fs::read(&p) else { continue };
+            let Ok(r) = serde_json::from_slice::<CounterfactualRollout>(&raw) else { continue };
+            let name = if r.name.is_empty() {
+                p.file_stem().unwrap_or_default().to_string_lossy().into_owned()
+            } else {
+                r.name
+            };
+            entries.push(RolloutEntry {
+                name,
+                path: p,
+                route_mode: r.route_mode,
+                total_gameplay_s: r.total_gameplay_s,
+                net_speed: r.net_speed,
+                wall_clips: r.wall_clips,
+                gate_passed: r.gate_passed,
+            });
+        }
+        entries.sort_by(|a, b| a.name.cmp(&b.name));
+        entries
+    }
+
+    pub fn load_rollout(path: &Path) -> Result<CounterfactualRollout, String> {
+        let raw = fs::read(path).map_err(|e| format!("read {}: {e}", path.display()))?;
+        serde_json::from_slice(&raw).map_err(|e| format!("parse {}: {e}", path.display()))
     }
 
     pub fn load(path: &Path) -> Result<LoadedReplay, String> {
@@ -1040,6 +1125,32 @@ mod tests {
         assert_eq!(sess.seek_nearest_2d(8.8, 9.2, 2.0), Some(1));
         assert_eq!(sess.cursor, 1);
         assert_eq!(sess.seek_nearest_2d(50.0, 50.0, 2.0), None);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn save_list_and_load_rollout_artifacts() {
+        let root = temp_store_dir("rollout_store");
+        let run_dir = root.join("run_01");
+        fs::create_dir_all(&run_dir).unwrap();
+        let r = CounterfactualRollout {
+            name: "baseline".into(),
+            route_mode: "replan".into(),
+            total_gameplay_s: 68.4,
+            recorded_gameplay_s: 117.7,
+            net_speed: 22.8,
+            wall_clips: 0,
+            gate_passed: true,
+            ..Default::default()
+        };
+        let saved = ReplayStore::save_rollout(&run_dir, "baseline", &r).unwrap();
+        assert!(saved.exists());
+        let list = ReplayStore::list_rollouts(&run_dir);
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].name, "baseline");
+        assert!(list[0].gate_passed);
+        let loaded = ReplayStore::load_rollout(&list[0].path).unwrap();
+        assert!((loaded.total_gameplay_s - 68.4).abs() < 1e-3);
         let _ = fs::remove_dir_all(&root);
     }
 }

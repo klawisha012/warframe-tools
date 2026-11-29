@@ -353,6 +353,17 @@ pub fn draw_2d_navmesh(ui: &mut egui::Ui, state: &mut Map2DState, session: &mut 
     }
     if state.show_rollout {
         if let Some(rollout) = &session.rollout {
+            // Новый перестроенный маршрут симуляции (голубой) для сравнения со старым записанным (зелёный)
+            let sim_route_stroke = Stroke::new(2.2_f32, Color32::from_rgb(55, 225, 255));
+            for pr in &rollout.planned_routes {
+                for w in pr.pts.windows(2) {
+                    let a = to_s(w[0][0], w[0][2]);
+                    let b = to_s(w[1][0], w[1][2]);
+                    if rect.intersects(Rect::from_two_pos(a, b)) {
+                        painter.line_segment([a, b], sim_route_stroke);
+                    }
+                }
+            }
             if rollout.frames.len() >= 2 {
                 let ghost_stroke = Stroke::new(2.0_f32, Color32::from_rgb(245, 75, 225));
                 for w in rollout.frames.windows(2) {

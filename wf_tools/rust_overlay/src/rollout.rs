@@ -5,10 +5,100 @@
 use crate::dev_proto::TuneParams;
 use crate::geometry::Geometry;
 use crate::nav::Nav;
-use crate::replay::{CounterfactualRollout, DecisionFrame, LoadedReplay};
+use crate::replay::{CounterfactualRollout, DecisionFrame, LoadedReplay, RouteSnapshot};
 use crate::walk_core::{self, right_xz, CameraArbiter, TickInput, TickOutput, WalkEngine};
 use wf_nav::flow_field::LocalFlowField;
 use wf_nav::physics::PhysicsModel;
+
+pub const GATE_MAX_CAM_ACCEL: f32 = 75.0;
+pub const GATE_MAX_STUCK_EP_S: f32 = 60.0;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum RoutePlanMode {
+    #[default]
+    ReplanCurrent,
+    Recorded,
+}
+
+impl RoutePlanMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::ReplanCurrent => "replan",
+            Self::Recorded => "recorded",
+        }
+    }
+}
+
+/// Проверка Optimization Gate (ADR-0010): `wall_clips == 0`, `cam_accel_max <= 75 rad/s²`,
+/// достижение цели (`reached`) и отсутствие `stuck_timeout` (`max_stuck_ep_s < 60 с`).
+pub fn check_optimization_gate(
+    wall_clips: usize,
+    cam_accel_max: f32,
+    reached: bool,
+    max_stuck_ep_s: f32,
+) -> (bool, Vec<String>) {
+    let mut notes = Vec::new();
+    if wall_clips > 0 {
+        notes.push(format!("wall_clips={wall_clips} (>0)"));
+    }
+    if cam_accel_max > GATE_MAX_CAM_ACCEL {
+        notes.push(format!("cam_accel_max={cam_accel_max:.1} (>{GATE_MAX_CAM_ACCEL:.0})"));
+    }
+    if !reached {
+        notes.push("goal_not_reached".into());
+    }
+    if max_stuck_ep_s >= GATE_MAX_STUCK_EP_S {
+        notes.push(format!("stuck_timeout={max_stuck_ep_s:.1}s (>={GATE_MAX_STUCK_EP_S:.0}s)"));
+    }
+    (notes.is_empty(), notes)
+}
+
+fn polyline_length_m(pts: &[[f32; 3]]) -> f32 {
+    pts.windows(2)
+        .map(|w| {
+            let dx = w[1][0] - w[0][0];
+            let dy = w[1][1] - w[0][1];
+            let dz = w[1][2] - w[0][2];
+            (dx * dx + dy * dy + dz * dz).sqrt()
+        })
+        .sum()
+}
+
+fn count_route_wall_clips(pts: &[[f32; 3]], jumps: &[bool], geom: Option<&Geometry>) -> usize {
+    let Some(g) = geom else { return 0 };
+    let mut clips = 0usize;
+    for (i, w) in pts.windows(2).enumerate() {
+        if jumps.get(i).copied().unwrap_or(false) {
+            continue;
+        }
+        let a = [w[0][0], w[0][1] + 1.0, w[0][2]];
+        let b = [w[1][0], w[1][1] + 1.0, w[1][2]];
+        if g.blocked(a, b) {
+            clips += 1;
+        }
+    }
+    clips
+}
+
+/// Перестраивает маршрут текущим алгоритмом навигации (`Nav` + `Geometry`) от `start` до `goal`.
+pub fn replan_route(
+    nav: &Nav,
+    geom: Option<&Geometry>,
+    start: [f32; 3],
+    goal: [f32; 3],
+) -> Option<(Vec<[f32; 3]>, Vec<bool>, usize)> {
+    let st = nav.locate_player(start).or_else(|| nav.locate(start))?;
+    let gt = nav.locate(goal).or_else(|| nav.locate_player(goal))?;
+    let s = nav.search_avoiding_portal_ex(st, start, &[], 0.0, 0.0, None, None, None, Some((gt, goal)));
+    let (_, end_tri) = nav.cost(&s, gt, goal)?;
+    let raw = nav.path_raw(&s, end_tri, goal);
+    let opt = nav.optimize_path_avoiding(&raw, geom, None, &[], 0.0).0;
+    if opt.pts.len() < 2 {
+        return None;
+    }
+    let clips = count_route_wall_clips(&opt.pts, &opt.jumps, geom);
+    Some((opt.pts, opt.jumps, clips))
+}
 
 pub(crate) const SIM_DT: f32 = 0.02;
 const SIM_TICK_MS: u64 = 20;
@@ -240,93 +330,86 @@ pub(crate) fn step_physics(
     next
 }
 
-/// Запускает детерминированный **Counterfactual Rollout** от `replay.frames[start_frame_idx]`
-/// на 50 Гц (`dt = 0.02 с`) до `max_duration_s` или достижения цели (`out.arrived`).
-/// Одинаково работает для полных **Run Replays** и legacy `.wfscene`.
-pub fn run_counterfactual_rollout(
-    replay: &LoadedReplay,
-    start_frame_idx: usize,
+struct LegParams<'a> {
+    start_pos: [f32; 3],
+    start_vel: [f32; 3],
+    start_yaw: f32,
+    start_pitch: f32,
+    start_grounded: bool,
+    stop: [f32; 3],
+    extracting: bool,
+    phase_name: &'a str,
+    tile_id: &'a str,
+    world_version: u32,
+    route_version: u32,
+    base_ts_ms: u64,
+    time_offset_ms: u64,
     max_duration_s: f32,
-) -> Result<CounterfactualRollout, String> {
-    let start_frame = replay.frames.get(start_frame_idx).ok_or_else(|| {
-        format!(
-            "start_frame_idx {start_frame_idx} out of range (frames={})",
-            replay.frames.len()
-        )
-    })?;
-    let world = replay
-        .worlds
-        .get(start_frame.world_version as usize)
-        .or_else(|| replay.worlds.first())
-        .ok_or_else(|| "replay has no world snapshot".to_owned())?;
+    route_pts: Vec<[f32; 3]>,
+    route_jumps: Vec<bool>,
+}
 
-    let nav = Nav::from_snap(world.nav.clone());
-    let geom = world.collision.clone().map(Geometry::from_snap_simulation);
+struct LegOutcome {
+    frames: Vec<DecisionFrame>,
+    reached: bool,
+    stuck_s: f32,
+    slow_s: f32,
+    max_stuck_ep_s: f32,
+    cam_accel_max: f32,
+    dist_m: f32,
+    end_t_ms: u64,
+}
 
-    let route_snap = replay
-        .routes
-        .get(start_frame.route_version as usize)
-        .filter(|r| !r.pts.is_empty());
-    let mut route_pts = route_snap
-        .map(|r| r.pts.clone())
-        .unwrap_or_else(|| world.route_pts.clone());
-    let mut route_jumps = route_snap
-        .map(|r| r.jumps.clone())
-        .unwrap_or_else(|| world.route_jumps.clone());
-    let stop = route_snap
-        .and_then(|r| r.stop)
-        .or(world.stop)
-        .or_else(|| route_pts.last().copied())
-        .unwrap_or(start_frame.player);
-
-    let phys = PhysicsModel::default();
-    let tp = TuneParams::default();
+#[allow(clippy::too_many_arguments)]
+fn simulate_leg(
+    nav: &Nav,
+    geom: Option<&Geometry>,
+    dyn_obs: &[crate::geometry::DynamicObstacle],
+    barriers: &[walk_core::InteractiveBarrier],
+    tp: TuneParams,
+    phys: PhysicsModel,
+    mut p: LegParams<'_>,
+) -> LegOutcome {
     let mut eng = WalkEngine::new();
+    eng.physics = phys;
     let mut cam = CameraArbiter::default();
-    if let Some(gt) = nav.locate(stop) {
-        let ff = LocalFlowField::build(&nav, gt, stop, None, 35.0, None, &[], 0.0);
+    if let Some(gt) = nav.locate(p.stop) {
+        let ff = LocalFlowField::build(nav, gt, p.stop, None, 35.0, None, &[], 0.0);
         eng.set_flow_field(Some(std::sync::Arc::new(ff)));
     }
 
-    let dyn_obs = if !start_frame.dynamic_obstacles.is_empty() {
-        &start_frame.dynamic_obstacles[..]
-    } else {
-        &world.dynamic_obstacles[..]
-    };
-    let barrier_fallback: Vec<_> = start_frame.active_barrier.into_iter().collect();
-    let barriers = if !world.interactive_barriers.is_empty() {
-        &world.interactive_barriers[..]
-    } else {
-        &barrier_fallback[..]
-    };
-
-    let mut pos = start_frame.player;
-    let mut vel = start_frame.vel;
-    let mut yaw = start_frame.yaw;
-    let mut pitch = start_frame.pitch;
-    let mut grounded = start_frame.grounded;
+    let mut pos = p.start_pos;
+    let mut vel = p.start_vel;
+    let mut yaw = p.start_yaw;
+    let mut pitch = p.start_pitch;
+    let mut grounded = p.start_grounded;
     let mut roll_timer = 0.0f32;
     let mut prev_yaw_vel = 0.0f32;
     let mut avoid_zones: Vec<[f32; 3]> = Vec::new();
     let mut last_safe = pos;
-
-    let max_ticks = (max_duration_s.max(0.0) / SIM_DT).round() as u64;
-    let mut frames = Vec::with_capacity(max_ticks.min(4096) as usize);
+    let mut stuck_s = 0.0f32;
+    let mut slow_s = 0.0f32;
+    let mut cur_stuck_ep_s = 0.0f32;
+    let mut max_stuck_ep_s = 0.0f32;
+    let mut cam_accel_max = 0.0f32;
+    let mut dist_m = 0.0f32;
     let mut reached = false;
+
+    let max_ticks = (p.max_duration_s.max(0.0) / SIM_DT).round() as u64;
+    let mut frames = Vec::with_capacity(max_ticks.min(4096) as usize);
+    let mut end_t_ms = p.time_offset_ms;
 
     for tick in 0..max_ticks {
         let now_ms = tick * SIM_TICK_MS;
         let ground_y = nav.ground(pos[0], pos[2], pos[1]);
         if tick > 0 {
-            grounded = walk_core::is_grounded(geom.as_ref(), ground_y, pos, vel[1]);
+            grounded = walk_core::is_grounded(geom, ground_y, pos, vel[1]);
         }
         if grounded && nav.locate(pos).is_some() {
             last_safe = pos;
         } else if pos[1] < last_safe[1] - 8.0
             && ground_y.is_none()
-            && geom
-                .as_ref()
-                .is_none_or(|g| g.raycast(pos, [pos[0], pos[1] - 60.0, pos[2]]).is_none())
+            && geom.is_none_or(|g| g.raycast(pos, [pos[0], pos[1] - 60.0, pos[2]]).is_none())
         {
             pos = last_safe;
             vel = [0.0; 3];
@@ -338,15 +421,15 @@ pub fn run_counterfactual_rollout(
             vel,
             cam_forward: [yaw.sin(), yaw.cos()],
             grounded,
-            nav: Some(&nav),
-            geom: geom.as_ref(),
+            nav: Some(nav),
+            geom,
             clearance: None,
             dynamic_obstacles: dyn_obs,
             interactive_barriers: barriers,
-            route_pts: &route_pts,
-            route_jumps: &route_jumps,
-            stop,
-            extracting: true,
+            route_pts: &p.route_pts,
+            route_jumps: &p.route_jumps,
+            stop: p.stop,
+            extracting: p.extracting,
             parkour_on: true,
             sprint_on: true,
             aiming: false,
@@ -366,26 +449,16 @@ pub fn run_counterfactual_rollout(
             }
         }
         if ban.is_some() || out.replan {
-            if let (Some(st), Some(gt)) = (nav.locate_player(pos), nav.locate(stop)) {
+            if let (Some(st), Some(gt)) = (nav.locate_player(pos), nav.locate(p.stop)) {
                 let s = nav.search_avoiding_portal_ex(
-                    st,
-                    pos,
-                    &avoid_zones,
-                    2.6,
-                    250.0,
-                    None,
-                    None,
-                    None,
-                    Some((gt, stop)),
+                    st, pos, &avoid_zones, 2.6, 250.0, None, None, None, Some((gt, p.stop)),
                 );
-                if let Some((_, end_tri)) = nav.cost(&s, gt, stop) {
-                    let raw = nav.path_raw(&s, end_tri, stop);
-                    let opt = nav
-                        .optimize_path_avoiding(&raw, geom.as_ref(), None, &avoid_zones, 2.6)
-                        .0;
+                if let Some((_, end_tri)) = nav.cost(&s, gt, p.stop) {
+                    let raw = nav.path_raw(&s, end_tri, p.stop);
+                    let opt = nav.optimize_path_avoiding(&raw, geom, None, &avoid_zones, 2.6).0;
                     if opt.pts.len() >= 2 {
-                        route_pts = opt.pts;
-                        route_jumps = opt.jumps;
+                        p.route_pts = opt.pts;
+                        p.route_jumps = opt.jumps;
                         eng.reset_leg();
                     }
                 }
@@ -394,52 +467,55 @@ pub fn run_counterfactual_rollout(
 
         let target_yaw = out.look_dir[0].atan2(out.look_dir[2]);
         let mut dyaw = target_yaw - yaw;
-        while dyaw > std::f32::consts::PI {
-            dyaw -= std::f32::consts::TAU;
-        }
-        while dyaw < -std::f32::consts::PI {
-            dyaw += std::f32::consts::TAU;
-        }
+        while dyaw > std::f32::consts::PI { dyaw -= std::f32::consts::TAU; }
+        while dyaw < -std::f32::consts::PI { dyaw += std::f32::consts::TAU; }
         let target_pitch = out.look_dir[1].clamp(-0.99, 0.99).asin();
         let dpitch = target_pitch - pitch;
         let cs = cam.step(dyaw, dpitch, SIM_DT, now_ms, 1080.0, out.critical_camera);
         let yaw_vel = cs.dyaw_rad / SIM_DT;
         let cam_accel = (yaw_vel - prev_yaw_vel).abs() / SIM_DT;
+        cam_accel_max = cam_accel_max.max(cam_accel);
         prev_yaw_vel = yaw_vel;
         yaw += cs.dyaw_rad;
         pitch = (pitch + cs.dpitch_rad).clamp(-1.35, 1.35);
 
-        let camera_owner = if out.critical_camera {
-            "CriticalParkour"
+        let spd = vel[0].hypot(vel[2]);
+        if spd < 4.0 { slow_s += SIM_DT; }
+        if spd < 1.0 {
+            stuck_s += SIM_DT;
+            cur_stuck_ep_s += SIM_DT;
+            max_stuck_ep_s = max_stuck_ep_s.max(cur_stuck_ep_s);
         } else {
-            "Navigation"
-        };
+            cur_stuck_ep_s = 0.0;
+        }
+
+        let global_t_ms = p.time_offset_ms + now_ms;
+        end_t_ms = global_t_ms + SIM_TICK_MS;
         frames.push(DecisionFrame {
             idx: tick as u32,
-            t_ms: now_ms as u32,
-            ts_ms: start_frame.ts_ms.saturating_add(now_ms),
-            world_version: start_frame.world_version,
-            route_version: start_frame.route_version,
+            t_ms: global_t_ms as u32,
+            ts_ms: p.base_ts_ms.saturating_add(global_t_ms),
+            world_version: p.world_version,
+            route_version: p.route_version,
             player: pos,
             vel,
             eye: [pos[0], pos[1] + 1.5, pos[2]],
             yaw,
             pitch,
-            speed: vel[0].hypot(vel[2]),
+            speed: spd,
             grounded,
             keys: out.keys,
             action: out.action.to_owned(),
-            phase: start_frame.phase.clone(),
-            tile_id: start_frame.tile_id.clone(),
+            phase: p.phase_name.to_owned(),
+            tile_id: p.tile_id.to_owned(),
             maneuver_phase: out.maneuver_phase.to_owned(),
             candidates: out.candidates.clone(),
-            camera_owner: camera_owner.to_owned(),
+            camera_owner: if out.critical_camera { "CriticalParkour".into() } else { "Navigation".into() },
             camera_reason: out.action.to_owned(),
-            cam_vel: yaw_vel,
+            cam_vel: yaw_vel.abs(),
             cam_accel,
             active_barrier: barriers.first().copied(),
             arc_probes: out.arc_probes.clone(),
-            dynamic_obstacles: dyn_obs.to_vec(),
             stuck: out.deadend_attempts > 0 || out.backtracking,
             backtracking: out.backtracking,
             close_block: out.close_block,
@@ -447,7 +523,7 @@ pub fn run_counterfactual_rollout(
             arc_ok: out.arc_ok,
             bj_clear: out.bj_clear,
             roll_clear: out.roll_clear,
-            stop_dist: (stop[0] - pos[0]).hypot(stop[2] - pos[2]),
+            stop_dist: (p.stop[0] - pos[0]).hypot(p.stop[2] - pos[2]),
             goal_angle_deg: out.goal_angle_deg,
             leg_idx: out.leg_idx,
             bj_reject: out.bj_reject.to_owned(),
@@ -458,19 +534,352 @@ pub fn run_counterfactual_rollout(
             reached = true;
             break;
         }
+        if cur_stuck_ep_s >= GATE_MAX_STUCK_EP_S {
+            break;
+        }
 
         let mut body = SimBody { pos, vel, roll_timer, yaw, grounded };
-        pos = step_physics(&mut body, &out, &phys, &nav, geom.as_ref(), SIM_DT);
+        let next = step_physics(&mut body, &out, &phys, nav, geom, SIM_DT);
+        dist_m += (next[0] - pos[0]).hypot(next[2] - pos[2]);
+        pos = next;
         vel = body.vel;
         roll_timer = body.roll_timer;
     }
 
-    let duration_s = frames.last().map_or(0.0, |f| f.t_ms as f32 / 1000.0);
-    Ok(CounterfactualRollout {
-        start_frame_idx,
-        start_t_ms: start_frame.t_ms,
+    LegOutcome {
         frames,
         reached,
+        stuck_s,
+        slow_s,
+        max_stuck_ep_s,
+        cam_accel_max,
+        dist_m,
+        end_t_ms,
+    }
+}
+
+/// Запускает детерминированный **Counterfactual Rollout** от `replay.frames[start_frame_idx]`
+/// на 50 Гц (`dt = 0.02 с`) до `max_duration_s` или достижения цели (`out.arrived`).
+pub fn run_counterfactual_rollout(
+    replay: &LoadedReplay,
+    start_frame_idx: usize,
+    max_duration_s: f32,
+) -> Result<CounterfactualRollout, String> {
+    run_counterfactual_rollout_ex(
+        replay,
+        start_frame_idx,
+        max_duration_s,
+        RoutePlanMode::ReplanCurrent,
+        TuneParams::default(),
+        PhysicsModel::default(),
+    )
+}
+
+pub fn run_counterfactual_rollout_ex(
+    replay: &LoadedReplay,
+    start_frame_idx: usize,
+    max_duration_s: f32,
+    mode: RoutePlanMode,
+    tp: TuneParams,
+    phys: PhysicsModel,
+) -> Result<CounterfactualRollout, String> {
+    let start_frame = replay.frames.get(start_frame_idx).ok_or_else(|| {
+        format!("start_frame_idx {start_frame_idx} out of range (frames={})", replay.frames.len())
+    })?;
+    let world = replay
+        .worlds
+        .get(start_frame.world_version as usize)
+        .or_else(|| replay.worlds.first())
+        .ok_or_else(|| "replay has no world snapshot".to_owned())?;
+
+    let nav = Nav::from_snap(world.nav.clone());
+    let geom = world.collision.clone().map(Geometry::from_snap_simulation);
+    let route_snap = replay
+        .routes
+        .get(start_frame.route_version as usize)
+        .filter(|r| !r.pts.is_empty());
+    let rec_pts = route_snap.map(|r| r.pts.clone()).unwrap_or_else(|| world.route_pts.clone());
+    let rec_jumps = route_snap.map(|r| r.jumps.clone()).unwrap_or_else(|| world.route_jumps.clone());
+    let stop = route_snap
+        .and_then(|r| r.stop)
+        .or(world.stop)
+        .or_else(|| rec_pts.last().copied())
+        .unwrap_or(start_frame.player);
+
+    let (route_pts, route_jumps, clips) = if mode == RoutePlanMode::ReplanCurrent {
+        replan_route(&nav, geom.as_ref(), start_frame.player, stop).unwrap_or_else(|| {
+            let c = count_route_wall_clips(&rec_pts, &rec_jumps, geom.as_ref());
+            (rec_pts.clone(), rec_jumps.clone(), c)
+        })
+    } else {
+        let c = count_route_wall_clips(&rec_pts, &rec_jumps, geom.as_ref());
+        (rec_pts.clone(), rec_jumps.clone(), c)
+    };
+    let planned_route = RouteSnapshot {
+        version: 0,
+        generation: 1,
+        mode: mode.as_str().to_owned(),
+        rebuild_reason: format!("rollout_{}", mode.as_str()),
+        committed_prefix_len: route_pts.len(),
+        pts: route_pts.clone(),
+        jumps: route_jumps.clone(),
+        stop: Some(stop),
+    };
+    let dyn_obs = if !start_frame.dynamic_obstacles.is_empty() {
+        &start_frame.dynamic_obstacles[..]
+    } else {
+        &world.dynamic_obstacles[..]
+    };
+    let barrier_fallback: Vec<_> = start_frame.active_barrier.into_iter().collect();
+    let barriers = if !world.interactive_barriers.is_empty() {
+        &world.interactive_barriers[..]
+    } else {
+        &barrier_fallback[..]
+    };
+
+    let leg = simulate_leg(
+        &nav,
+        geom.as_ref(),
+        dyn_obs,
+        barriers,
+        tp,
+        phys,
+        LegParams {
+            start_pos: start_frame.player,
+            start_vel: start_frame.vel,
+            start_yaw: start_frame.yaw,
+            start_pitch: start_frame.pitch,
+            start_grounded: start_frame.grounded,
+            stop,
+            extracting: start_frame.phase.contains("Эвакуац") || start_frame.phase.contains("эвакуац"),
+            phase_name: &start_frame.phase,
+            tile_id: &start_frame.tile_id,
+            world_version: start_frame.world_version,
+            route_version: 0,
+            base_ts_ms: start_frame.ts_ms,
+            time_offset_ms: 0,
+            max_duration_s,
+            route_pts: route_pts.clone(),
+            route_jumps: route_jumps.clone(),
+        },
+    );
+
+    let duration_s = leg.frames.last().map_or(0.0, |f| f.t_ms as f32 / 1000.0);
+    let net_speed = if duration_s > 0.05 { leg.dist_m / duration_s } else { 0.0 };
+    let (gate_passed, gate_notes) =
+        check_optimization_gate(clips, leg.cam_accel_max, leg.reached, leg.max_stuck_ep_s);
+
+    Ok(CounterfactualRollout {
+        name: String::new(),
+        route_mode: mode.as_str().to_owned(),
+        start_frame_idx,
+        start_t_ms: start_frame.t_ms,
+        planned_routes: vec![planned_route],
+        frames: leg.frames,
+        reached: leg.reached,
         duration_s,
+        overhead_s: 0.0,
+        total_gameplay_s: duration_s,
+        recorded_gameplay_s: replay.meta.duration_s,
+        route_length_m: polyline_length_m(&route_pts),
+        recorded_route_length_m: polyline_length_m(&rec_pts),
+        route_jumps: route_jumps.iter().filter(|&&j| j).count(),
+        recorded_route_jumps: rec_jumps.iter().filter(|&&j| j).count(),
+        wall_clips: clips,
+        stuck_s: leg.stuck_s,
+        slow_s: leg.slow_s,
+        cam_accel_max: leg.cam_accel_max,
+        net_speed,
+        gate_passed,
+        gate_notes,
+    })
+}
+
+/// Сквозной многофазный **Mission Benchmark Rollout** (ADR-0010):
+/// симулирует `Start → Capture` (+ записанный оверхед кнелинга/боя) → `Extraction`
+/// поверх финальной геометрии **Run Replay** и проверяет Optimization Gate.
+pub fn run_mission_benchmark_rollout(
+    replay: &LoadedReplay,
+    mode: RoutePlanMode,
+    tp: TuneParams,
+    phys: PhysicsModel,
+) -> Result<CounterfactualRollout, String> {
+    if replay.frames.is_empty() {
+        return Err("replay has 0 frames".into());
+    }
+    let world = replay
+        .worlds
+        .last()
+        .ok_or_else(|| "replay has no world snapshot".to_owned())?;
+    let nav = Nav::from_snap(world.nav.clone());
+    let geom = world.collision.clone().map(Geometry::from_snap_simulation);
+
+    let capture_idx = replay
+        .frames
+        .iter()
+        .position(|f| f.phase.contains("захватить") || f.action.contains("Захват [X]"));
+    let extract_start_idx = replay
+        .frames
+        .iter()
+        .position(|f| f.phase.contains("эвакуац") || f.phase.contains("Эвакуац"));
+
+    let mut overhead_s = 0.0f32;
+    let legs: Vec<([f32; 3], [f32; 3], bool, &str, Option<&RouteSnapshot>)> =
+        if let (Some(ci), Some(ei)) = (capture_idx, extract_start_idx) {
+            if ci > 5 && ei > ci && ei + 5 < replay.frames.len() {
+                let kneel_ms = replay.frames[ei].t_ms.saturating_sub(replay.frames[ci].t_ms);
+                let aim_ms: u32 = replay.frames[..ci]
+                    .windows(2)
+                    .filter(|w| w[0].aiming)
+                    .map(|w| w[1].t_ms.saturating_sub(w[0].t_ms))
+                    .sum();
+                overhead_s = ((kneel_ms + aim_ms) as f32 / 1000.0).clamp(4.0, 18.0);
+                let start_pos = replay.frames[0].player;
+                let cap_pos = replay.frames[ci].player;
+                let ext_pos = replay.frames.last().unwrap().player;
+                let r1 = replay.routes.get(replay.frames[0].route_version as usize);
+                let r2 = replay.routes.get(replay.frames[ei].route_version as usize);
+                vec![
+                    (start_pos, cap_pos, false, "Захват: цель", r1),
+                    (cap_pos, ext_pos, true, "Захват: эвакуация", r2),
+                ]
+            } else {
+                let s = replay.frames[0].player;
+                let g = replay.frames.last().unwrap().player;
+                let r0 = replay.routes.get(replay.frames[0].route_version as usize);
+                vec![(s, g, true, replay.frames[0].phase.as_str(), r0)]
+            }
+        } else {
+            let s = replay.frames[0].player;
+            let g = replay
+                .routes
+                .first()
+                .and_then(|r| r.stop)
+                .or(world.stop)
+                .unwrap_or_else(|| replay.frames.last().unwrap().player);
+            let r0 = replay.routes.get(replay.frames[0].route_version as usize);
+            vec![(s, g, true, replay.frames[0].phase.as_str(), r0)]
+        };
+
+    let mut all_frames = Vec::new();
+    let mut planned_routes = Vec::new();
+    let mut total_route_len = 0.0f32;
+    let mut total_rec_len = 0.0f32;
+    let mut total_jumps = 0usize;
+    let mut total_rec_jumps = 0usize;
+    let mut total_clips = 0usize;
+    let mut total_stuck_s = 0.0f32;
+    let mut total_slow_s = 0.0f32;
+    let mut max_stuck_ep_s = 0.0f32;
+    let mut cam_accel_max = 0.0f32;
+    let mut total_dist_m = 0.0f32;
+    let mut all_reached = true;
+    let mut time_offset_ms = 0u64;
+    let base_ts = replay.frames[0].ts_ms;
+    let world_ver = replay.worlds.len().saturating_sub(1) as u32;
+
+    for (leg_i, &(leg_start, leg_goal, extracting, phase_name, rec_route)) in legs.iter().enumerate() {
+        let rec_pts = rec_route.map(|r| r.pts.clone()).unwrap_or_else(|| vec![leg_start, leg_goal]);
+        let rec_jumps = rec_route.map(|r| r.jumps.clone()).unwrap_or_else(|| vec![false]);
+        total_rec_len += polyline_length_m(&rec_pts);
+        total_rec_jumps += rec_jumps.iter().filter(|&&j| j).count();
+
+        let (route_pts, route_jumps, leg_clips) = if mode == RoutePlanMode::ReplanCurrent {
+            replan_route(&nav, geom.as_ref(), leg_start, leg_goal).unwrap_or_else(|| {
+                let c = count_route_wall_clips(&rec_pts, &rec_jumps, geom.as_ref());
+                (rec_pts.clone(), rec_jumps.clone(), c)
+            })
+        } else {
+            let c = count_route_wall_clips(&rec_pts, &rec_jumps, geom.as_ref());
+            (rec_pts.clone(), rec_jumps.clone(), c)
+        };
+        total_clips += leg_clips;
+        total_route_len += polyline_length_m(&route_pts);
+        total_jumps += route_jumps.iter().filter(|&&j| j).count();
+        planned_routes.push(RouteSnapshot {
+            version: leg_i as u32,
+            generation: (leg_i + 1) as u64,
+            mode: mode.as_str().to_owned(),
+            rebuild_reason: format!("{}:{phase_name}", mode.as_str()),
+            committed_prefix_len: route_pts.len(),
+            pts: route_pts.clone(),
+            jumps: route_jumps.clone(),
+            stop: Some(leg_goal),
+        });
+
+        let yaw0 = (leg_goal[0] - leg_start[0]).atan2(leg_goal[2] - leg_start[2]);
+        let outcome = simulate_leg(
+            &nav,
+            geom.as_ref(),
+            &world.dynamic_obstacles,
+            &world.interactive_barriers,
+            tp,
+            phys,
+            LegParams {
+                start_pos: leg_start,
+                start_vel: [0.0; 3],
+                start_yaw: yaw0,
+                start_pitch: 0.0,
+                start_grounded: true,
+                stop: leg_goal,
+                extracting,
+                phase_name,
+                tile_id: "",
+                world_version: world_ver,
+                route_version: leg_i as u32,
+                base_ts_ms: base_ts,
+                time_offset_ms,
+                max_duration_s: 180.0,
+                route_pts,
+                route_jumps,
+            },
+        );
+        if !outcome.reached {
+            all_reached = false;
+        }
+        total_stuck_s += outcome.stuck_s;
+        total_slow_s += outcome.slow_s;
+        max_stuck_ep_s = max_stuck_ep_s.max(outcome.max_stuck_ep_s);
+        cam_accel_max = cam_accel_max.max(outcome.cam_accel_max);
+        total_dist_m += outcome.dist_m;
+        time_offset_ms = outcome.end_t_ms;
+        for mut fr in outcome.frames {
+            fr.idx = all_frames.len() as u32;
+            all_frames.push(fr);
+        }
+        if leg_i == 0 && legs.len() > 1 {
+            time_offset_ms += (overhead_s * 1000.0).round() as u64;
+        }
+    }
+
+    let move_s = all_frames.len() as f32 * SIM_DT;
+    let total_gameplay_s = move_s + overhead_s;
+    let net_speed = if move_s > 0.05 { total_dist_m / move_s } else { 0.0 };
+    let (gate_passed, gate_notes) =
+        check_optimization_gate(total_clips, cam_accel_max, all_reached, max_stuck_ep_s);
+
+    Ok(CounterfactualRollout {
+        name: String::new(),
+        route_mode: mode.as_str().to_owned(),
+        start_frame_idx: 0,
+        start_t_ms: 0,
+        planned_routes,
+        frames: all_frames,
+        reached: all_reached,
+        duration_s: move_s,
+        overhead_s,
+        total_gameplay_s,
+        recorded_gameplay_s: replay.meta.duration_s,
+        route_length_m: total_route_len,
+        recorded_route_length_m: total_rec_len,
+        route_jumps: total_jumps,
+        recorded_route_jumps: total_rec_jumps,
+        wall_clips: total_clips,
+        stuck_s: total_stuck_s,
+        slow_s: total_slow_s,
+        cam_accel_max,
+        net_speed,
+        gate_passed,
+        gate_notes,
     })
 }

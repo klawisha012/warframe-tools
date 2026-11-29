@@ -550,14 +550,23 @@ pub fn append_rollout_ghost(
     let Some(r) = rollout else {
         return;
     };
-    let ghost_col = [0.35, 0.72, 1.0, 0.88];
+    // Перестроенные маршруты симуляции (ярко-голубые, чуть выше записанного маршрута)
+    let sim_route_col = [0.15, 0.92, 1.0, 0.92];
+    for pr in &r.planned_routes {
+        for w in pr.pts.windows(2) {
+            let a = [w[0][0], w[0][1] + 0.34, w[0][2]];
+            let b = [w[1][0], w[1][1] + 0.34, w[1][2]];
+            push_line(lines, a, b, sim_route_col);
+        }
+    }
+    let ghost_col = [0.95, 0.35, 0.90, 0.90];
     for w in r.frames.windows(2) {
-        let a = [w[0].player[0], w[0].player[1] + 0.20, w[0].player[2]];
-        let b = [w[1].player[0], w[1].player[1] + 0.20, w[1].player[2]];
+        let a = [w[0].player[0], w[0].player[1] + 0.22, w[0].player[2]];
+        let b = [w[1].player[0], w[1].player[1] + 0.22, w[1].player[2]];
         push_line(lines, a, b, ghost_col);
     }
     if let Some(gf) = ghost_frame {
-        append_capsule_wireframe(lines, gf.player, 0.38, 1.80, [0.45, 0.82, 1.0, 0.95]);
+        append_capsule_wireframe(lines, gf.player, 0.38, 1.80, [0.95, 0.45, 0.95, 0.95]);
     }
 }
 
