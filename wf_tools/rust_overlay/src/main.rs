@@ -252,11 +252,162 @@ fn height_color(y: f32, y_min: f32, span: f32) -> Color32 {
     Color32::from_rgb(lerp(0), lerp(1), lerp(2))
 }
 
+const HUD_MAX_SEGMENTS: usize = 12_000;
+
+#[derive(Clone, Copy, Debug)]
+struct HudSegment {
+    a: [f32; 2],
+    b: [f32; 2],
+    color: Color32,
+    width: f32,
+}
+
+#[inline]
+fn hud_layer_visible(layer: wf_nav::level_render::LayerKind, vis: &replay::LayerVisibility) -> bool {
+    use wf_nav::level_render::LayerKind;
+    match layer {
+        LayerKind::StaticCollision => vis.static_collision,
+        LayerKind::SightGeometry => vis.sight_geometry,
+        LayerKind::VisualStatic => vis.visual_static,
+        LayerKind::HeightField => vis.heightfield,
+        LayerKind::NavMesh => vis.navmesh,
+        LayerKind::DynamicObstacle => vis.dynamic_obstacles,
+        LayerKind::ClearanceField => vis.clearance_field,
+    }
+}
+
+#[inline]
+fn hud_layer_style(layer: wf_nav::level_render::LayerKind) -> (Color32, f32) {
+    use wf_nav::level_render::LayerKind;
+    // Strictly non-black RGB values so Win32 LWA_COLORKEY never punches holes in lines.
+    match layer {
+        LayerKind::StaticCollision => (Color32::from_rgb(130, 190, 235), 1.2),
+        LayerKind::SightGeometry => (Color32::from_rgb(245, 200, 95), 1.0),
+        LayerKind::VisualStatic => (Color32::from_rgb(135, 145, 165), 0.9),
+        LayerKind::HeightField => (Color32::from_rgb(120, 215, 165), 1.1),
+        LayerKind::NavMesh => (Color32::from_rgb(70, 230, 130), 1.5),
+        LayerKind::DynamicObstacle => (Color32::from_rgb(255, 115, 70), 1.8),
+        LayerKind::ClearanceField => (Color32::from_rgb(230, 90, 220), 1.0),
+    }
+}
+
+#[inline]
+fn hud_dist_sq(p: [f32; 3], q: [f32; 3]) -> f32 {
+    let (dx, dy, dz) = (p[0] - q[0], p[1] - q[1], p[2] - q[2]);
+    dx * dx + dy * dy + dz * dz
+}
+
+fn collect_hud_screen_segments(
+    level: &wf_nav::level_render::LevelGeometry,
+    vp: &[f32; 16],
+    screen_w: f32,
+    screen_h: f32,
+    player: [f32; 3],
+    radius: f32,
+    vis: &replay::LayerVisibility,
+) -> Vec<HudSegment> {
+    if !(screen_w > 0.0 && screen_h > 0.0 && radius > 0.0) {
+        return Vec::new();
+    }
+    let r2 = radius * radius;
+    let mut ranked: Vec<(f32, HudSegment)> = Vec::new();
+
+    let mut push_seg = |a: [f32; 3], b: [f32; 3], layer: wf_nav::level_render::LayerKind| {
+        let mid = [0.5 * (a[0] + b[0]), 0.5 * (a[1] + b[1]), 0.5 * (a[2] + b[2])];
+        let d2 = hud_dist_sq(mid, player).min(hud_dist_sq(a, player)).min(hud_dist_sq(b, player));
+        if d2 > r2 {
+            return;
+        }
+        if let Some((p0, p1)) = wf_nav::level_render::project_clip_segment(vp, a, b) {
+            let sa = [p0[0] * screen_w, p0[1] * screen_h];
+            let sb = [p1[0] * screen_w, p1[1] * screen_h];
+            if sa[0].is_finite() && sa[1].is_finite() && sb[0].is_finite() && sb[1].is_finite() {
+                let (color, width) = hud_layer_style(layer);
+                ranked.push((d2, HudSegment { a: sa, b: sb, color, width }));
+            }
+        }
+    };
+
+    for e in &level.edges {
+        if hud_layer_visible(e.layer, vis) {
+            push_seg(e.a, e.b, e.layer);
+        }
+    }
+    if vis.navmesh {
+        for c in &level.nav_contours {
+            push_seg(c.a, c.b, wf_nav::level_render::LayerKind::NavMesh);
+        }
+    }
+
+    if ranked.len() > HUD_MAX_SEGMENTS {
+        ranked.select_nth_unstable_by(HUD_MAX_SEGMENTS, |x, y| x.0.total_cmp(&y.0));
+        ranked.truncate(HUD_MAX_SEGMENTS);
+    }
+    ranked.into_iter().map(|(_, s)| s).collect()
+}
+
+#[derive(Default)]
+struct HudLevelCache {
+    collision: Option<Arc<geometry::Geometry>>,
+    sight: Option<Arc<geometry::Geometry>>,
+    visual: Option<Arc<geometry::GeometrySnap>>,
+    nav: Option<Arc<nav::Nav>>,
+    level: Arc<wf_nav::level_render::LevelGeometry>,
+}
+
+impl HudLevelCache {
+    fn clear(&mut self) {
+        if self.collision.is_some() || self.sight.is_some() || self.visual.is_some() || self.nav.is_some() {
+            *self = Self::default();
+        }
+    }
+
+    fn arc_eq<T>(a: &Option<Arc<T>>, b: &Option<Arc<T>>) -> bool {
+        match (a, b) {
+            (Some(x), Some(y)) => Arc::ptr_eq(x, y),
+            (None, None) => true,
+            _ => false,
+        }
+    }
+
+    fn get_or_rebuild(&mut self) -> Arc<wf_nav::level_render::LevelGeometry> {
+        let collision = router::COLLISION.read().unwrap().clone();
+        let sight = router::GEOM.read().unwrap().clone();
+        let visual = router::VISUAL_STATIC.read().unwrap().clone();
+        let nav = router::NAV.read().unwrap().clone();
+        if Self::arc_eq(&self.collision, &collision)
+            && Self::arc_eq(&self.sight, &sight)
+            && Self::arc_eq(&self.visual, &visual)
+            && Self::arc_eq(&self.nav, &nav)
+        {
+            return self.level.clone();
+        }
+        let col_snap = collision.as_deref().map(|g| g.export_snap());
+        let sight_snap = sight.as_deref().map(|g| g.export_snap());
+        let nav_snap = nav.as_deref().map(|n| n.export_snap());
+        let built = wf_nav::level_render::LevelGeometry::build(
+            col_snap.as_ref(),
+            sight_snap.as_ref(),
+            visual.as_deref(),
+            nav_snap.as_ref(),
+            &[],
+        );
+        self.collision = collision;
+        self.sight = sight;
+        self.visual = visual;
+        self.nav = nav;
+        self.level = Arc::new(built);
+        self.level.clone()
+    }
+}
+
 struct App {
     shared: Arc<RwLock<Shared>>, exact: HashSet<String>, hierarchy: HashSet<String>,
     categories: HashSet<String>,
     rarity: [bool; 4], query: String, hierarchy_mode: bool, hide_service: bool, radar: bool, tab: Tab,
     presets: Vec<presets::Preset>, preset_name: String, preset_status: String,
+    hud_geom: bool, hud_radius: f32, hud_layers: replay::LayerVisibility,
+    hud_cache: Arc<std::sync::Mutex<HudLevelCache>>,
 }
 
 impl App {
@@ -281,7 +432,9 @@ impl App {
             ["caches", "containers", "safes", "scan", "syndicate", "pickups", "interaction", "enemies"].map(String::from).into() } else { HashSet::new() };
         Self { shared, exact: HashSet::new(), hierarchy, categories,
                rarity: [true; 4], query: String::new(), hierarchy_mode: true, hide_service: true, radar: true, tab: Tab::Draw,
-               presets: presets::load(), preset_name: String::new(), preset_status: String::new() }
+               presets: presets::load(), preset_name: String::new(), preset_status: String::new(),
+               hud_geom: false, hud_radius: 50.0, hud_layers: replay::LayerVisibility::default(),
+               hud_cache: Arc::new(std::sync::Mutex::new(HudLevelCache::default())) }
     }
 }
 
@@ -292,6 +445,25 @@ impl App {
     /// Отрисовка меток: какие объекты выбраны (выбор общий с маршрутом).
     fn draw_tab(&mut self, ui: &mut egui::Ui, snapshot: Option<&Snapshot>) {
         ui.label("≈ — приблизительное название. Выбранные объекты рисуются метками и входят в маршрут. Сверху ближайшие.");
+        if ui.checkbox(&mut self.hud_geom, "3D геометрия уровня (HUD)").changed() {
+            router::LIVE_HUD_GEOM_ENABLED.store(self.hud_geom, std::sync::atomic::Ordering::Relaxed);
+        }
+        if self.hud_geom {
+            ui.indent("hud_geom_opts", |ui| {
+                ui.horizontal(|ui| {
+                    ui.label("Радиус:");
+                    ui.add(egui::Slider::new(&mut self.hud_radius, 10.0..=150.0).suffix(" м"));
+                });
+                ui.horizontal_wrapped(|ui| {
+                    ui.checkbox(&mut self.hud_layers.static_collision, "Collision");
+                    ui.checkbox(&mut self.hud_layers.sight_geometry, "Sight");
+                    ui.checkbox(&mut self.hud_layers.visual_static, "Visual");
+                    ui.checkbox(&mut self.hud_layers.heightfield, "HeightField");
+                    ui.checkbox(&mut self.hud_layers.navmesh, "NavMesh");
+                    ui.checkbox(&mut self.hud_layers.dynamic_obstacles, "Dynamic");
+                });
+            });
+        }
         self.presets_row(ui);
         ui.label("Категории:");
         ui.horizontal_wrapped(|ui| {
@@ -566,6 +738,10 @@ impl eframe::App for App {
         let (snapshot, error) = { let s = self.shared.read().unwrap(); (s.snapshot.clone(), s.error.clone()) };
         if let Some(r) = dev_api::RADAR_CMD.lock().unwrap().take() { self.radar = r; }
         router::RADAR_ON.store(self.radar, std::sync::atomic::Ordering::Relaxed);
+        router::LIVE_HUD_GEOM_ENABLED.store(self.hud_geom, std::sync::atomic::Ordering::Relaxed);
+        if !self.hud_geom {
+            if let Ok(mut cache) = self.hud_cache.lock() { cache.clear(); }
+        }
         *router::SELECTION.lock().unwrap() = Some(router::Selection { exact: self.exact.clone(), hierarchy: self.hierarchy.clone(),
             categories: self.categories.clone(), rarity: self.rarity });
         egui::CentralPanel::default().show(ctx, |ui| {
@@ -600,6 +776,8 @@ impl eframe::App for App {
                 .with_inner_size(Vec2::new(snap.rect[2] as f32 / scale, snap.rect[3] as f32 / scale));
             let exact = self.exact.clone(); let hierarchy = self.hierarchy.clone(); let rarities = self.rarity;
             let categories = self.categories.clone(); let shared = self.shared.clone();
+            let hud_geom = self.hud_geom; let hud_radius = self.hud_radius; let hud_layers = self.hud_layers;
+            let hud_cache = self.hud_cache.clone();
             ctx.show_viewport_deferred(viewport_id, builder, move |ctx, _| {
                 let painter = ctx.layer_painter(egui::LayerId::background());
                 let rect = ctx.screen_rect();
@@ -608,6 +786,33 @@ impl eframe::App for App {
                 if snap.hidden || snap.updated.elapsed() > Duration::from_secs(3) { return; }
                 // Проекция на каждом кадре: позиции из снимка (20 Гц) × свежая матрица камеры (LIVE).
                 let matrix = LIVE.read().unwrap().unwrap_or(snap.matrix);
+                if hud_geom {
+                    let player = LIVE_PLAYER.read().unwrap().unwrap_or(snap.player);
+                    let level = hud_cache.lock().unwrap().get_or_rebuild();
+                    let paint_segs = |segs: Vec<HudSegment>| {
+                        for s in segs {
+                            painter.line_segment(
+                                [
+                                    Pos2::new(rect.left() + s.a[0], rect.top() + s.a[1]),
+                                    Pos2::new(rect.left() + s.b[0], rect.top() + s.b[1]),
+                                ],
+                                Stroke::new(s.width, s.color),
+                            );
+                        }
+                    };
+                    paint_segs(collect_hud_screen_segments(
+                        &level, &matrix, rect.width(), rect.height(), player, hud_radius, &hud_layers,
+                    ));
+                    if hud_layers.dynamic_obstacles {
+                        let dynamics = router::DYNAMIC_OBSTACLES.read().unwrap().clone();
+                        if !dynamics.is_empty() {
+                            let dyn_level = wf_nav::level_render::LevelGeometry::build(None, None, None, None, &dynamics);
+                            paint_segs(collect_hud_screen_segments(
+                                &dyn_level, &matrix, rect.width(), rect.height(), player, hud_radius, &hud_layers,
+                            ));
+                        }
+                    }
+                }
                 let pts: Vec<LuaObj> = snap.objects.iter()
                     .filter(|o| is_selected(o, &exact, &hierarchy, &categories, &rarities))
                     .filter_map(|o| project(&matrix, &o.pos).map(|[x, y]| LuaObj {
@@ -697,5 +902,114 @@ mod tests {
         assert!(high.r() > high.g() && high.r() > high.b(), "самый верх должен быть красным: {high:?}");
         assert_ne!(low, mid);
         assert_ne!(mid, high);
+    }
+
+    fn test_perspective_vp() -> [f32; 16] {
+        // 90° FOV looking along +Z from origin: clip = [x, y, z, z].
+        [
+            1.0, 0.0, 0.0, 0.0,
+            0.0, 1.0, 0.0, 0.0,
+            0.0, 0.0, 1.0, 1.0,
+            0.0, 0.0, 0.0, 0.0,
+        ]
+    }
+
+    #[test]
+    fn hud_segments_filter_by_radius_and_layer_toggles_and_stay_non_black() {
+        use wf_nav::level_render::{FeatureEdge, LayerKind, LevelGeometry, NavContour};
+        let edge = |a, b, layer| FeatureEdge {
+            a,
+            b,
+            layer,
+            shape_idx: 0,
+            y_min: a[1].min(b[1]),
+            y_max: a[1].max(b[1]),
+        };
+        let level = LevelGeometry {
+            edges: vec![
+                edge([-1.0, 0.0, 10.0], [1.0, 0.0, 10.0], LayerKind::StaticCollision),
+                edge([-1.0, 0.0, 80.0], [1.0, 0.0, 80.0], LayerKind::StaticCollision), // outside 30m radius
+                edge([-1.0, 1.0, 12.0], [1.0, 1.0, 12.0], LayerKind::SightGeometry),
+                edge([-1.0, 2.0, 14.0], [1.0, 2.0, 14.0], LayerKind::VisualStatic),
+                edge([-1.0, -1.0, 15.0], [1.0, -1.0, 15.0], LayerKind::HeightField),
+                edge([-1.0, -2.0, 16.0], [1.0, -2.0, 16.0], LayerKind::DynamicObstacle),
+            ],
+            nav_contours: vec![NavContour {
+                a: [-1.0, -0.5, 11.0],
+                b: [1.0, -0.5, 11.0],
+                y_avg: -0.5,
+            }],
+            ..Default::default()
+        };
+        let vp = test_perspective_vp();
+        let all = replay::LayerVisibility {
+            static_collision: true,
+            sight_geometry: true,
+            visual_static: true,
+            heightfield: true,
+            navmesh: true,
+            dynamic_obstacles: true,
+            clearance_field: false,
+            clipping_overlay: false,
+        };
+        let segs = collect_hud_screen_segments(&level, &vp, 1920.0, 1080.0, [0.0, 0.0, 0.0], 30.0, &all);
+        assert_eq!(segs.len(), 6, "5 near edges + 1 nav contour; far 80m edge must be filtered out");
+        for s in &segs {
+            assert!(s.a[0].is_finite() && s.a[1].is_finite() && s.b[0].is_finite() && s.b[1].is_finite());
+            assert!(s.a[0] >= -1e-2 && s.a[0] <= 1920.01 && s.a[1] >= -1e-2 && s.a[1] <= 1080.01);
+            assert!(s.b[0] >= -1e-2 && s.b[0] <= 1920.01 && s.b[1] >= -1e-2 && s.b[1] <= 1080.01);
+            assert_ne!(s.color, Color32::BLACK, "LWA_COLORKEY requires strictly non-black line colors");
+            assert!(s.width > 0.0);
+        }
+
+        // Disabling each layer independently removes exactly its segment.
+        let mut only_nav = replay::LayerVisibility {
+            static_collision: false,
+            sight_geometry: false,
+            visual_static: false,
+            heightfield: false,
+            navmesh: true,
+            dynamic_obstacles: false,
+            clearance_field: false,
+            clipping_overlay: false,
+        };
+        assert_eq!(collect_hud_screen_segments(&level, &vp, 1920.0, 1080.0, [0.0; 3], 30.0, &only_nav).len(), 1);
+        only_nav.navmesh = false;
+        assert!(collect_hud_screen_segments(&level, &vp, 1920.0, 1080.0, [0.0; 3], 30.0, &only_nav).is_empty());
+    }
+
+    #[test]
+    fn hud_segments_clip_frustum_and_cap_nearest_segments() {
+        use wf_nav::level_render::{FeatureEdge, LayerKind, LevelGeometry};
+        let vp = test_perspective_vp();
+        let vis = replay::LayerVisibility::default();
+        let level = LevelGeometry {
+            edges: vec![
+                // Completely behind camera -> culled.
+                FeatureEdge { a: [0.0, 0.0, -10.0], b: [1.0, 0.0, -2.0], layer: LayerKind::StaticCollision, shape_idx: 0, y_min: 0.0, y_max: 0.0 },
+                // Crosses near plane -> clipped to finite in-bounds screen segment.
+                FeatureEdge { a: [0.0, 0.0, -5.0], b: [2.0, 1.0, 10.0], layer: LayerKind::StaticCollision, shape_idx: 0, y_min: 0.0, y_max: 1.0 },
+            ],
+            ..Default::default()
+        };
+        let segs = collect_hud_screen_segments(&level, &vp, 1280.0, 720.0, [0.0; 3], 50.0, &vis);
+        assert_eq!(segs.len(), 1, "behind-camera edge culled, near-plane crossing edge clipped");
+        assert!(segs[0].a[0].is_finite() && segs[0].b[0].is_finite());
+
+        // Cap test: more than HUD_MAX_SEGMENTS visible edges are capped cleanly.
+        let mut dense = LevelGeometry::default();
+        for i in 0..(HUD_MAX_SEGMENTS + 300) {
+            let z = 5.0 + (i % 20) as f32;
+            dense.edges.push(FeatureEdge {
+                a: [-0.5, 0.0, z],
+                b: [0.5, 0.0, z],
+                layer: LayerKind::StaticCollision,
+                shape_idx: 0,
+                y_min: 0.0,
+                y_max: 0.0,
+            });
+        }
+        let capped = collect_hud_screen_segments(&dense, &vp, 1280.0, 720.0, [0.0; 3], 50.0, &vis);
+        assert_eq!(capped.len(), HUD_MAX_SEGMENTS);
     }
 }
