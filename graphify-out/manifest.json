@@ -666,9 +666,9 @@
     "semantic_hash": ""
   },
   "wf_tools/rust_overlay/src/walk_core.rs": {
-    "mtime": 1795972861.1778183,
-    "seen": 1795972872.6878302,
-    "ast_hash": "4cd17da472a8dbd6958a4f92d7774aeb",
+    "mtime": 1795973466.0821111,
+    "seen": 1795973470.2638981,
+    "ast_hash": "d161e7ab79d360f0ea357c2a6ea0f635",
     "semantic_hash": ""
   },
   "wf_tools/syndicate_tokens_41792.json": {

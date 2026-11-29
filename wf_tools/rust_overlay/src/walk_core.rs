@@ -1375,8 +1375,13 @@ impl WalkEngine {
             return false;
         }
         let now = inp.now_ms;
+        let speed = inp.vel[0].hypot(inp.vel[2]);
         let step = self.rec.step as usize;
-        if step < LADDER_STEP_MS.len() && now.saturating_sub(self.rec.cycle_ms) >= LADDER_STEP_MS[step] {
+        let elapsed = now.saturating_sub(self.rec.cycle_ms);
+        // Не входим на ступень 1 на полном ходу (приземление после BJ/GlideRoll на 15–27 м/с), пока скорость не упадёт < 4.5 м/с
+        // (или нет прогресса дольше 2.4 с — защита от бега по кругу).
+        let can_enter = step > 0 || speed < 4.5 || elapsed >= 2400;
+        if step < LADDER_STEP_MS.len() && elapsed >= LADDER_STEP_MS[step] && can_enter {
             self.rec.step += 1;
             match self.rec.step {
                 1 => {
@@ -1417,7 +1422,6 @@ impl WalkEngine {
                 }
             }
         }
-        let speed = inp.vel[0].hypot(inp.vel[2]);
         let p = inp.player;
         match (self.rec.step, self.rec.escape) {
             (2, Some(Escape::Bj { look, fired })) => {

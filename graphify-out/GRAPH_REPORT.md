@@ -1,7 +1,7 @@
 # Graph Report - warframe-tools  (2026-11-29)
 
 ## Corpus Check
-- 157 files · ~202,997 words
+- 157 files · ~203,052 words
 - Verdict: corpus is large enough that graph structure adds value.
 
 ## Summary
@@ -10,7 +10,7 @@
 - Token cost: 0 input · 0 output
 
 ## Graph Freshness
-- Built from commit: `15279810`
+- Built from commit: `e850e8ce`
 - Run `git rev-parse HEAD` and compare to check if the graph is stale.
 - Run `graphify update .` after code changes (no API cost).
 
@@ -40,11 +40,11 @@
 - theta_star.rs
 - Two-Stage Maneuver Planner, Commitment FSM, and Landing Slide
 - .update
-- dev_api.rs
+- String
 - Modular Navigation DLL (`wf_nav`) with HPA*, Lazy Theta*, and Local Flow Fields
 - ExportTests
 - Per-Tile PhysX Surface Graph, Static Edge Pruning, and Portal-Aware Floor Routing
-- String
+- take_screenshot
 - 4. Route Stability & Corridor Integrity
 - Two-Mode Route Lifecycle and Corridor Integrity Guard
 - 6. PhysX Geometry, BVH & Query Performance
@@ -74,7 +74,7 @@
 - Domain Docs
 - walk_core.rs
 - 11. Unified Core (Clearance-First Routing + 250 Hz InputArbiter + Predictive CombatCore)
-- StoredEvent
+- dev_api.rs
 - Angular Spring-Damper Camera Arbiter
 - 5. Camera Arbiter, Input Timing & Phase Transitions
 - wf_sim.rs
@@ -134,8 +134,8 @@ Cohesion: 0.10
 Nodes (20): 2. Parkour Cadence & Corridor Speed, [x] H2.10: Widening flat-corridor `align_thresh` (`0.80 -> 0.72` = 44°) when `bj_clear >= 10m` launches BJs 1-2 ticks sooner out of turns — ✅ PASS (score: 9/10 | unaligned 224->50, Sprint(turn) 373->62, AirRedirect=9), [x] H2.11: Executing `Landing Slide` (`Ctrl` tap) on fast `BJ -> AirRoll` landings (`drop > 2.2m || speed > 16 m/s`) — ❌ FAIL (skipped: adds 160ms Recovery dead-time vs `grounded_ticks >= 1` instant next BJ), [x] H2.12: Triggering `Double Jump` on vertical climbs (`climb_dy > 2.2m`) at `vel[1] <= 3.0` (instead of `1.5`) clears high Void balconies on attempt #1 — ✅ PASS (score: 8/10 | Probe #23 wh=0, bt=1, DJ=0 misfires), [x] H2.13: Reducing `ceil_min_clear` (`1.50 -> 1.35m`) + tightening `arc_max_dist_m` (`5.0 -> 4.4m`) unlocks flat BJs under Orokin door arches without head-bonking — ✅ PASS (score: 9/10 | baked in dev_proto.rs, Probe #23 wh=0, AirRoll/BJ=80.7%), [x] H2.14: Re-anchoring `straight_run()` across `< 1.2m` micro-stubs (`bend <= 60°`) + `H2.13` (`ceil_min_clear=1.35, arc_max_dist_m=4.4`) cuts `Sprint (turn)` and `bj_clear` — ✅ PASS (score: 8/10 | ceil_low 157->0, bj_clear 438->236, AirRedirect=10), [x] H2.15: Cutting ground dead-time between BJs (`lintel ray 1.75->1.52m`, `grounded_ticks >= 1`, `GroundRoll Recovery 140->80ms`) lifts parkour cadence and cuts `ceil_low` — ✅ PASS (score: 9/10 | AirRoll/BJ=80.7–84.0%, Evac=31.2s, wh=0), [x] H2.1: Raising `AirRoll/BJ` ratio >= 70% cuts 10-15s across Capture + Evacuation — ❌ FAIL (score: 4/10 | AirRoll=6/35=17%, Evac=12.5 m/s) (+12 more)
 
 ### Community 4 - "dev_proto.rs"
-Cohesion: 0.09
-Nodes (51): build_trace_summary(), do_raycast(), NetMetrics, BallisticProfileDto, CacheStatsDto, CameraArbiterDto, ClearanceTileStatusDto, CtrlRequest (+43 more)
+Cohesion: 0.10
+Nodes (47): build_route_response(), do_raycast(), route_summary(), BallisticProfileDto, CacheStatsDto, CameraArbiterDto, ClearanceTileStatusDto, CtrlRequest (+39 more)
 
 ### Community 5 - "stats.py"
 Cohesion: 0.53
@@ -201,17 +201,17 @@ Nodes (23): avoid_respawn_pit_zone_is_bypassed_cleanly(), check_los_two_stage(),
 Cohesion: 0.20
 Nodes (13): Context, CreationContext, Painter, Ui, aim_tab(), category_selection_respects_rarity_and_unions_with_manual_selection(), configure_overlay_window(), hotkey() (+5 more)
 
-### Community 26 - "dev_api.rs"
-Cohesion: 0.12
-Nodes (26): BitmapInfoHeader, build_report(), build_route_response(), build_state(), build_state_returns_without_deadlock(), crop_rect(), flush_tile_visit(), net_metrics() (+18 more)
+### Community 26 - "String"
+Cohesion: 0.14
+Nodes (21): Into, T, TcpStream, flush_tile_visit(), json_err(), json_ok(), parse_query(), push_event() (+13 more)
 
 ### Community 28 - "ExportTests"
 Cohesion: 0.20
 Nodes (6): classes_from_snapshot(), code(), export(), Export verified Warframe layout and observed classes in cs2-dumper-style…, modules: {module_namespace: {group: {name: value}}}; schema groups become…, ExportTests
 
-### Community 30 - "String"
-Cohesion: 0.17
-Nodes (25): Into, RgbImage, T, capture_dir(), capture_screen_rect(), draw_circle(), draw_disc(), draw_line() (+17 more)
+### Community 30 - "take_screenshot"
+Cohesion: 0.19
+Nodes (20): RgbImage, capture_dir(), capture_screen_rect(), draw_circle(), draw_disc(), draw_line(), encode_jpeg(), execute_reload() (+12 more)
 
 ### Community 31 - "4. Route Stability & Corridor Integrity"
 Cohesion: 0.17
@@ -297,9 +297,9 @@ Nodes (68): right_xz(), DynamicObstacle, Default, TuneParams, adaptive_lookahead
 Cohesion: 0.08
 Nodes (24): 11. Unified Core (Clearance-First Routing + 250 Hz InputArbiter + Predictive CombatCore), [ ] H11.19: Railing-hop `Jump` in `downed_stop` Capture `[X]` (`speed < 0.8 && (wait_s >= 1.2 || stop_dy > 1.0)`) + moving Melee `[E]` approach during `combat_target` (`stop_dist > 1.0`) — ⏳ IN_PROGRESS, [x] H11.10: Fix `ballistic_arc_check_with_dynamic` floor-clip (`y+0.34 -> y+0.48`), widen `straight_run` chord re-anchor (`2.0 -> 2.8m`), widen airborne-only corner pre-rotation (`5.0 -> 7.0m`), and add `50ms` `vy_ground` window — ⚠️ PARTIAL (score: 7/10 | Run #2 improved to 87.92s with Захват: эвакуация 55.9s wh=0 bt=0, Capture [X] 6.6-8.0s clean, but AirRoll/BJ still 54% because cam_forward 16m raycast crushed bj_clear on slight 12-18° angles, and Run #3 hit extraction_lost=44 outside 14m snap), [x] H11.11: Limit `cam_forward` launch clearance check to `4.5m` (clamp only if `!cam_ceil` or `< 3.6m`) + widen `exit_comp` snap to `30.0m` — ⚠️ PARTIAL (score: 7/10 | AirRoll/BJ jumped 54%->77.6%, ground dropped to 26% in #1, close_block 3.9s in #1, Run #2 89.5s gameplay with Захват: эвакуация bt=0, but Run #3 hit extraction_lost=59 with selected.len()==2), [x] H11.12: Smooth 36° doorway centering in `avoid_obstacles_3d` + `air_roll_after_ms = 145` + generalized `pcomp -> tcomp` 30m snap — ⚠️ PARTIAL (score: 6/10 | 2/3 mission_complete with wh=0/0/0, Run #2 98.06s zero-incident wh=0 bt=0 stuck=0.2s, but air_roll_after_ms=145 dropped AirRoll/BJ 77.6%->60.9% and 7m pre-rotation raised unaligned=504), [x] H11.13: Rhythmic Speed-Slide (`260ms` Ctrl / `260ms` Sprint) on ground Sprint & turns + revert `air_roll_after_ms = 90` and airborne pre-rotation `5.0m` — ✅ PASS (score: 8/10 | 3/3 mission_complete, 87.59s on 1048m and 93.03s on 1163m with bt=1 stuck=0.2s, AirRoll/BJ=84.7% in #2, Capture [X] 6.6-6.9s, no_route=0.0s, wall_clips=4), [x] H11.14: Calibrate `cam_px_per_rad = 650.0` + flat-corridor `BJ -> AirRoll -> DJ` (`>= 14m`) + Speed-Slide from `4.2 m/s` — ❌ FAIL (score: 3/10 | cam_px_per_rad=650 overshot camera and flat DJ=23-26 hit lintels -> wh=5, AirRedirect=27-43, close_block=18.0s; Run #2 hit extraction_lost=33 on disconnected room > 30m from ecomp), [x] H11.15: Revert `H11.14` regressions + `router.rs` `frontier_goal` fallback for disconnected tiles + `cam_omega=26.5, cam_max_vel=13.8` (`<= 72 rad/s²`) + `280/180ms` Speed-Slide — ✅ PASS (reliability: 3/3 mission_complete, 0 extraction_lost, 0.0s no_route, AirRoll/BJ=80.4%, AirRedirect=6 in #1; gameplay 92.64s / 164.31s / 98.59s) (+16 more)
 
-### Community 90 - "StoredEvent"
-Cohesion: 0.40
-Nodes (6): TcpStream, read_http_request(), Option, Vec, StoredEvent, write_json()
+### Community 90 - "dev_api.rs"
+Cohesion: 0.13
+Nodes (20): BitmapInfoHeader, build_report(), build_state(), build_state_returns_without_deadlock(), build_trace_summary(), crop_rect(), net_metrics(), net_speed_excludes_kneel_and_cutscene_and_splits_tiles_in_order() (+12 more)
 
 ### Community 92 - "5. Camera Arbiter, Input Timing & Phase Transitions"
 Cohesion: 0.29
@@ -314,7 +314,7 @@ Cohesion: 0.09
 Nodes (21): 1. Зачем, 2. Цели, не-цели, анти-цели, 3. Ограничения, 4. Подходы (выбор пользователя: B, C — опционально), 5. Дизайн по этапам, 6. Что решил пользователь, 7. Мои решения (можно поправить) и что оставлено исполнителю, 8. Риски (+13 more)
 
 ### Community 96 - "Shared"
-Cohesion: 0.23
+Cohesion: 0.24
 Nodes (21): apply_ctrl(), build_objects_response(), build_samples_response(), build_tiles_list(), build_world_response(), execute_dump(), execute_run(), handle_request() (+13 more)
 
 ### Community 102 - "8. Backtrack & Unnecessary Turns (Priority Root-Cause Hypotheses)"
@@ -349,7 +349,7 @@ _Questions this graph is uniquely positioned to answer:_
   _High betweenness centrality (0.107) - this node is a cross-community bridge._
 - **Why does `Geometry` connect `Geometry` to `router.rs`, `flow_field.rs`, `wf_nav/src/mpc.rs`, `dxz`, `reader.rs`, `recording.rs`, `cache.rs`, `Nav`, `combat_core.rs`, `walk_core.rs`, `theta_star.rs`, `wf_sim.rs`?**
   _High betweenness centrality (0.080) - this node is a cross-community bridge._
-- **Why does `Shared` connect `Shared` to `router.rs`, `walk.rs`, `main.rs`, `reader.rs`, `recording.rs`, `input_arbiter.rs`, `execute_input`, `combat_core.rs`, `.update`, `dev_api.rs`, `String`?**
+- **Why does `Shared` connect `Shared` to `router.rs`, `walk.rs`, `main.rs`, `reader.rs`, `input_arbiter.rs`, `recording.rs`, `execute_input`, `combat_core.rs`, `.update`, `dev_api.rs`, `take_screenshot`?**
   _High betweenness centrality (0.074) - this node is a cross-community bridge._
 - **What connects `warframe-overlay`, `wf_nav`, `WfNavStatus` to the rest of the system?**
   _234 weakly-connected nodes found - possible documentation gaps or missing edges._
