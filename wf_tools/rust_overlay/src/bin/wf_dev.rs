@@ -432,6 +432,16 @@ fn run_cmd(port: u16, json_mode: bool, args: &[String]) -> Result<(), String> {
             let r: MapResponse = serde_json::from_str(&body).map_err(|e| e.to_string())?;
             println!("{} ({}x{}, r={}м, act='{}', phase='{}')", r.path, r.width, r.height, r.radius_m, r.action, r.phase);
         }
+        "probe" => {
+            let kind = args.get(1).cloned().unwrap_or_else(|| "bj".into());
+            let n: u32 = args.iter().position(|a| a == "--n").and_then(|i| args.get(i + 1)).and_then(|v| v.parse().ok()).unwrap_or(8);
+            let body = check(http_call(port, "POST", &format!("/probe?kind={}&n={n}", url_encode(&kind)), None, (n as u64) * 4 + 30))?;
+            println!("{body}");
+            if json_mode { return Ok(()); }
+            let dir = recording::resolve("last").ok_or("запись пробы не найдена")?;
+            let (meta, samples) = recording::load(&dir)?;
+            print_analysis(&meta, &recording::analyze(&samples));
+        }
         "record" => {
             let sub = args.get(1).map(String::as_str).unwrap_or("list");
             match sub {

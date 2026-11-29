@@ -61,7 +61,7 @@ pub fn stop(stop_reason: &str, distance_m: f32, net_speed: f32) -> Option<(PathB
     match recording::save(&dir, &sess.meta, &sess.samples) {
         Ok(()) => {
             // Онлайн-самокалибровка: каждый прогон бота уточняет профиль физики фрейма.
-            if sess.meta.mode == "bot" {
+            if sess.meta.mode == "bot" || sess.meta.mode == "probe" {
                 if let Some(m) = recording::calibrate_after_run(&sess.meta, &sess.samples) {
                     *crate::walk::PHYSICS.write().unwrap() = m;
                 }
@@ -95,13 +95,13 @@ fn wall_contact(g: &crate::geometry::Geometry, p: [f32; 3]) -> bool {
 
 pub fn spawn(shared: Arc<RwLock<Shared>>) {
     std::thread::spawn(move || {
-        let mut prev: Option<(Instant, [f32; 3])> = None;
+        let mut hist: std::collections::VecDeque<(Instant, [f32; 3])> = std::collections::VecDeque::new();
         let mut tile = String::new();
         let mut k: u64 = 0;
         loop {
             std::thread::sleep(Duration::from_millis(10));
             if !ACTIVE.load(Ordering::Relaxed) {
-                prev = None;
+                hist.clear();
                 continue;
             }
             k += 1;
@@ -111,11 +111,15 @@ pub fn spawn(shared: Arc<RwLock<Shared>>) {
             let pos = crate::LIVE_PLAYER.read().unwrap().unwrap_or(snap.player);
             let m = crate::LIVE.read().unwrap().unwrap_or(snap.matrix);
             let (yaw, pitch) = yaw_pitch(&m);
-            let vy = prev.map_or(0.0, |(t, p)| {
-                let dt = now.saturating_duration_since(t).as_secs_f32();
-                if dt > 1e-3 { (pos[1] - p[1]) / dt } else { 0.0 }
+            // vy по окну ≥ 50 мс (как в walk.rs): между соседними пробами позиция может не обновиться, и флаг «на земле» мигал.
+            hist.push_back((now, pos));
+            while hist.len() > 2 && now.saturating_duration_since(hist[1].0) >= Duration::from_millis(50) {
+                hist.pop_front();
+            }
+            let vy = hist.front().map_or(0.0, |(t, p)| {
+                let dt = now.saturating_duration_since(*t).as_secs_f32();
+                if dt > 0.03 { (pos[1] - p[1]) / dt } else { 0.0 }
             });
-            prev = Some((now, pos));
             let focused = !snap.hidden && crate::aim::game_focused(snap.pid);
             let mut keys = 0u32;
             if focused {

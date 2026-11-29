@@ -10,6 +10,11 @@
 
 mod cinematics;
 mod hf_record;
+mod probe;
+
+pub fn probe_active() -> bool {
+    probe::PROBE_ACTIVE.load(Ordering::SeqCst)
+}
 use crate::dev_proto::*;
 use crate::{Shared, Snapshot};
 use image::codecs::jpeg::JpegEncoder;
@@ -2349,6 +2354,14 @@ fn handle_request(shared: &RwLock<Shared>, port: u16, method: &str, target: &str
             json_ok(&serde_json::json!({"ok": true}))
         }
         ("GET", "/mission/ready") => json_ok(&cinematics::ready()),
+        ("POST", "/probe") => {
+            let kind = q.get("kind").map_or("bj", String::as_str);
+            let n = q.get("n").and_then(|v| v.parse().ok()).unwrap_or(8u32).clamp(1, 40);
+            match probe::run(shared, kind, n) {
+                Ok(v) => json_ok(&v),
+                Err(e) => json_err(400, e),
+            }
+        }
         ("POST", "/record/start") => {
             let mode = q.get("mode").map_or("human", String::as_str);
             let label = q.get("label").map_or("", String::as_str);

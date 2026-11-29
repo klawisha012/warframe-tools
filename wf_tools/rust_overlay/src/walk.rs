@@ -299,7 +299,9 @@ pub fn start(shared: Arc<RwLock<Shared>>) {
             }
             was_on = cfg.on;
             if !cfg.on {
-                crate::input_arbiter::publish_nav(NavIntent::default());
+                if !crate::dev_api::probe_active() {
+                    crate::input_arbiter::publish_nav(NavIntent::default());
+                }
                 engine.reset_all();
                 mpc_worker.clear();
                 prev_live_pos = None;

@@ -260,15 +260,22 @@ pub fn analyze(s: &[HfSample]) -> Analysis {
         let b = if v < 4.0 { 0 } else if v < 9.0 { 1 } else if v < 15.0 { 2 } else if v < 22.0 { 3 } else { 4 };
         out.speed_buckets_s[b] += dt;
     }
-    // Угловое ускорение камеры по рысканью/тангажу.
-    let mut acc = Vec::with_capacity(n);
-    for i in 2..n {
-        let dt1 = (s[i].t_ms.saturating_sub(s[i - 1].t_ms)).max(1) as f32 / 1000.0;
-        let dt0 = (s[i - 1].t_ms.saturating_sub(s[i - 2].t_ms)).max(1) as f32 / 1000.0;
-        let w1 = wrap_pi(s[i].yaw - s[i - 1].yaw).hypot(s[i].pitch - s[i - 1].pitch) / dt1;
-        let w0 = wrap_pi(s[i - 1].yaw - s[i - 2].yaw).hypot(s[i - 1].pitch - s[i - 2].pitch) / dt0;
-        acc.push(((w1 - w0) / dt1).abs());
+    // Угловое ускорение камеры: скорость по окнам ≥ 30 мс (матрица обновляется не на каждой пробе), ускорение между соседними окнами.
+    let mut omegas: Vec<(u32, f32)> = Vec::new();
+    let mut a0 = 0usize;
+    for i in 1..n {
+        let span = s[i].t_ms.saturating_sub(s[a0].t_ms);
+        if span >= 30 {
+            let w = wrap_pi(s[i].yaw - s[a0].yaw).hypot(s[i].pitch - s[a0].pitch) / (span as f32 / 1000.0);
+            omegas.push(((s[i].t_ms + s[a0].t_ms) / 2, w));
+            a0 = i;
+        }
     }
+    let mut acc: Vec<f32> = omegas
+        .windows(2)
+        .filter(|w| w[1].0 > w[0].0)
+        .map(|w| ((w[1].1 - w[0].1) / ((w[1].0 - w[0].0) as f32 / 1000.0)).abs())
+        .collect();
     acc.sort_by(|a, b| a.total_cmp(b));
     out.cam_accel_p95 = acc.get(((acc.len().saturating_sub(1)) as f32 * 0.95) as usize).copied().unwrap_or(0.0);
 
@@ -322,7 +329,9 @@ pub fn analyze(s: &[HfSample]) -> Analysis {
             let v_before = if before.is_empty() { speeds[i] } else { before.iter().sum::<f32>() / before.len() as f32 };
             let v_peak = speeds[i..=j4].iter().cloned().fold(0.0, f32::max);
             let v_mean_500 = speeds[i..=j5].iter().sum::<f32>() / (j5 - i + 1) as f32;
-            let land = (i + 1..n).find(|&j| s[j].grounded && j > i + 2).unwrap_or(i);
+            // Время в воздухе: от события до первого касания после отрыва (0, если в первые 150 мс не оторвались).
+            let lift = (i + 1..idx_after(i, 150).max(i + 1)).find(|&j| !s[j].grounded);
+            let land = lift.and_then(|l| (l..n).find(|&j| s[j].grounded)).unwrap_or(i);
             out.maneuvers.push(Maneuver {
                 t_ms: s[i].t_ms,
                 kind: kind.to_owned(),
@@ -517,12 +526,36 @@ pub fn fit(s: &[HfSample], prior: &PhysicsModel) -> FitReport {
         let t0 = s[j0].t_ms;
         let Some((_, b, c)) = fit_parabola((j0..=e).map(|j| ((s[j].t_ms - t0) as f64 / 1000.0, (s[j].pos[1] - y0) as f64))) else { continue };
         let pitch = s[i].pitch;
-        grav.push((-2.0 * c) as f32);
+        // Короткое окно (бот жмёт перекат через ~90 мс) почти линейно — кривизна там шум.
+        if s[e].t_ms - t0 >= 200 {
+            grav.push((-2.0 * c) as f32);
+        }
         if b > 2.5 {
             bj_vv.push(b as f32 - pitch.sin() * prior.bj_pitch_vv);
         }
         let peak = speeds[j0 + 2..=(j0 + 10).min(e - 2)].iter().cloned().fold(0.0, f32::max);
         bj_vh.push(peak / pitch.cos().max(0.28));
+    }
+    // Свободное падение: любые ≥ 200 мс в воздухе без стены, ПКМ и фронтов клавиш (сходы с уступов, хвосты прыжков).
+    let mut j = 1;
+    while j < n {
+        if s[j].grounded || bad[j] || s[j].keys & K_RMB != 0 || edge(j) {
+            j += 1;
+            continue;
+        }
+        let st = j;
+        while j + 1 < n && !s[j + 1].grounded && !bad[j + 1] && s[j + 1].keys & K_RMB == 0 && !edge(j + 1) && s[j + 1].t_ms <= s[st].t_ms + 600 {
+            j += 1;
+        }
+        if s[j].t_ms - s[st].t_ms >= 200 {
+            let (t0, y0) = (s[st].t_ms, s[st].pos[1]);
+            if let Some((_, _, c)) = fit_parabola((st..=j).map(|k| ((s[k].t_ms - t0) as f64 / 1000.0, (s[k].pos[1] - y0) as f64))) {
+                if c < 0.0 {
+                    grav.push((-2.0 * c) as f32);
+                }
+            }
+        }
+        j += 1;
     }
     r.put("gravity", grav);
     r.put("bj_vv", bj_vv);

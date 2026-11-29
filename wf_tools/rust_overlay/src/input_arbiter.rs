@@ -30,6 +30,13 @@ pub const SCAN_5: u16 = 0x06;
 
 pub const MOVE_SCANS: [u16; 5] = [SCAN_W, SCAN_A, SCAN_S, SCAN_D, SCAN_SHIFT];
 
+// Псевдо-скан-коды таймлайна импульсов (не уходят в игру): удержание ПКМ и «тормоз» (только S).
+const PSEUDO_RMB: u16 = 0xF001;
+const PSEUDO_BRAKE: u16 = 0xF002;
+// Живая запись 100 Гц: Ctrl за 16 мс до Space не давал BJ в 25% нажатий, отпускание Shift на 12 мс глоталось в 43% перекатов —
+// оба интервала короче кадра игры. Держим каждую фазу ≥ 40 мс (2+ кадра на 60 FPS).
+const KEY_PHASE_MS: u64 = 40;
+
 const SWAP_SETTLE_MS: u64 = 450;
 const REVIVE_HOLD_MS: u64 = 2200;
 const BURST_TAP_MS: u64 = 20;
@@ -70,6 +77,12 @@ pub enum ActionPulse {
     SlingDash,
     SlingChain,
     Transference5,
+    /// Перекат с зажатым Ctrl (в воздухе — дальше обычного).
+    RollCtrlShift,
+    /// ПКМ (полёт) на `glide_ms`, затем перекат (с Ctrl при `ctrl`): отмена анимации BJ без потери скорости.
+    GlideRoll { glide_ms: u16, ctrl: bool },
+    /// Тормоз в воздухе: двойной прыжок назад (только S + Space).
+    BrakeDoubleJump,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -159,6 +172,8 @@ pub struct InputArbiterCore {
     ctrl_pulse_held: bool,
     pressed_pulse_keys: Vec<u16>,
     rmb_held: bool,
+    rmb_pulse_held: bool,
+    brake_held: bool,
     firing: bool,
     fire_state: FireState,
     shift_busy_until_ms: u64,
@@ -184,6 +199,8 @@ impl InputArbiterCore {
             ctrl_pulse_held: false,
             pressed_pulse_keys: Vec::new(),
             rmb_held: false,
+            rmb_pulse_held: false,
+            brake_held: false,
             firing: false,
             fire_state: FireState::Idle,
             shift_busy_until_ms: 0,
@@ -220,30 +237,45 @@ impl InputArbiterCore {
         match pulse {
             ActionPulse::Jump | ActionPulse::WallHop => {
                 self.events.push(KeyEvent { at_ms: now_ms, scan: SCAN_SPACE, down: true });
-                self.events.push(KeyEvent { at_ms: now_ms + 24, scan: SCAN_SPACE, down: false });
+                self.events.push(KeyEvent { at_ms: now_ms + KEY_PHASE_MS, scan: SCAN_SPACE, down: false });
             }
             ActionPulse::BulletJump => {
                 self.events.push(KeyEvent { at_ms: now_ms, scan: SCAN_CTRL, down: true });
-                self.events.push(KeyEvent { at_ms: now_ms + 16, scan: SCAN_SPACE, down: true });
-                self.events.push(KeyEvent { at_ms: now_ms + 44, scan: SCAN_SPACE, down: false });
-                self.events.push(KeyEvent { at_ms: now_ms + 48, scan: SCAN_CTRL, down: false });
+                self.events.push(KeyEvent { at_ms: now_ms + KEY_PHASE_MS, scan: SCAN_SPACE, down: true });
+                self.events.push(KeyEvent { at_ms: now_ms + 2 * KEY_PHASE_MS, scan: SCAN_SPACE, down: false });
+                self.events.push(KeyEvent { at_ms: now_ms + 2 * KEY_PHASE_MS + 8, scan: SCAN_CTRL, down: false });
             }
             ActionPulse::GroundRoll | ActionPulse::AirRoll => {
                 if let Some(sc) = roll_scan_override {
                     self.events.push(KeyEvent { at_ms: now_ms, scan: sc, down: true });
-                    self.events.push(KeyEvent { at_ms: now_ms + 24, scan: sc, down: false });
-                } else if now_ms >= self.shift_busy_until_ms {
-                    if self.held_move[4] {
-                        self.events.push(KeyEvent { at_ms: now_ms, scan: SCAN_SHIFT, down: false });
-                        self.events.push(KeyEvent { at_ms: now_ms + 12, scan: SCAN_SHIFT, down: true });
-                        self.events.push(KeyEvent { at_ms: now_ms + 32, scan: SCAN_SHIFT, down: false });
-                        self.shift_busy_until_ms = now_ms + 44;
-                    } else {
-                        self.events.push(KeyEvent { at_ms: now_ms, scan: SCAN_SHIFT, down: true });
-                        self.events.push(KeyEvent { at_ms: now_ms + 20, scan: SCAN_SHIFT, down: false });
-                        self.shift_busy_until_ms = now_ms + 32;
-                    }
+                    self.events.push(KeyEvent { at_ms: now_ms + KEY_PHASE_MS, scan: sc, down: false });
+                } else {
+                    self.push_roll(now_ms);
                 }
+            }
+            ActionPulse::RollCtrlShift => {
+                self.events.push(KeyEvent { at_ms: now_ms, scan: SCAN_CTRL, down: true });
+                let end = self.push_roll(now_ms + 8);
+                self.events.push(KeyEvent { at_ms: end, scan: SCAN_CTRL, down: false });
+            }
+            ActionPulse::GlideRoll { glide_ms, ctrl } => {
+                self.events.push(KeyEvent { at_ms: now_ms, scan: PSEUDO_RMB, down: true });
+                let t_roll = now_ms + glide_ms as u64;
+                if ctrl {
+                    self.events.push(KeyEvent { at_ms: t_roll, scan: SCAN_CTRL, down: true });
+                }
+                let end = self.push_roll(t_roll + if ctrl { 8 } else { 0 });
+                if ctrl {
+                    self.events.push(KeyEvent { at_ms: end, scan: SCAN_CTRL, down: false });
+                }
+                self.events.push(KeyEvent { at_ms: end, scan: PSEUDO_RMB, down: false });
+            }
+            ActionPulse::BrakeDoubleJump => {
+                // Направление двойного прыжка задают WASD относительно камеры: сначала только S, затем Space.
+                self.events.push(KeyEvent { at_ms: now_ms, scan: PSEUDO_BRAKE, down: true });
+                self.events.push(KeyEvent { at_ms: now_ms + KEY_PHASE_MS, scan: SCAN_SPACE, down: true });
+                self.events.push(KeyEvent { at_ms: now_ms + 2 * KEY_PHASE_MS, scan: SCAN_SPACE, down: false });
+                self.events.push(KeyEvent { at_ms: now_ms + 4 * KEY_PHASE_MS, scan: PSEUDO_BRAKE, down: false });
             }
             ActionPulse::LandingSlide => {
                 self.events.push(KeyEvent { at_ms: now_ms, scan: SCAN_CTRL, down: true });
@@ -302,7 +334,35 @@ impl InputArbiterCore {
         }
     }
 
+    /// Перекат Shift с фазами ≥ `KEY_PHASE_MS` от момента `t`. Возвращает момент окончания.
+    fn push_roll(&mut self, t: u64) -> u64 {
+        if t < self.shift_busy_until_ms {
+            return t;
+        }
+        let p = KEY_PHASE_MS;
+        let end = if self.held_move[4] {
+            self.events.push(KeyEvent { at_ms: t, scan: SCAN_SHIFT, down: false });
+            self.events.push(KeyEvent { at_ms: t + p, scan: SCAN_SHIFT, down: true });
+            self.events.push(KeyEvent { at_ms: t + 2 * p, scan: SCAN_SHIFT, down: false });
+            t + 2 * p
+        } else {
+            self.events.push(KeyEvent { at_ms: t, scan: SCAN_SHIFT, down: true });
+            self.events.push(KeyEvent { at_ms: t + p, scan: SCAN_SHIFT, down: false });
+            t + p
+        };
+        self.shift_busy_until_ms = end + 8;
+        end
+    }
+
     fn emit_pulse_key(&mut self, scan: u16, down: bool, out: &mut Vec<(u16, bool)>) {
+        if scan == PSEUDO_RMB {
+            self.rmb_pulse_held = down;
+            return;
+        }
+        if scan == PSEUDO_BRAKE {
+            self.brake_held = down;
+            return;
+        }
         if scan == SCAN_CTRL {
             self.ctrl_pulse_held = down;
             return;
@@ -490,15 +550,17 @@ impl InputArbiterCore {
 
         // 3. Непрерывные клавиши движения (W, A, S, D, Shift) и приседание (Ctrl).
         if nav.active {
+            // Тормоз: только S (без Shift), чтобы двойной прыжок ушёл назад относительно камеры.
+            let keys = if self.brake_held { [false, false, true, false, false] } else { nav.keys };
             for i in 0..4 {
-                if nav.keys[i] != self.held_move[i] {
-                    self.held_move[i] = nav.keys[i];
-                    frame.keys.push((MOVE_SCANS[i], nav.keys[i]));
+                if keys[i] != self.held_move[i] {
+                    self.held_move[i] = keys[i];
+                    frame.keys.push((MOVE_SCANS[i], keys[i]));
                 }
             }
-            if now_ms >= self.shift_busy_until_ms && nav.keys[4] != self.held_move[4] {
-                self.held_move[4] = nav.keys[4];
-                frame.keys.push((SCAN_SHIFT, nav.keys[4]));
+            if now_ms >= self.shift_busy_until_ms && keys[4] != self.held_move[4] {
+                self.held_move[4] = keys[4];
+                frame.keys.push((SCAN_SHIFT, keys[4]));
             }
         } else {
             // В HumanAssist или при выключенном автоходе отпускаем только ранее зажатые нами клавиши.
@@ -520,7 +582,7 @@ impl InputArbiterCore {
         // 4. Aim Glide (RMB): запрещён в HumanAssist и во время Void Sling.
         let want_rmb = !human_assist
             && !void_slinging
-            && ((nav.active && nav.aim_glide)
+            && ((nav.active && (nav.aim_glide || self.rmb_pulse_held))
                 || (combat.active && !combat.human_assist_only && combat.aim_glide));
         if want_rmb != self.rmb_held {
             self.rmb_held = want_rmb;
@@ -598,6 +660,8 @@ impl InputArbiterCore {
         self.revive_until_ms = 0;
         self.void_sling_until_ms = 0;
         self.ctrl_pulse_held = false;
+        self.rmb_pulse_held = false;
+        self.brake_held = false;
         self.fire_state = FireState::Idle;
 
         for i in 0..5 {
@@ -881,15 +945,62 @@ mod tests {
 
         nav.pulses.clear();
         let f16 = core.step(16, 0.004, &nav, &combat, None, [0.0; 3], 1080.0, tp);
-        assert!(f16.keys.contains(&(SCAN_SPACE, true)));
-        assert!(!f16.keys.contains(&(SCAN_CTRL, false)));
+        assert!(!f16.keys.contains(&(SCAN_SPACE, true)), "Space раньше 40 мс приседа игра не видит как BJ");
 
-        let f44 = core.step(44, 0.004, &nav, &combat, None, [0.0; 3], 1080.0, tp);
-        assert!(f44.keys.contains(&(SCAN_SPACE, false)));
-        assert!(!f44.keys.contains(&(SCAN_CTRL, false)));
+        let f40 = core.step(40, 0.004, &nav, &combat, None, [0.0; 3], 1080.0, tp);
+        assert!(f40.keys.contains(&(SCAN_SPACE, true)));
+        assert!(!f40.keys.contains(&(SCAN_CTRL, false)));
 
-        let f48 = core.step(48, 0.004, &nav, &combat, None, [0.0; 3], 1080.0, tp);
-        assert!(f48.keys.contains(&(SCAN_CTRL, false)));
+        let f80 = core.step(80, 0.004, &nav, &combat, None, [0.0; 3], 1080.0, tp);
+        assert!(f80.keys.contains(&(SCAN_SPACE, false)));
+        assert!(!f80.keys.contains(&(SCAN_CTRL, false)));
+
+        let f88 = core.step(88, 0.004, &nav, &combat, None, [0.0; 3], 1080.0, tp);
+        assert!(f88.keys.contains(&(SCAN_CTRL, false)));
+    }
+
+    #[test]
+    fn glide_roll_brake_and_ctrl_roll_timelines() {
+        let combat = CombatIntent::default();
+        let tp = TuneParams::default();
+        let step = |core: &mut InputArbiterCore, t: u64, nav: &NavIntent| core.step(t, 0.004, nav, &combat, None, [0.0; 3], 1080.0, tp);
+
+        // ПКМ сразу, перекат с Ctrl через 60 мс, ПКМ отпускается после переката.
+        let mut core = InputArbiterCore::new();
+        let mut nav = nav_active();
+        let _ = step(&mut core, 0, &nav);
+        nav.pulses.push(ActionPulse::GlideRoll { glide_ms: 60, ctrl: true });
+        assert_eq!(step(&mut core, 4, &nav).rmb, Some(true));
+        nav.pulses.clear();
+        let f64_ = step(&mut core, 64, &nav);
+        assert!(f64_.keys.contains(&(SCAN_CTRL, true)));
+        let f72 = step(&mut core, 72, &nav);
+        assert!(f72.keys.contains(&(SCAN_SHIFT, false)), "перекат начинается отпусканием спринта");
+        let f152 = step(&mut core, 152, &nav);
+        assert_eq!(f152.rmb, Some(false));
+        assert!(f152.keys.contains(&(SCAN_CTRL, false)));
+
+        // Тормоз: W отпущена, S зажата, затем Space; по окончании W возвращается.
+        let mut core = InputArbiterCore::new();
+        let mut nav = nav_active();
+        let _ = step(&mut core, 0, &nav);
+        nav.pulses.push(ActionPulse::BrakeDoubleJump);
+        let b0 = step(&mut core, 4, &nav);
+        assert!(b0.keys.contains(&(SCAN_W, false)) && b0.keys.contains(&(SCAN_S, true)));
+        nav.pulses.clear();
+        assert!(step(&mut core, 44, &nav).keys.contains(&(SCAN_SPACE, true)));
+        let b_end = step(&mut core, 168, &nav);
+        assert!(b_end.keys.contains(&(SCAN_W, true)) && b_end.keys.contains(&(SCAN_S, false)));
+
+        // Ctrl+Shift перекат без спринта: Ctrl, затем Shift 40 мс.
+        let mut core = InputArbiterCore::new();
+        let mut nav = NavIntent { active: true, keys: [true, false, false, false, false], ..Default::default() };
+        nav.pulses.push(ActionPulse::RollCtrlShift);
+        assert!(step(&mut core, 0, &nav).keys.contains(&(SCAN_CTRL, true)));
+        nav.pulses.clear();
+        assert!(step(&mut core, 8, &nav).keys.contains(&(SCAN_SHIFT, true)));
+        let c48 = step(&mut core, 48, &nav);
+        assert!(c48.keys.contains(&(SCAN_SHIFT, false)) && c48.keys.contains(&(SCAN_CTRL, false)));
     }
 
     #[test]
@@ -902,20 +1013,22 @@ mod tests {
         // Устанавливаем спринт.
         let _ = core.step(0, 0.004, &nav, &combat, None, [0.0; 3], 1080.0, tp);
 
-        // Перекат через Shift: 12 мс up -> 20 мс down -> 12 мс up -> возобновление спринта.
+        // Перекат через Shift: 40 мс up -> 40 мс down -> 40 мс up -> возобновление спринта.
         nav.pulses.push(ActionPulse::GroundRoll);
         let f100 = core.step(100, 0.004, &nav, &combat, None, [0.0; 3], 1080.0, tp);
         assert!(f100.keys.contains(&(SCAN_SHIFT, false)));
 
         nav.pulses.clear();
-        let f112 = core.step(112, 0.004, &nav, &combat, None, [0.0; 3], 1080.0, tp);
-        assert!(f112.keys.contains(&(SCAN_SHIFT, true)));
+        let f120 = core.step(120, 0.004, &nav, &combat, None, [0.0; 3], 1080.0, tp);
+        assert!(f120.keys.is_empty(), "отпускание держится ≥ 40 мс");
+        let f140 = core.step(140, 0.004, &nav, &combat, None, [0.0; 3], 1080.0, tp);
+        assert!(f140.keys.contains(&(SCAN_SHIFT, true)));
 
-        let f132 = core.step(132, 0.004, &nav, &combat, None, [0.0; 3], 1080.0, tp);
-        assert!(f132.keys.contains(&(SCAN_SHIFT, false)));
+        let f180 = core.step(180, 0.004, &nav, &combat, None, [0.0; 3], 1080.0, tp);
+        assert!(f180.keys.contains(&(SCAN_SHIFT, false)));
 
-        let f144 = core.step(144, 0.004, &nav, &combat, None, [0.0; 3], 1080.0, tp);
-        assert!(f144.keys.contains(&(SCAN_SHIFT, true)), "sprint should resume cleanly");
+        let f188 = core.step(188, 0.004, &nav, &combat, None, [0.0; 3], 1080.0, tp);
+        assert!(f188.keys.contains(&(SCAN_SHIFT, true)), "sprint should resume cleanly");
 
         // Выделенный бинд переката не трогает Shift.
         const CUSTOM_ROLL: u16 = 0x2F; // V
@@ -926,8 +1039,8 @@ mod tests {
         assert!(!f200.keys.iter().any(|&(s, _)| s == SCAN_SHIFT));
 
         nav.pulses.clear();
-        let f224 = core.step(224, 0.004, &nav, &combat, None, [0.0; 3], 1080.0, tp);
-        assert!(f224.keys.contains(&(CUSTOM_ROLL, false)));
+        let f240 = core.step(240, 0.004, &nav, &combat, None, [0.0; 3], 1080.0, tp);
+        assert!(f240.keys.contains(&(CUSTOM_ROLL, false)));
     }
 
     #[test]
