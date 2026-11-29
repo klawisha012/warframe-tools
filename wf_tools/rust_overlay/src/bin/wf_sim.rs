@@ -36,6 +36,9 @@ struct SimResult {
     avg_speed: f32,
     stuck_s: f32,
     max_cam_accel: f32,
+    /// Самый длинный непрерывный застой (< 1 м/с) и число возвратов игрой из ямы.
+    max_stuck_ep_s: f32,
+    respawns: u32,
     counters: WalkCounters,
 }
 
@@ -48,8 +51,13 @@ struct LoadedScene {
 
 impl LoadedScene {
     fn load(path: &Path) -> Result<Self, String> {
-        let dump = SceneDump::load(path)?;
+        let mut dump = SceneDump::load(path)?;
         let nav = Nav::from_snap(dump.nav.clone());
+        // Дамп тайла обрезает маршрут на первой точке за коробкой тайла: цель может лежать в соседнем
+        // тайле без пола в дампе. Цель сцены — последняя точка маршрута над сохранённым навмешем.
+        if dump.stop.or(dump.route_pts.last().copied()).is_some_and(|s| nav.locate(s).is_none()) {
+            dump.clip_route_end(|p| nav.ground(p[0], p[2], p[1]).is_some_and(|g| (g - p[1]).abs() < 1.5));
+        }
         let geom = dump.collision.clone().map(Geometry::from_snap_simulation);
         Ok(Self { name: dump.name.clone(), nav, geom, dump })
     }
@@ -135,6 +143,7 @@ fn simulate_ex(sc: &LoadedScene, tp: TuneParams, phys: PhysicsModel, max_s: f32,
     let mut dist = 0.0f32;
     let mut spd_sum = 0.0f32;
     let mut stuck_ticks = 0u64;
+    let (mut ep_ticks, mut max_ep_ticks, mut respawns) = (0u64, 0u64, 0u32);
     let mut reached = false;
     let mut ticks_run = 0u64;
     let mut roll_timer = 0.0f32;
@@ -144,10 +153,9 @@ fn simulate_ex(sc: &LoadedScene, tp: TuneParams, phys: PhysicsModel, max_s: f32,
     let mut route_pts = sc.dump.route_pts.clone();
     let mut route_jumps = sc.dump.route_jumps.clone();
     let mut avoid_zones: Vec<[f32; 3]> = Vec::new();
-    let mut prog_anchor = pos;
-    let mut last_prog_ms = 0u64;
-    let mut stuck_since_ms: Option<u64> = None;
-    let mut stuck_origin: Option<[f32; 3]> = None;
+    // Модель ямы возрождения игры: падение > 8 м ниже последней опоры без пола под ногами
+    // (нет ни навмеша, ни коллизии) возвращает игрока на последнюю безопасную точку.
+    let mut last_safe = pos;
 
     for tick in 0..max_ticks {
         ticks_run = tick + 1;
@@ -155,23 +163,16 @@ fn simulate_ex(sc: &LoadedScene, tp: TuneParams, phys: PhysicsModel, max_s: f32,
         let cam_fwd = [yaw.sin(), yaw.cos()];
         let ground_y = sc.nav.ground(pos[0], pos[2], pos[1]);
         let grounded = walk_core::is_grounded(sc.geom.as_ref(), ground_y, pos, vel[1]);
-        if (pos[0] - prog_anchor[0]).hypot(pos[2] - prog_anchor[2]) >= 2.6 || (pos[1] - prog_anchor[1]).abs() >= 1.8 {
-            prog_anchor = pos;
-            last_prog_ms = now_ms;
+        if grounded && sc.nav.locate(pos).is_some() {
+            last_safe = pos;
+        } else if pos[1] < last_safe[1] - 8.0
+            && ground_y.is_none()
+            && sc.geom.as_ref().is_none_or(|g| g.raycast(pos, [pos[0], pos[1] - 60.0, pos[2]]).is_none())
+        {
+            pos = last_safe;
+            vel = [0.0; 3];
+            respawns += 1;
         }
-        let raw_stuck = now_ms.saturating_sub(last_prog_ms) >= 1000;
-        let escaped = stuck_origin.is_none_or(|o| (o[0] - pos[0]).hypot(o[2] - pos[2]) >= 1.2) || vel[0].hypot(vel[2]) >= 4.2;
-        let is_stuck = raw_stuck || (stuck_since_ms.is_some() && !escaped);
-        let stuck_for_ms = if is_stuck {
-            let s0 = *stuck_since_ms.get_or_insert(now_ms);
-            if stuck_origin.is_none() { stuck_origin = Some(pos); }
-            now_ms.saturating_sub(s0).max(if raw_stuck { 700 } else { 0 })
-        } else {
-            stuck_since_ms = None;
-            stuck_origin = None;
-            0
-        };
-
         let inp = TickInput {
             now_ms,
             player: pos,
@@ -190,18 +191,20 @@ fn simulate_ex(sc: &LoadedScene, tp: TuneParams, phys: PhysicsModel, max_s: f32,
             parkour_on: true,
             sprint_on: true,
             aiming: false,
-            stuck: is_stuck,
-            stuck_for_ms,
+            hold_progress: false,
             aligned_override: None,
             vitals: None,
             combat_hint: walk_core::CombatMovementHint::default(),
             tp,
         };
         let out = eng.tick(&inp);
-        if let Some(ban_pt) = out.forward_blocked.or(out.banned_link) {
+        let ban = out.forward_blocked.or(out.banned_link);
+        if let Some(ban_pt) = ban {
             avoid_zones.push(ban_pt);
             if avoid_zones.len() > 8 { avoid_zones.remove(0); }
-            if let (Some(st), Some(gt)) = (sc.nav.locate(pos), sc.nav.locate(stop)) {
+        }
+        if ban.is_some() || out.replan {
+            if let (Some(st), Some(gt)) = (sc.nav.locate_player(pos), sc.nav.locate(stop)) {
                 let s = sc.nav.search_avoiding_portal_ex(st, pos, &avoid_zones, 2.6, 250.0, None, None, None, Some((gt, stop)));
                 if let Some((_, end_tri)) = sc.nav.cost(&s, gt, stop) {
                     let raw = sc.nav.path_raw(&s, end_tri, stop);
@@ -214,7 +217,7 @@ fn simulate_ex(sc: &LoadedScene, tp: TuneParams, phys: PhysicsModel, max_s: f32,
                 }
             }
         }
-        if trace && (tick % 25 == 0 || tick < 5 || out.do_bj || out.do_air_roll || out.do_ground_roll || out.do_jump || out.forward_blocked.is_some() || out.banned_link.is_some()) {
+        if trace && (tick % 5 == 0 || tick < 5 || out.do_bj || out.do_air_roll || out.do_ground_roll || out.do_jump || out.forward_blocked.is_some() || out.banned_link.is_some()) {
             let ks: String = ['W','A','S','D','^'].iter().zip(out.keys).map(|(c, on)| if on { *c } else { '.' }).collect();
             println!(
                 "  {:5.2}s pos=({:6.1},{:5.1},{:6.1}) spd={:4.1} vy={:+4.1} g={} cb={} bj={:4.1} rl={:4.1} ang={:+4.0}° leg={}/{} rem={:5.1} [{ks}] {} | rej={} fb={} ban={}",
@@ -350,7 +353,13 @@ fn simulate_ex(sc: &LoadedScene, tp: TuneParams, phys: PhysicsModel, max_s: f32,
         dist += step_d;
         let cur_spd = step_d / dt;
         spd_sum += cur_spd;
-        if cur_spd < 1.0 { stuck_ticks += 1; }
+        if cur_spd < 1.0 {
+            stuck_ticks += 1;
+            ep_ticks += 1;
+            max_ep_ticks = max_ep_ticks.max(ep_ticks);
+        } else {
+            ep_ticks = 0;
+        }
         pos = next;
     }
 
@@ -362,6 +371,8 @@ fn simulate_ex(sc: &LoadedScene, tp: TuneParams, phys: PhysicsModel, max_s: f32,
         avg_speed: if ticks_run > 0 { spd_sum / ticks_run as f32 } else { 0.0 },
         stuck_s: stuck_ticks as f32 * dt,
         max_cam_accel,
+        max_stuck_ep_s: max_ep_ticks as f32 * dt,
+        respawns,
         counters: eng.counters,
     }
 }
@@ -399,6 +410,9 @@ fn main() {
             let trace = args.iter().any(|a| a == "--trace");
             let max_s = args.windows(2).find(|w| w[0] == "--max-s").and_then(|w| w[1].parse::<f32>().ok()).unwrap_or(120.0);
             let tp = TuneParams::default();
+            if trace {
+                println!("  route={:?} jumps={:?} stop={:?}", sc.dump.route_pts, sc.dump.route_jumps, sc.dump.stop);
+            }
             let res = simulate_ex(&sc, tp, PhysicsModel::default(), max_s, trace);
             println!(
                 "Сцена '{}' ({} точек): reached={} time={:.2}с dist={:.1}м avg={:.2}м/с stuck={:.2}с | BJ={} AirRoll={} Roll={} Jump={} wh={}",
@@ -542,12 +556,12 @@ fn main() {
                         let ok = r.reached && r.stuck_s < 4.5;
                         if !ok { failed += 1; }
                         println!(
-                            "  [{}] ({tag}) {:28} tile={:<16} kind={:<10} reached={} t={:5.2}с avg={:4.1}м/с stuck={:4.2}с wh={} cam_a={:.0}",
+                            "  [{}] ({tag}) {:28} tile={:<16} kind={:<10} reached={} t={:5.2}с avg={:4.1}м/с stuck={:4.2}с ep={:4.2}с pit={} wh={} cam_a={:.0}",
                             if ok { "PASS" } else { "FAIL" },
                             name,
                             tid.as_deref().unwrap_or("-"),
                             kind.as_deref().unwrap_or("-"),
-                            r.reached, r.duration_s, r.avg_speed, r.stuck_s, r.counters.wall_hits, r.max_cam_accel
+                            r.reached, r.duration_s, r.avg_speed, r.stuck_s, r.max_stuck_ep_s, r.respawns, r.counters.wall_hits, r.max_cam_accel
                         );
                     }
                     Err(e) => {
@@ -686,8 +700,20 @@ fn main() {
             let sc = LoadedScene::load(path).expect("load scene");
             let start = sc.dump.player;
             let goal = sc.dump.stop.or_else(|| sc.dump.route_pts.last().copied()).unwrap_or(start);
+            // Покрытие опорой вдоль маршрута дампа: '#' навмеш+коллизия, 'n' только навмеш, 'p' только коллизия, '.' пусто.
+            for w in sc.dump.route_pts.windows(2) {
+                let n = ((w[1][0] - w[0][0]).hypot(w[1][2] - w[0][2]) / 2.0).ceil().max(1.0) as usize;
+                let row: String = (0..=n).map(|i| {
+                    let k = i as f32 / n as f32;
+                    let p = [w[0][0] + (w[1][0] - w[0][0]) * k, w[0][1] + (w[1][1] - w[0][1]) * k, w[0][2] + (w[1][2] - w[0][2]) * k];
+                    let nav_ok = sc.nav.ground(p[0], p[2], p[1]).is_some_and(|g| (g - p[1]).abs() < 1.5);
+                    let phys_ok = sc.geom.as_ref().is_some_and(|g| g.raycast([p[0], p[1] + 1.0, p[2]], [p[0], p[1] - 1.5, p[2]]).is_some());
+                    match (nav_ok, phys_ok) { (true, true) => '#', (true, false) => 'n', (false, true) => 'p', _ => '.' }
+                }).collect();
+                eprintln!("  {:?} -> {:?}: {row}", w[0].map(|v| v.round()), w[1].map(|v| v.round()));
+            }
             let (Some(st), Some(gt)) = (sc.nav.locate(start), sc.nav.locate(goal)) else {
-                eprintln!("start/goal off-mesh");
+                eprintln!("start/goal off-mesh: start={} goal={}", sc.nav.locate(start).is_some(), sc.nav.locate(goal).is_some());
                 return;
             };
             let s = sc.nav.search_avoiding_portal_ex(st, start, &[], 0.0, 0.0, None, None, None, Some((gt, goal)));
@@ -802,7 +828,8 @@ mod tests {
             }
         }
         let idx = |ix: usize, iz: usize| (iz * (nx + 1) + ix) as u16;
-        let mut emap = std::collections::HashMap::<(u16, u16), Vec<u16>>::new();
+        // BTreeMap: порядок рёбер (а значит и узлов навмеша) одинаков в каждом запуске теста.
+        let mut emap = std::collections::BTreeMap::<(u16, u16), Vec<u16>>::new();
         let mut pid = 0u16;
         for iz in 0..nz {
             for ix in 0..nx {

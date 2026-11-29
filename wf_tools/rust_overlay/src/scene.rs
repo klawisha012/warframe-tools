@@ -171,6 +171,25 @@ impl SceneDump {
         }
         serde_json::from_slice(&bytes).map_err(|e| format!("parse {}: {e}", path.display()))
     }
+
+    /// Обрезает конец маршрута до последней точки, где `keep` истинно (шаг 0.5 м), и ставит туда `stop`:
+    /// цель сцены — выход из сохранённой комнаты, а не точка в соседнем тайле, которого нет в дампе.
+    pub fn clip_route_end(&mut self, keep: impl Fn([f32; 3]) -> bool) {
+        while self.route_pts.len() >= 2 {
+            let n = self.route_pts.len();
+            let (a, b) = (self.route_pts[n - 2], self.route_pts[n - 1]);
+            let len = (b[0] - a[0]).hypot(b[2] - a[2]).hypot(b[1] - a[1]);
+            let steps = (len / 0.5).ceil().max(1.0) as usize;
+            let lerp = |k: f32| [a[0] + (b[0] - a[0]) * k, a[1] + (b[1] - a[1]) * k, a[2] + (b[2] - a[2]) * k];
+            if let Some(p) = (0..=steps).rev().map(|i| lerp(i as f32 / steps as f32)).find(|p| keep(*p)) {
+                self.route_pts[n - 1] = p;
+                self.stop = Some(p);
+                return;
+            }
+            self.route_pts.pop();
+            self.route_jumps.truncate(self.route_pts.len() - 1);
+        }
+    }
 }
 
 #[cfg(test)]
@@ -211,5 +230,14 @@ mod tests {
         assert_eq!(loaded.incident_kind.as_deref(), Some("stuck"));
         assert_eq!(Nav::from_snap(loaded.nav).triangles(), 2);
         let _ = std::fs::remove_file(&path);
+        let mut clipped = dump;
+        clipped.route_pts = vec![[0.0, 0.0, 0.0], [4.0, 0.0, 0.0], [20.0, 0.0, 0.0]];
+        clipped.route_jumps = vec![false, false];
+        clipped.clip_route_end(|p| p[0] <= 10.0);
+        assert_eq!(clipped.route_pts.len(), 3);
+        assert_eq!(clipped.stop, Some([10.0, 0.0, 0.0]));
+        clipped.clip_route_end(|p| p[0] <= 2.0);
+        assert_eq!((clipped.route_pts.len(), clipped.route_jumps.len()), (2, 1));
+        assert_eq!(clipped.stop, Some([2.0, 0.0, 0.0]));
     }
 }

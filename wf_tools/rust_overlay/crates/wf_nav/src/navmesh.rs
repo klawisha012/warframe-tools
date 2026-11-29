@@ -426,7 +426,10 @@ impl Nav {
                     for v in [a, b] { if !e.1.contains(&v) { e.1.push(v); } }
                 }
             }
-            for (nodes, vs) in polys.into_values() {
+            // Порядок узлов/рёбер детерминирован (ключи HashMap сортируются): одинаковые маршруты при равных ценах.
+            let mut polys: Vec<_> = polys.into_iter().collect();
+            polys.sort_unstable_by_key(|(k, _)| *k);
+            for (_, (nodes, vs)) in polys {
                 for i in 0..nodes.len() {
                     for j in i + 1..nodes.len() {
                         let w = d3(mid[nodes[i] as usize], mid[nodes[j] as usize]);
@@ -621,6 +624,8 @@ impl Nav {
             }}
         }
         let mut small_drops: Vec<(u32, u32, f32)> = Vec::new();
+        let mut drops: Vec<_> = drops.into_iter().collect();
+        drops.sort_unstable_by_key(|(k, _)| *k);
         for ((ca, _, _, _), mut v) in drops {
             v.sort_by(|x, y| x.0.total_cmp(&y.0).then(x.1.cmp(&y.1)).then(x.2.cmp(&y.2)));
             let small_src = comp_size[&ca] < MIN_COMP;
@@ -713,6 +718,8 @@ impl Nav {
                     }
                 }}
             }
+            let mut win_cands: Vec<_> = win_cands.into_iter().collect();
+            win_cands.sort_unstable_by_key(|(k, _)| *k);
             for (_, mut list) in win_cands {
                 list.sort_by(|x, y| x.0.total_cmp(&y.0).then(x.1.cmp(&y.1)).then(x.2.cmp(&y.2)));
                 for (_, a, b) in list {
@@ -746,6 +753,8 @@ impl Nav {
             }
             // Горизонтальные 3D-перелёты (ADR-0006): соединяют разорванные участки одного этажа (канавы, вода,
             // провалы навмеша, низкие перила) напрямую по чистой капсуле `Capsule::AIRBORNE` с весом `1.05*d + 1.2`.
+            let mut bridge_cands: Vec<_> = bridge_cands.into_iter().collect();
+            bridge_cands.sort_unstable_by_key(|(k, _)| *k);
             for (_, mut list) in bridge_cands {
                 list.sort_by(|x, y| x.0.total_cmp(&y.0).then(x.1.cmp(&y.1)).then(x.2.cmp(&y.2)));
                 for (_, a, b) in list.into_iter().take(4) {

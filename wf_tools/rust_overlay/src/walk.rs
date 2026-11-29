@@ -154,8 +154,8 @@ fn record_blocked_zone(pos: [f32; 3], radius: f32, penalty: f32, ttl: Duration, 
 
 const ARRIVE: f32 = 2.2;
 const ARRIVE_DY: f32 = 3.0;
-const STUCK_WINDOW: Duration = Duration::from_millis(420);
-const STUCK_MOVE: f32 = 0.32;
+/// Окно позиций для оценки скорости.
+const TRAIL_WINDOW: Duration = Duration::from_millis(420);
 
 #[link(name = "user32")]
 extern "system" {
@@ -247,24 +247,19 @@ pub fn start(shared: Arc<RwLock<Shared>>) {
         let mut engine = WalkEngine::new();
         let mpc_worker = crate::mpc::MpcWorker::spawn();
         let mut last_route_gen = 0u64;
-        let mut prev_live_pos = None::<([f32; 3], Instant)>;
         let mut trail: VecDeque<(Instant, [f32; 3])> = VecDeque::new();
-        let (mut stuck_since, mut last_label, mut target) = (None::<Instant>, None::<&'static str>, None::<[f32; 3]>);
-        let mut stuck_origin: Option<[f32; 3]> = None;
-        let (mut prog_anchor, mut last_progress_at) = (None::<[f32; 3]>, Instant::now());
-        let mut deadlock_anchor: Option<([f32; 3], f32, Instant)> = None;
-        let mut door_grace_anchor: Option<([f32; 3], Instant)> = None;
+        let (mut last_label, mut target) = (None::<&'static str>, None::<[f32; 3]>);
         let mut last_buff_at: Option<Instant> = None;
         let mut last_sling_at: Option<Instant> = None;
         let mut last_transference_fix_at: Option<Instant> = None;
         let mut sling_phase = VoidSlingPhase::Idle;
-        let mut hard_stop_since: Option<Instant> = None;
         let (mut capture_wait_since, mut last_interact_at, mut last_revive_at) =
             (None::<Instant>, None::<Instant>, None::<Instant>);
-        let mut no_route_still = None::<(Instant, [f32; 3])>;
         let mut elevator_ride = None::<(f32, Instant)>;
         let mut last_elev_console = None::<([f32; 3], Instant)>;
-        let mut was_stuck = false;
+        // Катсцена эвакуации видна по углу к цели прошлого тика; стрельба держит монитор прогресса не дольше 2 с.
+        let mut prev_goal_angle = 0.0f32;
+        let mut firing_since: Option<Instant> = None;
 
         loop {
             std::thread::sleep(Duration::from_millis(20));
@@ -284,16 +279,12 @@ pub fn start(shared: Arc<RwLock<Shared>>) {
                 VISITED.lock().unwrap().clear();
                 clear_blocked_zones();
                 engine.reset_all();
-                (stuck_since, stuck_origin, was_stuck, last_label, target) = (None, None, false, None, None);
-                (prog_anchor, last_progress_at) = (None, now);
-                deadlock_anchor = None;
-                door_grace_anchor = None;
+                (last_label, target) = (None, None);
                 last_buff_at = None;
                 last_sling_at = None;
                 last_transference_fix_at = None;
                 sling_phase = VoidSlingPhase::Idle;
-                hard_stop_since = None;
-                (capture_wait_since, no_route_still) = (None, None);
+                capture_wait_since = None;
                 (elevator_ride, last_elev_console) = (None, None);
                 trail.clear();
             }
@@ -304,12 +295,9 @@ pub fn start(shared: Arc<RwLock<Shared>>) {
                 }
                 engine.reset_all();
                 mpc_worker.clear();
-                prev_live_pos = None;
                 elevator_ride = None;
                 sling_phase = VoidSlingPhase::Idle;
-                hard_stop_since = None;
                 trail.clear();
-                (stuck_since, stuck_origin, was_stuck) = (None, None, false);
                 if let Ok(mut st) = STATUS.lock() { st.clear(); }
                 *TELEMETRY.write().unwrap() = Some(Telemetry { counters: engine.counters, ..Telemetry::default() });
                 continue;
@@ -337,6 +325,10 @@ pub fn start(shared: Arc<RwLock<Shared>>) {
             let vitals = *crate::LIVE_VITALS.read().unwrap();
             let combat_hint = crate::aim::latest_movement_hint();
             let arb_tel = crate::input_arbiter::telemetry();
+            trail.push_back((now, player));
+            while trail.front().is_some_and(|f| now - f.0 > TRAIL_WINDOW) {
+                trail.pop_front();
+            }
 
             let (vel, speed, vy) = trail
                 .iter()
@@ -373,6 +365,8 @@ pub fn start(shared: Arc<RwLock<Shared>>) {
             let geom = crate::router::COLLISION.read().unwrap().clone().or_else(|| crate::router::GEOM.read().unwrap().clone());
             let clearance = crate::router::CLEARANCE.read().unwrap().clone();
             let dyn_obs = crate::router::DYNAMIC_OBSTACLES.read().unwrap().clone();
+            let nav = crate::router::NAV.read().unwrap().clone();
+            engine.physics = *PHYSICS.read().unwrap();
             // Ориентация опоры только по 3D PhysX + MovingPlatform (без навмеша).
             let grounded = is_grounded_with_dynamic(geom.as_deref(), &dyn_obs, None, player, vy_ground);
 
@@ -394,7 +388,6 @@ pub fn start(shared: Arc<RwLock<Shared>>) {
                     let stop_dist = dxz(stop, player);
                     let stop_dy = (stop[1] - player[1]).abs();
                     if stop_dist < 10.0 && stop_dy < 3.5 {
-                        no_route_still = None;
                         let is_dead = vitals.dead == Some(true) || vitals.hp.is_some_and(|hp| hp <= 0);
                         let mut pulses = Vec::new();
                         let mut wait_s = 0.0f32;
@@ -463,55 +456,59 @@ pub fn start(shared: Arc<RwLock<Shared>>) {
             }
 
             let Some(route) = route.filter(|r| !r.legs.is_empty() && !r.stops.is_empty() && r.legs[0].pts.len() >= 2) else {
-                // Нет активного маршрута: проверяем неблокирующее оживление по `vitals.dead` или 4.5 с неподвижности,
-                // а при простое >= 1.8 с (островок навмеша / unreachable) — выходим в открытом направлении.
-                let still_ms = match no_route_still {
-                    Some((t0, p0)) if d3(p0, player) < 0.35 => t0.elapsed().as_millis() as u64,
-                    _ => {
-                        no_route_still = Some((now, player));
-                        0
-                    }
-                };
-                let mut pulses = Vec::new();
-                let mut keys = [false; 5];
-                let mut look_pt = None;
-                let mut act = "ожидание маршрута";
-                let is_dead = vitals.dead == Some(true) || vitals.hp.is_some_and(|hp| hp <= 0);
-                if (is_dead || still_ms >= 4500)
-                    && last_revive_at.is_none_or(|t| t.elapsed() >= Duration::from_secs(14))
-                {
-                    pulses.push(ActionPulse::ReviveHoldX);
-                    last_revive_at = Some(now);
-                    no_route_still = None;
-                } else if still_ms >= 1000 && vitals.dead != Some(true) {
-                    // Без маршрута ориентируемся только по 3D PhysX: выбираем самое открытое направление на 8 м.
-                    let dir = geom.as_deref().map_or(basis.1, |g| {
-                        let o = [player[0], player[1] + 1.05, player[2]];
-                        [0.0f32, 35.0, -35.0, 75.0, -75.0, 120.0, -120.0, 180.0]
-                            .into_iter()
-                            .map(|deg| {
-                                let d = crate::walk_core::rot_right(basis.1, deg);
-                                let dist = g.raycast(o, [o[0] + d[0] * 8.0, o[1], o[2] + d[1] * 8.0]).map_or(8.0, |t| t * 8.0);
-                                let score = dist - deg.abs() * 0.015;
-                                (score, d)
-                            })
-                            .max_by(|a, b| a.0.total_cmp(&b.0))
-                            .map_or(basis.1, |(_, d)| d)
-                    });
-                    keys = keys_toward([dir[0] * 3.0, dir[1] * 3.0], basis.1, cfg.sprint);
-                    look_pt = Some([player[0] + dir[0] * 6.0, player[1] + 1.5, player[2] + dir[1] * 6.0]);
-                    if still_ms % 1200 < 60 && grounded {
-                        pulses.push(ActionPulse::Jump);
-                    }
-                    act = "3D-выход";
+                // Нет маршрута (островок навмеша, маршрут ещё не построен): оживление и выход — в движке,
+                // та же лестница восстановления по камере и пройденному пути, что и с маршрутом.
+                let out = engine.tick(&TickInput {
+                    now_ms,
+                    player,
+                    vel,
+                    cam_forward: basis.1,
+                    grounded,
+                    nav: nav.as_deref(),
+                    geom: geom.as_deref(),
+                    clearance: clearance.as_deref(),
+                    vitals: Some(vitals),
+                    combat_hint,
+                    dynamic_obstacles: &dyn_obs,
+                    interactive_barriers: &[],
+                    route_pts: &[],
+                    route_jumps: &[],
+                    stop: player,
+                    extracting: false,
+                    parkour_on: cfg.parkour,
+                    sprint_on: cfg.sprint,
+                    aiming: false,
+                    hold_progress: false,
+                    aligned_override: None,
+                    tp,
+                });
+                if out.replan {
+                    crate::router::request_invalidation(RouteInvalidation::OffCorridor);
                 }
-                crate::input_arbiter::publish_nav(NavIntent { active: true, keys, look_pt, pulses, ..NavIntent::default() });
+                let mut pulses = Vec::new();
+                if out.do_revive_hold {
+                    pulses.push(ActionPulse::ReviveHoldX);
+                } else if out.do_bj {
+                    pulses.push(ActionPulse::BulletJump);
+                } else if out.do_jump {
+                    pulses.push(ActionPulse::Jump);
+                }
+                crate::input_arbiter::publish_nav(NavIntent {
+                    active: true,
+                    keys: out.keys,
+                    crouch_slide: out.crouch_slide,
+                    look_pt: (out.look_dir != [0.0; 3]).then_some(out.look_pt),
+                    critical_camera: out.critical_camera,
+                    pulses,
+                    ..NavIntent::default()
+                });
                 *TELEMETRY.write().unwrap() = Some(Telemetry {
-                    action: act.into(),
+                    action: if out.action == "бег" { "ожидание маршрута" } else { out.action }.into(),
                     speed,
                     vy,
                     grounded,
-                    keys,
+                    keys: out.keys,
+                    stuck_ms: engine.stuck_ms(now_ms),
                     counters: engine.counters,
                     cam_vel: arb_tel.cam_vel,
                     cam_accel: arb_tel.cam_accel,
@@ -520,7 +517,6 @@ pub fn start(shared: Arc<RwLock<Shared>>) {
                 });
                 continue;
             };
-            no_route_still = None;
 
             let leg = &route.legs[0];
             let stop = route.stops[0].pos;
@@ -728,75 +724,24 @@ pub fn start(shared: Arc<RwLock<Shared>>) {
             }
 
             let phase_changed = last_label != route.label;
-            // Авто-детектор `Respawn Pit` (только в RAM, без навмеша и без дискового кэша; игнорируем катсцену эвакуации).
-            if let Some((prev_p, prev_t)) = prev_live_pos {
-                if !phase_changed
-                    && !(extracting && stop_dist < 22.0)
-                    && sling_phase == VoidSlingPhase::Idle
-                    && last_sling_at.is_none_or(|t| t.elapsed() >= Duration::from_millis(1100))
-                    && now.saturating_duration_since(prev_t) < Duration::from_millis(350)
-                    && d3(prev_p, player) > 8.0
-                    && d3(prev_p, player) < 120.0
-                {
-                    record_blocked_zone(prev_p, 2.5, 250.0, Duration::from_secs(45), RouteInvalidation::ForwardBlocked);
-                }
-            }
-            prev_live_pos = Some((player, now));
-
             let major_target_switch = phase_changed || target.is_none_or(|t| dxz(t, stop) > 12.0);
             if major_target_switch {
-                (last_label, target, stuck_since, stuck_origin, was_stuck) = (route.label, Some(stop), None, None, false);
+                (last_label, target) = (route.label, Some(stop));
                 engine.reset_leg();
                 mpc_worker.clear();
-                (prog_anchor, last_progress_at) = (Some(player), now);
-                deadlock_anchor = Some((player, stop_dist, now));
                 trail.clear();
-            } else if prog_anchor.is_none_or(|a| dxz(a, player) >= 3.2 || (a[1] - player[1]).abs() >= 2.2) {
-                prog_anchor = Some(player);
-                last_progress_at = now;
-            }
-            if in_capture_kneel {
-                prog_anchor = Some(player);
-                last_progress_at = now;
-                deadlock_anchor = Some((player, stop_dist, now));
-            } else {
-                // WANS 3.9 Deadlock/Oscillation Detector: если 12с кружимся в одном 14-метровом кармане
-                // (например, вертикальные качели падения/запрыга на балкон) без приближения к цели на 10м —
-                // жёстко баним проблемный сегмент (r=4.5м, pen=500, 90с), чтобы A* увёл по лестнице/обходу.
-                let progressed = deadlock_anchor.is_none_or(|(ap, sd, _)| {
-                    dxz(ap, player) > 14.0 || stop_dist < sd - 10.0
-                });
-                if progressed {
-                    deadlock_anchor = Some((player, stop_dist, now));
-                } else if let Some((_, _, since)) = deadlock_anchor {
-                    if since.elapsed() >= Duration::from_secs(12) && !(extracting && stop_dist < 8.0) {
-                        let ban_pt = leg.pts.get((engine.counters.jumps as usize).min(0) + 1)
-                            .copied()
-                            .unwrap_or(player);
-                        let seg_pt = crate::walk_core::segment(&leg.pts, &leg.jumps, player, engine.min_tail).0;
-                        let target_ban = leg.pts.get(seg_pt + 1).copied().unwrap_or(ban_pt);
-                        let mid_ban = [
-                            0.5 * (player[0] + target_ban[0]),
-                            0.5 * (player[1] + target_ban[1]),
-                            0.5 * (player[2] + target_ban[2]),
-                        ];
-                        record_blocked_zone(mid_ban, 4.5, 500.0, Duration::from_secs(90), RouteInvalidation::BannedLink);
-                        engine.reset_leg();
-                        deadlock_anchor = Some((player, stop_dist, now));
-                    }
-                }
             }
 
-            trail.push_back((now, player));
-            while trail.front().is_some_and(|f| now - f.0 > STUCK_WINDOW) {
-                trail.pop_front();
-            }
-            let full = trail.front().is_some_and(|f| now - f.0 >= STUCK_WINDOW * 3 / 4);
-            let prev_stuck_for = stuck_since.map_or(Duration::ZERO, |s| s.elapsed());
             let barriers = collect_barriers(&snap, player);
-
-            let nav = crate::router::NAV.read().unwrap().clone();
-            engine.physics = *PHYSICS.read().unwrap();
+            let sling_in_flight = sling_phase != VoidSlingPhase::Idle
+                || last_sling_at.is_some_and(|t| t.elapsed() < Duration::from_millis(1100));
+            let in_extract_cutscene = extracting
+                && ((stop_dist < 18.0 && prev_goal_angle.abs() > 140.0) || (stop_dist < 5.5 && speed < 0.8));
+            if !combat_hint.engaged_firing {
+                firing_since = None;
+            }
+            let firing_pause = combat_hint.engaged_firing
+                && firing_since.get_or_insert(now).elapsed() < Duration::from_millis(2000);
             let inp = TickInput {
                 now_ms,
                 player,
@@ -817,8 +762,8 @@ pub fn start(shared: Arc<RwLock<Shared>>) {
                 parkour_on: cfg.parkour,
                 sprint_on: cfg.sprint,
                 aiming: combat_hint.engaged_firing,
-                stuck: was_stuck,
-                stuck_for_ms: prev_stuck_for.as_millis() as u64,
+                // Захват [X], катсцена эвакуации, полёт Sling (+1.1 с) и первые 2 с стрельбы — не застревание.
+                hold_progress: in_capture_kneel || in_extract_cutscene || sling_in_flight || firing_pause,
                 aligned_override: None,
                 tp,
             };
@@ -884,82 +829,10 @@ pub fn start(shared: Arc<RwLock<Shared>>) {
                 }
             }
 
-            let in_extract_cutscene = extracting
-                && ((stop_dist < 18.0 && out.goal_angle_deg.abs() > 140.0) || (stop_dist < 5.5 && speed < 0.8));
-            // Ограничиваем grace-окно ожидания двери максимум 1.5 с на одну точку (3.5 м), чтобы мерцание
-            // `Дверь (ожидание)` у запертой двери (как в `662d9782`) не сбрасывало `stuck_since` бесконечно.
-            let door_waiting_grace = if out.waiting_door && out.door_wait_ms < 1000 {
-                let fresh_spot = door_grace_anchor.is_none_or(|(p, _)| dxz(p, player) > 3.5);
-                if fresh_spot {
-                    door_grace_anchor = Some((player, now));
-                }
-                door_grace_anchor.is_some_and(|(_, t0)| t0.elapsed() < Duration::from_millis(1500))
-            } else {
-                if door_grace_anchor.is_some_and(|(p, _)| dxz(p, player) > 4.0) {
-                    door_grace_anchor = None;
-                }
-                false
-            };
-            let sling_in_flight = sling_phase != VoidSlingPhase::Idle;
-            if door_waiting_grace || sling_in_flight {
-                prog_anchor = Some(player);
-                last_progress_at = now;
+            if out.replan {
+                crate::router::request_invalidation(RouteInvalidation::OffCorridor);
             }
-            // Мгновенный детектор жёсткого упора (`speed < 0.65` при зажатом WASD на земле): будит перепрыг/LocalBypass
-            // через 380 мс вместо 1250 мс простоя в ступеньке/косяке.
-            let pushing_move = out.keys[0] || out.keys[1] || out.keys[2] || out.keys[3];
-            if grounded
-                && speed < 0.65
-                && pushing_move
-                && !sling_in_flight
-                && !out.waiting_door
-                && !in_capture_kneel
-                && !combat_hint.engaged_firing
-                && !in_extract_cutscene
-            {
-                hard_stop_since.get_or_insert(now);
-            } else {
-                hard_stop_since = None;
-            }
-            let hard_stopped = hard_stop_since.is_some_and(|t| t.elapsed() >= Duration::from_millis(380));
-            let no_prog_ms = if out.close_block { 900 } else { 1250 };
-            let firing_pause = combat_hint.engaged_firing && last_progress_at.elapsed() < Duration::from_millis(2000);
-            let no_progress = !in_extract_cutscene
-                && !in_capture_kneel
-                && !firing_pause
-                && !door_waiting_grace
-                && !sling_in_flight
-                && (hard_stopped || last_progress_at.elapsed() >= Duration::from_millis(no_prog_ms));
-            let raw_stuck = !in_extract_cutscene
-                && !in_capture_kneel
-                && !firing_pause
-                && !door_waiting_grace
-                && !sling_in_flight
-                && (no_progress || (full && trail.front().is_some_and(|f| dxz(f.1, player) < STUCK_MOVE)));
-            // Гистерезис выхода из `stuck`: после срабатывания не сбрасываем `stuck` на 0.4м откате
-            // (иначе `Локальный обход` пинг-понгом бьётся в ту же стену 10с и никогда не доходит до ReplanBan),
-            // а требуем реального выхода >= 1.8м от точки застревания или разгона >= 5.5 м/с.
-            let escaped_stuck = stuck_origin.is_none_or(|o| dxz(o, player) >= 1.0 || (o[1] - player[1]).abs() >= 1.0)
-                || speed >= 4.2;
-            let stuck = !in_extract_cutscene
-                && !in_capture_kneel
-                && !firing_pause
-                && !door_waiting_grace
-                && !sling_in_flight
-                && (raw_stuck || (was_stuck && !escaped_stuck));
-            if stuck && !was_stuck {
-                engine.counters.stuck_events += 1;
-                stuck_origin = Some(player);
-            }
-            was_stuck = stuck;
-            let stuck_for = if stuck {
-                let elapsed = stuck_since.get_or_insert(now).elapsed();
-                if no_progress { elapsed.max(Duration::from_millis(tp.backtrack_after_ms.max(600))) } else { elapsed }
-            } else {
-                stuck_since = None;
-                stuck_origin = None;
-                Duration::ZERO
-            };
+            prev_goal_angle = out.goal_angle_deg;
 
             // Передаём все импульсы и клавиши в единый 250 Гц `InputArbiter` (ноль `thread::sleep`).
             let mut pulses = extra_pulses;
@@ -973,7 +846,7 @@ pub fn start(shared: Arc<RwLock<Shared>>) {
                         && cfg.parkour
                         && !in_capture_kneel
                         && !combat_hint.engaged_firing
-                        && !was_stuck
+                        && !engine.recovering()
                         && !out.waiting_door
                         && grounded
                         && out.aligned
@@ -1074,7 +947,7 @@ pub fn start(shared: Arc<RwLock<Shared>>) {
                 && cfg.parkour
                 && !in_capture_kneel
                 && !combat_hint.engaged_firing
-                && !was_stuck
+                && !engine.recovering()
                 && !out.waiting_door
                 && stop_dist > 14.0
                 && speed >= 2.5
@@ -1157,7 +1030,7 @@ pub fn start(shared: Arc<RwLock<Shared>>) {
                 aiming: combat_hint.engaged_firing,
                 stop_dist,
                 stop_dy,
-                stuck_ms: stuck_for.as_millis() as u64,
+                stuck_ms: engine.stuck_ms(now_ms),
                 keys: out.keys,
                 goal: Some(out.goal),
                 straight_dir: out.straight_dir,
