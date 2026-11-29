@@ -45,6 +45,38 @@ impl Default for LayerVisibility {
     }
 }
 
+impl LayerVisibility {
+    /// Возвращает, включён ли указанный архитектурный слой геометрии уровня.
+    #[inline]
+    pub fn is_visible(&self, layer: wf_nav::level_render::LayerKind) -> bool {
+        use wf_nav::level_render::LayerKind;
+        match layer {
+            LayerKind::StaticCollision => self.static_collision,
+            LayerKind::SightGeometry => self.sight_geometry,
+            LayerKind::VisualStatic => self.visual_static,
+            LayerKind::HeightField => self.heightfield,
+            LayerKind::NavMesh => self.navmesh,
+            LayerKind::DynamicObstacle => self.dynamic_obstacles,
+            LayerKind::ClearanceField => self.clearance_field,
+        }
+    }
+}
+
+/// Быстрый отпечаток списка `DynamicObstacle` (число + квантованные границы `lo`/`hi` до 5 см)
+/// для инвалидации кэша клиренса маршрута и следа при движении дверей и барьеров.
+pub fn dynamic_obstacles_fingerprint(dynamics: &[DynamicObstacle]) -> u64 {
+    use std::collections::hash_map::DefaultHasher;
+    use std::hash::{Hash, Hasher};
+    let mut h = DefaultHasher::new();
+    dynamics.len().hash(&mut h);
+    for d in dynamics {
+        for v in d.lo.iter().chain(&d.hi) {
+            ((v * 20.0).round() as i32).hash(&mut h);
+        }
+    }
+    h.finish()
+}
+
 /// Выбранная кликом форма уровня для отображения метаданных в инспекторе `wf-replay`.
 #[derive(Clone, Copy, Debug)]
 pub struct InspectedShape {

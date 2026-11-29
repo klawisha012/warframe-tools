@@ -420,9 +420,9 @@ impl ReplayApp {
                 ui.spacing_mut().item_spacing.x = 5.0;
                 ui.weak("Геометрия:");
                 ui.toggle_value(&mut self.layer_vis.static_collision, "Static World Collision")
-                    .on_hover_text("Физическая геометрия столкновений уровня (COLLISION)");
+                    .on_hover_text("Физическая геометрия столкновений уровня (Static World Collision)");
                 ui.toggle_value(&mut self.layer_vis.sight_geometry, "Sight Geometry")
-                    .on_hover_text("Геометрия видимости/прицеливания (GEOM)");
+                    .on_hover_text("Геометрия видимости/прицеливания (Sight Geometry)");
                 ui.toggle_value(&mut self.layer_vis.visual_static, "Visual Static Geometry")
                     .on_hover_text("Дополнительная статическая декоративная геометрия уровня");
                 ui.toggle_value(&mut self.layer_vis.heightfield, "HeightField")

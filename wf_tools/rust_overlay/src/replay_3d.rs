@@ -5,8 +5,8 @@
 
 use crate::geometry::DynamicObstacleKind;
 use crate::replay::{
-    nearest_point_on_route, ArcProbe, CounterfactualRollout, DecisionFrame, InspectedShape,
-    LayerVisibility, ReplaySession, RouteSnapshot, SharedLayers,
+    dynamic_obstacles_fingerprint, nearest_point_on_route, ArcProbe, CounterfactualRollout,
+    DecisionFrame, InspectedShape, LayerVisibility, ReplaySession, RouteSnapshot, SharedLayers,
 };
 use crate::replay_2d::deviation_color;
 use crate::scene::SceneDump;
@@ -15,7 +15,7 @@ use eframe::egui::{self, Align2, Color32, FontId, Key, PointerButton, Pos2, Rect
 use eframe::glow::{self, HasContext};
 use std::sync::{Arc, Mutex};
 use wf_nav::level_render::{
-    analyze_path_clearance, pick_shape_3d, ClearanceClass, LayerKind, LevelGeometry,
+    analyze_path_clearance, pick_shape_3d_filtered, ClearanceClass, LayerKind, LevelGeometry,
 };
 use wf_nav::physx::Geometry;
 
@@ -58,8 +58,8 @@ pub struct Viewport3DState {
     cached_nav_tris: Vec<f32>,
     cached_nav_wire: Vec<f32>,
     cached_portals: Vec<[f32; 3]>,
-    cached_route_clearance: (usize, u32, u32, Vec<ClearanceClass>),
-    cached_trail_clearance: (usize, u32, usize, Vec<ClearanceClass>),
+    cached_route_clearance: (usize, u32, u32, u64, Vec<ClearanceClass>),
+    cached_trail_clearance: (usize, u32, usize, u64, Vec<ClearanceClass>),
     last_frame: Option<DecisionFrame>,
     gl_slot: Arc<Mutex<Option<GlRenderer>>>,
 }
@@ -89,8 +89,8 @@ impl Default for Viewport3DState {
             cached_nav_tris: Vec::new(),
             cached_nav_wire: Vec::new(),
             cached_portals: Vec::new(),
-            cached_route_clearance: (0, u32::MAX, u32::MAX, Vec::new()),
-            cached_trail_clearance: (0, u32::MAX, 0, Vec::new()),
+            cached_route_clearance: (0, u32::MAX, u32::MAX, 0, Vec::new()),
+            cached_trail_clearance: (0, u32::MAX, 0, 0, Vec::new()),
             last_frame: None,
             gl_slot: Arc::new(Mutex::new(None)),
         }
@@ -176,17 +176,20 @@ impl Viewport3DState {
         let p_far = unproject_ndc(inv_vp, [ndc_x, ndc_y, 1.0, 1.0])?;
         let ray_d = norm3(sub3(p_far, p_near));
 
-        let meta = pick_shape_3d(&self.cached_level, p_near, ray_d)?;
-        let world_pos = [
-            0.5 * (meta.lo[0] + meta.hi[0]),
-            0.5 * (meta.lo[1] + meta.hi[1]),
-            0.5 * (meta.lo[2] + meta.hi[2]),
-        ];
+        let cut_y = self.ceiling_cut.then_some(frame.player[1] + self.ceiling_cut_height);
+        let (meta, hit_pos) = pick_shape_3d_filtered(
+            &self.cached_level,
+            p_near,
+            ray_d,
+            cut_y,
+            |l| self.layer_vis.is_visible(l),
+        )?;
+        let probe_pos = sub3(hit_pos, scale3(ray_d, 0.05));
         let clearance = self
             .cached_collision_geom
             .as_ref()
-            .map(|g| g.point_distance(world_pos, 10.0));
-        Some(InspectedShape { meta, clearance, world_pos })
+            .map(|g| g.point_distance(probe_pos, 10.0));
+        Some(InspectedShape { meta, clearance, world_pos: hit_pos })
     }
 }
 
@@ -434,13 +437,10 @@ fn push_tri(out: &mut Vec<f32>, a: [f32; 3], b: [f32; 3], c: [f32; 3], col: [f32
 
 #[inline]
 fn static_layer_visible(layer: LayerKind, vis: LayerVisibility) -> bool {
-    match layer {
-        LayerKind::StaticCollision => vis.static_collision,
-        LayerKind::SightGeometry => vis.sight_geometry,
-        LayerKind::VisualStatic => vis.visual_static,
-        LayerKind::HeightField => vis.heightfield,
-        LayerKind::NavMesh | LayerKind::DynamicObstacle | LayerKind::ClearanceField => false,
-    }
+    !matches!(
+        layer,
+        LayerKind::NavMesh | LayerKind::DynamicObstacle | LayerKind::ClearanceField
+    ) && vis.is_visible(layer)
 }
 
 #[inline]
@@ -1360,21 +1360,25 @@ pub fn draw_3d_viewport(
     let deviation = current_route.and_then(|r| nearest_point_on_route(frame.player, r));
     let world_ptr = world.map_or(0, |w| w as *const SceneDump as usize);
 
+    let dyn_fp = dynamic_obstacles_fingerprint(&frame.dynamic_obstacles);
+
     if layers.route {
         let route_clearance = if state.layer_vis.clipping_overlay {
             if let Some(r) = current_route {
                 if state.cached_route_clearance.0 != world_ptr
                     || state.cached_route_clearance.1 != frame.world_version
                     || state.cached_route_clearance.2 != r.version
+                    || state.cached_route_clearance.3 != dyn_fp
                 {
                     let classes = analyze_path_clearance(
                         &r.pts,
                         state.cached_collision_geom.as_ref(),
                         &frame.dynamic_obstacles,
                     );
-                    state.cached_route_clearance = (world_ptr, frame.world_version, r.version, classes);
+                    state.cached_route_clearance =
+                        (world_ptr, frame.world_version, r.version, dyn_fp, classes);
                 }
-                Some(state.cached_route_clearance.3.as_slice())
+                Some(state.cached_route_clearance.4.as_slice())
             } else {
                 None
             }
@@ -1393,6 +1397,7 @@ pub fn draw_3d_viewport(
             if state.cached_trail_clearance.0 != world_ptr
                 || state.cached_trail_clearance.1 != frame.world_version
                 || state.cached_trail_clearance.2 != trail_end
+                || state.cached_trail_clearance.3 != dyn_fp
             {
                 let pts: Vec<[f32; 3]> = trail_slice.iter().map(|f| f.player).collect();
                 let classes = analyze_path_clearance(
@@ -1400,9 +1405,10 @@ pub fn draw_3d_viewport(
                     state.cached_collision_geom.as_ref(),
                     &frame.dynamic_obstacles,
                 );
-                state.cached_trail_clearance = (world_ptr, frame.world_version, trail_end, classes);
+                state.cached_trail_clearance =
+                    (world_ptr, frame.world_version, trail_end, dyn_fp, classes);
             }
-            Some(state.cached_trail_clearance.3.as_slice())
+            Some(state.cached_trail_clearance.4.as_slice())
         } else {
             None
         };
@@ -1857,7 +1863,15 @@ mod tests {
         let rect = Rect::from_min_size(Pos2::new(0.0, 0.0), Vec2::new(800.0, 600.0));
         let hit = state.pick_at_screen_pos(Pos2::new(400.0, 300.0), rect);
         assert!(hit.is_some(), "center screen ray must hit cube directly ahead");
-        assert_eq!(hit.unwrap().meta.kind_name, "TriMesh");
+        let hit = hit.unwrap();
+        assert_eq!(hit.meta.kind_name, "TriMesh");
+        // Exact surface hit on front face z = 4.0 (NOT AABB center z = 5.0).
+        assert!((hit.world_pos[2] - 4.0).abs() < 1e-2, "expected front face z=4.0, got {:?}", hit.world_pos);
+
+        // Hiding StaticCollision causes picking to skip the cube.
+        state.layer_vis.static_collision = false;
+        assert!(state.pick_at_screen_pos(Pos2::new(400.0, 300.0), rect).is_none());
+        state.layer_vis.static_collision = true;
 
         // Top-left corner misses the small cube.
         let miss = state.pick_at_screen_pos(Pos2::new(10.0, 10.0), rect);

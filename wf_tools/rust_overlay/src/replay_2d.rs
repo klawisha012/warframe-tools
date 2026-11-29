@@ -4,16 +4,16 @@
 
 use crate::geometry::Geometry;
 use crate::replay::{
-    nearest_point_on_route, InspectedShape, LayerVisibility, ReplaySession, RouteSnapshot,
-    SharedLayers,
+    dynamic_obstacles_fingerprint, nearest_point_on_route, InspectedShape, LayerVisibility,
+    ReplaySession, RouteSnapshot, SharedLayers,
 };
 use crate::scene::SceneDump;
 use eframe::egui::{self, Align2, Color32, FontId, Pos2, Rect, Sense, Stroke, StrokeKind, Vec2};
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 use wf_nav::level_render::{
-    analyze_path_clearance, floor_band, pick_shape_2d, ClearanceClass, FloorBand, LayerKind,
-    LevelGeometry,
+    analyze_path_clearance, floor_band, pick_shape_2d_filtered, ClearanceClass, FloorBand,
+    LayerKind, LevelGeometry,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -39,9 +39,10 @@ pub struct Map2DState {
     cached_world_key: Option<u64>,
     cached_level: Option<LevelGeometry>,
     cached_collision: Option<Geometry>,
-    cached_route_key: Option<(u64, u32, u64, usize)>,
+    cached_clearance_samples: Option<Vec<([f32; 3], f32)>>,
+    cached_route_key: Option<(u64, u32, u64, usize, u64)>,
     cached_route_clearance: Vec<ClearanceClass>,
-    cached_trail_key: Option<(u64, usize)>,
+    cached_trail_key: Option<(u64, usize, u64)>,
     cached_trail_clearance: Vec<ClearanceClass>,
 }
 
@@ -60,6 +61,7 @@ impl Default for Map2DState {
             cached_world_key: None,
             cached_level: None,
             cached_collision: None,
+            cached_clearance_samples: None,
             cached_route_key: None,
             cached_route_clearance: Vec::new(),
             cached_trail_key: None,
@@ -85,6 +87,7 @@ impl Map2DState {
                 .map(|snap| Geometry::from_snap_simulation(snap.clone()));
             self.cached_level = Some(level);
             self.cached_world_key = Some(world_key);
+            self.cached_clearance_samples = None;
             self.cached_route_key = None;
             self.cached_route_clearance.clear();
             self.cached_trail_key = None;
@@ -97,11 +100,36 @@ impl Map2DState {
         self.cached_level.as_ref()
     }
 
+    /// Лениво кэширует сэмплы клиренса по центроидам треугольников `nav_tris` для оверлея `Clearance Field`.
+    pub fn ensure_clearance_samples(&mut self) -> &[([f32; 3], f32)] {
+        if self.cached_clearance_samples.is_none() {
+            let mut samples = Vec::new();
+            if let Some(level) = &self.cached_level {
+                samples.reserve(level.nav_tris.len());
+                for tri in &level.nav_tris {
+                    let c = [
+                        (tri[0][0] + tri[1][0] + tri[2][0]) / 3.0,
+                        (tri[0][1] + tri[1][1] + tri[2][1]) / 3.0,
+                        (tri[0][2] + tri[1][2] + tri[2][2]) / 3.0,
+                    ];
+                    let d = self
+                        .cached_collision
+                        .as_ref()
+                        .map_or(2.0, |g| g.point_distance([c[0], c[1] + 0.9, c[2]], 2.0));
+                    samples.push((c, d));
+                }
+            }
+            self.cached_clearance_samples = Some(samples);
+        }
+        self.cached_clearance_samples.as_deref().unwrap_or(&[])
+    }
+
     /// Сбрасывает кэш геометрии, клиренса и выделенную форму (например, при открытии другого прогона).
     pub fn invalidate_cache(&mut self) {
         self.cached_world_key = None;
         self.cached_level = None;
         self.cached_collision = None;
+        self.cached_clearance_samples = None;
         self.cached_route_key = None;
         self.cached_route_clearance.clear();
         self.cached_trail_key = None;
@@ -109,7 +137,7 @@ impl Map2DState {
         self.inspected = None;
     }
 
-    /// Выбирает ближайшую форму уровня в мировых координатах `(wx, wz)` с учётом `y_filter` и сохраняет в `self.inspected`.
+    /// Выбирает ближайшую видимую форму уровня в мировых координатах `(wx, wz)` с учётом `y_filter` и `layer_vis`.
     pub fn inspect_at_world(
         &mut self,
         wx: f32,
@@ -118,17 +146,19 @@ impl Map2DState {
         tol: f32,
     ) -> Option<InspectedShape> {
         let level = self.cached_level.as_ref()?;
-        let hit = pick_shape_2d(level, wx, wz, self.y_filter, tol).map(|meta| {
-            let clearance = self
-                .cached_collision
-                .as_ref()
-                .map(|g| g.point_distance([wx, ref_y + 0.9, wz], 10.0));
-            InspectedShape {
-                meta,
-                clearance,
-                world_pos: [wx, ref_y, wz],
-            }
-        });
+        let vis = self.layer_vis;
+        let hit = pick_shape_2d_filtered(level, wx, wz, self.y_filter, tol, |l| vis.is_visible(l))
+            .map(|meta| {
+                let clearance = self
+                    .cached_collision
+                    .as_ref()
+                    .map(|g| g.point_distance([wx, ref_y + 0.9, wz], 10.0));
+                InspectedShape {
+                    meta,
+                    clearance,
+                    world_pos: [wx, ref_y, wz],
+                }
+            });
         self.inspected = hit;
         hit
     }
@@ -151,7 +181,8 @@ impl Map2DState {
         route: &RouteSnapshot,
         dynamics: &[crate::geometry::DynamicObstacle],
     ) -> &[ClearanceClass] {
-        let key = (world_key, route.version, route.generation, route.pts.len());
+        let dyn_fp = dynamic_obstacles_fingerprint(dynamics);
+        let key = (world_key, route.version, route.generation, route.pts.len(), dyn_fp);
         if self.cached_route_key != Some(key) {
             self.cached_route_clearance =
                 analyze_path_clearance(&route.pts, self.cached_collision.as_ref(), dynamics);
@@ -166,7 +197,8 @@ impl Map2DState {
         session: &ReplaySession,
         dynamics: &[crate::geometry::DynamicObstacle],
     ) -> &[ClearanceClass] {
-        let key = (world_key, session.replay.frames.len());
+        let dyn_fp = dynamic_obstacles_fingerprint(dynamics);
+        let key = (world_key, session.replay.frames.len(), dyn_fp);
         if self.cached_trail_key != Some(key) {
             let pts: Vec<[f32; 3]> = session.replay.frames.iter().map(|f| f.player).collect();
             self.cached_trail_clearance =
@@ -292,16 +324,23 @@ pub fn clearance_color(cls: ClearanceClass) -> Option<Color32> {
     }
 }
 
-fn layer_edge_visible(layer: LayerKind, vis: &LayerVisibility, shared: &SharedLayers) -> bool {
-    match layer {
-        LayerKind::StaticCollision => vis.static_collision,
-        LayerKind::SightGeometry => vis.sight_geometry,
-        LayerKind::VisualStatic => vis.visual_static,
-        LayerKind::HeightField => vis.heightfield,
-        LayerKind::NavMesh => vis.navmesh && shared.navmesh,
-        LayerKind::DynamicObstacle => vis.dynamic_obstacles && shared.dynamic_obstacles,
-        LayerKind::ClearanceField => vis.clearance_field,
+/// Классифицирует ребро с вертикальным диапазоном `[y_min, y_max]` относительно `ref_y`:
+/// любая высокая стена, пересекающая текущий этаж `[ref_y - 3, ref_y + 3]`, относится к `Current`.
+pub fn edge_floor_band(y_min: f32, y_max: f32, ref_y: f32) -> FloorBand {
+    if y_min <= ref_y + 3.0 && y_max >= ref_y - 3.0 {
+        FloorBand::Current
+    } else {
+        floor_band(0.5 * (y_min + y_max), ref_y)
     }
+}
+
+fn layer_edge_visible(layer: LayerKind, vis: &LayerVisibility, shared: &SharedLayers) -> bool {
+    vis.is_visible(layer)
+        && match layer {
+            LayerKind::NavMesh => shared.navmesh,
+            LayerKind::DynamicObstacle => shared.dynamic_obstacles,
+            _ => true,
+        }
 }
 
 fn layer_edge_style(layer: LayerKind, band: FloorBand) -> (Color32, f32) {
@@ -593,9 +632,15 @@ pub fn draw_2d_navmesh(
         None
     };
 
+    if state.layer_vis.clearance_field {
+        state.ensure_clearance_samples();
+    }
+
     if let Some(level) = state.cached_level() {
         let show_nav = layers.navmesh && state.layer_vis.navmesh;
         let show_hf = state.layer_vis.heightfield;
+        let show_clr = state.layer_vis.clearance_field;
+        let clearance_samples = state.cached_clearance_samples.as_deref().unwrap_or(&[]);
         let y_filter = state.y_filter;
 
         for band in [FloorBand::Lower, FloorBand::Upper, FloorBand::Current] {
@@ -671,6 +716,29 @@ pub fn draw_2d_navmesh(
                 }
             }
 
+            // 1c-bis. Clearance Field (запас до стен по центроидам nav_tris)
+            if show_clr {
+                let disc_r = (0.45 * view.zoom).clamp(2.0, 7.0);
+                let clip = rect.expand(disc_r + 2.0);
+                for &(p, dist) in clearance_samples {
+                    if !passes_y_filter(p[1], p[1], y_filter) || floor_band(p[1], ref_y) != band {
+                        continue;
+                    }
+                    let sp = to_s(p[0], p[2]);
+                    if !clip.contains(sp) {
+                        continue;
+                    }
+                    let base = if dist < 0.45 {
+                        Color32::from_rgba_unmultiplied(248, 64, 64, 115)
+                    } else if dist < 0.75 {
+                        Color32::from_rgba_unmultiplied(250, 178, 42, 105)
+                    } else {
+                        Color32::from_rgba_unmultiplied(72, 220, 138, 85)
+                    };
+                    painter.circle_filled(sp, disc_r, floor_band_color(base, band));
+                }
+            }
+
             // 1d. Архитектурные feature-рёбра (VisualStatic, SightGeometry, StaticCollision, DynamicObstacle)
             for e in &level.edges {
                 if e.layer == LayerKind::DynamicObstacle && frame_dyn_level.is_some() {
@@ -682,8 +750,7 @@ pub fn draw_2d_navmesh(
                 if !passes_y_filter(e.y_min, e.y_max, y_filter) {
                     continue;
                 }
-                let mid_y = 0.5 * (e.y_min + e.y_max);
-                if floor_band(mid_y, ref_y) != band {
+                if edge_floor_band(e.y_min, e.y_max, ref_y) != band {
                     continue;
                 }
                 let a = to_s(e.a[0], e.a[2]);
@@ -702,8 +769,7 @@ pub fn draw_2d_navmesh(
                     if !passes_y_filter(e.y_min, e.y_max, y_filter) {
                         continue;
                     }
-                    let mid_y = 0.5 * (e.y_min + e.y_max);
-                    if floor_band(mid_y, ref_y) != band {
+                    if edge_floor_band(e.y_min, e.y_max, ref_y) != band {
                         continue;
                     }
                     let a = to_s(e.a[0], e.a[2]);
@@ -1157,5 +1223,53 @@ mod tests {
         let missed = state.inspect_at_world(5.0, 2.1, 0.0, 0.5);
         assert!(missed.is_none());
         assert!(state.inspected.is_none());
+
+        // Hidden layer prevents picking even when Y-filter is None
+        state.y_filter = None;
+        state.layer_vis.static_collision = false;
+        assert!(state.inspect_at_world(5.0, 2.1, 0.0, 0.5).is_none());
+        state.layer_vis.static_collision = true;
+
+        // Clearance field samples are built from nav_tris and cleared on invalidate_cache
+        let samples = state.ensure_clearance_samples();
+        assert_eq!(samples.len(), 2);
+        assert!(samples.iter().all(|&(_, d)| d >= 0.0 && d <= 2.0));
+
+        // Moving dynamic obstacles invalidate route clearance cache immediately
+        let route = RouteSnapshot {
+            version: 1,
+            generation: 1,
+            pts: vec![[0.0, 0.0, 5.0], [10.0, 0.0, 5.0]],
+            ..Default::default()
+        };
+        let clear_cls = state.ensure_route_clearance(100, &route, &[]).to_vec();
+        assert_eq!(clear_cls, vec![ClearanceClass::Clear]);
+
+        let door_blocking = vec![crate::geometry::DynamicObstacle {
+            lo: [4.5, 0.0, 4.5],
+            hi: [5.5, 3.0, 5.5],
+            kind: crate::geometry::DynamicObstacleKind::PopUpBarrier,
+            pose: None,
+            shape: None,
+        }];
+        let clip_cls = state.ensure_route_clearance(100, &route, &door_blocking).to_vec();
+        assert_eq!(clip_cls, vec![ClearanceClass::Clip]);
+
+        let door_moved_away = vec![crate::geometry::DynamicObstacle {
+            lo: [20.0, 0.0, 20.0],
+            hi: [21.0, 3.0, 21.0],
+            kind: crate::geometry::DynamicObstacleKind::PopUpBarrier,
+            pose: None,
+            shape: None,
+        }];
+        let clear_again = state.ensure_route_clearance(100, &route, &door_moved_away).to_vec();
+        assert_eq!(clear_again, vec![ClearanceClass::Clear]);
+    }
+
+    #[test]
+    fn tall_wall_overlapping_current_floor_is_classified_as_current() {
+        assert_eq!(edge_floor_band(0.0, 10.0, 1.0), FloorBand::Current);
+        assert_eq!(edge_floor_band(5.0, 12.0, 1.0), FloorBand::Upper);
+        assert_eq!(edge_floor_band(-10.0, -3.0, 1.0), FloorBand::Lower);
     }
 }
