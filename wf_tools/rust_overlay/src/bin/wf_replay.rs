@@ -46,6 +46,41 @@ use wf_nav::level_render::LayerKind;
 
 type InspectedKey = (usize, LayerKind, [u32; 3]);
 
+fn clone_replay_for_rollout(src: &replay::LoadedReplay) -> replay::LoadedReplay {
+    let worlds = src
+        .worlds
+        .iter()
+        .map(|w| scene::SceneDump {
+            name: w.name.clone(),
+            tile_id: w.tile_id.clone(),
+            incident_kind: w.incident_kind.clone(),
+            ts_ms: w.ts_ms,
+            player: w.player,
+            matrix: w.matrix,
+            phase: w.phase.clone(),
+            nav: w.nav.clone(),
+            collision: w.collision.clone(),
+            view: None,
+            visual: None,
+            route_pts: w.route_pts.clone(),
+            route_jumps: w.route_jumps.clone(),
+            stop: w.stop,
+            trace_samples: Vec::new(),
+            dynamic_obstacles: w.dynamic_obstacles.clone(),
+            interactive_barriers: w.interactive_barriers.clone(),
+        })
+        .collect();
+    replay::LoadedReplay {
+        meta: src.meta.clone(),
+        path: src.path.clone(),
+        is_legacy_scene: src.is_legacy_scene,
+        worlds,
+        routes: src.routes.clone(),
+        frames: src.frames.clone(),
+        events: Vec::new(),
+    }
+}
+
 fn inspected_key(ins: Option<InspectedShape>) -> Option<InspectedKey> {
     ins.map(|i| (i.meta.idx, i.meta.layer, i.world_pos.map(f32::to_bits)))
 }
@@ -198,7 +233,7 @@ impl ReplayApp {
         if sess.frame_count() == 0 {
             return;
         }
-        let path = sess.replay.path.clone();
+        let loaded = clone_replay_for_rollout(&sess.replay);
         let start_idx = sess.cursor;
         let max_s = self.sim_duration_s;
         let mode = self.route_mode;
@@ -209,18 +244,33 @@ impl ReplayApp {
         } else {
             format!("Симуляция от кадра {} ({})…", start_idx + 1, mode.as_str())
         };
-        std::thread::spawn(move || {
-            let res = ReplayStore::load(&path).and_then(|loaded| {
-                let phys = recording::load_profile(&recording::profile_key(&loaded.meta.loadout));
-                let tp = dev_proto::TuneParams::default();
-                if full_mission {
-                    rollout::run_mission_benchmark_rollout(&loaded, mode, tp, phys)
-                } else {
-                    rollout::run_counterfactual_rollout_ex(&loaded, start_idx, max_s, mode, tp, phys)
-                }
+        let spawn_res = std::thread::Builder::new()
+            .name("wf-rollout".into())
+            .stack_size(16 * 1024 * 1024)
+            .spawn(move || {
+                let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    let phys = recording::load_profile(&recording::profile_key(&loaded.meta.loadout));
+                    let tp = dev_proto::TuneParams::default();
+                    if full_mission {
+                        rollout::run_mission_benchmark_rollout(&loaded, mode, tp, phys)
+                    } else {
+                        rollout::run_counterfactual_rollout_ex(&loaded, start_idx, max_s, mode, tp, phys)
+                    }
+                }))
+                .unwrap_or_else(|payload| {
+                    let msg = payload
+                        .downcast_ref::<&str>()
+                        .copied()
+                        .or_else(|| payload.downcast_ref::<String>().map(String::as_str))
+                        .unwrap_or("неизвестная паника");
+                    Err(format!("Паника симуляции: {msg}"))
+                });
+                let _ = tx.send(res);
             });
-            let _ = tx.send(res);
-        });
+        if let Err(e) = spawn_res {
+            self.pending_rollout = None;
+            self.status = format!("Не удалось запустить поток симуляции: {e}");
+        }
     }
 
     fn poll_rollout(&mut self) {
@@ -243,6 +293,7 @@ impl ReplayApp {
             }
             Err(mpsc::TryRecvError::Empty) => {}
             Err(mpsc::TryRecvError::Disconnected) => {
+                self.status = "Симуляция прервана (поток завершился с ошибкой)".into();
                 self.pending_rollout = None;
             }
         }
