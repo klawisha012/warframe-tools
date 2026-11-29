@@ -1,6 +1,6 @@
 //! Автономный просмотрщик **Run Replay** и `.wfscene` (`wf-replay`, ADR-0009).
-//! Компоновка: сверху тулбар, слева сверху 2D Navigation Mesh, слева снизу Decision Inspector,
-//! справа 3D OpenGL-вьюпорт (`glow`), внизу синхронизированный таймлайн-скраббер.
+//! Компоновка: сверху тулбар и единая полоса слоёв, слева сверху 2D-карта, слева снизу Инспектор кадра,
+//! справа 3D OpenGL-вьюпорт (`glow`), внизу синхронизированный таймлайн.
 
 #[path = "../cache.rs"]
 mod cache;
@@ -21,8 +21,6 @@ mod replay_2d;
 mod replay_3d;
 #[path = "../replay_inspector.rs"]
 mod replay_inspector;
-#[path = "../recording.rs"]
-mod recording;
 #[path = "../rollout.rs"]
 mod rollout;
 #[path = "../scene.rs"]
@@ -32,25 +30,50 @@ mod vitals;
 #[path = "../walk_core.rs"]
 mod walk_core;
 
-use eframe::egui::{self, Key, Vec2};
-use replay::{CounterfactualRollout, ReplayEntry, ReplaySession, ReplayStore, RolloutEntry};
+use eframe::egui::{self, Color32, CornerRadius, Key, Stroke, Vec2};
+use replay::{CounterfactualRollout, ReplayEntry, ReplaySession, ReplayStore, SharedLayers};
 use replay_2d::Map2DState;
 use replay_3d::Viewport3DState;
-use rollout::RoutePlanMode;
 use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver};
+
+fn apply_theme(ctx: &egui::Context) {
+    let mut visuals = egui::Visuals::dark();
+    visuals.panel_fill = Color32::from_rgb(17, 21, 29);
+    visuals.window_fill = Color32::from_rgb(20, 25, 35);
+    visuals.extreme_bg_color = Color32::from_rgb(12, 15, 22);
+    visuals.faint_bg_color = Color32::from_rgb(24, 30, 42);
+    visuals.selection.bg_fill = Color32::from_rgb(38, 102, 178);
+    visuals.selection.stroke = Stroke::new(1.0_f32, Color32::from_rgb(110, 185, 255));
+    visuals.widgets.noninteractive.bg_fill = Color32::from_rgb(22, 27, 38);
+    visuals.widgets.noninteractive.bg_stroke = Stroke::new(1.0_f32, Color32::from_rgb(38, 47, 64));
+    visuals.widgets.noninteractive.corner_radius = CornerRadius::same(5);
+    visuals.widgets.inactive.bg_fill = Color32::from_rgb(28, 35, 48);
+    visuals.widgets.inactive.bg_stroke = Stroke::new(1.0_f32, Color32::from_rgb(46, 57, 76));
+    visuals.widgets.inactive.corner_radius = CornerRadius::same(5);
+    visuals.widgets.hovered.bg_fill = Color32::from_rgb(38, 48, 66);
+    visuals.widgets.hovered.bg_stroke = Stroke::new(1.0_f32, Color32::from_rgb(76, 104, 146));
+    visuals.widgets.hovered.corner_radius = CornerRadius::same(5);
+    visuals.widgets.active.bg_fill = Color32::from_rgb(46, 98, 168);
+    visuals.widgets.active.corner_radius = CornerRadius::same(5);
+    ctx.set_visuals(visuals);
+
+    let mut style = (*ctx.style()).clone();
+    style.spacing.item_spacing = Vec2::new(7.0, 5.0);
+    style.spacing.button_padding = Vec2::new(8.0, 3.5);
+    ctx.set_style(style);
+}
 
 struct ReplayApp {
     store: ReplayStore,
     entries: Vec<ReplayEntry>,
-    rollouts: Vec<RolloutEntry>,
     session: Option<ReplaySession>,
     status: String,
     last_frame_time: std::time::Instant,
+    layers: SharedLayers,
     map_2d: Map2DState,
     view_3d: Viewport3DState,
     compare_rollout: bool,
-    route_mode: RoutePlanMode,
     sim_duration_s: f32,
     pending_rollout: Option<Receiver<Result<CounterfactualRollout, String>>>,
 }
@@ -62,14 +85,13 @@ impl ReplayApp {
         let mut app = Self {
             store,
             entries,
-            rollouts: Vec::new(),
             session: None,
             status: String::new(),
             last_frame_time: std::time::Instant::now(),
+            layers: SharedLayers::default(),
             map_2d: Map2DState::default(),
             view_3d: Viewport3DState::default(),
             compare_rollout: false,
-            route_mode: RoutePlanMode::ReplanCurrent,
             sim_duration_s: 10.0,
             pending_rollout: None,
         };
@@ -89,27 +111,22 @@ impl ReplayApp {
         match ReplayStore::load(path) {
             Ok(loaded) => {
                 self.status = format!(
-                    "Loaded {} ({} frames, {:.1}s)",
+                    "Загружен {} ({} кадр., {:.1} с)",
                     loaded.meta.id,
                     loaded.frames.len(),
                     loaded.meta.duration_s
                 );
-                self.rollouts = if path.is_dir() {
-                    ReplayStore::list_rollouts(path)
-                } else {
-                    Vec::new()
-                };
                 self.session = Some(ReplaySession::new(loaded));
                 self.pending_rollout = None;
                 self.compare_rollout = false;
             }
             Err(e) => {
-                self.status = format!("Failed to load {}: {e}", path.display());
+                self.status = format!("Ошибка загрузки {}: {e}", path.display());
             }
         }
     }
 
-    fn trigger_rollout(&mut self, full_mission: bool) {
+    fn trigger_rollout(&mut self) {
         let Some(sess) = &self.session else { return };
         if sess.frame_count() == 0 {
             return;
@@ -117,24 +134,12 @@ impl ReplayApp {
         let path = sess.replay.path.clone();
         let start_idx = sess.cursor;
         let max_s = self.sim_duration_s;
-        let mode = self.route_mode;
         let (tx, rx) = mpsc::channel();
         self.pending_rollout = Some(rx);
-        self.status = if full_mission {
-            format!("Running Mission Benchmark Rollout ({})…", mode.as_str())
-        } else {
-            format!("Simulating Counterfactual Rollout from frame {} ({})…", start_idx + 1, mode.as_str())
-        };
+        self.status = format!("Симуляция от кадра {}…", start_idx + 1);
         std::thread::spawn(move || {
-            let res = ReplayStore::load(&path).and_then(|loaded| {
-                let phys = recording::load_profile(&recording::profile_key(&loaded.meta.loadout));
-                let tp = dev_proto::TuneParams::default();
-                if full_mission {
-                    rollout::run_mission_benchmark_rollout(&loaded, mode, tp, phys)
-                } else {
-                    rollout::run_counterfactual_rollout_ex(&loaded, start_idx, max_s, mode, tp, phys)
-                }
-            });
+            let res = ReplayStore::load(&path)
+                .and_then(|loaded| rollout::run_counterfactual_rollout(&loaded, start_idx, max_s));
             let _ = tx.send(res);
         });
     }
@@ -145,16 +150,16 @@ impl ReplayApp {
             Ok(Ok(rollout)) => {
                 let n = rollout.frames.len();
                 let dur = rollout.duration_s;
-                let reached = rollout.reached;
+                let reached = if rollout.reached { "да" } else { "нет" };
                 if let Some(sess) = &mut self.session {
                     sess.rollout = Some(rollout);
                 }
                 self.compare_rollout = true;
-                self.status = format!("Rollout ready: {n} frames ({dur:.1}s, reached={reached})");
+                self.status = format!("Симуляция готова: {n} кадр. ({dur:.1} с, дошёл={reached})");
                 self.pending_rollout = None;
             }
             Ok(Err(e)) => {
-                self.status = format!("Rollout failed: {e}");
+                self.status = format!("Ошибка симуляции: {e}");
                 self.pending_rollout = None;
             }
             Err(mpsc::TryRecvError::Empty) => {}
@@ -166,23 +171,24 @@ impl ReplayApp {
 
     fn draw_toolbar(&mut self, ctx: &egui::Context) {
         egui::TopBottomPanel::top("toolbar").show(ctx, |ui| {
-            ui.horizontal(|ui| {
+            // Строка 1: выбор прогона, симуляция и статус
+            ui.horizontal_wrapped(|ui| {
                 ui.strong("wf-replay");
                 ui.separator();
                 let current_label = self
                     .session
                     .as_ref()
-                    .map(|s| format!("{} ({:.1}s)", s.replay.meta.id, s.replay.meta.duration_s))
-                    .unwrap_or_else(|| "Select Run Replay…".into());
+                    .map(|s| format!("{} ({:.1} с)", s.replay.meta.id, s.replay.meta.duration_s))
+                    .unwrap_or_else(|| "Выбрать прогон…".into());
                 let mut to_open: Option<PathBuf> = None;
                 egui::ComboBox::from_id_salt("run_picker")
                     .selected_text(current_label)
                     .width(260.0)
                     .show_ui(ui, |ui| {
                         for entry in &self.entries {
-                            let pin_mark = if entry.meta.pinned { "[PIN] " } else { "" };
+                            let pin_mark = if entry.meta.pinned { "★ " } else { "" };
                             let text = format!(
-                                "{}{} [{}] · {:.1}s · {}f · {}",
+                                "{}{} [{}] · {:.1} с · {} к. · {}",
                                 pin_mark,
                                 entry.meta.id,
                                 replay::format_utc_hms(entry.meta.started_ms),
@@ -198,13 +204,13 @@ impl ReplayApp {
                 if let Some(p) = to_open {
                     self.open_path(&p);
                 }
-                if ui.button("Refresh").clicked() {
+                if ui.button("Обновить").clicked() {
                     self.refresh_entries();
                 }
                 if let Some(sess) = &mut self.session {
                     if !sess.replay.is_legacy_scene {
                         let mut pinned = sess.replay.meta.pinned;
-                        if ui.checkbox(&mut pinned, "Pinned").changed()
+                        if ui.checkbox(&mut pinned, "Закрепить").changed()
                             && self.store.set_pinned(&sess.replay.meta.id, pinned).is_ok()
                         {
                             sess.replay.meta.pinned = pinned;
@@ -213,84 +219,22 @@ impl ReplayApp {
                     }
                 }
                 ui.separator();
-                let mut load_rollout_path: Option<PathBuf> = None;
-                if !self.rollouts.is_empty() {
-                    let active_roll = self
-                        .session
-                        .as_ref()
-                        .and_then(|s| s.rollout.as_ref())
-                        .map(|r| {
-                            if r.name.is_empty() {
-                                format!("live ({:.1}s)", r.total_gameplay_s)
-                            } else {
-                                format!("{} ({:.1}s)", r.name, r.total_gameplay_s)
-                            }
-                        })
-                        .unwrap_or_else(|| "Rollouts…".into());
-                    egui::ComboBox::from_id_salt("rollout_picker")
-                        .selected_text(active_roll)
-                        .width(180.0)
-                        .show_ui(ui, |ui| {
-                            for r in &self.rollouts {
-                                let badge = if r.gate_passed { "PASS" } else { "FAIL" };
-                                let txt = format!(
-                                    "{} [{badge}] {:.1}s · {:.1}m/s · clips={}",
-                                    r.name, r.total_gameplay_s, r.net_speed, r.wall_clips
-                                );
-                                if ui.selectable_label(false, txt).clicked() {
-                                    load_rollout_path = Some(r.path.clone());
-                                }
-                            }
-                        });
-                }
-                if let Some(rp) = load_rollout_path {
-                    match ReplayStore::load_rollout(&rp) {
-                        Ok(r) => {
-                            self.status = format!(
-                                "Loaded rollout '{}' ({:.1}s, clips={})",
-                                r.name, r.total_gameplay_s, r.wall_clips
-                            );
-                            if let Some(sess) = &mut self.session {
-                                sess.rollout = Some(r);
-                            }
-                            self.compare_rollout = true;
-                        }
-                        Err(e) => self.status = format!("Load rollout failed: {e}"),
-                    }
-                }
-                let replan_label = if self.route_mode == RoutePlanMode::ReplanCurrent {
-                    "Route: Replan"
-                } else {
-                    "Route: Recorded"
-                };
-                if ui.button(replan_label).clicked() {
-                    self.route_mode = if self.route_mode == RoutePlanMode::ReplanCurrent {
-                        RoutePlanMode::Recorded
-                    } else {
-                        RoutePlanMode::ReplanCurrent
-                    };
-                }
                 let can_sim = self.session.is_some() && self.pending_rollout.is_none();
                 if ui
-                    .add_enabled(can_sim, egui::Button::new("Sim Mission"))
+                    .add_enabled(can_sim, egui::Button::new("Симуляция отсюда"))
+                    .on_hover_text("Запустить прогон текущего планировщика из выбранного кадра")
                     .clicked()
                 {
-                    self.trigger_rollout(true);
-                }
-                if ui
-                    .add_enabled(can_sim, egui::Button::new("Sim from here"))
-                    .clicked()
-                {
-                    self.trigger_rollout(false);
+                    self.trigger_rollout();
                 }
                 ui.add(
                     egui::DragValue::new(&mut self.sim_duration_s)
                         .range(2.0..=60.0)
                         .speed(0.5)
-                        .suffix("s"),
+                        .suffix(" с"),
                 );
                 if self.session.as_ref().is_some_and(|s| s.rollout.is_some())
-                    && ui.button("Clear ghost").clicked()
+                    && ui.button("Сбросить призрака").clicked()
                 {
                     if let Some(sess) = &mut self.session {
                         sess.rollout = None;
@@ -298,7 +242,36 @@ impl ReplayApp {
                     self.compare_rollout = false;
                 }
                 ui.separator();
-                ui.label(&self.status);
+                ui.weak(&self.status);
+            });
+
+            ui.add_space(2.0);
+            // Строка 2: единая полоса слоёв для 2D и 3D (без дублирования в панелях)
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing.x = 5.0;
+                ui.weak("Слои:");
+                ui.toggle_value(&mut self.layers.route, "Маршрут")
+                    .on_hover_text("Плановый маршрут (2D + 3D ленты)");
+                ui.toggle_value(&mut self.layers.trail, "След")
+                    .on_hover_text("Фактическая траектория бота (2D + 3D ленты)");
+                ui.toggle_value(&mut self.layers.deviation, "Отклонение")
+                    .on_hover_text("Связка от позиции бота до ближайшей точки маршрута");
+                ui.toggle_value(&mut self.layers.navmesh, "Навмеш")
+                    .on_hover_text("Полигоны навигационной сетки");
+                ui.toggle_value(&mut self.layers.dynamic_obstacles, "Препятствия")
+                    .on_hover_text("Динамические препятствия (двери, колонны, платформы)");
+                ui.toggle_value(&mut self.layers.portals, "Порталы")
+                    .on_hover_text("Порталы переходов между тайлами");
+                ui.toggle_value(&mut self.layers.off_mesh, "Паркур-связи")
+                    .on_hover_text("Вне-сеточные паркур-переходы и телепорты (2D)");
+                ui.toggle_value(&mut self.layers.interactive_barriers, "Барьеры")
+                    .on_hover_text("Интерактивные барьеры, решётки и консоли (3D)");
+                ui.toggle_value(&mut self.layers.arc_probes, "Дуги")
+                    .on_hover_text("Проверки баллистических дуг прыжков (3D)");
+                if self.session.as_ref().is_some_and(|s| s.rollout.is_some()) {
+                    ui.toggle_value(&mut self.layers.rollout_ghost, "Призрак")
+                        .on_hover_text("Траектория симуляции «Сейчас»");
+                }
             });
         });
     }
@@ -333,43 +306,43 @@ impl eframe::App for ReplayApp {
 
         egui::TopBottomPanel::bottom("timeline")
             .resizable(false)
-            .min_height(84.0)
+            .min_height(90.0)
             .show(ctx, |ui| {
                 if let Some(sess) = &mut self.session {
                     replay_inspector::draw_timeline(ui, sess);
                 } else {
-                    ui.label("No replay loaded.");
+                    ui.weak("Прогон не загружен.");
                 }
             });
 
         egui::SidePanel::left("left_column")
             .resizable(true)
-            .default_width(460.0)
-            .min_width(320.0)
+            .default_width(470.0)
+            .min_width(340.0)
             .show(ctx, |ui| {
                 let total_h = ui.available_height();
-                let top_h = (total_h * 0.50).max(180.0);
+                let top_h = (total_h * 0.48).max(190.0);
                 ui.allocate_ui(Vec2::new(ui.available_width(), top_h), |ui| {
                     if let Some(sess) = &mut self.session {
-                        replay_2d::draw_2d_navmesh(ui, &mut self.map_2d, sess);
+                        replay_2d::draw_2d_navmesh(ui, &mut self.map_2d, &self.layers, sess);
                     } else {
-                        ui.label("2D Navigation Mesh");
+                        ui.weak("2D-карта");
                     }
                 });
                 ui.separator();
                 if let Some(sess) = &self.session {
                     replay_inspector::draw_inspector(ui, sess, &mut self.compare_rollout);
                 } else {
-                    ui.label("Decision Frame Inspector");
+                    ui.weak("Инспектор кадра");
                 }
             });
 
         egui::CentralPanel::default().show(ctx, |ui| {
             if let Some(sess) = &self.session {
-                replay_3d::draw_3d_viewport(ui, &mut self.view_3d, sess);
+                replay_3d::draw_3d_viewport(ui, &mut self.view_3d, &self.layers, sess);
             } else {
                 ui.centered_and_justified(|ui| {
-                    ui.label("Select a Run Replay or pass a .wfscene path to start.");
+                    ui.weak("Выберите прогон сверху или передайте путь к .wfscene.");
                 });
             }
         });
@@ -380,14 +353,17 @@ fn main() -> eframe::Result<()> {
     let target = std::env::args().nth(1);
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_title("wf-replay — Warframe Bot Run Replay Viewer")
-            .with_inner_size([1520.0, 920.0]),
+            .with_title("wf-replay — Просмотрщик прогонов Warframe")
+            .with_inner_size([1560.0, 940.0]),
         depth_buffer: 24,
         ..Default::default()
     };
     eframe::run_native(
         "wf-replay",
         options,
-        Box::new(move |_cc| Ok(Box::new(ReplayApp::new(target)))),
+        Box::new(move |cc| {
+            apply_theme(&cc.egui_ctx);
+            Ok(Box::new(ReplayApp::new(target)))
+        }),
     )
 }

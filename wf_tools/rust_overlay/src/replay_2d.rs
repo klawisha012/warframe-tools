@@ -1,9 +1,9 @@
-//! Интерактивная панель 2D Navigation Mesh с диагностическими слоями и синхронным click-to-seek
-//! для `wf-replay` (Ticket #34, ADR-0009).
+//! Интерактивная панель 2D-карты (Navigation Mesh) с едиными слоями, разделением следа,
+//! визуализацией отклонения от маршрута и синхронным click-to-seek для `wf-replay` (ADR-0009).
 #![allow(dead_code)]
 
-use crate::replay::ReplaySession;
-use eframe::egui::{self, Color32, Pos2, Rect, Sense, Stroke, StrokeKind, Vec2};
+use crate::replay::{nearest_point_on_route, ReplaySession, SharedLayers};
+use eframe::egui::{self, Align2, Color32, FontId, Pos2, Rect, Sense, Stroke, StrokeKind, Vec2};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ColorMode2D {
@@ -16,13 +16,8 @@ pub struct Map2DState {
     pub zoom: f32,
     pub pan: [f32; 2],
     pub color_mode: ColorMode2D,
-    pub show_route: bool,
-    pub show_portals: bool,
-    pub show_off_mesh: bool,
-    pub show_dynamic: bool,
-    pub show_trail: bool,
     pub show_view_cone: bool,
-    pub show_rollout: bool,
+    pub show_future_trail: bool,
 }
 
 impl Default for Map2DState {
@@ -32,13 +27,8 @@ impl Default for Map2DState {
             zoom: 8.0,
             pan: [0.0, 0.0],
             color_mode: ColorMode2D::Elevation,
-            show_route: true,
-            show_portals: true,
-            show_off_mesh: true,
-            show_dynamic: true,
-            show_trail: true,
             show_view_cone: true,
-            show_rollout: true,
+            show_future_trail: true,
         }
     }
 }
@@ -84,6 +74,17 @@ fn lerp_u8(a: u8, b: u8, t: f32) -> u8 {
     (a as f32 + (b as f32 - a as f32) * t).round().clamp(0.0, 255.0) as u8
 }
 
+/// Цвет индикатора отклонения от маршрута (зелёный < 1.5 м, жёлтый 1.5–4 м, красный > 4 м).
+pub fn deviation_color(dist_m: f32) -> Color32 {
+    if dist_m < 1.5 {
+        Color32::from_rgb(72, 220, 138)
+    } else if dist_m < 4.0 {
+        Color32::from_rgb(248, 192, 68)
+    } else {
+        Color32::from_rgb(245, 92, 84)
+    }
+}
+
 /// Градиент высоты: синий (низ) -> бирюзовый (середина) -> янтарный (верх).
 fn elevation_colors(y: f32, y_min: f32, y_max: f32) -> (Color32, Color32) {
     let span = y_max - y_min;
@@ -100,8 +101,13 @@ fn elevation_colors(y: f32, y_min: f32, y_max: f32) -> (Color32, Color32) {
         (lerp_u8(38, 218, u), lerp_u8(158, 158, u), lerp_u8(150, 56, u))
     };
     (
-        Color32::from_rgba_unmultiplied(r, g, b, 92),
-        Color32::from_rgba_unmultiplied(r.saturating_add(30), g.saturating_add(30), b.saturating_add(30), 135),
+        Color32::from_rgba_unmultiplied(r, g, b, 86),
+        Color32::from_rgba_unmultiplied(
+            r.saturating_add(28),
+            g.saturating_add(28),
+            b.saturating_add(28),
+            125,
+        ),
     )
 }
 
@@ -124,8 +130,13 @@ fn tile_colors(comp: u32) -> (Color32, Color32) {
     let idx = (comp.wrapping_mul(2_654_435_761) >> 24) as usize % TILE_PALETTE.len();
     let (r, g, b) = TILE_PALETTE[idx];
     (
-        Color32::from_rgba_unmultiplied(r, g, b, 95),
-        Color32::from_rgba_unmultiplied(r.saturating_add(32), g.saturating_add(32), b.saturating_add(32), 140),
+        Color32::from_rgba_unmultiplied(r, g, b, 90),
+        Color32::from_rgba_unmultiplied(
+            r.saturating_add(30),
+            g.saturating_add(30),
+            b.saturating_add(30),
+            135,
+        ),
     )
 }
 
@@ -152,21 +163,119 @@ fn draw_dashed_line(
     }
 }
 
-pub fn draw_2d_navmesh(ui: &mut egui::Ui, state: &mut Map2DState, session: &mut ReplaySession) {
+fn draw_2d_overlays(
+    painter: &egui::Painter,
+    rect: Rect,
+    zoom: f32,
+    dev_m: Option<f32>,
+    has_rollout: bool,
+) {
+    let bg = Color32::from_rgba_unmultiplied(13, 17, 24, 205);
+    let border = Stroke::new(1.0_f32, Color32::from_rgb(44, 54, 72));
+    let font = FontId::proportional(11.0);
+    let mono = FontId::monospace(11.5);
+
+    // Плашка отклонения в левом верхнем углу
+    if let Some(d) = dev_m {
+        let col = deviation_color(d);
+        let badge = Rect::from_min_size(rect.min + Vec2::new(8.0, 8.0), Vec2::new(124.0, 22.0));
+        painter.rect_filled(badge, 5.0, bg);
+        painter.rect_stroke(badge, 5.0, Stroke::new(1.0_f32, col.gamma_multiply(0.7)), StrokeKind::Inside);
+        painter.text(
+            badge.center(),
+            Align2::CENTER_CENTER,
+            format!("Откл.: {d:.2} м"),
+            mono.clone(),
+            col,
+        );
+    }
+
+    // Компактная легенда в левом нижнем углу
+    let mut items: Vec<(Color32, &str)> = vec![
+        (Color32::from_rgb(70, 235, 130), "Маршрут"),
+        (Color32::from_rgb(255, 105, 50), "Прыжок"),
+        (Color32::from_rgb(250, 200, 70), "След"),
+    ];
+    if has_rollout {
+        items.push((Color32::from_rgb(235, 95, 235), "Призрак"));
+    }
+    let leg_w = (items.len() as f32) * 76.0 + 10.0;
+    if rect.width() > leg_w + 110.0 && rect.height() > 90.0 {
+        let leg = Rect::from_min_size(
+            Pos2::new(rect.left() + 8.0, rect.bottom() - 28.0),
+            Vec2::new(leg_w, 20.0),
+        );
+        painter.rect_filled(leg, 5.0, bg);
+        painter.rect_stroke(leg, 5.0, border, StrokeKind::Inside);
+        let mut x = leg.left() + 8.0;
+        let cy = leg.center().y;
+        for (col, label) in items {
+            painter.line_segment(
+                [Pos2::new(x, cy), Pos2::new(x + 12.0, cy)],
+                Stroke::new(2.6_f32, col),
+            );
+            painter.text(
+                Pos2::new(x + 16.0, cy),
+                Align2::LEFT_CENTER,
+                label,
+                font.clone(),
+                Color32::from_rgb(210, 218, 230),
+            );
+            x += 74.0;
+        }
+    }
+
+    // Масштабная линейка в правом нижнем углу
+    let target_m = [1.0_f32, 2.0, 5.0, 10.0, 20.0, 50.0]
+        .into_iter()
+        .find(|&m| m * zoom >= 44.0)
+        .unwrap_or(50.0);
+    let bar_px = (target_m * zoom).clamp(36.0, 110.0);
+    let sb = Rect::from_min_size(
+        Pos2::new(rect.right() - bar_px - 22.0, rect.bottom() - 28.0),
+        Vec2::new(bar_px + 14.0, 20.0),
+    );
+    painter.rect_filled(sb, 5.0, bg);
+    painter.rect_stroke(sb, 5.0, border, StrokeKind::Inside);
+    let y_bar = sb.bottom() - 5.0;
+    let x0 = sb.left() + 7.0;
+    let x1 = x0 + bar_px;
+    let bar_stroke = Stroke::new(1.6_f32, Color32::from_rgb(185, 200, 220));
+    painter.line_segment([Pos2::new(x0, y_bar), Pos2::new(x1, y_bar)], bar_stroke);
+    painter.line_segment([Pos2::new(x0, y_bar - 3.0), Pos2::new(x0, y_bar + 1.0)], bar_stroke);
+    painter.line_segment([Pos2::new(x1, y_bar - 3.0), Pos2::new(x1, y_bar + 1.0)], bar_stroke);
+    painter.text(
+        Pos2::new((x0 + x1) * 0.5, sb.top() + 7.0),
+        Align2::CENTER_CENTER,
+        format!("{target_m:.0} м"),
+        FontId::monospace(10.0),
+        Color32::from_rgb(200, 212, 228),
+    );
+}
+
+pub fn draw_2d_navmesh(
+    ui: &mut egui::Ui,
+    state: &mut Map2DState,
+    layers: &SharedLayers,
+    session: &mut ReplaySession,
+) {
+    // Только специфичные для 2D настройки (без дублирования общих слоёв)
     ui.horizontal_wrapped(|ui| {
-        ui.spacing_mut().item_spacing.x = 5.0;
-        ui.checkbox(&mut state.follow, "Follow");
+        ui.spacing_mut().item_spacing.x = 6.0;
+        ui.strong("2D-карта");
         ui.separator();
-        ui.selectable_value(&mut state.color_mode, ColorMode2D::Elevation, "Y");
-        ui.selectable_value(&mut state.color_mode, ColorMode2D::Tile, "Tile");
+        ui.checkbox(&mut state.follow, "Автофокус")
+            .on_hover_text("Центрировать карту на позиции бота");
         ui.separator();
-        ui.toggle_value(&mut state.show_route, "Route");
-        ui.toggle_value(&mut state.show_portals, "Portals");
-        ui.toggle_value(&mut state.show_off_mesh, "Off-Mesh");
-        ui.toggle_value(&mut state.show_dynamic, "DynObs");
-        ui.toggle_value(&mut state.show_trail, "Trail");
-        ui.toggle_value(&mut state.show_view_cone, "Cone");
-        ui.toggle_value(&mut state.show_rollout, "Ghost");
+        ui.selectable_value(&mut state.color_mode, ColorMode2D::Elevation, "Высота")
+            .on_hover_text("Окраска навмеша по высоте Y");
+        ui.selectable_value(&mut state.color_mode, ColorMode2D::Tile, "Тайл")
+            .on_hover_text("Окраска навмеша по компонентам тайлов");
+        ui.separator();
+        ui.toggle_value(&mut state.show_view_cone, "Конус")
+            .on_hover_text("Направление взгляда камеры бота");
+        ui.toggle_value(&mut state.show_future_trail, "Будущий след")
+            .on_hover_text("Тусклый контур траектории после текущего кадра");
     });
 
     let avail = ui.available_size();
@@ -175,7 +284,13 @@ pub fn draw_2d_navmesh(ui: &mut egui::Ui, state: &mut Map2DState, session: &mut 
         Sense::click_and_drag(),
     );
     let painter = ui.painter_at(rect);
-    painter.rect_filled(rect, 2.0, Color32::from_rgb(16, 20, 26));
+    painter.rect_filled(rect, 6.0, Color32::from_rgb(15, 19, 26));
+    painter.rect_stroke(
+        rect,
+        6.0,
+        Stroke::new(1.0_f32, Color32::from_rgb(38, 46, 62)),
+        StrokeKind::Inside,
+    );
 
     let Some(mut frame) = session.current_frame().cloned() else {
         return;
@@ -215,44 +330,46 @@ pub fn draw_2d_navmesh(ui: &mut egui::Ui, state: &mut Map2DState, session: &mut 
 
     // 1. Navigation Mesh polygons
     if let Some(world) = session.current_world() {
-        let tris = world.nav.tri_vertices();
-        let (y_min, y_max) = if state.color_mode == ColorMode2D::Elevation && !tris.is_empty() {
-            let mut lo = f32::INFINITY;
-            let mut hi = f32::NEG_INFINITY;
-            for (tri, _) in &tris {
-                for v in tri {
-                    lo = lo.min(v[1]);
-                    hi = hi.max(v[1]);
+        if layers.navmesh {
+            let tris = world.nav.tri_vertices();
+            let (y_min, y_max) = if state.color_mode == ColorMode2D::Elevation && !tris.is_empty() {
+                let mut lo = f32::INFINITY;
+                let mut hi = f32::NEG_INFINITY;
+                for (tri, _) in &tris {
+                    for v in tri {
+                        lo = lo.min(v[1]);
+                        hi = hi.max(v[1]);
+                    }
                 }
-            }
-            (lo, hi)
-        } else {
-            (0.0, 0.0)
-        };
-
-        for (tri, comp) in &tris {
-            let s0 = to_s(tri[0][0], tri[0][2]);
-            let s1 = to_s(tri[1][0], tri[1][2]);
-            let s2 = to_s(tri[2][0], tri[2][2]);
-            if !rect.intersects(Rect::from_points(&[s0, s1, s2])) {
-                continue;
-            }
-            let (fill, edge) = match state.color_mode {
-                ColorMode2D::Elevation => {
-                    let avg_y = (tri[0][1] + tri[1][1] + tri[2][1]) / 3.0;
-                    elevation_colors(avg_y, y_min, y_max)
-                }
-                ColorMode2D::Tile => tile_colors(*comp),
+                (lo, hi)
+            } else {
+                (0.0, 0.0)
             };
-            painter.add(egui::Shape::convex_polygon(
-                vec![s0, s1, s2],
-                fill,
-                Stroke::new(0.5_f32, edge),
-            ));
+
+            for (tri, comp) in &tris {
+                let s0 = to_s(tri[0][0], tri[0][2]);
+                let s1 = to_s(tri[1][0], tri[1][2]);
+                let s2 = to_s(tri[2][0], tri[2][2]);
+                if !rect.intersects(Rect::from_points(&[s0, s1, s2])) {
+                    continue;
+                }
+                let (fill, edge) = match state.color_mode {
+                    ColorMode2D::Elevation => {
+                        let avg_y = (tri[0][1] + tri[1][1] + tri[2][1]) / 3.0;
+                        elevation_colors(avg_y, y_min, y_max)
+                    }
+                    ColorMode2D::Tile => tile_colors(*comp),
+                };
+                painter.add(egui::Shape::convex_polygon(
+                    vec![s0, s1, s2],
+                    fill,
+                    Stroke::new(0.5_f32, edge),
+                ));
+            }
         }
 
-        // 2. Off-Mesh Links (Parkour Links = cyan, teleports = purple)
-        if state.show_off_mesh {
+        // 2. Off-Mesh Links (Паркур-связи = бирюзовые, телепорты = фиолетовые)
+        if layers.off_mesh {
             for (from, to, is_tele) in world.nav.off_mesh_links() {
                 let a = to_s(from[0], from[2]);
                 let b = to_s(to[0], to[2]);
@@ -269,8 +386,8 @@ pub fn draw_2d_navmesh(ui: &mut egui::Ui, state: &mut Map2DState, session: &mut 
             }
         }
 
-        // 3. Tile Portals (orange-gold diamonds)
-        if state.show_portals {
+        // 3. Tile Portals (оранжево-золотые ромбы)
+        if layers.portals {
             let portal_fill = Color32::from_rgba_unmultiplied(255, 180, 45, 165);
             let portal_stroke = Stroke::new(1.2_f32, Color32::from_rgb(255, 210, 90));
             let clip = rect.expand(8.0);
@@ -294,8 +411,8 @@ pub fn draw_2d_navmesh(ui: &mut egui::Ui, state: &mut Map2DState, session: &mut 
         }
     }
 
-    // 4. Dynamic Obstacles (translucent red/orange XZ rectangles)
-    if state.show_dynamic {
+    // 4. Dynamic Obstacles
+    if layers.dynamic_obstacles {
         let fill = Color32::from_rgba_unmultiplied(235, 85, 45, 95);
         let stroke = Stroke::new(1.2_f32, Color32::from_rgb(255, 120, 70));
         for obs in &frame.dynamic_obstacles {
@@ -308,9 +425,11 @@ pub fn draw_2d_navmesh(ui: &mut egui::Ui, state: &mut Map2DState, session: &mut 
         }
     }
 
-    // 5. Active Route (Committed Prefix vs Dynamic Tail + jump highlights)
-    if state.show_route {
-        if let Some(route) = session.current_route() {
+    // 5. Active Route (Зафиксированный префикс vs динамический хвост + прыжки)
+    let current_route = session.current_route();
+    let deviation = current_route.and_then(|r| nearest_point_on_route(frame.player, r));
+    if layers.route {
+        if let Some(route) = current_route {
             let committed_col = Color32::from_rgb(70, 235, 130);
             let dynamic_col = Color32::from_rgb(250, 175, 55);
             let jump_col = Color32::from_rgb(255, 95, 45);
@@ -322,50 +441,78 @@ pub fn draw_2d_navmesh(ui: &mut egui::Ui, state: &mut Map2DState, session: &mut 
                 }
                 let is_jump = route.jumps.get(i).copied().unwrap_or(false);
                 if is_jump {
-                    painter.line_segment([a, b], Stroke::new(3.0_f32, jump_col));
+                    painter.line_segment([a, b], Stroke::new(3.2_f32, jump_col));
                     let mid = Pos2::new((a.x + b.x) * 0.5, (a.y + b.y) * 0.5);
-                    painter.circle_filled(mid, 2.5, Color32::from_rgb(255, 220, 140));
+                    painter.circle_filled(mid, 2.5, Color32::from_rgb(255, 225, 145));
                 } else {
                     let is_committed = i + 1 < route.committed_prefix_len;
                     let col = if is_committed { committed_col } else { dynamic_col };
-                    painter.line_segment([a, b], Stroke::new(2.2_f32, col));
+                    painter.line_segment([a, b], Stroke::new(2.5_f32, col));
                 }
             }
             if let Some(stop) = route.stop {
                 let sp = to_s(stop[0], stop[2]);
                 if rect.expand(8.0).contains(sp) {
-                    painter.circle_stroke(sp, 5.5, Stroke::new(1.5_f32, Color32::from_rgb(255, 215, 70)));
+                    painter.circle_stroke(
+                        sp,
+                        5.5,
+                        Stroke::new(1.8_f32, Color32::from_rgb(255, 215, 70)),
+                    );
                 }
             }
         }
     }
 
-    // 6. Recorded trajectory trail + Counterfactual Rollout ghost trail
-    if state.show_trail && session.replay.frames.len() >= 2 {
-        let trail_stroke = Stroke::new(1.5_f32, Color32::from_rgba_unmultiplied(215, 175, 70, 175));
-        for w in session.replay.frames.windows(2) {
+    // 6. След: пройденный (яркий, выделяем текущий route_version) + будущий (тусклый)
+    if layers.trail && session.replay.frames.len() >= 2 {
+        let cur_idx = session.cursor.min(session.replay.frames.len() - 1);
+        let cur_rv = frame.route_version;
+
+        // Будущий след (cursor..end)
+        if state.show_future_trail && cur_idx + 1 < session.replay.frames.len() {
+            let future_stroke = Stroke::new(1.1_f32, Color32::from_rgba_unmultiplied(170, 190, 215, 58));
+            for w in session.replay.frames[cur_idx..].windows(2) {
+                let a = to_s(w[0].player[0], w[0].player[2]);
+                let b = to_s(w[1].player[0], w[1].player[2]);
+                if rect.intersects(Rect::from_two_pos(a, b)) {
+                    painter.line_segment([a, b], future_stroke);
+                }
+            }
+        }
+
+        // Пройденный след (0..=cursor)
+        let old_stroke = Stroke::new(1.4_f32, Color32::from_rgba_unmultiplied(215, 175, 75, 95));
+        let active_stroke = Stroke::new(2.2_f32, Color32::from_rgb(252, 204, 72));
+        for w in session.replay.frames[..=cur_idx].windows(2) {
             let a = to_s(w[0].player[0], w[0].player[2]);
             let b = to_s(w[1].player[0], w[1].player[2]);
             if rect.intersects(Rect::from_two_pos(a, b)) {
-                painter.line_segment([a, b], trail_stroke);
+                let stroke = if w[1].route_version == cur_rv {
+                    active_stroke
+                } else {
+                    old_stroke
+                };
+                painter.line_segment([a, b], stroke);
             }
         }
     }
-    if state.show_rollout {
+
+    // Линия отклонения от позиции бота к ближайшей точке активного маршрута
+    let p_scr = to_s(frame.player[0], frame.player[2]);
+    if layers.deviation {
+        if let Some((nearest, dist_m)) = deviation {
+            let n_scr = to_s(nearest[0], nearest[2]);
+            let col = deviation_color(dist_m);
+            draw_dashed_line(&painter, p_scr, n_scr, 4.0, 3.0, Stroke::new(1.6_f32, col));
+            painter.circle_stroke(n_scr, 3.5, Stroke::new(1.4_f32, col));
+        }
+    }
+
+    // Призрак Counterfactual Rollout
+    if layers.rollout_ghost {
         if let Some(rollout) = &session.rollout {
-            // Новый перестроенный маршрут симуляции (голубой) для сравнения со старым записанным (зелёный)
-            let sim_route_stroke = Stroke::new(2.2_f32, Color32::from_rgb(55, 225, 255));
-            for pr in &rollout.planned_routes {
-                for w in pr.pts.windows(2) {
-                    let a = to_s(w[0][0], w[0][2]);
-                    let b = to_s(w[1][0], w[1][2]);
-                    if rect.intersects(Rect::from_two_pos(a, b)) {
-                        painter.line_segment([a, b], sim_route_stroke);
-                    }
-                }
-            }
             if rollout.frames.len() >= 2 {
-                let ghost_stroke = Stroke::new(2.0_f32, Color32::from_rgb(245, 75, 225));
+                let ghost_stroke = Stroke::new(2.0_f32, Color32::from_rgb(235, 95, 235));
                 for w in rollout.frames.windows(2) {
                     let a = to_s(w[0].player[0], w[0].player[2]);
                     let b = to_s(w[1].player[0], w[1].player[2]);
@@ -377,8 +524,7 @@ pub fn draw_2d_navmesh(ui: &mut egui::Ui, state: &mut Map2DState, session: &mut 
         }
     }
 
-    // 7. Bot position + view cone + rollout ghost marker
-    let p_scr = to_s(frame.player[0], frame.player[2]);
+    // 7. Позиция бота + конус взгляда + маркер призрака
     if state.show_view_cone {
         let cone_len = (36.0 / view.zoom).clamp(2.5, 8.0);
         let half_fov = 0.52_f32;
@@ -399,16 +545,24 @@ pub fn draw_2d_navmesh(ui: &mut egui::Ui, state: &mut Map2DState, session: &mut 
         ));
     }
 
-    if state.show_rollout {
+    if layers.rollout_ghost {
         if let Some(rf) = session.rollout_frame_at_cursor() {
             let g_scr = to_s(rf.player[0], rf.player[2]);
-            painter.circle_filled(g_scr, 4.5, Color32::from_rgb(245, 75, 225));
+            painter.circle_filled(g_scr, 4.5, Color32::from_rgb(235, 95, 235));
             painter.circle_stroke(g_scr, 4.5, Stroke::new(1.2_f32, Color32::WHITE));
         }
     }
 
-    painter.circle_filled(p_scr, 5.0, Color32::from_rgb(255, 85, 85));
-    painter.circle_stroke(p_scr, 5.0, Stroke::new(1.2_f32, Color32::WHITE));
+    painter.circle_filled(p_scr, 5.2, Color32::from_rgb(255, 85, 85));
+    painter.circle_stroke(p_scr, 5.2, Stroke::new(1.4_f32, Color32::WHITE));
+
+    draw_2d_overlays(
+        &painter,
+        rect,
+        view.zoom,
+        deviation.map(|(_, d)| d),
+        session.rollout.is_some() && layers.rollout_ghost,
+    );
 }
 
 #[cfg(test)]

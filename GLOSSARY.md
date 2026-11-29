@@ -28,6 +28,10 @@ _Avoid_: Dynamic actor, moving prop
 The subset of static PhysX geometry that blocks line-of-sight checks for target visibility and aiming.
 _Avoid_: GEOM, view collision
 
+**Visual Static Geometry**:
+Non-trigger static PhysX level geometry outside Static World Collision and Sight Geometry—such as decorative props and query-only covers—kept in a separate visual layer so level rendering matches the in-game room without affecting navigation or aiming.
+_Avoid_: Extra static, render mesh, decorative collision
+
 **Clearance Field**:
 A per-tile sparse 3D distance map storing distance from navigable space to the nearest Static World Collision surface, used for corridor centering and smooth corner repulsion.
 _Avoid_: SDF, voxel map, grid

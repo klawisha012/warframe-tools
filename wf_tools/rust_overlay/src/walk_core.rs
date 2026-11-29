@@ -151,6 +151,21 @@ pub fn past_edge(pts: &[[f32; 3]], s: usize, player: [f32; 3]) -> [f32; 3] {
     [b[0] + dx / l * EDGE_OUT, b[1], b[2] + dz / l * EDGE_OUT]
 }
 
+/// Возвращает вектор возврата `(dx, dz)` к ближайшей точке на активном отрезке `[a, b]` и боковое отклонение (м).
+pub fn cross_track_to_segment(player: [f32; 3], a: [f32; 3], b: [f32; 3]) -> ([f32; 2], f32) {
+    let dx = b[0] - a[0];
+    let dz = b[2] - a[2];
+    let len2 = dx * dx + dz * dz;
+    let u = if len2 > 1e-6 {
+        (((player[0] - a[0]) * dx + (player[2] - a[2]) * dz) / len2).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    let rx = a[0] + dx * u - player[0];
+    let rz = a[2] + dz * u - player[2];
+    ([rx, rz], rx.hypot(rz))
+}
+
 pub fn straight_run(pts: &[[f32; 3]], jumps: &[bool], s: usize, t: f32) -> (f32, [f32; 2], f32) {
     if jumps[s] || s + 1 >= pts.len() { return (0.0, [0.0, 0.0], 0.0); }
     let lerp = |a: [f32; 3], b: [f32; 3], u: f32| [0, 1, 2].map(|k| a[k] + (b[k] - a[k]) * u);
@@ -162,13 +177,13 @@ pub fn straight_run(pts: &[[f32; 3]], jumps: &[bool], s: usize, t: f32) -> (f32,
     let mut total = flen;
     let mut end_y = pts[s + 1][1];
     let mut k = s + 1;
-    // H9.1 + H11.10 + WANS: если до следующей точки остался короткий огрызок (< 4.5 м) перед плавным изгибом (<= 60°),
-    // переякориваем `base_dir` на хорду через до 2 коротких сегментов — снижает лишний `Sprint (turn)`.
+    // Переякориваем короткий огрызок (< 4.0 м) только при плавном изгибе (<= 30°, cos >= 0.86),
+    // чтобы не склеивать повороты в «ложную прямую» и не прыгать поперёк угла.
     for _ in 0..2 {
-        if total >= 4.5 || k + 1 >= pts.len() || jumps[k] { break; }
+        if total >= 4.0 || k + 1 >= pts.len() || jumps[k] { break; }
         let next = [pts[k + 1][0] - pts[k][0], pts[k + 1][2] - pts[k][2]];
         let nlen = next[0].hypot(next[1]);
-        if nlen >= 1e-3 && (next[0] * base_dir[0] + next[1] * base_dir[1]) / nlen >= 0.50 {
+        if nlen >= 1e-3 && (next[0] * base_dir[0] + next[1] * base_dir[1]) / nlen >= 0.86 {
             let chord = [pts[k + 1][0] - cur[0], pts[k + 1][2] - cur[2]];
             let clen = chord[0].hypot(chord[1]);
             if clen >= 1e-3 {
@@ -188,12 +203,13 @@ pub fn straight_run(pts: &[[f32; 3]], jumps: &[bool], s: usize, t: f32) -> (f32,
         let cos = (seg[0] * base_dir[0] + seg[1] * base_dir[1]) / slen;
         let dy = (pts[k + 1][1] - pts[k][1]).abs();
         if dy > 3.5 { break; }
-        // Игнорируем мелкие зубцы навмеша (< 2.2 м), если вершина остаётся в пределах 0.70 м от прямой оси коридора.
-        if cos < 0.72 {
+        // Продолжаем прямую только при отклонении <= ~28° (cos >= 0.88);
+        // игнорируем только мелкие зубцы навмеша (< 2.0 м) в пределах 0.55 м от оси.
+        if cos < 0.88 {
             let rel = [pts[k + 1][0] - cur[0], pts[k + 1][2] - cur[2]];
             let fwd = rel[0] * base_dir[0] + rel[1] * base_dir[1];
             let lat = (rel[0] * base_dir[1] - rel[1] * base_dir[0]).abs();
-            if !(slen < 2.2 && cos > 0.15 && fwd > total - 0.1 && lat <= 0.70) {
+            if !(slen < 2.0 && cos > 0.35 && fwd > total - 0.1 && lat <= 0.55) {
                 break;
             }
         }
@@ -1725,7 +1741,14 @@ impl WalkEngine {
         }
         let down = (inp.route_jumps[s] && end[1] < inp.player[1] - 0.7)
             || (end[1] < inp.player[1] - 2.0 && dxz(inp.player, end) < 8.0);
-        let la = adaptive_lookahead(speed, inp.tp);
+        let (path_straight, straight_dir_raw, slope) = straight_run(inp.route_pts, inp.route_jumps, s, t);
+        let (to_axis_xz, cross_track_m) = cross_track_to_segment(inp.player, inp.route_pts[s], end);
+        let la_base = adaptive_lookahead(speed, inp.tp);
+        let la = if !down && !inp.route_jumps[s] && path_straight < 8.0 {
+            la_base.min(path_straight.max(2.2))
+        } else {
+            la_base
+        };
         let mut goal = if down { past_edge(inp.route_pts, s, inp.player) } else { ahead(inp.route_pts, inp.route_jumps, s, t, la) };
         // H8.10a: если lookahead ушёл за угол/дверной косяк (капсула r=0.42 к `goal` режет стену), держим цель на ближайшем углу `end`.
         if !down && !inp.route_jumps[s] && dxz(goal, end) > 0.25 {
@@ -1783,6 +1806,21 @@ impl WalkEngine {
         out.climb_dy = climb_dy;
         out.critical_camera = climb && !ceil_above && inp.grounded;
 
+        let track_xz = if !down && !climb && !inp.route_jumps[s] && cross_track_m > 0.35 {
+            let r_len = raw_xz[0].hypot(raw_xz[1]).max(1e-4);
+            let ax_dir = [to_axis_xz[0] / cross_track_m, to_axis_xz[1] / cross_track_m];
+            let fwd_dir = [raw_xz[0] / r_len, raw_xz[1] / r_len];
+            // Плавный возврат на ось маршрута (Stanley-компонента): тянет обратно при смещении 0.35..2.5 м,
+            // работает и на земле, и при воздушном подруливании WASD.
+            let pull = ((cross_track_m - 0.35) / 2.15).clamp(0.0, 1.0) * 0.65;
+            let bx = fwd_dir[0] * (1.0 - pull * 0.35) + ax_dir[0] * pull;
+            let bz = fwd_dir[1] * (1.0 - pull * 0.35) + ax_dir[1] * pull;
+            let blen = bx.hypot(bz).max(1e-4);
+            [bx / blen * r_len, bz / blen * r_len]
+        } else {
+            raw_xz
+        };
+
         let (mut steered_xz, close_block) = if self.in_retry_step_back(inp.now_ms) || (climb && ceil_above && end_dxz < 5.0) {
             let away = [inp.player[0] - end[0], inp.player[2] - end[2]];
             let alen = away[0].hypot(away[1]);
@@ -1791,9 +1829,8 @@ impl WalkEngine {
         } else if climb || inp.route_jumps[s] || (!inp.extracting && stop_dist < 4.5) {
             (raw_xz, false)
         } else {
-            // WANS Local Planner: держим чистый курс A*+Funnel (`raw_xz`) + PhysX/Clearance депенетрация.
-            // (Не уводим курс на сторонние `off_mesh_portal` из FlowField, не принадлежащие текущему маршруту.)
-            depenetrate_if_touching_ex(inp.geom, inp.clearance, inp.player, raw_xz, !inp.grounded, speed)
+            // WANS Local Planner: курс A*+Funnel с возвратом на ось (`track_xz`) + PhysX/Clearance депенетрация.
+            depenetrate_if_touching_ex(inp.geom, inp.clearance, inp.player, track_xz, !inp.grounded, speed)
         };
         // Край без опоры (ни навмеша, ни пола PhysX) по ходу движения, а маршрут не прыжок и не спуск:
         // не сходим с края, а возвращаемся на линию маршрута (яма дороже любого застревания).
@@ -1971,7 +2008,6 @@ impl WalkEngine {
         out.keys = [w, a, s_, d, sprint];
         let moving_forward = w && !s_;
 
-        let (path_straight, straight_dir_raw, slope) = straight_run(inp.route_pts, inp.route_jumps, s, t);
         let seg_len = dxz(inp.player, end).max(0.1);
         let seg_slope = ((end[1] - inp.player[1]) / seg_len).clamp(-0.6, 0.6);
         // При смещении от оси коридора (после приземления у стены/колонны) строим луч и прицел к осевой точке
@@ -1981,7 +2017,7 @@ impl WalkEngine {
         let ct_dz = center_target[2] - inp.player[2];
         let ct_len = ct_dx.hypot(ct_dz);
         let center_dir = (ct_len > 1.2).then(|| [ct_dx / ct_len, ct_dz / ct_len])
-            .filter(|cd| cd[0] * straight_dir_raw[0] + cd[1] * straight_dir_raw[1] > 0.85);
+            .filter(|cd| cd[0] * straight_dir_raw[0] + cd[1] * straight_dir_raw[1] > 0.70);
         let mut straight_dir = straight_dir_raw;
         let (roll_clear, mut bj_clear, ceil_ok) = if path_straight >= inp.tp.roll_min.min(2.2) && !climb {
             let (rc0, bc0, ok0) = corridor_clearance_profile(
