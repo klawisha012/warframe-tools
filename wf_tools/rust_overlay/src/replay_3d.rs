@@ -57,7 +57,8 @@ pub struct Viewport3DState {
     cached_col_wire: Vec<f32>,
     cached_nav_tris: Vec<f32>,
     cached_nav_wire: Vec<f32>,
-    cached_portals: Vec<[f32; 3]>,
+    cached_portal_links: Vec<([f32; 3], [f32; 3], [f32; 3])>,
+    cached_off_mesh: Vec<([f32; 3], [f32; 3], bool)>,
     cached_route_clearance: (usize, u32, u32, u64, Vec<ClearanceClass>),
     cached_trail_clearance: (usize, u32, usize, u64, Vec<ClearanceClass>),
     last_frame: Option<DecisionFrame>,
@@ -88,7 +89,8 @@ impl Default for Viewport3DState {
             cached_col_wire: Vec::new(),
             cached_nav_tris: Vec::new(),
             cached_nav_wire: Vec::new(),
-            cached_portals: Vec::new(),
+            cached_portal_links: Vec::new(),
+            cached_off_mesh: Vec::new(),
             cached_route_clearance: (0, u32::MAX, u32::MAX, 0, Vec::new()),
             cached_trail_clearance: (0, u32::MAX, 0, 0, Vec::new()),
             last_frame: None,
@@ -105,7 +107,8 @@ impl Viewport3DState {
             self.cached_world_key = key;
             self.cached_nav_tris.clear();
             self.cached_nav_wire.clear();
-            self.cached_portals.clear();
+            self.cached_portal_links.clear();
+            self.cached_off_mesh.clear();
             self.cached_collision_geom = None;
             self.inspected = None;
 
@@ -126,7 +129,8 @@ impl Viewport3DState {
                     &mut self.cached_nav_tris,
                     &mut self.cached_nav_wire,
                 );
-                self.cached_portals = world.nav.portal_points();
+                self.cached_portal_links = world.nav.portal_links();
+                self.cached_off_mesh = world.nav.off_mesh_links();
             } else {
                 self.cached_level = LevelGeometry::default();
             }
@@ -733,14 +737,112 @@ pub fn append_route_geometry_with_clearance(
     }
 }
 
+fn append_octahedron(
+    tris: &mut Vec<f32>,
+    lines: &mut Vec<f32>,
+    c: [f32; 3],
+    r: f32,
+    col: [f32; 4],
+) {
+    let top = [c[0], c[1] + r, c[2]];
+    let bot = [c[0], c[1] - r, c[2]];
+    let px = [c[0] + r, c[1], c[2]];
+    let nx = [c[0] - r, c[1], c[2]];
+    let pz = [c[0], c[1], c[2] + r];
+    let nz = [c[0], c[1], c[2] - r];
+    let ring = [px, pz, nx, nz];
+    let fill = [col[0], col[1], col[2], col[3] * 0.35];
+    for i in 0..4 {
+        let a = ring[i];
+        let b = ring[(i + 1) % 4];
+        push_tri(tris, top, a, b, fill);
+        push_tri(tris, bot, b, a, fill);
+        push_line(lines, top, a, col);
+        push_line(lines, bot, a, col);
+        push_line(lines, a, b, col);
+    }
+}
+
+/// Рисует точки Traversal Portals ровно в их 3D-координатах `p` (без лишнего сдвига вверх).
 pub fn append_portals_geometry(lines: &mut Vec<f32>, portals: &[[f32; 3]]) {
-    let portal_col = [0.78, 0.45, 1.0, 0.95];
+    let portal_col = [1.0, 0.72, 0.22, 0.95];
     for &p in portals {
-        let bot = [p[0], p[1] + 0.1, p[2]];
-        let top = [p[0], p[1] + 2.2, p[2]];
-        let mid = [p[0], p[1] + 1.15, p[2]];
-        push_line(lines, bot, top, portal_col);
-        append_cross(lines, mid, 0.45, portal_col);
+        let r = 0.35;
+        let top = [p[0], p[1] + r, p[2]];
+        let bot = [p[0], p[1] - r, p[2]];
+        let px = [p[0] + r, p[1], p[2]];
+        let nx = [p[0] - r, p[1], p[2]];
+        let pz = [p[0], p[1], p[2] + r];
+        let nz = [p[0], p[1], p[2] - r];
+        for (a, b) in [
+            (top, px), (top, pz), (top, nx), (top, nz),
+            (bot, px), (bot, pz), (bot, nx), (bot, nz),
+            (px, pz), (pz, nx), (nx, nz), (nz, px),
+        ] {
+            push_line(lines, a, b, portal_col);
+        }
+    }
+}
+
+/// Рисует Traversal Portals с октаэдром точно в `portal` и тонкими лучами к концам `from -> portal -> to`.
+pub fn append_portal_links_geometry(
+    tris: &mut Vec<f32>,
+    lines: &mut Vec<f32>,
+    portal_links: &[([f32; 3], [f32; 3], [f32; 3])],
+    ceiling_cut_y: Option<f32>,
+) {
+    let portal_col = [1.0, 0.74, 0.24, 0.95];
+    let ray_col = [1.0, 0.74, 0.24, 0.50];
+    for &(from, portal, to) in portal_links {
+        if let Some(max_y) = ceiling_cut_y {
+            if portal[1] > max_y {
+                continue;
+            }
+        }
+        append_octahedron(tris, lines, portal, 0.32, portal_col);
+        push_line(lines, [from[0], from[1] + 0.15, from[2]], portal, ray_col);
+        push_line(lines, portal, [to[0], to[1] + 0.15, to[2]], ray_col);
+    }
+}
+
+/// Рисует Off-Mesh Links (паркур-связи параболическими дугами, телепорты прямыми лучами).
+pub fn append_off_mesh_links(
+    lines: &mut Vec<f32>,
+    links: &[([f32; 3], [f32; 3], bool)],
+    ceiling_cut_y: Option<f32>,
+) {
+    let jump_col = [0.22, 0.88, 0.98, 0.85];
+    let tele_col = [0.85, 0.38, 1.0, 0.90];
+    for &(from, to, is_tele) in links {
+        if let Some(max_y) = ceiling_cut_y {
+            if from[1].min(to[1]) > max_y {
+                continue;
+            }
+        }
+        let a = [from[0], from[1] + 0.18, from[2]];
+        let b = [to[0], to[1] + 0.18, to[2]];
+        if is_tele {
+            push_line(lines, a, b, tele_col);
+            append_cross(lines, a, 0.28, tele_col);
+            append_cross(lines, b, 0.28, tele_col);
+            continue;
+        }
+        // Параболическая 3D-дуга для наглядности паркур-перехода
+        let dist = ((b[0] - a[0]).hypot(b[2] - a[2])).max(0.5);
+        let arc_h = (dist * 0.18).clamp(0.45, 2.2);
+        const STEPS: usize = 6;
+        let mut prev = a;
+        for s in 1..=STEPS {
+            let t = s as f32 / STEPS as f32;
+            let lift = 4.0 * t * (1.0 - t) * arc_h;
+            let cur = [
+                a[0] + (b[0] - a[0]) * t,
+                a[1] + (b[1] - a[1]) * t + lift,
+                a[2] + (b[2] - a[2]) * t,
+            ];
+            push_line(lines, prev, cur, jump_col);
+            prev = cur;
+        }
     }
 }
 
@@ -955,6 +1057,7 @@ fn append_inspected_highlight(
 }
 
 pub fn append_interactive_barriers(
+    tris: &mut Vec<f32>,
     lines: &mut Vec<f32>,
     world_barriers: &[InteractiveBarrier],
     active: Option<InteractiveBarrier>,
@@ -965,28 +1068,32 @@ pub fn append_interactive_barriers(
         InteractiveBarrierKind::ForceHazard => [1.0, 0.20, 0.68, 0.95],
     };
     for &b in world_barriers {
-        append_cross(lines, b.pos, 0.50, barrier_col(b.kind));
+        let col = barrier_col(b.kind);
+        append_octahedron(tris, lines, [b.pos[0], b.pos[1] + 0.55, b.pos[2]], 0.45, col);
+        push_line(lines, b.pos, [b.pos[0], b.pos[1] + 1.6, b.pos[2]], col);
     }
     if let Some(b) = active {
         let col = barrier_col(b.kind);
-        append_cross(lines, b.pos, 0.85, col);
+        append_octahedron(tris, lines, [b.pos[0], b.pos[1] + 0.75, b.pos[2]], 0.65, col);
         append_capsule_wireframe(lines, [b.pos[0], b.pos[1] - 0.5, b.pos[2]], 0.55, 1.0, col);
     }
 }
 
-pub fn append_arc_probes(lines: &mut Vec<f32>, probes: &[ArcProbe]) {
+pub fn append_arc_probes(tris: &mut Vec<f32>, lines: &mut Vec<f32>, probes: &[ArcProbe]) {
     for probe in probes {
         let col = if probe.clear {
             [0.20, 0.95, 0.35, 0.95]
         } else {
             [1.0, 0.22, 0.22, 0.95]
         };
+        let ribbon_col = [col[0], col[1], col[2], 0.55];
         for w in probe.points.windows(2) {
+            append_ribbon_segment(tris, w[0], w[1], 0.08, ribbon_col, true);
             push_line(lines, w[0], w[1], col);
         }
         if !probe.clear {
             if let Some(hit) = probe.hit_pos.or_else(|| probe.points.last().copied()) {
-                append_cross(lines, hit, 0.32, [1.0, 0.15, 0.15, 1.0]);
+                append_cross(lines, hit, 0.38, [1.0, 0.15, 0.15, 1.0]);
             }
         }
     }
@@ -1387,8 +1494,12 @@ pub fn draw_3d_viewport(
         };
         append_route_geometry_with_clearance(&mut tris_alpha, &mut lines, current_route, route_clearance);
     }
+    let cut_y = state.ceiling_cut.then_some(frame.player[1] + state.ceiling_cut_height);
+    if layers.off_mesh {
+        append_off_mesh_links(&mut lines, &state.cached_off_mesh, cut_y);
+    }
     if layers.portals {
-        append_portals_geometry(&mut lines, &state.cached_portals);
+        append_portal_links_geometry(&mut tris_alpha, &mut lines, &state.cached_portal_links, cut_y);
     }
     if layers.trail {
         let trail_end = (session.cursor + 1).min(session.replay.frames.len());
@@ -1435,10 +1546,10 @@ pub fn draw_3d_viewport(
     }
     if layers.interactive_barriers {
         let wb = world.map_or(&[][..], |w| w.interactive_barriers.as_slice());
-        append_interactive_barriers(&mut lines, wb, frame.active_barrier);
+        append_interactive_barriers(&mut tris_alpha, &mut lines, wb, frame.active_barrier);
     }
     if layers.arc_probes {
-        append_arc_probes(&mut lines, &frame.arc_probes);
+        append_arc_probes(&mut tris_alpha, &mut lines, &frame.arc_probes);
     }
     if layers.rollout_ghost {
         append_rollout_ghost(
@@ -1691,11 +1802,24 @@ mod tests {
         let mut lines = Vec::new();
         append_player_geometry(&mut lines, &frame);
         append_route_geometry(&mut dyn_tris, &mut lines, Some(&route));
-        append_portals_geometry(&mut lines, &[[5.0, 0.0, 0.0]]);
+        append_portals_geometry(&mut lines, &[[5.0, 2.0, 0.0]]);
+        append_portal_links_geometry(
+            &mut dyn_tris,
+            &mut lines,
+            &[([4.0, 0.0, 0.0], [5.0, 2.0, 0.0], [6.0, 1.0, 0.0])],
+            None,
+        );
+        append_off_mesh_links(&mut lines, &[([0.0, 0.0, 0.0], [4.0, 2.0, 0.0], false), ([0.0, 0.0, 0.0], [10.0, 0.0, 0.0], true)], None);
         append_trail_geometry(&mut dyn_tris, &mut lines, &[frame.clone(), frame.clone()], 0);
         append_deviation_geometry(&mut dyn_tris, &mut lines, frame.player, [2.0, 0.0, 1.0], 1.0);
         append_dynamic_obstacles(&mut dyn_tris, &mut lines, &frame);
-        append_arc_probes(&mut lines, &frame.arc_probes);
+        append_interactive_barriers(
+            &mut dyn_tris,
+            &mut lines,
+            &[InteractiveBarrier { pos: [3.0, 1.0, 0.0], kind: InteractiveBarrierKind::DestructibleGrate }],
+            None,
+        );
+        append_arc_probes(&mut dyn_tris, &mut lines, &frame.arc_probes);
         let before_rollout = lines.len();
         let rollout = CounterfactualRollout {
             planned_routes: vec![route.clone()],
@@ -1876,5 +2000,24 @@ mod tests {
         // Top-left corner misses the small cube.
         let miss = state.pick_at_screen_pos(Pos2::new(10.0, 10.0), rect);
         assert!(miss.is_none(), "corner ray must miss the cube");
+    }
+
+    #[test]
+    fn portals_center_at_exact_y_and_off_mesh_links_emit_arcs() {
+        let mut lines = Vec::new();
+        let p = [3.0, 2.5, -1.0];
+        append_portals_geometry(&mut lines, &[p]);
+        assert!(!lines.is_empty());
+        let ys: Vec<f32> = lines.chunks_exact(VERT_STRIDE_FLOATS).map(|v| v[1]).collect();
+        let min_y = ys.iter().cloned().fold(f32::INFINITY, f32::min);
+        let max_y = ys.iter().cloned().fold(f32::NEG_INFINITY, f32::max);
+        let center_y = 0.5 * (min_y + max_y);
+        assert!((center_y - p[1]).abs() < 1e-4, "portal must center at exact p.y={}, got {}", p[1], center_y);
+
+        let mut link_lines = Vec::new();
+        append_off_mesh_links(&mut link_lines, &[([0.0, 0.0, 0.0], [4.0, 0.0, 0.0], false)], None);
+        assert_eq!(link_lines.len(), 6 * 2 * VERT_STRIDE_FLOATS, "jump link must emit 6-segment parabolic arc");
+        let peak_y = link_lines.chunks_exact(VERT_STRIDE_FLOATS).map(|v| v[1]).fold(f32::NEG_INFINITY, f32::max);
+        assert!(peak_y > 0.5, "parabolic jump arc must rise above floor endpoints, peak_y={peak_y}");
     }
 }

@@ -136,9 +136,33 @@ impl NavSnap {
         out
     }
 
-    /// 3D-позиции Tile Portals / Traversal Portals.
+    /// 3D-позиции Traversal Portals (дедуплицированы для двунаправленных связей).
     pub fn portal_points(&self) -> Vec<[f32; 3]> {
-        self.portals.iter().map(|&(_, _, p)| p).collect()
+        let mut seen = HashSet::with_capacity(self.portals.len());
+        let mut out = Vec::with_capacity(self.portals.len());
+        for &(a, b, p) in &self.portals {
+            let key = (a.min(b), a.max(b));
+            if seen.insert(key) {
+                out.push(p);
+            }
+        }
+        out
+    }
+
+    /// Дедуплицированные тройки `(from, portal, to)` для всех Traversal Portals.
+    pub fn portal_links(&self) -> Vec<([f32; 3], [f32; 3], [f32; 3])> {
+        let mut seen = HashSet::with_capacity(self.portals.len());
+        let mut out = Vec::with_capacity(self.portals.len());
+        for &(a, b, p) in &self.portals {
+            let key = (a.min(b), a.max(b));
+            if !seen.insert(key) {
+                continue;
+            }
+            if let (Some(&pa), Some(&pb)) = (self.mid.get(a as usize), self.mid.get(b as usize)) {
+                out.push((pa, p, pb));
+            }
+        }
+        out
     }
 
     /// Внешние и внутренние (отверстия) граничные рёбра Navigation Mesh (без внутренних диагоналей).
@@ -591,7 +615,15 @@ impl Nav {
             let up_ok = allow_up && (kind != LinkKind::JumpDown || clear_balcony_climb(geom, mid[low as usize], mid[high as usize]).is_some());
             if up_ok {
                 adj[low as usize].push((high, up));
-                if kind.is_jump() {
+                if kind == LinkKind::JumpAcross && rise <= 1.5 {
+                    let mid_p = [
+                        0.5 * (pa[0] + pb[0]),
+                        pa[1].max(pb[1]) + 0.85,
+                        0.5 * (pa[2] + pb[2]),
+                    ];
+                    portals.insert((low, high), mid_p);
+                    portals.insert((high, low), mid_p);
+                } else if kind.is_jump() {
                     if let Some(p) = clear_balcony_climb(geom, mid[low as usize], mid[high as usize]) {
                         portals.insert((low, high), p);
                     }
