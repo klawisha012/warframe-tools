@@ -33,12 +33,49 @@ mod vitals;
 mod walk_core;
 
 use eframe::egui::{self, Color32, CornerRadius, Key, Stroke, Vec2};
-use replay::{CounterfactualRollout, ReplayEntry, ReplaySession, ReplayStore, RolloutEntry, SharedLayers};
+use replay::{
+    CounterfactualRollout, InspectedShape, LayerVisibility, ReplayEntry, ReplaySession,
+    ReplayStore, RolloutEntry, SharedLayers,
+};
 use replay_2d::Map2DState;
 use replay_3d::Viewport3DState;
 use rollout::RoutePlanMode;
 use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver};
+use wf_nav::level_render::LayerKind;
+
+type InspectedKey = (usize, LayerKind, [u32; 3]);
+
+fn inspected_key(ins: Option<InspectedShape>) -> Option<InspectedKey> {
+    ins.map(|i| (i.meta.idx, i.meta.layer, i.world_pos.map(f32::to_bits)))
+}
+
+fn sync_layer_visibility(
+    layer_vis: LayerVisibility,
+    layers: &mut SharedLayers,
+    map_2d: &mut Map2DState,
+    view_3d: &mut Viewport3DState,
+) {
+    layers.navmesh = layer_vis.navmesh;
+    layers.dynamic_obstacles = layer_vis.dynamic_obstacles;
+    map_2d.layer_vis = layer_vis;
+    view_3d.layer_vis = layer_vis;
+}
+
+fn propagate_inspected_change(
+    master: &mut Option<InspectedShape>,
+    before: Option<InspectedKey>,
+    from_view: Option<InspectedShape>,
+    other_view: &mut Option<InspectedShape>,
+) -> bool {
+    if inspected_key(from_view) != before {
+        *master = from_view;
+        *other_view = from_view;
+        true
+    } else {
+        false
+    }
+}
 
 fn apply_theme(ctx: &egui::Context) {
     let mut visuals = egui::Visuals::dark();
@@ -75,6 +112,8 @@ struct ReplayApp {
     status: String,
     last_frame_time: std::time::Instant,
     layers: SharedLayers,
+    layer_vis: LayerVisibility,
+    inspected: Option<InspectedShape>,
     map_2d: Map2DState,
     view_3d: Viewport3DState,
     compare_rollout: bool,
@@ -95,6 +134,8 @@ impl ReplayApp {
             status: String::new(),
             last_frame_time: std::time::Instant::now(),
             layers: SharedLayers::default(),
+            layer_vis: LayerVisibility::default(),
+            inspected: None,
             map_2d: Map2DState::default(),
             view_3d: Viewport3DState::default(),
             compare_rollout: false,
@@ -102,12 +143,22 @@ impl ReplayApp {
             route_mode: RoutePlanMode::ReplanCurrent,
             pending_rollout: None,
         };
+        app.sync_layers();
         let target = app.store.resolve_target(initial_target.as_deref());
         match target {
             Ok(p) => app.open_path(&p),
             Err(e) => app.status = e,
         }
         app
+    }
+
+    fn sync_layers(&mut self) {
+        sync_layer_visibility(
+            self.layer_vis,
+            &mut self.layers,
+            &mut self.map_2d,
+            &mut self.view_3d,
+        );
     }
 
     fn refresh_entries(&mut self) {
@@ -129,6 +180,10 @@ impl ReplayApp {
                     Vec::new()
                 };
                 self.session = Some(ReplaySession::new(loaded));
+                self.map_2d.invalidate_cache();
+                self.map_2d.y_filter = None;
+                self.view_3d.inspected = None;
+                self.inspected = None;
                 self.pending_rollout = None;
                 self.compare_rollout = false;
             }
@@ -335,7 +390,7 @@ impl ReplayApp {
             });
 
             ui.add_space(2.0);
-            // Строка 2: единая полоса слоёв для 2D и 3D (без дублирования в панелях)
+            // Строка 2: навигационные оверлеи для 2D и 3D
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing.x = 5.0;
                 ui.weak("Слои:");
@@ -345,10 +400,6 @@ impl ReplayApp {
                     .on_hover_text("Фактическая траектория бота (2D + 3D ленты)");
                 ui.toggle_value(&mut self.layers.deviation, "Отклонение")
                     .on_hover_text("Связка от позиции бота до ближайшей точки маршрута");
-                ui.toggle_value(&mut self.layers.navmesh, "Навмеш")
-                    .on_hover_text("Полигоны навигационной сетки");
-                ui.toggle_value(&mut self.layers.dynamic_obstacles, "Препятствия")
-                    .on_hover_text("Динамические препятствия (двери, колонны, платформы)");
                 ui.toggle_value(&mut self.layers.portals, "Порталы")
                     .on_hover_text("Порталы переходов между тайлами");
                 ui.toggle_value(&mut self.layers.off_mesh, "Паркур-связи")
@@ -362,6 +413,33 @@ impl ReplayApp {
                         .on_hover_text("Траектория симуляции «Сейчас»");
                 }
             });
+
+            ui.add_space(2.0);
+            // Строка 3: единая видимость 7 слоёв геометрии уровня + оверлей клиппинга (ADR-0011)
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing.x = 5.0;
+                ui.weak("Геометрия:");
+                ui.toggle_value(&mut self.layer_vis.static_collision, "Static World Collision")
+                    .on_hover_text("Физическая геометрия столкновений уровня (COLLISION)");
+                ui.toggle_value(&mut self.layer_vis.sight_geometry, "Sight Geometry")
+                    .on_hover_text("Геометрия видимости/прицеливания (GEOM)");
+                ui.toggle_value(&mut self.layer_vis.visual_static, "Visual Static Geometry")
+                    .on_hover_text("Дополнительная статическая декоративная геометрия уровня");
+                ui.toggle_value(&mut self.layer_vis.heightfield, "HeightField")
+                    .on_hover_text("Рельеф (PxHeightField) с пропуском дыр и градиентом высоты");
+                ui.toggle_value(&mut self.layer_vis.navmesh, "Navigation Mesh")
+                    .on_hover_text("Контуры и полигоны навигационной сетки");
+                ui.toggle_value(&mut self.layer_vis.dynamic_obstacles, "Dynamic Obstacles")
+                    .on_hover_text("Динамические препятствия (двери, колонны, платформы)");
+                ui.toggle_value(&mut self.layer_vis.clearance_field, "Clearance Field")
+                    .on_hover_text("Поле запаса до стен (Clearance Field)");
+                ui.toggle_value(
+                    &mut self.layer_vis.clipping_overlay,
+                    "Clipping (<0.45m / <0.75m)",
+                )
+                .on_hover_text("Подсветка участков маршрута/следа с клиппингом (<0.45м) и тесным проходом (<0.75м)");
+            });
+            self.sync_layers();
         });
     }
 }
@@ -413,14 +491,32 @@ impl eframe::App for ReplayApp {
                 let top_h = (total_h * 0.48).max(190.0);
                 ui.allocate_ui(Vec2::new(ui.available_width(), top_h), |ui| {
                     if let Some(sess) = &mut self.session {
+                        self.map_2d.inspected = self.inspected;
+                        let before_2d = inspected_key(self.map_2d.inspected);
                         replay_2d::draw_2d_navmesh(ui, &mut self.map_2d, &self.layers, sess);
+                        propagate_inspected_change(
+                            &mut self.inspected,
+                            before_2d,
+                            self.map_2d.inspected,
+                            &mut self.view_3d.inspected,
+                        );
                     } else {
                         ui.weak("2D-карта");
                     }
                 });
                 ui.separator();
                 if let Some(sess) = &self.session {
-                    replay_inspector::draw_inspector(ui, sess, &mut self.compare_rollout);
+                    let before_ins = inspected_key(self.inspected);
+                    replay_inspector::draw_inspector(
+                        ui,
+                        sess,
+                        &mut self.compare_rollout,
+                        &mut self.inspected,
+                    );
+                    if inspected_key(self.inspected) != before_ins {
+                        self.map_2d.inspected = self.inspected;
+                        self.view_3d.inspected = self.inspected;
+                    }
                 } else {
                     ui.weak("Инспектор кадра");
                 }
@@ -428,7 +524,17 @@ impl eframe::App for ReplayApp {
 
         egui::CentralPanel::default().show(ctx, |ui| {
             if let Some(sess) = &self.session {
+                self.view_3d.inspected = self.inspected;
+                let before_3d = inspected_key(self.view_3d.inspected);
                 replay_3d::draw_3d_viewport(ui, &mut self.view_3d, &self.layers, sess);
+                if propagate_inspected_change(
+                    &mut self.inspected,
+                    before_3d,
+                    self.view_3d.inspected,
+                    &mut self.map_2d.inspected,
+                ) {
+                    ctx.request_repaint();
+                }
             } else {
                 ui.centered_and_justified(|ui| {
                     ui.weak("Выберите прогон сверху или передайте путь к .wfscene.");
@@ -455,4 +561,91 @@ fn main() -> eframe::Result<()> {
             Ok(Box::new(ReplayApp::new(target)))
         }),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use wf_nav::level_render::ShapeMeta;
+
+    fn sample_inspected(idx: usize, layer: LayerKind, pos: [f32; 3]) -> InspectedShape {
+        InspectedShape {
+            meta: ShapeMeta {
+                idx,
+                layer,
+                kind_name: "TriMesh",
+                flags: 0x03,
+                query0: 0x0000_0001,
+                lo: [0.0, 0.0, 0.0],
+                hi: [1.0, 2.0, 1.0],
+            },
+            clearance: Some(0.62),
+            world_pos: pos,
+        }
+    }
+
+    #[test]
+    fn sync_layer_visibility_updates_shared_layers_2d_and_3d() {
+        let vis = LayerVisibility {
+            static_collision: false,
+            sight_geometry: true,
+            visual_static: false,
+            heightfield: false,
+            navmesh: false,
+            dynamic_obstacles: false,
+            clearance_field: true,
+            clipping_overlay: false,
+        };
+        let mut layers = SharedLayers::default();
+        let mut map_2d = Map2DState::default();
+        let mut view_3d = Viewport3DState::default();
+
+        sync_layer_visibility(vis, &mut layers, &mut map_2d, &mut view_3d);
+
+        assert!(!layers.navmesh);
+        assert!(!layers.dynamic_obstacles);
+        assert_eq!(map_2d.layer_vis, vis);
+        assert_eq!(view_3d.layer_vis, vis);
+    }
+
+    #[test]
+    fn propagate_inspected_change_syncs_bidirectionally_and_clears() {
+        let mut master = None;
+        let mut other = None;
+
+        // 2D picks a shape -> master and 3D receive it
+        let hit_a = Some(sample_inspected(7, LayerKind::StaticCollision, [1.0, 2.0, 3.0]));
+        assert!(propagate_inspected_change(&mut master, inspected_key(None), hit_a, &mut other));
+        assert_eq!(inspected_key(master), inspected_key(hit_a));
+        assert_eq!(inspected_key(other), inspected_key(hit_a));
+
+        // Unchanged view does not trigger repaint
+        assert!(!propagate_inspected_change(
+            &mut master,
+            inspected_key(hit_a),
+            hit_a,
+            &mut other,
+        ));
+
+        // 3D picks a different shape -> master and 2D receive it
+        let hit_b = Some(sample_inspected(12, LayerKind::VisualStatic, [4.0, 5.0, 6.0]));
+        assert!(propagate_inspected_change(
+            &mut master,
+            inspected_key(hit_a),
+            hit_b,
+            &mut other,
+        ));
+        assert_eq!(inspected_key(master), inspected_key(hit_b));
+        assert_eq!(inspected_key(other), inspected_key(hit_b));
+
+        // Clearing selection propagates None
+        assert!(propagate_inspected_change(
+            &mut master,
+            inspected_key(hit_b),
+            None,
+            &mut other,
+        ));
+        assert!(master.is_none());
+        assert!(other.is_none());
+    }
 }

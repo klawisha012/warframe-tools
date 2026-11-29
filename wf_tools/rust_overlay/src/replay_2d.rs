@@ -473,7 +473,7 @@ pub fn draw_2d_navmesh(
         let mut y_slice_on = state.y_filter.is_some();
         if ui
             .toggle_value(&mut y_slice_on, "Срез Y")
-            .on_hover_text("Фильтр ±3.5 м вокруг текущего Y бота (ПКМ / Alt+ЛКМ — инспект формы)")
+            .on_hover_text("Ручной Y-фильтр этажей (по умолчанию показаны все этажи с ΔY; ПКМ / Alt+ЛКМ — инспект формы)")
             .changed()
         {
             state.y_filter = if y_slice_on {
@@ -481,6 +481,30 @@ pub fn draw_2d_navmesh(
             } else {
                 None
             };
+        }
+        if let Some((mut y_min, mut y_max)) = state.y_filter {
+            let min_changed = ui
+                .add(
+                    egui::DragValue::new(&mut y_min)
+                        .speed(0.25)
+                        .prefix("Y:")
+                        .suffix(" м"),
+                )
+                .changed();
+            ui.weak("..");
+            let max_changed = ui
+                .add(
+                    egui::DragValue::new(&mut y_max)
+                        .speed(0.25)
+                        .suffix(" м"),
+                )
+                .changed();
+            if min_changed && y_min > y_max {
+                y_max = y_min;
+            } else if max_changed && y_max < y_min {
+                y_min = y_max;
+            }
+            state.y_filter = Some((y_min, y_max));
         }
     });
 
