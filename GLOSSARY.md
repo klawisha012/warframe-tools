@@ -55,12 +55,12 @@ Any non-walking traversal connection between two walkable surfaces—including a
 _Avoid_: Special edge, jump connection, link hack
 
 **Parkour Link**:
-A synthetic 3D **Off-Mesh Link** connecting two walkable surfaces via a Warframe maneuver (drop-down, balcony climb, window pass-through, or pit escape) where no standard walking edge exists.
-_Avoid_: Jump edge, drop link, shortcut
+A synthetic 3D **Off-Mesh Link** connecting a **Takeoff Point** to a landing surface via a ballistically verified Warframe maneuver chain (drop, Bullet Jump, Double Jump, Air Roll, or lateral-offset redirect) whose full flight trajectory clears **Static World Collision**.
+_Avoid_: Jump edge, drop link, shortcut, portal link
 
-**Traversal Portal**:
-A 3D pass-through point—such as a window center, balcony lip, or door frame—that a maneuver aims through rather than aiming at the floor behind it.
-_Avoid_: Opening, gap point, doorway waypoint
+**Takeoff Point**:
+A walkable **Navigation Mesh** position—typically stepped back into open overhead clearance away from overhangs—from which a **Parkour Link** launches along a verified parabolic maneuver to its landing surface.
+_Avoid_: Portal, launch box, jump trigger
 
 **Ballistic Arc Check**:
 A full-flight 3D capsule sweep along a predicted maneuver parabola (evaluating a yaw-by-pitch fan) that verifies physical clearance against Static World Collision and Dynamic Obstacles, forward progress within the route corridor (`cross_track_m`), and walkable floor below the landing point before committing to a Bullet Jump or roll.
