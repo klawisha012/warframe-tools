@@ -618,9 +618,9 @@
     "semantic_hash": "d43dfc4488af0924b9e41b41d3ec8def"
   },
   "wf_tools/rust_overlay/src/reader.rs": {
-    "mtime": 1795946523.0291078,
-    "seen": 1795946526.938565,
-    "ast_hash": "b919d9fae5fb783897ae3cd5429fce1c",
+    "mtime": 1795969194.801046,
+    "seen": 1795969211.075871,
+    "ast_hash": "8ee52c5939cd75f3c344fc8986195b7c",
     "semantic_hash": ""
   },
   "wf_tools/rust_overlay/src/route.rs": {
@@ -924,15 +924,15 @@
     "semantic_hash": ""
   },
   "wf_tools/rust_overlay/src/recording.rs": {
-    "mtime": 1795952372.998102,
-    "seen": 1795952384.8643277,
-    "ast_hash": "a0d066fe72d96788c1b6659ff33a96d6",
+    "mtime": 1795953199.2697513,
+    "seen": 1795953211.571062,
+    "ast_hash": "37ab5b6ac053ab83a86b9116c3ee8d7a",
     "semantic_hash": ""
   },
   "wf_tools/rust_overlay/src/dev_api/hf_record.rs": {
-    "mtime": 1795952776.7782211,
-    "seen": 1795952780.9954224,
-    "ast_hash": "9d414c76de74c2948ad1287e14b1d91d",
+    "mtime": 1795969087.5110834,
+    "seen": 1795969098.1933315,
+    "ast_hash": "1b7948c82aa20f0fd4197f2228a114dc",
     "semantic_hash": ""
   },
   "wf_tools/rust_overlay/crates/wf_nav/src/physics.rs": {

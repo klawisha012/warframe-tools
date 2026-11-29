@@ -75,6 +75,8 @@ pub fn stop(stop_reason: &str, distance_m: f32, net_speed: f32) -> Option<(PathB
     }
 }
 
+use crate::reader::eye_from_matrix;
+
 /// Направление камеры из view-projection: строка w клип-пространства растёт вдоль взгляда.
 fn yaw_pitch(m: &[f32; 16]) -> (f32, f32) {
     let f = [m[3], m[7], m[11]];
@@ -147,6 +149,7 @@ pub fn spawn(shared: Arc<RwLock<Shared>>) {
             sess.samples.push(HfSample {
                 t_ms: now.saturating_duration_since(sess.t0).as_millis() as u32,
                 pos,
+                eye: eye_from_matrix(&m).unwrap_or(pos),
                 yaw,
                 pitch,
                 keys,
@@ -165,6 +168,20 @@ pub fn spawn(shared: Arc<RwLock<Shared>>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn eye_is_the_null_point_of_clip_x_y_w() {
+        // x = px - 3, y = py - 5, w = pz + 2 -> камера в (3, 5, -2).
+        let mut m = [0.0f32; 16];
+        m[0] = 1.0;
+        m[12] = -3.0;
+        m[5] = 1.0;
+        m[13] = -5.0;
+        m[11] = 1.0;
+        m[15] = 2.0;
+        let e = eye_from_matrix(&m).unwrap();
+        assert!((e[0] - 3.0).abs() < 1e-4 && (e[1] - 5.0).abs() < 1e-4 && (e[2] + 2.0).abs() < 1e-4, "{e:?}");
+    }
 
     #[test]
     fn yaw_pitch_reads_view_direction_from_projection_w_row() {

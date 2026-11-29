@@ -743,11 +743,80 @@ fn tick(p: &Process, hwnd: isize, pid: u32, registry: &RwLock<Registry>) -> R<Sn
                   camera: frame.camera, avatar: active_avatar, matrix, player })
 }
 
+/// Позиция камеры из view-projection: точка, где клип-координаты x, y и w одновременно равны нулю.
+pub fn eye_from_matrix(m: &[f32; 16]) -> Option<[f32; 3]> {
+    let r = |k: usize| [m[k] as f64, m[4 + k] as f64, m[8 + k] as f64, m[12 + k] as f64];
+    let (a, b, c) = (r(0), r(1), r(3));
+    let det3 = |p: [f64; 3], q: [f64; 3], s: [f64; 3]| {
+        p[0] * (q[1] * s[2] - q[2] * s[1]) - p[1] * (q[0] * s[2] - q[2] * s[0]) + p[2] * (q[0] * s[1] - q[1] * s[0])
+    };
+    let cols = |i: usize| [a[i], b[i], c[i]];
+    let (c0, c1, c2, rhs) = (cols(0), cols(1), cols(2), [-a[3], -b[3], -c[3]]);
+    let d = det3(c0, c1, c2);
+    if !d.is_finite() || d.abs() < 1e-12 {
+        return None;
+    }
+    // Правило Крамера по столбцам.
+    let e = [(det3(rhs, c1, c2) / d) as f32, (det3(c0, rhs, c2) / d) as f32, (det3(c0, c1, rhs) / d) as f32];
+    e.iter().all(|v| v.is_finite()).then_some(e)
+}
+
+/// Оси камеры (вправо, вверх, вперёд) из строк x, y, w view-projection.
+fn camera_axes(m: &[f32; 16]) -> Option<[[f32; 3]; 3]> {
+    let norm = |v: [f32; 3]| {
+        let l = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
+        (l.is_finite() && l > 1e-6).then(|| [v[0] / l, v[1] / l, v[2] / l])
+    };
+    Some([norm([m[0], m[4], m[8]])?, norm([m[1], m[5], m[9]])?, norm([m[3], m[7], m[11]])?])
+}
+
+/// Позиция аватара в памяти замирает на 150–250 мс в начале каждого BJ (и в части анимаций), затем прыгает на ~5 м,
+/// а камера всё это время едет. Пока позиция стоит, а камера сдвинулась, ведём игрока за камерой
+/// с тем же смещением в осях камеры, что было на последней свежей пробе.
+#[derive(Default)]
+struct EyeFill {
+    last_raw: Option<[f32; 3]>,
+    raw_since: Option<Instant>,
+    /// Смещение «камера − игрок» в осях камеры на последней свежей пробе.
+    local: Option<[f32; 3]>,
+}
+
+impl EyeFill {
+    fn filter(&mut self, raw: [f32; 3], m: &[f32; 16], now: Instant) -> [f32; 3] {
+        let (eye, axes) = match (eye_from_matrix(m), camera_axes(m)) {
+            (Some(e), Some(a)) => (e, a),
+            _ => return raw,
+        };
+        let dot = |a: [f32; 3], b: [f32; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+        if self.last_raw != Some(raw) {
+            self.last_raw = Some(raw);
+            self.raw_since = Some(now);
+            let off = [eye[0] - raw[0], eye[1] - raw[1], eye[2] - raw[2]];
+            self.local = Some([dot(off, axes[0]), dot(off, axes[1]), dot(off, axes[2])]);
+            return raw;
+        }
+        let stale = self.raw_since.is_some_and(|t| now.saturating_duration_since(t) >= Duration::from_millis(40));
+        let Some(l) = self.local.filter(|_| stale) else { return raw };
+        let est: [f32; 3] = std::array::from_fn(|k| eye[k] - (l[0] * axes[0][k] + l[1] * axes[1][k] + l[2] * axes[2][k]));
+        let d = ((est[0] - raw[0]).powi(2) + (est[1] - raw[1]).powi(2) + (est[2] - raw[2]).powi(2)).sqrt();
+        // Больше 8 м за замирание не бывает — это смена камеры (катсцена, оператор), не движение.
+        if d > 0.2 && d < 8.0 { est } else { raw }
+    }
+}
+
 fn publish(shared: &RwLock<Shared>, result: R<Snapshot>) {
     let mut s = shared.write().unwrap();
     match result {
-        // Матрица и позиция игрока сбрасываются парой: обе взяты в один момент тика.
-        Ok(snapshot) => { *crate::LIVE.write().unwrap() = Some(snapshot.matrix); *crate::LIVE_PLAYER.write().unwrap() = Some(snapshot.player); s.snapshot = Some(snapshot); s.error.clear(); }
+        // Матрица и позиция игрока сбрасываются парой: обе взяты в один момент тика. Дальше ими владеет быстрый поток
+        // (иначе 20 Гц тик затирал бы позицию, ведомую за камерой во время замирания).
+        Ok(snapshot) => {
+            if crate::LIVE_PLAYER.read().unwrap().is_none() {
+                *crate::LIVE.write().unwrap() = Some(snapshot.matrix);
+                *crate::LIVE_PLAYER.write().unwrap() = Some(snapshot.player);
+            }
+            s.snapshot = Some(snapshot);
+            s.error.clear();
+        }
         Err(e) => { *crate::LIVE.write().unwrap() = None; *crate::LIVE_PLAYER.write().unwrap() = None; s.snapshot = None; s.error = e; }
     }
 }
@@ -776,17 +845,24 @@ pub fn start(shared: Arc<RwLock<Shared>>, pid: Option<u32>) {
         std::thread::scope(|s| {
             s.spawn(|| watch(&process, pid, base, &registry, &stop));
             // Быстрый поток: матрица камеры (64 байта) и позиция игрока (12 байт), ~500–1000 Гц.
-            s.spawn(|| while !stop.load(Ordering::Relaxed) {
-                let addrs = shared.read().unwrap().snapshot.as_ref().map(|s| (s.camera, s.avatar));
-                if let Some((camera, avatar)) = addrs {
-                    let player = process.pos(avatar + 0x70).ok().filter(|v| finite(v));
-                    if let Ok(raw) = process.bytes(camera + 0x4F0, 64) {
-                        let matrix: [f32; 16] = std::array::from_fn(|i| f32_at(&raw, i * 4));
-                        if finite(&matrix) { *crate::LIVE.write().unwrap() = Some(matrix); }
+            s.spawn(|| {
+                let mut fill = EyeFill::default();
+                while !stop.load(Ordering::Relaxed) {
+                    let addrs = shared.read().unwrap().snapshot.as_ref().map(|s| (s.camera, s.avatar, s.player));
+                    if let Some((camera, avatar, snap_player)) = addrs {
+                        // Если быстрое чтение позиции не удалось — берём позицию последнего тика, чтобы не застыть.
+                        let player = process.pos(avatar + 0x70).ok().filter(|v| finite(v)).or(Some(snap_player));
+                        let matrix = process.bytes(camera + 0x4F0, 64).ok()
+                            .map(|raw| std::array::from_fn::<f32, 16, _>(|i| f32_at(&raw, i * 4)))
+                            .filter(|m| finite(m));
+                        if let Some(m) = matrix { *crate::LIVE.write().unwrap() = Some(m); }
+                        if let Some(p) = player {
+                            let p = matrix.map_or(p, |m| fill.filter(p, &m, Instant::now()));
+                            *crate::LIVE_PLAYER.write().unwrap() = Some(p);
+                        }
                     }
-                    if player.is_some() { *crate::LIVE_PLAYER.write().unwrap() = player; }
+                    std::thread::sleep(Duration::from_millis(1));
                 }
-                std::thread::sleep(Duration::from_millis(1));
             });
             while unsafe { IsWindow(hwnd) } != 0 {
                 let started = Instant::now();
@@ -811,6 +887,34 @@ pub fn start(shared: Arc<RwLock<Shared>>, pid: Option<u32>) {
 mod tests {
     use super::*;
 
+    /// VP с камерой в `eye`, взгляд вдоль +Z (оси: x вправо, y вверх).
+    fn vp_at(eye: [f32; 3]) -> [f32; 16] {
+        let mut m = [0.0f32; 16];
+        (m[0], m[12]) = (1.0, -eye[0]);
+        (m[5], m[13]) = (1.0, -eye[1]);
+        (m[11], m[15]) = (1.0, -eye[2]);
+        m
+    }
+
+    #[test]
+    fn eye_fill_follows_camera_while_avatar_position_is_frozen() {
+        let mut f = EyeFill::default();
+        let t0 = Instant::now();
+        let boom = [0.4, 1.5, -2.0]; // камера над плечом и сзади
+        let at = |p: [f32; 3]| [p[0] + boom[0], p[1] + boom[1], p[2] + boom[2]];
+        let p0 = [10.0, 0.0, 10.0];
+        assert_eq!(f.filter(p0, &vp_at(at(p0)), t0), p0);
+        // Позиция в памяти стоит, игрок (и камера) уехал на 3 м вперёд за 150 мс.
+        let p1 = [10.0, 0.5, 13.0];
+        let est = f.filter(p0, &vp_at(at(p1)), t0 + Duration::from_millis(150));
+        assert!((est[2] - 13.0).abs() < 0.01 && (est[1] - 0.5).abs() < 0.01, "{est:?}");
+        // Первые 40 мс одинаковой позиции — ещё не замирание.
+        let mut g = EyeFill::default();
+        g.filter(p0, &vp_at(at(p0)), t0);
+        assert_eq!(g.filter(p0, &vp_at(at(p1)), t0 + Duration::from_millis(20)), p0);
+        // Свежая позиция снова главная.
+        assert_eq!(f.filter(p1, &vp_at(at(p1)), t0 + Duration::from_millis(170)), p1);
+    }
     #[test]
     fn safes_are_a_category_and_engine_helpers_are_service() {
         let h = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();

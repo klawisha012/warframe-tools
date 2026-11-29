@@ -1,16 +1,16 @@
 # Graph Report - warframe-tools  (2026-11-29)
 
 ## Corpus Check
-- 157 files · ~201,150 words
+- 157 files · ~201,962 words
 - Verdict: corpus is large enough that graph structure adds value.
 
 ## Summary
-- 2027 nodes · 5118 edges · 127 communities (107 shown, 20 thin omitted)
-- Extraction: 98% EXTRACTED · 2% INFERRED · 0% AMBIGUOUS · INFERRED: 104 edges (avg confidence: 0.86)
+- 2034 nodes · 5137 edges · 109 communities (91 shown, 18 thin omitted)
+- Extraction: 98% EXTRACTED · 2% INFERRED · 0% AMBIGUOUS · INFERRED: 107 edges (avg confidence: 0.86)
 - Token cost: 0 input · 0 output
 
 ## Graph Freshness
-- Built from commit: `c6c63688`
+- Built from commit: `df5204fd`
 - Run `git rev-parse HEAD` and compare to check if the graph is stale.
 - Run `graphify update .` after code changes (no API cost).
 
@@ -22,7 +22,7 @@
 - dev_proto.rs
 - stats.py
 - walk.rs
-- theta_star.rs
+- wf_dev.rs
 - reader.rs
 - Process
 - Manager
@@ -39,12 +39,12 @@
 - route.rs
 - main.rs
 - Two-Stage Maneuver Planner, Commitment FSM, and Landing Slide
-- scripts/wfmem.py
+- dxz
 - nav_mesh_probe.py
 - Modular Navigation DLL (`wf_nav`) with HPA*, Lazy Theta*, and Local Flow Fields
 - ExportTests
 - Per-Tile PhysX Surface Graph, Static Edge Pruning, and Portal-Aware Floor Routing
-- dev_api.rs
+- Recorder
 - 4. Route Stability & Corridor Integrity
 - Two-Mode Route Lifecycle and Corridor Integrity Guard
 - 6. PhysX Geometry, BVH & Query Performance
@@ -72,28 +72,25 @@
 - ver.py
 - describe
 - Domain Docs
-- walk_core.rs
+- .tick
 - CameraArbiter
 - 11. Unified Core (Clearance-First Routing + 250 Hz InputArbiter + Predictive CombatCore)
 - String
 - Angular Spring-Damper Camera Arbiter
 - 5. Camera Arbiter, Input Timing & Phase Transitions
-- Path
-- Shared
+- wf_sim.rs
+- LoadoutPolicyDto
 - 5. Дизайн по этапам
-- dxz
+- dev_api.rs
 - Process
-- FakeProcess
-- Capture
 - cs2_export.py
 - 8. Backtrack & Unnecessary Turns (Priority Root-Cause Hypotheses)
-- 9. Sub-70s Wall-Clock Speed, Zero-Loop Escape & Clean Telemetry
-- Geometry
+- walk_core.rs
 - ver2.py
 - shieldchk.py
 - input_arbiter.rs
 - ProcessDiscoveryTests
-- WalkCounters
+- Capture
 - HpaGraph
 - flow_field.rs
 
@@ -110,21 +107,21 @@
 10. `Process` - 26 edges
 
 ## Surprising Connections (you probably didn't know these)
-- `depenetrate_passes_through_without_geometry()` --calls--> `depenetrate_if_touching()`  [INFERRED]
-  wf_tools/rust_overlay/src/walk.rs → wf_tools/rust_overlay/src/walk_core.rs
+- `eye_is_the_null_point_of_clip_x_y_w()` --calls--> `eye_from_matrix()`  [INFERRED]
+  wf_tools/rust_overlay/src/dev_api/hf_record.rs → wf_tools/rust_overlay/src/reader.rs
 - `array()` --uses--> `ReadError`  [INFERRED]
   scripts/nav_mesh_probe.py → scripts/dumper/entity_dump.py
 - `extract_level()` --uses--> `ReadError`  [INFERRED]
   scripts/nav_mesh_probe.py → scripts/dumper/entity_dump.py
 - `sample()` --uses--> `ReadError`  [INFERRED]
   scripts/nav_mesh_probe.py → scripts/dumper/entity_dump.py
-- `extract_level()` --calls--> `qword()`  [INFERRED]
-  scripts/nav_mesh_probe.py → scripts/dumper/entity_dump.py
+- `main()` --uses--> `ReadError`  [INFERRED]
+  scripts/overlay_feed.py → scripts/dumper/entity_dump.py
 
 ## Import Cycles
 - None detected.
 
-## Communities (127 total, 20 thin omitted)
+## Communities (109 total, 18 thin omitted)
 
 ### Community 0 - "vitals.rs"
 Cohesion: 0.16
@@ -144,7 +141,7 @@ Nodes (20): 2. Parkour Cadence & Corridor Speed, [x] H2.10: Widening flat-corrid
 
 ### Community 4 - "dev_proto.rs"
 Cohesion: 0.10
-Nodes (48): build_samples_response(), build_trace_summary(), do_raycast(), BallisticProfileDto, CacheStatsDto, CameraArbiterDto, ClearanceTileStatusDto, CtrlRequest (+40 more)
+Nodes (52): run_elapsed(), BallisticProfileDto, CacheStatsDto, CameraArbiterDto, ClearanceTileStatusDto, CtrlRequest, default_layer(), DumpRequest (+44 more)
 
 ### Community 5 - "stats.py"
 Cohesion: 0.53
@@ -152,15 +149,19 @@ Nodes (9): decode(), link(), main(), Read-only stats for Warframe SHA-256 dae100
 
 ### Community 6 - "walk.rs"
 Cohesion: 0.08
-Nodes (32): VecDeque, active_blocked_penalty(), active_blocked_positions(), active_blocked_zones(), at_the_edge_the_drop_is_taken_and_aims_past_the_edge(), avoid_penalty(), avoid_radius(), BlockedZone (+24 more)
+Nodes (31): VecDeque, active_blocked_penalty(), active_blocked_positions(), active_blocked_zones(), avoid_penalty(), avoid_radius(), BlockedZone, clear_blocked_zones() (+23 more)
 
-### Community 7 - "theta_star.rs"
-Cohesion: 0.21
-Nodes (23): avoid_respawn_pit_zone_is_bypassed_cleanly(), check_los_two_stage(), clearance_field_fast_reject_triggers_before_bvh_sweep(), CoreOutcome, LazyThetaQuery, LazyThetaQuery<'a>, LazyThetaResult, off_mesh_window_link_with_traversal_portal_is_never_bypassed() (+15 more)
+### Community 7 - "wf_dev.rs"
+Cohesion: 0.18
+Nodes (34): abort_to_orbiter(), append_run_log(), apply_tune_kv(), best_logged_duration(), check(), exec_mission_step(), http_call(), launch_steps() (+26 more)
 
 ### Community 9 - "reader.rs"
-Cohesion: 0.10
-Nodes (56): AtomicBool, Drop, LinkKind, Iterator, Name, all_types(), build_frame(), Capture (+48 more)
+Cohesion: 0.09
+Nodes (62): AtomicBool, Drop, LinkKind, Iterator, Name, all_types(), blocks_movement(), build_frame() (+54 more)
+
+### Community 10 - "Process"
+Cohesion: 0.03
+Nodes (5): main(), MEMORY_BASIC_INFORMATION64, MODULEENTRY32W, Process, Read-only process memory access for Warframe (no debugger, no writes). Handle…
 
 ### Community 11 - "Manager"
 Cohesion: 0.13
@@ -168,15 +169,15 @@ Nodes (18): Box, capture_normal_completion_routes_to_extraction(), capture_route
 
 ### Community 12 - "cache.rs"
 Cohesion: 0.07
-Nodes (68): mul_row_mat4(), String, TilePlacement, active_respawn_pits_count(), active_tiles(), affine_matrix_inverse_roundtrips_rotated_and_translated_points(), AvoidSpot, build_world_clearance() (+60 more)
+Nodes (69): make_tile(), mul_row_mat4(), String, TilePlacement, active_respawn_pits_count(), active_tiles(), affine_matrix_inverse_roundtrips_rotated_and_translated_points(), AvoidSpot (+61 more)
 
 ### Community 13 - "Object"
 Cohesion: 0.19
 Nodes (15): Object, Exterminate, Instant, Option, Self, ActionHint, Directive, is_attack_marker() (+7 more)
 
 ### Community 14 - "layout_infer.py"
-Cohesion: 0.09
-Nodes (33): analyse(), common_type(), _contradicts(), _f(), field_name(), infer(), infer_class(), layout() (+25 more)
+Cohesion: 0.06
+Nodes (35): analyse(), common_type(), _contradicts(), _f(), field_name(), infer(), infer_class(), layout() (+27 more)
 
 ### Community 15 - "Названия классов сущностей Warframe"
 Cohesion: 0.50
@@ -188,15 +189,15 @@ Nodes (18): 1. Intent & Why, 2. Goals, Non-Goals, and Anti-Goals, 3. Constraints
 
 ### Community 18 - "combat_core.rs"
 Cohesion: 0.06
-Nodes (56): Aim, blocks_view(), foreground_pid(), game_focused(), key_name(), load_loadout(), loadout_path(), map_fire_action() (+48 more)
+Nodes (57): CombatMovementHint, Aim, blocks_view(), foreground_pid(), game_focused(), key_name(), latest_movement_hint(), load_loadout() (+49 more)
 
 ### Community 20 - "presets.rs"
 Cohesion: 0.28
 Nodes (16): clean_name(), format(), join(), load(), parse(), path(), Preset, round_trip_and_bad_lines_are_skipped() (+8 more)
 
 ### Community 21 - "WalkEngine"
-Cohesion: 0.10
-Nodes (14): Default, TuneParams, angular_error_from_matrix(), corridor_clearance(), corridor_clearance_profile(), ManeuverPhase, nearest_forward(), quant_key() (+6 more)
+Cohesion: 0.14
+Nodes (6): ManeuverPhase, parkour_link_failure_retries_once_with_step_back_and_pitch_boost_then_bans_for_30s(), quant_key(), Arc, Vec, WalkEngine
 
 ### Community 22 - "route.rs"
 Cohesion: 0.24
@@ -206,17 +207,17 @@ Nodes (11): collinear_points_are_visited_in_distance_order(), length(), path_len
 Cohesion: 0.11
 Nodes (23): Color32, Pos2, Visuals, App, Cmd, height_color(), height_color_goes_from_green_at_bottom_to_red_at_top(), is_selected() (+15 more)
 
-### Community 25 - "scripts/wfmem.py"
-Cohesion: 0.20
-Nodes (4): main(), MEMORY_BASIC_INFORMATION64, MODULEENTRY32W, Read-only process memory access for Warframe (no debugger, no writes). Handle…
+### Community 25 - "dxz"
+Cohesion: 0.21
+Nodes (12): dxz(), nearest_forward_geom(), Option, Vec, segment_geom(), segment_geom_high_bj_arc_never_jumps_back_to_leg_zero(), tail_lengths(), at_the_edge_the_drop_is_taken_and_aims_past_the_edge() (+4 more)
 
 ### Community 26 - "nav_mesh_probe.py"
 Cohesion: 0.23
 Nodes (11): array(), decode_polygons(), extract_level(), main(), Read candidate navigation polygons from the current game's LevelInfo objects.…, sample(), transform_point(), mesh_graph() (+3 more)
 
-### Community 30 - "dev_api.rs"
-Cohesion: 0.10
-Nodes (31): TcpStream, BitmapInfoHeader, crop_rect(), execute_input(), flush_tile_visit(), key_to_scancode(), net_metrics(), net_speed_excludes_kneel_and_cutscene_and_splits_tiles_in_order() (+23 more)
+### Community 30 - "Recorder"
+Cohesion: 0.24
+Nodes (12): TcpStream, flush_tile_visit(), key_to_scancode(), push_event(), read_http_request(), Recorder, Default, Instant (+4 more)
 
 ### Community 31 - "4. Route Stability & Corridor Integrity"
 Cohesion: 0.17
@@ -231,12 +232,12 @@ Cohesion: 0.07
 Nodes (28): Any, Process, classify_and_format_item(), diff_inventories(), EELogParser, extract_inventory_json_from_buffer(), find_warframe_pid(), InventorySnapshot (+20 more)
 
 ### Community 37 - "token_overlay.py"
-Cohesion: 0.28
-Nodes (8): InteractiveFilterTest, obj(), count_types(), is_interactive(), matches_selection(), object_categories(), External, read-only Windows overlay with object type selection. Run: python…, Classify observed object models, avoiding separate effect/marker proxies.
+Cohesion: 0.21
+Nodes (14): main(), Read-only data feed for the Rust overlay. One JSON frame per line on stdout., InteractiveFilterTest, obj(), count_types(), game_window(), is_interactive(), main() (+6 more)
 
 ### Community 38 - "wf_nav/src/mpc.rs"
-Cohesion: 0.14
-Nodes (28): Condvar, background_mpc_worker_returns_fresh_plan_asynchronously(), candidate_actions(), combat_aim_glide_request_chains_aim_glide_in_flight(), geom_with_boxes(), has_side_wall(), low_ceiling_prunes_bullet_jump_and_picks_ground_roll_or_slide(), MpcAction (+20 more)
+Cohesion: 0.13
+Nodes (29): Condvar, background_mpc_worker_returns_fresh_plan_asynchronously(), candidate_actions(), capsule_hits_dyn(), combat_aim_glide_request_chains_aim_glide_in_flight(), geom_with_boxes(), has_side_wall(), low_ceiling_prunes_bullet_jump_and_picks_ground_roll_or_slide() (+21 more)
 
 ### Community 39 - ".update"
 Cohesion: 0.20
@@ -251,19 +252,19 @@ Cohesion: 0.17
 Nodes (12): 1. Obstacle Clearance & Drop Recovery, [x] H1.1: Balcony-railing drop jump (`down && close_block/chest_wall`) + stuck `close_block` jump eliminates -7.5s/-24.8s traps on live Ukko — ❌ FAIL (score: 2/10 | 45.8s focus_lost, stuck=44.2s), [x] H1.1a: Unconditional stuck-escape (`Jump` at >=450ms + lateral sidestep/roll at >=900ms under low ceiling) eliminates non-dead-end snags without backtracking — ✅ PASS (score: 8/10 | stuck=0.0-2.1s, wh=0, bt=0, no_route=0.0s), [x] H1.2: Moving self-revive `[X]` outside `if dead_end` (trigger on `d3 < 0.15m` for `>= 2.8s`) recovers from open-room deaths in ~5s instead of hanging 42.8s — ❌ FAIL (score: 4/10 | 60.7s stuck_timeout during Capture [X] at 0.60m), [x] H1.2a: Holding `[X]` for 2.2s inside `interact_capture` after 7.5s stall recovers from deaths during Capture `[X]` — ❌ FAIL (score: 6/10 | revived via `[X]`, but died 6.2m away first and ran out of bleed timer), [x] H1.2b: Universal 4.5s immobile `[X]` self-revive in `ожидание маршрута` + 5.5s `interact_capture` fallback recovers from deaths anywhere in <= 8s — ✅ PASS (score: 8/10 | Capture [X]=10.3s, wh=0, bt=0, cam_accel=58.0), [x] H1.3: Suppressing `Bullet Jump` / `Jump` inside active `MovingPlatform` (Void elevator shafts) prevents mid-shaft ceiling snags (`-18.9s` capture/evac trap) — ✅ PASS (score: 8/10 | implemented in walk_core.rs, Probe #23 wh=0, bt=1), [x] H1.4: Lowering `door_wait_gap_m` (`2.3m -> 1.7m`) cuts `door_wait` from `3.6s` to `<= 1.5s` without door-leaf collisions — ✅ PASS (score: 9/10 | door_wait=0.7s, wh=0 on doors) (+4 more)
 
 ### Community 70 - "Goal: Complete Void Capture (Ukko) cleanly in <= 70.0 s (wall_hits=0, backtracks<=1, cam_accel<=75 rad/s²)"
-Cohesion: 0.25
-Nodes (7): 10. Ukko gameplay time across consecutive layouts, 3. Capture Target Engagement & TTK, Goal: Complete Void Capture (Ukko) cleanly in <= 70.0 s (wall_hits=0, backtracks<=1, cam_accel<=75 rad/s²), [x] H3.1: Closing to <= 16m before firing keeps `aiming <= 5.0s` — ❌ FAIL (score: 3/10 | Capture=94.5s, aiming=22.0s, melee=12.3s), [x] H3.1a: Capture fire range `<= 10.0m` + LMB suppression during `< 2.4m` melee `[E]` cuts Capture to `<= 35.0s` — ❌ FAIL (score: 5/10 | Capture=92.2s, aiming=11.5s, melee<3s), [x] H3.1b: Airborne Capture fire `<= 20.0m` + grounded `<= 12.0m` + moving melee `< 2.6m` cuts Capture (`цель + [X]`) to `<= 35.0s` — ✅ PASS (score: 9/10 | Цель=34.3s 12.1m/s, aiming=3.2s, wh=0, bt=0), [x] H3.2: Suppressing unnecessary `Jump`/`BJ`/`Roll` around Capture Target (`capturing` within `4.5m` on same floor) + raising `[X]` interact arrive radius (`1.15 -> 1.85m`, `120ms` hold) eliminates jumping/orbiting around target — ✅ PASS (score: 10/10 | Цель=11.1s + [X]=6.9s = 18.0s, wh=0, bt=0, st=0)
+Cohesion: 0.14
+Nodes (13): 10. Ukko gameplay time across consecutive layouts, 3. Capture Target Engagement & TTK, 9. Sub-70s Wall-Clock Speed, Zero-Loop Escape & Clean Telemetry, Goal: Complete Void Capture (Ukko) cleanly in <= 70.0 s (wall_hits=0, backtracks<=1, cam_accel<=75 rad/s²), [ ] H9.2a: Adding head-height (`+1.65m`) ray to `best_open_dir()` prevents wedging deeper under sloped staircase overhangs (`tile=f1cc963b218b0971`) — ⏳ TODO, [x] H3.1: Closing to <= 16m before firing keeps `aiming <= 5.0s` — ❌ FAIL (score: 3/10 | Capture=94.5s, aiming=22.0s, melee=12.3s), [x] H3.1a: Capture fire range `<= 10.0m` + LMB suppression during `< 2.4m` melee `[E]` cuts Capture to `<= 35.0s` — ❌ FAIL (score: 5/10 | Capture=92.2s, aiming=11.5s, melee<3s), [x] H3.1b: Airborne Capture fire `<= 20.0m` + grounded `<= 12.0m` + moving melee `< 2.6m` cuts Capture (`цель + [X]`) to `<= 35.0s` — ✅ PASS (score: 9/10 | Цель=34.3s 12.1m/s, aiming=3.2s, wh=0, bt=0) (+5 more)
 
 ### Community 71 - "V"
 Cohesion: 0.06
-Nodes (63): FnOnce, V, actor_array(), actors(), add(), capsule_sweep_catches_narrow_doorframe_corner_and_low_lintel_missed_by_center_ray(), cell(), classify_dynamic_box() (+55 more)
+Nodes (63): FnOnce, V, actor_array(), actors(), add(), Capsule, capsule_sweep_catches_narrow_doorframe_corner_and_low_lintel_missed_by_center_ray(), cell() (+55 more)
 
 ### Community 74 - "Issue tracker: GitHub"
 Cohesion: 0.29
 Nodes (6): Conventions, Issue tracker: GitHub, Pull requests as a triage surface, Wayfinding operations, When a skill says "fetch the relevant ticket", When a skill says "publish to the issue tracker"
 
 ### Community 75 - "recording.rs"
-Cohesion: 0.07
+Cohesion: 0.06
 Nodes (61): Body, bullet_jump_without_drag_follows_analytic_parabola(), ctrl_shift_air_roll_uses_its_own_boost(), Floor, grounded_body(), jumps_and_air_roll_reset_on_landing(), PhysicsModel, Default (+53 more)
 
 ### Community 76 - "Design: Unified Zero-Collision Movement, Routing, Parkour & Combat Core"
@@ -271,8 +272,8 @@ Cohesion: 0.07
 Nodes (28): 1. Intent & Why Now, 1A. Clearance-First Routing (`nav.rs`, `router.rs`), 1B. Pure Unified Movement Core (`walk_core`), 2. Goals, Non-Goals & Anti-Goals, 2A. Single 250 Hz `InputArbiter`, 2B. Complete Parkour Grammar & 2-Step Validation, 3. Hard Constraints, 3A. Read-Only Vitals & Weapon State (`reader.rs`) + Verification Gate (+20 more)
 
 ### Community 77 - "Nav"
-Cohesion: 0.06
-Nodes (59): astar_matches_dijkstra_cost_and_falls_back_on_teleports(), balcony_climb_clears_railing_and_rejects_solid_ceiling_overhang(), capsule_inset_funnel_keeps_margin_off_sharp_corners(), cell(), clear_balcony_climb(), clear_vertical(), clearance_weighted_search_prefers_wide_corridor_over_wall_hugging_path(), components_stay_apart_without_a_link() (+51 more)
+Cohesion: 0.05
+Nodes (85): plan_three_tier(), astar_matches_dijkstra_cost_and_falls_back_on_teleports(), balcony_climb_clears_railing_and_rejects_solid_ceiling_overhang(), capsule_inset_funnel_keeps_margin_off_sharp_corners(), cell(), clear_balcony_climb(), clear_vertical(), clearance_weighted_search_prefers_wide_corridor_over_wall_hugging_path() (+77 more)
 
 ### Community 78 - "cinematics.rs"
 Cohesion: 0.18
@@ -283,8 +284,8 @@ Cohesion: 0.29
 Nodes (6): Combat & Loadout, Mission timing, Route Lifecycle, Traversal & Control, Warframe Tools — Navigation & Movement, World Model
 
 ### Community 81 - "entity_dump.py"
-Cohesion: 0.22
-Nodes (22): Exception, capture(), find_warframe_pid(), header(), main(), ProcessEntry32W, qword(), Read the current Warframe RegionMgr object registry without modifying the… (+14 more)
+Cohesion: 0.30
+Nodes (16): Exception, capture(), find_warframe_pid(), header(), main(), ProcessEntry32W, qword(), Read the current Warframe RegionMgr object registry without modifying the… (+8 more)
 
 ### Community 85 - "describe"
 Cohesion: 0.29
@@ -294,49 +295,45 @@ Nodes (7): describe(), main(), Human-readable descriptions of runtime classes, w
 Cohesion: 0.33
 Nodes (5): Before exploring, read these, Domain Docs, File structure, Flag ADR conflicts, Use the glossary's vocabulary
 
-### Community 87 - "walk_core.rs"
-Cohesion: 0.13
-Nodes (35): right_xz(), adaptive_lookahead(), ahead(), aoe_standoff_steers_away_and_dead_vitals_triggers_immediate_revive(), bj_reject_reason(), camera_arbiter_has_no_ringing_under_real_game_transport_delay(), camera_arbiter_stays_silent_inside_deadzone_and_bounds_angular_acceleration(), crouch_slide_under_low_lintel_and_aim_glide_in_combat_and_wide_gap() (+27 more)
+### Community 87 - ".tick"
+Cohesion: 0.24
+Nodes (18): aoe_standoff_steers_away_and_dead_vitals_triggers_immediate_revive(), crouch_slide_under_low_lintel_and_aim_glide_in_combat_and_wide_gap(), dynamic_ray_dist(), force_hazard_suppresses_bj_and_external_updraft_exits_with_air_roll(), hard_landing_triggers_landing_slide_and_aiming_allows_forward_roll_only(), interactive_barrier_melees_destructible_grate_and_escalates_locked_door_to_console_x_with_retry_cap(), local_bypass_avoids_closed_dynamic_door_and_returns_without_sprint_overwrite(), maneuver_planner_downgrades_before_turns_blocks_roll_slot_stealing_and_chains_in_flight() (+10 more)
 
 ### Community 88 - "CameraArbiter"
-Cohesion: 0.24
-Nodes (4): camera_arbiter_blends_after_aim_handoff_and_grants_brief_critical_priority(), CameraArbiter, CameraStep, Default
+Cohesion: 0.18
+Nodes (7): angular_error_from_matrix(), camera_arbiter_blends_after_aim_handoff_and_grants_brief_critical_priority(), camera_arbiter_has_no_ringing_under_real_game_transport_delay(), camera_arbiter_stays_silent_inside_deadzone_and_bounds_angular_acceleration(), CameraArbiter, CameraStep, Default
 
 ### Community 89 - "11. Unified Core (Clearance-First Routing + 250 Hz InputArbiter + Predictive CombatCore)"
 Cohesion: 0.08
 Nodes (24): 11. Unified Core (Clearance-First Routing + 250 Hz InputArbiter + Predictive CombatCore), [ ] H11.19: Railing-hop `Jump` in `downed_stop` Capture `[X]` (`speed < 0.8 && (wait_s >= 1.2 || stop_dy > 1.0)`) + moving Melee `[E]` approach during `combat_target` (`stop_dist > 1.0`) — ⏳ IN_PROGRESS, [x] H11.10: Fix `ballistic_arc_check_with_dynamic` floor-clip (`y+0.34 -> y+0.48`), widen `straight_run` chord re-anchor (`2.0 -> 2.8m`), widen airborne-only corner pre-rotation (`5.0 -> 7.0m`), and add `50ms` `vy_ground` window — ⚠️ PARTIAL (score: 7/10 | Run #2 improved to 87.92s with Захват: эвакуация 55.9s wh=0 bt=0, Capture [X] 6.6-8.0s clean, but AirRoll/BJ still 54% because cam_forward 16m raycast crushed bj_clear on slight 12-18° angles, and Run #3 hit extraction_lost=44 outside 14m snap), [x] H11.11: Limit `cam_forward` launch clearance check to `4.5m` (clamp only if `!cam_ceil` or `< 3.6m`) + widen `exit_comp` snap to `30.0m` — ⚠️ PARTIAL (score: 7/10 | AirRoll/BJ jumped 54%->77.6%, ground dropped to 26% in #1, close_block 3.9s in #1, Run #2 89.5s gameplay with Захват: эвакуация bt=0, but Run #3 hit extraction_lost=59 with selected.len()==2), [x] H11.12: Smooth 36° doorway centering in `avoid_obstacles_3d` + `air_roll_after_ms = 145` + generalized `pcomp -> tcomp` 30m snap — ⚠️ PARTIAL (score: 6/10 | 2/3 mission_complete with wh=0/0/0, Run #2 98.06s zero-incident wh=0 bt=0 stuck=0.2s, but air_roll_after_ms=145 dropped AirRoll/BJ 77.6%->60.9% and 7m pre-rotation raised unaligned=504), [x] H11.13: Rhythmic Speed-Slide (`260ms` Ctrl / `260ms` Sprint) on ground Sprint & turns + revert `air_roll_after_ms = 90` and airborne pre-rotation `5.0m` — ✅ PASS (score: 8/10 | 3/3 mission_complete, 87.59s on 1048m and 93.03s on 1163m with bt=1 stuck=0.2s, AirRoll/BJ=84.7% in #2, Capture [X] 6.6-6.9s, no_route=0.0s, wall_clips=4), [x] H11.14: Calibrate `cam_px_per_rad = 650.0` + flat-corridor `BJ -> AirRoll -> DJ` (`>= 14m`) + Speed-Slide from `4.2 m/s` — ❌ FAIL (score: 3/10 | cam_px_per_rad=650 overshot camera and flat DJ=23-26 hit lintels -> wh=5, AirRedirect=27-43, close_block=18.0s; Run #2 hit extraction_lost=33 on disconnected room > 30m from ecomp), [x] H11.15: Revert `H11.14` regressions + `router.rs` `frontier_goal` fallback for disconnected tiles + `cam_omega=26.5, cam_max_vel=13.8` (`<= 72 rad/s²`) + `280/180ms` Speed-Slide — ✅ PASS (reliability: 3/3 mission_complete, 0 extraction_lost, 0.0s no_route, AirRoll/BJ=80.4%, AirRedirect=6 in #1; gameplay 92.64s / 164.31s / 98.59s) (+16 more)
 
 ### Community 90 - "String"
-Cohesion: 0.21
-Nodes (20): RgbImage, capture_dir(), capture_screen_rect(), draw_circle(), draw_disc(), draw_line(), encode_jpeg(), execute_reload() (+12 more)
+Cohesion: 0.14
+Nodes (29): Into, RgbImage, T, capture_dir(), capture_screen_rect(), crop_rect(), do_raycast(), draw_circle() (+21 more)
 
 ### Community 92 - "5. Camera Arbiter, Input Timing & Phase Transitions"
 Cohesion: 0.29
 Nodes (7): 5. Camera Arbiter, Input Timing & Phase Transitions, [x] H5.1: Reducing `BJ` key-pulse hold overlap (`Ctrl` -> `Space` gap `20ms`) cuts `Старт BJ` ground delay — ✅ PASS (score: 9/10 | already 20ms in KeyPulseQueue::enqueue_bj, 0 misfires), [x] H5.2: Keeping `W + Shift` held continuously through `BJ` / `AirRoll` / `GroundRoll` pulses prevents mid-corridor micro-decelerations — ✅ PASS (score: 9/10 | verified in hold_with_pulses + unit test), [x] H5.3: Pre-rotating camera toward the *next* route segment when `< 4.5m` from a corner while airborne lands already aligned (`bj_reject: unaligned < 100`) — ✅ PASS (score: 9/10 | unaligned=50, Sprint(turn)=62, cam_accel=59.1), [x] H5.4: Shortening `aim` -> `nav` camera handoff grace (`350ms -> 180ms`) resumes parkour immediately after Capture target downs — ✅ PASS (score: 9/10 | Probe #23 Capture [X]=6.5s, wh=0, bt=0), [x] H5.5: Holding `[X]` (`120ms`) and arriving at `stop_dist <= 1.85m` (instead of `1.15m`) cuts `Захват: захватить [X]` from `8.0s` to `<= 7.0s` — ✅ PASS (score: 9/10 | 6.9s, wh=0, bt=0, st=0), [x] H5.6: `cam_px_per_rad=420.0` calibration against actual Warframe FOV/sensitivity keeps `cam_accel` bounded without overshoot — ✅ PASS (score: 9/10 | Probe #22/#24 cam_accel max=58.0 rad/s² <= 72)
 
-### Community 93 - "Path"
-Cohesion: 0.06
-Nodes (68): Path, OffMeshKind, OffMeshLink, Option, abort_to_orbiter(), append_run_log(), apply_tune_kv(), best_logged_duration() (+60 more)
+### Community 93 - "wf_sim.rs"
+Cohesion: 0.09
+Nodes (34): OffMeshKind, OffMeshLink, Option, collect_scenes(), grid_room(), LoadedScene, main(), Option (+26 more)
 
-### Community 94 - "Shared"
-Cohesion: 0.12
-Nodes (34): Into, T, apply_ctrl(), build_objects_response(), build_report(), build_route_response(), build_state(), build_state_returns_without_deadlock() (+26 more)
+### Community 94 - "LoadoutPolicyDto"
+Cohesion: 0.33
+Nodes (3): LoadoutPolicyDto, Default, Self
 
 ### Community 95 - "5. Дизайн по этапам"
 Cohesion: 0.09
 Nodes (21): 1. Зачем, 2. Цели, не-цели, анти-цели, 3. Ограничения, 4. Подходы (выбор пользователя: B, C — опционально), 5. Дизайн по этапам, 6. Что решил пользователь, 7. Мои решения (можно поправить) и что оставлено исполнителю, 8. Риски (+13 more)
 
-### Community 96 - "dxz"
-Cohesion: 0.25
-Nodes (11): CombatMovementHint, dxz(), nearest_forward_geom(), plan_three_tier(), Option, Vec, segment_geom(), segment_geom_high_bj_arc_never_jumps_back_to_leg_zero() (+3 more)
+### Community 96 - "dev_api.rs"
+Cohesion: 0.12
+Nodes (41): apply_ctrl(), BitmapInfoHeader, build_objects_response(), build_report(), build_route_response(), build_samples_response(), build_state(), build_state_returns_without_deadlock() (+33 more)
 
 ### Community 97 - "Process"
 Cohesion: 0.23
 Nodes (5): main(), MEMORY_BASIC_INFORMATION64, MODULEENTRY32W, Process, Read-only process memory access for Warframe (no debugger, no writes). Handle…
-
-### Community 99 - "Capture"
-Cohesion: 0.29
-Nodes (4): Capture, Instant, Option, Self
 
 ### Community 100 - "cs2_export.py"
 Cohesion: 0.38
@@ -346,25 +343,21 @@ Nodes (5): classes_from_snapshot(), code(), export(), Export verified Warframe l
 Cohesion: 0.17
 Nodes (12): 8. Backtrack & Unnecessary Turns (Priority Root-Cause Hypotheses), [x] H8.10: `avoid_obstacles` deflecting `steered_xz` while `look_pt` remains on raw route and `ahead()` aiming through corner walls into doorframes causes `close_block=4.3s` and repeated heading corrections — ✅ PASS (score: 9/10 | close_block 4.3s->0.1s, AirRedirect 11->1, wh=0), [x] H8.10a: Upgrading `H8.10` corner clamp to `corridor_sweep(player, goal, 0.42)` + suppressing `BJ` into closed `DoorLeaf < 5.5m` (`H1.4a`) eliminates Probe #20 doorframe/arch snags (`-10.4s`, `-9.9s`) — ✅ PASS (score: 9/10 | close_block 18.6->1.8s, door_wait 1.5->0.2s, wh=0), [x] H8.1: [PRIORITY] `is_dead_end()` casts `±60°` rays toward `out.goal` (`ahead` 7.6m around corners, through walls) instead of the immediate waypoint `route_pts[s+1]`, causing false `dead_end -> Backtrack (Обход 360°)` + bogus `avoid_zone` in valid doorways — ✅ PASS (score: 9/10 | Probe #18 bt=0, Probe #21 Evac bt=0 wh=0), [x] H8.2: [PRIORITY] `H5.3` airborne corner pre-rotation (`!inp.grounded && end_dxz < 4.5m -> look at pts[s+2]`) snaps `look_pt` BACK to segment `s` on the first grounded tick, causing back-and-forth camera whip (`cam_accel max=92.5 rad/s²`) and extra turns — ✅ PASS (score: 9/10 | cam_accel max 92.5->64.8, Sprint(turn) 288->41, unaligned 110->14), [x] H8.3: [PRIORITY] `LockedLeg::from_route` leaves `pts[0]` behind player when `corridor_sweep(player, pts[1], 0.36)` clips a doorframe, and `engine.reset_leg()` clears `min_tail = None`, pulling the bot backward on route refreshes (`route_refreshes=123`) — ✅ PASS (score: 9/10 | Probe #23 bt=1, wh=0, 0 backward snaps), [x] H8.4: [PRIORITY] `no_route_since >= 900ms` (`route_broken`) and `no_progress` (`1300ms` instant `backtrack_after_ms` clamp) trigger premature `Backtrack` before lateral sidestep/jump escape finishes — ✅ PASS (score: 9/10 | Probe #23 bt=1, no_route=0.0s, stuck=0.1s), [x] H8.5: [PRIORITY] `nav.rs` `guard_corridor_integrity` falls back to raw zigzag navmesh centroids and `simplify_with_clearance` stops merging gentle bends, producing unnecessary micro-turns — ✅ PASS (score: 8/10 | AirRoll/BJ=80.7%, Evac=31.2s, wh=0, bt=1) (+4 more)
 
-### Community 103 - "9. Sub-70s Wall-Clock Speed, Zero-Loop Escape & Clean Telemetry"
-Cohesion: 0.33
-Nodes (6): 9. Sub-70s Wall-Clock Speed, Zero-Loop Escape & Clean Telemetry, [ ] H9.2a: Adding head-height (`+1.65m`) ray to `best_open_dir()` prevents wedging deeper under sloped staircase overhangs (`tile=f1cc963b218b0971`) — ⏳ TODO, [x] H9.1: Widening `straight_run()` gentle-bend tolerance (`cos >= 0.766` = 40°, stub re-anchor `< 2.0m`) cuts `Sprint (turn)` (`506 -> <= 260`) — ✅ PASS (score: 9/10 | Sprint(turn) 506->184, unaligned 346->128, wh=0), [x] H9.2: Upgrading `best_open_dir()` (knee-height `+0.35m` ray, `bias * 1.5`, camera turn in `bt.escape`) eliminates `attempt=8..35` repeat backtrack loops — ❌ FAIL (score: 4/10 | Probe #27 #2/2 still hit attempt=20 under sloped staircase overhang on tile f1cc963b218b0971), [x] H9.3: Filtering teleport/cutscene speed spikes (`> 45 m/s`) in `wf-dev` trace summary/report restores accurate `avg_speed` / `max_speed` telemetry — ✅ PASS (score: 10/10 | max_speed 25355->37.2 m/s, realistic avg_speed 9.0 m/s), [x] H9.4: Excluding extraction cutscene (`extracting && stop_dist < 6.0m && spd < 0.8`) from `close_block`/`slow` time-loss accounting removes the fake `-10.2s [close_block]` hole on Liset dock — ✅ PASS (score: 10/10 | -10.2s Liset hole gone in Probe #27 Run #1)
-
-### Community 104 - "Geometry"
-Cohesion: 0.22
-Nodes (13): capsule_hits_dyn(), Capsule, DynamicObstacle, Geometry, ballistic_arc_check(), ballistic_arc_check_with_dynamic(), capsule_hits_dynamic(), capsule_hits_dynamic_ex() (+5 more)
+### Community 104 - "walk_core.rs"
+Cohesion: 0.12
+Nodes (28): right_xz(), DynamicObstacle, TuneParams, adaptive_lookahead(), ballistic_arc_check(), ballistic_arc_check_with_dynamic(), bj_reject_reason(), capsule_hits_dynamic() (+20 more)
 
 ### Community 107 - "input_arbiter.rs"
 Cohesion: 0.08
-Nodes (53): Value, focused(), hold(), player(), Option, Result, RwLock, String (+45 more)
+Nodes (54): Value, map_fire_action(), focused(), hold(), player(), Option, Result, RwLock (+46 more)
 
-### Community 124 - "WalkCounters"
-Cohesion: 0.33
-Nodes (3): LoadoutPolicyDto, Self, WalkCounters
+### Community 125 - "Capture"
+Cohesion: 0.29
+Nodes (4): Capture, Instant, Option, Self
 
 ### Community 129 - "HpaGraph"
-Cohesion: 0.12
-Nodes (22): AbstractEdge, AvoidZone, CrossingEdge, disconnected_tiles_return_none(), empty_tiles_uses_spatial_grid_fallback(), extract_portals(), HpaGraph, HpaPortal (+14 more)
+Cohesion: 0.13
+Nodes (21): AbstractEdge, AvoidZone, CrossingEdge, disconnected_tiles_return_none(), empty_tiles_uses_spatial_grid_fallback(), extract_portals(), HpaGraph, HpaPortal (+13 more)
 
 ### Community 130 - "flow_field.rs"
 Cohesion: 0.07
@@ -373,17 +366,17 @@ Nodes (52): exact_centered_corridor_clear(), exact_standing_corridor_clear(), fa
 ## Knowledge Gaps
 - **234 isolated node(s):** `warframe-overlay`, `wf_nav`, `WfNavStatus`, `WfNavActionId`, `LazyThetaQuery<'a>` (+229 more)
   These have ≤1 connection - possible missing edges or undocumented components.
-- **20 thin communities (<3 nodes) omitted from report** — run `graphify query` to explore isolated nodes.
+- **18 thin communities (<3 nodes) omitted from report** — run `graphify query` to explore isolated nodes.
 
 ## Suggested Questions
 _Questions this graph is uniquely positioned to answer:_
 
-- **Why does `Nav` connect `Nav` to `dxz`, `HpaGraph`, `flow_field.rs`, `router.rs`, `wf_nav/src/mpc.rs`, `theta_star.rs`, `combat_core.rs`, `walk_core.rs`, `Path`?**
+- **Why does `Geometry` connect `Nav` to `router.rs`, `flow_field.rs`, `wf_nav/src/mpc.rs`, `V`, `walk_core.rs`, `reader.rs`, `recording.rs`, `cache.rs`, `combat_core.rs`, `dxz`, `wf_sim.rs`?**
   _High betweenness centrality (0.098) - this node is a cross-community bridge._
-- **Why does `Geometry` connect `Geometry` to `dxz`, `router.rs`, `flow_field.rs`, `wf_nav/src/mpc.rs`, `V`, `theta_star.rs`, `reader.rs`, `recording.rs`, `cache.rs`, `Nav`, `combat_core.rs`, `WalkEngine`, `walk_core.rs`, `Path`?**
-  _High betweenness centrality (0.093) - this node is a cross-community bridge._
-- **Why does `Shared` connect `Shared` to `router.rs`, `walk.rs`, `.update`, `reader.rs`, `input_arbiter.rs`, `recording.rs`, `cinematics.rs`, `combat_core.rs`, `main.rs`, `String`, `dev_api.rs`?**
-  _High betweenness centrality (0.063) - this node is a cross-community bridge._
+- **Why does `Nav` connect `Nav` to `HpaGraph`, `flow_field.rs`, `router.rs`, `wf_nav/src/mpc.rs`, `walk_core.rs`, `combat_core.rs`, `wf_sim.rs`?**
+  _High betweenness centrality (0.096) - this node is a cross-community bridge._
+- **Why does `Shared` connect `dev_api.rs` to `router.rs`, `walk.rs`, `.update`, `reader.rs`, `input_arbiter.rs`, `recording.rs`, `cinematics.rs`, `combat_core.rs`, `main.rs`, `String`?**
+  _High betweenness centrality (0.066) - this node is a cross-community bridge._
 - **What connects `warframe-overlay`, `wf_nav`, `WfNavStatus` to the rest of the system?**
   _234 weakly-connected nodes found - possible documentation gaps or missing edges._
 - **Should `router.rs` be split into smaller, more focused modules?**

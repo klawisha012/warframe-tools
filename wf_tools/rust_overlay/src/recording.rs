@@ -21,6 +21,8 @@ pub const KEY_VKS: [i32; 18] = [
 pub struct HfSample {
     pub t_ms: u32,
     pub pos: [f32; 3],
+    /// Позиция камеры (из view-projection): позиция игрока в памяти иногда замирает на 100–500 мс и прыгает.
+    pub eye: [f32; 3],
     /// Направление камеры: рысканье (рад, atan2(fx, fz)) и тангаж (рад, + вверх).
     pub yaw: f32,
     pub pitch: f32,
