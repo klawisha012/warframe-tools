@@ -63,7 +63,7 @@ A 3D pass-through point—such as a window center, balcony lip, or door frame—
 _Avoid_: Opening, gap point, doorway waypoint
 
 **Ballistic Arc Check**:
-A forward 3D capsule sweep along a predicted maneuver trajectory against Static World Collision and Dynamic Obstacles before committing to a jump or roll.
+A full-flight 3D capsule sweep along a predicted maneuver parabola (evaluating a yaw-by-pitch fan) that verifies physical clearance against Static World Collision and Dynamic Obstacles, forward progress within the route corridor (`cross_track_m`), and walkable floor below the landing point before committing to a Bullet Jump or roll.
 _Avoid_: Corridor raycast, jump check
 
 **Interactive Barrier**:
