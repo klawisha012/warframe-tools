@@ -1,9 +1,10 @@
 //! Панели **Инспектор кадра** и синхронизированный **Таймлайн** для `wf-replay` (ADR-0009).
 #![allow(dead_code)]
 
-use crate::replay::{nearest_point_on_route, DecisionFrame, ReplaySession, TimelineEvent};
+use crate::replay::{nearest_point_on_route, DecisionFrame, InspectedShape, ReplaySession, TimelineEvent};
 use crate::replay_2d::deviation_color;
 use eframe::egui::{self, Color32, CornerRadius, Margin, Pos2, Rect, RichText, Sense, Stroke, Vec2};
+use wf_nav::level_render::LayerKind;
 
 const SPEEDS: &[f32] = &[0.1, 0.25, 0.5, 1.0, 2.0, 4.0];
 
@@ -155,8 +156,87 @@ fn format_keys(keys: [bool; 5]) -> String {
     }
 }
 
+pub fn layer_display_name(layer: LayerKind) -> &'static str {
+    match layer {
+        LayerKind::StaticCollision => "Static World Collision",
+        LayerKind::SightGeometry => "Sight Geometry",
+        LayerKind::VisualStatic => "Visual Static Geometry",
+        LayerKind::HeightField => "HeightField",
+        LayerKind::NavMesh => "Navigation Mesh",
+        LayerKind::DynamicObstacle => "Dynamic Obstacle",
+        LayerKind::ClearanceField => "Clearance Field",
+    }
+}
+
+pub fn clearance_badge(clearance: Option<f32>) -> (String, Color32) {
+    match clearance {
+        Some(c) if c < 0.45 => (format!("{c:.2} м"), Color32::from_rgb(245, 85, 85)),
+        Some(c) if c < 0.75 => (format!("{c:.2} м"), Color32::from_rgb(245, 185, 55)),
+        Some(c) => (format!("{c:.2} м"), Color32::from_rgb(85, 220, 135)),
+        None => ("—".into(), Color32::from_rgb(135, 145, 162)),
+    }
+}
+
+fn draw_inspected_shape_card(ui: &mut egui::Ui, inspected: &mut Option<InspectedShape>) {
+    let Some(ins) = *inspected else { return };
+    let mut clear_requested = false;
+    card_frame().show(ui, |ui| {
+        ui.horizontal(|ui| {
+            ui.strong("Выбранная форма");
+            draw_pill(
+                ui,
+                layer_display_name(ins.meta.layer),
+                Color32::from_rgb(110, 220, 255),
+                Color32::from_rgb(20, 48, 66),
+            );
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui
+                    .small_button("×")
+                    .on_hover_text("Снять выделение формы")
+                    .clicked()
+                {
+                    clear_requested = true;
+                }
+            });
+        });
+
+        ui.add_space(2.0);
+        let (clr_text, clr_col) = clearance_badge(ins.clearance);
+        ui.horizontal_wrapped(|ui| {
+            ui.monospace(format!("Примитив: {}", ins.meta.kind_name));
+            ui.weak("·");
+            ui.monospace(format!("flags: 0x{:02X}", ins.meta.flags));
+            ui.weak("·");
+            ui.monospace(format!("query[0]: 0x{:08X}", ins.meta.query0));
+        });
+        ui.horizontal_wrapped(|ui| {
+            ui.monospace(format!("Y: {:.2} .. {:.2} м", ins.meta.lo[1], ins.meta.hi[1]));
+            ui.weak("·");
+            ui.weak("Clearance:");
+            draw_pill(ui, &clr_text, clr_col, clr_col.gamma_multiply(0.16));
+        });
+        ui.weak(format!(
+            "AABB: ({:.1}, {:.1}, {:.1}) .. ({:.1}, {:.1}, {:.1})",
+            ins.meta.lo[0],
+            ins.meta.lo[1],
+            ins.meta.lo[2],
+            ins.meta.hi[0],
+            ins.meta.hi[1],
+            ins.meta.hi[2],
+        ));
+    });
+    if clear_requested {
+        *inspected = None;
+    }
+}
+
 /// Рисует панель **Инспектор кадра** (левая нижняя панель `wf-replay`).
-pub fn draw_inspector(ui: &mut egui::Ui, session: &ReplaySession, compare_rollout: &mut bool) {
+pub fn draw_inspector(
+    ui: &mut egui::Ui,
+    session: &ReplaySession,
+    compare_rollout: &mut bool,
+    inspected: &mut Option<InspectedShape>,
+) {
     ui.horizontal(|ui| {
         ui.strong("Инспектор кадра");
         if session.rollout.is_some() {
@@ -168,6 +248,7 @@ pub fn draw_inspector(ui: &mut egui::Ui, session: &ReplaySession, compare_rollou
     ui.add_space(3.0);
 
     let Some(f) = session.current_frame() else {
+        draw_inspected_shape_card(ui, inspected);
         ui.weak("Кадр не выбран.");
         return;
     };
@@ -177,6 +258,8 @@ pub fn draw_inspector(ui: &mut egui::Ui, session: &ReplaySession, compare_rollou
 
     egui::ScrollArea::vertical().show(ui, |ui| {
         ui.spacing_mut().item_spacing.y = 6.0;
+
+        draw_inspected_shape_card(ui, inspected);
 
         // Карточка 1: Сводка кадра, скорость, отклонение и клавиши
         card_frame().show(ui, |ui| {
@@ -626,5 +709,39 @@ pub fn draw_timeline(ui: &mut egui::Ui, session: &mut ReplaySession) {
     if ui.add_sized([avail_w, 18.0], slider).changed() {
         session.playing = false;
         session.seek_frame(idx);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn layer_display_name_covers_all_layers() {
+        assert_eq!(layer_display_name(LayerKind::StaticCollision), "Static World Collision");
+        assert_eq!(layer_display_name(LayerKind::SightGeometry), "Sight Geometry");
+        assert_eq!(layer_display_name(LayerKind::VisualStatic), "Visual Static Geometry");
+        assert_eq!(layer_display_name(LayerKind::HeightField), "HeightField");
+        assert_eq!(layer_display_name(LayerKind::NavMesh), "Navigation Mesh");
+        assert_eq!(layer_display_name(LayerKind::DynamicObstacle), "Dynamic Obstacle");
+        assert_eq!(layer_display_name(LayerKind::ClearanceField), "Clearance Field");
+    }
+
+    #[test]
+    fn clearance_badge_applies_clip_tight_clear_thresholds() {
+        let (clip_txt, clip_col) = clearance_badge(Some(0.30));
+        let (tight_txt, tight_col) = clearance_badge(Some(0.60));
+        let (clear_txt, clear_col) = clearance_badge(Some(1.25));
+        let (none_txt, none_col) = clearance_badge(None);
+
+        assert_eq!(clip_txt, "0.30 м");
+        assert_eq!(tight_txt, "0.60 м");
+        assert_eq!(clear_txt, "1.25 м");
+        assert_eq!(none_txt, "—");
+        // Red (<0.45m), amber (<0.75m), green (>=0.75m), muted (None)
+        assert!(clip_col.r() > 200 && clip_col.g() < 120);
+        assert!(tight_col.r() > 200 && tight_col.g() > 150 && tight_col.b() < 100);
+        assert!(clear_col.g() > 200 && clear_col.r() < 120);
+        assert_eq!(none_col, Color32::from_rgb(135, 145, 162));
     }
 }

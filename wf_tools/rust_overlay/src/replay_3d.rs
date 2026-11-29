@@ -1290,9 +1290,9 @@ pub fn draw_3d_viewport(
         ui.separator();
         ui.weak("Стены:");
         for (disp, label) in [
-            (CollisionDisplay::Shaded, "Заливка + рёбра"),
-            (CollisionDisplay::Wireframe, "Только рёбра"),
-            (CollisionDisplay::Off, "Скрыть"),
+            (CollisionDisplay::Shaded, "Shaded + Feature Edges"),
+            (CollisionDisplay::Wireframe, "Edges Only"),
+            (CollisionDisplay::Off, "Off"),
         ] {
             if ui.selectable_label(state.collision == disp, label).clicked() {
                 state.collision = disp;
@@ -1302,9 +1302,7 @@ pub fn draw_3d_viewport(
         ui.checkbox(&mut state.ceiling_cut, "Срез потолка");
         if state.ceiling_cut {
             ui.add(
-                egui::DragValue::new(&mut state.ceiling_cut_height)
-                    .range(1.5..=20.0)
-                    .speed(0.25)
+                egui::Slider::new(&mut state.ceiling_cut_height, 1.5..=15.0)
                     .suffix(" м"),
             );
         }
