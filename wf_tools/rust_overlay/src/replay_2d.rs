@@ -1,9 +1,20 @@
-//! Интерактивная панель 2D-карты (Navigation Mesh) с едиными слоями, разделением следа,
-//! визуализацией отклонения от маршрута и синхронным click-to-seek для `wf-replay` (ADR-0009).
+//! Интерактивная панель 2D-карты (Navigation Mesh + архитектурные рёбра уровня) с едиными слоями,
+//! многоэтажным ΔY-кодированием, подсветкой клиппинга и 2D click-to-inspect для `wf-replay` (ADR-0009, ADR-0011).
 #![allow(dead_code)]
 
-use crate::replay::{nearest_point_on_route, ReplaySession, SharedLayers};
+use crate::geometry::Geometry;
+use crate::replay::{
+    nearest_point_on_route, InspectedShape, LayerVisibility, ReplaySession, RouteSnapshot,
+    SharedLayers,
+};
+use crate::scene::SceneDump;
 use eframe::egui::{self, Align2, Color32, FontId, Pos2, Rect, Sense, Stroke, StrokeKind, Vec2};
+use std::collections::hash_map::DefaultHasher;
+use std::hash::{Hash, Hasher};
+use wf_nav::level_render::{
+    analyze_path_clearance, floor_band, pick_shape_2d, ClearanceClass, FloorBand, LayerKind,
+    LevelGeometry,
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ColorMode2D {
@@ -18,6 +29,20 @@ pub struct Map2DState {
     pub color_mode: ColorMode2D,
     pub show_view_cone: bool,
     pub show_future_trail: bool,
+    /// Опциональный ручной Y-фильтр `(y_min, y_max)` для отсечения этажей; `None` показывает все этажи с ΔY-кодированием.
+    pub y_filter: Option<(f32, f32)>,
+    /// Видимость архитектурных слоёв уровня и оверлея клиппинга (ADR-0011).
+    pub layer_vis: LayerVisibility,
+    /// Последняя выбранная кликом форма уровня для отображения в инспекторе.
+    pub inspected: Option<InspectedShape>,
+
+    cached_world_key: Option<u64>,
+    cached_level: Option<LevelGeometry>,
+    cached_collision: Option<Geometry>,
+    cached_route_key: Option<(u64, u32, u64, usize)>,
+    cached_route_clearance: Vec<ClearanceClass>,
+    cached_trail_key: Option<(u64, usize)>,
+    cached_trail_clearance: Vec<ClearanceClass>,
 }
 
 impl Default for Map2DState {
@@ -29,7 +54,126 @@ impl Default for Map2DState {
             color_mode: ColorMode2D::Elevation,
             show_view_cone: true,
             show_future_trail: true,
+            y_filter: None,
+            layer_vis: LayerVisibility::default(),
+            inspected: None,
+            cached_world_key: None,
+            cached_level: None,
+            cached_collision: None,
+            cached_route_key: None,
+            cached_route_clearance: Vec::new(),
+            cached_trail_key: None,
+            cached_trail_clearance: Vec::new(),
         }
+    }
+}
+
+impl Map2DState {
+    /// Возвращает закэшированную `LevelGeometry`, пересобирая её только при смене `world_key`.
+    pub fn ensure_level_geometry(&mut self, world_key: u64, world: &SceneDump) -> &LevelGeometry {
+        if self.cached_world_key != Some(world_key) || self.cached_level.is_none() {
+            let level = LevelGeometry::build(
+                world.collision.as_ref(),
+                world.view.as_ref(),
+                world.visual.as_ref(),
+                Some(&world.nav),
+                &world.dynamic_obstacles,
+            );
+            self.cached_collision = world
+                .collision
+                .as_ref()
+                .map(|snap| Geometry::from_snap_simulation(snap.clone()));
+            self.cached_level = Some(level);
+            self.cached_world_key = Some(world_key);
+            self.cached_route_key = None;
+            self.cached_route_clearance.clear();
+            self.cached_trail_key = None;
+            self.cached_trail_clearance.clear();
+        }
+        self.cached_level.as_ref().expect("level geometry just populated")
+    }
+
+    pub fn cached_level(&self) -> Option<&LevelGeometry> {
+        self.cached_level.as_ref()
+    }
+
+    /// Сбрасывает кэш геометрии, клиренса и выделенную форму (например, при открытии другого прогона).
+    pub fn invalidate_cache(&mut self) {
+        self.cached_world_key = None;
+        self.cached_level = None;
+        self.cached_collision = None;
+        self.cached_route_key = None;
+        self.cached_route_clearance.clear();
+        self.cached_trail_key = None;
+        self.cached_trail_clearance.clear();
+        self.inspected = None;
+    }
+
+    /// Выбирает ближайшую форму уровня в мировых координатах `(wx, wz)` с учётом `y_filter` и сохраняет в `self.inspected`.
+    pub fn inspect_at_world(
+        &mut self,
+        wx: f32,
+        wz: f32,
+        ref_y: f32,
+        tol: f32,
+    ) -> Option<InspectedShape> {
+        let level = self.cached_level.as_ref()?;
+        let hit = pick_shape_2d(level, wx, wz, self.y_filter, tol).map(|meta| {
+            let clearance = self
+                .cached_collision
+                .as_ref()
+                .map(|g| g.point_distance([wx, ref_y + 0.9, wz], 10.0));
+            InspectedShape {
+                meta,
+                clearance,
+                world_pos: [wx, ref_y, wz],
+            }
+        });
+        self.inspected = hit;
+        hit
+    }
+
+    /// Выбирает форму уровня по экранной позиции клика на 2D-карте.
+    pub fn inspect_at_screen(
+        &mut self,
+        view: View2D,
+        click_pos: Pos2,
+        ref_y: f32,
+    ) -> Option<InspectedShape> {
+        let [wx, wz] = view.screen_to_world(click_pos);
+        let tol = (10.0 / view.zoom.max(1e-3)).clamp(0.4, 3.0);
+        self.inspect_at_world(wx, wz, ref_y, tol)
+    }
+
+    fn ensure_route_clearance(
+        &mut self,
+        world_key: u64,
+        route: &RouteSnapshot,
+        dynamics: &[crate::geometry::DynamicObstacle],
+    ) -> &[ClearanceClass] {
+        let key = (world_key, route.version, route.generation, route.pts.len());
+        if self.cached_route_key != Some(key) {
+            self.cached_route_clearance =
+                analyze_path_clearance(&route.pts, self.cached_collision.as_ref(), dynamics);
+            self.cached_route_key = Some(key);
+        }
+        &self.cached_route_clearance
+    }
+
+    fn ensure_trail_clearance(
+        &mut self,
+        world_key: u64,
+        session: &ReplaySession,
+        dynamics: &[crate::geometry::DynamicObstacle],
+    ) -> &[ClearanceClass] {
+        let key = (world_key, session.replay.frames.len());
+        if self.cached_trail_key != Some(key) {
+            let pts: Vec<[f32; 3]> = session.replay.frames.iter().map(|f| f.player).collect();
+            self.cached_trail_clearance =
+                analyze_path_clearance(&pts, self.cached_collision.as_ref(), dynamics);
+            self.cached_trail_key = Some(key);
+        }
+        &self.cached_trail_clearance
     }
 }
 
@@ -85,59 +229,103 @@ pub fn deviation_color(dist_m: f32) -> Color32 {
     }
 }
 
-/// Градиент высоты: синий (низ) -> бирюзовый (середина) -> янтарный (верх).
-fn elevation_colors(y: f32, y_min: f32, y_max: f32) -> (Color32, Color32) {
-    let span = y_max - y_min;
-    let t = if span > 1e-3 {
-        ((y - y_min) / span).clamp(0.0, 1.0)
-    } else {
-        0.5
+/// Проверяет, пересекает ли вертикальный интервал `[y_min, y_max]` ручной `y_filter`.
+pub fn passes_y_filter(y_min: f32, y_max: f32, y_filter: Option<(f32, f32)>) -> bool {
+    let Some((a, b)) = y_filter else {
+        return true;
     };
-    let (r, g, b) = if t < 0.5 {
-        let u = t * 2.0;
-        (lerp_u8(34, 38, u), lerp_u8(78, 158, u), lerp_u8(146, 150, u))
-    } else {
-        let u = (t - 0.5) * 2.0;
-        (lerp_u8(38, 218, u), lerp_u8(158, 158, u), lerp_u8(150, 56, u))
-    };
-    (
-        Color32::from_rgba_unmultiplied(r, g, b, 86),
-        Color32::from_rgba_unmultiplied(
-            r.saturating_add(28),
-            g.saturating_add(28),
-            b.saturating_add(28),
-            125,
-        ),
-    )
+    let (lo, hi) = if a <= b { (a, b) } else { (b, a) };
+    y_max >= lo && y_min <= hi
 }
 
-const TILE_PALETTE: [(u8, u8, u8); 12] = [
-    (66, 135, 200),
-    (56, 168, 148),
-    (128, 182, 74),
-    (212, 162, 62),
-    (214, 110, 74),
-    (184, 92, 162),
-    (112, 118, 212),
-    (74, 178, 198),
-    (168, 154, 72),
-    (198, 96, 114),
-    (92, 158, 114),
-    (150, 112, 196),
-];
-
-fn tile_colors(comp: u32) -> (Color32, Color32) {
-    let idx = (comp.wrapping_mul(2_654_435_761) >> 24) as usize % TILE_PALETTE.len();
-    let (r, g, b) = TILE_PALETTE[idx];
-    (
-        Color32::from_rgba_unmultiplied(r, g, b, 90),
-        Color32::from_rgba_unmultiplied(
-            r.saturating_add(30),
-            g.saturating_add(30),
-            b.saturating_add(30),
-            135,
+/// Применяет многоэтажное ΔY-кодирование к базовому цвету:
+/// - `Current` (`|ΔY| <= 3 м`): исходная яркость и непрозрачность.
+/// - `Upper` (`ΔY > 3 м`): тёплый янтарный оттенок с ~45% непрозрачности.
+/// - `Lower` (`ΔY < -3 м`): холодный синий оттенок с ~45% непрозрачности.
+pub fn floor_band_color(base: Color32, band: FloorBand) -> Color32 {
+    match band {
+        FloorBand::Current => base,
+        FloorBand::Upper => Color32::from_rgba_unmultiplied(
+            lerp_u8(base.r(), 245, 0.45),
+            lerp_u8(base.g(), 175, 0.45),
+            lerp_u8(base.b(), 75, 0.45),
+            ((base.a() as f32) * 0.45).round().clamp(0.0, 255.0) as u8,
         ),
-    )
+        FloorBand::Lower => Color32::from_rgba_unmultiplied(
+            lerp_u8(base.r(), 75, 0.45),
+            lerp_u8(base.g(), 135, 0.45),
+            lerp_u8(base.b(), 225, 0.45),
+            ((base.a() as f32) * 0.45).round().clamp(0.0, 255.0) as u8,
+        ),
+    }
+}
+
+/// Цветовая шкала HeightField в стиле `physx_topview.py`: синий -> бирюзовый -> зелёный -> жёлтый -> кремовый.
+pub fn heightfield_color(h_norm: f32, band: FloorBand) -> Color32 {
+    const STOPS: [(u8, u8, u8); 5] = [
+        (32, 74, 158),   // 0.00 blue
+        (42, 162, 198),  // 0.25 cyan
+        (68, 184, 110),  // 0.50 green
+        (226, 206, 86),  // 0.75 yellow
+        (246, 238, 208), // 1.00 cream
+    ];
+    let t = h_norm.clamp(0.0, 1.0) * 4.0;
+    let idx = (t.floor() as usize).min(3);
+    let u = t - idx as f32;
+    let (r0, g0, b0) = STOPS[idx];
+    let (r1, g1, b1) = STOPS[idx + 1];
+    let base = Color32::from_rgba_unmultiplied(
+        lerp_u8(r0, r1, u),
+        lerp_u8(g0, g1, u),
+        lerp_u8(b0, b1, u),
+        155,
+    );
+    floor_band_color(base, band)
+}
+
+/// Цвет подсветки клиренса маршрута/следа (`Clip` < 0.45 м — красный, `Tight` 0.45..0.75 м — янтарный).
+pub fn clearance_color(cls: ClearanceClass) -> Option<Color32> {
+    match cls {
+        ClearanceClass::Clip => Some(Color32::from_rgb(248, 64, 64)),
+        ClearanceClass::Tight => Some(Color32::from_rgb(250, 178, 42)),
+        ClearanceClass::Clear => None,
+    }
+}
+
+fn layer_edge_visible(layer: LayerKind, vis: &LayerVisibility, shared: &SharedLayers) -> bool {
+    match layer {
+        LayerKind::StaticCollision => vis.static_collision,
+        LayerKind::SightGeometry => vis.sight_geometry,
+        LayerKind::VisualStatic => vis.visual_static,
+        LayerKind::HeightField => vis.heightfield,
+        LayerKind::NavMesh => vis.navmesh && shared.navmesh,
+        LayerKind::DynamicObstacle => vis.dynamic_obstacles && shared.dynamic_obstacles,
+        LayerKind::ClearanceField => vis.clearance_field,
+    }
+}
+
+fn layer_edge_style(layer: LayerKind, band: FloorBand) -> (Color32, f32) {
+    let (base, width): (Color32, f32) = match layer {
+        LayerKind::StaticCollision => (Color32::from_rgba_unmultiplied(195, 212, 232, 215), 1.15),
+        LayerKind::SightGeometry => (Color32::from_rgba_unmultiplied(145, 165, 225, 165), 0.9),
+        LayerKind::VisualStatic => (Color32::from_rgba_unmultiplied(115, 135, 162, 145), 0.85),
+        LayerKind::DynamicObstacle => (Color32::from_rgba_unmultiplied(255, 120, 70, 230), 1.5),
+        LayerKind::HeightField => (Color32::from_rgba_unmultiplied(120, 180, 190, 150), 0.8),
+        LayerKind::NavMesh => (Color32::from_rgba_unmultiplied(88, 215, 225, 210), 1.35),
+        LayerKind::ClearanceField => (Color32::from_rgba_unmultiplied(120, 220, 140, 150), 0.9),
+    };
+    let w = if band == FloorBand::Current { width } else { (width * 0.8).max(0.65) };
+    (floor_band_color(base, band), w)
+}
+
+fn compute_world_key(session: &ReplaySession, world: &SceneDump) -> u64 {
+    let mut h = DefaultHasher::new();
+    session.replay.meta.id.hash(&mut h);
+    session.current_frame().map_or(0, |f| f.world_version).hash(&mut h);
+    world.name.hash(&mut h);
+    world.ts_ms.hash(&mut h);
+    world.dynamic_obstacles.len().hash(&mut h);
+    h.finish()
 }
 
 fn draw_dashed_line(
@@ -169,6 +357,7 @@ fn draw_2d_overlays(
     zoom: f32,
     dev_m: Option<f32>,
     has_rollout: bool,
+    clipping_overlay: bool,
 ) {
     let bg = Color32::from_rgba_unmultiplied(13, 17, 24, 205);
     let border = Stroke::new(1.0_f32, Color32::from_rgb(44, 54, 72));
@@ -196,6 +385,9 @@ fn draw_2d_overlays(
         (Color32::from_rgb(255, 105, 50), "Прыжок"),
         (Color32::from_rgb(250, 200, 70), "След"),
     ];
+    if clipping_overlay {
+        items.push((Color32::from_rgb(248, 64, 64), "Клип"));
+    }
     if has_rollout {
         items.push((Color32::from_rgb(235, 95, 235), "Призрак"));
     }
@@ -259,6 +451,8 @@ pub fn draw_2d_navmesh(
     layers: &SharedLayers,
     session: &mut ReplaySession,
 ) {
+    let ref_y_initial = session.current_frame().map_or(0.0, |f| f.player[1]);
+
     // Только специфичные для 2D настройки (без дублирования общих слоёв)
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing.x = 6.0;
@@ -268,14 +462,26 @@ pub fn draw_2d_navmesh(
             .on_hover_text("Центрировать карту на позиции бота");
         ui.separator();
         ui.selectable_value(&mut state.color_mode, ColorMode2D::Elevation, "Высота")
-            .on_hover_text("Окраска навмеша по высоте Y");
+            .on_hover_text("Окраска пола по высоте ΔY");
         ui.selectable_value(&mut state.color_mode, ColorMode2D::Tile, "Тайл")
-            .on_hover_text("Окраска навмеша по компонентам тайлов");
+            .on_hover_text("Однотонная подложка этажей");
         ui.separator();
         ui.toggle_value(&mut state.show_view_cone, "Конус")
             .on_hover_text("Направление взгляда камеры бота");
         ui.toggle_value(&mut state.show_future_trail, "Будущий след")
             .on_hover_text("Тусклый контур траектории после текущего кадра");
+        let mut y_slice_on = state.y_filter.is_some();
+        if ui
+            .toggle_value(&mut y_slice_on, "Срез Y")
+            .on_hover_text("Фильтр ±3.5 м вокруг текущего Y бота (ПКМ / Alt+ЛКМ — инспект формы)")
+            .changed()
+        {
+            state.y_filter = if y_slice_on {
+                Some((ref_y_initial - 3.5, ref_y_initial + 3.5))
+            } else {
+                None
+            };
+        }
     });
 
     let avail = ui.available_size();
@@ -311,7 +517,9 @@ pub fn draw_2d_navmesh(
     }
 
     let center = rect.center();
-    if resp.clicked() {
+    let alt_held = ui.input(|i| i.modifiers.alt);
+    let inspect_click = resp.secondary_clicked() || (resp.clicked() && alt_held);
+    if resp.clicked() && !alt_held {
         if let Some(pos) = resp.interact_pointer_pos() {
             let click_view = View2D { center, pan: state.pan, zoom: state.zoom };
             if apply_click_to_seek(click_view, pos, session).is_some() {
@@ -327,50 +535,201 @@ pub fn draw_2d_navmesh(
 
     let view = View2D { center, pan: state.pan, zoom: state.zoom };
     let to_s = |x: f32, z: f32| view.world_to_screen(x, z);
+    let ref_y = frame.player[1];
 
-    // 1. Navigation Mesh polygons
-    if let Some(world) = session.current_world() {
-        if layers.navmesh {
-            let tris = world.nav.tri_vertices();
-            let (y_min, y_max) = if state.color_mode == ColorMode2D::Elevation && !tris.is_empty() {
-                let mut lo = f32::INFINITY;
-                let mut hi = f32::NEG_INFINITY;
-                for (tri, _) in &tris {
-                    for v in tri {
-                        lo = lo.min(v[1]);
-                        hi = hi.max(v[1]);
+    // Обновляем кэш LevelGeometry для текущего мира (пересборка только при смене world_key)
+    let world_key = if let Some(world) = session.current_world() {
+        let key = compute_world_key(session, world);
+        state.ensure_level_geometry(key, world);
+        Some(key)
+    } else {
+        None
+    };
+
+    // 2D Click-to-Inspect (ПКМ или Alt+ЛКМ) после того как LevelGeometry готова
+    if inspect_click {
+        if let Some(pos) = resp.interact_pointer_pos() {
+            state.inspect_at_screen(view, pos, ref_y);
+        }
+    }
+
+    // 1. Архитектурные слои уровня с многоэтажным порядком отрисовки: Lower -> Upper -> Current
+    let frame_dyn_level = if layers.dynamic_obstacles
+        && state.layer_vis.dynamic_obstacles
+        && !frame.dynamic_obstacles.is_empty()
+    {
+        Some(LevelGeometry::build(
+            None,
+            None,
+            None,
+            None,
+            &frame.dynamic_obstacles,
+        ))
+    } else {
+        None
+    };
+
+    if let Some(level) = state.cached_level() {
+        let show_nav = layers.navmesh && state.layer_vis.navmesh;
+        let show_hf = state.layer_vis.heightfield;
+        let y_filter = state.y_filter;
+
+        for band in [FloorBand::Lower, FloorBand::Upper, FloorBand::Current] {
+            // 1a. HeightField клетки (цветовая шкала высоты, дыры уже пропущены в LevelGeometry)
+            if show_hf {
+                for cell in &level.hf_cells {
+                    if !passes_y_filter(cell.y_avg, cell.y_avg, y_filter)
+                        || floor_band(cell.y_avg, ref_y) != band
+                    {
+                        continue;
+                    }
+                    let pts = [
+                        to_s(cell.corners[0][0], cell.corners[0][2]),
+                        to_s(cell.corners[1][0], cell.corners[1][2]),
+                        to_s(cell.corners[2][0], cell.corners[2][2]),
+                        to_s(cell.corners[3][0], cell.corners[3][2]),
+                    ];
+                    if !rect.intersects(Rect::from_points(&pts)) {
+                        continue;
+                    }
+                    painter.add(egui::Shape::convex_polygon(
+                        pts.to_vec(),
+                        heightfield_color(cell.h_norm, band),
+                        Stroke::NONE,
+                    ));
+                }
+            }
+
+            // 1b. Navigation Mesh: плоская заливка пола (БЕЗ внутренних диагоналей треугольников!)
+            if show_nav {
+                let nav_fill_base = match state.color_mode {
+                    ColorMode2D::Elevation => Color32::from_rgba_unmultiplied(46, 126, 148, 56),
+                    ColorMode2D::Tile => Color32::from_rgba_unmultiplied(54, 110, 146, 52),
+                };
+                let nav_fill = floor_band_color(nav_fill_base, band);
+                for tri in &level.nav_tris {
+                    let y_min = tri[0][1].min(tri[1][1]).min(tri[2][1]);
+                    let y_max = tri[0][1].max(tri[1][1]).max(tri[2][1]);
+                    if !passes_y_filter(y_min, y_max, y_filter) {
+                        continue;
+                    }
+                    let avg_y = (tri[0][1] + tri[1][1] + tri[2][1]) / 3.0;
+                    if floor_band(avg_y, ref_y) != band {
+                        continue;
+                    }
+                    let s0 = to_s(tri[0][0], tri[0][2]);
+                    let s1 = to_s(tri[1][0], tri[1][2]);
+                    let s2 = to_s(tri[2][0], tri[2][2]);
+                    if !rect.intersects(Rect::from_points(&[s0, s1, s2])) {
+                        continue;
+                    }
+                    painter.add(egui::Shape::convex_polygon(
+                        vec![s0, s1, s2],
+                        nav_fill,
+                        Stroke::NONE,
+                    ));
+                }
+
+                // 1c. Navigation Mesh: внешние и дырочные контуры (level.nav_contours)
+                let (contour_col, contour_w) = layer_edge_style(LayerKind::NavMesh, band);
+                let contour_stroke = Stroke::new(contour_w, contour_col);
+                for c in &level.nav_contours {
+                    if !passes_y_filter(c.y_avg, c.y_avg, y_filter)
+                        || floor_band(c.y_avg, ref_y) != band
+                    {
+                        continue;
+                    }
+                    let a = to_s(c.a[0], c.a[2]);
+                    let b = to_s(c.b[0], c.b[2]);
+                    if rect.intersects(Rect::from_two_pos(a, b)) {
+                        painter.line_segment([a, b], contour_stroke);
                     }
                 }
-                (lo, hi)
-            } else {
-                (0.0, 0.0)
-            };
+            }
 
-            for (tri, comp) in &tris {
-                let s0 = to_s(tri[0][0], tri[0][2]);
-                let s1 = to_s(tri[1][0], tri[1][2]);
-                let s2 = to_s(tri[2][0], tri[2][2]);
-                if !rect.intersects(Rect::from_points(&[s0, s1, s2])) {
+            // 1d. Архитектурные feature-рёбра (VisualStatic, SightGeometry, StaticCollision, DynamicObstacle)
+            for e in &level.edges {
+                if e.layer == LayerKind::DynamicObstacle && frame_dyn_level.is_some() {
                     continue;
                 }
-                let (fill, edge) = match state.color_mode {
-                    ColorMode2D::Elevation => {
-                        let avg_y = (tri[0][1] + tri[1][1] + tri[2][1]) / 3.0;
-                        elevation_colors(avg_y, y_min, y_max)
+                if !layer_edge_visible(e.layer, &state.layer_vis, layers) {
+                    continue;
+                }
+                if !passes_y_filter(e.y_min, e.y_max, y_filter) {
+                    continue;
+                }
+                let mid_y = 0.5 * (e.y_min + e.y_max);
+                if floor_band(mid_y, ref_y) != band {
+                    continue;
+                }
+                let a = to_s(e.a[0], e.a[2]);
+                let b = to_s(e.b[0], e.b[2]);
+                if rect.intersects(Rect::from_two_pos(a, b)) {
+                    let (col, w) = layer_edge_style(e.layer, band);
+                    painter.line_segment([a, b], Stroke::new(w, col));
+                }
+            }
+
+            // 1e. Покадровые Dynamic Obstacles (истинные формы Box/Capsule/Sphere/Convex)
+            if let Some(dyn_lvl) = &frame_dyn_level {
+                let (col, w) = layer_edge_style(LayerKind::DynamicObstacle, band);
+                let dyn_stroke = Stroke::new(w, col);
+                for e in &dyn_lvl.edges {
+                    if !passes_y_filter(e.y_min, e.y_max, y_filter) {
+                        continue;
                     }
-                    ColorMode2D::Tile => tile_colors(*comp),
-                };
-                painter.add(egui::Shape::convex_polygon(
-                    vec![s0, s1, s2],
-                    fill,
-                    Stroke::new(0.5_f32, edge),
-                ));
+                    let mid_y = 0.5 * (e.y_min + e.y_max);
+                    if floor_band(mid_y, ref_y) != band {
+                        continue;
+                    }
+                    let a = to_s(e.a[0], e.a[2]);
+                    let b = to_s(e.b[0], e.b[2]);
+                    if rect.intersects(Rect::from_two_pos(a, b)) {
+                        painter.line_segment([a, b], dyn_stroke);
+                    }
+                }
             }
         }
 
-        // 2. Off-Mesh Links (Паркур-связи = бирюзовые, телепорты = фиолетовые)
+        // Подсветка выбранной формы (2D click-to-inspect)
+        if let Some(insp) = state.inspected {
+            let hi_stroke = Stroke::new(2.4_f32, Color32::from_rgb(80, 245, 255));
+            for e in &level.edges {
+                if e.shape_idx != insp.meta.idx {
+                    continue;
+                }
+                let a = to_s(e.a[0], e.a[2]);
+                let b = to_s(e.b[0], e.b[2]);
+                if rect.intersects(Rect::from_two_pos(a, b)) {
+                    painter.line_segment([a, b], hi_stroke);
+                }
+            }
+            let bb = Rect::from_two_pos(
+                to_s(insp.meta.lo[0], insp.meta.lo[2]),
+                to_s(insp.meta.hi[0], insp.meta.hi[2]),
+            );
+            if rect.intersects(bb) {
+                painter.rect_stroke(
+                    bb,
+                    0.0,
+                    Stroke::new(1.2_f32, Color32::from_rgba_unmultiplied(160, 250, 255, 190)),
+                    StrokeKind::Outside,
+                );
+            }
+            let wp = to_s(insp.world_pos[0], insp.world_pos[2]);
+            if rect.expand(8.0).contains(wp) {
+                painter.circle_stroke(wp, 5.0, Stroke::new(1.6_f32, Color32::from_rgb(80, 245, 255)));
+            }
+        }
+    }
+
+    // 2. Off-Mesh Links и Tile Portals
+    if let Some(world) = session.current_world() {
         if layers.off_mesh {
             for (from, to, is_tele) in world.nav.off_mesh_links() {
+                if !passes_y_filter(from[1].min(to[1]), from[1].max(to[1]), state.y_filter) {
+                    continue;
+                }
                 let a = to_s(from[0], from[2]);
                 let b = to_s(to[0], to[2]);
                 if !rect.intersects(Rect::from_two_pos(a, b)) {
@@ -386,12 +745,14 @@ pub fn draw_2d_navmesh(
             }
         }
 
-        // 3. Tile Portals (оранжево-золотые ромбы)
         if layers.portals {
             let portal_fill = Color32::from_rgba_unmultiplied(255, 180, 45, 165);
             let portal_stroke = Stroke::new(1.2_f32, Color32::from_rgb(255, 210, 90));
             let clip = rect.expand(8.0);
             for p in world.nav.portal_points() {
+                if !passes_y_filter(p[1], p[1], state.y_filter) {
+                    continue;
+                }
                 let sp = to_s(p[0], p[2]);
                 if !clip.contains(sp) {
                     continue;
@@ -411,25 +772,27 @@ pub fn draw_2d_navmesh(
         }
     }
 
-    // 4. Dynamic Obstacles
-    if layers.dynamic_obstacles {
-        let fill = Color32::from_rgba_unmultiplied(235, 85, 45, 95);
-        let stroke = Stroke::new(1.2_f32, Color32::from_rgb(255, 120, 70));
-        for obs in &frame.dynamic_obstacles {
-            let r = Rect::from_two_pos(to_s(obs.lo[0], obs.lo[2]), to_s(obs.hi[0], obs.hi[2]));
-            if !rect.intersects(r) {
-                continue;
-            }
-            painter.rect_filled(r, 0.0, fill);
-            painter.rect_stroke(r, 0.0, stroke, StrokeKind::Inside);
-        }
-    }
-
-    // 5. Active Route (Зафиксированный префикс vs динамический хвост + прыжки)
-    let current_route = session.current_route();
-    let deviation = current_route.and_then(|r| nearest_point_on_route(frame.player, r));
+    // 3. Active Route (Зафиксированный префикс vs динамический хвост + прыжки + подсветка клиренса)
+    let world_dyn_ref: &[crate::geometry::DynamicObstacle] = session
+        .current_world()
+        .map_or(&[], |w| w.dynamic_obstacles.as_slice());
+    let current_route = session.current_route().cloned();
+    let deviation = current_route
+        .as_ref()
+        .and_then(|r| nearest_point_on_route(frame.player, r));
     if layers.route {
-        if let Some(route) = current_route {
+        if let Some(route) = &current_route {
+            let route_clearance: &[ClearanceClass] =
+                if state.layer_vis.clipping_overlay && world_key.is_some() {
+                    let dyn_for_route = if !frame.dynamic_obstacles.is_empty() {
+                        frame.dynamic_obstacles.as_slice()
+                    } else {
+                        world_dyn_ref
+                    };
+                    state.ensure_route_clearance(world_key.unwrap(), route, dyn_for_route)
+                } else {
+                    &[]
+                };
             let committed_col = Color32::from_rgb(70, 235, 130);
             let dynamic_col = Color32::from_rgb(250, 175, 55);
             let jump_col = Color32::from_rgb(255, 95, 45);
@@ -439,8 +802,16 @@ pub fn draw_2d_navmesh(
                 if !rect.intersects(Rect::from_two_pos(a, b)) {
                     continue;
                 }
+                let clr_override = route_clearance.get(i).copied().and_then(clearance_color);
                 let is_jump = route.jumps.get(i).copied().unwrap_or(false);
-                if is_jump {
+                if let Some(col) = clr_override {
+                    let width = if route_clearance.get(i) == Some(&ClearanceClass::Clip) {
+                        3.6_f32
+                    } else {
+                        3.0_f32
+                    };
+                    painter.line_segment([a, b], Stroke::new(width, col));
+                } else if is_jump {
                     painter.line_segment([a, b], Stroke::new(3.2_f32, jump_col));
                     let mid = Pos2::new((a.x + b.x) * 0.5, (a.y + b.y) * 0.5);
                     painter.circle_filled(mid, 2.5, Color32::from_rgb(255, 225, 145));
@@ -463,13 +834,21 @@ pub fn draw_2d_navmesh(
         }
     }
 
-    // 6. След: пройденный (яркий, выделяем текущий route_version) + будущий (тусклый)
+    // 4. След: пройденный (яркий, выделяем текущий route_version + клиренс) + будущий (тусклый)
     if layers.trail && session.replay.frames.len() >= 2 {
         let cur_idx = session.cursor.min(session.replay.frames.len() - 1);
         let cur_rv = frame.route_version;
+        let show_future_trail = state.show_future_trail;
+
+        let trail_clearance: &[ClearanceClass] =
+            if state.layer_vis.clipping_overlay && world_key.is_some() {
+                state.ensure_trail_clearance(world_key.unwrap(), session, world_dyn_ref)
+            } else {
+                &[]
+            };
 
         // Будущий след (cursor..end)
-        if state.show_future_trail && cur_idx + 1 < session.replay.frames.len() {
+        if show_future_trail && cur_idx + 1 < session.replay.frames.len() {
             let future_stroke = Stroke::new(1.1_f32, Color32::from_rgba_unmultiplied(170, 190, 215, 58));
             for w in session.replay.frames[cur_idx..].windows(2) {
                 let a = to_s(w[0].player[0], w[0].player[2]);
@@ -483,11 +862,18 @@ pub fn draw_2d_navmesh(
         // Пройденный след (0..=cursor)
         let old_stroke = Stroke::new(1.4_f32, Color32::from_rgba_unmultiplied(215, 175, 75, 95));
         let active_stroke = Stroke::new(2.2_f32, Color32::from_rgb(252, 204, 72));
-        for w in session.replay.frames[..=cur_idx].windows(2) {
+        for (i, w) in session.replay.frames[..=cur_idx].windows(2).enumerate() {
             let a = to_s(w[0].player[0], w[0].player[2]);
             let b = to_s(w[1].player[0], w[1].player[2]);
             if rect.intersects(Rect::from_two_pos(a, b)) {
-                let stroke = if w[1].route_version == cur_rv {
+                let stroke = if let Some(col) = trail_clearance.get(i).copied().and_then(clearance_color) {
+                    let width = if trail_clearance.get(i) == Some(&ClearanceClass::Clip) {
+                        3.0_f32
+                    } else {
+                        2.4_f32
+                    };
+                    Stroke::new(width, col)
+                } else if w[1].route_version == cur_rv {
                     active_stroke
                 } else {
                     old_stroke
@@ -573,6 +959,7 @@ pub fn draw_2d_navmesh(
         view.zoom,
         deviation.map(|(_, d)| d),
         session.rollout.is_some() && layers.rollout_ghost,
+        state.layer_vis.clipping_overlay,
     );
 }
 
@@ -637,5 +1024,114 @@ mod tests {
         assert_eq!(miss, None);
         assert_eq!(session.cursor, 2);
         assert!(session.playing);
+    }
+
+    #[test]
+    fn floor_band_color_and_alpha_by_delta_y() {
+        use wf_nav::level_render::{floor_band, FloorBand};
+        let base = Color32::from_rgba_unmultiplied(200, 200, 200, 200);
+
+        // Current floor (|ΔY| <= 3 m): full brightness/opacity
+        assert_eq!(floor_band(10.0, 10.0), FloorBand::Current);
+        assert_eq!(floor_band(12.9, 10.0), FloorBand::Current);
+        let cur = floor_band_color(base, FloorBand::Current);
+        assert_eq!(cur, base);
+
+        // Upper floor (ΔY > 3 m): warm/amber tint at ~45% opacity
+        assert_eq!(floor_band(15.0, 10.0), FloorBand::Upper);
+        let up = floor_band_color(base, FloorBand::Upper);
+        assert!(up.a() >= 80 && up.a() <= 100, "upper alpha should be ~45% of 200, got {}", up.a());
+        assert!(up.r() > up.b(), "upper floor should be warm/amber tinted: {up:?}");
+
+        // Lower floor (ΔY < -3 m): cool/blue tint at ~45% opacity
+        assert_eq!(floor_band(4.0, 10.0), FloorBand::Lower);
+        let lo = floor_band_color(base, FloorBand::Lower);
+        assert!(lo.a() >= 80 && lo.a() <= 100, "lower alpha should be ~45% of 200, got {}", lo.a());
+        assert!(lo.b() > lo.r(), "lower floor should be cool/blue tinted: {lo:?}");
+    }
+
+    #[test]
+    fn y_filter_predicate_checks_overlap_and_none() {
+        assert!(passes_y_filter(-100.0, -90.0, None));
+        assert!(passes_y_filter(0.0, 5.0, Some((2.0, 8.0))));
+        assert!(passes_y_filter(0.0, 5.0, Some((8.0, 2.0)))); // reversed bounds still work
+        assert!(!passes_y_filter(-5.0, 1.0, Some((2.0, 8.0))));
+        assert!(!passes_y_filter(9.0, 12.0, Some((2.0, 8.0))));
+        assert!(passes_y_filter(2.0, 2.0, Some((2.0, 8.0))));
+    }
+
+    #[test]
+    fn level_geometry_caching_and_2d_picking() {
+        use crate::geometry::Geometry;
+        use crate::nav::{Nav, RawMesh};
+        use crate::scene::SceneDump;
+        use wf_nav::level_render::LayerKind;
+
+        let nav = Nav::build(&[RawMesh {
+            verts: vec![
+                [0.0, 0.0, 0.0],
+                [10.0, 0.0, 0.0],
+                [10.0, 0.0, 10.0],
+                [0.0, 0.0, 10.0],
+            ],
+            edges: vec![
+                [0, 1, 0, 0xFFFF],
+                [1, 2, 0, 0xFFFF],
+                [2, 0, 0, 1],
+                [2, 3, 1, 0xFFFF],
+                [3, 0, 1, 0xFFFF],
+            ],
+        }])
+        .export_snap();
+        let wall = Geometry::from_tris(vec![
+            [[4.0, 0.0, 2.0], [6.0, 0.0, 2.0], [6.0, 3.0, 2.0]],
+            [[4.0, 0.0, 2.0], [6.0, 3.0, 2.0], [4.0, 3.0, 2.0]],
+        ])
+        .export_snap();
+        let world = SceneDump {
+            name: "test_tile".into(),
+            tile_id: None,
+            incident_kind: None,
+            ts_ms: 42,
+            player: [1.0, 0.0, 1.0],
+            matrix: [0.0; 16],
+            phase: "Run".into(),
+            nav,
+            collision: Some(wall),
+            view: None,
+            visual: None,
+            route_pts: vec![],
+            route_jumps: vec![],
+            stop: None,
+            trace_samples: vec![],
+            dynamic_obstacles: vec![],
+            interactive_barriers: vec![],
+        };
+
+        let mut state = Map2DState::default();
+        assert!(state.cached_level().is_none());
+
+        // First build populates cache
+        let ptr1 = state.ensure_level_geometry(100, &world) as *const _;
+        assert_eq!(state.cached_level().unwrap().nav_contours.len(), 4);
+        assert_eq!(state.cached_level().unwrap().edges.len(), 4);
+
+        // Same key returns cached instance without rebuilding
+        let ptr2 = state.ensure_level_geometry(100, &world) as *const _;
+        assert_eq!(ptr1, ptr2);
+
+        // 2D click-to-inspect picks the wall shape and records clearance
+        let picked = state.inspect_at_world(5.0, 2.1, 0.0, 0.5);
+        assert!(picked.is_some());
+        let insp = picked.unwrap();
+        assert_eq!(insp.meta.layer, LayerKind::StaticCollision);
+        assert!(insp.clearance.is_some());
+        assert!(state.inspected.is_some());
+
+        // Y-filter excluding the wall prevents picking it
+        state.y_filter = Some((10.0, 20.0));
+        let missed = state.inspect_at_world(5.0, 2.1, 0.0, 0.5);
+        assert!(missed.is_none());
+        assert!(state.inspected.is_none());
     }
 }
