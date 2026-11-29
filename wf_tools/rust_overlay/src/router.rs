@@ -119,6 +119,8 @@ pub struct Route {
     pub wall_clips: usize,
     /// Высота активного выходного `Tile Portal` текущей комнаты (или цели внутри неё, ADR-0006).
     pub exit_portal_y: Option<f32>,
+    /// Число точек ведущего `Committed Prefix` в `legs[0]` (для `Static Route` — весь `legs[0]`).
+    pub committed_prefix_len: usize,
 }
 
 pub struct Cache { nav_id: usize, clearance_tiles: usize, avoid_key: Vec<[u32; 3]>, key: Vec<[u32; 3]>, searches: Vec<Search> }
@@ -425,6 +427,7 @@ fn build_with_lifecycle(
         }
     }
 
+    let anchor_len = prefix_anchor.as_ref().map(|(p, _)| p.pts.len());
     let mut r = build(player, selected, Some(nv), state, snap, full, allow_any_fallback, prefix_anchor);
     if !r.stops.is_empty() && !r.legs.is_empty() {
         state.generation = state.generation.wrapping_add(1).max(1);
@@ -435,6 +438,24 @@ fn build_with_lifecycle(
     r.mode = mode;
     r.generation = state.generation;
     r.rebuild_reason = rebuild_reason;
+    r.committed_prefix_len = r.legs.first().map_or(0, |leg0| {
+        if mode == RouteMode::Static {
+            leg0.pts.len()
+        } else if let Some(alen) = anchor_len {
+            alen.min(leg0.pts.len())
+        } else {
+            // Первичная постройка Dynamic Route: ведущий коридор до 4 точек / 20 м до первого прыжка.
+            let mut acc = 0.0f32;
+            let mut count = 1usize;
+            while count < leg0.pts.len() && count < 4 && acc < 20.0 {
+                acc += d3(leg0.pts[count - 1], leg0.pts[count]);
+                let is_jump = leg0.jumps.get(count - 1).copied().unwrap_or(false);
+                count += 1;
+                if is_jump { break; }
+            }
+            count.min(leg0.pts.len())
+        }
+    });
 
     if !r.stops.is_empty() && !r.legs.is_empty() {
         state.cached_route = Some(r.clone());
@@ -971,7 +992,7 @@ fn finish(stops: Vec<Stop>, paths: Vec<Option<Path>>, unreachable: usize, skippe
         cum.push(total);
     }
     Route { stops, legs, cum, total, jumps, navmesh: true, unreachable, skipped, crossings, player_off_mesh: false,
-            objective: false, label: None, mark_visited: true, mode: RouteMode::Static, generation: 0, rebuild_reason: "", wall_clips: 0, exit_portal_y: None }
+            objective: false, label: None, mark_visited: true, mode: RouteMode::Static, generation: 0, rebuild_reason: "", wall_clips: 0, exit_portal_y: None, committed_prefix_len: 0 }
 }
 
 /// Разница высот, при которой участки в разных этажах не считаются пересекающимися.

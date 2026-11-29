@@ -21,8 +21,8 @@ mod replay_2d;
 mod replay_3d;
 #[path = "../replay_inspector.rs"]
 mod replay_inspector;
-#[path = "../replay_sim.rs"]
-mod replay_sim;
+#[path = "../rollout.rs"]
+mod rollout;
 #[path = "../scene.rs"]
 mod scene;
 #[path = "../vitals.rs"]
@@ -110,7 +110,7 @@ impl ReplayApp {
         self.status = format!("Simulating Counterfactual Rollout from frame {}…", start_idx + 1);
         std::thread::spawn(move || {
             let res = ReplayStore::load(&path)
-                .and_then(|loaded| replay_sim::run_counterfactual_rollout(&loaded, start_idx, max_s));
+                .and_then(|loaded| rollout::run_counterfactual_rollout(&loaded, start_idx, max_s));
             let _ = tx.send(res);
         });
     }

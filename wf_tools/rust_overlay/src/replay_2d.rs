@@ -43,34 +43,38 @@ impl Default for Map2DState {
     }
 }
 
-/// Проецирует мировые координаты `(x, z)` в экранные координаты 2D-карты (+X вправо, +Z вверх).
-#[inline]
-pub fn world_to_screen_2d(center: egui::Pos2, pan: [f32; 2], zoom: f32, x: f32, z: f32) -> egui::Pos2 {
-    Pos2::new(
-        center.x + (x - pan[0]) * zoom,
-        center.y - (z - pan[1]) * zoom,
-    )
+/// Параметры проекции 2D-карты (центр экрана, мировой пан и масштаб).
+#[derive(Clone, Copy, Debug)]
+pub struct View2D {
+    pub center: Pos2,
+    pub pan: [f32; 2],
+    pub zoom: f32,
 }
 
-/// Обратное преобразование из экранных координат 2D-карты в мировые `[x, z]`.
-#[inline]
-pub fn screen_to_world_2d(center: egui::Pos2, pan: [f32; 2], zoom: f32, pos: egui::Pos2) -> [f32; 2] {
-    let inv = 1.0 / zoom.max(1e-6);
-    [
-        pan[0] + (pos.x - center.x) * inv,
-        pan[1] - (pos.y - center.y) * inv,
-    ]
+impl View2D {
+    /// Проецирует мировые координаты `(x, z)` в экранные координаты 2D-карты (+X вправо, +Z вверх).
+    #[inline]
+    pub fn world_to_screen(self, x: f32, z: f32) -> Pos2 {
+        Pos2::new(
+            self.center.x + (x - self.pan[0]) * self.zoom,
+            self.center.y - (z - self.pan[1]) * self.zoom,
+        )
+    }
+
+    /// Обратное преобразование из экранных координат 2D-карты в мировые `[x, z]`.
+    #[inline]
+    pub fn screen_to_world(self, pos: Pos2) -> [f32; 2] {
+        let inv = 1.0 / self.zoom.max(1e-6);
+        [
+            self.pan[0] + (pos.x - self.center.x) * inv,
+            self.pan[1] - (pos.y - self.center.y) * inv,
+        ]
+    }
 }
 
-fn apply_click_to_seek(
-    center: Pos2,
-    pan: [f32; 2],
-    zoom: f32,
-    click_pos: Pos2,
-    session: &mut ReplaySession,
-) -> Option<usize> {
-    let [wx, wz] = screen_to_world_2d(center, pan, zoom, click_pos);
-    let max_dist = (18.0 / zoom).max(2.5);
+fn apply_click_to_seek(view: View2D, click_pos: Pos2, session: &mut ReplaySession) -> Option<usize> {
+    let [wx, wz] = view.screen_to_world(click_pos);
+    let max_dist = (18.0 / view.zoom).max(2.5);
     let idx = session.seek_nearest_2d(wx, wz, max_dist)?;
     session.playing = false;
     Some(idx)
@@ -194,7 +198,8 @@ pub fn draw_2d_navmesh(ui: &mut egui::Ui, state: &mut Map2DState, session: &mut 
     let center = rect.center();
     if resp.clicked() {
         if let Some(pos) = resp.interact_pointer_pos() {
-            if apply_click_to_seek(center, state.pan, state.zoom, pos, session).is_some() {
+            let click_view = View2D { center, pan: state.pan, zoom: state.zoom };
+            if apply_click_to_seek(click_view, pos, session).is_some() {
                 if let Some(updated) = session.current_frame().cloned() {
                     frame = updated;
                     if state.follow {
@@ -205,9 +210,8 @@ pub fn draw_2d_navmesh(ui: &mut egui::Ui, state: &mut Map2DState, session: &mut 
         }
     }
 
-    let pan = state.pan;
-    let zoom = state.zoom;
-    let to_s = |x: f32, z: f32| world_to_screen_2d(center, pan, zoom, x, z);
+    let view = View2D { center, pan: state.pan, zoom: state.zoom };
+    let to_s = |x: f32, z: f32| view.world_to_screen(x, z);
 
     // 1. Navigation Mesh polygons
     if let Some(world) = session.current_world() {
@@ -365,7 +369,7 @@ pub fn draw_2d_navmesh(ui: &mut egui::Ui, state: &mut Map2DState, session: &mut 
     // 7. Bot position + view cone + rollout ghost marker
     let p_scr = to_s(frame.player[0], frame.player[2]);
     if state.show_view_cone {
-        let cone_len = (36.0 / zoom).clamp(2.5, 8.0);
+        let cone_len = (36.0 / view.zoom).clamp(2.5, 8.0);
         let half_fov = 0.52_f32;
         let a_l = frame.yaw - half_fov;
         let a_r = frame.yaw + half_fov;
@@ -410,14 +414,15 @@ mod tests {
             (Pos2::new(500.0, 400.0), [100.0, -80.0], 35.0, 102.25, -78.75),
         ];
         for (center, pan, zoom, wx, wz) in cases {
-            let scr = world_to_screen_2d(center, pan, zoom, wx, wz);
-            let [rx, rz] = screen_to_world_2d(center, pan, zoom, scr);
+            let view = View2D { center, pan, zoom };
+            let scr = view.world_to_screen(wx, wz);
+            let [rx, rz] = view.screen_to_world(scr);
             assert!((rx - wx).abs() < 1e-4, "x mismatch: {rx} vs {wx}");
             assert!((rz - wz).abs() < 1e-4, "z mismatch: {rz} vs {wz}");
         }
         // +X moves right, +Z moves up (smaller screen Y)
-        let center = Pos2::new(100.0, 100.0);
-        let p = world_to_screen_2d(center, [0.0, 0.0], 10.0, 2.0, 3.0);
+        let view = View2D { center: Pos2::new(100.0, 100.0), pan: [0.0, 0.0], zoom: 10.0 };
+        let p = view.world_to_screen(2.0, 3.0);
         assert_eq!(p, Pos2::new(120.0, 70.0));
     }
 
@@ -440,21 +445,19 @@ mod tests {
         let mut session = ReplaySession::new(loaded);
         session.playing = true;
 
-        let center = Pos2::new(300.0, 200.0);
-        let pan = [10.0, 5.0];
-        let zoom = 8.0;
+        let view = View2D { center: Pos2::new(300.0, 200.0), pan: [10.0, 5.0], zoom: 8.0 };
 
         // Click near frame 2 -> seeks to frame 2 and pauses playback
-        let click_f2 = world_to_screen_2d(center, pan, zoom, 20.4, 14.7);
-        let hit = apply_click_to_seek(center, pan, zoom, click_f2, &mut session);
+        let click_f2 = view.world_to_screen(20.4, 14.7);
+        let hit = apply_click_to_seek(view, click_f2, &mut session);
         assert_eq!(hit, Some(2));
         assert_eq!(session.cursor, 2);
         assert!(!session.playing);
 
         // Click far away -> does not move cursor or change playing state
         session.playing = true;
-        let click_far = world_to_screen_2d(center, pan, zoom, -50.0, -50.0);
-        let miss = apply_click_to_seek(center, pan, zoom, click_far, &mut session);
+        let click_far = view.world_to_screen(-50.0, -50.0);
+        let miss = apply_click_to_seek(view, click_far, &mut session);
         assert_eq!(miss, None);
         assert_eq!(session.cursor, 2);
         assert!(session.playing);

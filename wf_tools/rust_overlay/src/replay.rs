@@ -446,6 +446,20 @@ pub fn extract_events(frames: &[DecisionFrame], routes: &[RouteSnapshot]) -> Vec
     events
 }
 
+fn recover_unfinalized_meta(frames: &[DecisionFrame], world_versions: Option<u32>, meta: &mut ReplayMeta) {
+    if meta.finalized {
+        return;
+    }
+    meta.frames = frames.len();
+    meta.duration_s = frames.last().map_or(0.0, |f| f.t_ms as f32 / 1000.0);
+    if let Some(wv) = world_versions {
+        meta.world_versions = wv;
+    }
+    if meta.stop_reason.is_empty() || meta.stop_reason == "running" {
+        meta.stop_reason = "crashed/incomplete".into();
+    }
+}
+
 pub struct ReplayStore {
     root: PathBuf,
 }
@@ -484,11 +498,7 @@ impl ReplayStore {
                 });
             if !meta.finalized {
                 if let Ok((frames, _)) = read_frames_stream(&p.join("frames.bin")) {
-                    meta.frames = frames.len();
-                    meta.duration_s = frames.last().map_or(0.0, |f| f.t_ms as f32 / 1000.0);
-                    if meta.stop_reason.is_empty() || meta.stop_reason == "running" {
-                        meta.stop_reason = "crashed/incomplete".into();
-                    }
+                    recover_unfinalized_meta(&frames, None, &mut meta);
                 }
             }
             entries.push(ReplayEntry {
@@ -588,11 +598,7 @@ impl ReplayStore {
         } else {
             (Vec::new(), Vec::new())
         };
-        if !meta.finalized {
-            meta.frames = frames.len();
-            meta.duration_s = frames.last().map_or(0.0, |f| f.t_ms as f32 / 1000.0);
-            meta.world_versions = worlds.len() as u32;
-        }
+        recover_unfinalized_meta(&frames, Some(worlds.len() as u32), &mut meta);
         let events = extract_events(&frames, &routes);
         Ok(LoadedReplay {
             meta,

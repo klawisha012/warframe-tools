@@ -943,13 +943,7 @@ pub fn start(shared: Arc<RwLock<Shared>>) {
                     }
                 }
                 if route.generation != 0 && replay_route_gen != route.generation {
-                    // shortcut: Route does not currently expose exact Committed Prefix length separately;
-                    // Static routes commit the entire leg, Dynamic routes approximate the leading half.
-                    let committed = if route.mode == crate::router::RouteMode::Static {
-                        leg.pts.len()
-                    } else {
-                        (leg.pts.len() / 2).max(2).min(leg.pts.len())
-                    };
+                    let committed = route.committed_prefix_len.min(leg.pts.len());
                     let _ = w.push_route(crate::replay::RouteSnapshot {
                         version: 0,
                         generation: route.generation,

@@ -75,20 +75,30 @@ pub(crate) fn slide_horizontal(
     [cx, cz]
 }
 
+/// Кинематика тела симуляции (позиция, скорость, таймер переката, курс и опора).
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct SimBody {
+    pub pos: [f32; 3],
+    pub vel: [f32; 3],
+    pub roll_timer: f32,
+    pub yaw: f32,
+    pub grounded: bool,
+}
+
 /// Один шаг 50 Гц физики тела (импульсы паркура, ускорение, гравитация, коллизия стен/потолка и опора).
-#[allow(clippy::too_many_arguments)]
 pub(crate) fn step_physics(
-    pos: [f32; 3],
-    vel: &mut [f32; 3],
-    roll_timer: &mut f32,
-    yaw: f32,
-    grounded: bool,
+    body: &mut SimBody,
     out: &TickOutput,
     phys: &PhysicsModel,
     nav: &Nav,
     geom: Option<&Geometry>,
     dt: f32,
 ) -> [f32; 3] {
+    let pos = body.pos;
+    let vel = &mut body.vel;
+    let roll_timer = &mut body.roll_timer;
+    let yaw = body.yaw;
+    let grounded = body.grounded;
     let fwd = [yaw.sin(), yaw.cos()];
     let rgt = right_xz(fwd);
     let mut wish = [0.0f32, 0.0f32];
@@ -449,18 +459,10 @@ pub fn run_counterfactual_rollout(
             break;
         }
 
-        pos = step_physics(
-            pos,
-            &mut vel,
-            &mut roll_timer,
-            yaw,
-            grounded,
-            &out,
-            &phys,
-            &nav,
-            geom.as_ref(),
-            SIM_DT,
-        );
+        let mut body = SimBody { pos, vel, roll_timer, yaw, grounded };
+        pos = step_physics(&mut body, &out, &phys, &nav, geom.as_ref(), SIM_DT);
+        vel = body.vel;
+        roll_timer = body.roll_timer;
     }
 
     let duration_s = frames.last().map_or(0.0, |f| f.t_ms as f32 / 1000.0);

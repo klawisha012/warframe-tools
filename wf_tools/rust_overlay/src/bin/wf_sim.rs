@@ -20,8 +20,8 @@ mod walk_core;
 mod mpc;
 #[path = "../replay.rs"]
 mod replay;
-#[path = "../replay_sim.rs"]
-mod replay_sim;
+#[path = "../rollout.rs"]
+mod rollout;
 
 use dev_proto::{TuneParams, WalkCounters};
 use geometry::Geometry;
@@ -196,18 +196,10 @@ fn simulate_ex(sc: &LoadedScene, tp: TuneParams, phys: PhysicsModel, max_s: f32,
         yaw += cs.dyaw_rad;
         pitch = (pitch + cs.dpitch_rad).clamp(-1.35, 1.35);
 
-        let next = replay_sim::step_physics(
-            pos,
-            &mut vel,
-            &mut roll_timer,
-            yaw,
-            grounded,
-            &out,
-            &phys,
-            &sc.nav,
-            sc.geom.as_ref(),
-            dt,
-        );
+        let mut body = rollout::SimBody { pos, vel, roll_timer, yaw, grounded };
+        let next = rollout::step_physics(&mut body, &out, &phys, &sc.nav, sc.geom.as_ref(), dt);
+        vel = body.vel;
+        roll_timer = body.roll_timer;
 
         let step_d = (next[0] - pos[0]).hypot(next[2] - pos[2]);
         dist += step_d;
@@ -1056,7 +1048,7 @@ mod tests {
     fn counterfactual_rollout_is_deterministic_and_aligns_with_replay_session() {
         use crate::dev_proto::TraceSample;
         use crate::replay::{ReplaySession, ReplayStore};
-        use crate::replay_sim::run_counterfactual_rollout;
+        use crate::rollout::run_counterfactual_rollout;
 
         let floor = grid_room(-2.0, 0.0, 4, 24, 0.0);
         let geom = Geometry::from_tris(vec![
