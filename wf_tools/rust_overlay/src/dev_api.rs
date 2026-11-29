@@ -461,6 +461,246 @@ fn draw_circle(img: &mut RgbImage, cx: i32, cy: i32, r: i32, c: [u8; 3]) {
     }
 }
 
+const MAP_BG: [u8; 3] = [14, 17, 22];
+
+#[inline]
+fn lerp_u8(a: u8, b: u8, t: f32) -> u8 {
+    (a as f32 + (b as f32 - a as f32) * t).round().clamp(0.0, 255.0) as u8
+}
+
+#[inline]
+fn blend_rgb(fg: [u8; 3], bg: [u8; 3], alpha: f32) -> [u8; 3] {
+    [
+        lerp_u8(bg[0], fg[0], alpha),
+        lerp_u8(bg[1], fg[1], alpha),
+        lerp_u8(bg[2], fg[2], alpha),
+    ]
+}
+
+fn clip_line(p0: (f32, f32), p1: (f32, f32), max_x: f32, max_y: f32) -> Option<(i32, i32, i32, i32)> {
+    let (mut t0, mut t1) = (0.0f32, 1.0f32);
+    let dx = p1.0 - p0.0;
+    let dy = p1.1 - p0.1;
+    for (p, q) in [(-dx, p0.0), (dx, max_x - p0.0), (-dy, p0.1), (dy, max_y - p0.1)] {
+        if p.abs() < 1e-6 {
+            if q < 0.0 { return None; }
+        } else {
+            let r = q / p;
+            if p < 0.0 {
+                if r > t1 { return None; }
+                t0 = t0.max(r);
+            } else {
+                if r < t0 { return None; }
+                t1 = t1.min(r);
+            }
+        }
+    }
+    Some((
+        (p0.0 + t0 * dx).round() as i32,
+        (p0.1 + t0 * dy).round() as i32,
+        (p0.0 + t1 * dx).round() as i32,
+        (p0.1 + t1 * dy).round() as i32,
+    ))
+}
+
+fn draw_line_clipped(img: &mut RgbImage, p0: (f32, f32), p1: (f32, f32), c: [u8; 3], thick: i32) {
+    let max_x = (img.width().saturating_sub(1)) as f32;
+    let max_y = (img.height().saturating_sub(1)) as f32;
+    if let Some((x0, y0, x1, y1)) = clip_line(p0, p1, max_x, max_y) {
+        draw_line(img, x0, y0, x1, y1, c, thick);
+    }
+}
+
+fn fill_tri(img: &mut RgbImage, a: (f32, f32), b: (f32, f32), c: (f32, f32), col: [u8; 3]) {
+    let w = img.width() as i32;
+    let h = img.height() as i32;
+    let min_x = a.0.min(b.0).min(c.0).floor().max(0.0) as i32;
+    let max_x = a.0.max(b.0).max(c.0).ceil().min((w - 1) as f32) as i32;
+    let min_y = a.1.min(b.1).min(c.1).floor().max(0.0) as i32;
+    let max_y = a.1.max(b.1).max(c.1).ceil().min((h - 1) as f32) as i32;
+    if min_x > max_x || min_y > max_y { return; }
+    let edge = |p: (f32, f32), q: (f32, f32), r: (f32, f32)| -> f32 {
+        (r.0 - p.0) * (q.1 - p.1) - (r.1 - p.1) * (q.0 - p.0)
+    };
+    let area = edge(a, b, c);
+    if area.abs() < 1e-4 { return; }
+    let sign = area.signum();
+    let px_col = Rgb(col);
+    for y in min_y..=max_y {
+        let fy = y as f32 + 0.5;
+        for x in min_x..=max_x {
+            let p = (x as f32 + 0.5, fy);
+            if edge(a, b, p) * sign >= 0.0
+                && edge(b, c, p) * sign >= 0.0
+                && edge(c, a, p) * sign >= 0.0
+            {
+                img.put_pixel(x as u32, y as u32, px_col);
+            }
+        }
+    }
+}
+
+fn edge_floor_band(e: &wf_nav::level_render::FeatureEdge, ref_y: f32) -> wf_nav::level_render::FloorBand {
+    if e.y_min <= ref_y + 3.0 && e.y_max >= ref_y - 3.0 {
+        wf_nav::level_render::FloorBand::Current
+    } else {
+        wf_nav::level_render::floor_band(0.5 * (e.y_min + e.y_max), ref_y)
+    }
+}
+
+fn hf_elevation_color(h_norm: f32, band: wf_nav::level_render::FloorBand) -> [u8; 3] {
+    let t = h_norm.clamp(0.0, 1.0);
+    let base = if t < 0.5 {
+        let u = t * 2.0;
+        [lerp_u8(24, 36, u), lerp_u8(52, 78, u), lerp_u8(72, 56, u)]
+    } else {
+        let u = (t - 0.5) * 2.0;
+        [lerp_u8(36, 102, u), lerp_u8(78, 88, u), lerp_u8(56, 52, u)]
+    };
+    match band {
+        wf_nav::level_render::FloorBand::Current => base,
+        wf_nav::level_render::FloorBand::Upper => blend_rgb([160, 125, 62], MAP_BG, 0.35),
+        wf_nav::level_render::FloorBand::Lower => blend_rgb([55, 100, 155], MAP_BG, 0.35),
+    }
+}
+
+fn nav_contour_color(band: wf_nav::level_render::FloorBand) -> [u8; 3] {
+    match band {
+        wf_nav::level_render::FloorBand::Current => [78, 128, 168],
+        wf_nav::level_render::FloorBand::Upper => blend_rgb([210, 160, 75], MAP_BG, 0.35),
+        wf_nav::level_render::FloorBand::Lower => blend_rgb([75, 135, 210], MAP_BG, 0.35),
+    }
+}
+
+fn edge_style(layer: wf_nav::level_render::LayerKind, band: wf_nav::level_render::FloorBand) -> ([u8; 3], i32) {
+    use wf_nav::level_render::{FloorBand, LayerKind};
+    match band {
+        FloorBand::Current => match layer {
+            LayerKind::StaticCollision => ([230, 105, 95], 1),
+            LayerKind::SightGeometry => ([195, 185, 130], 1),
+            LayerKind::VisualStatic => ([125, 140, 160], 1),
+            LayerKind::HeightField => ([65, 105, 85], 1),
+            LayerKind::DynamicObstacle => ([255, 165, 55], 2),
+            _ => ([150, 165, 185], 1),
+        },
+        FloorBand::Upper => match layer {
+            LayerKind::StaticCollision => (blend_rgb([235, 175, 75], MAP_BG, 0.45), 1),
+            LayerKind::DynamicObstacle => (blend_rgb([255, 185, 70], MAP_BG, 0.50), 1),
+            LayerKind::SightGeometry => (blend_rgb([210, 165, 85], MAP_BG, 0.38), 1),
+            _ => (blend_rgb([190, 150, 80], MAP_BG, 0.32), 1),
+        },
+        FloorBand::Lower => match layer {
+            LayerKind::StaticCollision => (blend_rgb([85, 155, 235], MAP_BG, 0.45), 1),
+            LayerKind::DynamicObstacle => (blend_rgb([95, 180, 250], MAP_BG, 0.50), 1),
+            LayerKind::SightGeometry => (blend_rgb([90, 145, 210], MAP_BG, 0.38), 1),
+            _ => (blend_rgb([80, 130, 190], MAP_BG, 0.32), 1),
+        },
+    }
+}
+
+fn render_map_image_from_level(
+    level: &wf_nav::level_render::LevelGeometry,
+    player: [f32; 3],
+    basis: ([f32; 2], [f32; 2]),
+    radius: f32,
+    size: u32,
+    clearance: Option<&crate::geometry::WorldClearance>,
+) -> RgbImage {
+    use wf_nav::level_render::{floor_band, FloorBand, LayerKind};
+    let size = size.clamp(256, 1024);
+    let radius = radius.clamp(8.0, 120.0);
+    let half = (size as f32) * 0.5;
+    let scale = half / radius;
+    let to_px_f = |q: [f32; 3]| -> (f32, f32) {
+        let r = crate::route::to_radar(basis, q[0] - player[0], q[2] - player[2]);
+        (half + r[0] * scale, half - r[1] * scale)
+    };
+
+    let mut img = RgbImage::from_pixel(size, size, Rgb(MAP_BG));
+
+    // 0. Опциональная тепловая карта `Clearance Field` (`--clearance`).
+    if let Some(wc) = clearance {
+        let step_px = 4u32;
+        let mut py = 0u32;
+        while py < size {
+            let mut px = 0u32;
+            while px < size {
+                let rx = (px as f32 + 2.0 - half) / scale;
+                let ry = (half - (py as f32 + 2.0)) / scale;
+                let wx = player[0] + basis.0[0] * rx + basis.1[0] * ry;
+                let wz = player[2] + basis.0[1] * rx + basis.1[1] * ry;
+                if let Some(c) = wc.clearance([wx, player[1] + 1.0, wz]) {
+                    let col = if c < 0.7 {
+                        Rgb([72, 22, 26])
+                    } else if c < 1.4 {
+                        Rgb([62, 52, 20])
+                    } else {
+                        Rgb([18, 52, 34])
+                    };
+                    for dy in 0..step_px {
+                        for dx in 0..step_px {
+                            if px + dx < size && py + dy < size {
+                                img.put_pixel(px + dx, py + dy, col);
+                            }
+                        }
+                    }
+                }
+                px += step_px;
+            }
+            py += step_px;
+        }
+    }
+
+    // 1. Ячейки `HeightField` (дырки уже пропущены в `LevelGeometry::build`) с градиентом высоты.
+    for target_band in [FloorBand::Lower, FloorBand::Upper, FloorBand::Current] {
+        for cell in &level.hf_cells {
+            let band = floor_band(cell.y_avg, player[1]);
+            if band != target_band { continue; }
+            let col = hf_elevation_color(cell.h_norm, band);
+            let p0 = to_px_f(cell.corners[0]);
+            let p1 = to_px_f(cell.corners[1]);
+            let p2 = to_px_f(cell.corners[2]);
+            let p3 = to_px_f(cell.corners[3]);
+            fill_tri(&mut img, p0, p1, p2, col);
+            fill_tri(&mut img, p0, p2, p3, col);
+        }
+    }
+
+    // 2. Сетка каждые 5 м (концентрические кольца + оси) для мгновенной оценки масштаба.
+    let mut step = 5.0f32;
+    while step < radius {
+        draw_circle(&mut img, half as i32, half as i32, (step * scale).round() as i32, [24, 30, 38]);
+        step += 5.0;
+    }
+    draw_line(&mut img, 0, half as i32, size as i32 - 1, half as i32, [26, 33, 42], 1);
+    draw_line(&mut img, half as i32, 0, half as i32, size as i32 - 1, [26, 33, 42], 1);
+
+    // 3. Внешние и дырочные контуры `Navigation Mesh` (без диагоналей треугольников) по этажам.
+    for target_band in [FloorBand::Lower, FloorBand::Upper, FloorBand::Current] {
+        let col = nav_contour_color(target_band);
+        for c in &level.nav_contours {
+            if floor_band(c.y_avg, player[1]) != target_band { continue; }
+            draw_line_clipped(&mut img, to_px_f(c.a), to_px_f(c.b), col, 1);
+        }
+    }
+
+    // 4. Ребра архитектуры и препятствий (`StaticCollision`, `SightGeometry`, `VisualStatic`, `HeightField`, `DynamicObstacle`).
+    //    Сначала нижний и верхний этажи (приглушённые), затем текущий этаж поверх всех.
+    for target_band in [FloorBand::Lower, FloorBand::Upper, FloorBand::Current] {
+        for draw_dynamic in [false, true] {
+            for e in &level.edges {
+                let is_dyn = e.layer == LayerKind::DynamicObstacle;
+                if is_dyn != draw_dynamic { continue; }
+                if edge_floor_band(e, player[1]) != target_band { continue; }
+                let (col, thick) = edge_style(e.layer, target_band);
+                draw_line_clipped(&mut img, to_px_f(e.a), to_px_f(e.b), col, thick);
+            }
+        }
+    }
+
+    img
+}
+
 fn render_map_image(shared: &RwLock<Shared>, radius: f32, size: u32, north_up: bool, show_clearance: bool) -> Result<(RgbImage, [f32; 3]), String> {
     let snap = shared.read().unwrap().snapshot.clone().ok_or("нет активного снимка игры")?;
     let player = crate::LIVE_PLAYER.read().unwrap().unwrap_or(snap.player);
@@ -479,119 +719,38 @@ fn render_map_image(shared: &RwLock<Shared>, radius: f32, size: u32, north_up: b
         ((half + r[0] * scale).round() as i32, (half - r[1] * scale).round() as i32)
     };
 
-    let mut img = RgbImage::from_pixel(size, size, Rgb([14, 17, 22]));
+    let box_r = radius * 1.45;
+    let lo = [player[0] - box_r, -1e5, player[2] - box_r];
+    let hi = [player[0] + box_r, 1e5, player[2] + box_r];
+    let nav_for_portals = crate::router::NAV.read().unwrap().clone();
+    let nav_snap = nav_for_portals.as_deref().map(|n| n.export_snap_box(lo, hi));
+    let coll_snap = crate::router::COLLISION.read().unwrap().as_deref().map(|g| g.export_snap_box(lo, hi));
+    let sight_snap = crate::router::GEOM.read().unwrap().as_deref().map(|g| g.export_snap_box(lo, hi));
+    let visual_snap = crate::router::VISUAL_STATIC.read().unwrap().clone();
+    let dynamics = crate::router::DYNAMIC_OBSTACLES.read().unwrap().clone();
+    let level = wf_nav::level_render::LevelGeometry::build(
+        coll_snap.as_ref(),
+        sight_snap.as_ref(),
+        visual_snap.as_deref(),
+        nav_snap.as_ref(),
+        &dynamics,
+    );
+    let clearance = if show_clearance {
+        crate::router::CLEARANCE.read().unwrap().clone()
+    } else {
+        None
+    };
 
-    // 0. Опциональная тепловая карта `Clearance Field` (`--clearance`).
-    if show_clearance {
-        let clearance = crate::router::CLEARANCE.read().unwrap().clone();
-        if let Some(wc) = clearance.as_deref() {
-            let step_px = 4u32;
-            let mut py = 0u32;
-            while py < size {
-                let mut px = 0u32;
-                while px < size {
-                    let rx = (px as f32 + 2.0 - half) / scale;
-                    let ry = (half - (py as f32 + 2.0)) / scale;
-                    let wx = player[0] + basis.0[0] * rx + basis.1[0] * ry;
-                    let wz = player[2] + basis.0[1] * rx + basis.1[1] * ry;
-                    if let Some(c) = wc.clearance([wx, player[1] + 1.0, wz]) {
-                        let col = if c < 0.7 {
-                            Rgb([72, 22, 26])
-                        } else if c < 1.4 {
-                            Rgb([62, 52, 20])
-                        } else {
-                            Rgb([18, 52, 34])
-                        };
-                        for dy in 0..step_px {
-                            for dx in 0..step_px {
-                                if px + dx < size && py + dy < size {
-                                    img.put_pixel(px + dx, py + dy, col);
-                                }
-                            }
-                        }
-                    }
-                    px += step_px;
-                }
-                py += step_px;
-            }
-        }
-    }
+    let mut img = render_map_image_from_level(&level, player, basis, radius, size, clearance.as_deref());
 
-    // 1. Сетка каждые 5 м (концентрические кольца + оси) для мгновенной оценки масштаба.
-    let mut step = 5.0f32;
-    while step < radius {
-        draw_circle(&mut img, half as i32, half as i32, (step * scale).round() as i32, [24, 30, 38]);
-        step += 5.0;
-    }
-    draw_line(&mut img, 0, half as i32, size as i32 - 1, half as i32, [26, 33, 42], 1);
-    draw_line(&mut img, half as i32, 0, half as i32, size as i32 - 1, [26, 33, 42], 1);
-
-    // 2. Контуры навмеша: свой этаж ярче, другие этажи тусклее.
-    if let Some(nav) = crate::router::NAV.read().unwrap().clone() {
-        for (a, b) in nav.boundary() {
-            let da = (a[0] - player[0]).hypot(a[2] - player[2]);
-            let db = (b[0] - player[0]).hypot(b[2] - player[2]);
-            if da > radius * 1.4 && db > radius * 1.4 { continue; }
-            let same_floor = (a[1] - player[1]).abs() < 4.5 || (b[1] - player[1]).abs() < 4.5;
-            let col = if same_floor { [68, 96, 122] } else { [32, 42, 52] };
-            let (x0, y0) = to_px(*a);
-            let (x1, y1) = to_px(*b);
-            draw_line(&mut img, x0, y0, x1, y1, col, 1);
-        }
-    }
-
-    // 3. 72-лучевой 360°-скан PhysX COLLISION (стены/колонны на высоте груди y+1.05 и головы y+1.8).
-    let geom = crate::router::COLLISION.read().unwrap().clone().or_else(|| crate::router::GEOM.read().unwrap().clone());
-    if let Some(g) = geom.as_deref() {
-        let mut prev_hit: Option<(i32, i32)> = None;
-        for k in 0..=72 {
-            let ang = (k as f32) * std::f32::consts::TAU / 72.0;
-            let (dx, dz) = (ang.cos(), ang.sin());
-            let o = [player[0], player[1] + 1.05, player[2]];
-            let e = [o[0] + dx * radius, o[1], o[2] + dz * radius];
-            if let Some(t) = g.raycast(o, e) {
-                let hit = [o[0] + dx * radius * t, o[1], o[2] + dz * radius * t];
-                let p = to_px(hit);
-                draw_disc(&mut img, p.0, p.1, 2, [230, 75, 75]);
-                if let Some(q) = prev_hit {
-                    if (p.0 - q.0).abs() + (p.1 - q.1).abs() < 36 {
-                        draw_line(&mut img, q.0, q.1, p.0, p.1, [175, 55, 55], 1);
-                    }
-                }
-                prev_hit = Some(p);
-            } else {
-                prev_hit = None;
-            }
-        }
-    }
-
-    // 4. Временные заблокированные зоны (красные окружности).
+    // 5. Временные заблокированные зоны (красные окружности).
     for (z, zr) in crate::walk::active_blocked_zones() {
         let (zx, zy) = to_px(z);
         draw_circle(&mut img, zx, zy, (zr * scale).round().max(4.0) as i32, [255, 65, 95]);
         draw_disc(&mut img, zx, zy, 3, [255, 65, 95]);
     }
 
-    // 5.5. Живые `Dynamic Obstacle` (барьеры, колонны, двери, платформы) и `Interactive Barrier` (решётки/консоли).
-    for obs in crate::router::DYNAMIC_OBSTACLES.read().unwrap().iter() {
-        let col = match obs.kind {
-            crate::geometry::DynamicObstacleKind::PopUpBarrier => [255, 145, 45],
-            crate::geometry::DynamicObstacleKind::TallPillar => [220, 75, 220],
-            crate::geometry::DynamicObstacleKind::DoorLeaf => [255, 225, 65],
-            crate::geometry::DynamicObstacleKind::MovingPlatform => [75, 220, 235],
-        };
-        let corners = [
-            to_px([obs.lo[0], obs.lo[1], obs.lo[2]]),
-            to_px([obs.hi[0], obs.lo[1], obs.lo[2]]),
-            to_px([obs.hi[0], obs.lo[1], obs.hi[2]]),
-            to_px([obs.lo[0], obs.lo[1], obs.hi[2]]),
-        ];
-        for i in 0..4 {
-            let a = corners[i];
-            let b = corners[(i + 1) % 4];
-            draw_line(&mut img, a.0, a.1, b.0, b.1, col, 2);
-        }
-    }
+    // 5.5. `Interactive Barrier` (решётки/консоли).
     for o in snap.objects.iter().chain(snap.catalog.iter()) {
         if (o.pos[0] - player[0]).hypot(o.pos[2] - player[2]) > radius { continue; }
         let k = o.kind.as_str();
@@ -611,7 +770,6 @@ fn render_map_image(shared: &RwLock<Shared>, radius: f32, size: u32, north_up: b
     }
 
     // 6. Текущий маршрут (цвет по высоте, жирные точки резких подъёмов/спусков, `Traversal Portal`, остановки).
-    let nav_for_portals = crate::router::NAV.read().unwrap().clone();
     if let Some(route) = crate::router::ROUTE.read().unwrap().clone() {
         let (mut y_min, mut y_max) = (player[1], player[1]);
         for leg in &route.legs {
@@ -2477,5 +2635,123 @@ mod tests {
         }
         assert!(root.join("keep_me.txt").exists());
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    fn box_tris(lo: [f32; 3], hi: [f32; 3]) -> Vec<[[f32; 3]; 3]> {
+        let [x0, y0, z0] = lo;
+        let [x1, y1, z1] = hi;
+        let c = [
+            [x0, y0, z0], [x1, y0, z0], [x1, y1, z0], [x0, y1, z0],
+            [x0, y0, z1], [x1, y0, z1], [x1, y1, z1], [x0, y1, z1],
+        ];
+        const F: [[usize; 3]; 12] = [
+            [0, 3, 2], [0, 2, 1], [4, 5, 6], [4, 6, 7],
+            [0, 1, 5], [0, 5, 4], [3, 7, 6], [3, 6, 2],
+            [0, 4, 7], [0, 7, 3], [1, 2, 6], [1, 6, 5],
+        ];
+        F.iter().map(|&[i, j, k]| [c[i], c[j], c[k]]).collect()
+    }
+
+    fn wall_quad_tris(x0: f32, x1: f32, y0: f32, y1: f32, z: f32) -> Vec<[[f32; 3]; 3]> {
+        vec![
+            [[x0, y0, z], [x1, y0, z], [x1, y1, z]],
+            [[x0, y0, z], [x1, y1, z], [x0, y1, z]],
+        ]
+    }
+
+    #[test]
+    fn map_renders_occluded_rear_wall_behind_pillar() {
+        let mut tris = box_tris([-1.5, 0.0, 4.0], [1.5, 3.0, 6.0]); // pillar blocking +Z rays
+        tris.extend(wall_quad_tris(-4.0, 4.0, 0.0, 3.0, 12.0)); // rear wall directly behind pillar
+        let coll_snap = crate::geometry::Geometry::from_tris(tris).export_snap();
+        let level = wf_nav::level_render::LevelGeometry::build(Some(&coll_snap), None, None, None, &[]);
+
+        let size = 512u32;
+        let radius = 20.0f32;
+        let img = render_map_image_from_level(
+            &level,
+            [0.0, 0.0, 0.0],
+            ([1.0, 0.0], [0.0, 1.0]),
+            radius,
+            size,
+            None,
+        );
+
+        // Rear wall at (x = 0.0, z = 12.0) projects to px = (256, 256 - 12/20*256) = (256, 102).
+        // Check a 3x3 neighborhood at x = 256 + 15 (off the center axis line) and at x = 256 directly behind pillar.
+        let half = (size as f32) * 0.5;
+        let scale = half / radius;
+        let wy = (half - 12.0 * scale).round() as u32;
+        let wx_behind_pillar = (half + 0.5 * scale).round() as u32; // x = 0.5 m: still occluded by [-1.5, 1.5] pillar, off center axis
+        let px = img.get_pixel(wx_behind_pillar, wy).0;
+        assert_ne!(px, MAP_BG, "rear occluded wall behind pillar must be drawn, got bg at ({wx_behind_pillar}, {wy})");
+        assert!(px[0] > 150, "current-floor rear wall should be bright collision color, got {px:?}");
+    }
+
+    #[test]
+    fn map_encodes_multi_floor_walls_with_distinct_tint_and_brightness() {
+        let mut tris = Vec::new();
+        // Current floor (ΔY = 0 m): z = 6
+        tris.extend(wall_quad_tris(-4.0, 4.0, -1.0, 1.0, 6.0));
+        // Upper floor (ΔY = +6 m): z = 10
+        tris.extend(wall_quad_tris(-4.0, 4.0, 5.0, 7.0, 10.0));
+        // Lower floor (ΔY = -6 m): z = 14
+        tris.extend(wall_quad_tris(-4.0, 4.0, -7.0, -5.0, 14.0));
+        // Overlapping current + upper wall at x = -6..=-2, z = -8: current must render on top
+        tris.extend(wall_quad_tris(-6.0, -2.0, 5.0, 7.0, -8.0));
+        tris.extend(wall_quad_tris(-6.0, -2.0, -1.0, 1.0, -8.0));
+
+        let coll_snap = crate::geometry::Geometry::from_tris(tris).export_snap();
+        let mut level = wf_nav::level_render::LevelGeometry::build(Some(&coll_snap), None, None, None, &[]);
+        // Synthetic HeightField cell at (-8..-4, +4..+8) on current floor to verify elevation fill
+        level.hf_cells.push(wf_nav::level_render::HeightCell {
+            corners: [
+                [-8.0, 0.0, 4.0],
+                [-4.0, 0.0, 4.0],
+                [-4.0, 0.0, 8.0],
+                [-8.0, 0.0, 8.0],
+            ],
+            h_norm: 0.75,
+            y_avg: 0.0,
+            shape_idx: 0,
+        });
+
+        let size = 512u32;
+        let radius = 20.0f32;
+        let img = render_map_image_from_level(
+            &level,
+            [0.0, 0.0, 0.0],
+            ([1.0, 0.0], [0.0, 1.0]),
+            radius,
+            size,
+            None,
+        );
+
+        let half = (size as f32) * 0.5;
+        let scale = half / radius;
+        let sample = |x: f32, z: f32| -> [u8; 3] {
+            let px = (half + x * scale).round() as u32;
+            let py = (half - z * scale).round() as u32;
+            img.get_pixel(px, py).0
+        };
+        let luma = |c: [u8; 3]| -> u32 { c[0] as u32 + c[1] as u32 + c[2] as u32 };
+
+        let cur = sample(1.5, 6.0);
+        let upp = sample(1.5, 10.0);
+        let low = sample(1.5, 14.0);
+        let overlap = sample(-4.0, -8.0);
+        let hf_px = sample(-6.0, 6.0);
+
+        for (label, c) in [("current", cur), ("upper", upp), ("lower", low), ("hf", hf_px)] {
+            assert_ne!(c, MAP_BG, "{label} should be drawn, got background");
+        }
+        assert_ne!(cur, upp);
+        assert_ne!(cur, low);
+        assert_ne!(upp, low);
+        assert!(luma(cur) > luma(upp), "current ({cur:?}) should be brighter than upper ({upp:?})");
+        assert!(luma(cur) > luma(low), "current ({cur:?}) should be brighter than lower ({low:?})");
+        assert!(upp[0] > upp[1] && upp[1] > upp[2], "upper floor should have warm amber tint, got {upp:?}");
+        assert!(low[2] > low[1] && low[1] > low[0], "lower floor should have cool blue tint, got {low:?}");
+        assert_eq!(overlap, cur, "current floor edge must draw on top of upper floor edge");
     }
 }
