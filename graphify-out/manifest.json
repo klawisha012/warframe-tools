@@ -666,9 +666,9 @@
     "semantic_hash": ""
   },
   "wf_tools/rust_overlay/src/walk_core.rs": {
-    "mtime": 1795972284.5316162,
-    "seen": 1795972289.2602046,
-    "ast_hash": "70b0d2f2afe6b5cef9298149eac0b4e8",
+    "mtime": 1795972861.1778183,
+    "seen": 1795972872.6878302,
+    "ast_hash": "4cd17da472a8dbd6958a4f92d7774aeb",
     "semantic_hash": ""
   },
   "wf_tools/syndicate_tokens_41792.json": {
@@ -888,9 +888,9 @@
     "semantic_hash": ""
   },
   "wf_tools/rust_overlay/crates/wf_nav/src/mpc.rs": {
-    "mtime": 1795972290.4151003,
-    "seen": 1795972294.9347925,
-    "ast_hash": "d309193a23f1ab12ac943307945d16bb",
+    "mtime": 1795972847.8936255,
+    "seen": 1795972859.476967,
+    "ast_hash": "6370c88d524d951c9f740f8c908f8924",
     "semantic_hash": ""
   },
   "wf_tools/rust_overlay/crates/wf_nav/src/navmesh.rs": {

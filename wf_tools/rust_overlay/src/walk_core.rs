@@ -2368,20 +2368,21 @@ impl WalkEngine {
                     out.action = "Air Brake";
                 }
             } else if fresh_mpc.is_some_and(|p| matches!(p.first(), Some(crate::mpc::MpcAction::BrakeDoubleJump)))
-                && self.can_double_jump && speed > 10.0 && !inp.aiming
+                && self.can_double_jump && speed > 13.0 && out.goal_angle_deg.abs() > 60.0 && !inp.aiming
             {
                 out.do_brake_dj = true;
                 self.counters.double_jumps += 1;
                 self.can_double_jump = false;
                 self.double_at_ms = None;
                 out.action = "MPC Brake DJ";
-            } else if (fresh_mpc.is_some_and(|p| matches!(p.first(), Some(crate::mpc::MpcAction::MeleeSlam)))
-                || (down && !m_climb && end[1] < inp.player[1] - 3.0 && end_dxz < 6.5))
-                && inp.vel[1] < -1.0 && !wall_ahead_air && !inp.aiming && !m_climb
-                && inp.now_ms.saturating_sub(self.last_bj_ms) > 180
+            } else if down && !m_climb && end[1] < inp.player[1] - 4.5 && end_dxz < 4.5
+                && inp.vel[1] < -2.0 && !wall_ahead_air && !inp.aiming
+                && inp.now_ms.saturating_sub(self.last_bj_ms) > 250
+                && inp.now_ms.saturating_sub(self.last_melee_ms) > 1200
             {
-                // Быстрый спуск вниз слэмом ближнего боя вместо долгого падения.
+                // Быстрый спуск вниз слэмом ближнего боя только на крутом вертикальном дропе (> 4.5 м) и не чаще раза за прыжок.
                 out.do_slam = true;
+                self.last_melee_ms = inp.now_ms;
                 out.look_pt = [end[0], end[1] - 1.5, end[2]];
                 out.action = "Melee Slam";
             } else if want_double_jump && self.can_double_jump && !inp.aiming

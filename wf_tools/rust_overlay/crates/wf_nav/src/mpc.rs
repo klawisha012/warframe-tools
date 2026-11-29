@@ -559,16 +559,17 @@ fn candidate_actions(
         if st.can_double_jump {
             let vh = st.vel[0].hypot(st.vel[2]);
             let align = if vh > 2.0 { (st.vel[0] * dir[0] + st.vel[2] * dir[1]) / vh } else { 1.0 };
-            if vh > 10.0 && align < 0.72 {
+            // Тормоз обратным двойным прыжком — только при реальном перелёте крутого поворота (> 65°) на высокой скорости.
+            if vh > 13.0 && align < 0.42 && !climb_need {
                 out.push(MpcAction::BrakeDoubleJump);
             }
             if climb_need || st.vel[1] < 1.5 {
                 out.push(MpcAction::DoubleJump);
             }
         }
-        if !climb_need && st.vel[1] < -1.0 {
-            let end_y = req.route_pts[(st.seg + 1).min(req.route_pts.len() - 1)][1];
-            if end_y < st.pos[1] - 2.5 {
+        if !climb_need && st.vel[1] < -2.0 {
+            let end_p = req.route_pts[(st.seg + 1).min(req.route_pts.len() - 1)];
+            if end_p[1] < st.pos[1] - 4.0 && dxz(st.pos, end_p) < 4.5 {
                 out.push(MpcAction::MeleeSlam);
             }
         }

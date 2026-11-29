@@ -558,9 +558,9 @@
     "semantic_hash": ""
   },
   "wf_tools/rust_overlay/src/bin/wf_dev.rs": {
-    "mtime": 1795952844.5050874,
-    "seen": 1795952856.346657,
-    "ast_hash": "400cbf278c8eb6d3b61b6134cc1dab43",
+    "mtime": 1795972396.197213,
+    "seen": 1795972408.1181977,
+    "ast_hash": "ac39a184125318156b356c8d3cb0c5de",
     "semantic_hash": ""
   },
   "wf_tools/rust_overlay/src/bin/wf_sim.rs": {
@@ -888,9 +888,9 @@
     "semantic_hash": ""
   },
   "wf_tools/rust_overlay/crates/wf_nav/src/mpc.rs": {
-    "mtime": 1795972290.4151003,
-    "seen": 1795972294.9347925,
-    "ast_hash": "d309193a23f1ab12ac943307945d16bb",
+    "mtime": 1795972847.8936255,
+    "seen": 1795972859.476967,
+    "ast_hash": "6370c88d524d951c9f740f8c908f8924",
     "semantic_hash": ""
   },
   "wf_tools/rust_overlay/crates/wf_nav/src/navmesh.rs": {
@@ -924,9 +924,9 @@
     "semantic_hash": ""
   },
   "wf_tools/rust_overlay/src/recording.rs": {
-    "mtime": 1795972383.4960656,
-    "seen": 1795972394.794403,
-    "ast_hash": "3fd362cac67324724dc1141091953431",
+    "mtime": 1795972445.9096208,
+    "seen": 1795972450.0282917,
+    "ast_hash": "aa4335e4bda31f61602fb59006a5a980",
     "semantic_hash": ""
   },
   "wf_tools/rust_overlay/src/dev_api/hf_record.rs": {
