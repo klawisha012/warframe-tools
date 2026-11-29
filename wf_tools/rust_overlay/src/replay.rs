@@ -807,6 +807,72 @@ impl ReplayStore {
     }
 }
 
+/// Единые переключатели слоёв для 2D-карты и 3D-вьюпорта `wf-replay` (без дублирования между панелями).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SharedLayers {
+    pub navmesh: bool,
+    pub route: bool,
+    pub trail: bool,
+    pub deviation: bool,
+    pub portals: bool,
+    pub off_mesh: bool,
+    pub dynamic_obstacles: bool,
+    pub interactive_barriers: bool,
+    pub arc_probes: bool,
+    pub rollout_ghost: bool,
+}
+
+impl Default for SharedLayers {
+    fn default() -> Self {
+        Self {
+            navmesh: true,
+            route: true,
+            trail: true,
+            deviation: true,
+            portals: true,
+            off_mesh: true,
+            dynamic_obstacles: true,
+            interactive_barriers: true,
+            arc_probes: true,
+            rollout_ghost: true,
+        }
+    }
+}
+
+/// Возвращает ближайшую точку на полилинии `route.pts` к позиции `player` и горизонтальное (XZ) отклонение в метрах.
+pub fn nearest_point_on_route(player: [f32; 3], route: &RouteSnapshot) -> Option<([f32; 3], f32)> {
+    if route.pts.is_empty() {
+        return None;
+    }
+    if route.pts.len() == 1 {
+        let p = route.pts[0];
+        return Some((p, (player[0] - p[0]).hypot(player[2] - p[2])));
+    }
+    let mut best_pt = route.pts[0];
+    let mut best_d2 = f32::INFINITY;
+    for w in route.pts.windows(2) {
+        let a = w[0];
+        let b = w[1];
+        let dx = b[0] - a[0];
+        let dz = b[2] - a[2];
+        let len2 = dx * dx + dz * dz;
+        let t = if len2 > 1e-6 {
+            (((player[0] - a[0]) * dx + (player[2] - a[2]) * dz) / len2).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let cx = a[0] + dx * t;
+        let cy = a[1] + (b[1] - a[1]) * t;
+        let cz = a[2] + dz * t;
+        let d2 = (player[0] - cx).powi(2) + (player[2] - cz).powi(2);
+        if d2 < best_d2 {
+            best_d2 = d2;
+            best_pt = [cx, cy, cz];
+        }
+    }
+    Some((best_pt, best_d2.sqrt()))
+}
+
 pub struct ReplaySession {
     pub replay: LoadedReplay,
     pub cursor: usize,
@@ -1151,6 +1217,37 @@ mod tests {
         assert!(list[0].gate_passed);
         let loaded = ReplayStore::load_rollout(&list[0].path).unwrap();
         assert!((loaded.total_gameplay_s - 68.4).abs() < 1e-3);
+
+        // Проверяем очистку rollouts/ при ротации архива (unpinned удаляется вместе с rollouts/, pinned сохраняется).
+        let store = ReplayStore::new(&root);
+        write_meta(&run_dir, &ReplayMeta { id: "run_01".into(), started_ms: 1000, finalized: true, ..Default::default() }).unwrap();
+        let run2 = root.join("run_02");
+        fs::create_dir_all(&run2).unwrap();
+        write_meta(&run2, &ReplayMeta { id: "run_02".into(), started_ms: 2000, finalized: true, pinned: true, ..Default::default() }).unwrap();
+        ReplayStore::save_rollout(&run2, "keep", &r).unwrap();
+        assert_eq!(store.rotate(1, DEFAULT_MAX_BYTES).unwrap(), 1);
+        assert!(!saved.exists(), "pruned run rollout must be cleaned up");
+        assert_eq!(ReplayStore::list_rollouts(&run2).len(), 1);
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn nearest_point_on_route_projects_onto_segments() {
+        let route = RouteSnapshot {
+            pts: vec![[0.0, 0.0, 0.0], [10.0, 2.0, 0.0], [10.0, 2.0, 10.0]],
+            ..Default::default()
+        };
+        let (pt, dist) = nearest_point_on_route([5.0, 0.0, 3.0], &route).unwrap();
+        assert!((pt[0] - 5.0).abs() < 1e-4);
+        assert!((pt[1] - 1.0).abs() < 1e-4);
+        assert!((pt[2] - 0.0).abs() < 1e-4);
+        assert!((dist - 3.0).abs() < 1e-4);
+
+        let (pt2, dist2) = nearest_point_on_route([12.0, 2.0, 6.0], &route).unwrap();
+        assert!((pt2[0] - 10.0).abs() < 1e-4);
+        assert!((pt2[2] - 6.0).abs() < 1e-4);
+        assert!((dist2 - 2.0).abs() < 1e-4);
+
+        assert!(nearest_point_on_route([0.0, 0.0, 0.0], &RouteSnapshot::default()).is_none());
     }
 }

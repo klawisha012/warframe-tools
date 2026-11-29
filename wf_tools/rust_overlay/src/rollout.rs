@@ -66,14 +66,13 @@ fn polyline_length_m(pts: &[[f32; 3]]) -> f32 {
 
 fn count_route_wall_clips(pts: &[[f32; 3]], jumps: &[bool], geom: Option<&Geometry>) -> usize {
     let Some(g) = geom else { return 0 };
+    let cap = wf_nav::physx::Capsule { radius: 0.45, height: 1.75 };
     let mut clips = 0usize;
     for (i, w) in pts.windows(2).enumerate() {
         if jumps.get(i).copied().unwrap_or(false) {
             continue;
         }
-        let a = [w[0][0], w[0][1] + 1.0, w[0][2]];
-        let b = [w[1][0], w[1][1] + 1.0, w[1][2]];
-        if g.blocked(a, b) {
+        if g.capsule_sweep(w[0], w[1], cap).is_some() {
             clips += 1;
         }
     }
@@ -330,6 +329,55 @@ pub(crate) fn step_physics(
     next
 }
 
+struct SimContext<'a> {
+    nav: &'a Nav,
+    geom: Option<&'a Geometry>,
+    dyn_obs: &'a [crate::geometry::DynamicObstacle],
+    barriers: &'a [walk_core::InteractiveBarrier],
+    tp: TuneParams,
+    phys: PhysicsModel,
+    route_mode: RoutePlanMode,
+    tile_ref: &'a [([f32; 3], String)],
+}
+
+fn nearest_recorded_tile(tile_ref: &[([f32; 3], String)], pos: [f32; 3]) -> String {
+    tile_ref
+        .iter()
+        .min_by(|a, b| {
+            let da = (a.0[0] - pos[0]).hypot(a.0[2] - pos[2]);
+            let db = (b.0[0] - pos[0]).hypot(b.0[2] - pos[2]);
+            da.total_cmp(&db)
+        })
+        .map(|(_, id)| id.clone())
+        .unwrap_or_default()
+}
+
+fn resolve_leg_route(
+    nav: &Nav,
+    geom: Option<&Geometry>,
+    mode: RoutePlanMode,
+    start: [f32; 3],
+    goal: [f32; 3],
+    rec_pts: &[[f32; 3]],
+    rec_jumps: &[bool],
+) -> (Vec<[f32; 3]>, Vec<bool>, usize) {
+    if mode == RoutePlanMode::ReplanCurrent {
+        if let Some(res) = replan_route(nav, geom, start, goal) {
+            return res;
+        }
+    }
+    let clips = count_route_wall_clips(rec_pts, rec_jumps, geom);
+    (rec_pts.to_vec(), rec_jumps.to_vec(), clips)
+}
+
+struct MissionLeg<'a> {
+    start: [f32; 3],
+    goal: [f32; 3],
+    extracting: bool,
+    phase_name: &'a str,
+    rec_route: Option<&'a RouteSnapshot>,
+}
+
 struct LegParams<'a> {
     start_pos: [f32; 3],
     start_vel: [f32; 3],
@@ -360,21 +408,12 @@ struct LegOutcome {
     end_t_ms: u64,
 }
 
-#[allow(clippy::too_many_arguments)]
-fn simulate_leg(
-    nav: &Nav,
-    geom: Option<&Geometry>,
-    dyn_obs: &[crate::geometry::DynamicObstacle],
-    barriers: &[walk_core::InteractiveBarrier],
-    tp: TuneParams,
-    phys: PhysicsModel,
-    mut p: LegParams<'_>,
-) -> LegOutcome {
+fn simulate_leg(ctx: &SimContext<'_>, mut p: LegParams<'_>) -> LegOutcome {
     let mut eng = WalkEngine::new();
-    eng.physics = phys;
+    eng.physics = ctx.phys;
     let mut cam = CameraArbiter::default();
-    if let Some(gt) = nav.locate(p.stop) {
-        let ff = LocalFlowField::build(nav, gt, p.stop, None, 35.0, None, &[], 0.0);
+    if let Some(gt) = ctx.nav.locate(p.stop) {
+        let ff = LocalFlowField::build(ctx.nav, gt, p.stop, None, 35.0, None, &[], 0.0);
         eng.set_flow_field(Some(std::sync::Arc::new(ff)));
     }
 
@@ -401,15 +440,15 @@ fn simulate_leg(
 
     for tick in 0..max_ticks {
         let now_ms = tick * SIM_TICK_MS;
-        let ground_y = nav.ground(pos[0], pos[2], pos[1]);
+        let ground_y = ctx.nav.ground(pos[0], pos[2], pos[1]);
         if tick > 0 {
-            grounded = walk_core::is_grounded(geom, ground_y, pos, vel[1]);
+            grounded = walk_core::is_grounded(ctx.geom, ground_y, pos, vel[1]);
         }
-        if grounded && nav.locate(pos).is_some() {
+        if grounded && ctx.nav.locate(pos).is_some() {
             last_safe = pos;
         } else if pos[1] < last_safe[1] - 8.0
             && ground_y.is_none()
-            && geom.is_none_or(|g| g.raycast(pos, [pos[0], pos[1] - 60.0, pos[2]]).is_none())
+            && ctx.geom.is_none_or(|g| g.raycast(pos, [pos[0], pos[1] - 60.0, pos[2]]).is_none())
         {
             pos = last_safe;
             vel = [0.0; 3];
@@ -421,11 +460,11 @@ fn simulate_leg(
             vel,
             cam_forward: [yaw.sin(), yaw.cos()],
             grounded,
-            nav: Some(nav),
-            geom,
+            nav: Some(ctx.nav),
+            geom: ctx.geom,
             clearance: None,
-            dynamic_obstacles: dyn_obs,
-            interactive_barriers: barriers,
+            dynamic_obstacles: ctx.dyn_obs,
+            interactive_barriers: ctx.barriers,
             route_pts: &p.route_pts,
             route_jumps: &p.route_jumps,
             stop: p.stop,
@@ -437,29 +476,32 @@ fn simulate_leg(
             aligned_override: None,
             vitals: None,
             combat_hint: walk_core::CombatMovementHint::default(),
-            tp,
+            tp: ctx.tp,
         };
         let out = eng.tick(&inp);
 
-        let ban = out.forward_blocked.or(out.banned_link);
-        if let Some(ban_pt) = ban {
-            avoid_zones.push(ban_pt);
-            if avoid_zones.len() > 8 {
-                avoid_zones.remove(0);
+        // В режиме `RoutePlanMode::Recorded` маршрут жёстко зафиксирован (изолируем Movement Core).
+        if ctx.route_mode == RoutePlanMode::ReplanCurrent {
+            let ban = out.forward_blocked.or(out.banned_link);
+            if let Some(ban_pt) = ban {
+                avoid_zones.push(ban_pt);
+                if avoid_zones.len() > 8 {
+                    avoid_zones.remove(0);
+                }
             }
-        }
-        if ban.is_some() || out.replan {
-            if let (Some(st), Some(gt)) = (nav.locate_player(pos), nav.locate(p.stop)) {
-                let s = nav.search_avoiding_portal_ex(
-                    st, pos, &avoid_zones, 2.6, 250.0, None, None, None, Some((gt, p.stop)),
-                );
-                if let Some((_, end_tri)) = nav.cost(&s, gt, p.stop) {
-                    let raw = nav.path_raw(&s, end_tri, p.stop);
-                    let opt = nav.optimize_path_avoiding(&raw, geom, None, &avoid_zones, 2.6).0;
-                    if opt.pts.len() >= 2 {
-                        p.route_pts = opt.pts;
-                        p.route_jumps = opt.jumps;
-                        eng.reset_leg();
+            if ban.is_some() || out.replan {
+                if let (Some(st), Some(gt)) = (ctx.nav.locate_player(pos), ctx.nav.locate(p.stop)) {
+                    let s = ctx.nav.search_avoiding_portal_ex(
+                        st, pos, &avoid_zones, 2.6, 250.0, None, None, None, Some((gt, p.stop)),
+                    );
+                    if let Some((_, end_tri)) = ctx.nav.cost(&s, gt, p.stop) {
+                        let raw = ctx.nav.path_raw(&s, end_tri, p.stop);
+                        let opt = ctx.nav.optimize_path_avoiding(&raw, ctx.geom, None, &avoid_zones, 2.6).0;
+                        if opt.pts.len() >= 2 {
+                            p.route_pts = opt.pts;
+                            p.route_jumps = opt.jumps;
+                            eng.reset_leg();
+                        }
                     }
                 }
             }
@@ -489,6 +531,11 @@ fn simulate_leg(
             cur_stuck_ep_s = 0.0;
         }
 
+        let tile_id = if !p.tile_id.is_empty() {
+            p.tile_id.to_owned()
+        } else {
+            nearest_recorded_tile(ctx.tile_ref, pos)
+        };
         let global_t_ms = p.time_offset_ms + now_ms;
         end_t_ms = global_t_ms + SIM_TICK_MS;
         frames.push(DecisionFrame {
@@ -507,14 +554,14 @@ fn simulate_leg(
             keys: out.keys,
             action: out.action.to_owned(),
             phase: p.phase_name.to_owned(),
-            tile_id: p.tile_id.to_owned(),
+            tile_id,
             maneuver_phase: out.maneuver_phase.to_owned(),
             candidates: out.candidates.clone(),
             camera_owner: if out.critical_camera { "CriticalParkour".into() } else { "Navigation".into() },
             camera_reason: out.action.to_owned(),
             cam_vel: yaw_vel.abs(),
             cam_accel,
-            active_barrier: barriers.first().copied(),
+            active_barrier: ctx.barriers.first().copied(),
             arc_probes: out.arc_probes.clone(),
             stuck: out.deadend_attempts > 0 || out.backtracking,
             backtracking: out.backtracking,
@@ -539,7 +586,7 @@ fn simulate_leg(
         }
 
         let mut body = SimBody { pos, vel, roll_timer, yaw, grounded };
-        let next = step_physics(&mut body, &out, &phys, nav, geom, SIM_DT);
+        let next = step_physics(&mut body, &out, &ctx.phys, ctx.nav, ctx.geom, SIM_DT);
         dist_m += (next[0] - pos[0]).hypot(next[2] - pos[2]);
         pos = next;
         vel = body.vel;
@@ -606,15 +653,8 @@ pub fn run_counterfactual_rollout_ex(
         .or_else(|| rec_pts.last().copied())
         .unwrap_or(start_frame.player);
 
-    let (route_pts, route_jumps, clips) = if mode == RoutePlanMode::ReplanCurrent {
-        replan_route(&nav, geom.as_ref(), start_frame.player, stop).unwrap_or_else(|| {
-            let c = count_route_wall_clips(&rec_pts, &rec_jumps, geom.as_ref());
-            (rec_pts.clone(), rec_jumps.clone(), c)
-        })
-    } else {
-        let c = count_route_wall_clips(&rec_pts, &rec_jumps, geom.as_ref());
-        (rec_pts.clone(), rec_jumps.clone(), c)
-    };
+    let (route_pts, route_jumps, clips) =
+        resolve_leg_route(&nav, geom.as_ref(), mode, start_frame.player, stop, &rec_pts, &rec_jumps);
     let planned_route = RouteSnapshot {
         version: 0,
         generation: 1,
@@ -637,13 +677,18 @@ pub fn run_counterfactual_rollout_ex(
         &barrier_fallback[..]
     };
 
-    let leg = simulate_leg(
-        &nav,
-        geom.as_ref(),
+    let ctx = SimContext {
+        nav: &nav,
+        geom: geom.as_ref(),
         dyn_obs,
         barriers,
         tp,
         phys,
+        route_mode: mode,
+        tile_ref: &[],
+    };
+    let leg = simulate_leg(
+        &ctx,
         LegParams {
             start_pos: start_frame.player,
             start_vel: start_frame.vel,
@@ -714,6 +759,15 @@ pub fn run_mission_benchmark_rollout(
     let nav = Nav::from_snap(world.nav.clone());
     let geom = world.collision.clone().map(Geometry::from_snap_simulation);
 
+    // Прореженная таблица `(pos, tile_id)` из записи для атрибуции медленных тайлов в симуляции.
+    let tile_ref: Vec<([f32; 3], String)> = replay
+        .frames
+        .iter()
+        .step_by(8)
+        .filter(|f| !f.tile_id.is_empty())
+        .map(|f| (f.player, f.tile_id.clone()))
+        .collect();
+
     let capture_idx = replay
         .frames
         .iter()
@@ -724,7 +778,7 @@ pub fn run_mission_benchmark_rollout(
         .position(|f| f.phase.contains("эвакуац") || f.phase.contains("Эвакуац"));
 
     let mut overhead_s = 0.0f32;
-    let legs: Vec<([f32; 3], [f32; 3], bool, &str, Option<&RouteSnapshot>)> =
+    let legs: Vec<MissionLeg<'_>> =
         if let (Some(ci), Some(ei)) = (capture_idx, extract_start_idx) {
             if ci > 5 && ei > ci && ei + 5 < replay.frames.len() {
                 let kneel_ms = replay.frames[ei].t_ms.saturating_sub(replay.frames[ci].t_ms);
@@ -734,32 +788,57 @@ pub fn run_mission_benchmark_rollout(
                     .map(|w| w[1].t_ms.saturating_sub(w[0].t_ms))
                     .sum();
                 overhead_s = ((kneel_ms + aim_ms) as f32 / 1000.0).clamp(4.0, 18.0);
-                let start_pos = replay.frames[0].player;
-                let cap_pos = replay.frames[ci].player;
-                let ext_pos = replay.frames.last().unwrap().player;
-                let r1 = replay.routes.get(replay.frames[0].route_version as usize);
-                let r2 = replay.routes.get(replay.frames[ei].route_version as usize);
                 vec![
-                    (start_pos, cap_pos, false, "Захват: цель", r1),
-                    (cap_pos, ext_pos, true, "Захват: эвакуация", r2),
+                    MissionLeg {
+                        start: replay.frames[0].player,
+                        goal: replay.frames[ci].player,
+                        extracting: false,
+                        phase_name: "Захват: цель",
+                        rec_route: replay.routes.get(replay.frames[0].route_version as usize),
+                    },
+                    MissionLeg {
+                        start: replay.frames[ci].player,
+                        goal: replay.frames.last().unwrap().player,
+                        extracting: true,
+                        phase_name: "Захват: эвакуация",
+                        rec_route: replay.routes.get(replay.frames[ei].route_version as usize),
+                    },
                 ]
             } else {
-                let s = replay.frames[0].player;
-                let g = replay.frames.last().unwrap().player;
-                let r0 = replay.routes.get(replay.frames[0].route_version as usize);
-                vec![(s, g, true, replay.frames[0].phase.as_str(), r0)]
+                vec![MissionLeg {
+                    start: replay.frames[0].player,
+                    goal: replay.frames.last().unwrap().player,
+                    extracting: true,
+                    phase_name: replay.frames[0].phase.as_str(),
+                    rec_route: replay.routes.get(replay.frames[0].route_version as usize),
+                }]
             }
         } else {
-            let s = replay.frames[0].player;
-            let g = replay
+            let goal = replay
                 .routes
                 .first()
                 .and_then(|r| r.stop)
                 .or(world.stop)
                 .unwrap_or_else(|| replay.frames.last().unwrap().player);
-            let r0 = replay.routes.get(replay.frames[0].route_version as usize);
-            vec![(s, g, true, replay.frames[0].phase.as_str(), r0)]
+            vec![MissionLeg {
+                start: replay.frames[0].player,
+                goal,
+                extracting: true,
+                phase_name: replay.frames[0].phase.as_str(),
+                rec_route: replay.routes.get(replay.frames[0].route_version as usize),
+            }]
         };
+
+    let ctx = SimContext {
+        nav: &nav,
+        geom: geom.as_ref(),
+        dyn_obs: &world.dynamic_obstacles,
+        barriers: &world.interactive_barriers,
+        tp,
+        phys,
+        route_mode: mode,
+        tile_ref: &tile_ref,
+    };
 
     let mut all_frames = Vec::new();
     let mut planned_routes = Vec::new();
@@ -778,21 +857,15 @@ pub fn run_mission_benchmark_rollout(
     let base_ts = replay.frames[0].ts_ms;
     let world_ver = replay.worlds.len().saturating_sub(1) as u32;
 
-    for (leg_i, &(leg_start, leg_goal, extracting, phase_name, rec_route)) in legs.iter().enumerate() {
-        let rec_pts = rec_route.map(|r| r.pts.clone()).unwrap_or_else(|| vec![leg_start, leg_goal]);
-        let rec_jumps = rec_route.map(|r| r.jumps.clone()).unwrap_or_else(|| vec![false]);
+    for (leg_i, leg_spec) in legs.iter().enumerate() {
+        let rec_pts = leg_spec.rec_route.map(|r| r.pts.clone()).unwrap_or_else(|| vec![leg_spec.start, leg_spec.goal]);
+        let rec_jumps = leg_spec.rec_route.map(|r| r.jumps.clone()).unwrap_or_else(|| vec![false]);
         total_rec_len += polyline_length_m(&rec_pts);
         total_rec_jumps += rec_jumps.iter().filter(|&&j| j).count();
 
-        let (route_pts, route_jumps, leg_clips) = if mode == RoutePlanMode::ReplanCurrent {
-            replan_route(&nav, geom.as_ref(), leg_start, leg_goal).unwrap_or_else(|| {
-                let c = count_route_wall_clips(&rec_pts, &rec_jumps, geom.as_ref());
-                (rec_pts.clone(), rec_jumps.clone(), c)
-            })
-        } else {
-            let c = count_route_wall_clips(&rec_pts, &rec_jumps, geom.as_ref());
-            (rec_pts.clone(), rec_jumps.clone(), c)
-        };
+        let (route_pts, route_jumps, leg_clips) = resolve_leg_route(
+            &nav, geom.as_ref(), mode, leg_spec.start, leg_spec.goal, &rec_pts, &rec_jumps,
+        );
         total_clips += leg_clips;
         total_route_len += polyline_length_m(&route_pts);
         total_jumps += route_jumps.iter().filter(|&&j| j).count();
@@ -800,30 +873,25 @@ pub fn run_mission_benchmark_rollout(
             version: leg_i as u32,
             generation: (leg_i + 1) as u64,
             mode: mode.as_str().to_owned(),
-            rebuild_reason: format!("{}:{phase_name}", mode.as_str()),
+            rebuild_reason: format!("{}:{}", mode.as_str(), leg_spec.phase_name),
             committed_prefix_len: route_pts.len(),
             pts: route_pts.clone(),
             jumps: route_jumps.clone(),
-            stop: Some(leg_goal),
+            stop: Some(leg_spec.goal),
         });
 
-        let yaw0 = (leg_goal[0] - leg_start[0]).atan2(leg_goal[2] - leg_start[2]);
+        let yaw0 = (leg_spec.goal[0] - leg_spec.start[0]).atan2(leg_spec.goal[2] - leg_spec.start[2]);
         let outcome = simulate_leg(
-            &nav,
-            geom.as_ref(),
-            &world.dynamic_obstacles,
-            &world.interactive_barriers,
-            tp,
-            phys,
+            &ctx,
             LegParams {
-                start_pos: leg_start,
+                start_pos: leg_spec.start,
                 start_vel: [0.0; 3],
                 start_yaw: yaw0,
                 start_pitch: 0.0,
                 start_grounded: true,
-                stop: leg_goal,
-                extracting,
-                phase_name,
+                stop: leg_spec.goal,
+                extracting: leg_spec.extracting,
+                phase_name: leg_spec.phase_name,
                 tile_id: "",
                 world_version: world_ver,
                 route_version: leg_i as u32,
@@ -862,7 +930,7 @@ pub fn run_mission_benchmark_rollout(
         name: String::new(),
         route_mode: mode.as_str().to_owned(),
         start_frame_idx: 0,
-        start_t_ms: 0,
+        start_t_ms: replay.frames[0].t_ms,
         planned_routes,
         frames: all_frames,
         reached: all_reached,

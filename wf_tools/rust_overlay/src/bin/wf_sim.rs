@@ -368,11 +368,27 @@ fn main() {
                             if !r.gate_notes.is_empty() {
                                 println!("  gate notes: {}", r.gate_notes.join(", "));
                             }
+                            let mut phase_ms: std::collections::BTreeMap<&str, f32> = std::collections::BTreeMap::new();
+                            let mut tile_slow_s: std::collections::BTreeMap<&str, f32> = std::collections::BTreeMap::new();
                             let mut bj_rej: std::collections::BTreeMap<&str, usize> = std::collections::BTreeMap::new();
                             for f in &r.frames {
+                                *phase_ms.entry(f.phase.as_str()).or_default() += 0.02;
+                                if f.speed < 4.0 && !f.tile_id.is_empty() {
+                                    *tile_slow_s.entry(f.tile_id.as_str()).or_default() += 0.02;
+                                }
                                 if !f.bj_reject.is_empty() {
                                     *bj_rej.entry(f.bj_reject.as_str()).or_default() += 1;
                                 }
+                            }
+                            if !phase_ms.is_empty() {
+                                let ps: Vec<String> = phase_ms.into_iter().map(|(k, v)| format!("{k}={v:.1}с")).collect();
+                                println!("  phases: {}", ps.join(" · "));
+                            }
+                            let mut slow_tiles: Vec<(&str, f32)> = tile_slow_s.into_iter().collect();
+                            slow_tiles.sort_by(|a, b| b.1.total_cmp(&a.1));
+                            if !slow_tiles.is_empty() {
+                                let ts: Vec<String> = slow_tiles.into_iter().take(4).map(|(k, v)| format!("{}…={v:.1}с", &k[..k.len().min(8)])).collect();
+                                println!("  slow_tiles: {}", ts.join(" · "));
                             }
                             let mut top_rej: Vec<(&str, usize)> = bj_rej.into_iter().collect();
                             top_rej.sort_by(|a, b| b.1.cmp(&a.1));
@@ -1275,5 +1291,76 @@ mod tests {
         assert!(!ok_clip && notes_clip.iter().any(|n| n.contains("wall_clips")));
         let (ok_cam, notes_cam) = rollout::check_optimization_gate(0, 92.0, true, 1.0);
         assert!(!ok_cam && notes_cam.iter().any(|n| n.contains("cam_accel_max")));
+
+        // Синтетический двухфазный Run Replay: Start (z=1) -> Capture (z=14) -> Extraction (z=26)
+        let nav = Nav::build(&[crate::nav::RawMesh {
+            verts: vec![
+                [-4.0, 0.0, 0.0], [4.0, 0.0, 0.0], [4.0, 0.0, 30.0], [-4.0, 0.0, 30.0],
+            ],
+            edges: vec![
+                [0, 1, 0, 0xFFFF], [1, 2, 0, 0xFFFF], [2, 0, 0, 1],
+                [2, 3, 1, 0xFFFF], [3, 0, 1, 0xFFFF],
+            ],
+        }]);
+        let world = SceneDump {
+            name: "two_phase".into(),
+            tile_id: Some("tile_main".into()),
+            incident_kind: None,
+            ts_ms: 5000,
+            player: [0.0, 0.0, 1.0],
+            matrix: [0.0; 16],
+            phase: "Захват: цель".into(),
+            nav: nav.export_snap(),
+            collision: None,
+            view: None,
+            route_pts: vec![[0.0, 0.0, 1.0], [0.0, 0.0, 14.0]],
+            route_jumps: vec![false],
+            stop: Some([0.0, 0.0, 14.0]),
+            trace_samples: vec![],
+            dynamic_obstacles: vec![],
+            interactive_barriers: vec![],
+        };
+        let mut frames = Vec::new();
+        for i in 0..8u32 {
+            frames.push(replay::DecisionFrame {
+                idx: i, t_ms: 200 + i * 200, ts_ms: 5000 + i as u64 * 200, route_version: 0,
+                player: [0.0, 0.0, 1.0 + i as f32 * 1.6], phase: "Захват: цель".into(), tile_id: "t_cap".into(),
+                ..Default::default()
+            });
+        }
+        for i in 0..4u32 {
+            frames.push(replay::DecisionFrame {
+                idx: 8 + i, t_ms: 1800 + i * 1500, ts_ms: 6800 + i as u64 * 1500, route_version: 0,
+                player: [0.0, 0.0, 14.0], phase: "Захват: захватить [X]".into(), action: "Захват [X]".into(), tile_id: "t_cap".into(),
+                ..Default::default()
+            });
+        }
+        for i in 0..8u32 {
+            frames.push(replay::DecisionFrame {
+                idx: 12 + i, t_ms: 7800 + i * 200, ts_ms: 12800 + i as u64 * 200, route_version: 1,
+                player: [0.0, 0.0, 14.0 + i as f32 * 1.7], phase: "Захват: эвакуация".into(), tile_id: "t_ext".into(),
+                ..Default::default()
+            });
+        }
+        let loaded = replay::LoadedReplay {
+            meta: replay::ReplayMeta { id: "synth_ukko".into(), duration_s: 9.2, finalized: true, ..Default::default() },
+            path: PathBuf::new(),
+            is_legacy_scene: false,
+            worlds: vec![world],
+            routes: vec![
+                replay::RouteSnapshot { version: 0, pts: vec![[0.0, 0.0, 1.0], [0.0, 0.0, 14.0]], jumps: vec![false], stop: Some([0.0, 0.0, 14.0]), ..Default::default() },
+                replay::RouteSnapshot { version: 1, pts: vec![[0.0, 0.0, 14.0], [0.0, 0.0, 26.0]], jumps: vec![false], stop: Some([0.0, 0.0, 26.0]), ..Default::default() },
+            ],
+            frames,
+            events: vec![],
+        };
+        let r_replan = rollout::run_mission_benchmark_rollout(&loaded, rollout::RoutePlanMode::ReplanCurrent, TuneParams::default(), PhysicsModel::default()).unwrap();
+        let r_rec = rollout::run_mission_benchmark_rollout(&loaded, rollout::RoutePlanMode::Recorded, TuneParams::default(), PhysicsModel::default()).unwrap();
+        assert_eq!(r_replan.planned_routes.len(), 2);
+        assert_eq!(r_rec.planned_routes.len(), 2);
+        assert_eq!(r_replan.start_t_ms, 200, "start_t_ms must match replay frame 0");
+        assert!(r_replan.overhead_s >= 4.0);
+        assert!(r_replan.reached && r_rec.reached);
+        assert!(r_replan.gate_passed);
     }
 }

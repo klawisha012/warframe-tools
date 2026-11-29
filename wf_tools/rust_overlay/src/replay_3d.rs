@@ -4,10 +4,14 @@
 #![allow(dead_code)]
 
 use crate::geometry::DynamicObstacleKind;
-use crate::replay::{ArcProbe, CounterfactualRollout, DecisionFrame, ReplaySession, RouteSnapshot};
+use crate::replay::{
+    nearest_point_on_route, ArcProbe, CounterfactualRollout, DecisionFrame, ReplaySession,
+    RouteSnapshot, SharedLayers,
+};
+use crate::replay_2d::deviation_color;
 use crate::scene::SceneDump;
 use crate::walk_core::{InteractiveBarrier, InteractiveBarrierKind};
-use eframe::egui::{self, Color32, Key, PointerButton, Sense, Vec2};
+use eframe::egui::{self, Align2, Color32, FontId, Key, PointerButton, Pos2, Rect, Sense, Stroke, StrokeKind, Vec2};
 use eframe::glow::{self, HasContext};
 use std::sync::{Arc, Mutex};
 
@@ -28,34 +32,9 @@ pub enum CameraMode {
     FirstPerson,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct LayerToggles3D {
-    pub collision: CollisionDisplay,
-    pub navmesh: bool,
-    pub route: bool,
-    pub dynamic_obstacles: bool,
-    pub interactive_barriers: bool,
-    pub arc_probes: bool,
-    pub rollout_ghost: bool,
-}
-
-impl Default for LayerToggles3D {
-    fn default() -> Self {
-        Self {
-            collision: CollisionDisplay::Shaded,
-            navmesh: true,
-            route: true,
-            dynamic_obstacles: true,
-            interactive_barriers: true,
-            arc_probes: true,
-            rollout_ghost: true,
-        }
-    }
-}
-
 pub struct Viewport3DState {
     pub camera_mode: CameraMode,
-    pub layers: LayerToggles3D,
+    pub collision: CollisionDisplay,
     pub free_pos: [f32; 3],
     pub free_yaw: f32,
     pub free_pitch: f32,
@@ -76,7 +55,7 @@ impl Default for Viewport3DState {
     fn default() -> Self {
         Self {
             camera_mode: CameraMode::Follow,
-            layers: LayerToggles3D::default(),
+            collision: CollisionDisplay::Shaded,
             free_pos: [0.0, 4.0, -8.0],
             free_yaw: 0.0,
             free_pitch: -0.35,
@@ -308,15 +287,24 @@ pub fn build_collision_buffers(
     shaded_out: &mut Vec<f32>,
     wire_out: &mut Vec<f32>,
 ) {
-    let light_dir = norm3([0.35, 0.85, 0.40]);
+    let key_light = norm3([0.42, 0.82, 0.38]);
+    let rim_light = norm3([-0.55, 0.35, -0.75]);
     shaded_out.reserve(tris.len() * 3 * VERT_STRIDE_FLOATS);
     wire_out.reserve(tris.len() * 6 * VERT_STRIDE_FLOATS);
-    let wire_col = [0.52, 0.60, 0.70, 0.55];
+    let wire_col = [0.48, 0.58, 0.72, 0.50];
     for t in tris {
         let n = norm3(cross3(sub3(t[1], t[0]), sub3(t[2], t[0])));
-        let ndl = dot3(n, light_dir).abs();
-        let shade = 0.34 + 0.66 * ndl;
-        let col = [0.40 * shade, 0.44 * shade, 0.50 * shade, 0.92];
+        let ndl = dot3(n, key_light).abs();
+        let rim = dot3(n, rim_light).abs();
+        let up = n[1].abs();
+        // Разделяем тон горизонтальных поверхностей (пол/потолок) и вертикальных стен.
+        let shade = (0.28 + 0.56 * ndl + 0.16 * rim).min(1.0);
+        let base = if up > 0.65 {
+            [0.34, 0.40, 0.48]
+        } else {
+            [0.44, 0.47, 0.54]
+        };
+        let col = [base[0] * shade, base[1] * shade, base[2] * shade, 0.94];
         push_tri(shaded_out, t[0], t[1], t[2], col);
         push_line(wire_out, t[0], t[1], wire_col);
         push_line(wire_out, t[1], t[2], wire_col);
@@ -386,42 +374,89 @@ pub fn append_player_geometry(lines: &mut Vec<f32>, frame: &DecisionFrame) {
     push_line(lines, eye, look_end, [0.30, 0.95, 1.0, 1.0]);
 }
 
+/// Строит объёмный треугольный сегмент-ленту (ribbon) шириной `2 * half_width` между точками `a` и `b`.
+/// Для вырожденных сегментов (< 1e-4 м) ничего не добавляет.
+pub fn append_ribbon_segment(
+    tris: &mut Vec<f32>,
+    a: [f32; 3],
+    b: [f32; 3],
+    half_width: f32,
+    col: [f32; 4],
+    with_fin: bool,
+) {
+    let delta = sub3(b, a);
+    let len = dot3(delta, delta).sqrt();
+    if !len.is_finite() || len < 1e-4 || half_width <= 0.0 {
+        return;
+    }
+    let dir = scale3(delta, 1.0 / len);
+    let mut side = cross3(dir, [0.0, 1.0, 0.0]);
+    if dot3(side, side) < 1e-6 {
+        side = [1.0, 0.0, 0.0];
+    } else {
+        side = norm3(side);
+    }
+    let s = scale3(side, half_width);
+    let a0 = sub3(a, s);
+    let a1 = add3(a, s);
+    let b0 = sub3(b, s);
+    let b1 = add3(b, s);
+    push_tri(tris, a0, a1, b1, col);
+    push_tri(tris, a0, b1, b0, col);
+
+    if with_fin {
+        let up = [0.0, half_width * 0.55, 0.0];
+        let fin_col = [col[0], col[1], col[2], col[3] * 0.72];
+        let au = add3(a, up);
+        let bu = add3(b, up);
+        push_tri(tris, a, au, bu, fin_col);
+        push_tri(tris, a, bu, b, fin_col);
+    }
+}
+
 pub fn append_route_geometry(
+    tris: &mut Vec<f32>,
     lines: &mut Vec<f32>,
     route: Option<&RouteSnapshot>,
-    portals: &[[f32; 3]],
-    trail_frames: &[DecisionFrame],
 ) {
-    if let Some(route) = route {
-        for (i, w) in route.pts.windows(2).enumerate() {
-            let a = [w[0][0], w[0][1] + 0.15, w[0][2]];
-            let b = [w[1][0], w[1][1] + 0.15, w[1][2]];
-            let is_jump = route.jumps.get(i).copied().unwrap_or(false);
-            if is_jump {
-                let col = [1.0, 0.45, 0.15, 1.0];
-                let steps = 4usize;
-                let mut prev = a;
-                for s in 1..=steps {
-                    let t = s as f32 / steps as f32;
-                    let arc_y = 4.0 * t * (1.0 - t) * 0.9;
-                    let cur = [
-                        a[0] + (b[0] - a[0]) * t,
-                        a[1] + (b[1] - a[1]) * t + arc_y,
-                        a[2] + (b[2] - a[2]) * t,
-                    ];
-                    push_line(lines, prev, cur, col);
-                    prev = cur;
-                }
-            } else {
-                push_line(lines, a, b, [0.28, 0.92, 0.48, 1.0]);
+    let Some(route) = route else {
+        return;
+    };
+    let committed_col = [0.22, 0.92, 0.50, 0.88];
+    let dynamic_col = [0.98, 0.70, 0.22, 0.85];
+    let jump_col = [1.0, 0.42, 0.16, 0.92];
+    for (i, w) in route.pts.windows(2).enumerate() {
+        let a = [w[0][0], w[0][1] + 0.17, w[0][2]];
+        let b = [w[1][0], w[1][1] + 0.17, w[1][2]];
+        let is_jump = route.jumps.get(i).copied().unwrap_or(false);
+        if is_jump {
+            let steps = 6usize;
+            let mut prev = a;
+            for s in 1..=steps {
+                let t = s as f32 / steps as f32;
+                let arc_y = 4.0 * t * (1.0 - t) * 0.9;
+                let cur = [
+                    a[0] + (b[0] - a[0]) * t,
+                    a[1] + (b[1] - a[1]) * t + arc_y,
+                    a[2] + (b[2] - a[2]) * t,
+                ];
+                append_ribbon_segment(tris, prev, cur, 0.13, jump_col, true);
+                push_line(lines, prev, cur, [1.0, 0.78, 0.45, 0.95]);
+                prev = cur;
             }
-        }
-        if let Some(stop) = route.stop {
-            append_cross(lines, [stop[0], stop[1] + 0.5, stop[2]], 0.55, [1.0, 0.85, 0.20, 1.0]);
+        } else {
+            let is_committed = i + 1 < route.committed_prefix_len;
+            let col = if is_committed { committed_col } else { dynamic_col };
+            append_ribbon_segment(tris, a, b, 0.13, col, false);
+            push_line(lines, a, b, [col[0], col[1], col[2], 1.0]);
         }
     }
+    if let Some(stop) = route.stop {
+        append_cross(lines, [stop[0], stop[1] + 0.5, stop[2]], 0.55, [1.0, 0.85, 0.20, 1.0]);
+    }
+}
 
-    // Traversal Portals
+pub fn append_portals_geometry(lines: &mut Vec<f32>, portals: &[[f32; 3]]) {
     let portal_col = [0.78, 0.45, 1.0, 0.95];
     for &p in portals {
         let bot = [p[0], p[1] + 0.1, p[2]];
@@ -430,16 +465,50 @@ pub fn append_route_geometry(
         push_line(lines, bot, top, portal_col);
         append_cross(lines, mid, 0.45, portal_col);
     }
+}
 
-    // Recorded trajectory trail
-    if trail_frames.len() >= 2 {
-        let trail_col = [0.95, 0.78, 0.30, 0.75];
-        for w in trail_frames.windows(2) {
-            let a = [w[0].player[0], w[0].player[1] + 0.10, w[0].player[2]];
-            let b = [w[1].player[0], w[1].player[1] + 0.10, w[1].player[2]];
-            push_line(lines, a, b, trail_col);
+pub fn append_trail_geometry(
+    tris: &mut Vec<f32>,
+    lines: &mut Vec<f32>,
+    trail_frames: &[DecisionFrame],
+    active_route_version: u32,
+) {
+    if trail_frames.len() < 2 {
+        return;
+    }
+    let active_col = [1.0, 0.82, 0.28, 0.88];
+    let old_col = [0.80, 0.65, 0.30, 0.40];
+    for w in trail_frames.windows(2) {
+        let a = [w[0].player[0], w[0].player[1] + 0.09, w[0].player[2]];
+        let b = [w[1].player[0], w[1].player[1] + 0.09, w[1].player[2]];
+        let is_active = w[1].route_version == active_route_version;
+        let col = if is_active { active_col } else { old_col };
+        append_ribbon_segment(tris, a, b, if is_active { 0.085 } else { 0.055 }, col, false);
+        if is_active {
+            push_line(lines, a, b, [1.0, 0.92, 0.55, 0.85]);
         }
     }
+}
+
+pub fn append_deviation_geometry(
+    tris: &mut Vec<f32>,
+    lines: &mut Vec<f32>,
+    player: [f32; 3],
+    nearest: [f32; 3],
+    dist_m: f32,
+) {
+    let c32 = deviation_color(dist_m);
+    let col = [
+        c32.r() as f32 / 255.0,
+        c32.g() as f32 / 255.0,
+        c32.b() as f32 / 255.0,
+        0.95,
+    ];
+    let a = [player[0], player[1] + 0.26, player[2]];
+    let b = [nearest[0], nearest[1] + 0.26, nearest[2]];
+    append_ribbon_segment(tris, a, b, 0.05, [col[0], col[1], col[2], 0.72], false);
+    push_line(lines, a, b, col);
+    append_cross(lines, b, 0.28, col);
 }
 
 fn append_cross(lines: &mut Vec<f32>, p: [f32; 3], r: f32, col: [f32; 4]) {
@@ -543,6 +612,7 @@ pub fn append_arc_probes(lines: &mut Vec<f32>, probes: &[ArcProbe]) {
 }
 
 pub fn append_rollout_ghost(
+    tris: &mut Vec<f32>,
     lines: &mut Vec<f32>,
     rollout: Option<&CounterfactualRollout>,
     ghost_frame: Option<&DecisionFrame>,
@@ -550,20 +620,24 @@ pub fn append_rollout_ghost(
     let Some(r) = rollout else {
         return;
     };
-    // Перестроенные маршруты симуляции (ярко-голубые, чуть выше записанного маршрута)
-    let sim_route_col = [0.15, 0.92, 1.0, 0.92];
+    // Перестроенные маршруты симуляции (ярко-голубая лента чуть выше записанного маршрута)
+    let sim_route_ribbon = [0.15, 0.90, 1.0, 0.72];
+    let sim_route_line = [0.25, 0.95, 1.0, 0.95];
     for pr in &r.planned_routes {
         for w in pr.pts.windows(2) {
             let a = [w[0][0], w[0][1] + 0.34, w[0][2]];
             let b = [w[1][0], w[1][1] + 0.34, w[1][2]];
-            push_line(lines, a, b, sim_route_col);
+            append_ribbon_segment(tris, a, b, 0.09, sim_route_ribbon, false);
+            push_line(lines, a, b, sim_route_line);
         }
     }
-    let ghost_col = [0.95, 0.35, 0.90, 0.90];
+    let ghost_ribbon = [0.92, 0.36, 0.92, 0.78];
+    let ghost_line = [0.98, 0.55, 0.98, 0.95];
     for w in r.frames.windows(2) {
         let a = [w[0].player[0], w[0].player[1] + 0.22, w[0].player[2]];
         let b = [w[1].player[0], w[1].player[1] + 0.22, w[1].player[2]];
-        push_line(lines, a, b, ghost_col);
+        append_ribbon_segment(tris, a, b, 0.085, ghost_ribbon, false);
+        push_line(lines, a, b, ghost_line);
     }
     if let Some(gf) = ghost_frame {
         append_capsule_wireframe(lines, gf.player, 0.38, 1.80, [0.95, 0.45, 0.95, 0.95]);
@@ -747,15 +821,77 @@ impl GlRenderer {
 // Public egui panel entry point
 // ---------------------------------------------------------------------------
 
-pub fn draw_3d_viewport(ui: &mut egui::Ui, state: &mut Viewport3DState, session: &ReplaySession) {
-    // Compact top control bar
+fn draw_3d_hud_overlay(
+    painter: &egui::Painter,
+    rect: Rect,
+    camera_mode: CameraMode,
+    frame: &DecisionFrame,
+    dev_m: Option<f32>,
+) {
+    let bg = Color32::from_rgba_unmultiplied(13, 17, 24, 195);
+    let border = Stroke::new(1.0_f32, Color32::from_rgb(44, 54, 72));
+    let mono = FontId::monospace(11.5);
+    let font = FontId::proportional(11.0);
+
+    // Верхняя левая плашка: отклонение + скорость + действие
+    let dev_text = dev_m.map_or_else(|| "Откл.: —".to_owned(), |d| format!("Откл.: {d:.2} м"));
+    let hud_text = format!("{}  |  {:.1} м/с  |  {}", dev_text, frame.speed, frame.action);
+    let hud_w = (hud_text.chars().count() as f32 * 7.2 + 20.0).clamp(180.0, rect.width() - 20.0);
+    let hud_rect = Rect::from_min_size(rect.min + Vec2::new(10.0, 10.0), Vec2::new(hud_w, 24.0));
+    let accent = dev_m.map_or(Color32::from_rgb(160, 178, 200), deviation_color);
+    painter.rect_filled(hud_rect, 5.0, bg);
+    painter.rect_stroke(
+        hud_rect,
+        5.0,
+        Stroke::new(1.0_f32, accent.gamma_multiply(0.65)),
+        StrokeKind::Inside,
+    );
+    painter.text(
+        Pos2::new(hud_rect.left() + 10.0, hud_rect.center().y),
+        Align2::LEFT_CENTER,
+        hud_text,
+        mono,
+        accent,
+    );
+
+    // Нижняя левая подсказка по управлению камерой
+    let hint = match camera_mode {
+        CameraMode::Follow => "ПКМ: вращение вокруг бота · Колесо: зум",
+        CameraMode::FreeFly => "ПКМ: обзор · WASD/QE: полёт · Shift: быстрее",
+        CameraMode::FirstPerson => "Камера от 1-го лица (взгляд бота)",
+    };
+    let hint_w = (hint.chars().count() as f32 * 6.4 + 18.0).min(rect.width() - 20.0);
+    let hint_rect = Rect::from_min_size(
+        Pos2::new(rect.left() + 10.0, rect.bottom() - 30.0),
+        Vec2::new(hint_w, 20.0),
+    );
+    painter.rect_filled(hint_rect, 5.0, bg);
+    painter.rect_stroke(hint_rect, 5.0, border, StrokeKind::Inside);
+    painter.text(
+        Pos2::new(hint_rect.left() + 9.0, hint_rect.center().y),
+        Align2::LEFT_CENTER,
+        hint,
+        font,
+        Color32::from_rgb(185, 198, 218),
+    );
+}
+
+pub fn draw_3d_viewport(
+    ui: &mut egui::Ui,
+    state: &mut Viewport3DState,
+    layers: &SharedLayers,
+    session: &ReplaySession,
+) {
+    // Только специфичные для 3D настройки (без дублирования общих слоёв)
     ui.horizontal_wrapped(|ui| {
-        ui.strong("3D Viewport");
+        ui.spacing_mut().item_spacing.x = 6.0;
+        ui.strong("3D-вид");
         ui.separator();
+        ui.weak("Камера:");
         for (mode, label) in [
-            (CameraMode::Follow, "Follow"),
-            (CameraMode::FreeFly, "FreeFly"),
-            (CameraMode::FirstPerson, "1st Person"),
+            (CameraMode::Follow, "За ботом"),
+            (CameraMode::FreeFly, "Свободная"),
+            (CameraMode::FirstPerson, "От 1-го лица"),
         ] {
             if ui.selectable_label(state.camera_mode == mode, label).clicked() {
                 if mode == CameraMode::FreeFly && !state.free_initialized {
@@ -771,23 +907,16 @@ pub fn draw_3d_viewport(ui: &mut egui::Ui, state: &mut Viewport3DState, session:
             }
         }
         ui.separator();
-        ui.label("Col:");
+        ui.weak("Стены:");
         for (disp, label) in [
-            (CollisionDisplay::Shaded, "Shaded"),
-            (CollisionDisplay::Wireframe, "Wire"),
-            (CollisionDisplay::Off, "Off"),
+            (CollisionDisplay::Shaded, "Заливка"),
+            (CollisionDisplay::Wireframe, "Каркас"),
+            (CollisionDisplay::Off, "Скрыть"),
         ] {
-            if ui.selectable_label(state.layers.collision == disp, label).clicked() {
-                state.layers.collision = disp;
+            if ui.selectable_label(state.collision == disp, label).clicked() {
+                state.collision = disp;
             }
         }
-        ui.separator();
-        ui.checkbox(&mut state.layers.navmesh, "NavMesh");
-        ui.checkbox(&mut state.layers.route, "Route");
-        ui.checkbox(&mut state.layers.dynamic_obstacles, "DynObs");
-        ui.checkbox(&mut state.layers.interactive_barriers, "Barriers");
-        ui.checkbox(&mut state.layers.arc_probes, "Arcs");
-        ui.checkbox(&mut state.layers.rollout_ghost, "Rollout");
     });
 
     let avail = ui.available_size();
@@ -795,7 +924,7 @@ pub fn draw_3d_viewport(ui: &mut egui::Ui, state: &mut Viewport3DState, session:
         Vec2::new(avail.x.max(120.0), avail.y.max(120.0)),
         Sense::click_and_drag(),
     );
-    ui.painter().rect_filled(rect, 2.0, Color32::from_rgb(13, 17, 23));
+    ui.painter().rect_filled(rect, 6.0, Color32::from_rgb(13, 17, 23));
 
     let Some(frame) = session.current_frame() else {
         return;
@@ -816,39 +945,54 @@ pub fn draw_3d_viewport(ui: &mut egui::Ui, state: &mut Viewport3DState, session:
     let mut tris_alpha = Vec::new();
     let mut lines = Vec::new();
 
-    match state.layers.collision {
+    match state.collision {
         CollisionDisplay::Shaded => tris_opaque.extend_from_slice(&state.cached_col_tris),
         CollisionDisplay::Wireframe => lines.extend_from_slice(&state.cached_col_wire),
         CollisionDisplay::Off => {}
     }
-    if state.layers.navmesh {
+    if layers.navmesh {
         tris_alpha.extend_from_slice(&state.cached_nav_tris);
         lines.extend_from_slice(&state.cached_nav_wire);
     }
 
     append_player_geometry(&mut lines, frame);
 
-    if state.layers.route {
+    let current_route = session.current_route();
+    let deviation = current_route.and_then(|r| nearest_point_on_route(frame.player, r));
+
+    if layers.route {
+        append_route_geometry(&mut tris_alpha, &mut lines, current_route);
+    }
+    if layers.portals {
+        append_portals_geometry(&mut lines, &state.cached_portals);
+    }
+    if layers.trail {
         let trail_end = (session.cursor + 1).min(session.replay.frames.len());
-        append_route_geometry(
+        append_trail_geometry(
+            &mut tris_alpha,
             &mut lines,
-            session.current_route(),
-            &state.cached_portals,
             &session.replay.frames[..trail_end],
+            frame.route_version,
         );
     }
-    if state.layers.dynamic_obstacles {
+    if layers.deviation {
+        if let Some((nearest, dist_m)) = deviation {
+            append_deviation_geometry(&mut tris_alpha, &mut lines, frame.player, nearest, dist_m);
+        }
+    }
+    if layers.dynamic_obstacles {
         append_dynamic_obstacles(&mut tris_alpha, &mut lines, frame);
     }
-    if state.layers.interactive_barriers {
+    if layers.interactive_barriers {
         let wb = world.map_or(&[][..], |w| w.interactive_barriers.as_slice());
         append_interactive_barriers(&mut lines, wb, frame.active_barrier);
     }
-    if state.layers.arc_probes {
+    if layers.arc_probes {
         append_arc_probes(&mut lines, &frame.arc_probes);
     }
-    if state.layers.rollout_ghost {
+    if layers.rollout_ghost {
         append_rollout_ghost(
+            &mut tris_alpha,
             &mut lines,
             session.rollout.as_ref(),
             session.rollout_frame_at_cursor(),
@@ -877,7 +1021,15 @@ pub fn draw_3d_viewport(ui: &mut egui::Ui, state: &mut Viewport3DState, session:
             }
         })),
     };
-    ui.painter().add(cb);
+    let painter = ui.painter_at(rect);
+    painter.add(cb);
+    painter.rect_stroke(
+        rect,
+        6.0,
+        Stroke::new(1.0_f32, Color32::from_rgb(38, 46, 62)),
+        StrokeKind::Inside,
+    );
+    draw_3d_hud_overlay(&painter, rect, state.camera_mode, frame, deviation.map(|(_, d)| d));
 }
 
 fn handle_camera_input(
@@ -1075,12 +1227,42 @@ mod tests {
         let mut dyn_tris = Vec::new();
         let mut lines = Vec::new();
         append_player_geometry(&mut lines, &frame);
-        append_route_geometry(&mut lines, Some(&route), &[[5.0, 0.0, 0.0]], &[frame.clone()]);
+        append_route_geometry(&mut dyn_tris, &mut lines, Some(&route));
+        append_portals_geometry(&mut lines, &[[5.0, 0.0, 0.0]]);
+        append_trail_geometry(&mut dyn_tris, &mut lines, &[frame.clone(), frame.clone()], 0);
+        append_deviation_geometry(&mut dyn_tris, &mut lines, frame.player, [2.0, 0.0, 1.0], 1.0);
         append_dynamic_obstacles(&mut dyn_tris, &mut lines, &frame);
         append_arc_probes(&mut lines, &frame.arc_probes);
+        let before_rollout = lines.len();
+        let rollout = CounterfactualRollout {
+            planned_routes: vec![route.clone()],
+            frames: vec![frame.clone(), frame.clone()],
+            ..Default::default()
+        };
+        append_rollout_ghost(&mut dyn_tris, &mut lines, Some(&rollout), Some(&frame));
+        assert!(lines.len() > before_rollout, "rollout planned_routes and ghost must emit lines");
 
         assert!(!lines.is_empty());
         assert_eq!(lines.len() % (2 * VERT_STRIDE_FLOATS), 0);
         assert_eq!(dyn_tris.len() % (3 * VERT_STRIDE_FLOATS), 0);
+    }
+
+    #[test]
+    fn ribbon_builder_handles_normal_vertical_and_degenerate_segments() {
+        let mut tris = Vec::new();
+        // Вырожденный сегмент — ничего не добавляет
+        append_ribbon_segment(&mut tris, [1.0, 2.0, 3.0], [1.0, 2.0, 3.0], 0.15, [1.0; 4], true);
+        assert!(tris.is_empty());
+
+        // Обычный горизонтальный сегмент (2 треугольника = 6 вершин)
+        append_ribbon_segment(&mut tris, [0.0, 0.0, 0.0], [5.0, 0.0, 0.0], 0.15, [0.2, 0.9, 0.4, 0.9], false);
+        assert_eq!(tris.len(), 6 * VERT_STRIDE_FLOATS);
+        assert!(tris.iter().all(|v| v.is_finite()));
+
+        // Вертикальный сегмент с гребнем (4 треугольника = 12 вершин)
+        tris.clear();
+        append_ribbon_segment(&mut tris, [0.0, 0.0, 0.0], [0.0, 4.0, 0.0], 0.15, [1.0, 0.4, 0.2, 0.9], true);
+        assert_eq!(tris.len(), 12 * VERT_STRIDE_FLOATS);
+        assert!(tris.iter().all(|v| v.is_finite()));
     }
 }
