@@ -50,7 +50,7 @@ impl Default for TuneParams {
         Self {
             lookahead_min: 2.5,
             lookahead_max: 8.6,
-            bj_min: 8.0,
+            bj_min: 6.0,
             bj_double: 15.0,
             bj_roll: 4.0,
             roll_min: 4.5,
@@ -71,7 +71,7 @@ impl Default for TuneParams {
             muzzle_clear_m: 4.5,
             route_lock_drift: 8.0,
             route_lock_off_path: 9.0,
-            cam_omega: 21.0,
+            cam_omega: 26.0,
             cam_max_vel: 14.5,
             cam_max_accel: 68.0,
             cam_px_per_rad: 420.0,

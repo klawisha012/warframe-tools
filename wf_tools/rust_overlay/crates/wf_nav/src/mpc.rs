@@ -207,7 +207,11 @@ fn route_dir_and_rem(
     let (s, t, rem) = segment_geom(pts, jumps, pos, Some(min_tail_hint + 3.0), geom);
     let end = pts[(s + 1).min(pts.len() - 1)];
     // Если до угла < 1.8 м и есть следующий не-прыжковый сегмент, плавно берём курс на следующий отрезок.
-    let target = if s + 2 < pts.len() && !jumps[s] && !jumps[s + 1] && dxz(pos, end) < 1.8 {
+    let target = if s + 2 < pts.len()
+        && !jumps.get(s).copied().unwrap_or(false)
+        && !jumps.get(s + 1).copied().unwrap_or(false)
+        && dxz(pos, end) < 1.8
+    {
         pts[s + 2]
     } else {
         end
