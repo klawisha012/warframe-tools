@@ -9,6 +9,7 @@
 //! - «горячий» тюнинг параметров (`/tune`), управление (`/ctrl`) и безопасный таймер автотеста (`/run`).
 
 mod cinematics;
+mod hf_record;
 use crate::dev_proto::*;
 use crate::{Shared, Snapshot};
 use image::codecs::jpeg::JpegEncoder;
@@ -1749,6 +1750,7 @@ fn execute_run(shared: &RwLock<Shared>, req: &RunRequest) -> RunResponse {
     let dur = Duration::from_secs_f32(req.duration_s.clamp(1.0, 600.0));
     RUN_CANCEL.store(false, Ordering::SeqCst);
     start_trace(true, req.auto_dump);
+    hf_record::start("bot", "");
     let prev_walk = *crate::walk::WALK.lock().unwrap();
     let prev_aim = *crate::aim::AIM.lock().unwrap();
     apply_ctrl(&CtrlRequest {
@@ -1849,6 +1851,7 @@ fn execute_run(shared: &RwLock<Shared>, req: &RunRequest) -> RunResponse {
             None
         }
     };
+    hf_record::stop(&stop_reason, report.distance_m, report.net_speed);
     RunResponse { stop_reason, report, gameplay_s, elapsed_s: started.elapsed().as_secs_f64() }
 }
 
@@ -2346,6 +2349,20 @@ fn handle_request(shared: &RwLock<Shared>, port: u16, method: &str, target: &str
             json_ok(&serde_json::json!({"ok": true}))
         }
         ("GET", "/mission/ready") => json_ok(&cinematics::ready()),
+        ("POST", "/record/start") => {
+            let mode = q.get("mode").map_or("human", String::as_str);
+            let label = q.get("label").map_or("", String::as_str);
+            start_trace(true, false);
+            hf_record::start(mode, label);
+            json_ok(&serde_json::json!({ "ok": true, "mode": mode }))
+        }
+        ("POST", "/record/stop") => {
+            let report = stop_trace();
+            match hf_record::stop("manual", report.distance_m, report.net_speed) {
+                Some((dir, meta)) => json_ok(&serde_json::json!({ "ok": true, "path": dir.to_string_lossy(), "meta": meta })),
+                None => json_err(400, "запись не активна или слишком короткая"),
+            }
+        }
         ("POST", "/run") => match serde_json::from_slice::<RunRequest>(body) {
             Ok(req) => json_ok(&execute_run(shared, &req)),
             Err(e) => json_err(400, format!("bad run json: {e}")),
@@ -2368,6 +2385,7 @@ fn handle_request(shared: &RwLock<Shared>, port: u16, method: &str, target: &str
 pub fn start(shared: Arc<RwLock<Shared>>) {
     cinematics::start(shared.clone());
     spawn_recorder(shared.clone());
+    hf_record::spawn(shared.clone());
     let port: u16 = std::env::var("WF_DEV_PORT").ok().and_then(|s| s.parse().ok()).unwrap_or(DEFAULT_PORT);
     std::thread::spawn(move || {
         let Ok(listener) = TcpListener::bind(("127.0.0.1", port)) else { return };

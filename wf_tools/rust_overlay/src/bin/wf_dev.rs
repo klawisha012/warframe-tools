@@ -2,6 +2,43 @@
 
 #[path = "../dev_proto.rs"]
 mod dev_proto;
+#[path = "../recording.rs"]
+mod recording;
+
+fn print_analysis(meta: &recording::RecordMeta, a: &recording::Analysis) {
+    println!(
+        "Запись {} [{}]: {:.1}с · {:.0}м · ср. {:.1} м/с · земля {:.0}% · стена {:.0}% · манёвров {:.1}/10с · cam_accel p95 {:.0} рад/с² · {}",
+        meta.id, meta.mode, a.duration_s, a.distance_m, a.avg_speed, a.grounded_pct, a.wall_pct, a.cadence_per_10s, a.cam_accel_p95, meta.stop_reason
+    );
+    let b = a.speed_buckets_s;
+    println!("  скорость: <4={:.1}с 4..9={:.1}с 9..15={:.1}с 15..22={:.1}с >=22={:.1}с", b[0], b[1], b[2], b[3], b[4]);
+    println!("  {:<22} {:>4} {:>8} {:>8} {:>8} {:>7} {:>7}", "манёвр", "n", "Δv мед", "пик", "ср500", "d600", "возд мс");
+    for (k, s) in &a.per_kind {
+        println!(
+            "  {:<22} {:>4} {:>8.1} {:>8.1} {:>8.1} {:>7.1} {:>7.0}",
+            k, s.n, s.v_gain_med, s.v_peak_med, s.v_mean_500_med, s.d_600_med, s.air_ms_med
+        );
+    }
+}
+
+fn print_compare(a: &(recording::RecordMeta, recording::Analysis), b: &(recording::RecordMeta, recording::Analysis)) {
+    let (ma, aa) = a;
+    let (mb, ab) = b;
+    println!("{:<24} {:>16} {:>16}", "", &ma.id[..ma.id.len().min(16)], &mb.id[..mb.id.len().min(16)]);
+    println!("{:<24} {:>16} {:>16}", "режим", ma.mode, mb.mode);
+    println!("{:<24} {:>16.1} {:>16.1}", "длительность, с", aa.duration_s, ab.duration_s);
+    println!("{:<24} {:>16.1} {:>16.1}", "ср. скорость, м/с", aa.avg_speed, ab.avg_speed);
+    println!("{:<24} {:>16.1} {:>16.1}", "чистая скорость, м/с", ma.net_speed, mb.net_speed);
+    println!("{:<24} {:>16.0} {:>16.0}", "на земле, %", aa.grounded_pct, ab.grounded_pct);
+    println!("{:<24} {:>16.0} {:>16.0}", "контакт со стеной, %", aa.wall_pct, ab.wall_pct);
+    println!("{:<24} {:>16.1} {:>16.1}", "манёвров / 10 с", aa.cadence_per_10s, ab.cadence_per_10s);
+    println!("{:<24} {:>16.0} {:>16.0}", "cam_accel p95", aa.cam_accel_p95, ab.cam_accel_p95);
+    let kinds: std::collections::BTreeSet<&String> = aa.per_kind.keys().chain(ab.per_kind.keys()).collect();
+    for k in kinds {
+        let f = |x: Option<&recording::KindStats>| x.map_or("—".to_owned(), |s| format!("n={} ср500={:.1}", s.n, s.v_mean_500_med));
+        println!("{:<24} {:>16} {:>16}", k, f(aa.per_kind.get(k)), f(ab.per_kind.get(k)));
+    }
+}
 
 use dev_proto::*;
 use std::io::{Read, Write};
@@ -394,6 +431,48 @@ fn run_cmd(port: u16, json_mode: bool, args: &[String]) -> Result<(), String> {
             if json_mode { println!("{body}"); return Ok(()); }
             let r: MapResponse = serde_json::from_str(&body).map_err(|e| e.to_string())?;
             println!("{} ({}x{}, r={}м, act='{}', phase='{}')", r.path, r.width, r.height, r.radius_m, r.action, r.phase);
+        }
+        "record" => {
+            let sub = args.get(1).map(String::as_str).unwrap_or("list");
+            match sub {
+                "start" => {
+                    let human = !args.iter().any(|a| a == "--bot");
+                    let label = args.iter().position(|a| a == "--label").and_then(|i| args.get(i + 1)).cloned().unwrap_or_default();
+                    let path = format!("/record/start?mode={}&label={}", if human { "human" } else { "bot" }, url_encode(&label));
+                    println!("{}", check(http_call(port, "POST", &path, None, 5))?);
+                }
+                "stop" => println!("{}", check(http_call(port, "POST", "/record/stop", None, 30))?),
+                "list" => {
+                    let all = recording::list();
+                    if json_mode { println!("{}", serde_json::to_string(&all.iter().map(|(_, m)| m).collect::<Vec<_>>()).unwrap()); return Ok(()); }
+                    for (p, m) in all.iter().take(20) {
+                        println!(
+                            "{} · {} · {:.1}с · {:.0}м · чистая {:.1} м/с · {}",
+                            p.file_name().and_then(|n| n.to_str()).unwrap_or("?"), m.mode, m.duration_s, m.distance_m, m.net_speed, m.stop_reason
+                        );
+                    }
+                }
+                "analyze" => {
+                    let id = args.get(2).map(String::as_str).unwrap_or("last");
+                    let dir = recording::resolve(id).ok_or_else(|| format!("запись '{id}' не найдена"))?;
+                    let (meta, samples) = recording::load(&dir)?;
+                    let a = recording::analyze(&samples);
+                    if json_mode { println!("{}", serde_json::to_string(&a).unwrap()); return Ok(()); }
+                    print_analysis(&meta, &a);
+                }
+                "compare" => {
+                    let ids = [args.get(2).map(String::as_str).unwrap_or("last-1"), args.get(3).map(String::as_str).unwrap_or("last")];
+                    let mut res = Vec::new();
+                    for id in ids {
+                        let dir = recording::resolve(id).ok_or_else(|| format!("запись '{id}' не найдена"))?;
+                        let (meta, samples) = recording::load(&dir)?;
+                        res.push((meta, recording::analyze(&samples)));
+                    }
+                    if json_mode { println!("{}", serde_json::to_string(&res.iter().map(|(_, a)| a).collect::<Vec<_>>()).unwrap()); return Ok(()); }
+                    print_compare(&res[0], &res[1]);
+                }
+                _ => return Err("usage: wf-dev record start [--bot] [--label L] | stop | list | analyze [id|last] | compare [a] [b]".into()),
+            }
         }
         "trace" => {
             let sub = args.get(1).map(String::as_str).unwrap_or("report");
