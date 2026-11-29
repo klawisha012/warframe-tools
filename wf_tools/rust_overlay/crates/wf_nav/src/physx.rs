@@ -1096,6 +1096,8 @@ fn seg_axis(a: V, d: V, half: f32) -> (f32, f32) {
 
 // ---------- BVH меша ----------
 
+const MAX_BVH_DEPTH: usize = 48;
+
 impl Mesh {
     pub fn new(mut tris: Vec<[V; 3]>) -> Mesh {
         let mut nodes = vec![Node { lo: [0.0; 3], hi: [0.0; 3], first: 0, count: 0 }];
@@ -1108,63 +1110,75 @@ impl Mesh {
         for t in tris { for v in t { for k in 0..3 { lo[k] = lo[k].min(v[k]); hi[k] = hi[k].max(v[k]); } } }
         (lo, hi)
     }
-    fn build(tris: &mut [[V; 3]], nodes: &mut Vec<Node>, at: usize, first: usize, n: usize) {
-        let (lo, hi) = Self::bounds(&tris[first..first + n]);
-        nodes[at].lo = lo; nodes[at].hi = hi;
-        if n <= 4 { nodes[at].first = first as u32; nodes[at].count = n as u32; return; }
-        let mut mid = n / 2;
-        if n >= 64 {
-            // H6.6: 8-bin Surface Area Heuristic (SAH) для неравномерных мешей Warframe.
-            const BINS: usize = 8;
-            let area = |a: V, b: V| {
-                let (dx, dy, dz) = ((b[0] - a[0]).max(0.0), (b[1] - a[1]).max(0.0), (b[2] - a[2]).max(0.0));
-                dx * dy + dy * dz + dz * dx
-            };
-            let mut best_cost = f32::MAX;
-            let mut best_split: Option<(usize, f32)> = None;
-            for axis in 0..3 {
-                let span = hi[axis] - lo[axis];
-                if span < 1e-5 { continue; }
-                let mut bin_lo = [[f32::MAX; 3]; BINS];
-                let mut bin_hi = [[f32::MIN; 3]; BINS];
-                let mut bin_cnt = [0usize; BINS];
-                let scale = BINS as f32 / span;
-                for t in &tris[first..first + n] {
-                    let c = (t[0][axis] + t[1][axis] + t[2][axis]) * (1.0 / 3.0);
-                    let b = (((c - lo[axis]) * scale) as usize).min(BINS - 1);
-                    bin_cnt[b] += 1;
-                    for v in t { for k in 0..3 { bin_lo[b][k] = bin_lo[b][k].min(v[k]); bin_hi[b][k] = bin_hi[b][k].max(v[k]); } }
-                }
-                for split in 1..BINS {
-                    let (mut l_lo, mut l_hi, mut l_n) = ([f32::MAX; 3], [f32::MIN; 3], 0usize);
-                    let (mut r_lo, mut r_hi, mut r_n) = ([f32::MAX; 3], [f32::MIN; 3], 0usize);
-                    for b in 0..split {
-                        if bin_cnt[b] == 0 { continue; }
-                        l_n += bin_cnt[b];
-                        for k in 0..3 { l_lo[k] = l_lo[k].min(bin_lo[b][k]); l_hi[k] = l_hi[k].max(bin_hi[b][k]); }
-                    }
-                    for b in split..BINS {
-                        if bin_cnt[b] == 0 { continue; }
-                        r_n += bin_cnt[b];
-                        for k in 0..3 { r_lo[k] = r_lo[k].min(bin_lo[b][k]); r_hi[k] = r_hi[k].max(bin_hi[b][k]); }
-                    }
-                    if l_n == 0 || r_n == 0 { continue; }
-                    let cost = area(l_lo, l_hi) * l_n as f32 + area(r_lo, r_hi) * r_n as f32;
-                    if cost < best_cost {
-                        best_cost = cost;
-                        best_split = Some((axis, lo[axis] + span * (split as f32 / BINS as f32)));
-                    }
-                }
+    fn build(tris: &mut [[V; 3]], nodes: &mut Vec<Node>, root: usize, root_first: usize, root_n: usize) {
+        let mut stack = Vec::with_capacity(64);
+        stack.push((root, root_first, root_n, 0usize));
+        while let Some((at, first, n, depth)) = stack.pop() {
+            let (lo, hi) = Self::bounds(&tris[first..first + n]);
+            nodes[at].lo = lo; nodes[at].hi = hi;
+            if n <= 4 || depth >= MAX_BVH_DEPTH {
+                nodes[at].first = first as u32;
+                nodes[at].count = n as u32;
+                continue;
             }
-            if let Some((axis, pivot)) = best_split {
-                let slice = &mut tris[first..first + n];
-                let mut i = 0;
-                let mut j = n;
-                while i < j {
-                    let c = (slice[i][0][axis] + slice[i][1][axis] + slice[i][2][axis]) * (1.0 / 3.0);
-                    if c < pivot { i += 1; } else { j -= 1; slice.swap(i, j); }
+            let mut mid = n / 2;
+            if n >= 64 {
+                // H6.6: 8-bin Surface Area Heuristic (SAH) для неравномерных мешей Warframe.
+                const BINS: usize = 8;
+                let area = |a: V, b: V| {
+                    let (dx, dy, dz) = ((b[0] - a[0]).max(0.0), (b[1] - a[1]).max(0.0), (b[2] - a[2]).max(0.0));
+                    dx * dy + dy * dz + dz * dx
+                };
+                let mut best_cost = f32::MAX;
+                let mut best_split: Option<(usize, f32)> = None;
+                for axis in 0..3 {
+                    let span = hi[axis] - lo[axis];
+                    if span < 1e-5 { continue; }
+                    let mut bin_lo = [[f32::MAX; 3]; BINS];
+                    let mut bin_hi = [[f32::MIN; 3]; BINS];
+                    let mut bin_cnt = [0usize; BINS];
+                    let scale = BINS as f32 / span;
+                    for t in &tris[first..first + n] {
+                        let c = (t[0][axis] + t[1][axis] + t[2][axis]) * (1.0 / 3.0);
+                        let b = (((c - lo[axis]) * scale) as usize).min(BINS - 1);
+                        bin_cnt[b] += 1;
+                        for v in t { for k in 0..3 { bin_lo[b][k] = bin_lo[b][k].min(v[k]); bin_hi[b][k] = bin_hi[b][k].max(v[k]); } }
+                    }
+                    for split in 1..BINS {
+                        let (mut l_lo, mut l_hi, mut l_n) = ([f32::MAX; 3], [f32::MIN; 3], 0usize);
+                        let (mut r_lo, mut r_hi, mut r_n) = ([f32::MAX; 3], [f32::MIN; 3], 0usize);
+                        for b in 0..split {
+                            if bin_cnt[b] == 0 { continue; }
+                            l_n += bin_cnt[b];
+                            for k in 0..3 { l_lo[k] = l_lo[k].min(bin_lo[b][k]); l_hi[k] = l_hi[k].max(bin_hi[b][k]); }
+                        }
+                        for b in split..BINS {
+                            if bin_cnt[b] == 0 { continue; }
+                            r_n += bin_cnt[b];
+                            for k in 0..3 { r_lo[k] = r_lo[k].min(bin_lo[b][k]); r_hi[k] = r_hi[k].max(bin_hi[b][k]); }
+                        }
+                        if l_n == 0 || r_n == 0 { continue; }
+                        let cost = area(l_lo, l_hi) * l_n as f32 + area(r_lo, r_hi) * r_n as f32;
+                        if cost < best_cost {
+                            best_cost = cost;
+                            best_split = Some((axis, lo[axis] + span * (split as f32 / BINS as f32)));
+                        }
+                    }
                 }
-                if i > 0 && i < n { mid = i; } else {
+                if let Some((axis, pivot)) = best_split {
+                    let slice = &mut tris[first..first + n];
+                    let mut i = 0;
+                    let mut j = n;
+                    while i < j {
+                        let c = (slice[i][0][axis] + slice[i][1][axis] + slice[i][2][axis]) * (1.0 / 3.0);
+                        if c < pivot { i += 1; } else { j -= 1; slice.swap(i, j); }
+                    }
+                    if i > 0 && i < n { mid = i; } else {
+                        let c = |t: &[V; 3]| t[0][axis] + t[1][axis] + t[2][axis];
+                        tris[first..first + n].select_nth_unstable_by(mid, |a, b| c(a).total_cmp(&c(b)));
+                    }
+                } else {
+                    let axis = (0..3).max_by(|&a, &b| (hi[a] - lo[a]).total_cmp(&(hi[b] - lo[b]))).unwrap();
                     let c = |t: &[V; 3]| t[0][axis] + t[1][axis] + t[2][axis];
                     tris[first..first + n].select_nth_unstable_by(mid, |a, b| c(a).total_cmp(&c(b)));
                 }
@@ -1173,17 +1187,13 @@ impl Mesh {
                 let c = |t: &[V; 3]| t[0][axis] + t[1][axis] + t[2][axis];
                 tris[first..first + n].select_nth_unstable_by(mid, |a, b| c(a).total_cmp(&c(b)));
             }
-        } else {
-            let axis = (0..3).max_by(|&a, &b| (hi[a] - lo[a]).total_cmp(&(hi[b] - lo[b]))).unwrap();
-            let c = |t: &[V; 3]| t[0][axis] + t[1][axis] + t[2][axis];
-            tris[first..first + n].select_nth_unstable_by(mid, |a, b| c(a).total_cmp(&c(b)));
+            let child = nodes.len();
+            nodes.push(Node { lo, hi, first: 0, count: 0 });
+            nodes.push(Node { lo, hi, first: 0, count: 0 });
+            nodes[at].first = child as u32;
+            stack.push((child + 1, first + mid, n - mid, depth + 1));
+            stack.push((child, first, mid, depth + 1));
         }
-        let child = nodes.len();
-        nodes.push(Node { lo, hi, first: 0, count: 0 });
-        nodes.push(Node { lo, hi, first: 0, count: 0 });
-        nodes[at].first = child as u32;
-        Self::build(tris, nodes, child, first, mid);
-        Self::build(tris, nodes, child + 1, first + mid, n - mid);
     }
     fn hit(&self, a: V, d: V, any: bool) -> Option<f32> {
         if self.tris.is_empty() { return None; }
@@ -1551,8 +1561,14 @@ impl Geometry {
                 for k in 0..3 { lo[k] = lo[k].min(w[k]); hi[k] = hi[k].max(w[k]); }
             }
             s.lo = lo; s.hi = hi;
+            if !lo.iter().chain(&hi).all(|v| v.is_finite()) {
+                big.push(i as u32);
+                continue;
+            }
             let (c0, c1) = (cell(lo), cell(hi));
-            if (c1.0 - c0.0 + 1) as i64 * (c1.1 - c0.1 + 1) as i64 > MAX_CELLS { big.push(i as u32); continue; }
+            let dx = (c1.0 as i64) - (c0.0 as i64) + 1;
+            let dz = (c1.1 as i64) - (c0.1 as i64) + 1;
+            if dx <= 0 || dz <= 0 || dx.saturating_mul(dz) > MAX_CELLS { big.push(i as u32); continue; }
             for x in c0.0..=c1.0 { for z in c0.1..=c1.1 { grid.entry((x, z)).or_default().push(i as u32); } }
         }
         Geometry { shapes, grid, big, skipped }
@@ -2456,5 +2472,42 @@ mod tests {
         let rt = TileSurfaceGraph::from_bytes(&bytes).expect("roundtrip WFSG");
         assert_eq!(rt.nodes.len(), sg.nodes.len());
         assert_eq!(rt.walk_edges.len(), sg.walk_edges.len());
+    }
+
+    #[test]
+    fn mesh_bvh_handles_degenerate_and_deep_meshes_without_stack_overflow() {
+        // Coincident triangles + exponentially skewed triangles that would blow recursive SAH stacks.
+        let mut tris = vec![[[1.0, 2.0, 3.0], [1.0, 2.0, 3.0], [1.0, 2.0, 3.0]]; 1024];
+        for i in 0..1024 {
+            let x = (i as f32) * 1e-4;
+            tris.push([[x, 0.0, 0.0], [x + 0.5, 0.0, 0.0], [x, 0.0, 0.5]]);
+        }
+        let mesh = Mesh::new(tris);
+        assert_eq!(mesh.triangles(), 2048);
+        assert!(mesh.hit([0.1, 1.0, 0.1], [0.0, -2.0, 0.0], true).is_some());
+    }
+
+    #[test]
+    fn geometry_from_shapes_handles_extreme_and_non_finite_bounds() {
+        let info = ShapeInfo { kind: Kind::Box, dynamic: false, flags: 3, query: [0; 4] };
+        let huge = Shape {
+            geom: Geom::Box([1.0e20, 1.0, 1.0e20]),
+            pose: Iso { q: [0.0, 0.0, 0.0, 1.0], p: [0.0, 0.0, 0.0] },
+            scale: None,
+            lo: [0.0; 3],
+            hi: [0.0; 3],
+            info,
+        };
+        let nan_shape = Shape {
+            geom: Geom::Box([1.0, 1.0, 1.0]),
+            pose: Iso { q: [0.0, 0.0, 0.0, 1.0], p: [f32::NAN, 0.0, f32::INFINITY] },
+            scale: None,
+            lo: [0.0; 3],
+            hi: [0.0; 3],
+            info,
+        };
+        let g = Geometry::from_shapes(vec![huge, nan_shape], 0);
+        assert_eq!(g.shape_count(), 2);
+        assert_eq!(g.big.len(), 2);
     }
 }

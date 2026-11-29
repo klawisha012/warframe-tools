@@ -1081,6 +1081,54 @@ pub fn append_interactive_barriers(
 
 pub fn append_arc_probes(tris: &mut Vec<f32>, lines: &mut Vec<f32>, probes: &[ArcProbe]) {
     for probe in probes {
+        if probe.kind == "ceiling" {
+            let col = if probe.clear {
+                [0.55, 0.62, 0.72, 0.55]
+            } else {
+                [1.0, 0.30, 0.25, 0.85]
+            };
+            for w in probe.points.windows(2) {
+                push_line(lines, w[0], w[1], col);
+            }
+            if !probe.clear {
+                if let Some(hit) = probe.hit_pos {
+                    append_cross(lines, hit, 0.24, [1.0, 0.25, 0.20, 0.95]);
+                }
+            }
+            continue;
+        }
+        if probe.kind == "roll" {
+            let col = if probe.clear {
+                [0.25, 0.82, 1.0, 0.70]
+            } else {
+                [1.0, 0.22, 0.22, 0.95]
+            };
+            let ribbon_col = [col[0], col[1], col[2], 0.45];
+            for w in probe.points.windows(2) {
+                append_ribbon_segment(tris, w[0], w[1], 0.04, ribbon_col, false);
+                push_line(lines, w[0], w[1], col);
+            }
+            if !probe.clear {
+                if let Some(hit) = probe.hit_pos.or_else(|| probe.points.last().copied()) {
+                    append_cross(lines, hit, 0.32, [1.0, 0.15, 0.15, 1.0]);
+                }
+            }
+            continue;
+        }
+        let is_off_route = probe.kind == "bj_off_route"
+            || (probe.kind == "bj" && !probe.clear && probe.hit_pos.is_none());
+        if is_off_route {
+            let col = [1.0, 0.62, 0.14, 0.90];
+            let ribbon_col = [col[0], col[1], col[2], 0.55];
+            for w in probe.points.windows(2) {
+                append_ribbon_segment(tris, w[0], w[1], 0.08, ribbon_col, true);
+                push_line(lines, w[0], w[1], col);
+            }
+            if let Some(hit) = probe.hit_pos {
+                append_cross(lines, hit, 0.34, col);
+            }
+            continue;
+        }
         let col = if probe.clear {
             [0.20, 0.95, 0.35, 0.95]
         } else {
@@ -1324,7 +1372,9 @@ fn draw_3d_hud_overlay(
     // Верхняя левая плашка: отклонение + скорость + действие
     let dev_text = dev_m.map_or_else(|| "Откл.: —".to_owned(), |d| format!("Откл.: {d:.2} м"));
     let hud_text = format!("{}  |  {:.1} м/с  |  {}", dev_text, frame.speed, frame.action);
-    let hud_w = (hud_text.chars().count() as f32 * 7.2 + 20.0).clamp(180.0, rect.width() - 20.0);
+    let max_w = (rect.width() - 20.0).max(40.0);
+    let min_w = 180.0_f32.min(max_w);
+    let hud_w = (hud_text.chars().count() as f32 * 7.2 + 20.0).clamp(min_w, max_w);
     let hud_rect = Rect::from_min_size(rect.min + Vec2::new(10.0, 10.0), Vec2::new(hud_w, 24.0));
     let accent = dev_m.map_or(Color32::from_rgb(160, 178, 200), deviation_color);
     painter.rect_filled(hud_rect, 5.0, bg);
@@ -1348,7 +1398,7 @@ fn draw_3d_hud_overlay(
         CameraMode::FreeFly => "ПКМ: обзор · WASD/QE: полёт · Shift: быстрее",
         CameraMode::FirstPerson => "Камера от 1-го лица (взгляд бота)",
     };
-    let hint_w = (hint.chars().count() as f32 * 6.4 + 18.0).min(rect.width() - 20.0);
+    let hint_w = (hint.chars().count() as f32 * 6.4 + 18.0).min(max_w);
     let hint_rect = Rect::from_min_size(
         Pos2::new(rect.left() + 10.0, rect.bottom() - 30.0),
         Vec2::new(hint_w, 20.0),
@@ -2019,5 +2069,87 @@ mod tests {
         assert_eq!(link_lines.len(), 6 * 2 * VERT_STRIDE_FLOATS, "jump link must emit 6-segment parabolic arc");
         let peak_y = link_lines.chunks_exact(VERT_STRIDE_FLOATS).map(|v| v[1]).fold(f32::NEG_INFINITY, f32::max);
         assert!(peak_y > 0.5, "parabolic jump arc must rise above floor endpoints, peak_y={peak_y}");
+    }
+
+    #[test]
+    fn arc_probes_distinguish_ceiling_roll_and_bj_off_route() {
+        // 1. ceiling: lines only, 0 triangles
+        let mut tris = Vec::new();
+        let mut lines = Vec::new();
+        append_arc_probes(
+            &mut tris,
+            &mut lines,
+            &[ArcProbe {
+                kind: "ceiling".into(),
+                points: vec![[0.0, 1.0, 0.0], [0.0, 5.0, 0.0]],
+                clear: true,
+                hit_pos: None,
+            }],
+        );
+        assert!(tris.is_empty(), "ceiling probe must emit 0 ribbon triangles");
+        assert_eq!(lines.len(), 2 * VERT_STRIDE_FLOATS);
+
+        // 2. bj_off_route: orange ribbon + line
+        tris.clear();
+        lines.clear();
+        append_arc_probes(
+            &mut tris,
+            &mut lines,
+            &[ArcProbe {
+                kind: "bj_off_route".into(),
+                points: vec![[0.0, 1.0, 0.0], [3.0, 2.5, 4.0]],
+                clear: false,
+                hit_pos: None,
+            }],
+        );
+        assert!(!tris.is_empty(), "bj_off_route must emit ribbon triangles");
+        assert!(!lines.is_empty(), "bj_off_route must emit lines");
+        let line_col = &lines[3..7];
+        assert!(
+            (line_col[0] - 1.0).abs() < 1e-4 && (line_col[1] - 0.62).abs() < 1e-4 && (line_col[2] - 0.14).abs() < 1e-4,
+            "bj_off_route must be orange, got {:?}",
+            line_col
+        );
+
+        // 3. bj with !clear and hit_pos=None also renders orange
+        tris.clear();
+        lines.clear();
+        append_arc_probes(
+            &mut tris,
+            &mut lines,
+            &[ArcProbe {
+                kind: "bj".into(),
+                points: vec![[0.0, 1.0, 0.0], [3.0, 2.5, 4.0]],
+                clear: false,
+                hit_pos: None,
+            }],
+        );
+        let line_col2 = &lines[3..7];
+        assert!(
+            (line_col2[0] - 1.0).abs() < 1e-4 && (line_col2[1] - 0.62).abs() < 1e-4,
+            "off-route bj (hit_pos=None) must be orange, got {:?}",
+            line_col2
+        );
+
+        // 4. roll clear: cyan line + narrow ribbon
+        tris.clear();
+        lines.clear();
+        append_arc_probes(
+            &mut tris,
+            &mut lines,
+            &[ArcProbe {
+                kind: "roll".into(),
+                points: vec![[0.0, 0.5, 0.0], [4.0, 0.5, 0.0]],
+                clear: true,
+                hit_pos: None,
+            }],
+        );
+        assert!(!tris.is_empty());
+        let roll_col = &lines[3..7];
+        assert!(
+            (roll_col[0] - 0.25).abs() < 1e-4 && (roll_col[1] - 0.82).abs() < 1e-4 && (roll_col[2] - 1.0).abs() < 1e-4,
+            "clear roll must be cyan, got {:?}",
+            roll_col
+        );
     }
 }

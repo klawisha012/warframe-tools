@@ -352,6 +352,17 @@ fn nearest_recorded_tile(tile_ref: &[([f32; 3], String)], pos: [f32; 3]) -> Stri
         .unwrap_or_default()
 }
 
+fn normalize_route_jumps(pts_len: usize, jumps: &mut Vec<bool>) {
+    jumps.resize(pts_len.saturating_sub(1), false);
+}
+
+fn wrap_pi(a: f32) -> f32 {
+    if !a.is_finite() {
+        return 0.0;
+    }
+    (a + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU) - std::f32::consts::PI
+}
+
 fn resolve_leg_route(
     nav: &Nav,
     geom: Option<&Geometry>,
@@ -362,12 +373,15 @@ fn resolve_leg_route(
     rec_jumps: &[bool],
 ) -> (Vec<[f32; 3]>, Vec<bool>, usize) {
     if mode == RoutePlanMode::ReplanCurrent {
-        if let Some(res) = replan_route(nav, geom, start, goal) {
-            return res;
+        if let Some((pts, mut jumps, clips)) = replan_route(nav, geom, start, goal) {
+            normalize_route_jumps(pts.len(), &mut jumps);
+            return (pts, jumps, clips);
         }
     }
-    let clips = count_route_wall_clips(rec_pts, rec_jumps, geom);
-    (rec_pts.to_vec(), rec_jumps.to_vec(), clips)
+    let mut jumps = rec_jumps.to_vec();
+    normalize_route_jumps(rec_pts.len(), &mut jumps);
+    let clips = count_route_wall_clips(rec_pts, &jumps, geom);
+    (rec_pts.to_vec(), jumps, clips)
 }
 
 struct MissionLeg<'a> {
@@ -409,6 +423,7 @@ struct LegOutcome {
 }
 
 fn simulate_leg(ctx: &SimContext<'_>, mut p: LegParams<'_>) -> LegOutcome {
+    normalize_route_jumps(p.route_pts.len(), &mut p.route_jumps);
     let mut eng = WalkEngine::new();
     eng.physics = ctx.phys;
     let mut cam = CameraArbiter::default();
@@ -500,6 +515,7 @@ fn simulate_leg(ctx: &SimContext<'_>, mut p: LegParams<'_>) -> LegOutcome {
                         if opt.pts.len() >= 2 {
                             p.route_pts = opt.pts;
                             p.route_jumps = opt.jumps;
+                            normalize_route_jumps(p.route_pts.len(), &mut p.route_jumps);
                             eng.reset_leg();
                         }
                     }
@@ -508,9 +524,7 @@ fn simulate_leg(ctx: &SimContext<'_>, mut p: LegParams<'_>) -> LegOutcome {
         }
 
         let target_yaw = out.look_dir[0].atan2(out.look_dir[2]);
-        let mut dyaw = target_yaw - yaw;
-        while dyaw > std::f32::consts::PI { dyaw -= std::f32::consts::TAU; }
-        while dyaw < -std::f32::consts::PI { dyaw += std::f32::consts::TAU; }
+        let dyaw = wrap_pi(target_yaw - yaw);
         let target_pitch = out.look_dir[1].clamp(-0.99, 0.99).asin();
         let dpitch = target_pitch - pitch;
         let cs = cam.step(dyaw, dpitch, SIM_DT, now_ms, 1080.0, out.critical_camera);
@@ -950,4 +964,45 @@ pub fn run_mission_benchmark_rollout(
         gate_passed,
         gate_notes,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::f32::consts::PI;
+
+    #[test]
+    fn wrap_pi_handles_non_finite_and_extreme_angles() {
+        assert_eq!(wrap_pi(f32::NAN), 0.0);
+        assert_eq!(wrap_pi(f32::INFINITY), 0.0);
+        assert_eq!(wrap_pi(f32::NEG_INFINITY), 0.0);
+
+        let large = wrap_pi(1.0e9);
+        assert!(large.is_finite() && (-PI..=PI).contains(&large), "large={large}");
+        let neg_large = wrap_pi(-1.0e9);
+        assert!(neg_large.is_finite() && (-PI..=PI).contains(&neg_large), "neg_large={neg_large}");
+
+        assert!((wrap_pi(0.5) - 0.5).abs() < 1e-6);
+        assert!((wrap_pi(-0.5) + 0.5).abs() < 1e-6);
+        assert!((wrap_pi(3.0 * PI - 0.25) - (PI - 0.25)).abs() < 1e-5);
+    }
+
+    #[test]
+    fn normalize_route_jumps_matches_segment_count() {
+        let mut short = vec![true];
+        normalize_route_jumps(5, &mut short);
+        assert_eq!(short, vec![true, false, false, false]);
+
+        let mut long = vec![true, false, true, true, false];
+        normalize_route_jumps(3, &mut long);
+        assert_eq!(long, vec![true, false]);
+
+        let mut empty = vec![true, true];
+        normalize_route_jumps(0, &mut empty);
+        assert!(empty.is_empty());
+
+        let mut single = vec![true];
+        normalize_route_jumps(1, &mut single);
+        assert!(single.is_empty());
+    }
 }
