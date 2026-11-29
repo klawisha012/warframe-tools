@@ -16,77 +16,12 @@
 
 use crate::physx::{Capsule, DynamicObstacle, DynamicObstacleKind, Geometry, WorldClearance};
 use crate::navmesh::Nav;
+use crate::physics::PhysicsModel;
 use crate::{
-    d3, dxz, right_xz, segment_geom, tail_lengths, BallisticProfile, CombatMovementHint,
+    d3, dxz, right_xz, segment_geom, tail_lengths, CombatMovementHint,
 };
 use std::sync::{Arc, Condvar, Mutex, RwLock};
 use std::time::Instant;
-
-/// Самокалибруемый 3D-профиль физики текущего варфрейма (моды, баффы Вольта/Висп, трение).
-#[derive(Clone, Copy, Debug)]
-pub struct PhysicsProfile {
-    pub sprint_speed: f32,
-    pub slide_speed: f32,
-    pub ground_roll_speed: f32,
-    pub bj_vh: f32,
-    pub bj_vv: f32,
-    pub air_roll_boost: f32,
-    pub double_jump_vv: f32,
-    pub wall_hop_vh: f32,
-    pub wall_hop_vv: f32,
-    pub gravity: f32,
-    pub aim_glide_gravity: f32,
-    pub air_drag: f32,
-    pub ground_friction: f32,
-}
-
-impl Default for PhysicsProfile {
-    fn default() -> Self {
-        let b = BallisticProfile::default();
-        Self {
-            sprint_speed: 9.6,
-            slide_speed: 12.2,
-            ground_roll_speed: 13.8,
-            bj_vh: b.bj_vh,
-            bj_vv: b.bj_vv,
-            air_roll_boost: 5.5,
-            double_jump_vv: 7.8,
-            wall_hop_vh: 11.5,
-            wall_hop_vv: 8.6,
-            gravity: b.gravity,
-            aim_glide_gravity: 4.2,
-            air_drag: 0.20,
-            ground_friction: 4.4,
-        }
-    }
-}
-
-impl PhysicsProfile {
-    /// Синхронизирует баллистическую часть с `BallisticProfile` (EMA из `WalkEngine`).
-    pub fn sync_ballistic(&mut self, b: BallisticProfile) {
-        self.bj_vh = b.bj_vh.clamp(11.0, 34.0);
-        self.bj_vv = b.bj_vv.clamp(3.8, 13.5);
-        self.gravity = b.gravity.clamp(14.0, 26.0);
-    }
-
-    /// Онлайн EMA-подстройка скорости спринта по фактическому движению на земле.
-    pub fn observe_sprint(&mut self, speed: f32) {
-        if speed.is_finite() && (6.5..=26.0).contains(&speed) {
-            let alpha = 0.08f32;
-            self.sprint_speed = (self.sprint_speed * (1.0 - alpha) + speed * alpha).clamp(7.0, 24.0);
-            self.slide_speed = (self.sprint_speed * 1.24).clamp(9.5, 28.0);
-        }
-    }
-
-    /// Онлайн EMA-подстройка скорости переката по фактическому пику скорости.
-    pub fn observe_roll(&mut self, speed: f32) {
-        if speed.is_finite() && (9.5..=32.0).contains(&speed) {
-            let alpha = 0.20f32;
-            self.ground_roll_speed =
-                (self.ground_roll_speed * (1.0 - alpha) + speed * alpha).clamp(10.5, 30.0);
-        }
-    }
-}
 
 /// Атомарный манёвр кинематического дерева MPC.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -192,7 +127,7 @@ pub struct MpcRequest {
     pub stop: [f32; 3],
     pub route_pts: Vec<[f32; 3]>,
     pub route_jumps: Vec<bool>,
-    pub physics: PhysicsProfile,
+    pub physics: PhysicsModel,
     pub combat_hint: CombatMovementHint,
     pub prev_first: Option<MpcAction>,
     pub geom: Option<Arc<Geometry>>,
@@ -343,7 +278,7 @@ fn simulate_action(
     pts: &[[f32; 3]],
     jumps: &[bool],
     tail: &[f32],
-    phys: PhysicsProfile,
+    phys: PhysicsModel,
     combat_want_glide: bool,
     geom: Option<&Geometry>,
     clearance: Option<&WorldClearance>,
@@ -377,11 +312,7 @@ fn simulate_action(
             (0.48, Capsule { radius: 0.38, height: 1.05 }, phys.gravity, true)
         }
         MpcAction::BulletJump { pitch_rad } => {
-            let cp = pitch_rad.cos().max(0.28);
-            let sp = pitch_rad.sin();
-            st.vel[0] = dir[0] * phys.bj_vh * cp;
-            st.vel[2] = dir[1] * phys.bj_vh * cp;
-            st.vel[1] = (phys.bj_vv * 0.92 + sp * 9.0).max(2.6);
+            st.vel = phys.bj_launch(dir, pitch_rad);
             st.grounded = false;
             st.can_air_roll = true;
             st.can_double_jump = true;
@@ -395,7 +326,7 @@ fn simulate_action(
             // AirRoll перенаправляет горизонтальный вектор к текущему сегменту маршрута.
             st.vel[0] = dir[0] * target_h;
             st.vel[2] = dir[1] * target_h;
-            st.vel[1] = st.vel[1].max(-1.8);
+            st.vel[1] = st.vel[1].min(phys.air_roll_vy);
             st.can_air_roll = false;
             (0.36, Capsule::AIRBORNE, phys.gravity * 0.85, false)
         }
@@ -413,8 +344,8 @@ fn simulate_action(
             let bl = bx.hypot(bz).max(1e-3);
             st.vel[0] = bx / bl * cur_h;
             st.vel[2] = bz / bl * cur_h;
-            st.vel[1] = st.vel[1].max(-2.2);
-            (0.44, Capsule::AIRBORNE, phys.aim_glide_gravity, false)
+            st.vel[1] = st.vel[1].max(phys.glide_vy_min);
+            (0.44, Capsule::AIRBORNE, phys.gravity * phys.glide_gravity_scale, false)
         }
         MpcAction::DoubleJump => {
             let cur_h = st.vel[0].hypot(st.vel[2]).max(phys.sprint_speed * 0.9);
@@ -944,7 +875,7 @@ mod tests {
             stop: [0.0, 0.0, 40.0],
             route_pts: vec![[0.0, 0.0, 0.0], [0.0, 0.0, 40.0]],
             route_jumps: vec![false],
-            physics: PhysicsProfile::default(),
+            physics: PhysicsModel::default(),
             combat_hint: CombatMovementHint::default(),
             prev_first: None,
             geom: None,

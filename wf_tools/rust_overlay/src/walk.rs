@@ -65,11 +65,18 @@ pub struct Telemetry {
     pub cam_vel: f32,
     pub cam_accel: f32,
     pub cam_state: (f32, f32, bool, bool),
-    pub ballistic: crate::walk_core::BallisticProfile,
+    pub ballistic: wf_nav::physics::PhysicsModel,
     pub dyn_obs_near: usize,
 }
 
 pub static TELEMETRY: RwLock<Option<Telemetry>> = RwLock::new(None);
+
+/// Откалиброванная модель физики текущего фрейма: грузится из профиля при первом обращении,
+/// обновляется после каждого прогона бота (`hf_record::stop`).
+pub static PHYSICS: std::sync::LazyLock<RwLock<wf_nav::physics::PhysicsModel>> = std::sync::LazyLock::new(|| {
+    let loadout = format!("{:?}", crate::aim::AIM.lock().unwrap().loadout);
+    RwLock::new(crate::recording::load_profile(&crate::recording::profile_key(&loadout)))
+});
 
 pub fn telemetry() -> Telemetry { TELEMETRY.read().unwrap().clone().unwrap_or_default() }
 
@@ -787,6 +794,7 @@ pub fn start(shared: Arc<RwLock<Shared>>) {
             let barriers = collect_barriers(&snap, player);
 
             let nav = crate::router::NAV.read().unwrap().clone();
+            engine.physics = *PHYSICS.read().unwrap();
             let inp = TickInput {
                 now_ms,
                 player,
@@ -1160,7 +1168,7 @@ pub fn start(shared: Arc<RwLock<Shared>>) {
                 cam_vel: arb_tel.cam_vel,
                 cam_accel: arb_tel.cam_accel,
                 cam_state: arb_tel.cam_state,
-                ballistic: engine.ballistic,
+                ballistic: engine.physics,
                 dyn_obs_near: dyn_obs.len(),
             });
         }

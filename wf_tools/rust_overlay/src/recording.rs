@@ -7,22 +7,9 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-// Биты `HfSample::keys` (игровые бинды по умолчанию).
-pub const K_W: u32 = 1 << 0;
-pub const K_A: u32 = 1 << 1;
-pub const K_S: u32 = 1 << 2;
-pub const K_D: u32 = 1 << 3;
-pub const K_SHIFT: u32 = 1 << 4;
-pub const K_CTRL: u32 = 1 << 5;
-pub const K_SPACE: u32 = 1 << 6;
-pub const K_LMB: u32 = 1 << 7;
-pub const K_RMB: u32 = 1 << 8;
-pub const K_E: u32 = 1 << 9;
-pub const K_X: u32 = 1 << 10;
-pub const K_F: u32 = 1 << 11;
-pub const K_R: u32 = 1 << 12;
-pub const K_1: u32 = 1 << 13; // 1..5 -> биты 13..17
-pub const K_5: u32 = 1 << 17;
+// Биты `HfSample::keys` — одно определение в модели физики.
+pub use wf_nav::physics::{K_CTRL, K_E, K_RMB, K_SHIFT, K_SPACE, K_W};
+use wf_nav::physics::{Body, Floor, PhysicsModel};
 
 /// Виртуальные коды Win32 в порядке битов выше.
 pub const KEY_VKS: [i32; 18] = [
@@ -65,9 +52,59 @@ pub struct RecordMeta {
     pub loadout: String,
 }
 
-pub fn recordings_root() -> PathBuf {
+fn app_root() -> PathBuf {
     let base = std::env::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
-    base.join("warframe-overlay").join("recordings")
+    base.join("warframe-overlay")
+}
+
+pub fn recordings_root() -> PathBuf {
+    app_root().join("recordings")
+}
+
+// ---------- Профили физики ----------
+
+/// Ключ профиля из `RecordMeta.loadout`: только [A-Za-z0-9-], остальное -> `_`; пусто -> `default`.
+pub fn profile_key(loadout: &str) -> String {
+    let mut k = String::new();
+    for c in loadout.chars() {
+        if c.is_ascii_alphanumeric() || c == '-' {
+            k.push(c);
+        } else if !k.is_empty() && !k.ends_with('_') {
+            k.push('_');
+        }
+    }
+    let k: String = k.trim_end_matches('_').chars().take(64).collect();
+    if k.is_empty() { "default".to_owned() } else { k }
+}
+
+pub fn profile_path(key: &str) -> PathBuf {
+    app_root().join("physics").join(format!("{key}.json"))
+}
+
+/// Профиль фрейма или модель по умолчанию, если профиля нет или он не читается.
+pub fn load_profile(key: &str) -> PhysicsModel {
+    std::fs::read_to_string(profile_path(key)).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default()
+}
+
+pub fn save_profile(key: &str, m: &PhysicsModel) -> Result<PathBuf, String> {
+    let p = profile_path(key);
+    if let Some(d) = p.parent() {
+        std::fs::create_dir_all(d).map_err(|e| format!("mkdir {}: {e}", d.display()))?;
+    }
+    std::fs::write(&p, serde_json::to_string_pretty(m).map_err(|e| e.to_string())?).map_err(|e| format!("write {}: {e}", p.display()))?;
+    Ok(p)
+}
+
+/// После прогона бота: подогнать параметры по записи и смешать с профилем фрейма (EMA 0.3). Возвращает новую модель.
+pub fn calibrate_after_run(meta: &RecordMeta, samples: &[HfSample]) -> Option<PhysicsModel> {
+    let key = profile_key(&meta.loadout);
+    let mut m = load_profile(&key);
+    let applied = fit(samples, &m).blend_into(&mut m, 0.3);
+    if applied.is_empty() {
+        return None;
+    }
+    save_profile(&key, &m).map_err(|e| eprintln!("physics profile: {e}")).ok()?;
+    Some(m)
 }
 
 pub fn save(dir: &Path, meta: &RecordMeta, samples: &[HfSample]) -> Result<(), String> {
@@ -318,6 +355,306 @@ pub fn analyze(s: &[HfSample]) -> Analysis {
     out
 }
 
+// ---------- Подгонка модели физики ----------
+
+/// Оценка применяется к профилю, только если за ней не меньше стольких независимых окон.
+pub const FIT_MIN_N: usize = 5;
+
+/// Фронты этих клавиш обрывают окно «чистого» манёвра.
+const EDGES: u32 = K_SPACE | K_SHIFT | K_CTRL | K_RMB | K_E;
+
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize)]
+pub struct Estimate {
+    pub value: f32,
+    pub n: usize,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct FitReport {
+    pub params: BTreeMap<String, Estimate>,
+}
+
+impl FitReport {
+    fn put(&mut self, name: &str, vals: Vec<f32>) {
+        let n = vals.len();
+        if n > 0 {
+            self.params.insert(name.to_owned(), Estimate { value: median(vals), n });
+        }
+    }
+
+    /// Медиана по пробам маски; n — число непрерывных участков ≥ 100 мс (соседние пробы не независимы).
+    fn put_runs(&mut self, name: &str, mask: &[bool], vals: &[f32]) {
+        let (mut all, mut cur, mut runs) = (Vec::new(), Vec::new(), 0);
+        for (i, &m) in mask.iter().enumerate() {
+            if m {
+                cur.push(vals[i]);
+            }
+            if !m || i + 1 == mask.len() {
+                if cur.len() >= 10 {
+                    runs += 1;
+                    all.append(&mut cur);
+                }
+                cur.clear();
+            }
+        }
+        if runs > 0 {
+            self.params.insert(name.to_owned(), Estimate { value: median(all), n: runs });
+        }
+    }
+
+    /// Объединение отчётов нескольких записей (среднее, взвешенное по n).
+    pub fn merge(&mut self, other: &FitReport) {
+        for (k, e) in &other.params {
+            let cur = self.params.entry(k.clone()).or_default();
+            let n = cur.n + e.n;
+            cur.value = (cur.value * cur.n as f32 + e.value * e.n as f32) / n.max(1) as f32;
+            cur.n = n;
+        }
+    }
+
+    /// EMA-смешивание оценок с n ≥ `FIT_MIN_N`; значения вне [0.25, 4] × текущего — выбросы. Возвращает применённые имена.
+    pub fn blend_into(&self, m: &mut PhysicsModel, alpha: f32) -> Vec<String> {
+        let mut applied = Vec::new();
+        for (k, e) in &self.params {
+            let Some(p) = m.param_mut(k) else { continue };
+            if e.n >= FIT_MIN_N && e.value.is_finite() && (0.25..=4.0).contains(&(e.value / *p)) {
+                *p += (e.value - *p) * alpha;
+                applied.push(k.clone());
+            }
+        }
+        applied
+    }
+}
+
+/// МНК-парабола y = a + b·t + c·t².
+fn fit_parabola(pts: impl Iterator<Item = (f64, f64)>) -> Option<(f64, f64, f64)> {
+    let (mut s, mut y) = ([0.0f64; 5], [0.0f64; 3]);
+    for (t, v) in pts {
+        let mut tp = 1.0;
+        for k in 0..5 {
+            s[k] += tp;
+            if k < 3 {
+                y[k] += tp * v;
+            }
+            tp *= t;
+        }
+    }
+    let a = [[s[0], s[1], s[2]], [s[1], s[2], s[3]], [s[2], s[3], s[4]]];
+    let det = |m: [[f64; 3]; 3]| {
+        m[0][0] * (m[1][1] * m[2][2] - m[1][2] * m[2][1]) - m[0][1] * (m[1][0] * m[2][2] - m[1][2] * m[2][0])
+            + m[0][2] * (m[1][0] * m[2][1] - m[1][1] * m[2][0])
+    };
+    let d = det(a);
+    if s[0] < 3.0 || d.abs() < 1e-18 {
+        return None;
+    }
+    let solve = |k: usize| {
+        let mut m = a;
+        for r in 0..3 {
+            m[r][k] = y[r];
+        }
+        det(m) / d
+    };
+    Some((solve(0), solve(1), solve(2)))
+}
+
+/// Оценка параметров модели по одной записи. `prior` нужен для поправок (тангаж BJ, гравитация для ПКМ).
+pub fn fit(s: &[HfSample], prior: &PhysicsModel) -> FitReport {
+    let mut r = FitReport::default();
+    let n = s.len();
+    if n < 20 {
+        return r;
+    }
+    let speeds: Vec<f32> = (0..n).map(|i| hspeed(s, i)).collect();
+    let dt_s = |a: usize, b: usize| s[b].t_ms.saturating_sub(s[a].t_ms).max(1) as f32 / 1000.0;
+    let hv = |a: usize, b: usize| (s[b].pos[0] - s[a].pos[0]).hypot(s[b].pos[2] - s[a].pos[2]) / dt_s(a, b);
+    // Плохие пробы: стена, оператор, телепорт (> 45 м/с между соседними пробами).
+    let bad: Vec<bool> = (0..n).map(|i| s[i].wall || s[i].operator || (i > 0 && hv(i - 1, i) > 45.0)).collect();
+    let edge = |i: usize| i > 0 && s[i].keys & !s[i - 1].keys & EDGES != 0;
+    let at = |t: u32| s.partition_point(|x| x.t_ms < t).min(n - 1);
+    let a = analyze(s);
+    let quiet = |i: usize, allow: &str| {
+        let t = s[i].t_ms;
+        let k = a.maneuvers.partition_point(|m| m.t_ms + 300 < t);
+        a.maneuvers[k..].iter().take_while(|m| m.t_ms <= t + 300).all(|m| m.kind == allow)
+    };
+    // Установившееся движение: ±300 мс на земле без плохих проб и манёвров (кроме `allow`).
+    let steady = |i: usize, allow: &str| {
+        (at(s[i].t_ms.saturating_sub(300))..=at(s[i].t_ms + 300)).all(|j| s[j].grounded && !bad[j]) && quiet(i, allow)
+    };
+    let held = |i: usize, on: u32, off: u32| s[i].keys & on == on && s[i].keys & off == 0;
+    let mask = |on: u32, off: u32, allow: &str| -> Vec<bool> {
+        (0..n).map(|i| held(i, on, off) && speeds[i] > 1.0 && steady(i, allow)).collect()
+    };
+    r.put_runs("sprint_speed", &mask(K_W | K_SHIFT, K_CTRL, ""), &speeds);
+    r.put_runs("walk_speed", &mask(K_W, K_SHIFT | K_CTRL, ""), &speeds);
+    r.put_runs("slide_speed", &mask(K_W | K_CTRL, K_SPACE, "slide"), &speeds);
+
+    // Свободный полёт после BJ: от последней пробы перед отрывом до приземления, нового фронта или 400 мс.
+    let (mut grav, mut bj_vv, mut bj_vh) = (Vec::new(), Vec::new(), Vec::new());
+    for m in a.maneuvers.iter().filter(|m| m.kind == "bullet_jump") {
+        let i = at(m.t_ms);
+        if i == 0 {
+            continue;
+        }
+        let y0 = s[i - 1].pos[1];
+        let mut j0 = i - 1;
+        while j0 + 1 < n && s[j0 + 1].pos[1] <= y0 + 0.005 && s[j0 + 1].t_ms < s[i].t_ms + 100 {
+            j0 += 1;
+        }
+        let mut e = j0;
+        while e + 1 < n
+            && s[e + 1].t_ms <= s[j0].t_ms + 400
+            // Флаг «на земле» в первые 100 мс после отрыва — шум лучей у пола.
+            && (s[e + 1].t_ms < s[j0].t_ms + 100 || !s[e + 1].grounded)
+            && (e < i || !edge(e + 1))
+        {
+            e += 1;
+        }
+        if e < j0 + 8 || (j0..=e).any(|j| bad[j]) {
+            continue;
+        }
+        let t0 = s[j0].t_ms;
+        let Some((_, b, c)) = fit_parabola((j0..=e).map(|j| ((s[j].t_ms - t0) as f64 / 1000.0, (s[j].pos[1] - y0) as f64))) else { continue };
+        let pitch = s[i].pitch;
+        grav.push((-2.0 * c) as f32);
+        if b > 2.5 {
+            bj_vv.push(b as f32 - pitch.sin() * prior.bj_pitch_vv);
+        }
+        let peak = speeds[j0 + 2..=(j0 + 10).min(e - 2)].iter().cloned().fold(0.0, f32::max);
+        bj_vh.push(peak / pitch.cos().max(0.28));
+    }
+    r.put("gravity", grav);
+    r.put("bj_vv", bj_vv);
+    r.put("bj_vh", bj_vh);
+
+    // Полёт с ПКМ: кривизна y(t), пока vy не упёрлась в нижнюю границу.
+    let g_ref = r.params.get("gravity").filter(|e| e.n >= FIT_MIN_N).map_or(prior.gravity, |e| e.value);
+    let mut glide = Vec::new();
+    for m in a.maneuvers.iter().filter(|m| m.kind.starts_with("glide")) {
+        let i = at(m.t_ms);
+        let mut e = i;
+        while e + 1 < n && s[e + 1].keys & K_RMB != 0 && !s[e + 1].grounded && s[e + 1].t_ms <= s[i].t_ms + 400 && !edge(e + 1) {
+            e += 1;
+        }
+        if e < i + 15 || (i..=e).any(|j| bad[j]) {
+            continue;
+        }
+        let (t0, y0, tn) = (s[i].t_ms, s[i].pos[1], (s[e].t_ms - s[i].t_ms) as f64 / 1000.0);
+        let Some((_, b, c)) = fit_parabola((i..=e).map(|j| ((s[j].t_ms - t0) as f64 / 1000.0, (s[j].pos[1] - y0) as f64))) else { continue };
+        let floor = prior.glide_vy_min as f64 + 0.3;
+        if b > floor && b + 2.0 * c * tn > floor {
+            glide.push((-2.0 * c) as f32 / g_ref);
+        }
+    }
+    r.put("glide_gravity_scale", glide);
+
+    // Перекаты: окно [-100, +400] мс без плохих проб и посторонних фронтов.
+    let clean = |i: usize| {
+        let (lo, hi) = (at(s[i].t_ms.saturating_sub(100)), at(s[i].t_ms + 400));
+        (lo..=hi).all(|j| !bad[j] && (j == i || !edge(j)))
+    };
+    let pick = |kind: &str, f: &dyn Fn(&Maneuver) -> f32| -> Vec<f32> {
+        a.maneuvers.iter().filter(|m| m.kind == kind && clean(at(m.t_ms))).map(f).collect()
+    };
+    r.put("ground_roll_speed", pick("ground_roll", &|m| m.v_peak));
+    r.put("air_roll_boost", pick("air_roll", &|m| m.v_peak - m.v_before));
+    r.put("ctrl_roll_boost", pick("air_roll_ctrl_shift", &|m| m.v_peak - m.v_before));
+
+    // Касание земли: скорость 30 мс после касания / 30 мс до.
+    // shortcut: 30 мс вместо 150 мс, иначе в отношение входит трение на земле; при упоре в точность — вычитать трение моделью.
+    let mut keep = Vec::new();
+    for i in 5..n.saturating_sub(4) {
+        if !s[i].grounded
+            || s[i - 1].grounded
+            || (i - 5..i).any(|j| s[j].grounded)
+            || (i..=i + 3).any(|j| !s[j].grounded)
+            || (i - 5..=i + 3).any(|j| bad[j] || edge(j))
+        {
+            continue;
+        }
+        let (va, vb) = (hv(i - 4, i - 1), hv(i, i + 3));
+        if va > 3.0 {
+            keep.push(vb / va);
+        }
+    }
+    r.put("landing_keep", keep);
+    r
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct ModelError {
+    /// Окон BJ всего и дошедших до 0.5 / 1.0 с без контакта со стеной.
+    pub windows: usize,
+    pub n_05: usize,
+    pub med_05: f32,
+    pub p90_05: f32,
+    pub n_10: usize,
+    pub med_10: f32,
+    pub p90_10: f32,
+}
+
+/// Воспроизводит записанные нажатия от каждого BJ (до 1 с, обрыв на контакте со стеной) через `PhysicsModel::step`
+/// и меряет горизонтальную ошибку позиции через 0.5 и 1.0 с. Пол — записанные «на земле»/высота.
+pub fn model_error(s: &[HfSample], m: &PhysicsModel) -> ModelError {
+    let (mut e05, mut e10, mut windows) = (Vec::new(), Vec::new(), 0);
+    for mv in analyze(s).maneuvers.iter().filter(|x| x.kind == "bullet_jump") {
+        let i = s.partition_point(|x| x.t_ms < mv.t_ms);
+        if i < 2 || i >= s.len() {
+            continue;
+        }
+        let (p, q) = (&s[i - 1], &s[i - 2]);
+        let dt0 = p.t_ms.saturating_sub(q.t_ms).max(1) as f32 / 1000.0;
+        let mut b = Body {
+            pos: p.pos,
+            vel: [(p.pos[0] - q.pos[0]) / dt0, 0.0, (p.pos[2] - q.pos[2]) / dt0],
+            grounded: p.grounded,
+            jumps_left: 1,
+            air_roll_ok: true,
+            roll_s: 0.0,
+        };
+        windows += 1;
+        let mut got05 = false;
+        for k in i..s.len() {
+            let dt = s[k].t_ms.saturating_sub(s[k - 1].t_ms) as f32 / 1000.0;
+            if s[k].wall || s[k].operator || dt <= 0.0 || dt > 0.1 {
+                break;
+            }
+            // Пол шага k: на земле в начале (k-1) или в конце (k) шага.
+            let ground = if s[k].grounded {
+                Some(s[k].pos[1])
+            } else {
+                s[k - 1].grounded.then_some(s[k - 1].pos[1])
+            };
+            m.step(&mut b, s[k].keys, s[k - 1].keys, s[k].yaw, s[k].pitch, Floor { ground, wall: false }, dt);
+            let err = (b.pos[0] - s[k].pos[0]).hypot(b.pos[2] - s[k].pos[2]);
+            let el = s[k].t_ms - p.t_ms;
+            if !got05 && el >= 500 {
+                e05.push(err);
+                got05 = true;
+            }
+            if el >= 1000 {
+                e10.push(err);
+                break;
+            }
+        }
+    }
+    let p90 = |v: &[f32]| {
+        let mut v = v.to_vec();
+        v.sort_by(|a, b| a.total_cmp(b));
+        v.get(((v.len().saturating_sub(1)) as f32 * 0.9).round() as usize).copied().unwrap_or(0.0)
+    };
+    ModelError {
+        windows,
+        n_05: e05.len(),
+        med_05: median(e05.clone()),
+        p90_05: p90(&e05),
+        n_10: e10.len(),
+        med_10: median(e10.clone()),
+        p90_10: p90(&e10),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -354,5 +691,51 @@ mod tests {
         assert_eq!(a.maneuvers[1].hold_ms, 120);
         assert!(a.grounded_pct > 40.0 && a.grounded_pct < 60.0);
         assert!((a.distance_m - x).abs() < 0.5);
+    }
+
+    /// 8 циклов: спринт 2.5 с -> BJ (Ctrl+Space) -> полёт без управления, курс меняется каждый цикл. Пол y = 0.
+    fn synth(m: &PhysicsModel) -> Vec<HfSample> {
+        let mut b = Body { grounded: true, jumps_left: 1, air_roll_ok: true, ..Default::default() };
+        let (mut out, mut prev) = (Vec::new(), K_W | K_SHIFT);
+        for k in 0..8 * 330u32 {
+            let (c, t) = (k / 330, (k % 330) * 10);
+            let keys = match t {
+                0..=2499 => K_W | K_SHIFT,
+                2500..=2529 => K_W | K_SHIFT | K_CTRL | K_SPACE,
+                _ => K_SHIFT,
+            };
+            let yaw = c as f32 * 0.7;
+            m.step(&mut b, keys, prev, yaw, 0.0, Floor { ground: Some(0.0), wall: false }, 0.01);
+            prev = keys;
+            out.push(HfSample { t_ms: k * 10, pos: b.pos, yaw, keys, grounded: b.grounded, ..Default::default() });
+        }
+        out
+    }
+
+    #[test]
+    fn fit_recovers_sprint_bj_speed_and_gravity_from_model_generated_run() {
+        let truth = PhysicsModel { sprint_speed: 11.0, bj_vh: 21.0, gravity: 17.0, ..Default::default() };
+        let r = fit(&synth(&truth), &PhysicsModel::default());
+        for (k, want) in [("sprint_speed", 11.0), ("bj_vh", 21.0), ("gravity", 17.0)] {
+            let e = r.params.get(k).unwrap_or_else(|| panic!("{k} missing: {r:?}"));
+            assert!(e.n >= FIT_MIN_N && (e.value - want).abs() <= want * 0.05, "{k}: {e:?}");
+        }
+        let mut m = PhysicsModel::default();
+        let applied = r.blend_into(&mut m, 1.0);
+        assert!(applied.contains(&"bj_vh".to_owned()) && (m.bj_vh - 21.0).abs() < 1.05, "{applied:?}");
+    }
+
+    #[test]
+    fn model_error_is_zero_on_data_generated_by_the_same_model() {
+        let m = PhysicsModel::default();
+        let e = model_error(&synth(&m), &m);
+        assert!(e.windows == 8 && e.n_10 >= 7, "{e:?}"); // последний BJ не дотягивает до 1 с до конца записи
+        assert!(e.med_10 < 0.05 && e.p90_10 < 0.05 && e.med_05 < 0.05, "{e:?}");
+    }
+
+    #[test]
+    fn profile_key_sanitizes_loadout() {
+        assert_eq!(profile_key("LoadoutPolicy { primary: true }"), "LoadoutPolicy_primary_true");
+        assert_eq!(profile_key(" {} "), "default");
     }
 }

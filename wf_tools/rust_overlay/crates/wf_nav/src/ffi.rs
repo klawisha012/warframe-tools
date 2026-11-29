@@ -10,7 +10,8 @@ use std::sync::{Arc, Mutex};
 
 use crate::flow_field::LocalFlowField;
 use crate::hpa::HpaGraph;
-use crate::mpc::{plan_mpc, MpcAction, MpcRequest, PhysicsProfile};
+use crate::mpc::{plan_mpc, MpcAction, MpcRequest};
+use crate::physics::PhysicsModel;
 use crate::navmesh::{Nav, Path, RawMesh};
 use crate::physx::Geometry;
 use crate::{d3, CombatMovementHint};
@@ -434,7 +435,7 @@ pub unsafe extern "C" fn wf_nav_mpc_step(
             stop: g,
             route_pts: path.pts,
             route_jumps: path.jumps,
-            physics: PhysicsProfile::default(),
+            physics: PhysicsModel::default(),
             combat_hint: CombatMovementHint::default(),
             prev_first: None,
             geom: w.geom.clone(),

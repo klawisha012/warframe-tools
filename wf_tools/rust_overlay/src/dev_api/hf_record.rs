@@ -59,7 +59,15 @@ pub fn stop(stop_reason: &str, distance_m: f32, net_speed: f32) -> Option<(PathB
     sess.meta.net_speed = net_speed;
     let dir = recording::recordings_root().join(&sess.meta.id);
     match recording::save(&dir, &sess.meta, &sess.samples) {
-        Ok(()) => Some((dir, sess.meta)),
+        Ok(()) => {
+            // Онлайн-самокалибровка: каждый прогон бота уточняет профиль физики фрейма.
+            if sess.meta.mode == "bot" {
+                if let Some(m) = recording::calibrate_after_run(&sess.meta, &sess.samples) {
+                    *crate::walk::PHYSICS.write().unwrap() = m;
+                }
+            }
+            Some((dir, sess.meta))
+        }
         Err(e) => {
             eprintln!("hf_record: {e}");
             None

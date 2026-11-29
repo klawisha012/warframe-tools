@@ -8,6 +8,7 @@ pub mod hpa;
 pub mod mpc;
 pub mod navmesh;
 pub mod off_mesh;
+pub mod physics;
 pub mod physx;
 pub mod theta_star;
 
@@ -68,35 +69,6 @@ pub struct CombatMovementHint {
     pub hold_standoff_from: Option<([f32; 3], f32)>,
     pub close_melee_target: Option<[f32; 3]>,
     pub engaged_firing: bool,
-}
-
-/// Самокалибрующийся по фактическому `vel` профиль баллистики варфрейма (ADR-0003).
-#[derive(Clone, Copy, Debug)]
-pub struct BallisticProfile {
-    pub bj_vh: f32,
-    pub bj_vv: f32,
-    pub gravity: f32,
-}
-
-impl Default for BallisticProfile {
-    fn default() -> Self {
-        Self { bj_vh: 17.5, bj_vv: 5.2, gravity: 19.6 }
-    }
-}
-
-impl BallisticProfile {
-    /// Плавная EMA-подстройка начальных скоростей прыжка под текущего варфрейма, моды и баффы.
-    pub fn observe_launch(&mut self, observed_vh: f32, observed_vv: f32) {
-        let alpha = 0.25f32;
-        if observed_vh.is_finite() && observed_vh > 6.0 {
-            let vh = observed_vh.clamp(11.0, 32.0);
-            self.bj_vh = self.bj_vh * (1.0 - alpha) + vh * alpha;
-        }
-        if observed_vv.is_finite() && observed_vv > 2.5 {
-            let vv = observed_vv.clamp(3.8, 13.0);
-            self.bj_vv = self.bj_vv * (1.0 - alpha) + vv * alpha;
-        }
-    }
 }
 
 pub fn dxz(a: [f32; 3], b: [f32; 3]) -> f32 {

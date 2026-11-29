@@ -471,7 +471,46 @@ fn run_cmd(port: u16, json_mode: bool, args: &[String]) -> Result<(), String> {
                     if json_mode { println!("{}", serde_json::to_string(&res.iter().map(|(_, a)| a).collect::<Vec<_>>()).unwrap()); return Ok(()); }
                     print_compare(&res[0], &res[1]);
                 }
-                _ => return Err("usage: wf-dev record start [--bot] [--label L] | stop | list | analyze [id|last] | compare [a] [b]".into()),
+                "fit" => {
+                    let save = args.iter().any(|a| a == "--save");
+                    let ids: Vec<&str> = args[2..].iter().map(String::as_str).filter(|a| !a.starts_with("--")).collect();
+                    let ids = if ids.is_empty() { vec!["last"] } else { ids };
+                    let (mut rep, mut key) = (recording::FitReport::default(), None);
+                    for id in ids {
+                        let dir = recording::resolve(id).ok_or_else(|| format!("запись '{id}' не найдена"))?;
+                        let (meta, samples) = recording::load(&dir)?;
+                        let k = key.get_or_insert_with(|| recording::profile_key(&meta.loadout)).clone();
+                        rep.merge(&recording::fit(&samples, &recording::load_profile(&k)));
+                    }
+                    let key = key.unwrap_or_else(|| "default".into());
+                    if json_mode {
+                        println!("{}", serde_json::to_string(&rep).unwrap());
+                    } else {
+                        println!("Подгонка физики (профиль '{key}', применяется при n ≥ {}):", recording::FIT_MIN_N);
+                        for (k, e) in &rep.params {
+                            println!("  {k:20} = {:8.3}  n={}{}", e.value, e.n, if e.n < recording::FIT_MIN_N { "  (мало)" } else { "" });
+                        }
+                    }
+                    if save {
+                        let mut m = recording::load_profile(&key);
+                        let applied = rep.blend_into(&mut m, 1.0);
+                        let path = recording::save_profile(&key, &m)?;
+                        eprintln!("сохранено {} (применено: {})", path.display(), applied.join(", "));
+                    }
+                }
+                "model-error" => {
+                    let id = args.get(2).map(String::as_str).unwrap_or("last");
+                    let dir = recording::resolve(id).ok_or_else(|| format!("запись '{id}' не найдена"))?;
+                    let (meta, samples) = recording::load(&dir)?;
+                    let e = recording::model_error(&samples, &recording::load_profile(&recording::profile_key(&meta.loadout)));
+                    if json_mode { println!("{}", serde_json::to_string(&e).unwrap()); return Ok(()); }
+                    println!(
+                        "Ошибка модели по {} окнам BJ: 0.5 с — медиана {:.2} м, p90 {:.2} м (n={}) · 1.0 с — медиана {:.2} м, p90 {:.2} м (n={}) · G5 (≤ 1.0 м): {}",
+                        e.windows, e.med_05, e.p90_05, e.n_05, e.med_10, e.p90_10, e.n_10,
+                        if e.n_10 == 0 { "нет данных" } else if e.med_10 <= 1.0 { "OK" } else { "FAIL" }
+                    );
+                }
+                _ => return Err("usage: wf-dev record start [--bot] [--label L] | stop | list | analyze [id|last] | compare [a] [b] | fit [id...] [--save] | model-error [id]".into()),
             }
         }
         "trace" => {

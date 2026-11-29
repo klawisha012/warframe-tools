@@ -26,42 +26,7 @@ use rayon::prelude::*;
 use scene::SceneDump;
 use std::path::{Path, PathBuf};
 use walk_core::{right_xz, CameraArbiter, TickInput, WalkEngine};
-
-/// Параметры 3D-физики Warframe (калибруются по реальным `trace_samples` из дампов).
-#[derive(Clone, Copy, Debug)]
-struct PhysicsParams {
-    sprint_speed: f32,
-    walk_speed: f32,
-    bj_speed_xz: f32,
-    bj_speed_y: f32,
-    air_roll_boost: f32,
-    ground_roll_speed: f32,
-    double_jump_y: f32,
-    jump_y: f32,
-    gravity: f32,
-    ground_accel: f32,
-    air_drag: f32,
-    radius: f32,
-}
-
-impl Default for PhysicsParams {
-    fn default() -> Self {
-        Self {
-            sprint_speed: 7.5,
-            walk_speed: 5.2,
-            bj_speed_xz: 17.5,
-            bj_speed_y: 7.4,
-            air_roll_boost: 7.2,
-            ground_roll_speed: 13.0,
-            double_jump_y: 7.2,
-            jump_y: 6.4,
-            gravity: 19.6,
-            ground_accel: 28.0,
-            air_drag: 0.45,
-            radius: 0.42,
-        }
-    }
-}
+use wf_nav::physics::PhysicsModel;
 
 #[derive(Clone, Debug)]
 struct SimResult {
@@ -143,11 +108,11 @@ fn slide_horizontal(g: &Geometry, pos: [f32; 3], mut hdx: f32, mut hdz: f32, vel
     [cx, cz]
 }
 
-fn simulate(sc: &LoadedScene, tp: TuneParams, phys: PhysicsParams, max_s: f32) -> SimResult {
+fn simulate(sc: &LoadedScene, tp: TuneParams, phys: PhysicsModel, max_s: f32) -> SimResult {
     simulate_ex(sc, tp, phys, max_s, std::env::var_os("WF_SIM_TRACE").is_some())
 }
 
-fn simulate_ex(sc: &LoadedScene, tp: TuneParams, phys: PhysicsParams, max_s: f32, trace: bool) -> SimResult {
+fn simulate_ex(sc: &LoadedScene, tp: TuneParams, phys: PhysicsModel, max_s: f32, trace: bool) -> SimResult {
     let mut eng = WalkEngine::new();
     let mut cam = CameraArbiter::new();
     let mut pos = sc.dump.player;
@@ -289,33 +254,31 @@ fn simulate_ex(sc: &LoadedScene, tp: TuneParams, phys: PhysicsParams, max_s: f32
 
         if out.do_bj {
             let lxz = out.look_dir[0].hypot(out.look_dir[2]).max(1e-3);
-            let h_spd = phys.bj_speed_xz * (1.0 - 0.55 * out.look_dir[1].max(0.0));
-            vel[0] = (out.look_dir[0] / lxz) * h_spd;
-            vel[2] = (out.look_dir[2] / lxz) * h_spd;
-            vel[1] = phys.bj_speed_y + out.look_dir[1].max(0.0) * 6.0;
+            let bj_pitch = out.look_dir[1].clamp(-1.0, 1.0).asin();
+            vel = phys.bj_launch([out.look_dir[0] / lxz, out.look_dir[2] / lxz], bj_pitch);
         } else if out.do_air_roll {
             vel[0] += fwd[0] * phys.air_roll_boost;
             vel[2] += fwd[1] * phys.air_roll_boost;
-            vel[1] = vel[1].min(1.0);
+            vel[1] = vel[1].min(phys.air_roll_vy);
         } else if out.do_wall_hop {
-            vel[1] = phys.jump_y * 1.1;
+            vel[1] = phys.wall_hop_vv;
             let dir = if wlen > 1e-3 { wish } else { fwd };
-            vel[0] = dir[0] * phys.sprint_speed * 1.25;
-            vel[2] = dir[1] * phys.sprint_speed * 1.25;
+            vel[0] = dir[0] * phys.wall_hop_vh;
+            vel[2] = dir[1] * phys.wall_hop_vh;
         } else if out.do_double_jump {
-            vel[1] = phys.double_jump_y;
+            vel[1] = phys.double_jump_vv;
             if wlen > 1e-3 {
                 vel[0] = wish[0] * phys.sprint_speed * 1.15;
                 vel[2] = wish[1] * phys.sprint_speed * 1.15;
             }
         } else if out.do_jump {
-            vel[1] = phys.jump_y;
+            vel[1] = phys.jump_vv;
             if wlen > 1e-3 {
                 vel[0] = wish[0] * phys.sprint_speed;
                 vel[2] = wish[1] * phys.sprint_speed;
             }
         } else if out.do_ground_roll {
-            roll_timer = 0.36;
+            roll_timer = phys.ground_roll_s;
             let dir = if wlen > 1e-3 { wish } else { fwd };
             vel[0] = dir[0] * phys.ground_roll_speed;
             vel[2] = dir[1] * phys.ground_roll_speed;
@@ -324,7 +287,7 @@ fn simulate_ex(sc: &LoadedScene, tp: TuneParams, phys: PhysicsParams, max_s: f32
                 roll_timer -= dt;
             } else {
                 let target_spd = if out.crouch_slide {
-                    phys.sprint_speed * 1.25
+                    phys.slide_speed
                 } else if out.keys[4] {
                     phys.sprint_speed
                 } else {
@@ -340,12 +303,12 @@ fn simulate_ex(sc: &LoadedScene, tp: TuneParams, phys: PhysicsParams, max_s: f32
             let drag = (1.0 - phys.air_drag * dt).max(0.0);
             vel[0] *= drag;
             vel[2] *= drag;
-            vel[0] += wish[0] * 3.5 * dt;
-            vel[2] += wish[1] * 3.5 * dt;
+            vel[0] += wish[0] * phys.air_control * dt;
+            vel[2] += wish[1] * phys.air_control * dt;
         }
 
         if !grounded || vel[1] > 0.0 {
-            let g_eff = if out.aim_glide { phys.gravity * 0.35 } else { phys.gravity };
+            let g_eff = if out.aim_glide { phys.gravity * phys.glide_gravity_scale } else { phys.gravity };
             vel[1] -= g_eff * dt;
         }
 
@@ -436,7 +399,7 @@ fn main() {
             let trace = args.iter().any(|a| a == "--trace");
             let max_s = args.windows(2).find(|w| w[0] == "--max-s").and_then(|w| w[1].parse::<f32>().ok()).unwrap_or(120.0);
             let tp = TuneParams::default();
-            let res = simulate_ex(&sc, tp, PhysicsParams::default(), max_s, trace);
+            let res = simulate_ex(&sc, tp, PhysicsModel::default(), max_s, trace);
             println!(
                 "Сцена '{}' ({} точек): reached={} time={:.2}с dist={:.1}м avg={:.2}м/с stuck={:.2}с | BJ={} AirRoll={} Roll={} Jump={} wh={}",
                 sc.name, sc.dump.route_pts.len(), res.reached, res.duration_s, res.distance_m, res.avg_speed, res.stuck_s,
@@ -450,7 +413,7 @@ fn main() {
             let real_avg = if real_n > 0 {
                 sc.dump.trace_samples.iter().map(|s| s.speed).sum::<f32>() / real_n as f32
             } else { 0.0 };
-            let sim = simulate(&sc, TuneParams::default(), PhysicsParams::default(), 120.0);
+            let sim = simulate(&sc, TuneParams::default(), PhysicsModel::default(), 120.0);
             println!(
                 "Калибровка '{}': real_samples={} real_avg={:.2}м/с | sim_avg={:.2}м/с (delta={:+.2}м/с, reached={}, time={:.1}с)",
                 sc.name, real_n, real_avg, sim.avg_speed, sim.avg_speed - real_avg, sim.reached, sim.duration_s
@@ -483,7 +446,7 @@ fn main() {
                 let mut total_wh = 0u64;
                 let mut reached_n = 0usize;
                 for sc in &scenes {
-                    let r = simulate(sc, tp, PhysicsParams::default(), 120.0);
+                    let r = simulate(sc, tp, PhysicsModel::default(), 120.0);
                     total_t += r.duration_s + if r.reached { 0.0 } else { 60.0 };
                     total_spd += r.avg_speed;
                     total_wh += r.counters.wall_hits;
@@ -528,7 +491,7 @@ fn main() {
                 let clips = sc.geom.as_ref().map_or(0, |g| {
                     Nav::audit_corridor_clips(g, &sc.dump.route_pts, &sc.dump.route_jumps).len()
                 });
-                let sim = simulate(&sc, TuneParams::default(), PhysicsParams::default(), 40.0);
+                let sim = simulate(&sc, TuneParams::default(), PhysicsModel::default(), 40.0);
                 total_clips += clips;
                 max_cam_a = max_cam_a.max(sim.max_cam_accel);
                 println!(
@@ -560,7 +523,7 @@ fn main() {
             }
             let t0 = std::time::Instant::now();
             let tp = TuneParams::default();
-            let phys = PhysicsParams::default();
+            let phys = PhysicsModel::default();
             let results: Vec<(String, bool, Option<String>, Option<String>, Result<SimResult, String>)> = list.into_par_iter().map(|(path, pinned)| {
                 let label = path.file_stem().and_then(|s| s.to_str()).unwrap_or("scene").to_owned();
                 match LoadedScene::load(&path) {
@@ -910,7 +873,7 @@ mod tests {
             interactive_barriers: vec![],
         };
         let sc = LoadedScene { name: dump.name.clone(), nav, geom: Some(geom), dump };
-        let res = simulate(&sc, TuneParams::default(), PhysicsParams::default(), 15.0);
+        let res = simulate(&sc, TuneParams::default(), PhysicsModel::default(), 15.0);
         assert!(res.reached, "must reach goal around 90° corner and over pop-up barrier: {res:?}");
         assert_eq!(res.counters.wall_hits, 0, "must complete corner corridor with zero wall hits: {res:?}");
         assert!(res.max_cam_accel <= 75.0, "Camera Arbiter angular acceleration must stay bounded, got {}", res.max_cam_accel);
@@ -952,7 +915,7 @@ mod tests {
             interactive_barriers: vec![],
         };
         let sc = LoadedScene { name: dump.name.clone(), nav, geom: None, dump };
-        let res = simulate(&sc, TuneParams::default(), PhysicsParams::default(), 8.0);
+        let res = simulate(&sc, TuneParams::default(), PhysicsModel::default(), 8.0);
         assert!(res.reached, "must drop cleanly onto lower floor and reach goal: {res:?}");
         assert!(res.duration_s < 4.5, "vertical drop must be fast, took {:.2}s", res.duration_s);
         assert!(res.max_cam_accel <= 75.0, "bounded camera accel on drop: {}", res.max_cam_accel);
@@ -982,7 +945,7 @@ mod tests {
             interactive_barriers: vec![],
         };
         let sc_pit = LoadedScene { name: pit_dump.name.clone(), nav: floor_nav, geom: Some(pit_floor), dump: pit_dump };
-        let res_pit = simulate(&sc_pit, TuneParams::default(), PhysicsParams::default(), 10.0);
+        let res_pit = simulate(&sc_pit, TuneParams::default(), PhysicsModel::default(), 10.0);
         assert!(res_pit.reached, "must escape pit immediately and reach upper floor goal: {res_pit:?}");
         assert!(res_pit.counters.bullet_jumps >= 1, "Pit Escape must fire Bullet Jump");
     }
@@ -1009,7 +972,7 @@ mod tests {
             trace_samples: vec![], dynamic_obstacles: vec![], interactive_barriers: vec![],
         };
         let sc2 = LoadedScene { name: dump2.name.clone(), nav: Nav::from_snap(dump2.nav.clone()), geom: None, dump: dump2 };
-        let res2 = simulate(&sc2, TuneParams::default(), PhysicsParams::default(), 8.0);
+        let res2 = simulate(&sc2, TuneParams::default(), PhysicsModel::default(), 8.0);
         assert!(res2.reached, "same-floor 2F exit must complete cleanly: {res2:?}");
         assert_eq!(res2.counters.wall_hits, 0);
         assert!(res2.max_cam_accel <= 75.0, "bounded cam accel: {}", res2.max_cam_accel);
@@ -1029,7 +992,7 @@ mod tests {
             trace_samples: vec![], dynamic_obstacles: vec![], interactive_barriers: vec![],
         };
         let sc1 = LoadedScene { name: dump1.name.clone(), nav: Nav::from_snap(dump1.nav.clone()), geom: None, dump: dump1 };
-        let res1 = simulate(&sc1, TuneParams::default(), PhysicsParams::default(), 8.0);
+        let res1 = simulate(&sc1, TuneParams::default(), PhysicsModel::default(), 8.0);
         assert!(res1.reached, "lower 1F exit must drop and reach goal cleanly: {res1:?}");
         assert!(res1.duration_s < 4.5, "direct drop must be fast, took {:.2}s", res1.duration_s);
         assert!(res1.max_cam_accel <= 75.0, "bounded cam accel: {}", res1.max_cam_accel);
@@ -1062,7 +1025,7 @@ mod tests {
             trace_samples: vec![], dynamic_obstacles: vec![], interactive_barriers: vec![],
         };
         let sc = LoadedScene { name: dump.name.clone(), nav, geom: Some(floor_slab), dump };
-        let res = simulate(&sc, TuneParams::default(), PhysicsParams::default(), 8.0);
+        let res = simulate(&sc, TuneParams::default(), PhysicsModel::default(), 8.0);
         assert!(res.reached, "must fly straight across broken 1st floor via air-bridge: {res:?}");
         assert_eq!(res.counters.wall_hits, 0);
         assert!(res.max_cam_accel <= 75.0, "bounded cam accel: {}", res.max_cam_accel);
@@ -1088,7 +1051,7 @@ mod tests {
             trace_samples: vec![], dynamic_obstacles: vec![], interactive_barriers: vec![],
         };
         let sc = LoadedScene { name: dump.name.clone(), nav, geom: Some(lintel), dump };
-        let res = simulate(&sc, TuneParams::default(), PhysicsParams::default(), 8.0);
+        let res = simulate(&sc, TuneParams::default(), PhysicsModel::default(), 8.0);
         assert!(res.reached, "must slide under low lintel and reach goal: {res:?}");
         assert_eq!(res.counters.wall_hits, 0, "low lintel slide must have zero wall hits: {res:?}");
     }

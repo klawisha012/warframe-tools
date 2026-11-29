@@ -10,9 +10,10 @@ use serde::{Deserialize, Serialize};
 
 #[allow(unused_imports)]
 pub use wf_nav::{
-    d3, dxz, nearest_forward_geom, right_xz, segment_geom, tail_lengths, BallisticProfile,
+    d3, dxz, nearest_forward_geom, right_xz, segment_geom, tail_lengths,
     CombatMovementHint,
 };
+use wf_nav::physics::PhysicsModel;
 
 /// Интерактивная преграда/воздействие на маршруте (`Interactive Barrier`): разрушаемая решётка (`Hatch`),
 /// консоль `[X]` или силовой поток/ловушка (водопад, струя, вентилятор, лазер, лёд, батут).
@@ -592,7 +593,7 @@ pub fn ballistic_arc_check(
     dir_xz: [f32; 2],
     pitch_rad: f32,
     duration_s: f32,
-    profile: BallisticProfile,
+    profile: PhysicsModel,
 ) -> bool {
     ballistic_arc_check_with_dynamic(geom, &[], start, dir_xz, pitch_rad, duration_s, profile)
 }
@@ -604,16 +605,12 @@ pub fn ballistic_arc_check_with_dynamic(
     dir_xz: [f32; 2],
     pitch_rad: f32,
     duration_s: f32,
-    profile: BallisticProfile,
+    profile: PhysicsModel,
 ) -> bool {
     let dlen = dir_xz[0].hypot(dir_xz[1]);
     if dlen < 1e-4 { return true; }
     let (dx, dz) = (dir_xz[0] / dlen, dir_xz[1] / dlen);
-    let cp = pitch_rad.cos().max(0.25);
-    let sp = pitch_rad.sin();
-    let vx = dx * profile.bj_vh * cp;
-    let vz = dz * profile.bj_vh * cp;
-    let vy = (profile.bj_vv + sp * 9.0).max(2.2);
+    let [vx, vy, vz] = profile.bj_launch([dx, dz], pitch_rad);
     let cap = crate::geometry::Capsule { radius: 0.36, height: 1.05 };
     let steps = 5usize;
     let dt = duration_s.clamp(0.18, 0.45) / steps as f32;
@@ -645,7 +642,7 @@ pub fn pick_clear_pitch(
     dir_xz: [f32; 2],
     base_pitch: f32,
     duration_s: f32,
-    profile: BallisticProfile,
+    profile: PhysicsModel,
 ) -> Option<f32> {
     for delta in [0.0f32, -0.14, 0.14, -0.26, 0.26, 0.38] {
         let p = (base_pitch + delta).clamp(-0.35, 0.95);
@@ -1006,11 +1003,10 @@ pub struct WalkEngine {
     pub was_grounded: bool,
     pub air_peak_y: f32,
     pub prev_speed: f32,
-    pub ballistic: BallisticProfile,
-    pub physics: crate::mpc::PhysicsProfile,
+    /// Единая модель физики (профиль текущего фрейма; оверлей подставляет откалиброванный).
+    pub physics: PhysicsModel,
     mpc_plan: Option<crate::mpc::MpcPlan>,
     last_mpc_first: Option<crate::mpc::MpcAction>,
-    bj_calibrated: bool,
     maneuver: ManeuverPhase,
     last_forward_replan_ms: u64,
     last_revive_ms: Option<u64>,
@@ -1049,11 +1045,9 @@ impl WalkEngine {
             was_grounded: true,
             air_peak_y: 0.0,
             prev_speed: 0.0,
-            ballistic: BallisticProfile::default(),
-            physics: crate::mpc::PhysicsProfile::default(),
+            physics: PhysicsModel::default(),
             mpc_plan: None,
             last_mpc_first: None,
-            bj_calibrated: true,
             maneuver: ManeuverPhase::Grounded,
             last_forward_replan_ms: 0,
             last_revive_ms: None,
@@ -1284,8 +1278,7 @@ impl WalkEngine {
             }
         }
         let vel_dir = (speed > 0.4).then(|| [inp.vel[0] / speed, inp.vel[2] / speed]);
-        // EMA-самокалибровка баллистического профиля по фактическому `vel` вскоре после реального Bullet Jump
-        // (пропускаем, если персонажа подбросил внешний поток/водопад).
+        // Персонажа подбросил внешний поток/водопад, а не наш прыжок.
         let external_lift = !inp.grounded && inp.vel[1] > 5.0
             && inp.now_ms.saturating_sub(self.last_bj_ms) > 900
             && inp.now_ms.saturating_sub(self.last_jump_ms) > 900
@@ -1293,23 +1286,6 @@ impl WalkEngine {
                 n.ground(inp.player[0], inp.player[2], inp.player[1])
                     .is_none_or(|gy| inp.player[1] - gy > 1.2)
             });
-        if !inp.grounded && !self.bj_calibrated && !external_lift {
-            let dt_bj = inp.now_ms.saturating_sub(self.last_bj_ms);
-            if (80..=200).contains(&dt_bj) && speed > 6.0 {
-                self.ballistic.observe_launch(speed, inp.vel[1]);
-                self.physics.sync_ballistic(self.ballistic);
-                self.bj_calibrated = true;
-            }
-        }
-        if inp.grounded && inp.sprint_on && speed > 6.5 {
-            let dt_roll = inp.now_ms.saturating_sub(self.last_roll_ms);
-            let dt_bj = inp.now_ms.saturating_sub(self.last_bj_ms);
-            if (100..=280).contains(&dt_roll) {
-                self.physics.observe_roll(speed);
-            } else if dt_roll > 600 && dt_bj > 700 && self.grounded_ticks >= 6 {
-                self.physics.observe_sprint(speed);
-            }
-        }
         let fresh_mpc = self
             .mpc_plan
             .filter(|p| p.is_fresh(inp.now_ms, inp.player, 0));
@@ -1863,19 +1839,19 @@ impl WalkEngine {
             // For a pop-up vault the clearance above its top was checked when selecting the maneuver.
             Some(base_pitch)
         } else if urgent_arc {
-            let duration = (look_xz_len / self.ballistic.bj_vh.max(1.0)).clamp(0.20, 0.45);
+            let duration = (look_xz_len / self.physics.bj_vh.max(1.0)).clamp(0.20, 0.45);
             inp.geom.is_none_or(|g| ballistic_arc_check_with_dynamic(
-                g, inp.dynamic_obstacles, inp.player, inp.cam_forward, base_pitch, duration, self.ballistic
+                g, inp.dynamic_obstacles, inp.player, inp.cam_forward, base_pitch, duration, self.physics
             )).then_some(base_pitch)
         } else if bj_clear >= bj_min_eff {
             if let Some(g) = inp.geom {
                 let arc_max = inp.tp.arc_max_dist_m.clamp(3.2, 12.0);
                 let check_dist = (bj_clear - 0.8).clamp(3.0, arc_max);
-                let check_dur = (check_dist / self.ballistic.bj_vh.max(12.0)).clamp(0.20, 0.48);
+                let check_dur = (check_dist / self.physics.bj_vh.max(12.0)).clamp(0.20, 0.48);
                 // При низкой перемычке (`!ceil_ok`) стартуем подбор с плоского угла `-0.16 rad`,
                 // чтобы 3D `Ballistic Arc Check` пропускал чистые горизонтальные BJ сквозь дверные арки Void.
                 let seed_pitch = if ceil_ok { base_pitch } else { base_pitch.min(-0.16) };
-                pick_clear_pitch(g, inp.dynamic_obstacles, inp.player, straight_dir, seed_pitch, check_dur, self.ballistic)
+                pick_clear_pitch(g, inp.dynamic_obstacles, inp.player, straight_dir, seed_pitch, check_dur, self.physics)
             } else {
                 Some(base_pitch)
             }
@@ -2547,7 +2523,6 @@ impl WalkEngine {
                 out.do_bj = true;
                 self.counters.bullet_jumps += 1;
                 self.last_bj_ms = inp.now_ms;
-                self.bj_calibrated = false;
                 self.air_redirected = false;
                 if inp.route_jumps[s] && end[1] > inp.player[1] + 0.8 {
                     self.active_link_bj_ms = Some(inp.now_ms);
@@ -2933,23 +2908,14 @@ mod tests {
     }
 
     #[test]
-    fn ballistic_arc_check_adapts_via_ema_and_rejects_blocked_parabola() {
-        let mut prof = BallisticProfile::default();
-        let base_vh = prof.bj_vh;
-        // Fast modded Warframe launches at 26 m/s horizontally: EMA should pull estimate upward smoothly.
-        for _ in 0..4 {
-            prof.observe_launch(26.0, 9.5);
-        }
-        assert!(prof.bj_vh > base_vh + 3.0 && prof.bj_vh <= 26.5, "EMA should adapt vh upward, got {}", prof.bj_vh);
-        assert!(prof.bj_vv > 8.0, "EMA should adapt vv upward, got {}", prof.bj_vv);
-
+    fn ballistic_arc_check_rejects_blocked_parabola() {
         // Low ceiling beam at z=4.0, y=2.1..3.0 blocks a high-pitched arc, while flat/lower pitch passes.
         let beam = Geometry::from_tris(vec![
             [[-2.0, 2.1, 3.8], [2.0, 2.1, 3.8], [2.0, 3.0, 3.8]],
             [[-2.0, 2.1, 3.8], [2.0, 3.0, 3.8], [-2.0, 3.0, 3.8]],
         ]);
-        assert!(!ballistic_arc_check(&beam, [0.0, 0.0, 0.0], [0.0, 1.0], 0.45, 0.55, BallisticProfile::default()), "high arc into ceiling beam must be rejected");
-        assert!(ballistic_arc_check(&beam, [0.0, 0.0, 0.0], [0.0, 1.0], -0.10, 0.35, BallisticProfile::default()), "low flat arc under beam must pass");
+        assert!(!ballistic_arc_check(&beam, [0.0, 0.0, 0.0], [0.0, 1.0], 0.45, 0.55, PhysicsModel::default()), "high arc into ceiling beam must be rejected");
+        assert!(ballistic_arc_check(&beam, [0.0, 0.0, 0.0], [0.0, 1.0], -0.10, 0.35, PhysicsModel::default()), "low flat arc under beam must pass");
     }
 
     #[test]
