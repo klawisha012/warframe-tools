@@ -10,11 +10,22 @@ pub mod air_field;
 pub mod mpc;
 pub mod physics;
 pub mod state;
+pub mod tas_arbiter;
+pub mod tas_combat;
 
 pub use air_field::{select_macro_target, AirField, MacroTarget, RespawnPit};
 pub use mpc::{plan_mpc, TasMpcConfig, TasMpcPlan};
 pub use physics::{StepResult, TasPhysics, TasWorldRef};
 pub use state::{AgentState, MoveMode, MovementProfile, SpeedCalibrator, TasAction};
+pub use tas_arbiter::{
+    compute_ground_wasd, matrix_from_yaw_pitch, ArbiterTelemetry, ArbiterTickInput, CameraBasis,
+    CameraOwner, FlickState, InteractGate, KeySequencer, PxPerRadCalibrator, TasInputArbiter,
+    TasInputFrame,
+};
+pub use tas_combat::{
+    CombatAction, CombatCandidate, CombatDirective, CombatEvalInput, FireMode, LoadoutPolicy,
+    TargetKind, TasCombat, WeaponSlot, WeaponSpec, WeaponState,
+};
 
 use wf_nav::d3;
 use wf_nav::hpa::HpaGraph;
