@@ -21,6 +21,7 @@
 use std::cmp::Reverse;
 use std::collections::{BinaryHeap, HashMap, HashSet};
 use serde::{Deserialize, Serialize};
+use crate::off_mesh::{validate_parkour_link, validate_parkour_link_ex, BallisticPlan, OffMeshKind, OffMeshLink, ParkourManeuver};
 
 #[derive(Clone)]
 pub struct RawMesh { pub verts: Vec<[f32; 3]>, pub edges: Vec<[u16; 4]> }
@@ -42,6 +43,13 @@ impl Path {
     /// Настоящая длина вдоль ломаной, со всеми поворотами.
     pub fn length(&self) -> f32 { self.pts.windows(2).zip(&self.free).filter(|(_, &f)| !f).map(|(w, _)| d3(w[0], w[1])).sum() }
     pub fn reverse(&mut self) { self.pts.reverse(); self.jumps.reverse(); self.free.reverse(); }
+    /// Возвращает валидированный баллистический план (`BallisticPlan`) для прыжкового сегмента `seg -> seg+1`.
+    pub fn ballistic_plan(&self, nav: &Nav, seg: usize) -> Option<BallisticPlan> {
+        if !self.jumps.get(seg).copied().unwrap_or(false) || seg + 1 >= self.pts.len() {
+            return None;
+        }
+        nav.ballistic_plan_for_segment(self.pts[seg], self.pts[seg + 1])
+    }
 }
 
 const NONE: u32 = u32::MAX;
@@ -107,6 +115,8 @@ pub struct NavSnap {
     portals: Vec<(u32, u32, [f32; 3])>,
     #[serde(default)]
     exempt_boxes: Vec<([f32; 3], [f32; 3])>,
+    #[serde(default)]
+    ballistic_links: Vec<(u32, u32, BallisticPlan)>,
 }
 
 impl NavSnap {
@@ -166,15 +176,27 @@ impl NavSnap {
         out
     }
 
+    /// Валидированные баллистические Parkour Links `(takeoff_pos, landing_pos, plan)`.
+    pub fn ballistic_links(&self) -> Vec<([f32; 3], [f32; 3], BallisticPlan)> {
+        self.ballistic_links
+            .iter()
+            .filter_map(|&(a, b, plan)| {
+                let pa = *self.mid.get(a as usize)?;
+                let pb = *self.mid.get(b as usize)?;
+                Some((pa, pb, plan))
+            })
+            .collect()
+    }
+
     /// Внешние и внутренние (отверстия) граничные рёбра Navigation Mesh (без внутренних диагоналей).
     pub fn boundary_edges(&self) -> &[([f32; 3], [f32; 3])] {
         &self.boundary
     }
 
-    /// Компактная бинарная сериализация (`WFN1`).
+    /// Компактная бинарная сериализация (`WFN2`: `exempt_boxes` + `ballistic_links` без legacy `portals`).
     pub fn to_bytes(&self) -> Vec<u8> {
         let mut out = Vec::with_capacity(64 + self.mid.len() * 48 + self.tris.len() * 48);
-        out.extend_from_slice(b"WFN1");
+        out.extend_from_slice(b"WFN2");
         let pu32 = |o: &mut Vec<u8>, v: usize| o.extend_from_slice(&(v as u32).to_le_bytes());
         let pv3 = |o: &mut Vec<u8>, p: [f32; 3]| { for c in p { o.extend_from_slice(&c.to_le_bytes()); } };
         pu32(&mut out, self.links);
@@ -211,23 +233,35 @@ impl NavSnap {
             out.extend_from_slice(&a.to_le_bytes());
             out.extend_from_slice(&b.to_le_bytes());
         }
-        pu32(&mut out, self.portals.len());
-        for &(a, b, p) in &self.portals {
-            out.extend_from_slice(&a.to_le_bytes());
-            out.extend_from_slice(&b.to_le_bytes());
-            pv3(&mut out, p);
-        }
         pu32(&mut out, self.exempt_boxes.len());
         for &(lo, hi) in &self.exempt_boxes {
             pv3(&mut out, lo);
             pv3(&mut out, hi);
         }
+        pu32(&mut out, self.ballistic_links.len());
+        for &(a, b, plan) in &self.ballistic_links {
+            out.extend_from_slice(&a.to_le_bytes());
+            out.extend_from_slice(&b.to_le_bytes());
+            out.push(plan.maneuver.to_u8());
+            out.extend_from_slice(&plan.launch_yaw.to_le_bytes());
+            out.extend_from_slice(&plan.launch_pitch.to_le_bytes());
+            out.extend_from_slice(&plan.redirect_t.map_or(-1.0f32, |t| t.max(0.0)).to_le_bytes());
+            out.extend_from_slice(&plan.flight_time_s.to_le_bytes());
+        }
         out
     }
 
     pub fn from_bytes(data: &[u8]) -> Option<Self> {
-        if data.len() < 16 || &data[0..4] != b"WFN1" { return None; }
+        if data.len() < 16 { return None; }
+        let version = match &data[0..4] {
+            b"WFN1" => 1u8,
+            b"WFN2" => 2u8,
+            _ => return None,
+        };
         let mut off = 4usize;
+        let ru8 = |o: &mut usize| -> Option<u8> {
+            let b = *data.get(*o)?; *o += 1; Some(b)
+        };
         let ru32 = |o: &mut usize| -> Option<u32> {
             let sl = data.get(*o..*o + 4)?; *o += 4; Some(u32::from_le_bytes(sl.try_into().ok()?))
         };
@@ -272,7 +306,7 @@ impl NavSnap {
         let mut tele_edges = Vec::with_capacity(n_te);
         for _ in 0..n_te { tele_edges.push((ru32(&mut off)?, ru32(&mut off)?)); }
         let mut portals = Vec::new();
-        if off + 4 <= data.len() {
+        if version == 1 && off + 4 <= data.len() {
             let n_p = ru32(&mut off)? as usize;
             portals.reserve(n_p);
             for _ in 0..n_p {
@@ -287,7 +321,28 @@ impl NavSnap {
                 exempt_boxes.push((rv3(&mut off)?, rv3(&mut off)?));
             }
         }
-        Some(NavSnap { mid, ends, adj, tris, links, entity_links, drop_links, boundary, comp, jump_edges, tele_edges, portals, exempt_boxes })
+        let mut ballistic_links = Vec::new();
+        if version >= 2 && off + 4 <= data.len() {
+            let n_bl = ru32(&mut off)? as usize;
+            ballistic_links.reserve(n_bl);
+            for _ in 0..n_bl {
+                let a = ru32(&mut off)?;
+                let b = ru32(&mut off)?;
+                let maneuver = ParkourManeuver::from_u8(ru8(&mut off)?)?;
+                let launch_yaw = rf32(&mut off)?;
+                let launch_pitch = rf32(&mut off)?;
+                let rt = rf32(&mut off)?;
+                let flight_time_s = rf32(&mut off)?;
+                ballistic_links.push((a, b, BallisticPlan {
+                    maneuver,
+                    launch_yaw,
+                    launch_pitch,
+                    redirect_t: (rt >= 0.0).then_some(rt),
+                    flight_time_s,
+                }));
+            }
+        }
+        Some(NavSnap { mid, ends, adj, tris, links, entity_links, drop_links, boundary, comp, jump_edges, tele_edges, portals, exempt_boxes, ballistic_links })
     }
 }
 
@@ -300,6 +355,7 @@ pub struct Nav {
     pub(crate) jump_edges: HashSet<(u32, u32)>, pub(crate) tele_edges: HashSet<(u32, u32)>,
     pub(crate) portals: HashMap<(u32, u32), [f32; 3]>,
     pub(crate) exempt_boxes: Vec<([f32; 3], [f32; 3])>,
+    pub(crate) ballistic_links: HashMap<(u32, u32), BallisticPlan>,
 }
 
 pub struct Search {
@@ -389,30 +445,8 @@ fn static_link_clear(
     })
 }
 
-/// Проверяет по 3D-капсуле (`Static World Collision`), что вертикальный переход a↔b не перекрыт стеной,
-/// высоким барьером или сплошным перекрытием. Используем компактный радиус `0.26 м`, чтобы стены шахты
-/// или лестницы рядом с узлом не обрывали вертикальную связность, но сплошные стены и потолки отсекались.
-fn clear_vertical(geom: Option<&crate::physx::Geometry>, a: [f32; 3], b: [f32; 3]) -> bool {
-    let Some(g) = geom else { return true };
-    let cap = crate::physx::Capsule { radius: 0.26, height: 1.05 };
-    let (hi, lo) = if a[1] >= b[1] { (a, b) } else { (b, a) };
-    let hi_p = [hi[0], hi[1] + 0.30, hi[2]];
-    let lo_p = [lo[0], lo[1] + 0.30, lo[2]];
-    // 1. Открытый край без перил: горизонтальный выход с края на высоте `hi.y` и падение вниз к `lo`.
-    let corner_flat = [lo[0], hi[1] + 0.30, lo[2]];
-    if !g.capsule_blocked(hi_p, corner_flat, cap) && !g.capsule_blocked(corner_flat, lo_p, cap) {
-        return true;
-    }
-    // 2. Низкие перила (<= 1.0 м): подъём на +1.15 м, шаг за край и падение вниз (стены/стекло >= 1.5 м отсекаются).
-    let hi_lip = [hi[0], hi[1] + 1.15, hi[2]];
-    let corner_lip = [lo[0], hi[1] + 1.15, lo[2]];
-    !g.capsule_blocked(hi_p, hi_lip, cap)
-        && !g.capsule_blocked(hi_lip, corner_lip, cap)
-        && !g.capsule_blocked(corner_lip, lo_p, cap)
-}
-
 /// Проверяет 3D-коридор подъёма на балкон/уступ `low -> high` с перелётом через перила.
-/// Возвращает 3D-точку прицеливания (`Traversal Portal`) над краем балкона, если подъём чист.
+/// Используется как fallback для вертикальных шахт (`> 6.2 м`) и `find_pit_escape`.
 fn clear_balcony_climb(geom: Option<&crate::physx::Geometry>, low: [f32; 3], high: [f32; 3]) -> Option<[f32; 3]> {
     let portal = [high[0], high[1] + 1.20, high[2]];
     let Some(g) = geom else { return Some(portal) };
@@ -536,6 +570,7 @@ impl Nav {
         // обязательно валидируются 3D-капсулой против `Static World Collision` (без сшивки сквозь тонкие стены/стекло).
         let mut bgrid: HashMap<(i32, i32), Vec<u32>> = HashMap::new();
         for &n in &boundary { let m = mid[n as usize]; bgrid.entry(cell(m[0], m[2], 2.0)).or_default().push(n); }
+        let mut stitched = vec![false; mid.len()];
         let mut links = 0;
         for &n in &boundary {
             let m = mid[n as usize];
@@ -552,6 +587,8 @@ impl Nav {
                     }
                     adj[n as usize].push((o, w));
                     adj[o as usize].push((n, w));
+                    stitched[n as usize] = true;
+                    stitched[o as usize] = true;
                     links += 1;
                 }
             }}
@@ -577,64 +614,79 @@ impl Nav {
             }}
             best.into_values().map(|b| b.1).collect()
         };
+        let physics = crate::physics::PhysicsModel::default();
         let (mut jump_edges, mut tele_edges) = (HashSet::new(), HashSet::new());
         let mut portals: HashMap<(u32, u32), [f32; 3]> = HashMap::new();
+        let mut ballistic_links: HashMap<(u32, u32), BallisticPlan> = HashMap::new();
         let entity_links = std::cell::Cell::new(0usize);
+        let validate_shaft_climb = |low: [f32; 3], high: [f32; 3]| -> Option<(BallisticPlan, [f32; 3])> {
+            let portal = clear_balcony_climb(geom, low, high)?;
+            let dx = high[0] - low[0];
+            let dz = high[2] - low[2];
+            let dy = (high[1] - low[1]).max(1.0);
+            let yaw = if dx.hypot(dz) > 1e-3 { dx.atan2(dz) } else { 0.0 };
+            Some((
+                BallisticPlan {
+                    maneuver: ParkourManeuver::BulletJumpDoubleJump,
+                    launch_yaw: yaw,
+                    launch_pitch: 1.42,
+                    redirect_t: None,
+                    flight_time_s: (dy / 5.5).max(1.1),
+                },
+                portal,
+            ))
+        };
         let mut connect = |adj: &mut Vec<Vec<(u32, f32)>>, a: u32, b: u32, kind: LinkKind| -> bool {
             let (pa, pb) = (mid[a as usize], mid[b as usize]);
             let d = d3(pa, pb);
             let rise = (pb[1] - pa[1]).abs();
-            // Для `JumpDown` и `JumpAcross` проверяем отсутствие глухого потолка/стены по 3D-капсуле;
-            // движковые триггеры `JumpUp` (шахты/подъёмы) проверяем только на глухую плиту по центру,
-            // а горизонтальные `Bridge` — через `static_link_clear` (`Door`/`Hatch` всегда сохраняются).
-            if matches!(kind, LinkKind::JumpDown | LinkKind::JumpAcross) && !clear_vertical(geom, pa, pb) {
-                pruned_edges.set(pruned_edges.get() + 1);
-                return false;
-            }
-            if kind == LinkKind::JumpUp {
-                let (lo_p, hi_p) = if pa[1] <= pb[1] { (pa, pb) } else { (pb, pa) };
-                if hi_p[1] - lo_p[1] > 2.0 && clear_balcony_climb(geom, lo_p, hi_p).is_none() {
-                    pruned_edges.set(pruned_edges.get() + 1);
-                    return false;
-                }
-            }
             if kind == LinkKind::Bridge && rise <= 1.2 && !static_link_clear(geom, pa, pb, [0.0, 0.0], &exempt_boxes) {
                 pruned_edges.set(pruned_edges.get() + 1);
                 return false;
             }
-            let (up, down, allow_up) = match kind {
-                LinkKind::Bridge | LinkKind::Door | LinkKind::Hatch => (d + 1.0, d + 1.0, true),
-                LinkKind::JumpAcross => (d * 1.15 + 1.5, d * 1.15 + 1.5, true),
-                // Базовая физика без «скидки за падение» (ADR-0006): спуск >= ровного пола,
-                // а при нижнем выходном `Tile Portal` штраф динамически снижается до +0.5 в `search_avoiding_portal`.
-                LinkKind::JumpDown => (d * 1.3 + rise * 1.4 + 4.5, d * 1.0 + 2.5, rise <= MAX_BALCONY_CLIMB),
-                LinkKind::JumpUp => (d * 1.5 + rise * 1.4 + 4.5, d * 1.0 + 2.5, rise <= MAX_TRIGGER_CLIMB),
-                LinkKind::Teleport => (2.0, 2.0, true),
-            };
-            let (high, low) = if pa[1] >= pb[1] { (a, b) } else { (b, a) };
-            adj[high as usize].push((low, down));
-            let up_ok = allow_up && (kind != LinkKind::JumpDown || clear_balcony_climb(geom, mid[low as usize], mid[high as usize]).is_some());
-            if up_ok {
-                adj[low as usize].push((high, up));
-                if kind == LinkKind::JumpAcross && rise <= 1.5 {
-                    let mid_p = [
-                        0.5 * (pa[0] + pb[0]),
-                        pa[1].max(pb[1]) + 0.85,
-                        0.5 * (pa[2] + pb[2]),
-                    ];
-                    portals.insert((low, high), mid_p);
-                    portals.insert((high, low), mid_p);
-                } else if kind.is_jump() {
-                    if let Some(p) = clear_balcony_climb(geom, mid[low as usize], mid[high as usize]) {
-                        portals.insert((low, high), p);
-                    }
+            if !kind.is_jump() {
+                let w = if kind == LinkKind::Teleport { 2.0 } else { d + 1.0 };
+                adj[a as usize].push((b, w));
+                adj[b as usize].push((a, w));
+                if kind == LinkKind::Teleport {
+                    tele_edges.insert((a, b));
+                    tele_edges.insert((b, a));
                 }
+                entity_links.set(entity_links.get() + 1);
+                return true;
             }
-            if kind.is_jump() {
+            let (high, low) = if pa[1] >= pb[1] { (a, b) } else { (b, a) };
+            let (hi_p, lo_p) = (mid[high as usize], mid[low as usize]);
+            let down_res = validate_parkour_link(geom, hi_p, lo_p, &physics);
+            let max_climb = if kind == LinkKind::JumpUp { MAX_TRIGGER_CLIMB } else { MAX_BALCONY_CLIMB };
+            let up_res = if rise <= max_climb {
+                validate_parkour_link(geom, lo_p, hi_p, &physics)
+                    .or_else(|| (kind == LinkKind::JumpUp && rise > 6.2).then(|| validate_shaft_climb(lo_p, hi_p)).flatten())
+            } else {
+                None
+            };
+            if kind == LinkKind::JumpUp && rise > 2.0 && up_res.is_none() {
+                pruned_edges.set(pruned_edges.get() + 1);
+                return false;
+            }
+            if down_res.is_none() && up_res.is_none() {
+                pruned_edges.set(pruned_edges.get() + 1);
+                return false;
+            }
+            if let Some((plan, mid_pt)) = down_res {
+                let w = plan.edge_cost(d, 0.0, physics.sprint_speed);
+                adj[high as usize].push((low, w));
                 jump_edges.insert((high, low));
-                if up_ok { jump_edges.insert((low, high)); }
+                ballistic_links.insert((high, low), plan);
+                portals.insert((high, low), mid_pt);
             }
-            if kind == LinkKind::Teleport { tele_edges.insert((a, b)); tele_edges.insert((b, a)); }
+            if let Some((plan, mid_pt)) = up_res {
+                let w = plan.edge_cost(d, rise, physics.sprint_speed);
+                adj[low as usize].push((high, w));
+                jump_edges.insert((low, high));
+                ballistic_links.insert((low, high), plan);
+                portals.insert((low, high), mid_pt);
+            }
             entity_links.set(entity_links.get() + 1);
             true
         };
@@ -668,9 +720,9 @@ impl Nav {
                 }
             }
         }
-        // Свободные спрыги вниз и подъёмы на балконы (`Parkour Link`, ADR-0003):
-        // строятся с любых краёв верхних площадок вниз на валидный `Navigation Mesh` (включая пары внутри
-        // ОДНОЙ связной компоненты `ca == cb`, чтобы бот спрыгивал с этажей вместо обхода по лестнице).
+        drop(connect);
+        // Свободные спрыги вниз (`Parkour Link`, ADR-0013): строго односторонние вниз (`high -> low`),
+        // валидируются `validate_parkour_link` (fastest-first: `Drop`, при перилах `BulletJump`).
         let entity_only = entity_links.get();
         let comp = label_components(&adj);
         let mut comp_size: HashMap<u32, usize> = HashMap::new();
@@ -693,36 +745,27 @@ impl Nav {
                 }
             }}
         }
-        let mut small_drops: Vec<(u32, u32, f32)> = Vec::new();
         let mut drops: Vec<_> = drops.into_iter().collect();
         drops.sort_unstable_by_key(|(k, _)| *k);
-        for ((ca, _, _, _), mut v) in drops {
+        let mut drop_links = 0usize;
+        for (_, mut v) in drops {
             v.sort_by(|x, y| x.0.total_cmp(&y.0).then(x.1.cmp(&y.1)).then(x.2.cmp(&y.2)));
-            let small_src = comp_size[&ca] < MIN_COMP;
-            let mut added = 0;
-            for &(_, a, b) in &v {
-                if small_src {
-                    let (pa, pb) = (mid[a as usize], mid[b as usize]);
-                    if !clear_vertical(geom, pa, pb) { continue; }
-                    small_drops.push((a, b, d3(pa, pb) * 1.0 + 2.5));
-                    added += 1;
-                    if added >= 1 { break; }
-                } else if connect(&mut adj, a, b, LinkKind::JumpDown) {
-                    added += 1;
-                    if added >= 1 { break; }
+            for &(_, a, b) in v.iter().take(4) {
+                let (pa, pb) = (mid[a as usize], mid[b as usize]);
+                // Спрыги с края: допускаем низкие перила (<= 1.0 м), но отсекаем сплошные стены >= 2.0 м.
+                if let Some((plan, mid_pt)) = validate_parkour_link_ex(geom, pa, pb, &physics, false, Some(1.6)) {
+                    let w = plan.edge_cost(d3(pa, pb), 0.0, physics.sprint_speed);
+                    adj[a as usize].push((b, w));
+                    jump_edges.insert((a, b));
+                    ballistic_links.insert((a, b), plan);
+                    portals.insert((a, b), mid_pt);
+                    drop_links += 1;
+                    break;
                 }
             }
         }
-        drop(connect);
-        for (a, b, w) in small_drops {
-            adj[a as usize].push((b, w));
-            jump_edges.insert((a, b));
-            entity_links.set(entity_links.get() + 1);
-        }
-        let drop_links = entity_links.get() - entity_only;
-        // Индексируем треугольники `Navigation Mesh`, а проверку покрытия пола делаем по `ngrid`
-        // (покрывает 100% и треугольников, и 4-угольников навмеша Warframe!), чтобы не дублировать
-        // узлы `PhysX Surface Graph` и не создавать ложные 3D-перелёты по ровным коридорам.
+        // Индексируем треугольники `Navigation Mesh` заранее, чтобы `node_headroom` мог отсекать
+        // козырьки верхних этажей навмеша даже при `geom = None`.
         let mut grid: HashMap<(i32, i32), Vec<u32>> = HashMap::new();
         for (i, t) in tris.iter().enumerate() {
             let xs = t.v.map(|v| v[0]); let zs = t.v.map(|v| v[2]);
@@ -730,6 +773,93 @@ impl Nav {
                             cell(xs.iter().cloned().fold(f32::MIN, f32::max) + 0.05, zs.iter().cloned().fold(f32::MIN, f32::max) + 0.05, CELL));
             for gx in lo.0..=hi.0 { for gz in lo.1..=hi.1 { grid.entry((gx, gz)).or_default().push(i as u32); } }
         }
+        // Открытые баллистические подъёмы на балконы (`Takeoff Point -> ledge`, ADR-0013):
+        // ищем нижние узлы с чистым небом над головой на дистанции `2.0..=6.5 м` от края балкона,
+        // префильтруем кэшированным лучом вверх и валидируем полную 3D-траекторию `PhysicsModel + Capsule::AIRBORNE`.
+        let mut headroom_cache = vec![-1.0f32; mid.len()];
+        let mut node_headroom = |n: u32| -> f32 {
+            let idx = n as usize;
+            if headroom_cache[idx] >= 0.0 {
+                return headroom_cache[idx];
+            }
+            let p = mid[idx];
+            let mut h = match geom {
+                Some(g) => match g.raycast([p[0], p[1] + 0.25, p[2]], [p[0], p[1] + 8.25, p[2]]) {
+                    Some(t) => t * 8.0,
+                    None => 8.0,
+                },
+                None => 8.0,
+            };
+            // Учитываем перекрытие верхним этажом самого Navigation Mesh (козырёк балкона).
+            for &ti in grid.get(&cell(p[0], p[2], CELL)).into_iter().flatten() {
+                if let Some(ty) = surface_y(p, &tris[ti as usize].v) {
+                    let dy = ty - p[1];
+                    if dy > 0.5 && dy < h {
+                        h = dy;
+                    }
+                }
+            }
+            headroom_cache[idx] = h;
+            h
+        };
+        // `comp` вычислен до `drops`, поэтому площадки без лестниц/мостов остаются `disconnected`
+        // (даже если сверху вниз есть односторонний спрыг) — вертикальные шахты до `10.5 м` достижимы.
+        // В каждом 5-метровом секторе храним по 1 лучшему кандидату в 5 кольцах дистанции:
+        // [0]=3..4м (идеал), [1]=4..5м, [2]=5..6.5м, [3]=2..3м, [4]=0.4..2м (только для disconnected шахт).
+        let mut climb_buckets: HashMap<(u32, u32, i32, i32), [Option<(f32, u32, u32)>; 5]> = HashMap::new();
+        for &high in &boundary {
+            if stitched[high as usize] { continue; }
+            let ch = comp[high as usize];
+            if comp_size[&ch] < MIN_COMP { continue; }
+            let hi_p = mid[high as usize];
+            let (cx, cz) = cell(hi_p[0], hi_p[2], 3.0);
+            let bucket = ((hi_p[0] / 5.0).floor() as i32, (hi_p[2] / 5.0).floor() as i32);
+            for dx in -2..=2 { for dz in -2..=2 {
+                for &low in ngrid.get(&(cx + dx, cz + dz)).into_iter().flatten() {
+                    let cl = comp[low as usize];
+                    if comp_size[&cl] < MIN_COMP { continue; }
+                    let lo_p = mid[low as usize];
+                    let rise = hi_p[1] - lo_p[1];
+                    if !(1.5..=MAX_BALCONY_CLIMB).contains(&rise) { continue; }
+                    let h = (hi_p[0] - lo_p[0]).hypot(hi_p[2] - lo_p[2]);
+                    let disconnected = cl != ch;
+                    let ring = if (3.0..4.0).contains(&h) { 0 }
+                        else if (4.0..5.0).contains(&h) { 1 }
+                        else if (5.0..=6.5).contains(&h) { 2 }
+                        else if (2.0..3.0).contains(&h) { 3 }
+                        else if disconnected && (0.4..2.0).contains(&h) { 4 }
+                        else { continue };
+                    let score = (h - 3.5).abs();
+                    let entry = climb_buckets.entry((cl, ch, bucket.0, bucket.1)).or_insert([None; 5]);
+                    if entry[ring].is_some_and(|(bs, _, _)| score >= bs) { continue; }
+                    let req_headroom = (rise + 0.5).min(7.8);
+                    if node_headroom(low) < req_headroom { continue; }
+                    entry[ring] = Some((score, low, high));
+                }
+            }}
+        }
+        let mut climb_buckets: Vec<_> = climb_buckets.into_iter().collect();
+        climb_buckets.sort_unstable_by_key(|(k, _)| *k);
+        for ((cl, ch, _, _), rings) in climb_buckets {
+            let disconnected = cl != ch;
+            for cand in rings.into_iter().flatten() {
+                let (_, low, high) = cand;
+                let (lo_p, hi_p) = (mid[low as usize], mid[high as usize]);
+                let rise = hi_p[1] - lo_p[1];
+                let res = validate_parkour_link(geom, lo_p, hi_p, &physics)
+                    .or_else(|| (disconnected && rise > 6.2).then(|| validate_shaft_climb(lo_p, hi_p)).flatten());
+                if let Some((plan, mid_pt)) = res {
+                    let w = plan.edge_cost(d3(lo_p, hi_p), rise, physics.sprint_speed);
+                    adj[low as usize].push((high, w));
+                    jump_edges.insert((low, high));
+                    ballistic_links.insert((low, high), plan);
+                    portals.insert((low, high), mid_pt);
+                    break;
+                }
+            }
+        }
+        // Проверка покрытия пола делается по `ngrid` (покрывает 100% и треугольников, и 4-угольников навмеша),
+        // чтобы не дублировать узлы `PhysX Surface Graph` и не создавать ложные 3D-перелёты по ровным коридорам.
         let has_nav_floor = |mid: &[[f32; 3]], p: [f32; 3], max_h: f32, tol_y: f32| -> bool {
             let (cx, cz) = cell(p[0], p[2], 3.0);
             for dx in -1..=1 { for dz in -1..=1 {
@@ -744,10 +874,9 @@ impl Nav {
         };
         let mut air_bridges = 0usize;
         let mut physx_surfaces = 0usize;
-        // Оконные проёмы и горизонтальные 3D-перелёты (`Parkour Link`, ADR-0006):
+        // Оконные проёмы и горизонтальные 3D-перелёты (`Parkour Link`, ADR-0013):
         // строятся строго по `Static World Collision` (никогда по `Sight Geometry`).
         if let Some(g) = geom {
-            let cap = crate::physx::Capsule::AIRBORNE;
             let mut wbgrid: HashMap<(i32, i32), Vec<u32>> = HashMap::new();
             for &n in &boundary {
                 if comp_size[&comp[n as usize]] < MIN_COMP { continue; }
@@ -775,85 +904,108 @@ impl Nav {
                         let base_y = pa[1].max(pb[1]);
                         if (1.5..=5.5).contains(&h) && dy <= 4.5
                             && g.blocked([pa[0], base_y + 0.5, pa[2]], [pb[0], base_y + 0.5, pb[2]])
+                            && !g.blocked([pa[0], base_y + 1.8, pa[2]], [pb[0], base_y + 1.8, pb[2]])
                         {
                             win_cands.entry(key).or_default().push((h, a, b));
                         } else if (1.4..=16.0).contains(&h) && dy <= 2.5 {
                             // Горизонтальный 3D-перелёт нужен ТОЛЬКО над реальным разрывом `Navigation Mesh`
                             // (в середине отрезка нет пола навмеша в радиусе 2.0 м), иначе это обычный ровный коридор!
                             let mid_p = [0.5 * (pa[0] + pb[0]), 0.5 * (pa[1] + pb[1]), 0.5 * (pa[2] + pb[2])];
-                            if !has_nav_floor(&mid, mid_p, 2.0, 1.5) {
+                            if !has_nav_floor(&mid, mid_p, 2.0, 1.5)
+                                && !g.blocked([pa[0], base_y + 1.3, pa[2]], [pb[0], base_y + 1.3, pb[2]])
+                            {
                                 bridge_cands.entry(key).or_default().push((h, a, b));
                             }
                         }
                     }
                 }}
             }
+            let step_back_node = |origin: u32, away_from: [f32; 3], dist_m: f32| -> u32 {
+                let po = mid[origin as usize];
+                let dx = po[0] - away_from[0];
+                let dz = po[2] - away_from[2];
+                let l = dx.hypot(dz);
+                if l < 1e-3 { return origin; }
+                let target = [po[0] + dx / l * dist_m, po[1], po[2] + dz / l * dist_m];
+                let (cx, cz) = cell(target[0], target[2], 3.0);
+                let co = comp[origin as usize];
+                let mut best = (d3(po, target), origin);
+                for gx in cx - 1..=cx + 1 { for gz in cz - 1..=cz + 1 {
+                    for &n in ngrid.get(&(gx, gz)).into_iter().flatten() {
+                        if comp[n as usize] != co { continue; }
+                        let mn = mid[n as usize];
+                        if (mn[1] - po[1]).abs() > 0.6 { continue; }
+                        let d = d3(mn, target);
+                        if d < best.0 { best = (d, n); }
+                    }
+                }}
+                best.1
+            };
             let mut win_cands: Vec<_> = win_cands.into_iter().collect();
             win_cands.sort_unstable_by_key(|(k, _)| *k);
             for (_, mut list) in win_cands {
                 list.sort_by(|x, y| x.0.total_cmp(&y.0).then(x.1.cmp(&y.1)).then(x.2.cmp(&y.2)));
-                for (_, a, b) in list {
+                for (_, a, b) in list.into_iter().take(3) {
                     let (pa, pb) = (mid[a as usize], mid[b as usize]);
-                    let base_y = pa[1].max(pb[1]);
-                    let mut open_ys = Vec::new();
-                    for dy in [1.00f32, 1.20, 1.40, 1.60, 1.80, 2.00, 2.20] {
-                        let y = base_y + dy;
-                        let wa = [pa[0], y, pa[2]];
-                        let wb = [pb[0], y, pb[2]];
-                        if !g.capsule_blocked(wa, wb, cap)
-                            && !g.capsule_blocked([pa[0], pa[1] + 0.15, pa[2]], wa, cap)
-                            && !g.capsule_blocked([pb[0], pb[1] + 0.15, pb[2]], wb, cap)
-                        {
-                            open_ys.push(y);
+                    // Если узлы стоят вплотную к подоконнику (`h < 3.5 м`), пробуем также отступить на 1.5 м для чистой параболы BJ.
+                    let pairs: [(u32, u32); 2] = [
+                        (step_back_node(a, pb, 1.5), step_back_node(b, pa, 1.5)),
+                        (a, b),
+                    ];
+                    let mut linked = false;
+                    for (ua, ub) in pairs {
+                        let (pua, pub_) = (mid[ua as usize], mid[ub as usize]);
+                        let ab = validate_parkour_link_ex(Some(g), pua, pub_, &physics, false, Some(2.35));
+                        let ba = validate_parkour_link_ex(Some(g), pub_, pua, &physics, false, Some(2.35));
+                        if ab.is_some() || ba.is_some() {
+                            let d = d3(pua, pub_);
+                            if let Some((plan, mid_pt)) = ab {
+                                let w = plan.edge_cost(d, (pub_[1] - pua[1]).max(0.0), physics.sprint_speed);
+                                adj[ua as usize].push((ub, w));
+                                jump_edges.insert((ua, ub));
+                                ballistic_links.insert((ua, ub), plan);
+                                portals.insert((ua, ub), mid_pt);
+                            }
+                            if let Some((plan, mid_pt)) = ba {
+                                let w = plan.edge_cost(d, (pua[1] - pub_[1]).max(0.0), physics.sprint_speed);
+                                adj[ub as usize].push((ua, w));
+                                jump_edges.insert((ub, ua));
+                                ballistic_links.insert((ub, ua), plan);
+                                portals.insert((ub, ua), mid_pt);
+                            }
+                            linked = true;
+                            break;
                         }
                     }
-                    if open_ys.len() >= 2 {
-                        let y_center = 0.5 * (open_ys[0] + *open_ys.last().unwrap()) + cap.height * 0.5;
-                        let portal = [0.5 * (pa[0] + pb[0]), y_center, 0.5 * (pa[2] + pb[2])];
-                        let w = d3(pa, pb) * 1.6 + 6.5;
-                        adj[a as usize].push((b, w));
-                        adj[b as usize].push((a, w));
-                        jump_edges.insert((a, b));
-                        jump_edges.insert((b, a));
-                        portals.insert((a, b), portal);
-                        portals.insert((b, a), portal);
-                        break; // Нашли реальное открытое окно в этом 4-м секторе.
-                    }
+                    if linked { break; }
                 }
             }
-            // Горизонтальные 3D-перелёты (ADR-0006): соединяют разорванные участки одного этажа (канавы, вода,
-            // провалы навмеша, низкие перила) напрямую по чистой капсуле `Capsule::AIRBORNE` с весом `1.05*d + 1.2`.
+            // Горизонтальные 3D-перелёты (ADR-0013): баллистическая валидация разрывов одного этажа
+            // (канавы, вода, провалы навмеша, низкие перила) по `PhysicsModel` + `Capsule::AIRBORNE`.
             let mut bridge_cands: Vec<_> = bridge_cands.into_iter().collect();
             bridge_cands.sort_unstable_by_key(|(k, _)| *k);
             for (_, mut list) in bridge_cands {
                 list.sort_by(|x, y| x.0.total_cmp(&y.0).then(x.1.cmp(&y.1)).then(x.2.cmp(&y.2)));
-                for (_, a, b) in list.into_iter().take(4) {
+                for (_, a, b) in list.into_iter().take(2) {
                     let (pa, pb) = (mid[a as usize], mid[b as usize]);
-                    let top_y = pa[1].max(pb[1]);
-                    let flat_a = [pa[0], top_y + 0.35, pa[2]];
-                    let flat_b = [pb[0], top_y + 0.35, pb[2]];
-                    let portal = if !g.capsule_blocked(flat_a, flat_b, cap) {
-                        Some([0.5 * (pa[0] + pb[0]), top_y + 0.85, 0.5 * (pa[2] + pb[2])])
-                    } else {
-                        let lip_a = [pa[0], top_y + 1.15, pa[2]];
-                        let lip_b = [pb[0], top_y + 1.15, pb[2]];
-                        if !g.capsule_blocked([pa[0], pa[1] + 0.30, pa[2]], lip_a, cap)
-                            && !g.capsule_blocked(lip_a, lip_b, cap)
-                            && !g.capsule_blocked(lip_b, [pb[0], pb[1] + 0.30, pb[2]], cap)
-                        {
-                            Some([0.5 * (pa[0] + pb[0]), top_y + 1.35, 0.5 * (pa[2] + pb[2])])
-                        } else {
-                            None
+                    let ab = validate_parkour_link_ex(Some(g), pa, pb, &physics, false, Some(2.35));
+                    let ba = validate_parkour_link_ex(Some(g), pb, pa, &physics, false, Some(2.35));
+                    if ab.is_some() || ba.is_some() {
+                        let d = d3(pa, pb);
+                        if let Some((plan, mid_pt)) = ab {
+                            let w = plan.edge_cost(d, (pb[1] - pa[1]).max(0.0), physics.sprint_speed);
+                            adj[a as usize].push((b, w));
+                            jump_edges.insert((a, b));
+                            ballistic_links.insert((a, b), plan);
+                            portals.insert((a, b), mid_pt);
                         }
-                    };
-                    if let Some(p) = portal {
-                        let w = d3(pa, pb) * 1.05 + 1.2;
-                        adj[a as usize].push((b, w));
-                        adj[b as usize].push((a, w));
-                        jump_edges.insert((a, b));
-                        jump_edges.insert((b, a));
-                        portals.insert((a, b), p);
-                        portals.insert((b, a), p);
+                        if let Some((plan, mid_pt)) = ba {
+                            let w = plan.edge_cost(d, (pa[1] - pb[1]).max(0.0), physics.sprint_speed);
+                            adj[b as usize].push((a, w));
+                            jump_edges.insert((b, a));
+                            ballistic_links.insert((b, a), plan);
+                            portals.insert((b, a), mid_pt);
+                        }
                         air_bridges += 1;
                         break;
                     }
@@ -885,14 +1037,21 @@ impl Nav {
             }
             for &(a, b, lportal) in &sg.air_bridges {
                 let (Some(ua), Some(ub)) = (local_to_nav[a as usize], local_to_nav[b as usize]) else { continue };
-                let w = d3(world_pts[a as usize], world_pts[b as usize]) * 1.05 + 1.2;
+                let (pa, pb) = (world_pts[a as usize], world_pts[b as usize]);
+                let d = d3(pa, pb);
                 let wp = tp.local_to_world(lportal);
-                adj[ua as usize].push((ub, w));
-                adj[ub as usize].push((ua, w));
-                jump_edges.insert((ua, ub));
-                jump_edges.insert((ub, ua));
-                portals.insert((ua, ub), wp);
-                portals.insert((ub, ua), wp);
+                if let Some((plan, _)) = validate_parkour_link(geom, pa, pb, &physics) {
+                    adj[ua as usize].push((ub, plan.edge_cost(d, (pb[1] - pa[1]).max(0.0), physics.sprint_speed)));
+                    jump_edges.insert((ua, ub));
+                    ballistic_links.insert((ua, ub), plan);
+                    portals.insert((ua, ub), wp);
+                }
+                if let Some((plan, _)) = validate_parkour_link(geom, pb, pa, &physics) {
+                    adj[ub as usize].push((ua, plan.edge_cost(d, (pa[1] - pb[1]).max(0.0), physics.sprint_speed)));
+                    jump_edges.insert((ub, ua));
+                    ballistic_links.insert((ub, ua), plan);
+                    portals.insert((ub, ua), wp);
+                }
                 air_bridges += 1;
             }
             // Сшиваем новые узлы `PhysX Surface Graph` с ближайшими узлами `Navigation Mesh` (<= 2.4 м, чистая капсула).
@@ -921,7 +1080,7 @@ impl Nav {
             }
         }
         let comp = label_components(&adj);
-        Nav { mid, ends, adj, tris, grid, links, entity_links: entity_only, drop_links, pruned_edges: pruned_edges.get(), air_bridges, physx_surfaces, boundary: segments, comp, jump_edges, tele_edges, portals, exempt_boxes }
+        Nav { mid, ends, adj, tris, grid, links, entity_links: entity_only, drop_links, pruned_edges: pruned_edges.get(), air_bridges, physx_surfaces, boundary: segments, comp, jump_edges, tele_edges, portals, exempt_boxes, ballistic_links }
     }
 
     #[cfg_attr(not(test), allow(dead_code))]
@@ -971,6 +1130,7 @@ impl Nav {
             tele_edges: self.tele_edges.iter().copied().collect(),
             portals: self.portals.iter().map(|(&(a, b), &p)| (a, b, p)).collect(),
             exempt_boxes: self.exempt_boxes.clone(),
+            ballistic_links: self.ballistic_links.iter().map(|(&(a, b), &plan)| (a, b, plan)).collect(),
         }
     }
 
@@ -1026,13 +1186,79 @@ impl Nav {
         let exempt_boxes: Vec<([f32; 3], [f32; 3])> = self.exempt_boxes.iter().copied()
             .filter(|&(elo, ehi)| in_box(elo) || in_box(ehi))
             .collect();
+        let ballistic_links: Vec<(u32, u32, BallisticPlan)> = self.ballistic_links.iter()
+            .filter_map(|(&(a, b), &plan)| Some((*remap.get(&a)?, *remap.get(&b)?, plan)))
+            .collect();
         NavSnap {
             mid, ends, adj, tris,
             links: self.links,
             entity_links: self.entity_links,
             drop_links: self.drop_links,
-            boundary, comp, jump_edges, tele_edges, portals, exempt_boxes,
+            boundary, comp, jump_edges, tele_edges, portals, exempt_boxes, ballistic_links,
         }
+    }
+
+    /// Все баллистически валидированные Parkour Links `(takeoff_pos, landing_pos, plan)`.
+    pub fn ballistic_links(&self) -> Vec<([f32; 3], [f32; 3], BallisticPlan)> {
+        self.ballistic_links
+            .iter()
+            .filter_map(|(&(a, b), &plan)| {
+                let pa = *self.mid.get(a as usize)?;
+                let pb = *self.mid.get(b as usize)?;
+                Some((pa, pb, plan))
+            })
+            .collect()
+    }
+
+    /// Баллистический план для направленного ребра `(from_node, to_node)`.
+    pub fn ballistic_plan_for_edge(&self, from: u32, to: u32) -> Option<BallisticPlan> {
+        self.ballistic_links.get(&(from, to)).copied()
+    }
+
+    /// Баллистический план для прыжкового сегмента `a -> b` по мировым координатам.
+    pub fn ballistic_plan_for_segment(&self, a: [f32; 3], b: [f32; 3]) -> Option<BallisticPlan> {
+        let mut best: Option<(f32, BallisticPlan)> = None;
+        for (&(u, v), &plan) in &self.ballistic_links {
+            let score = d3(self.mid[u as usize], a) + d3(self.mid[v as usize], b);
+            if score < 3.5 && best.is_none_or(|(bs, _)| score < bs) {
+                best = Some((score, plan));
+            }
+        }
+        best.map(|(_, p)| p)
+    }
+
+    /// Список всех Off-Mesh Links (Parkour Links с `BallisticPlan` и телепорты).
+    pub fn off_mesh_links(&self) -> Vec<OffMeshLink> {
+        let mut out = Vec::with_capacity(self.jump_edges.len() + self.tele_edges.len());
+        for &(u, v) in &self.jump_edges {
+            let cost = self.adj[u as usize]
+                .iter()
+                .find(|&&(n, _)| n == v)
+                .map_or(0.0, |&(_, w)| w);
+            out.push(OffMeshLink {
+                from_node: u,
+                to_node: v,
+                kind: OffMeshKind::Parkour,
+                cost,
+                portal: self.portals.get(&(u, v)).copied(),
+                plan: self.ballistic_links.get(&(u, v)).copied(),
+            });
+        }
+        for &(u, v) in &self.tele_edges {
+            let cost = self.adj[u as usize]
+                .iter()
+                .find(|&&(n, _)| n == v)
+                .map_or(2.0, |&(_, w)| w);
+            out.push(OffMeshLink {
+                from_node: u,
+                to_node: v,
+                kind: OffMeshKind::Teleport,
+                cost,
+                portal: None,
+                plan: None,
+            });
+        }
+        out
     }
 
     /// Возвращает 3D-точку `Traversal Portal` для прыжкового сегмента `a -> b`, если такая записана в графе.
@@ -1112,6 +1338,7 @@ impl Nav {
             tele_edges: s.tele_edges.into_iter().collect(),
             portals: s.portals.into_iter().map(|(a, b, p)| ((a, b), p)).collect(),
             exempt_boxes: s.exempt_boxes,
+            ballistic_links: s.ballistic_links.into_iter().map(|(a, b, plan)| ((a, b), plan)).collect(),
         }
     }
 
@@ -2312,13 +2539,14 @@ mod tests {
             [[0.0, 6.0, 0.0], [8.0, 6.0, 0.0], [8.0, 6.0, 8.2]],
             [[0.0, 6.0, 0.0], [8.0, 6.0, 8.2], [0.0, 6.0, 8.2]],
         ]);
-        assert!(clear_vertical(Some(&balcony_slab), [4.0, 6.0, 7.8], [4.0, 0.0, 8.8]), "открытый край балкона должен соединяться");
+        let phys = crate::physics::PhysicsModel::default();
+        assert!(validate_parkour_link(Some(&balcony_slab), [4.0, 6.0, 7.8], [4.0, 0.0, 8.8], &phys).is_some(), "открытый край балкона должен соединяться");
         // Сплошной потолок, полностью закрывающий оба этажа: связь должна быть отклонена.
         let sealed_ceiling = crate::physx::Geometry::from_tris(vec![
             [[0.0, 3.0, 0.0], [12.0, 3.0, 0.0], [12.0, 3.0, 16.0]],
             [[0.0, 3.0, 0.0], [12.0, 3.0, 16.0], [0.0, 3.0, 16.0]],
         ]);
-        assert!(!clear_vertical(Some(&sealed_ceiling), [4.0, 6.0, 7.8], [4.0, 0.0, 8.8]), "сплошное перекрытие должно отсекаться");
+        assert!(validate_parkour_link(Some(&sealed_ceiling), [4.0, 6.0, 7.8], [4.0, 0.0, 8.8], &phys).is_none(), "сплошное перекрытие должно отсекаться");
     }
 
     #[test]
@@ -2789,5 +3017,221 @@ mod tests {
                 assert!(c >= CORRIDOR_R_OPT, "clearance dropped to {c:.3}m < 0.58m at {p:?}, pts={:?}", opt.pts);
             }
         }
+    }
+
+    #[test]
+    fn wfn2_roundtrip_preserves_ballistic_links_and_reads_legacy_wfn1() {
+        let mut nav = Nav::build(&[room(0.0, 0.0, 4, 4)]);
+        let plan_a = BallisticPlan {
+            maneuver: ParkourManeuver::BulletJumpDoubleJump,
+            launch_yaw: 0.45,
+            launch_pitch: 1.10,
+            redirect_t: Some(0.32),
+            flight_time_s: 1.08,
+        };
+        let plan_b = BallisticPlan {
+            maneuver: ParkourManeuver::Drop,
+            launch_yaw: -1.2,
+            launch_pitch: 0.0,
+            redirect_t: None,
+            flight_time_s: 0.72,
+        };
+        nav.ballistic_links.insert((0, 1), plan_a);
+        nav.ballistic_links.insert((1, 0), plan_b);
+        nav.exempt_boxes.push(([0.0, 0.0, 0.0], [1.0, 2.0, 1.0]));
+
+        let snap = nav.export_snap();
+        let bytes = snap.to_bytes();
+        assert_eq!(&bytes[0..4], b"WFN2");
+        let decoded = NavSnap::from_bytes(&bytes).expect("WFN2 decode");
+        assert_eq!(decoded.exempt_boxes, snap.exempt_boxes);
+        assert_eq!(decoded.ballistic_links().len(), 2);
+        let nav2 = Nav::from_snap(decoded);
+        assert_eq!(nav2.ballistic_plan_for_edge(0, 1), Some(plan_a));
+        assert_eq!(nav2.ballistic_plan_for_edge(1, 0), Some(plan_b));
+
+        // Legacy WFN1 payload (contains portals block before exempt_boxes, no ballistic_links).
+        let mut wfn1 = Vec::new();
+        wfn1.extend_from_slice(b"WFN1");
+        let pu32 = |o: &mut Vec<u8>, v: usize| o.extend_from_slice(&(v as u32).to_le_bytes());
+        let pv3 = |o: &mut Vec<u8>, p: [f32; 3]| { for c in p { o.extend_from_slice(&c.to_le_bytes()); } };
+        pu32(&mut wfn1, 0); pu32(&mut wfn1, 0); pu32(&mut wfn1, 0); // links, entity, drop
+        pu32(&mut wfn1, 2); pv3(&mut wfn1, [0.0, 0.0, 0.0]); pv3(&mut wfn1, [2.0, 0.0, 0.0]); // mid
+        pu32(&mut wfn1, 0); // ends
+        pu32(&mut wfn1, 2); pu32(&mut wfn1, 0); pu32(&mut wfn1, 0); // adj
+        pu32(&mut wfn1, 0); // tris
+        pu32(&mut wfn1, 0); // boundary
+        pu32(&mut wfn1, 2); pu32(&mut wfn1, 0); pu32(&mut wfn1, 0); // comp
+        pu32(&mut wfn1, 0); // jump_edges
+        pu32(&mut wfn1, 0); // tele_edges
+        pu32(&mut wfn1, 1); pu32(&mut wfn1, 0); pu32(&mut wfn1, 1); pv3(&mut wfn1, [1.0, 1.5, 0.0]); // legacy portals
+        pu32(&mut wfn1, 1); pv3(&mut wfn1, [0.0, 0.0, 0.0]); pv3(&mut wfn1, [2.0, 2.0, 2.0]); // exempt_boxes
+
+        let legacy = NavSnap::from_bytes(&wfn1).expect("WFN1 backward-compatible decode");
+        assert_eq!(legacy.exempt_boxes.len(), 1);
+        assert!(legacy.ballistic_links().is_empty());
+    }
+
+    #[test]
+    fn overhang_balcony_launches_from_open_sky_takeoff_or_routes_via_stairs() {
+        let slab_y = |x0: f32, x1: f32, z0: f32, z1: f32, y: f32| vec![
+            [[x0, y, z0], [x1, y, z0], [x1, y, z1]],
+            [[x0, y, z0], [x1, y, z1], [x0, y, z1]],
+        ];
+        // Case A: Partial overhang slab at y=3.2 extends 2.5m past balcony lip (z=7.9..16.4).
+        // Lower floor z=0..10 has open sky at z < 7.9 (2.5..6.5m from balcony lip z=10.4).
+        let bot = room(0.0, 0.0, 10, 10);
+        let balcony = lift(room(0.0, 10.4, 10, 6), 4.2);
+        let partial_overhang = crate::physx::Geometry::from_tris(slab_y(-1.0, 11.0, 7.9, 17.0, 3.2));
+        let nav_open = Nav::build_linked_geom(&[bot.clone(), balcony.clone()], &[], Some(&partial_overhang));
+
+        let path = walk(&nav_open, [5.0, 0.0, 2.0], [5.0, 4.2, 13.0])
+            .expect("open-sky takeoff stepped back 2.0-6.5m must climb past 2.5m overhang");
+        let j_idx = path.jumps.iter().position(|&j| j).expect("climb must use ballistic Parkour Link");
+        let takeoff = path.pts[j_idx];
+        let landing = path.pts[j_idx + 1];
+        let h_dist = (landing[0] - takeoff[0]).hypot(landing[2] - takeoff[2]);
+        assert!(takeoff[2] < 7.9, "takeoff point {takeoff:?} must be outside overhang (z < 7.9)");
+        assert!((2.0..=6.5).contains(&h_dist), "takeoff horizontal distance {h_dist:.2}m must be in 2.0..=6.5m");
+        let plan = path.ballistic_plan(&nav_open, j_idx).expect("jump segment must carry BallisticPlan");
+        assert!(plan.flight_time_s > 0.1, "flight_time_s must be positive: {plan:?}");
+
+        // Case B: Full ceiling overhang at y=3.2 over entire lower floor + stairs at x=8..10.
+        let stair = LinkBox { kind: LinkKind::Bridge, lo: [8.0, -0.5, 9.0], hi: [10.0, 5.0, 12.0] };
+        let full_overhang = crate::physx::Geometry::from_tris(slab_y(-1.0, 11.0, -1.0, 17.0, 3.2));
+        let nav_stairs = Nav::build_linked_geom(&[bot, balcony], &[stair], Some(&full_overhang));
+        let climb_links: Vec<_> = nav_stairs
+            .ballistic_links()
+            .into_iter()
+            .filter(|(a, b, _)| b[1] > a[1] + 1.5)
+            .collect();
+        assert!(climb_links.is_empty(), "fully covered overhang must prune all upward climb links: {climb_links:?}");
+        let stair_path = walk(&nav_stairs, [2.0, 0.0, 2.0], [2.0, 4.2, 13.0])
+            .expect("must route cleanly via stairs when overhang blocks all climbs");
+        assert!(stair_path.jumps.iter().all(|&j| !j), "stair route must have zero jump segments: {:?}", stair_path.jumps);
+        assert!(stair_path.pts.iter().any(|p| p[0] > 7.5), "route must pass through stairs at x=8..10: {:?}", stair_path.pts);
+    }
+
+    #[test]
+    fn all_five_maneuver_chains_selected_fastest_first_and_exposed_on_nav_path_snap_and_offmesh() {
+        let phys = crate::physics::PhysicsModel::default();
+
+        // 1. Drop (downward ledge)
+        let (p_drop, _) = validate_parkour_link(None, [0.0, 5.0, 0.0], [0.0, 0.0, 1.5], &phys)
+            .expect("Drop must validate");
+        assert_eq!(p_drop.maneuver, ParkourManeuver::Drop);
+
+        // 2. Pure BulletJump (moderate climb/gap)
+        let (p_bj, _) = validate_parkour_link(None, [0.0, 0.0, 0.0], [0.0, 2.5, 5.0], &phys)
+            .expect("BulletJump must validate");
+        assert_eq!(p_bj.maneuver, ParkourManeuver::BulletJump);
+
+        // 3. BulletJump + AirRoll (wide horizontal gap beyond pure BJ reach)
+        let (p_ar, _) = validate_parkour_link(None, [0.0, 0.0, 0.0], [0.0, 0.0, 19.0], &phys)
+            .expect("BulletJumpAirRoll must validate wide 19m gap");
+        assert_eq!(p_ar.maneuver, ParkourManeuver::BulletJumpAirRoll);
+
+        // 4. BulletJump + DoubleJump (tall balcony > pure BJ 5.1m + mantle reach)
+        let (p_dj, _) = validate_parkour_link(None, [0.0, 0.0, 0.0], [0.0, 6.0, 4.0], &phys)
+            .expect("BulletJumpDoubleJump must validate 6.0m climb");
+        assert_eq!(p_dj.maneuver, ParkourManeuver::BulletJumpDoubleJump);
+
+        // 5. BulletJump + DoubleJump + AirRoll (elevated + far ledge beyond BJ+DJ horizontal reach)
+        let (p_djar, _) = validate_parkour_link(None, [0.0, 0.0, 0.0], [0.0, 3.0, 20.5], &phys)
+            .expect("BulletJumpDoubleJumpAirRoll must validate 3.0m high, 20.5m far ledge");
+        assert_eq!(p_djar.maneuver, ParkourManeuver::BulletJumpDoubleJumpAirRoll);
+
+        // End-to-end exposure on Nav, OffMeshLink, Path, and NavSnap.
+        let bot = room(0.0, 0.0, 8, 8);
+        let top = lift(room(0.0, 8.6, 8, 6), 6.0);
+        let nav = Nav::build(&[bot, top]);
+        assert!(!nav.ballistic_links().is_empty(), "Nav::ballistic_links must be populated");
+        assert!(
+            nav.off_mesh_links().iter().any(|l| l.kind == OffMeshKind::Parkour && l.plan.is_some()),
+            "OffMeshLink must expose BallisticPlan"
+        );
+        let snap = nav.export_snap();
+        assert!(!snap.ballistic_links().is_empty(), "NavSnap::ballistic_links must be populated");
+        let p = walk(&nav, [4.0, 0.0, 2.0], [4.0, 6.0, 11.5]).expect("route to 6.0m balcony");
+        let j_idx = p.jumps.iter().position(|&j| j).expect("must include climb jump");
+        let plan = p.ballistic_plan(&nav, j_idx).expect("Path::ballistic_plan must return plan");
+        assert_eq!(plan.maneuver, ParkourManeuver::BulletJumpDoubleJump);
+    }
+
+    #[test]
+    fn lateral_yaw_redirect_curves_around_pillar_blocking_straight_arc() {
+        let phys = crate::physics::PhysicsModel::default();
+        // 1.2m-wide vertical pillar directly on the straight line between (5,0,1) and (5,0,9) at z=4.5..5.0.
+        let pillar = crate::physx::Geometry::from_tris(vec![
+            [[4.4, 0.0, 4.5], [5.6, 0.0, 4.5], [5.6, 8.0, 4.5]],
+            [[4.4, 0.0, 4.5], [5.6, 8.0, 4.5], [4.4, 8.0, 4.5]],
+            [[4.4, 0.0, 5.0], [5.6, 0.0, 5.0], [5.6, 8.0, 5.0]],
+            [[4.4, 0.0, 5.0], [5.6, 8.0, 5.0], [4.4, 8.0, 5.0]],
+        ]);
+        let from = [5.0, 0.0, 1.0];
+        let to = [5.0, 0.0, 9.0];
+        let (plan, _) = validate_parkour_link(Some(&pillar), from, to, &phys)
+            .expect("lateral ±yaw redirect must route around central pillar");
+        let base_yaw = (to[0] - from[0]).atan2(to[2] - from[2]);
+        let yaw_off = (plan.launch_yaw - base_yaw).abs();
+        assert!(
+            (0.20..=0.45).contains(&yaw_off),
+            "expected lateral yaw offset in ±12°..±25° (0.20..0.45 rad), got {yaw_off:.3} rad"
+        );
+        assert!(plan.redirect_t.is_some(), "lateral offset plan must record redirect_t: {plan:?}");
+
+        // Sampled trajectory must be physically clear of the pillar.
+        let arc = crate::off_mesh::sample_ballistic_arc(from, to, plan, &phys);
+        assert!(arc.len() >= 3);
+        let max_x_dev = arc.iter().map(|p| (p[0] - 5.0).abs()).fold(0.0f32, f32::max);
+        assert!(max_x_dev > 0.7, "arc must curve laterally around pillar, max_x_dev={max_x_dev:.2}");
+    }
+
+    #[test]
+    fn disconnected_vertical_shaft_remains_reachable_and_nav_build_is_fast() {
+        // Disconnected 8.0m vertical shaft: lower room y=0 (x=0..6, z=0..6), upper landing y=8.0 (x=0..6, z=6.6..12.6),
+        // no stairs or LinkBoxes; shaft walls enclose the sides while center sky is open.
+        let shaft_bot = room(0.0, 0.0, 6, 6);
+        let shaft_top = lift(room(0.0, 6.6, 6, 6), 8.0);
+        let quad_x = |x: f32, y0: f32, y1: f32, z0: f32, z1: f32| vec![
+            [[x, y0, z0], [x, y0, z1], [x, y1, z1]],
+            [[x, y0, z0], [x, y1, z1], [x, y1, z0]],
+        ];
+        let mut shaft_walls = Vec::new();
+        shaft_walls.extend(quad_x(-0.5, 0.0, 10.0, 0.0, 13.0));
+        shaft_walls.extend(quad_x(6.5, 0.0, 10.0, 0.0, 13.0));
+        let g_shaft = crate::physx::Geometry::from_tris(shaft_walls);
+        let nav_shaft = Nav::build_linked_geom(&[shaft_bot, shaft_top], &[], Some(&g_shaft));
+        let up = walk(&nav_shaft, [3.0, 0.0, 3.0], [3.0, 8.0, 9.5])
+            .expect("disconnected 8m vertical shaft must remain reachable");
+        let j_idx = up.jumps.iter().position(|&j| j).expect("shaft climb must be a Parkour Link");
+        assert!(up.ballistic_plan(&nav_shaft, j_idx).is_some(), "shaft climb must attach BallisticPlan");
+
+        // Typical multi-level room timing benchmark (~480 tris): 12x10 lower + 12x5 balcony + 12x5 annex
+        // with partial overhang, railing, and open window wall.
+        let lower = room(0.0, 0.0, 12, 10);
+        let upper = lift(room(0.0, 10.5, 12, 5), 4.5);
+        let annex = room(0.0, -7.0, 12, 5);
+        let mut tris = Vec::new();
+        tris.push([[0.0, 3.2, 8.0], [6.0, 3.2, 8.0], [6.0, 3.2, 15.5]]);
+        tris.push([[0.0, 3.2, 8.0], [6.0, 3.2, 15.5], [0.0, 3.2, 15.5]]);
+        tris.push([[0.0, 4.5, 10.4], [12.0, 4.5, 10.4], [12.0, 5.4, 10.4]]);
+        tris.push([[0.0, 4.5, 10.4], [12.0, 5.4, 10.4], [0.0, 5.4, 10.4]]);
+        tris.push([[0.0, 0.0, -1.0], [12.0, 0.0, -1.0], [12.0, 1.2, -1.0]]);
+        tris.push([[0.0, 0.0, -1.0], [12.0, 1.2, -1.0], [0.0, 1.2, -1.0]]);
+        tris.push([[0.0, 2.8, -1.0], [12.0, 2.8, -1.0], [12.0, 4.5, -1.0]]);
+        tris.push([[0.0, 2.8, -1.0], [12.0, 4.5, -1.0], [0.0, 4.5, -1.0]]);
+        let g_room = crate::physx::Geometry::from_tris(tris);
+        let meshes = [lower, upper, annex];
+
+        let _warm = Nav::build_linked_geom(&meshes, &[], Some(&g_room));
+        let t0 = std::time::Instant::now();
+        let nav = Nav::build_linked_geom(&meshes, &[], Some(&g_room));
+        let elapsed_ms = t0.elapsed().as_secs_f64() * 1000.0;
+        eprintln!("[bench] Nav::build_linked_geom ({} tris, {} ballistic_links): {:.2} ms", nav.tri_count(), nav.ballistic_links().len(), elapsed_ms);
+        assert!(!nav.ballistic_links().is_empty());
+        // Debug builds run ~10x slower than release; enforce strict < 5 ms in release and < 60 ms in debug.
+        let budget_ms = if cfg!(debug_assertions) { 60.0 } else { 5.0 };
+        assert!(elapsed_ms < budget_ms, "Nav::build took {elapsed_ms:.2} ms (budget < {budget_ms:.1} ms)");
     }
 }
