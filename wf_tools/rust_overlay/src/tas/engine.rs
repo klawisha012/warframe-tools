@@ -1043,7 +1043,7 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) {
 
             // Update bounded EMA speed calibrator only during clean collision-free motion.
             let local_clr = TasPhysics::sample_clearance(player, &world_ref);
-            let since_impulse_ms = last_impulse_at.elapsed().as_millis() as u64;
+            let since_impulse_ms = last_impulse_at.elapsed().as_millis().min(u32::MAX as u128) as u32;
             let wall_contact = local_clr < 0.55;
             let expected_speed = cfg.profile.air_speed_m_s() * 0.6;
             planner.calibrator.update(cur_speed, expected_speed, local_clr, since_impulse_ms, wall_contact);
