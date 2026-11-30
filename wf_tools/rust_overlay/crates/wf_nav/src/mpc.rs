@@ -229,14 +229,14 @@ fn route_dir_and_rem(
     } else {
         [0.0, 1.0]
     };
-    // ADR-0008: на ходовых сегментах смешиваем направление с локальным Flow Field,
-    // а перед Off-Mesh Link строго уступаем Traversal Portal.
+    // ADR-0008 / ADR-0013: на ходовых сегментах смешиваем направление с локальным Flow Field,
+    // а перед Off-Mesh Link строго ведём к Takeoff Point без дрейфа.
     if !jumps.get(s).copied().unwrap_or(false) {
         if let (Some(nv), Some(ff)) = (nav, flow) {
             if let Some(sample) = ff.sample(nv, pos) {
-                if let Some(portal) = sample.off_mesh_portal {
-                    let pdx = portal[0] - pos[0];
-                    let pdz = portal[2] - pos[2];
+                if let Some(takeoff) = sample.off_mesh_takeoff {
+                    let pdx = takeoff[0] - pos[0];
+                    let pdz = takeoff[2] - pos[2];
                     let pl = pdx.hypot(pdz);
                     if pl > 1e-3 {
                         dir = [pdx / pl, pdz / pl];

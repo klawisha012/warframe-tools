@@ -4,7 +4,7 @@
 //! active `Tile` (or a `radius_m` sphere around `goal_pt`), incorporating
 //! `WorldClearance` wall proximity costs, `avoid` / `Respawn Pit` penalties,
 //! Clearance Field wall repulsion (`< 1.1 m`), and ADR-0008 Off-Mesh Link
-//! priority (aiming strictly at the exact `Traversal Portal` with zero drift).
+//! priority (aiming strictly at the exact `Takeoff Point` with zero drift).
 
 use std::cmp::Reverse;
 use std::collections::{BinaryHeap, HashMap, HashSet};
@@ -33,8 +33,8 @@ pub struct FlowSample {
     pub dir_xz: [f32; 2],
     /// Monotonically decreasing integration cost-to-go to `goal_pt`.
     pub cost_to_go: f32,
-    /// Exact 3D `Traversal Portal` when the best descending edge is an Off-Mesh Link.
-    pub off_mesh_portal: Option<[f32; 3]>,
+    /// Exact 3D `Takeoff Point` when the best descending edge is an Off-Mesh Link.
+    pub off_mesh_takeoff: Option<[f32; 3]>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -42,7 +42,7 @@ struct TriFlow {
     dir_xz: [f32; 2],
     base_cost: f32,
     anchor_pt: [f32; 3],
-    off_mesh_portal: Option<[f32; 3]>,
+    off_mesh_takeoff: Option<[f32; 3]>,
     off_mesh_land: [f32; 3],
 }
 
@@ -282,7 +282,7 @@ impl LocalFlowField {
             }
         }
 
-        // 5. Precompute per-triangle steering vectors, Clearance Field wall repulsion, and Off-Mesh portals.
+        // 5. Precompute per-triangle steering vectors, Clearance Field wall repulsion, and Off-Mesh takeoff handoffs.
         let mut tri_flow: HashMap<u32, TriFlow> = HashMap::with_capacity(local_tris.len());
         // Sentinel entry for `goal_tri` so `sample_for_tri` always recognizes it.
         tri_flow.insert(
@@ -291,7 +291,7 @@ impl LocalFlowField {
                 dir_xz: [0.0, 0.0],
                 base_cost: 0.0,
                 anchor_pt: goal_pt,
-                off_mesh_portal: None,
+                off_mesh_takeoff: None,
                 off_mesh_land: goal_pt,
             },
         );
@@ -329,19 +329,15 @@ impl LocalFlowField {
             let next_v = next_node[best_lu];
             let anchor_pt = nav.mid[best_u as usize];
 
-            // ADR-0008 Off-Mesh Link priority: aim strictly at the exact Traversal Portal with zero wall-repulsion drift.
+            // ADR-0008 / ADR-0013 Off-Mesh Link priority: aim strictly at the Takeoff Point with zero wall-repulsion drift.
             let is_off_mesh = next_v != NONE
                 && (nav.jump_edges.contains(&(best_u, next_v))
                     || nav.tele_edges.contains(&(best_u, next_v)));
 
             if is_off_mesh {
-                let portal = nav
-                    .portals
-                    .get(&(best_u, next_v))
-                    .copied()
-                    .unwrap_or(anchor_pt);
+                let takeoff = anchor_pt;
                 let land = nav.mid[next_v as usize];
-                let dir_xz = dir_toward_xz(centroid, portal)
+                let dir_xz = dir_toward_xz(centroid, takeoff)
                     .or_else(|| dir_toward_xz(centroid, land))
                     .unwrap_or([0.0, 0.0]);
                 tri_flow.insert(
@@ -350,7 +346,7 @@ impl LocalFlowField {
                         dir_xz,
                         base_cost: best_cost,
                         anchor_pt,
-                        off_mesh_portal: Some(portal),
+                        off_mesh_takeoff: Some(takeoff),
                         off_mesh_land: land,
                     },
                 );
@@ -398,7 +394,7 @@ impl LocalFlowField {
                     dir_xz,
                     base_cost: best_cost,
                     anchor_pt,
-                    off_mesh_portal: None,
+                    off_mesh_takeoff: None,
                     off_mesh_land: [0.0; 3],
                 },
             );
@@ -426,26 +422,26 @@ impl LocalFlowField {
             return Some(FlowSample {
                 dir_xz: dir_toward_xz(pos, self.goal_pt).unwrap_or([0.0, 0.0]),
                 cost_to_go: d3(pos, self.goal_pt),
-                off_mesh_portal: None,
+                off_mesh_takeoff: None,
             });
         }
         let cost_to_go = entry.base_cost + d3(pos, entry.anchor_pt);
-        if let Some(portal) = entry.off_mesh_portal {
-            let dir_xz = if (pos[0] - portal[0]).hypot(pos[2] - portal[2]) >= 0.15 {
-                dir_toward_xz(pos, portal).unwrap_or(entry.dir_xz)
+        if let Some(takeoff) = entry.off_mesh_takeoff {
+            let dir_xz = if (pos[0] - takeoff[0]).hypot(pos[2] - takeoff[2]) >= 0.15 {
+                dir_toward_xz(pos, takeoff).unwrap_or(entry.dir_xz)
             } else {
                 dir_toward_xz(pos, entry.off_mesh_land).unwrap_or(entry.dir_xz)
             };
             return Some(FlowSample {
                 dir_xz,
                 cost_to_go,
-                off_mesh_portal: Some(portal),
+                off_mesh_takeoff: Some(takeoff),
             });
         }
         Some(FlowSample {
             dir_xz: entry.dir_xz,
             cost_to_go,
-            off_mesh_portal: None,
+            off_mesh_takeoff: None,
         })
     }
 
@@ -590,7 +586,7 @@ mod tests {
         let mut prev_cost = ff.sample(&nav_open, pos).unwrap().cost_to_go;
         for _ in 0..40 {
             let s = ff.sample(&nav_open, pos).expect("sample in open room");
-            assert!(s.off_mesh_portal.is_none());
+            assert!(s.off_mesh_takeoff.is_none());
             if d3(pos, goal) < 0.6 {
                 break;
             }
@@ -708,7 +704,7 @@ mod tests {
     }
 
     #[test]
-    fn off_mesh_link_handoff_returns_traversal_portal_without_drift() {
+    fn off_mesh_link_handoff_returns_takeoff_point_without_drift() {
         // Upper platform at y=5 connected to lower platform at y=0 via a JumpDown Off-Mesh Link.
         let down = LinkBox {
             kind: LinkKind::JumpDown,
@@ -719,7 +715,7 @@ mod tests {
         let nav = Nav::build_linked(&floors, &[down]);
         assert!(!nav.jump_edges.is_empty(), "expected JumpDown off-mesh edges");
 
-        // Place a side wall right next to the upper platform to prove wall repulsion does NOT pull off the portal.
+        // Place a side wall right next to the upper platform to prove wall repulsion does NOT pull off the Takeoff Point.
         let side_wall = Geometry::from_tris(vec![
             [[0.0, 4.5, 0.0], [0.0, 4.5, 5.0], [0.0, 8.0, 5.0]],
             [[0.0, 4.5, 0.0], [0.0, 8.0, 5.0], [0.0, 8.0, 0.0]],
@@ -741,26 +737,26 @@ mod tests {
         let ff = LocalFlowField::build(&nav, goal_tri, goal, None, 25.0, Some(&wc), &[], 0.0);
 
         // Find a takeoff triangle whose best descending edge is an Off-Mesh Link.
-        let mut found_portal_sample = None;
+        let mut found_takeoff_sample = None;
         for (ti, t) in nav.tris.iter().enumerate() {
             let c = tri_centroid(&t.v);
             if c[1] > 4.0 {
                 if let Some(s) = ff.sample_for_tri(ti as u32, c) {
-                    if let Some(portal) = s.off_mesh_portal {
-                        found_portal_sample = Some((c, s, portal));
+                    if let Some(takeoff) = s.off_mesh_takeoff {
+                        found_takeoff_sample = Some((c, s, takeoff));
                         break;
                     }
                 }
             }
         }
 
-        let (c, sample, portal) =
-            found_portal_sample.expect("takeoff triangle near JumpDown must report off_mesh_portal");
-        let expected_dir = dir_toward_xz(c, portal).unwrap();
+        let (c, sample, takeoff) =
+            found_takeoff_sample.expect("takeoff triangle near JumpDown must report off_mesh_takeoff");
+        let expected_dir = dir_toward_xz(c, takeoff).unwrap();
         let align = dot2(sample.dir_xz, expected_dir);
         assert!(
             align > 0.99,
-            "off-mesh sample must aim strictly at Traversal Portal {portal:?}: got {:?}, expected {expected_dir:?}",
+            "off-mesh sample must aim strictly at Takeoff Point {takeoff:?}: got {:?}, expected {expected_dir:?}",
             sample.dir_xz
         );
     }

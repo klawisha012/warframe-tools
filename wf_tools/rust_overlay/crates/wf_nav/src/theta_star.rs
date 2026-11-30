@@ -2,7 +2,7 @@
 //!
 //! Uses deferred two-stage line-of-sight verification (`Clearance Field` + floor continuity
 //! fast-reject -> exact 3D `Capsule::STANDING` sweep against `Static World Collision`),
-//! a hard barrier on Off-Mesh Links (`jump_edges` / `tele_edges`) so `Traversal Portal`
+//! a hard barrier on Off-Mesh Links (`jump_edges` / `tele_edges`) so `Parkour Link`
 //! segments are never bypassed, portal-aware floor adjustments (ADR-0006), and automatic
 //! zero-heuristic fallback when teleport edges exist on the navmesh.
 
@@ -720,7 +720,7 @@ mod tests {
     }
 
     #[test]
-    fn off_mesh_window_link_with_traversal_portal_is_never_bypassed() {
+    fn off_mesh_window_link_with_ballistic_plan_is_never_bypassed() {
         let mut open_wall = Vec::new();
         open_wall.extend(quad_z(0.0, 8.0, 0.0, 1.2, 7.0)); // sill
         open_wall.extend(quad_z(0.0, 8.0, 2.8, 4.5, 7.0)); // lintel
@@ -745,12 +745,12 @@ mod tests {
             .iter()
             .position(|&j| j)
             .expect("window Off-Mesh Link must remain a jump segment");
-        let portal = nav
-            .portal_for_segment(res.path.pts[j_idx], res.path.pts[j_idx + 1])
-            .expect("Traversal Portal must be preserved for window segment");
+        let plan = nav
+            .ballistic_plan_for_segment(res.path.pts[j_idx], res.path.pts[j_idx + 1])
+            .expect("BallisticPlan must be preserved for window segment");
         assert!(
-            portal[1] > 1.3 && portal[1] < 2.7,
-            "Traversal Portal must aim through window opening center, got {portal:?}"
+            plan.flight_time_s > 0.0,
+            "window BallisticPlan must have positive flight time, got {plan:?}"
         );
     }
 

@@ -88,8 +88,6 @@ pub struct OffMeshLink {
     pub to_node: u32,
     pub kind: OffMeshKind,
     pub cost: f32,
-    /// Legacy 3D Traversal Portal (expand-phase compatibility; removed in contract phase).
-    pub portal: Option<[f32; 3]>,
     /// Ballistically validated launch plan for Parkour Links.
     #[serde(default)]
     pub plan: Option<BallisticPlan>,
