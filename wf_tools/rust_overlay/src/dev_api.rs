@@ -1941,6 +1941,7 @@ fn execute_run(shared: &RwLock<Shared>, req: &RunRequest) -> RunResponse {
         allow_melee: req.allow_melee,
         radar: Some(true),
         scenario: req.scenario.clone(),
+        profile: req.profile.clone(),
         clear_avoid: Some(true),
         clear_visited: Some(false),
     });

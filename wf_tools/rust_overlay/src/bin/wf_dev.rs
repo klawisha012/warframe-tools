@@ -66,11 +66,11 @@ fn usage() {
            trace start [--keep] | stop | report | summary | events [--kind K] [--limit N] | samples [--event ID] [--window S] [--limit N] | strip [--event ID]\n\
            tune get | set key=val [key=val...] | reset | list | save <NAME> | load <NAME>\n\
            ctrl [--walk on|off] [--parkour on|off] [--sprint on|off] [--aim on|off] [--autofire on|off] [--primary on|off] [--secondary on|off] [--melee on|off] [--radar on|off]\n\
-                [--scenario auto|capture|exterminate|off] [--clear-avoid] [--clear-visited]\n\
+                [--scenario auto|capture|exterminate|off] [--profile NAME] [--clear-avoid] [--clear-visited]\n\
            input key <K> [--hold MS] | click <nx> <ny> [--right] [--double] | move <nx> <ny> | type <TEXT>\n\
            mission list | save <NAME> <STEP...> | launch <NAME> [--wait SEC] | abort [--timeout SEC] | restart <NAME> [--wait SEC] | wait [--timeout SEC]\n\
-           run --duration SEC [--parkour on|off] [--sprint on|off] [--aim on|off] [--autofire on|off] [--scenario S] [--auto-dump on|off]\n\
-           bench <MISSION> [--runs N] [--duration SEC] [--parkour on|off] [--sprint on|off] [--aim on|off] [--autofire on|off]\n\
+           run --duration SEC [--parkour on|off] [--sprint on|off] [--aim on|off] [--autofire on|off] [--scenario S] [--profile NAME] [--auto-dump on|off]\n\
+           bench <MISSION> [--runs N] [--duration SEC] [--parkour on|off] [--sprint on|off] [--aim on|off] [--autofire on|off] [--profile NAME]\n\
            compare [MISSION]                             Сравнение последнего прогона в runs.jsonl с лучшим/предыдущим\n\
            dump [NAME] [--tile] [--pin]                  Сохранить компактный бинарный дамп (.wfscene) для wf-sim\n\
            replay [last|<ID>|<PATH>]                     Открыть Run Replay или .wfscene в wf-replay\n\
@@ -723,6 +723,7 @@ fn run_cmd(port: u16, json_mode: bool, args: &[String]) -> Result<(), String> {
                     "--melee" if i + 1 < args.len() => { req.allow_melee = Some(parse_bool(&args[i + 1])?); i += 2; }
                     "--radar" if i + 1 < args.len() => { req.radar = Some(parse_bool(&args[i + 1])?); i += 2; }
                     "--scenario" if i + 1 < args.len() => { req.scenario = Some(args[i + 1].clone()); i += 2; }
+                    "--profile" if i + 1 < args.len() => { req.profile = Some(args[i + 1].clone()); i += 2; }
                     "--clear-avoid" => { req.clear_avoid = Some(true); i += 1; }
                     "--clear-visited" => { req.clear_visited = Some(true); i += 1; }
                     other => return Err(format!("неизвестный флаг ctrl: {other}")),
@@ -757,6 +758,7 @@ fn run_cmd(port: u16, json_mode: bool, args: &[String]) -> Result<(), String> {
                     "--secondary" if i + 1 < args.len() => { req.allow_secondary = Some(parse_bool(&args[i + 1])?); i += 2; }
                     "--melee" if i + 1 < args.len() => { req.allow_melee = Some(parse_bool(&args[i + 1])?); i += 2; }
                     "--scenario" if i + 1 < args.len() => { req.scenario = Some(args[i + 1].clone()); i += 2; }
+                    "--profile" if i + 1 < args.len() => { req.profile = Some(args[i + 1].clone()); i += 2; }
                     "--auto-dump" if i + 1 < args.len() => { req.auto_dump = parse_bool(&args[i + 1])?; i += 2; }
                     other => return Err(format!("неизвестный флаг run: {other}")),
                 }
@@ -1067,6 +1069,7 @@ fn run_cmd(port: u16, json_mode: bool, args: &[String]) -> Result<(), String> {
                 allow_secondary: None,
                 allow_melee: None,
                 scenario: None,
+                profile: None,
                 auto_dump: true,
                 require_mission_success: true,
             };
@@ -1083,6 +1086,7 @@ fn run_cmd(port: u16, json_mode: bool, args: &[String]) -> Result<(), String> {
                     "--secondary" if i + 1 < args.len() => { req.allow_secondary = Some(parse_bool(&args[i + 1])?); i += 2; }
                     "--melee" if i + 1 < args.len() => { req.allow_melee = Some(parse_bool(&args[i + 1])?); i += 2; }
                     "--scenario" if i + 1 < args.len() => { req.scenario = Some(args[i + 1].clone()); i += 2; }
+                    "--profile" if i + 1 < args.len() => { req.profile = Some(args[i + 1].clone()); i += 2; }
                     other => return Err(format!("неизвестный флаг bench: {other}")),
                 }
             }

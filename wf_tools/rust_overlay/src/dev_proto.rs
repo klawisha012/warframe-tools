@@ -404,6 +404,8 @@ pub struct CtrlRequest {
     pub allow_melee: Option<bool>,
     pub radar: Option<bool>,
     pub scenario: Option<String>,
+    #[serde(default)]
+    pub profile: Option<String>,
     pub clear_avoid: Option<bool>,
     pub clear_visited: Option<bool>,
 }
@@ -712,6 +714,8 @@ pub struct RunRequest {
     #[serde(default)]
     pub allow_melee: Option<bool>,
     pub scenario: Option<String>,
+    #[serde(default)]
+    pub profile: Option<String>,
     #[serde(default = "default_true")]
     pub auto_dump: bool,
     #[serde(default)]

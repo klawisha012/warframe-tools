@@ -28,6 +28,10 @@ path = "src/bin/wf_replay.rs"
 name = "wf-tas-sim"
 path = "src/bin/wf_tas_sim.rs"
 
+[[bin]]
+name = "warframe-tas"
+path = "src/bin/warframe_tas.rs"
+
 [dependencies]
 wf_nav = { path = "crates/wf_nav" }
 wf_tas_core = { path = "crates/wf_tas_core" }
