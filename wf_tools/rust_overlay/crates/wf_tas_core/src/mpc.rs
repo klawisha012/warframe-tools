@@ -5,6 +5,7 @@ use std::time::Instant;
 use serde::{Deserialize, Serialize};
 use wf_nav::d3;
 
+use crate::abilities::{find_wormhole_target, AbilityBuildParams};
 use crate::air_field::AirField;
 use crate::physics::{norm2, norm3, TasPhysics, TasWorldRef};
 use crate::state::{AgentState, MoveMode, MovementProfile, TasAction};
@@ -64,10 +65,51 @@ fn allows_operator(profile: MovementProfile) -> bool {
     matches!(
         profile,
         MovementProfile::OperatorParkour
+            | MovementProfile::WukongCloud
             | MovementProfile::VoltSpeed
             | MovementProfile::GaussRush
             | MovementProfile::NovaPortal
     )
+}
+
+#[inline]
+fn action_dt(act: TasAction, cfg: &TasMpcConfig) -> f32 {
+    match act {
+        TasAction::TransferenceToggle => 0.20,
+        TasAction::AbilityCast(_) => 0.15,
+        TasAction::WormholeCast { .. } => 0.25,
+        _ => cfg.step_dt,
+    }
+}
+
+#[inline]
+fn terminal_buff_credit(
+    profile: MovementProfile,
+    mode: MoveMode,
+    buff_remaining_s: f32,
+    v_end: f32,
+    ab: &AbilityBuildParams,
+) -> f32 {
+    if profile == MovementProfile::VoltSpeed && buff_remaining_s > 1.0 {
+        let mult = ab.speed_multiplier.clamp(1.0, 2.5);
+        v_end.min(buff_remaining_s) * (1.0 - 1.0 / mult) * 0.5
+    } else if profile == MovementProfile::GaussRush && mode == MoveMode::SpeedSprint && buff_remaining_s > 0.2 {
+        let mult = (ab.gauss_rush_speed / 14.0).clamp(1.0, 2.5);
+        v_end.min(buff_remaining_s) * (1.0 - 1.0 / mult) * 0.65
+    } else {
+        0.0
+    }
+}
+
+#[inline]
+fn interact_penalty(profile: MovementProfile, mode: MoveMode, pos: [f32; 3], cfg: &TasMpcConfig) -> f32 {
+    let blocked_mode = mode == MoveMode::OperatorSling
+        || (profile == MovementProfile::TitaniaFlight && mode == MoveMode::Flight3D);
+    if blocked_mode && cfg.interact_stop.is_some_and(|stop| d3(pos, stop) <= 4.5) {
+        4.0
+    } else {
+        0.0
+    }
 }
 
 /// Output of one MPC planning tick.
@@ -109,7 +151,7 @@ pub fn plan_mpc(
 ) -> TasMpcPlan {
     let t0 = Instant::now();
     let depth = cfg.depth.clamp(1, 4);
-    let base_cap = profile.capsule(state.grounded);
+    let base_cap = profile.capsule_for(state.grounded, state.mode, physics.abilities.titania_capsule_radius);
     // Tube-MPC safety radius inflation: always >= base_cap.radius (never clips real geometry),
     // and smoothly narrows toward base_cap.radius in tight doorways so escape branches stay open.
     let raw_r_eff = base_cap.radius + (state.speed_3d() * cfg.tau_lag_s * 0.5).clamp(0.03, 0.16);
@@ -131,29 +173,37 @@ pub fn plan_mpc(
     for attempt in 0..2 {
         beam.clear();
         cands.clear();
-        generate_candidates(&root_state, profile, air_field, world, cfg, active_r_eff, true, &mut cands);
+        generate_candidates(
+            &root_state,
+            profile,
+            &physics.abilities,
+            air_field,
+            world,
+            cfg,
+            active_r_eff,
+            true,
+            &mut cands,
+        );
         for &act in &cands {
             eval_branches += 1;
-            let act_dt = if matches!(act, TasAction::TransferenceToggle) { 0.20 } else { cfg.step_dt };
+            let act_dt = action_dt(act, cfg);
             let res = physics.step_action(&root_state, act, act_dt, active_r_eff, profile, world, false);
-            let clear_pen = (cfg.r_comfort - res.min_clearance).max(0.0) * act_dt;
+            let eff_comfort = if res.state.grounded { cfg.r_comfort.min(0.55) } else { cfg.r_comfort };
+            let clear_pen = (eff_comfort - res.min_clearance).max(0.0) * act_dt;
             let switch_pen = if mode_family(res.state.mode) != mode_family(root_state.mode) { 1.0 } else { 0.0 };
-            let interact_pen = if res.state.mode == MoveMode::OperatorSling
-                && cfg.interact_stop.is_some_and(|stop| d3(res.state.pos, stop) <= 4.5)
-            {
-                4.0
-            } else {
-                0.0
-            };
+            let interact_pen = interact_penalty(profile, res.state.mode, res.state.pos, cfg);
             let hyst = if prev_kind == Some(act.kind_id()) { cfg.hysteresis_bonus } else { 0.0 };
             let wall_hits = u32::from(res.hit_wall);
+            let v_end = air_field.cost_to_go(res.state.pos);
+            let buff_credit = terminal_buff_credit(profile, res.state.mode, res.state.buff_remaining_s, v_end, &physics.abilities);
             let score = act_dt
-                + air_field.cost_to_go(res.state.pos)
+                + v_end
                 + cfg.w_clear * clear_pen
                 + cfg.w_energy * res.energy_used
                 + cfg.w_switch * switch_pen
                 + interact_pen
                 + (wall_hits as f32) * 12.0
+                - buff_credit
                 - hyst;
             let mut actions = [act; 4];
             actions[0] = act;
@@ -171,7 +221,25 @@ pub fn plan_mpc(
                 depth: 1,
             });
         }
+        // Keep clean setup actions (AbilityCast / TransferenceToggle) alive past depth 0
+        // so depth 1..depth evaluates their multi-step speed/flight payoff.
+        let preserved: Vec<BeamNode> = beam
+            .iter()
+            .filter(|n| {
+                n.wall_hits == 0
+                    && matches!(
+                        n.first_action,
+                        TasAction::AbilityCast(_) | TasAction::TransferenceToggle | TasAction::WormholeCast { .. }
+                    )
+            })
+            .cloned()
+            .collect();
         trim_beam(&mut beam, cfg.beam_width);
+        for p in preserved {
+            if !beam.iter().any(|n| n.first_action.kind_id() == p.first_action.kind_id()) {
+                beam.push(p);
+            }
+        }
         if attempt == 0 && beam.first().is_some_and(|n| n.wall_hits > 0) && active_r_eff > base_cap.radius {
             active_r_eff = base_cap.radius;
             continue;
@@ -181,6 +249,7 @@ pub fn plan_mpc(
     let r_eff = active_r_eff;
 
     // Depths 1..depth.
+    let local_goal = air_field.local_goal();
     for d in 1..depth {
         next_beam.clear();
         for node in &beam {
@@ -188,37 +257,57 @@ pub fn plan_mpc(
             if node.wall_hits > 0 && beam[0].wall_hits == 0 {
                 continue;
             }
+            // Absorbing terminal state: once a branch reaches local_goal, carry it forward without
+            // forcing extra steps that overshoot the goal and inflate t_elapsed.
+            if d3(node.state.pos, local_goal) <= 2.5 {
+                next_beam.push(node.clone());
+                continue;
+            }
             cands.clear();
-            generate_candidates(&node.state, profile, air_field, world, cfg, r_eff, false, &mut cands);
+            generate_candidates(
+                &node.state,
+                profile,
+                &physics.abilities,
+                air_field,
+                world,
+                cfg,
+                r_eff,
+                false,
+                &mut cands,
+            );
             for &act in &cands {
                 eval_branches += 1;
-                let act_dt = if matches!(act, TasAction::TransferenceToggle) { 0.20 } else { cfg.step_dt };
+                let mut act_dt = action_dt(act, cfg);
+                if matches!(act, TasAction::FlightThrust3D { .. }) {
+                    let dist_g = d3(node.state.pos, local_goal);
+                    if dist_g < 14.0 {
+                        act_dt = (dist_g / 28.0).clamp(0.12, act_dt);
+                    }
+                }
                 let res = physics.step_action(&node.state, act, act_dt, r_eff, profile, world, false);
                 let t_elapsed = node.t_elapsed + act_dt;
-                let clear_pen = node.clear_pen + (cfg.r_comfort - res.min_clearance).max(0.0) * act_dt;
+                let eff_comfort = if res.state.grounded { cfg.r_comfort.min(0.55) } else { cfg.r_comfort };
+                let clear_pen = node.clear_pen + (eff_comfort - res.min_clearance).max(0.0) * act_dt;
                 let energy_sum = node.energy_sum + res.energy_used;
                 let switch_pen = node.switch_pen
                     + if mode_family(res.state.mode) != mode_family(node.state.mode) { 1.0 } else { 0.0 };
-                let interact_pen = if res.state.mode == MoveMode::OperatorSling
-                    && cfg.interact_stop.is_some_and(|stop| d3(res.state.pos, stop) <= 4.5)
-                {
-                    4.0
-                } else {
-                    0.0
-                };
+                let interact_pen = interact_penalty(profile, res.state.mode, res.state.pos, cfg);
                 let wall_hits = node.wall_hits + u32::from(res.hit_wall);
                 let hyst = if prev_kind == Some(node.first_action.kind_id()) {
                     cfg.hysteresis_bonus
                 } else {
                     0.0
                 };
+                let v_end = air_field.cost_to_go(res.state.pos);
+                let buff_credit = terminal_buff_credit(profile, res.state.mode, res.state.buff_remaining_s, v_end, &physics.abilities);
                 let score = t_elapsed
-                    + air_field.cost_to_go(res.state.pos)
+                    + v_end
                     + cfg.w_clear * clear_pen
                     + cfg.w_energy * energy_sum
                     + cfg.w_switch * switch_pen
                     + interact_pen
                     + (wall_hits as f32) * 12.0
+                    - buff_credit
                     - hyst;
                 let mut actions = node.actions;
                 actions[d] = act;
@@ -267,7 +356,8 @@ pub fn plan_mpc(
     let mut cur = root_state;
     traj.push(cur.pos);
     for i in 0..best.depth {
-        let res = physics.step_action(&cur, best.actions[i], cfg.step_dt, r_eff, profile, world, true);
+        let act_dt = action_dt(best.actions[i], cfg);
+        let res = physics.step_action(&cur, best.actions[i], act_dt, r_eff, profile, world, true);
         if res.points.len() > 1 {
             traj.extend_from_slice(&res.points[1..]);
         }
@@ -293,10 +383,59 @@ fn trim_beam(nodes: &mut Vec<BeamNode>, k: usize) {
     nodes.sort_unstable_by(|a, b| a.score.total_cmp(&b.score));
 }
 
+fn push_flight_cone(
+    desc: [f32; 3],
+    goal_dir: [f32; 3],
+    yaw: f32,
+    pitch: f32,
+    is_root: bool,
+    out: &mut Vec<TasAction>,
+) {
+    out.push(TasAction::FlightThrust3D { dir: desc, boost: true });
+    out.push(TasAction::FlightThrust3D { dir: desc, boost: false });
+    // Direct line toward local_goal avoids 1.5 m AirField gradient quantization hitting floor/walls.
+    out.push(TasAction::FlightThrust3D { dir: goal_dir, boost: true });
+    out.push(TasAction::FlightThrust3D { dir: goal_dir, boost: false });
+    for &dy in &[-0.45f32, 0.45] {
+        let y2 = yaw + dy;
+        let cp = pitch.cos();
+        let d = norm3([y2.sin() * cp, pitch.sin(), y2.cos() * cp]);
+        out.push(TasAction::FlightThrust3D { dir: d, boost: true });
+        if is_root {
+            out.push(TasAction::FlightThrust3D { dir: d, boost: false });
+        }
+    }
+    for &dp in &[-0.45f32, 0.45] {
+        let p2 = (pitch + dp).clamp(-1.35, 1.35);
+        let cp = p2.cos();
+        let d = norm3([yaw.sin() * cp, p2.sin(), yaw.cos() * cp]);
+        out.push(TasAction::FlightThrust3D { dir: d, boost: true });
+    }
+    if is_root {
+        for &dy in &[-0.90f32, 0.90] {
+            let y2 = yaw + dy;
+            let cp = pitch.cos();
+            out.push(TasAction::FlightThrust3D {
+                dir: norm3([y2.sin() * cp, pitch.sin(), y2.cos() * cp]),
+                boost: false,
+            });
+        }
+        for &dp in &[-0.85f32, 0.85] {
+            let p2 = (pitch + dp).clamp(-1.45, 1.45);
+            let cp = p2.cos();
+            out.push(TasAction::FlightThrust3D {
+                dir: norm3([yaw.sin() * cp, p2.sin(), yaw.cos() * cp]),
+                boost: false,
+            });
+        }
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn generate_candidates(
     st: &AgentState,
     profile: MovementProfile,
+    ab: &AbilityBuildParams,
     air_field: &AirField,
     world: &TasWorldRef<'_>,
     cfg: &TasMpcConfig,
@@ -305,51 +444,47 @@ fn generate_candidates(
     out: &mut Vec<TasAction>,
 ) {
     let desc = air_field.descent_dir(st.pos);
+    let lg = air_field.local_goal();
+    let goal_dir = norm3([lg[0] - st.pos[0], lg[1] - st.pos[1], lg[2] - st.pos[2]]);
+    let goal_dir_xz = norm2([lg[0] - st.pos[0], lg[2] - st.pos[2]]);
     let dir_xz = norm2([desc[0], desc[2]]);
     let yaw = dir_xz[0].atan2(dir_xz[1]);
     let pitch = desc[1].clamp(-0.999, 0.999).asin();
+    let near_interact = cfg.interact_stop.is_some_and(|stop| d3(st.pos, stop) <= 4.5);
 
-    // Generic 3D Flight steering cone around -∇V(x) (boost/cruise + lateral & vertical avoidance).
-    if matches!(profile, MovementProfile::Flight3D | MovementProfile::TitaniaFlight | MovementProfile::WukongCloud) {
-        out.push(TasAction::FlightThrust3D { dir: desc, boost: true });
-        out.push(TasAction::FlightThrust3D { dir: desc, boost: false });
-        for &dy in &[-0.45f32, 0.45] {
-            let y2 = yaw + dy;
-            let cp = pitch.cos();
-            let d = norm3([y2.sin() * cp, pitch.sin(), y2.cos() * cp]);
-            out.push(TasAction::FlightThrust3D { dir: d, boost: true });
-            if is_root {
-                out.push(TasAction::FlightThrust3D { dir: d, boost: false });
-            }
-        }
-        for &dp in &[-0.45f32, 0.45] {
-            let p2 = (pitch + dp).clamp(-1.35, 1.35);
-            let cp = p2.cos();
-            let d = norm3([yaw.sin() * cp, p2.sin(), yaw.cos() * cp]);
-            out.push(TasAction::FlightThrust3D { dir: d, boost: true });
-        }
-        if is_root {
-            for &dy in &[-0.90f32, 0.90] {
-                let y2 = yaw + dy;
-                let cp = pitch.cos();
-                out.push(TasAction::FlightThrust3D {
-                    dir: norm3([y2.sin() * cp, pitch.sin(), y2.cos() * cp]),
-                    boost: false,
-                });
-            }
-            for &dp in &[-0.85f32, 0.85] {
-                let p2 = (pitch + dp).clamp(-1.45, 1.45);
-                let cp = p2.cos();
-                out.push(TasAction::FlightThrust3D {
-                    dir: norm3([yaw.sin() * cp, p2.sin(), yaw.cos() * cp]),
-                    boost: false,
-                });
-            }
-        }
+    // 1. Generic 3D Flight profile.
+    if profile == MovementProfile::Flight3D {
+        push_flight_cone(desc, goal_dir, yaw, pitch, is_root, out);
         return;
     }
 
-    let near_interact = cfg.interact_stop.is_some_and(|stop| d3(st.pos, stop) <= 4.5);
+    // 2. Titania Razorwing ([4]): enter Flight3D when energy >= titania_energy_min, exit near interact or low energy.
+    if profile == MovementProfile::TitaniaFlight {
+        if st.mode == MoveMode::Flight3D {
+            if near_interact || st.frame_energy < 5.0 {
+                out.push(TasAction::AbilityCast(4));
+                out.push(TasAction::FlightThrust3D { dir: desc, boost: false });
+                return;
+            }
+            push_flight_cone(desc, goal_dir, yaw, pitch, is_root, out);
+            return;
+        }
+        if !near_interact && st.frame_energy >= ab.titania_energy_min {
+            out.push(TasAction::AbilityCast(4));
+        }
+    }
+
+    // 3. Wukong Cloud Walker ([2]): timed ghost Flight3D, auto-recast on expiry while energy suffices.
+    if profile == MovementProfile::WukongCloud {
+        if st.mode == MoveMode::Flight3D && st.buff_remaining_s > 0.05 {
+            push_flight_cone(desc, goal_dir, yaw, pitch, is_root, out);
+            return;
+        }
+        if !near_interact && st.mode != MoveMode::OperatorSling && st.frame_energy >= ab.cloud_energy_cost {
+            out.push(TasAction::AbilityCast(2));
+        }
+    }
+
     let op_allowed = allows_operator(profile);
 
     // Operator mode: chain VoidSling while energy >= 25 and not near an [X] interact stop;
@@ -424,6 +559,13 @@ fn generate_candidates(
             }
         } else {
             out.push(TasAction::GroundRoll { dir: dir_xz });
+            if st.mode == MoveMode::SpeedSprint {
+                out.push(TasAction::Slide { dir: goal_dir_xz });
+                out.push(TasAction::GroundRoll { dir: goal_dir_xz });
+                out.push(TasAction::Sprint { dir: goal_dir_xz });
+                let goal_yaw = goal_dir_xz[0].atan2(goal_dir_xz[1]);
+                out.push(TasAction::BulletJump { yaw: goal_yaw, pitch: 0.25 });
+            }
             out.push(TasAction::Sprint { dir: dir_xz });
         }
     } else {
@@ -469,8 +611,64 @@ fn generate_candidates(
         }
     }
 
-    // Offer TransferenceToggle into Operator when a 3D Void Sling ray along -∇V(x) clears > 10 m.
-    if op_allowed && !near_interact && st.sling_energy >= 25.0 && st.transference_cd_s <= 0.0 {
+    // Speed-frame Warframe ability triggers (VoltSpeed [2], GaussRush [1], NovaPortal [3]).
+    let mut has_wormhole = false;
+    if !near_interact {
+        match profile {
+            MovementProfile::VoltSpeed
+                if st.buff_remaining_s <= 0.5 && st.frame_energy >= ab.speed_energy_cost =>
+            {
+                let clear = TasPhysics::sling_clear_dist(
+                    st.pos,
+                    [dir_xz[0], 0.05, dir_xz[1]],
+                    14.0,
+                    r_eff,
+                    st.grounded,
+                    world,
+                );
+                if clear >= 10.0 {
+                    out.push(TasAction::AbilityCast(2));
+                }
+            }
+            MovementProfile::GaussRush
+                if st.grounded
+                    && st.mode != MoveMode::SpeedSprint
+                    && st.frame_energy >= ab.gauss_energy_cost
+                    && goal_dir[1].abs() < 0.25 =>
+            {
+                let clear = TasPhysics::sling_clear_dist(
+                    st.pos,
+                    [goal_dir_xz[0], 0.05, goal_dir_xz[1]],
+                    16.0,
+                    r_eff,
+                    st.grounded,
+                    world,
+                );
+                if clear >= 12.0 {
+                    out.push(TasAction::AbilityCast(1));
+                }
+            }
+            MovementProfile::NovaPortal if st.frame_energy >= ab.wormhole_energy_cost => {
+                if let Some(target) = find_wormhole_target(st.pos, st.frame_energy, air_field, world, r_eff, ab) {
+                    out.push(TasAction::WormholeCast { target });
+                    has_wormhole = true;
+                }
+            }
+            _ => {}
+        }
+    }
+
+    // Offer TransferenceToggle into Operator when a 3D Void Sling ray along -∇V(x) clears > 10 m,
+    // without overriding active speed-frame corridor abilities on flat tiles.
+    let offer_operator = match profile {
+        MovementProfile::OperatorParkour => true,
+        MovementProfile::WukongCloud => st.frame_energy < ab.cloud_energy_cost,
+        MovementProfile::VoltSpeed => st.frame_energy < ab.speed_energy_cost || desc[1] > 0.25,
+        MovementProfile::GaussRush => st.frame_energy < ab.gauss_energy_cost || desc[1] > 0.25 || !st.grounded,
+        MovementProfile::NovaPortal => !has_wormhole,
+        _ => false,
+    };
+    if op_allowed && offer_operator && !near_interact && st.sling_energy >= 25.0 && st.transference_cd_s <= 0.0 {
         let clear = TasPhysics::sling_clear_dist(st.pos, desc, 24.0, r_eff, st.grounded, world);
         if clear > 10.0 {
             out.push(TasAction::TransferenceToggle);

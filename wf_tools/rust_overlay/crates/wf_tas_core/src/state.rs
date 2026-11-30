@@ -38,7 +38,7 @@ impl MovementProfile {
             Self::OperatorParkour => 28.0,
             Self::Flight3D | Self::TitaniaFlight | Self::WukongCloud => 34.0,
             Self::VoltSpeed | Self::GaussRush => 24.0,
-            Self::NovaPortal => 32.0,
+            Self::NovaPortal => 22.0,
         }
     }
 
@@ -57,9 +57,20 @@ impl MovementProfile {
     /// Collision capsule for the profile and stance.
     pub fn capsule(self, grounded: bool) -> Capsule {
         match self {
-            Self::TitaniaFlight => Capsule { radius: 0.30, height: 0.70 },
+            Self::TitaniaFlight => Capsule { radius: 0.26, height: 0.65 },
             _ if grounded => Capsule::STANDING,
             _ => Capsule::AIRBORNE,
+        }
+    }
+
+    /// Collision capsule accounting for active `MoveMode` and custom Titania Razorwing radius.
+    pub fn capsule_for(self, grounded: bool, mode: MoveMode, titania_radius: f32) -> Capsule {
+        if self == Self::TitaniaFlight && mode == MoveMode::Flight3D {
+            Capsule { radius: titania_radius.clamp(0.18, 0.40), height: 0.65 }
+        } else if grounded {
+            Capsule::STANDING
+        } else {
+            Capsule::AIRBORNE
         }
     }
 }

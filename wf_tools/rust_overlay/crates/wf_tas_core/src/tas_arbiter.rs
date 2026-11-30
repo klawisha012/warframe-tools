@@ -80,6 +80,8 @@ pub enum InteractGate {
     CaptureTarget,
     /// Locked door console or elevator switch: stop movement, confirm grounded, tap `[X]`.
     ConsoleOrElevator,
+    /// `TitaniaFlight` hovering near an interact stop: toggle `[4]` and block `[X]` until grounded.
+    ExitFlightForInteract,
 }
 
 /// Extracted orthonormal camera basis from Warframe's `LIVE` `[f32; 16]` camera matrix.
@@ -544,6 +546,10 @@ impl TasInputArbiter {
                         self.sequencer.schedule_interact_tap(inp.now_ms);
                     }
                 }
+                InteractGate::ExitFlightForInteract => {
+                    // Toggle Razorwing [4] off and block [X] until grounded == true.
+                    self.sequencer.schedule_tap(SCAN_4, 13, inp.now_ms, None);
+                }
                 InteractGate::None => {}
             }
             self.sequencer.sample(inp.now_ms, &mut frame.keys_down, &mut frame.rmb);
@@ -757,6 +763,13 @@ impl TasInputArbiter {
             }
             if matches!(inp.action, Some(TasAction::AimGlide { .. })) {
                 frame.rmb = true;
+            }
+            if let Some(TasAction::FlightThrust3D { dir, .. }) = inp.action {
+                if dir[1] > 0.20 {
+                    frame.keys_down.push(SCAN_SPACE);
+                } else if dir[1] < -0.20 {
+                    frame.keys_down.push(SCAN_CTRL);
+                }
             }
         }
 

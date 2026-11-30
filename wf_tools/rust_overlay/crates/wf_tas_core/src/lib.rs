@@ -6,9 +6,11 @@
 //!   wrapping `wf_nav::physics::PhysicsModel`, bounded EMA `SpeedCalibrator`, and
 //!   receding-horizon Beam Search Kinodynamic MPC with Tube-MPC lag margin.
 
+pub mod abilities;
 pub mod air_field;
 pub mod mpc;
 pub mod physics;
+pub mod shortcut_cache;
 pub mod state;
 pub mod tas_arbiter;
 pub mod tas_combat;

@@ -6,6 +6,7 @@ use wf_nav::navmesh::Nav;
 use wf_nav::physx::{Capsule, DynamicObstacle, DynamicObstacleKind, Geometry, WorldClearance};
 use wf_nav::physics::PhysicsModel;
 
+use crate::abilities::AbilityBuildParams;
 use crate::air_field::{seg_aabb_hit, RespawnPit};
 use crate::state::{AgentState, MoveMode, MovementProfile, TasAction};
 
@@ -35,17 +36,31 @@ pub struct StepResult {
 pub struct TasPhysics {
     pub model: PhysicsModel,
     pub speed_scale: f32,
+    pub abilities: AbilityBuildParams,
 }
 
 impl Default for TasPhysics {
     fn default() -> Self {
-        Self { model: PhysicsModel::default(), speed_scale: 1.0 }
+        Self {
+            model: PhysicsModel::default(),
+            speed_scale: 1.0,
+            abilities: AbilityBuildParams::default(),
+        }
     }
 }
 
 impl TasPhysics {
     pub fn new(model: PhysicsModel, speed_scale: f32) -> Self {
-        Self { model, speed_scale: speed_scale.clamp(0.7, 2.5) }
+        Self {
+            model,
+            speed_scale: speed_scale.clamp(0.7, 2.5),
+            abilities: AbilityBuildParams::default(),
+        }
+    }
+
+    pub fn with_abilities(mut self, abilities: AbilityBuildParams) -> Self {
+        self.abilities = abilities;
+        self
     }
 
     /// Queries conservative clearance around `p` (m) using `WorldClearance` first, then `Geometry`.
@@ -72,6 +87,19 @@ impl TasPhysics {
         grounded_lift: bool,
         world: &TasWorldRef<'_>,
     ) -> Option<f32> {
+        Self::sweep_segment_ext(a, b, r_eff, cap_h, grounded_lift, false, world)
+    }
+
+    /// Extended segment sweep with optional `ignore_dynamic_barriers` (for Wukong Cloud Walker ghost flight).
+    pub fn sweep_segment_ext(
+        a: [f32; 3],
+        b: [f32; 3],
+        r_eff: f32,
+        cap_h: f32,
+        grounded_lift: bool,
+        ignore_dynamic_barriers: bool,
+        world: &TasWorldRef<'_>,
+    ) -> Option<f32> {
         let mut best_t: Option<f32> = None;
 
         // 1. Respawn pit exclusion.
@@ -81,15 +109,17 @@ impl TasPhysics {
             }
         }
 
-        // 2. Analytical DynamicObstacle check (PopUpBarrier & TallPillar are solid; DoorLeaf opens).
-        for obs in world.dynamics {
-            if !matches!(obs.kind, DynamicObstacleKind::PopUpBarrier | DynamicObstacleKind::TallPillar) {
-                continue;
-            }
-            let lo = [obs.lo[0] - r_eff, obs.lo[1] - cap_h, obs.lo[2] - r_eff];
-            let hi = [obs.hi[0] + r_eff, obs.hi[1], obs.hi[2] + r_eff];
-            if let Some(t) = seg_aabb_hit(a, b, lo, hi) {
-                best_t = Some(best_t.map_or(t, |bt| bt.min(t)));
+        // 2. Analytical DynamicObstacle check (PopUpBarrier & TallPillar are solid; skipped in Wukong ghost flight).
+        if !ignore_dynamic_barriers {
+            for obs in world.dynamics {
+                if !matches!(obs.kind, DynamicObstacleKind::PopUpBarrier | DynamicObstacleKind::TallPillar) {
+                    continue;
+                }
+                let lo = [obs.lo[0] - r_eff, obs.lo[1] - cap_h, obs.lo[2] - r_eff];
+                let hi = [obs.hi[0] + r_eff, obs.hi[1], obs.hi[2] + r_eff];
+                if let Some(t) = seg_aabb_hit(a, b, lo, hi) {
+                    best_t = Some(best_t.map_or(t, |bt| bt.min(t)));
+                }
             }
         }
 
@@ -226,30 +256,52 @@ impl TasPhysics {
         let mut st = *init;
         let s = self.speed_scale;
         let m = &self.model;
+        let ab = &self.abilities;
+        let speed_mult = if profile == MovementProfile::VoltSpeed && st.buff_remaining_s > 0.0 {
+            ab.speed_multiplier.clamp(1.0, 3.0)
+        } else {
+            1.0
+        };
+        let is_gauss_rush = profile == MovementProfile::GaussRush
+            && (st.mode == MoveMode::SpeedSprint || st.buff_remaining_s > 0.0);
         let mut energy_used = 0.0f32;
         let mut glide_active = false;
         let mut wish_xz = [0.0f32; 2];
-        let mut ground_target_speed = m.sprint_speed * s;
+        let mut ground_target_speed = m.sprint_speed * s * speed_mult;
         let mut flight_target: Option<[f32; 3]> = None;
         let mut sling_active: Option<([f32; 3], f32, f32)> = None;
         let mut is_sling_action = false;
+        let mut teleported = false;
         let launched_from_ground = init.grounded;
 
         // Apply instantaneous impulse / mode transition at t = 0.
         match action {
             TasAction::Sprint { dir } => {
                 wish_xz = norm2(dir);
-                ground_target_speed = m.sprint_speed * s;
-                if st.grounded {
-                    st.mode = MoveMode::ParkourGround;
+                if is_gauss_rush && st.grounded && st.frame_energy > 1.0 {
+                    ground_target_speed = ab.gauss_rush_speed * s;
+                    st.mode = MoveMode::SpeedSprint;
+                    if ab.gauss_hold_rush {
+                        let drain = (3.0 * dt_total).min(st.frame_energy);
+                        st.frame_energy = (st.frame_energy - drain).max(0.0);
+                        energy_used += drain * 0.25;
+                    }
+                } else if profile == MovementProfile::VoltSpeed && st.buff_remaining_s > 0.0 && st.grounded {
+                    ground_target_speed = m.sprint_speed * s * speed_mult;
+                    st.mode = MoveMode::SpeedSprint;
+                } else {
+                    ground_target_speed = m.sprint_speed * s;
+                    if st.grounded {
+                        st.mode = MoveMode::ParkourGround;
+                    }
                 }
             }
             TasAction::Slide { dir } | TasAction::LandingCancel { dir } => {
                 wish_xz = norm2(dir);
-                ground_target_speed = m.slide_speed * s;
+                ground_target_speed = m.slide_speed * s * speed_mult;
                 if st.grounded {
-                    st.mode = MoveMode::ParkourGround;
-                    let h = st.speed_xz().max(m.slide_speed * s);
+                    st.mode = if speed_mult > 1.01 { MoveMode::SpeedSprint } else { MoveMode::ParkourGround };
+                    let h = st.speed_xz().max(m.slide_speed * s * speed_mult);
                     st.vel[0] = wish_xz[0] * h;
                     st.vel[2] = wish_xz[1] * h;
                     st.action_lock_s = 0.0;
@@ -257,10 +309,10 @@ impl TasPhysics {
             }
             TasAction::GroundRoll { dir } => {
                 wish_xz = norm2(dir);
-                ground_target_speed = m.ground_roll_speed * s;
+                ground_target_speed = m.ground_roll_speed * s * speed_mult;
                 if st.grounded {
-                    st.mode = MoveMode::ParkourGround;
-                    let h = st.speed_xz().max(m.ground_roll_speed * s);
+                    st.mode = if speed_mult > 1.01 { MoveMode::SpeedSprint } else { MoveMode::ParkourGround };
+                    let h = st.speed_xz().max(m.ground_roll_speed * s * speed_mult);
                     st.vel[0] = wish_xz[0] * h;
                     st.vel[2] = wish_xz[1] * h;
                     st.action_lock_s = m.ground_roll_s;
@@ -269,9 +321,10 @@ impl TasPhysics {
             TasAction::BulletJump { yaw, pitch } => {
                 let d = [yaw.sin(), yaw.cos()];
                 wish_xz = d;
+                let pk_mult = speed_mult.min(1.25);
                 let mut v = m.bj_launch(d, pitch);
-                v[0] *= s;
-                v[2] *= s;
+                v[0] *= s * pk_mult;
+                v[2] *= s * pk_mult;
                 v[1] *= s.min(1.5);
                 st.vel = v;
                 st.grounded = false;
@@ -285,7 +338,7 @@ impl TasPhysics {
                 glide_active = true;
                 if !st.grounded && st.air_roll_ok {
                     st.air_roll_ok = false;
-                    let h = st.speed_xz() + m.ctrl_roll_boost * s;
+                    let h = st.speed_xz() + m.ctrl_roll_boost * s * speed_mult.min(1.25);
                     st.vel[0] = d[0] * h;
                     st.vel[2] = d[1] * h;
                     st.vel[1] = st.vel[1].clamp(-0.6, m.ctrl_roll_vy);
@@ -297,7 +350,7 @@ impl TasPhysics {
                 wish_xz = d;
                 if !st.grounded && st.air_roll_ok {
                     st.air_roll_ok = false;
-                    let h = st.speed_xz() + m.air_roll_boost * s;
+                    let h = st.speed_xz() + m.air_roll_boost * s * speed_mult.min(1.25);
                     st.vel[0] = d[0] * h;
                     st.vel[2] = d[1] * h;
                     st.vel[1] = st.vel[1].min(m.air_roll_vy);
@@ -394,29 +447,123 @@ impl TasPhysics {
             }
             TasAction::FlightThrust3D { dir, boost } => {
                 let d3_n = norm3(dir);
-                let spd = if boost { 34.0 * s } else { 19.0 * s };
-                flight_target = Some([d3_n[0] * spd, d3_n[1] * spd, d3_n[2] * spd]);
-                st.grounded = false;
-                st.mode = MoveMode::Flight3D;
-                energy_used += if boost { 2.5 * dt_total } else { 1.0 * dt_total };
-                st.frame_energy = (st.frame_energy - energy_used).max(0.0);
-            }
-            TasAction::AbilityCast(_slot) => {
-                let cost = 25.0;
-                if st.frame_energy >= cost {
-                    st.frame_energy -= cost;
-                    energy_used += cost;
-                    st.buff_remaining_s = 8.0;
+                match profile {
+                    MovementProfile::WukongCloud => {
+                        if st.buff_remaining_s > 0.0 {
+                            let spd = if boost { 34.0 * s } else { 22.0 * s };
+                            flight_target = Some([d3_n[0] * spd, d3_n[1] * spd, d3_n[2] * spd]);
+                            st.grounded = false;
+                            st.mode = MoveMode::Flight3D;
+                        } else {
+                            st.mode = if st.grounded { MoveMode::ParkourGround } else { MoveMode::ParkourAir };
+                        }
+                    }
+                    MovementProfile::TitaniaFlight => {
+                        let drain = if boost { 2.5 * dt_total } else { 1.2 * dt_total };
+                        if st.frame_energy > 0.1 {
+                            let spd = if boost { 34.0 * s } else { 20.0 * s };
+                            flight_target = Some([d3_n[0] * spd, d3_n[1] * spd, d3_n[2] * spd]);
+                            st.grounded = false;
+                            st.mode = MoveMode::Flight3D;
+                            st.frame_energy = (st.frame_energy - drain).max(0.0);
+                            energy_used += drain;
+                        } else {
+                            st.mode = MoveMode::ParkourAir;
+                        }
+                    }
+                    _ => {
+                        let spd = if boost { 34.0 * s } else { 19.0 * s };
+                        flight_target = Some([d3_n[0] * spd, d3_n[1] * spd, d3_n[2] * spd]);
+                        st.grounded = false;
+                        st.mode = MoveMode::Flight3D;
+                        let drain = if boost { 2.5 * dt_total } else { 1.0 * dt_total };
+                        energy_used += drain;
+                        st.frame_energy = (st.frame_energy - drain).max(0.0);
+                    }
                 }
             }
+            TasAction::AbilityCast(slot) => match (profile, slot) {
+                (MovementProfile::TitaniaFlight, 4) => {
+                    if st.mode == MoveMode::Flight3D {
+                        st.mode = if st.grounded { MoveMode::ParkourGround } else { MoveMode::ParkourAir };
+                        st.buff_remaining_s = 0.0;
+                        st.action_lock_s = 0.15;
+                    } else if st.frame_energy >= ab.titania_energy_min {
+                        st.frame_energy = (st.frame_energy - 25.0).max(0.0);
+                        energy_used += 2.5;
+                        st.mode = MoveMode::Flight3D;
+                        st.grounded = false;
+                        st.vel[1] = st.vel[1].max(2.0);
+                        st.action_lock_s = 0.20;
+                    }
+                }
+                (MovementProfile::WukongCloud, 2) => {
+                    let cost = ab.cloud_energy_cost;
+                    if st.frame_energy >= cost {
+                        st.frame_energy -= cost;
+                        energy_used += cost * 0.15;
+                        st.mode = MoveMode::Flight3D;
+                        st.grounded = false;
+                        st.buff_remaining_s = ab.cloud_duration_s;
+                        st.action_lock_s = 0.12;
+                    }
+                }
+                (MovementProfile::VoltSpeed, 2) => {
+                    let cost = ab.speed_energy_cost;
+                    if st.frame_energy >= cost {
+                        st.frame_energy -= cost;
+                        // Amortize 10 s Speed buff cost over this MPC step so receding-horizon MPC values it.
+                        energy_used += cost * (dt_total / ab.speed_duration_s.max(1.0)).min(0.25);
+                        st.buff_remaining_s = ab.speed_duration_s;
+                        let vm = ab.speed_multiplier.clamp(1.0, 3.0);
+                        if st.grounded {
+                            st.mode = MoveMode::SpeedSprint;
+                            ground_target_speed = m.sprint_speed * s * vm;
+                            if st.speed_xz() > 0.5 {
+                                wish_xz = norm2([st.vel[0], st.vel[2]]);
+                            }
+                        }
+                    }
+                }
+                (MovementProfile::GaussRush, 1) => {
+                    let cost = ab.gauss_energy_cost;
+                    if st.frame_energy >= cost {
+                        st.frame_energy -= cost;
+                        energy_used += cost * 0.25;
+                        st.mode = MoveMode::SpeedSprint;
+                        st.buff_remaining_s = 1.5;
+                        ground_target_speed = ab.gauss_rush_speed * s;
+                        if st.speed_xz() > 0.5 {
+                            wish_xz = norm2([st.vel[0], st.vel[2]]);
+                            st.vel[0] = wish_xz[0] * ground_target_speed;
+                            st.vel[2] = wish_xz[1] * ground_target_speed;
+                        }
+                    }
+                }
+                _ => {
+                    let cost = 25.0;
+                    if st.frame_energy >= cost {
+                        st.frame_energy -= cost;
+                        energy_used += cost;
+                        st.buff_remaining_s = 8.0;
+                    }
+                }
+            },
             TasAction::WormholeCast { target } => {
-                let cost = 50.0;
+                let cost = ab.wormhole_energy_cost;
                 if st.frame_energy >= cost {
                     st.frame_energy -= cost;
-                    energy_used += cost;
-                    let cap = profile.capsule(false);
-                    if Self::sweep_segment(st.pos, target, r_eff, cap.height, false, world).is_none() {
+                    energy_used += cost * 0.25;
+                    let eye = [st.pos[0], st.pos[1] + 1.25, st.pos[2]];
+                    let tgt_eye = [target[0], target[1] + 1.25, target[2]];
+                    let los_clear = world.geom.map_or(true, |g| g.raycast_normal(eye, tgt_eye).is_none());
+                    if los_clear && Self::sample_clearance(target, world) > r_eff * 0.75 {
                         st.pos = target;
+                        st.vel = [0.0; 3];
+                        st.grounded = Self::find_ground(st.pos, world)
+                            .is_some_and(|gy| (st.pos[1] - gy).abs() <= 0.30);
+                        st.mode = if st.grounded { MoveMode::ParkourGround } else { MoveMode::ParkourAir };
+                        teleported = true;
                     }
                 }
             }
@@ -444,11 +591,29 @@ impl TasPhysics {
             st.wall_hop_cd_s = (st.wall_hop_cd_s - sub_dt).max(0.0);
             st.action_lock_s = (st.action_lock_s - sub_dt).max(0.0);
             st.transference_cd_s = (st.transference_cd_s - sub_dt).max(0.0);
+            let prev_buff = st.buff_remaining_s;
             st.buff_remaining_s = (st.buff_remaining_s - sub_dt).max(0.0);
+            if prev_buff > 0.0 && st.buff_remaining_s <= 0.0 {
+                if profile == MovementProfile::WukongCloud && st.mode == MoveMode::Flight3D {
+                    st.mode = MoveMode::ParkourAir;
+                    flight_target = None;
+                } else if matches!(profile, MovementProfile::VoltSpeed | MovementProfile::GaussRush)
+                    && st.mode == MoveMode::SpeedSprint
+                {
+                    st.mode = if st.grounded { MoveMode::ParkourGround } else { MoveMode::ParkourAir };
+                }
+            }
             if st.mode != MoveMode::OperatorSling {
                 st.sling_energy = (st.sling_energy + 25.0 * sub_dt).min(100.0);
             } else if !is_sling_action {
                 st.sling_energy = (st.sling_energy + 12.0 * sub_dt).min(100.0);
+            }
+
+            if teleported {
+                if record_points {
+                    points.push(st.pos);
+                }
+                continue;
             }
 
             let prev = st.pos;
@@ -471,6 +636,10 @@ impl TasPhysics {
                 for ax in 0..3 {
                     st.vel[ax] += (tv[ax] - st.vel[ax]) * k;
                 }
+                [prev[0] + st.vel[0] * sub_dt, prev[1] + st.vel[1] * sub_dt, prev[2] + st.vel[2] * sub_dt]
+            } else if st.mode == MoveMode::Flight3D {
+                // Hover lift during Razorwing / Cloud Walker activation cast (zero gravity).
+                st.vel[1] = st.vel[1].max(1.0);
                 [prev[0] + st.vel[0] * sub_dt, prev[1] + st.vel[1] * sub_dt, prev[2] + st.vel[2] * sub_dt]
             } else if st.grounded {
                 let target_vx = wish_xz[0] * ground_target_speed;
@@ -503,9 +672,10 @@ impl TasPhysics {
                 ]
             };
 
-            let cap = profile.capsule(st.grounded);
+            let cap = profile.capsule_for(st.grounded, st.mode, ab.titania_capsule_radius);
+            let ignore_dyn = profile == MovementProfile::WukongCloud && st.mode == MoveMode::Flight3D;
             let floor_lift = st.grounded || (sub_i == 0 && launched_from_ground && next[1] >= prev[1] - 0.05);
-            if let Some(t) = Self::sweep_segment(prev, next, r_eff, cap.height, floor_lift, world) {
+            if let Some(t) = Self::sweep_segment_ext(prev, next, r_eff, cap.height, floor_lift, ignore_dyn, world) {
                 let seg_len = d3(prev, next).max(1e-4);
                 let safe = (t - (0.04 / seg_len).min(0.15)).max(0.0);
                 st.pos = [
@@ -522,7 +692,7 @@ impl TasPhysics {
                     }
                 }
                 // Check whether a falling airborne capsule touched a walkable floor rather than a vertical wall.
-                let landed_gy = if flight_target.is_none() && !st.grounded && st.vel[1] < -0.1 {
+                let landed_gy = if flight_target.is_none() && st.mode != MoveMode::Flight3D && !st.grounded && st.vel[1] < -0.1 {
                     Self::find_ground(st.pos, world).filter(|&gy| (st.pos[1] - gy).abs() <= 0.25)
                 } else {
                     None
@@ -533,7 +703,7 @@ impl TasPhysics {
                     st.vel[2] *= m.landing_keep;
                     st.vel[1] = 0.0;
                     st.grounded = true;
-                    if st.mode != MoveMode::OperatorSling {
+                    if !matches!(st.mode, MoveMode::OperatorSling | MoveMode::Flight3D | MoveMode::SpeedSprint) {
                         st.mode = MoveMode::ParkourGround;
                     }
                     st.air_jumps = 1;
@@ -568,7 +738,11 @@ impl TasPhysics {
 
             sling_traveled += d3(prev, next);
             st.pos = next;
-            if flight_target.is_none() && sling_active.is_none() && (st.grounded || st.vel[1] <= 0.0) {
+            if flight_target.is_none()
+                && st.mode != MoveMode::Flight3D
+                && sling_active.is_none()
+                && (st.grounded || st.vel[1] <= 0.0)
+            {
                 if let Some(gy) = Self::find_ground(st.pos, world) {
                     if st.pos[1] <= gy + 0.12 && st.vel[1] <= 0.0 {
                         if !st.grounded {
@@ -578,7 +752,7 @@ impl TasPhysics {
                         st.pos[1] = gy;
                         st.vel[1] = 0.0;
                         st.grounded = true;
-                        if st.mode != MoveMode::OperatorSling {
+                        if !matches!(st.mode, MoveMode::OperatorSling | MoveMode::Flight3D | MoveMode::SpeedSprint) {
                             st.mode = MoveMode::ParkourGround;
                         }
                         st.air_jumps = 1;
@@ -586,7 +760,7 @@ impl TasPhysics {
                     }
                 } else if st.grounded {
                     st.grounded = false;
-                    if st.mode != MoveMode::OperatorSling {
+                    if !matches!(st.mode, MoveMode::OperatorSling | MoveMode::Flight3D) {
                         st.mode = MoveMode::ParkourAir;
                     }
                 }

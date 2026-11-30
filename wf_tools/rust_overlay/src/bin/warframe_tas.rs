@@ -9,7 +9,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, RwLock};
 use std::time::{Duration, Instant};
 
-use wf_tas_core::{FireMode, MoveMode};
+use wf_tas_core::{FireMode, MoveMode, MovementProfile};
 
 #[allow(dead_code)]
 #[path = "../names.rs"]
@@ -828,7 +828,47 @@ impl TasApp {
                         }
                     });
             });
-            ui.weak("M2-профили способностей фреймов активируются в #57; в M1 работают UniversalParkour, OperatorParkour и Flight3D.");
+            match cfg.profile {
+                MovementProfile::TitaniaFlight => {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label("Razorwing [4]:");
+                        ui.add(egui::DragValue::new(&mut cfg.abilities.titania_energy_min).range(10.0..=150.0).prefix("min E ").suffix(""));
+                        ui.add(egui::DragValue::new(&mut cfg.abilities.titania_capsule_radius).range(0.18..=0.40).speed(0.01).prefix("R ").suffix(" м"));
+                    });
+                }
+                MovementProfile::WukongCloud => {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label("Cloud Walker [2]:");
+                        ui.add(egui::DragValue::new(&mut cfg.abilities.cloud_duration_s).range(0.8..=8.0).speed(0.1).suffix(" с"));
+                        ui.add(egui::DragValue::new(&mut cfg.abilities.cloud_energy_cost).range(5.0..=75.0).prefix("E "));
+                    });
+                }
+                MovementProfile::VoltSpeed => {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label("Speed [2]:");
+                        ui.add(egui::DragValue::new(&mut cfg.abilities.speed_duration_s).range(3.0..=35.0).speed(0.5).suffix(" с"));
+                        ui.add(egui::DragValue::new(&mut cfg.abilities.speed_multiplier).range(1.10..=2.80).speed(0.05).suffix("×"));
+                        ui.add(egui::DragValue::new(&mut cfg.abilities.speed_energy_cost).range(5.0..=75.0).prefix("E "));
+                    });
+                }
+                MovementProfile::GaussRush => {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label("Mach Rush [1]:");
+                        ui.checkbox(&mut cfg.abilities.gauss_hold_rush, "удерживать");
+                        ui.add(egui::DragValue::new(&mut cfg.abilities.gauss_rush_speed).range(16.0..=42.0).speed(0.5).suffix(" м/с"));
+                        ui.add(egui::DragValue::new(&mut cfg.abilities.gauss_energy_cost).range(5.0..=50.0).prefix("E "));
+                    });
+                }
+                MovementProfile::NovaPortal => {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label("Wormhole [3]:");
+                        ui.add(egui::DragValue::new(&mut cfg.abilities.wormhole_range_m).range(15.0..=120.0).speed(1.0).suffix(" м"));
+                        ui.add(egui::DragValue::new(&mut cfg.abilities.wormhole_energy_cost).range(15.0..=100.0).prefix("E "));
+                        ui.add(egui::DragValue::new(&mut cfg.abilities.wormhole_min_gain_s).range(0.20..=3.0).speed(0.05).prefix("Δt ").suffix(" с"));
+                    });
+                }
+                _ => {}
+            }
             ui.checkbox(&mut cfg.record_replay, "Записывать WFS2 Run Replay (wf-replay)");
         }
         if turn_off {
