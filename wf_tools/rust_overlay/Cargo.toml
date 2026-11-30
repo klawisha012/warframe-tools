@@ -1,5 +1,5 @@
 [workspace]
-members = [".", "crates/wf_nav"]
+members = [".", "crates/wf_nav", "crates/wf_tas_core"]
 resolver = "2"
 
 [package]
@@ -24,8 +24,13 @@ path = "src/bin/wf_sim.rs"
 name = "wf-replay"
 path = "src/bin/wf_replay.rs"
 
+[[bin]]
+name = "wf-tas-sim"
+path = "src/bin/wf_tas_sim.rs"
+
 [dependencies]
 wf_nav = { path = "crates/wf_nav" }
+wf_tas_core = { path = "crates/wf_tas_core" }
 eframe = { version = "0.31", default-features = false, features = ["glow", "default_fonts"] }
 rayon = "1.10"
 sha2 = "0.10"

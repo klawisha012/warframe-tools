@@ -1,0 +1,348 @@
+use wf_nav::physx::{DynamicObstacle, DynamicObstacleKind, Geometry};
+use wf_tas_core::{
+    plan_mpc, AgentState, AirField, MoveMode, MovementProfile, SpeedCalibrator, TasAction,
+    TasMpcConfig, TasPhysics, TasWorldRef,
+};
+
+fn box_tris(lo: [f32; 3], hi: [f32; 3]) -> Vec<[[f32; 3]; 3]> {
+    let [x0, y0, z0] = lo;
+    let [x1, y1, z1] = hi;
+    vec![
+        [[x0, y0, z0], [x1, y0, z0], [x1, y1, z0]], [[x0, y0, z0], [x1, y1, z0], [x0, y1, z0]],
+        [[x0, y0, z1], [x1, y1, z1], [x1, y0, z1]], [[x0, y0, z1], [x0, y1, z1], [x1, y1, z1]],
+        [[x0, y0, z0], [x0, y1, z1], [x0, y0, z1]], [[x0, y0, z0], [x0, y1, z0], [x0, y1, z1]],
+        [[x1, y0, z0], [x1, y0, z1], [x1, y1, z1]], [[x1, y0, z0], [x1, y1, z1], [x1, y1, z0]],
+        [[x0, y0, z0], [x1, y0, z1], [x1, y0, z0]], [[x0, y0, z0], [x0, y0, z1], [x1, y0, z1]],
+        [[x0, y1, z0], [x1, y1, z0], [x1, y1, z1]], [[x0, y1, z0], [x1, y1, z1], [x0, y1, z1]],
+    ]
+}
+
+fn floor_quad(x0: f32, x1: f32, z0: f32, z1: f32, y: f32) -> Vec<[[f32; 3]; 3]> {
+    vec![
+        [[x0, y, z0], [x1, y, z0], [x1, y, z1]],
+        [[x0, y, z0], [x1, y, z1], [x0, y, z1]],
+    ]
+}
+
+#[test]
+fn air_field_upper_window_beats_floor_stairs() {
+    // Wall at z = 6.0 blocks the floor (y = 0..2.5) across x = -4..8,
+    // leaving an upper window at x = -2..2, y = 2.6..5.5, and a long floor detour around x = 9.0.
+    let mut tris = Vec::new();
+    tris.extend(floor_quad(-6.0, 12.0, -2.0, 16.0, 0.0));
+    // Lower solid wall blocking floor directly ahead (x = -6..8, y = 0..2.5).
+    tris.extend(box_tris([-6.0, 0.0, 5.8], [8.0, 2.5, 6.2]));
+    // Upper wall left of window (x = -6..-2.2, y = 2.5..7.0).
+    tris.extend(box_tris([-6.0, 2.5, 5.8], [-2.2, 7.0, 6.2]));
+    // Upper wall right of window (x = 2.2..8.0, y = 2.5..7.0).
+    tris.extend(box_tris([2.2, 2.5, 5.8], [8.0, 7.0, 6.2]));
+    let geom = Geometry::from_tris(tris);
+
+    let start = [0.0, 0.5, 1.0];
+    let goal = [0.0, 0.5, 12.0];
+    let af = AirField::build(
+        start,
+        goal,
+        MovementProfile::UniversalParkour,
+        Some(&geom),
+        None,
+        None,
+        None,
+        &[],
+        &[],
+        &[],
+    );
+
+    let cost_window = af.cost_to_go([0.0, 3.3, 5.0]);
+    let cost_detour = af.cost_to_go([9.5, 0.5, 5.0]);
+    assert!(
+        cost_window < cost_detour,
+        "upper window ({cost_window:.3}s) must beat long floor detour ({cost_detour:.3}s)"
+    );
+    // Descent direction in front of the wall should point upward toward the window rather than sideways +X.
+    let dir = af.descent_dir([0.0, 1.0, 4.0]);
+    assert!(
+        dir[1] > 0.15,
+        "descent_dir before window wall must climb upward toward window, got {dir:?}"
+    );
+}
+
+#[test]
+fn air_field_builds_under_1ms_in_typical_room() {
+    // Typical 24m x 8m x 24m room with floor, walls, and two pillars.
+    let mut tris = Vec::new();
+    tris.extend(floor_quad(-12.0, 12.0, -2.0, 22.0, 0.0));
+    tris.extend(box_tris([-12.5, 0.0, -2.0], [-12.0, 8.0, 22.0]));
+    tris.extend(box_tris([12.0, 0.0, -2.0], [12.5, 8.0, 22.0]));
+    tris.extend(box_tris([-2.0, 0.0, 8.0], [-0.5, 8.0, 9.5]));
+    tris.extend(box_tris([3.0, 0.0, 13.0], [4.5, 8.0, 14.5]));
+    let geom = Geometry::from_tris(tris);
+
+    let af = AirField::build(
+        [0.0, 0.5, 0.0],
+        [0.0, 0.5, 18.0],
+        MovementProfile::UniversalParkour,
+        Some(&geom),
+        None,
+        None,
+        None,
+        &[],
+        &[],
+        &[],
+    );
+    let us = af.build_us();
+    #[cfg(not(debug_assertions))]
+    assert!(us < 1_000, "AirField build in release must be < 1 ms, got {us} us");
+    #[cfg(debug_assertions)]
+    assert!(us < 25_000, "AirField build in debug unexpectedly slow: {us} us");
+    assert!(af.cost_to_go([0.0, 0.5, 0.0]).is_finite());
+}
+
+#[test]
+fn wall_hop_resets_air_jumps_and_air_roll() {
+    let phys = TasPhysics::default();
+    let world = TasWorldRef::default();
+    let mut st = AgentState {
+        pos: [0.0, 3.0, 0.0],
+        vel: [0.0, -2.0, 10.0],
+        mode: MoveMode::ParkourAir,
+        grounded: false,
+        air_jumps: 0,
+        air_roll_ok: false,
+        wall_hop_cd_s: 0.0,
+        ..AgentState::default()
+    };
+    let res = phys.step_action(
+        &st,
+        TasAction::WallHop { normal: [1.0, 0.0, 0.0], exit_yaw: 0.0 },
+        0.10,
+        0.42,
+        MovementProfile::UniversalParkour,
+        &world,
+        false,
+    );
+    st = res.state;
+    assert_eq!(st.air_jumps, 1, "WallHop must reset air_jumps to 1");
+    assert!(st.air_roll_ok, "WallHop must reset air_roll_ok to true");
+    assert!(st.vel[1] > 4.0, "WallHop must impart upward impulse, got vy={}", st.vel[1]);
+    assert!(st.wall_hop_cd_s > 0.0, "WallHop must set wall_hop_cd_s");
+}
+
+#[test]
+fn glide_roll_flat_burst() {
+    let phys = TasPhysics::default();
+    let world = TasWorldRef::default();
+    let st = AgentState {
+        pos: [0.0, 4.0, 0.0],
+        vel: [0.0, 3.5, 14.0],
+        mode: MoveMode::ParkourAir,
+        grounded: false,
+        air_jumps: 1,
+        air_roll_ok: true,
+        ..AgentState::default()
+    };
+    let res = phys.step_action(
+        &st,
+        TasAction::GlideRoll { yaw: 0.0 },
+        0.20,
+        0.42,
+        MovementProfile::UniversalParkour,
+        &world,
+        false,
+    );
+    assert!(!res.state.air_roll_ok, "GlideRoll consumes air_roll_ok");
+    assert!(
+        res.state.speed_xz() > 19.0,
+        "GlideRoll must boost horizontal speed via ctrl_roll_boost, got {}",
+        res.state.speed_xz()
+    );
+    assert!(
+        res.state.vel[1] <= 0.1 && res.state.vel[1] >= -2.5,
+        "GlideRoll must flatten vertical arc with glide gravity, got vy={}",
+        res.state.vel[1]
+    );
+}
+
+#[test]
+fn ema_speed_calibrator_ignores_wall_contact() {
+    let mut cal = SpeedCalibrator::default();
+    assert!(!cal.update(2.0, 15.0, 2.0, 300, true), "must ignore wall_contact=true");
+    assert!(!cal.update(2.0, 15.0, 0.8, 300, false), "must ignore clearance <= 1.2m");
+    assert!(!cal.update(2.0, 15.0, 2.0, 150, false), "must ignore since_impulse_ms <= 200ms");
+    assert_eq!(cal.speed_scale, 1.0);
+    assert_eq!(cal.samples, 0);
+
+    // Valid clean flight at 1.5x expected speed should smoothly increase speed_scale.
+    for _ in 0..20 {
+        assert!(cal.update(27.0, 18.0, 2.5, 350, false));
+    }
+    assert!(
+        cal.speed_scale > 1.25 && cal.speed_scale <= SpeedCalibrator::MAX_SCALE,
+        "speed_scale should converge toward 1.5, got {}",
+        cal.speed_scale
+    );
+}
+
+#[test]
+fn mpc_never_tunnels_through_thin_wall() {
+    // 0.10 m thin wall spanning x = -10..10, y = 0..6 at z = 4.00..4.10.
+    let mut tris = floor_quad(-10.0, 10.0, -2.0, 12.0, 0.0);
+    tris.extend(box_tris([-10.0, 0.0, 4.00], [10.0, 6.0, 4.10]));
+    let geom = Geometry::from_tris(tris);
+    let world = TasWorldRef { geom: Some(&geom), ..Default::default() };
+
+    let phys = TasPhysics::default();
+    // Moving at 30 m/s straight into the 0.10 m wall: must never cross z = 4.0!
+    let fast_state = AgentState {
+        pos: [0.0, 1.5, 2.5],
+        vel: [0.0, 0.0, 30.0],
+        mode: MoveMode::Flight3D,
+        grounded: false,
+        ..AgentState::default()
+    };
+    let step = phys.step_action(
+        &fast_state,
+        TasAction::FlightThrust3D { dir: [0.0, 0.0, 1.0], boost: true },
+        0.20,
+        0.42,
+        MovementProfile::Flight3D,
+        &world,
+        true,
+    );
+    assert!(step.hit_wall, "30 m/s flight into 0.10 m wall must register hit_wall");
+    assert!(
+        step.state.pos[2] < 4.0,
+        "capsule must NEVER tunnel past z=4.0 thin wall, got z={}",
+        step.state.pos[2]
+    );
+
+    // Also verify MPC never produces a trajectory crossing the thin wall.
+    let af = AirField::build(
+        fast_state.pos,
+        [0.0, 1.5, 10.0],
+        MovementProfile::Flight3D,
+        Some(&geom),
+        None,
+        None,
+        None,
+        &[],
+        &[],
+        &[],
+    );
+    let plan = plan_mpc(
+        &fast_state,
+        MovementProfile::Flight3D,
+        &phys,
+        &af,
+        &world,
+        None,
+        &TasMpcConfig::default(),
+    );
+    for pt in &plan.trajectory {
+        // Any point crossing z >= 4.0 must be over the top (y >= 6.0).
+        if pt[2] >= 4.0 && pt[2] <= 4.15 {
+            assert!(
+                pt[1] >= 5.8,
+                "MPC trajectory tunneled through 0.10m wall at {pt:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn mpc_clears_popup_barrier_in_3d() {
+    let tris = floor_quad(-6.0, 6.0, -2.0, 18.0, 0.0);
+    let geom = Geometry::from_tris(tris);
+    // Low PopUpBarrier blocking the entire corridor width at z = 5.0..5.6, height 1.6 m.
+    let barrier = DynamicObstacle {
+        lo: [-6.0, 0.0, 5.0],
+        hi: [6.0, 1.6, 5.6],
+        kind: DynamicObstacleKind::PopUpBarrier,
+        pose: None,
+        shape: None,
+    };
+    let dynamics = [barrier];
+    let world = TasWorldRef {
+        geom: Some(&geom),
+        dynamics: &dynamics,
+        ..Default::default()
+    };
+
+    let start = AgentState::new_grounded([0.0, 0.0, 1.0]);
+    let goal = [0.0, 0.0, 15.0];
+    let af = AirField::build(
+        start.pos,
+        goal,
+        MovementProfile::UniversalParkour,
+        Some(&geom),
+        None,
+        None,
+        None,
+        &[],
+        &dynamics,
+        &[],
+    );
+    let phys = TasPhysics::default();
+    let plan = plan_mpc(
+        &start,
+        MovementProfile::UniversalParkour,
+        &phys,
+        &af,
+        &world,
+        None,
+        &TasMpcConfig::default(),
+    );
+    let max_y = plan.trajectory.iter().map(|p| p[1]).fold(0.0f32, f32::max);
+    let max_z = plan.trajectory.iter().map(|p| p[2]).fold(0.0f32, f32::max);
+    assert!(
+        matches!(plan.action, TasAction::BulletJump { .. }),
+        "MPC should launch BulletJump to clear PopUpBarrier in 3D, got {:?}",
+        plan.action
+    );
+    assert!(max_y > 1.7, "trajectory must rise above 1.6m barrier, max_y={max_y:.2}");
+    assert!(max_z > 5.6, "trajectory must clear past barrier z=5.6, max_z={max_z:.2}");
+}
+
+#[test]
+fn mpc_perf_budget() {
+    let mut tris = floor_quad(-10.0, 10.0, -2.0, 26.0, 0.0);
+    tris.extend(box_tris([-10.5, 0.0, -2.0], [-10.0, 8.0, 26.0]));
+    tris.extend(box_tris([10.0, 0.0, -2.0], [10.5, 8.0, 26.0]));
+    tris.extend(box_tris([-1.5, 0.0, 10.0], [1.5, 2.0, 10.6]));
+    let geom = Geometry::from_tris(tris);
+    let world = TasWorldRef { geom: Some(&geom), ..Default::default() };
+
+    let start = AgentState::new_grounded([0.0, 0.0, 1.0]);
+    let goal = [0.0, 0.0, 22.0];
+    let af = AirField::build(
+        start.pos,
+        goal,
+        MovementProfile::UniversalParkour,
+        Some(&geom),
+        None,
+        None,
+        None,
+        &[],
+        &[],
+        &[],
+    );
+    let phys = TasPhysics::default();
+    let cfg = TasMpcConfig::default();
+    let plan = plan_mpc(&start, MovementProfile::UniversalParkour, &phys, &af, &world, None, &cfg);
+
+    assert!(plan.eval_branches >= 20, "expected multi-depth branch exploration, got {}", plan.eval_branches);
+    assert!(!plan.trajectory.is_empty(), "MPC must return planned 3D trajectory");
+    #[cfg(not(debug_assertions))]
+    assert!(
+        plan.compute_us < 2_000,
+        "MPC release latency must be < 2 ms, got {} us ({} branches)",
+        plan.compute_us,
+        plan.eval_branches
+    );
+    #[cfg(debug_assertions)]
+    assert!(
+        plan.compute_us < 60_000,
+        "MPC debug latency unexpectedly high: {} us",
+        plan.compute_us
+    );
+}
