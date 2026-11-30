@@ -11,6 +11,7 @@ use std::time::{Duration, Instant};
 use wf_nav::d3;
 use wf_nav::hpa::HpaGraph;
 use wf_nav::telemetry::ArcProbe;
+use wf_tas_core::abilities::{AbilityBuildParams, DesyncCorrection, DesyncObserver};
 use wf_tas_core::{
     AgentState, ArbiterTelemetry, ArbiterTickInput, CameraOwner, CombatAction, CombatCandidate,
     CombatDirective, CombatEvalInput, FireMode, FlickState, InteractGate, LoadoutPolicy, MoveMode,
@@ -41,11 +42,11 @@ pub fn profile_label(p: MovementProfile) -> &'static str {
         MovementProfile::UniversalParkour => "UniversalParkour",
         MovementProfile::OperatorParkour => "OperatorParkour",
         MovementProfile::Flight3D => "Flight3D",
-        MovementProfile::TitaniaFlight => "TitaniaFlight (M2)",
-        MovementProfile::WukongCloud => "WukongCloud (M2)",
-        MovementProfile::VoltSpeed => "VoltSpeed (M2)",
-        MovementProfile::GaussRush => "GaussRush (M2)",
-        MovementProfile::NovaPortal => "NovaPortal (M2)",
+        MovementProfile::TitaniaFlight => "TitaniaFlight",
+        MovementProfile::WukongCloud => "WukongCloud",
+        MovementProfile::VoltSpeed => "VoltSpeed",
+        MovementProfile::GaussRush => "GaussRush",
+        MovementProfile::NovaPortal => "NovaPortal",
     }
 }
 
@@ -70,6 +71,7 @@ pub struct TasConfig {
     pub on: bool,
     pub hotkey: u32,
     pub profile: MovementProfile,
+    pub abilities: AbilityBuildParams,
     pub combat_on: bool,
     pub autofire: bool,
     pub loadout: LoadoutPolicy,
@@ -82,6 +84,7 @@ impl Default for TasConfig {
             on: false,
             hotkey: 0x75, // F6
             profile: MovementProfile::UniversalParkour,
+            abilities: AbilityBuildParams::default_const(),
             combat_on: true,
             autofire: true,
             loadout: LoadoutPolicy {
@@ -110,6 +113,7 @@ pub static CONFIG: Mutex<TasConfig> = Mutex::new(TasConfig {
     on: false,
     hotkey: 0x75,
     profile: MovementProfile::UniversalParkour,
+    abilities: AbilityBuildParams::default_const(),
     combat_on: true,
     autofire: true,
     loadout: LoadoutPolicy {
@@ -239,6 +243,7 @@ static ARBITER_TEL: RwLock<ArbiterTelemetry> = RwLock::new(ArbiterTelemetry {
 });
 
 static RELEASE_REQUESTED: AtomicBool = AtomicBool::new(false);
+static HOLDING_ASCEND: AtomicBool = AtomicBool::new(false);
 
 pub fn clear_trace() {
     TRACE_SAMPLES.lock().unwrap().clear();
@@ -723,6 +728,10 @@ fn start_arbiter_thread(shared: Arc<RwLock<Shared>>) {
 
             let frame = arbiter.step(&tick_in);
             *ARBITER_TEL.write().unwrap() = frame.telemetry;
+            HOLDING_ASCEND.store(
+                frame.is_down(wf_tas_core::tas_arbiter::SCAN_SPACE),
+                Ordering::Relaxed,
+            );
 
             // Update WASD+Shift indicator for GUI/state.
             let wasd_shift = [
@@ -766,6 +775,11 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) {
         let mut max_speed = 0.0f32;
         let mut replay_writer: Option<ReplayWriter> = None;
         let mut last_world_nav_ptr: usize = 0;
+        let mut desync_observer = DesyncObserver::default();
+        let mut tracked_mode = MoveMode::ParkourGround;
+        let mut buff_remaining_s = 0.0f32;
+        let mut tile_capture = crate::tas::tile_capture::TileCaptureQueue::default_dir();
+        let planner_t0 = Instant::now();
 
         loop {
             std::thread::sleep(Duration::from_millis(16));
@@ -788,7 +802,11 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) {
 
             if planner.profile != cfg.profile {
                 planner.profile = cfg.profile;
+                desync_observer.reset();
+                tracked_mode = MoveMode::ParkourGround;
+                buff_remaining_s = 0.0;
             }
+            planner.physics.abilities = cfg.abilities;
 
             let snap = shared.read().unwrap().snapshot.clone();
             let Some(snap) = snap else {
@@ -824,6 +842,16 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) {
             let sight = router::GEOM.read().unwrap().clone();
             let dynamics = router::DYNAMIC_OBSTACLES.read().unwrap().clone();
             let tiles = cache::ACTIVE_TILES.read().unwrap().clone();
+
+            if let Some(ref g) = coll {
+                if !tiles.is_empty() {
+                    let portals: Vec<[f32; 3]> = cached_hpa
+                        .as_ref()
+                        .map(|h| h.portals().iter().map(|p| p.pos).collect())
+                        .unwrap_or_default();
+                    let _ = tile_capture.enqueue_unseen(&tiles, g, &portals);
+                }
+            }
 
             // Rebuild HPA graph lazily when Nav changes.
             let nav_ptr = nav.as_ref().map_or(0, |a| Arc::as_ptr(a) as usize);
@@ -914,23 +942,64 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) {
             };
 
             let vit = *LIVE_VITALS.read().unwrap();
-            let mut agent = AgentState {
+            let frame_energy = vit.energy.unwrap_or(150.0);
+            buff_remaining_s = (buff_remaining_s - dt).max(0.0);
+            if buff_remaining_s <= 0.0
+                && matches!(
+                    cfg.profile,
+                    MovementProfile::WukongCloud | MovementProfile::VoltSpeed | MovementProfile::GaussRush
+                )
+            {
+                tracked_mode = if grounded { MoveMode::ParkourGround } else { MoveMode::ParkourAir };
+            }
+
+            let mut current_mode = if snap.in_operator {
+                MoveMode::OperatorSling
+            } else if cfg.profile == MovementProfile::Flight3D {
+                MoveMode::Flight3D
+            } else if matches!(tracked_mode, MoveMode::Flight3D | MoveMode::SpeedSprint) {
+                tracked_mode
+            } else if grounded {
+                MoveMode::ParkourGround
+            } else {
+                MoveMode::ParkourAir
+            };
+
+            let interact_requested = interact_gate != InteractGate::None;
+            let desync = desync_observer.observe(
+                planner_t0.elapsed().as_millis() as u64,
+                cfg.profile,
+                current_mode,
+                vel,
+                grounded,
+                frame_energy,
+                HOLDING_ASCEND.load(Ordering::Relaxed),
+                interact_requested,
+            );
+            let mut effective_interact_gate = interact_gate;
+            match desync {
+                DesyncCorrection::ResetToParkourAir => {
+                    current_mode = MoveMode::ParkourAir;
+                    tracked_mode = MoveMode::ParkourAir;
+                    buff_remaining_s = 0.0;
+                }
+                DesyncCorrection::ExitFlightForInteract => {
+                    effective_interact_gate = InteractGate::ExitFlightForInteract;
+                    tracked_mode = MoveMode::ParkourAir;
+                }
+                DesyncCorrection::None => {}
+            }
+
+            let agent = AgentState {
                 pos: player,
                 vel,
-                mode: if snap.in_operator {
-                    MoveMode::OperatorSling
-                } else if grounded {
-                    MoveMode::ParkourGround
-                } else {
-                    MoveMode::ParkourAir
-                },
+                mode: current_mode,
                 grounded,
-                frame_energy: vit.energy.unwrap_or(150.0),
+                frame_energy,
+                buff_remaining_s,
                 ..AgentState::default()
             };
-            if cfg.profile == MovementProfile::Flight3D {
-                agent.mode = MoveMode::Flight3D;
-            }
+            planner.mpc_cfg.interact_stop = interact_requested.then_some(goal_pos);
 
             let world_ref = TasWorldRef {
                 geom: coll.as_deref(),
@@ -947,6 +1016,32 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) {
 
             let plan = planner.plan_step(&agent, goal_pos, &world_ref, cached_hpa.as_ref(), &tiles);
 
+            // Track modeled speed-frame toggle/duration ability state across live ticks.
+            if let TasAction::AbilityCast(slot) = plan.action {
+                match (cfg.profile, slot) {
+                    (MovementProfile::TitaniaFlight, 4) => {
+                        tracked_mode = if current_mode == MoveMode::Flight3D {
+                            MoveMode::ParkourAir
+                        } else {
+                            MoveMode::Flight3D
+                        };
+                    }
+                    (MovementProfile::WukongCloud, 2) => {
+                        tracked_mode = MoveMode::Flight3D;
+                        buff_remaining_s = cfg.abilities.cloud_duration_s;
+                    }
+                    (MovementProfile::VoltSpeed, 2) => {
+                        tracked_mode = MoveMode::SpeedSprint;
+                        buff_remaining_s = cfg.abilities.speed_duration_s;
+                    }
+                    (MovementProfile::GaussRush, 1) => {
+                        tracked_mode = MoveMode::SpeedSprint;
+                        buff_remaining_s = 1.5;
+                    }
+                    _ => {}
+                }
+            }
+
             // Desired world movement vector for ground WASD + camera restore.
             let move_dir = if plan.trajectory.len() >= 2 {
                 let p1 = plan.trajectory[1];
@@ -956,6 +1051,9 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) {
             };
 
             // Mid-flight integrated combat evaluation.
+            let in_wukong_cloud = cfg.profile == MovementProfile::WukongCloud
+                && tracked_mode == MoveMode::Flight3D
+                && buff_remaining_s > 0.0;
             let weapon_state = map_weapon_state(*LIVE_WEAPON.read().unwrap());
             let combat_dir = if cfg.combat_on && cfg.autofire {
                 let candidates = collect_combat_candidates(&snap.objects, phase);
@@ -965,7 +1063,7 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) {
                     player_vel: vel,
                     move_dir,
                     mode: plan.mode,
-                    in_wukong_cloud: false,
+                    in_wukong_cloud,
                     sight_geom: sight.as_deref(),
                     weapon: weapon_state,
                     candidates: &candidates,
@@ -990,7 +1088,7 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) {
                 move_dir,
                 next_impulse_in_ms,
                 combat: combat_dir,
-                interact_gate,
+                interact_gate: effective_interact_gate,
             };
 
             let arb = *ARBITER_TEL.read().unwrap();

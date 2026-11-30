@@ -2,4 +2,5 @@
 
 pub mod dev_api;
 pub mod engine;
+pub mod tile_capture;
 pub mod world;

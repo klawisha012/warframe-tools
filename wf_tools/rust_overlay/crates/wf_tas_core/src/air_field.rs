@@ -11,6 +11,7 @@ use wf_nav::navmesh::Nav;
 use wf_nav::physx::{Capsule, DynamicObstacle, DynamicObstacleKind, Geometry, WorldClearance};
 use wf_nav::TilePlacement;
 
+use crate::shortcut_cache::WorldShortcut;
 use crate::state::MovementProfile;
 
 /// Hard-excluded respawn pit AABB (persisted per tile in live mode).
@@ -449,6 +450,123 @@ impl AirField {
     pub fn build_us(&self) -> u64 { self.build_us }
     pub fn visited_cells(&self) -> usize { self.visited_cells }
     pub fn dims(&self) -> (usize, usize, usize) { (self.nx, self.ny, self.nz) }
+
+    /// Injects clear cached `WorldShortcut`s as virtual fast edges (`exit_world -> entry_world`)
+    /// with weight `total_duration_s`, relaxing a smooth entry funnel so local `V(x)` pulls MPC
+    /// toward valid shortcuts.
+    pub fn inject_shortcuts(
+        &mut self,
+        shortcuts: &[WorldShortcut],
+        dynamics: &[DynamicObstacle],
+        cap: Capsule,
+        geom: Option<&Geometry>,
+    ) -> usize {
+        if shortcuts.is_empty() {
+            return 0;
+        }
+        let (origin, step, nx, ny, nz) = (self.origin, self.step, self.nx, self.ny, self.nz);
+        let max_x = origin[0] + nx as f32 * step;
+        let max_y = origin[1] + ny as f32 * step;
+        let max_z = origin[2] + nz as f32 * step;
+        let in_box = |p: [f32; 3]| -> bool {
+            p[0] >= origin[0] - step
+                && p[0] <= max_x + step
+                && p[1] >= origin[1] - step
+                && p[1] <= max_y + step
+                && p[2] >= origin[2] - step
+                && p[2] <= max_z + step
+        };
+        let clamp_idx = |p: [f32; 3]| -> usize {
+            let ix = ((p[0] - origin[0]) / step).floor().clamp(0.0, (nx - 1) as f32) as usize;
+            let iy = ((p[1] - origin[1]) / step).floor().clamp(0.0, (ny - 1) as f32) as usize;
+            let iz = ((p[2] - origin[2]) / step).floor().clamp(0.0, (nz - 1) as f32) as usize;
+            (iy * nz + iz) * nx + ix
+        };
+
+        let mut heap = BinaryHeap::new();
+        let mut injected = 0usize;
+
+        for sc in shortcuts {
+            if !sc.is_tube_clear_of_dynamics(dynamics, cap) {
+                continue;
+            }
+            if !in_box(sc.entry_world) || !in_box(sc.exit_world) {
+                continue;
+            }
+            let exit_idx = clamp_idx(sc.exit_world);
+            let exit_c = if self.cost[exit_idx].is_finite() {
+                self.cost[exit_idx]
+            } else {
+                let v = self.cost_to_go(sc.exit_world) - self.macro_rem_s;
+                if v.is_finite() { v.max(0.0) } else { continue }
+            };
+            let entry_idx = clamp_idx(sc.entry_world);
+            let cand = exit_c + sc.total_duration_s.max(0.01);
+            if cand < self.cost[entry_idx] - 1e-4 {
+                self.cost[entry_idx] = cand;
+                heap.push(HeapItem { cost: cand, idx: entry_idx as u32 });
+                injected += 1;
+            }
+        }
+
+        if heap.is_empty() {
+            return 0;
+        }
+
+        let cell_pos = |origin: [f32; 3], step: f32, ix: usize, iy: usize, iz: usize| -> [f32; 3] {
+            [
+                origin[0] + (ix as f32 + 0.5) * step,
+                origin[1] + (iy as f32 + 0.5) * step,
+                origin[2] + (iz as f32 + 0.5) * step,
+            ]
+        };
+
+        while let Some(HeapItem { cost: cur_c, idx: u_u32 }) = heap.pop() {
+            let u = u_u32 as usize;
+            if cur_c > self.cost[u] + 1e-5 {
+                continue;
+            }
+            let ix = u % self.nx;
+            let rem = u / self.nx;
+            let iz = rem % self.nz;
+            let iy = rem / self.nz;
+            let pu = cell_pos(self.origin, self.step, ix, iy, iz);
+
+            for &(dx, dy, dz) in &NEIGHBORS_18 {
+                let nix = ix as i32 + dx;
+                let niy = iy as i32 + dy;
+                let niz = iz as i32 + dz;
+                if nix < 0
+                    || nix >= self.nx as i32
+                    || niy < 0
+                    || niy >= self.ny as i32
+                    || niz < 0
+                    || niz >= self.nz as i32
+                {
+                    continue;
+                }
+                let v = self.idx(nix as usize, niy as usize, niz as usize);
+                if !self.cost[v].is_finite() {
+                    continue;
+                }
+                let edge_len = ((dx * dx + dy * dy + dz * dz) as f32).sqrt() * self.step;
+                let alt = cur_c + edge_len / self.speed;
+                if alt >= self.cost[v] - 1e-4 {
+                    continue;
+                }
+                if let Some(g) = geom {
+                    let pv = cell_pos(self.origin, self.step, nix as usize, niy as usize, niz as usize);
+                    if g.capsule_sweep(pv, pu, cap).is_some() {
+                        continue;
+                    }
+                }
+                self.cost[v] = alt;
+                heap.push(HeapItem { cost: alt, idx: v as u32 });
+            }
+        }
+
+        injected
+    }
 }
 
 /// Analytical segment vs inflated AABB check for `DynamicObstacle`s in `AirField`.

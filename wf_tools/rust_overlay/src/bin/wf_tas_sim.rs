@@ -23,6 +23,10 @@ use nav::Nav;
 use replay::{LoadedReplay, ReplayStore};
 use wf_nav::d3;
 use wf_nav::hpa::HpaGraph;
+use wf_tas_core::shortcut_cache::{
+    bake_tile_shortcuts, default_shortcuts_dir, default_tiles_dir, save_shortcuts, BakeConfig,
+    ProfileFamily, TileGeomSnapshot,
+};
 use wf_tas_core::{AgentState, MovementProfile, TasPhysics, TasPlanner, TasWorldRef};
 
 struct BenchStats {
@@ -186,13 +190,151 @@ fn parse_profile(s: &str) -> MovementProfile {
     }
 }
 
+fn parse_families(s: &str) -> Result<Vec<ProfileFamily>, String> {
+    if s.eq_ignore_ascii_case("all") {
+        return Ok(ProfileFamily::ALL.to_vec());
+    }
+    ProfileFamily::parse(s)
+        .map(|f| vec![f])
+        .ok_or_else(|| format!("unknown --family '{s}' (expected parkour|operator|flight|portal|all)"))
+}
+
+fn collect_tilegeoms(path: &Path) -> Vec<PathBuf> {
+    if !path.exists() {
+        return Vec::new();
+    }
+    if path.is_file() {
+        return vec![path.to_path_buf()];
+    }
+    let Ok(rd) = std::fs::read_dir(path) else {
+        return Vec::new();
+    };
+    let mut out: Vec<PathBuf> = rd
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.extension().and_then(|s| s.to_str()) == Some("tilegeom"))
+        .collect();
+    out.sort();
+    out
+}
+
+fn run_bake_cmd(args: &[String]) {
+    let mut tiles_dir: Option<PathBuf> = None;
+    let mut out_dir: Option<PathBuf> = None;
+    let mut families: Vec<ProfileFamily> = ProfileFamily::ALL.to_vec();
+    let mut i = 1usize;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--out" => {
+                if let Some(v) = args.get(i + 1) {
+                    out_dir = Some(PathBuf::from(v));
+                }
+                i += 2;
+            }
+            "--family" => {
+                if let Some(v) = args.get(i + 1) {
+                    match parse_families(v) {
+                        Ok(fs) => families = fs,
+                        Err(e) => {
+                            eprintln!("wf-tas-sim bake: {e}");
+                            std::process::exit(2);
+                        }
+                    }
+                }
+                i += 2;
+            }
+            p => {
+                tiles_dir = Some(PathBuf::from(p));
+                i += 1;
+            }
+        }
+    }
+
+    let in_dir = tiles_dir.unwrap_or_else(default_tiles_dir);
+    let out_dir = out_dir.unwrap_or_else(default_shortcuts_dir);
+    let files = collect_tilegeoms(&in_dir);
+    if files.is_empty() {
+        eprintln!("wf-tas-sim bake: no .tilegeom files found at {}", in_dir.display());
+        std::process::exit(1);
+    }
+
+    let cfg = BakeConfig::default();
+    let mut tiles_baked = 0usize;
+    let mut total_shortcuts = 0usize;
+    let mut total_duration_s = 0.0f32;
+
+    println!(
+        "wf-tas-sim bake: {} tilegeom file(s) | families={:?} | out={}",
+        files.len(),
+        families.iter().map(|f| f.as_str()).collect::<Vec<_>>(),
+        out_dir.display()
+    );
+
+    for path in &files {
+        let snap = match TileGeomSnapshot::load_from_file(path) {
+            Ok(s) => s,
+            Err(e) => {
+                eprintln!("  [ERR] {}: {e}", path.display());
+                continue;
+            }
+        };
+        tiles_baked += 1;
+        for &family in &families {
+            let graph = bake_tile_shortcuts(&snap, family, &cfg);
+            let n = graph.shortcuts.len();
+            let sum_dur: f32 = graph.shortcuts.iter().map(|s| s.total_duration_s).sum();
+            total_shortcuts += n;
+            total_duration_s += sum_dur;
+            match save_shortcuts(&out_dir, &graph) {
+                Ok(saved) => {
+                    let avg = if n > 0 { sum_dur / n as f32 } else { 0.0 };
+                    println!(
+                        "  [OK ] {:24} family={:8} shortcuts={:2} avg_dur={:4.2}s -> {}",
+                        snap.tile_id,
+                        family.as_str(),
+                        n,
+                        avg,
+                        saved.display()
+                    );
+                }
+                Err(e) => eprintln!("  [ERR] save {} ({}): {e}", snap.tile_id, family.as_str()),
+            }
+        }
+    }
+
+    let avg_dur = if total_shortcuts > 0 {
+        total_duration_s / total_shortcuts as f32
+    } else {
+        0.0
+    };
+    println!(
+        "Summary: tiles_baked={tiles_baked} shortcuts_found={total_shortcuts} avg_duration={avg_dur:.2}s"
+    );
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    if args.is_empty() || args[0] != "bench" {
+    if args.is_empty() {
         eprintln!(
-            "wf-tas-sim — offline WFS2 benchmark for wf_tas_core\n\
+            "wf-tas-sim — offline WFS2 benchmark & per-tile shortcut baker for wf_tas_core\n\
              Usage:\n\
-               wf-tas-sim bench [path] [--profile parkour|operator|flight] [--max-s N]"
+               wf-tas-sim bench [path] [--profile parkour|operator|flight] [--max-s N]\n\
+               wf-tas-sim bake <tiles_dir> [--out <dir>] [--family parkour|operator|flight|portal|all]"
+        );
+        return;
+    }
+
+    if args[0] == "bake" {
+        run_bake_cmd(&args);
+        return;
+    }
+
+    if args[0] != "bench" {
+        eprintln!(
+            "wf-tas-sim — offline WFS2 benchmark & per-tile shortcut baker for wf_tas_core\n\
+             Usage:\n\
+               wf-tas-sim bench [path] [--profile parkour|operator|flight] [--max-s N]\n\
+               wf-tas-sim bake <tiles_dir> [--out <dir>] [--family parkour|operator|flight|portal|all]"
         );
         return;
     }
