@@ -48,6 +48,14 @@ impl ParkourManeuver {
             _ => return None,
         })
     }
+
+    pub fn has_double_jump(self) -> bool {
+        matches!(self, Self::BulletJumpDoubleJump | Self::BulletJumpDoubleJumpAirRoll)
+    }
+
+    pub fn has_air_roll(self) -> bool {
+        matches!(self, Self::BulletJumpAirRoll | Self::BulletJumpDoubleJumpAirRoll)
+    }
 }
 
 /// Ballistically validated launch plan stored on a Parkour Link (ADR-0013).
@@ -182,14 +190,9 @@ fn simulate_plan_inner(
         return None;
     }
 
-    let want_dj = matches!(
-        maneuver,
-        ParkourManeuver::BulletJumpDoubleJump | ParkourManeuver::BulletJumpDoubleJumpAirRoll
-    );
-    let want_ar = matches!(
-        maneuver,
-        ParkourManeuver::BulletJumpAirRoll | ParkourManeuver::BulletJumpDoubleJumpAirRoll
-    );
+    let want_dj = maneuver.has_double_jump();
+    let want_ar = maneuver.has_air_roll();
+    let dy_total = to[1] - from[1];
 
     let mut body = Body {
         pos: from,
@@ -232,6 +235,9 @@ fn simulate_plan_inner(
         if want_dj && !did_dj {
             let trigger = if let Some(rt) = redirect_t {
                 t >= rt && (body.vel[1] <= 3.5 || body.pos[1] < to[1] + 0.5)
+            } else if dy_total > 4.5 {
+                // Near BJ apex to maximize vertical climb on tall shafts/balconies.
+                t >= 0.25 && body.vel[1] <= 0.8
             } else {
                 t >= 0.20 && (body.vel[1] <= 1.2 || (body.pos[1] < to[1] + 0.8 && body.vel[1] <= 2.5))
             };
@@ -283,14 +289,17 @@ fn simulate_plan_inner(
         }
 
         // 2. Direct overhead arrival (drop/mantle onto target ledge or landing after clearing window sill).
+        // Tall BJ+DJ climbs allow Warframe's upper-body ledge mantle (up to ~1.9 m above feet) once DJ has fired;
+        // `trajectory_clear` still verifies `Capsule::AIRBORNE` all the way from `cur` to `to`.
         let max_overhead = if to[1] <= from[1] + 0.5 { 2.0 } else { 1.15 };
-        if t >= 0.12 && cur_dxz <= 1.25 && cur[1] >= to[1] - 0.45 && cur[1] <= to[1] + max_overhead {
+        let mantle_below = if want_dj && did_dj && dy_total > 4.5 { 1.90 } else { 0.45 };
+        if t >= 0.12 && cur_dxz <= 1.25 && cur[1] >= to[1] - mantle_below && cur[1] <= to[1] + max_overhead {
             pts.push(cur);
             if dxz(cur, to) > 0.1 || (cur[1] - to[1]).abs() > 0.1 {
                 pts.push(to);
             }
-            let drop_t = (cur[1] - to[1]).max(0.0) / 8.0;
-            return Some((pts, t + drop_t));
+            let vert_t = (cur[1] - to[1]).abs() / 8.0;
+            return Some((pts, t + vert_t));
         }
 
         pts.push(cur);
@@ -305,25 +314,34 @@ fn simulate_plan_inner(
     None
 }
 
-/// Samples a validated `BallisticPlan` into 3D trajectory waypoints for visualization or verification.
-pub fn sample_ballistic_arc(
+/// Simulates a `BallisticPlan` from `from` toward `to` using `PhysicsModel::step`, returning the
+/// sampled 3D foot trajectory or `None` if the plan fails to land within tolerance of `to`.
+pub fn simulate_ballistic_arc(
     from: [f32; 3],
     to: [f32; 3],
     plan: BallisticPlan,
-    physics: &PhysicsModel,
-) -> Vec<[f32; 3]> {
-    if let Some((pts, _)) = simulate_plan_inner(
+    phys: &PhysicsModel,
+) -> Option<Vec<[f32; 3]>> {
+    simulate_plan_inner(
         from,
         to,
         plan.maneuver,
         plan.launch_yaw,
         plan.launch_pitch,
         plan.redirect_t,
-        physics,
-    ) {
-        return pts;
-    }
-    vec![from, to]
+        phys,
+    )
+    .map(|(pts, _)| pts)
+}
+
+/// Samples a validated `BallisticPlan` into 3D trajectory waypoints for visualization.
+pub fn sample_ballistic_arc(
+    from: [f32; 3],
+    to: [f32; 3],
+    plan: BallisticPlan,
+    physics: &PhysicsModel,
+) -> Vec<[f32; 3]> {
+    simulate_ballistic_arc(from, to, plan, physics).unwrap_or_else(|| vec![from, to])
 }
 
 /// Checks full-flight `Capsule::AIRBORNE` clearance along sampled trajectory waypoints.
@@ -354,13 +372,13 @@ fn trajectory_clear(geom: Option<&Geometry>, pts: &[[f32; 3]]) -> bool {
 /// launch offsets with mid-air redirect when straight-ahead is blocked) using `PhysicsModel` and
 /// `Capsule::AIRBORNE` against `Static World Collision`.
 ///
-/// Returns `(BallisticPlan, arc_midpoint)` for the fastest collision-free trajectory.
+/// Returns the fastest collision-free `BallisticPlan`.
 pub fn validate_parkour_link(
     geom: Option<&Geometry>,
     from: [f32; 3],
     to: [f32; 3],
     physics: &PhysicsModel,
-) -> Option<(BallisticPlan, [f32; 3])> {
+) -> Option<BallisticPlan> {
     validate_parkour_link_ex(geom, from, to, physics, true, None)
 }
 
@@ -373,7 +391,7 @@ pub fn validate_parkour_link_ex(
     physics: &PhysicsModel,
     allow_lateral: bool,
     max_apex_over_top: Option<f32>,
-) -> Option<(BallisticPlan, [f32; 3])> {
+) -> Option<BallisticPlan> {
     let dx = to[0] - from[0];
     let dz = to[2] - from[2];
     let h = dx.hypot(dz);
@@ -385,7 +403,7 @@ pub fn validate_parkour_link_ex(
                    yaw: f32,
                    pitch: f32,
                    redirect_t: Option<f32>|
-     -> Option<(BallisticPlan, [f32; 3])> {
+     -> Option<BallisticPlan> {
         let (pts, flight_time_s) =
             simulate_plan_inner(from, to, maneuver, yaw, pitch, redirect_t, physics)?;
         if let Some(cap_h) = max_apex_over_top {
@@ -396,18 +414,13 @@ pub fn validate_parkour_link_ex(
         if !trajectory_clear(geom, &pts) {
             return None;
         }
-        let raw_mid = pts[pts.len() / 2];
-        let mid_pt = [raw_mid[0], raw_mid[1] + Capsule::AIRBORNE.height * 0.5, raw_mid[2]];
-        Some((
-            BallisticPlan {
-                maneuver,
-                launch_yaw: yaw,
-                launch_pitch: pitch,
-                redirect_t,
-                flight_time_s: flight_time_s.max(0.05),
-            },
-            mid_pt,
-        ))
+        Some(BallisticPlan {
+            maneuver,
+            launch_yaw: yaw,
+            launch_pitch: pitch,
+            redirect_t,
+            flight_time_s: flight_time_s.max(0.05),
+        })
     };
 
     // 1. Drop (fastest for downward ledges).
@@ -423,7 +436,11 @@ pub fn validate_parkour_link_ex(
         &[0.12, 0.35, 0.62, 0.92]
     };
     let climb_pitches: &[f32] = &[0.55, 0.85, 1.15, 1.38];
-    let dj_pitches: &[f32] = &[0.65, 0.95, 1.22, 1.42];
+    let dj_pitches: &[f32] = if dy > 4.5 {
+        &[1.15, 1.35, 1.45]
+    } else {
+        &[0.65, 0.95, 1.22, 1.42]
+    };
     let bj_pitches = if dy > 0.6 { climb_pitches } else { flat_pitches };
 
     // 2. Pure BulletJump (straight-ahead).
@@ -442,7 +459,7 @@ pub fn validate_parkour_link_ex(
         }
     }
 
-    // 4. BulletJump + DoubleJump (tall balconies / high railings).
+    // 4. BulletJump + DoubleJump (tall balconies / vertical shafts / high railings).
     if dy >= 0.8 {
         for &pitch in dj_pitches {
             if let Some(res) = try_one(ParkourManeuver::BulletJumpDoubleJump, base_yaw, pitch, None) {
@@ -465,19 +482,27 @@ pub fn validate_parkour_link_ex(
         }
     }
 
-    // 6. Lateral ±yaw (±18° within ±12°..±25°) with mid-air redirect around obstacles/pillars.
+    // 6. Lateral ±yaw (±12.6° and ±22.9° within ±12°..±25°) with mid-air redirect around obstacles/pillars.
     if allow_lateral && geom.is_some() && h >= 1.8 {
         let rt = (h / 18.0).clamp(0.18, 0.45);
-        let pitch = if dy > 0.6 { 1.15 } else { 0.35 };
+        let lat_pitches: &[f32] = if dy > 4.5 {
+            &[1.35]
+        } else if dy > 0.6 {
+            &[1.15]
+        } else {
+            &[0.35]
+        };
         let lat_chains: &[ParkourManeuver] = if dy > 0.6 {
             &[ParkourManeuver::BulletJumpDoubleJump, ParkourManeuver::BulletJumpDoubleJumpAirRoll]
         } else {
             &[ParkourManeuver::BulletJumpAirRoll, ParkourManeuver::BulletJumpDoubleJump]
         };
         for &m in lat_chains {
-            for &yaw_off in &[0.32f32, -0.32] {
-                if let Some(res) = try_one(m, base_yaw + yaw_off, pitch, Some(rt)) {
-                    return Some(res);
+            for &pitch in lat_pitches {
+                for &yaw_off in &[0.22f32, -0.22, 0.40, -0.40] {
+                    if let Some(res) = try_one(m, base_yaw + yaw_off, pitch, Some(rt)) {
+                        return Some(res);
+                    }
                 }
             }
         }

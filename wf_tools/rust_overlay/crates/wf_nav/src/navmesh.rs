@@ -412,29 +412,6 @@ fn static_link_clear(
     })
 }
 
-/// Проверяет 3D-коридор подъёма на балкон/уступ `low -> high` с перелётом через перила.
-/// Используется как fallback для вертикальных шахт (`> 6.2 м`) и `find_pit_escape`.
-fn clear_balcony_climb(geom: Option<&crate::physx::Geometry>, low: [f32; 3], high: [f32; 3]) -> Option<[f32; 3]> {
-    let portal = [high[0], high[1] + 1.20, high[2]];
-    let Some(g) = geom else { return Some(portal) };
-    let cap = crate::physx::Capsule::AIRBORNE;
-    let lo_start = [low[0], low[1] + 0.15, low[2]];
-    let hi_land = [high[0], high[1] + 0.15, high[2]];
-    // 1. Вертикальный взлёт над точкой старта до уровня выше перил балкона (отсекает сплошной козырёк/потолок).
-    let apex_over_start = [low[0], high[1] + 1.20, low[2]];
-    if !g.capsule_blocked(lo_start, apex_over_start, cap)
-        && !g.capsule_blocked(apex_over_start, portal, cap)
-        && !g.capsule_blocked(portal, hi_land, cap)
-    {
-        return Some(portal);
-    }
-    // 2. Диагональная дуга напрямую через `portal` (когда над стартом открыто в сторону балкона).
-    if !g.capsule_blocked(lo_start, portal, cap) && !g.capsule_blocked(portal, hi_land, cap) {
-        return Some(portal);
-    }
-    None
-}
-
 impl Nav {
     pub fn build(meshes: &[RawMesh]) -> Nav { Self::build_linked_geom(meshes, &[], None) }
 
@@ -585,19 +562,18 @@ impl Nav {
         let (mut jump_edges, mut tele_edges) = (HashSet::new(), HashSet::new());
         let mut ballistic_links: HashMap<(u32, u32), BallisticPlan> = HashMap::new();
         let entity_links = std::cell::Cell::new(0usize);
-        let validate_shaft_climb = |low: [f32; 3], high: [f32; 3]| -> Option<BallisticPlan> {
-            let _apex = clear_balcony_climb(geom, low, high)?;
-            let dx = high[0] - low[0];
-            let dz = high[2] - low[2];
-            let dy = (high[1] - low[1]).max(1.0);
-            let yaw = if dx.hypot(dz) > 1e-3 { dx.atan2(dz) } else { 0.0 };
-            Some(BallisticPlan {
-                maneuver: ParkourManeuver::BulletJumpDoubleJump,
-                launch_yaw: yaw,
-                launch_pitch: 1.42,
-                redirect_t: None,
-                flight_time_s: (dy / 5.5).max(1.1),
-            })
+        let insert_ballistic_edge = |adj: &mut Vec<Vec<(u32, f32)>>,
+                                     jump_edges: &mut HashSet<(u32, u32)>,
+                                     ballistic_links: &mut HashMap<(u32, u32), BallisticPlan>,
+                                     from: u32,
+                                     to: u32,
+                                     dist: f32,
+                                     rise: f32,
+                                     plan: BallisticPlan| {
+            let w = plan.edge_cost(dist, rise, physics.sprint_speed);
+            adj[from as usize].push((to, w));
+            jump_edges.insert((from, to));
+            ballistic_links.insert((from, to), plan);
         };
         let mut connect = |adj: &mut Vec<Vec<(u32, f32)>>, a: u32, b: u32, kind: LinkKind| -> bool {
             let (pa, pb) = (mid[a as usize], mid[b as usize]);
@@ -620,12 +596,10 @@ impl Nav {
             }
             let (high, low) = if pa[1] >= pb[1] { (a, b) } else { (b, a) };
             let (hi_p, lo_p) = (mid[high as usize], mid[low as usize]);
-            let down_res = validate_parkour_link(geom, hi_p, lo_p, &physics).map(|(p, _)| p);
+            let down_res = validate_parkour_link(geom, hi_p, lo_p, &physics);
             let max_climb = if kind == LinkKind::JumpUp { MAX_TRIGGER_CLIMB } else { MAX_BALCONY_CLIMB };
             let up_res = if rise <= max_climb {
                 validate_parkour_link(geom, lo_p, hi_p, &physics)
-                    .map(|(p, _)| p)
-                    .or_else(|| (kind == LinkKind::JumpUp && rise > 6.2).then(|| validate_shaft_climb(lo_p, hi_p)).flatten())
             } else {
                 None
             };
@@ -638,16 +612,10 @@ impl Nav {
                 return false;
             }
             if let Some(plan) = down_res {
-                let w = plan.edge_cost(d, 0.0, physics.sprint_speed);
-                adj[high as usize].push((low, w));
-                jump_edges.insert((high, low));
-                ballistic_links.insert((high, low), plan);
+                insert_ballistic_edge(adj, &mut jump_edges, &mut ballistic_links, high, low, d, 0.0, plan);
             }
             if let Some(plan) = up_res {
-                let w = plan.edge_cost(d, rise, physics.sprint_speed);
-                adj[low as usize].push((high, w));
-                jump_edges.insert((low, high));
-                ballistic_links.insert((low, high), plan);
+                insert_ballistic_edge(adj, &mut jump_edges, &mut ballistic_links, low, high, d, rise, plan);
             }
             entity_links.set(entity_links.get() + 1);
             true
@@ -715,11 +683,8 @@ impl Nav {
             for &(_, a, b) in v.iter().take(4) {
                 let (pa, pb) = (mid[a as usize], mid[b as usize]);
                 // Спрыги с края: допускаем низкие перила (<= 1.0 м), но отсекаем сплошные стены >= 2.0 м.
-                if let Some((plan, _)) = validate_parkour_link_ex(geom, pa, pb, &physics, false, Some(1.6)) {
-                    let w = plan.edge_cost(d3(pa, pb), 0.0, physics.sprint_speed);
-                    adj[a as usize].push((b, w));
-                    jump_edges.insert((a, b));
-                    ballistic_links.insert((a, b), plan);
+                if let Some(plan) = validate_parkour_link_ex(geom, pa, pb, &physics, false, Some(1.6)) {
+                    insert_ballistic_edge(&mut adj, &mut jump_edges, &mut ballistic_links, a, b, d3(pa, pb), 0.0, plan);
                     drop_links += 1;
                     break;
                 }
@@ -801,20 +766,13 @@ impl Nav {
         }
         let mut climb_buckets: Vec<_> = climb_buckets.into_iter().collect();
         climb_buckets.sort_unstable_by_key(|(k, _)| *k);
-        for ((cl, ch, _, _), rings) in climb_buckets {
-            let disconnected = cl != ch;
+        for (_, rings) in climb_buckets {
             for cand in rings.into_iter().flatten() {
                 let (_, low, high) = cand;
                 let (lo_p, hi_p) = (mid[low as usize], mid[high as usize]);
                 let rise = hi_p[1] - lo_p[1];
-                let res = validate_parkour_link(geom, lo_p, hi_p, &physics)
-                    .map(|(p, _)| p)
-                    .or_else(|| (disconnected && rise > 6.2).then(|| validate_shaft_climb(lo_p, hi_p)).flatten());
-                if let Some(plan) = res {
-                    let w = plan.edge_cost(d3(lo_p, hi_p), rise, physics.sprint_speed);
-                    adj[low as usize].push((high, w));
-                    jump_edges.insert((low, high));
-                    ballistic_links.insert((low, high), plan);
+                if let Some(plan) = validate_parkour_link(geom, lo_p, hi_p, &physics) {
+                    insert_ballistic_edge(&mut adj, &mut jump_edges, &mut ballistic_links, low, high, d3(lo_p, hi_p), rise, plan);
                     break;
                 }
             }
@@ -920,17 +878,11 @@ impl Nav {
                         let ba = validate_parkour_link_ex(Some(g), pub_, pua, &physics, false, Some(2.35));
                         if ab.is_some() || ba.is_some() {
                             let d = d3(pua, pub_);
-                            if let Some((plan, _)) = ab {
-                                let w = plan.edge_cost(d, (pub_[1] - pua[1]).max(0.0), physics.sprint_speed);
-                                adj[ua as usize].push((ub, w));
-                                jump_edges.insert((ua, ub));
-                                ballistic_links.insert((ua, ub), plan);
+                            if let Some(plan) = ab {
+                                insert_ballistic_edge(&mut adj, &mut jump_edges, &mut ballistic_links, ua, ub, d, (pub_[1] - pua[1]).max(0.0), plan);
                             }
-                            if let Some((plan, _)) = ba {
-                                let w = plan.edge_cost(d, (pua[1] - pub_[1]).max(0.0), physics.sprint_speed);
-                                adj[ub as usize].push((ua, w));
-                                jump_edges.insert((ub, ua));
-                                ballistic_links.insert((ub, ua), plan);
+                            if let Some(plan) = ba {
+                                insert_ballistic_edge(&mut adj, &mut jump_edges, &mut ballistic_links, ub, ua, d, (pua[1] - pub_[1]).max(0.0), plan);
                             }
                             linked = true;
                             break;
@@ -951,17 +903,11 @@ impl Nav {
                     let ba = validate_parkour_link_ex(Some(g), pb, pa, &physics, false, Some(2.35));
                     if ab.is_some() || ba.is_some() {
                         let d = d3(pa, pb);
-                        if let Some((plan, _)) = ab {
-                            let w = plan.edge_cost(d, (pb[1] - pa[1]).max(0.0), physics.sprint_speed);
-                            adj[a as usize].push((b, w));
-                            jump_edges.insert((a, b));
-                            ballistic_links.insert((a, b), plan);
+                        if let Some(plan) = ab {
+                            insert_ballistic_edge(&mut adj, &mut jump_edges, &mut ballistic_links, a, b, d, (pb[1] - pa[1]).max(0.0), plan);
                         }
-                        if let Some((plan, _)) = ba {
-                            let w = plan.edge_cost(d, (pa[1] - pb[1]).max(0.0), physics.sprint_speed);
-                            adj[b as usize].push((a, w));
-                            jump_edges.insert((b, a));
-                            ballistic_links.insert((b, a), plan);
+                        if let Some(plan) = ba {
+                            insert_ballistic_edge(&mut adj, &mut jump_edges, &mut ballistic_links, b, a, d, (pa[1] - pb[1]).max(0.0), plan);
                         }
                         air_bridges += 1;
                         break;
@@ -996,15 +942,11 @@ impl Nav {
                 let (Some(ua), Some(ub)) = (local_to_nav[a as usize], local_to_nav[b as usize]) else { continue };
                 let (pa, pb) = (world_pts[a as usize], world_pts[b as usize]);
                 let d = d3(pa, pb);
-                if let Some((plan, _)) = validate_parkour_link(geom, pa, pb, &physics) {
-                    adj[ua as usize].push((ub, plan.edge_cost(d, (pb[1] - pa[1]).max(0.0), physics.sprint_speed)));
-                    jump_edges.insert((ua, ub));
-                    ballistic_links.insert((ua, ub), plan);
+                if let Some(plan) = validate_parkour_link(geom, pa, pb, &physics) {
+                    insert_ballistic_edge(&mut adj, &mut jump_edges, &mut ballistic_links, ua, ub, d, (pb[1] - pa[1]).max(0.0), plan);
                 }
-                if let Some((plan, _)) = validate_parkour_link(geom, pb, pa, &physics) {
-                    adj[ub as usize].push((ua, plan.edge_cost(d, (pa[1] - pb[1]).max(0.0), physics.sprint_speed)));
-                    jump_edges.insert((ub, ua));
-                    ballistic_links.insert((ub, ua), plan);
+                if let Some(plan) = validate_parkour_link(geom, pb, pa, &physics) {
+                    insert_ballistic_edge(&mut adj, &mut jump_edges, &mut ballistic_links, ub, ua, d, (pa[1] - pb[1]).max(0.0), plan);
                 }
                 air_bridges += 1;
             }
@@ -1230,9 +1172,10 @@ impl Nav {
             }
         }
         cands.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let physics = crate::physics::PhysicsModel::default();
         for (_, edge) in cands.into_iter().take(24) {
-            if let Some(portal) = clear_balcony_climb(geom, player, edge) {
-                return Some((edge, portal));
+            if validate_parkour_link(geom, player, edge, &physics).is_some() {
+                return Some((edge, [edge[0], edge[1] + 1.20, edge[2]]));
             }
         }
         None
@@ -3053,27 +2996,27 @@ mod tests {
         let phys = crate::physics::PhysicsModel::default();
 
         // 1. Drop (downward ledge)
-        let (p_drop, _) = validate_parkour_link(None, [0.0, 5.0, 0.0], [0.0, 0.0, 1.5], &phys)
+        let p_drop = validate_parkour_link(None, [0.0, 5.0, 0.0], [0.0, 0.0, 1.5], &phys)
             .expect("Drop must validate");
         assert_eq!(p_drop.maneuver, ParkourManeuver::Drop);
 
         // 2. Pure BulletJump (moderate climb/gap)
-        let (p_bj, _) = validate_parkour_link(None, [0.0, 0.0, 0.0], [0.0, 2.5, 5.0], &phys)
+        let p_bj = validate_parkour_link(None, [0.0, 0.0, 0.0], [0.0, 2.5, 5.0], &phys)
             .expect("BulletJump must validate");
         assert_eq!(p_bj.maneuver, ParkourManeuver::BulletJump);
 
         // 3. BulletJump + AirRoll (wide horizontal gap beyond pure BJ reach)
-        let (p_ar, _) = validate_parkour_link(None, [0.0, 0.0, 0.0], [0.0, 0.0, 19.0], &phys)
+        let p_ar = validate_parkour_link(None, [0.0, 0.0, 0.0], [0.0, 0.0, 19.0], &phys)
             .expect("BulletJumpAirRoll must validate wide 19m gap");
         assert_eq!(p_ar.maneuver, ParkourManeuver::BulletJumpAirRoll);
 
         // 4. BulletJump + DoubleJump (tall balcony > pure BJ 5.1m + mantle reach)
-        let (p_dj, _) = validate_parkour_link(None, [0.0, 0.0, 0.0], [0.0, 6.0, 4.0], &phys)
+        let p_dj = validate_parkour_link(None, [0.0, 0.0, 0.0], [0.0, 6.0, 4.0], &phys)
             .expect("BulletJumpDoubleJump must validate 6.0m climb");
         assert_eq!(p_dj.maneuver, ParkourManeuver::BulletJumpDoubleJump);
 
         // 5. BulletJump + DoubleJump + AirRoll (elevated + far ledge beyond BJ+DJ horizontal reach)
-        let (p_djar, _) = validate_parkour_link(None, [0.0, 0.0, 0.0], [0.0, 3.0, 20.5], &phys)
+        let p_djar = validate_parkour_link(None, [0.0, 0.0, 0.0], [0.0, 3.0, 20.5], &phys)
             .expect("BulletJumpDoubleJumpAirRoll must validate 3.0m high, 20.5m far ledge");
         assert_eq!(p_djar.maneuver, ParkourManeuver::BulletJumpDoubleJumpAirRoll);
 
@@ -3106,7 +3049,7 @@ mod tests {
         ]);
         let from = [5.0, 0.0, 1.0];
         let to = [5.0, 0.0, 9.0];
-        let (plan, _) = validate_parkour_link(Some(&pillar), from, to, &phys)
+        let plan = validate_parkour_link(Some(&pillar), from, to, &phys)
             .expect("lateral ±yaw redirect must route around central pillar");
         let base_yaw = (to[0] - from[0]).atan2(to[2] - from[2]);
         let yaw_off = (plan.launch_yaw - base_yaw).abs();

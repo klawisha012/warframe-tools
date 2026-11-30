@@ -12,7 +12,10 @@ pub use wf_nav::{
     d3, dxz, nearest_forward_geom, right_xz, segment_geom, tail_lengths,
     CombatMovementHint,
 };
-use wf_nav::off_mesh::{sample_ballistic_arc, validate_parkour_link, BallisticPlan, ParkourManeuver};
+use wf_nav::off_mesh::{
+    sample_ballistic_arc, simulate_ballistic_arc, validate_parkour_link, BallisticPlan,
+    ParkourManeuver,
+};
 use wf_nav::physics::PhysicsModel;
 pub use wf_nav::telemetry::{
     ArcProbe, InteractiveBarrier, InteractiveBarrierKind, ManeuverCandidate,
@@ -1011,9 +1014,11 @@ fn ballistic_trajectory_clear(
     plan: BallisticPlan,
     physics: PhysicsModel,
 ) -> bool {
-    let pts = sample_ballistic_arc(from, to, plan, &physics);
+    let Some(pts) = simulate_ballistic_arc(from, to, plan, &physics) else {
+        return false;
+    };
     if pts.len() < 2 {
-        return true;
+        return false;
     }
     let cap = crate::geometry::Capsule::AIRBORNE;
     let last = pts.len() - 1;
@@ -2105,7 +2110,7 @@ impl WalkEngine {
                 && dist_rt <= EARLY_LAUNCH_MAX_R
                 && active_link.is_some_and(|(_, landing, _)| {
                     validate_parkour_link(inp.geom, inp.player, landing, &self.physics)
-                        .is_some_and(|(p, _)| {
+                        .is_some_and(|p| {
                             p.maneuver != ParkourManeuver::Drop
                                 && ballistic_trajectory_clear(inp.geom, inp.dynamic_obstacles, inp.player, landing, p, self.physics)
                         })
@@ -2504,7 +2509,7 @@ impl WalkEngine {
                         out.critical_camera = true;
                     }
                 } else if dist_to_takeoff <= EARLY_LAUNCH_MAX_R {
-                    if let Some((early_plan, _)) = validate_parkour_link(inp.geom, inp.player, landing, &self.physics) {
+                    if let Some(early_plan) = validate_parkour_link(inp.geom, inp.player, landing, &self.physics) {
                         if early_plan.maneuver != ParkourManeuver::Drop
                             && ballistic_trajectory_clear(inp.geom, inp.dynamic_obstacles, inp.player, landing, early_plan, self.physics)
                         {
@@ -3331,17 +3336,9 @@ impl WalkEngine {
             && arc_ok && !door_in_bj_range && !on_elevator
         {
             if let Some((_, _, plan)) = rolling_launch {
-                let want_ar = matches!(
-                    plan.maneuver,
-                    ParkourManeuver::BulletJumpAirRoll | ParkourManeuver::BulletJumpDoubleJumpAirRoll
-                );
-                let want_dj = matches!(
-                    plan.maneuver,
-                    ParkourManeuver::BulletJumpDoubleJump | ParkourManeuver::BulletJumpDoubleJumpAirRoll
-                );
                 chosen = PlannedMove::BulletJump {
-                    air_roll: want_ar,
-                    double_jump: want_dj,
+                    air_roll: plan.maneuver.has_air_roll(),
+                    double_jump: plan.maneuver.has_double_jump(),
                     action: match plan.maneuver {
                         ParkourManeuver::BulletJumpDoubleJumpAirRoll => "Parkour BJ->DJ->Roll",
                         ParkourManeuver::BulletJumpDoubleJump => "Parkour BJ->DJ",
@@ -5136,5 +5133,42 @@ mod tests {
         assert!(o_fail2.replan, "second consecutive failure must trigger A* reroute");
         assert!(eng.is_link_banned(takeoff, landing, 10_000), "link must stay banned within 30s");
         assert!(!eng.is_link_banned(takeoff, landing, 35_000), "link ban must expire after 30s");
+    }
+
+    #[test]
+    fn ballistic_trajectory_clear_rejects_unlandable_and_overhang_blocked_plans() {
+        let phys = PhysicsModel::default();
+        let from = [0.0, 0.0, 0.0];
+        let to = [0.0, 4.0, 5.0];
+
+        // 1. Unlandable plan (shallow flat pitch cannot reach +4 m ledge) must return false
+        //    even with no obstacles — never fall back to sweeping a 2-point chord.
+        let unlandable = BallisticPlan {
+            maneuver: ParkourManeuver::BulletJump,
+            launch_yaw: 0.0,
+            launch_pitch: 0.05,
+            redirect_t: None,
+            flight_time_s: 0.8,
+        };
+        assert!(
+            !ballistic_trajectory_clear(None, &[], from, to, unlandable, phys),
+            "unlandable BallisticPlan must be rejected instead of falling back to a 2-point chord"
+        );
+
+        // 2. Valid open-sky plan must pass with no obstacles and fail when an overhang blocks the arc.
+        let valid_plan = validate_parkour_link(None, from, to, &phys)
+            .expect("open-sky 4m climb must validate");
+        assert!(
+            ballistic_trajectory_clear(None, &[], from, to, valid_plan, phys),
+            "valid open-sky plan must be clear"
+        );
+        let overhang = Geometry::from_tris(vec![
+            [[-3.0, 3.0, 0.5], [3.0, 3.0, 0.5], [3.0, 3.0, 4.5]],
+            [[-3.0, 3.0, 0.5], [3.0, 3.0, 4.5], [-3.0, 3.0, 4.5]],
+        ]);
+        assert!(
+            !ballistic_trajectory_clear(Some(&overhang), &[], from, to, valid_plan, phys),
+            "overhang-blocked BallisticPlan must be rejected"
+        );
     }
 }

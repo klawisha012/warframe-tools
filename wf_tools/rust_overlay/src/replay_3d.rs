@@ -1836,7 +1836,7 @@ mod tests {
         let mut lines = Vec::new();
         append_player_geometry(&mut lines, &frame);
         append_route_geometry(&mut dyn_tris, &mut lines, Some(&route));
-        let (plan, _) = wf_nav::off_mesh::validate_parkour_link(
+        let plan = wf_nav::off_mesh::validate_parkour_link(
             None,
             [0.0, 0.0, 0.0],
             [4.0, 2.0, 0.0],
@@ -2042,7 +2042,7 @@ mod tests {
         let phys = wf_nav::physics::PhysicsModel::default();
         let takeoff = [0.0, 0.0, 0.0];
         let landing = [6.0, 3.0, 0.0];
-        let (plan, _) = wf_nav::off_mesh::validate_parkour_link(None, takeoff, landing, &phys)
+        let plan = wf_nav::off_mesh::validate_parkour_link(None, takeoff, landing, &phys)
             .expect("open-sky climb must produce a validated BallisticPlan");
         let expected_pts = wf_nav::off_mesh::sample_ballistic_arc(takeoff, landing, plan, &phys);
         assert!(expected_pts.len() >= 3, "ballistic arc must sample intermediate flight points");
