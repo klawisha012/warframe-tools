@@ -722,8 +722,8 @@ fn render_map_image(shared: &RwLock<Shared>, radius: f32, size: u32, north_up: b
     let box_r = radius * 1.45;
     let lo = [player[0] - box_r, -1e5, player[2] - box_r];
     let hi = [player[0] + box_r, 1e5, player[2] + box_r];
-    let nav_for_portals = crate::router::NAV.read().unwrap().clone();
-    let nav_snap = nav_for_portals.as_deref().map(|n| n.export_snap_box(lo, hi));
+    let nav_ref = crate::router::NAV.read().unwrap().clone();
+    let nav_snap = nav_ref.as_deref().map(|n| n.export_snap_box(lo, hi));
     let coll_snap = crate::router::COLLISION.read().unwrap().as_deref().map(|g| g.export_snap_box(lo, hi));
     let sight_snap = crate::router::GEOM.read().unwrap().as_deref().map(|g| g.export_snap_box(lo, hi));
     let visual_snap = crate::router::VISUAL_STATIC.read().unwrap().clone();
@@ -769,8 +769,9 @@ fn render_map_image(shared: &RwLock<Shared>, radius: f32, size: u32, north_up: b
         }
     }
 
-    // 6. Текущий маршрут (цвет по высоте, жирные точки резких подъёмов/спусков, `Traversal Portal`, остановки).
+    // 6. Текущий маршрут (цвет по высоте, баллистические Parkour Links, жирные точки резких подъёмов/спусков, остановки).
     if let Some(route) = crate::router::ROUTE.read().unwrap().clone() {
+        let phys = wf_nav::physics::PhysicsModel::default();
         let (mut y_min, mut y_max) = (player[1], player[1]);
         for leg in &route.legs {
             for q in &leg.pts { y_min = y_min.min(q[1]); y_max = y_max.max(q[1]); }
@@ -784,9 +785,14 @@ fn render_map_image(shared: &RwLock<Shared>, radius: f32, size: u32, north_up: b
                 let c = crate::height_color(0.5 * (a[1] + b[1]), y_min, span);
                 draw_line(&mut img, x0, y0, x1, y1, [c.r(), c.g(), c.b()], if leg.jumps[i] { 3 } else { 2 });
                 if leg.jumps[i] {
-                    if let Some(portal) = nav_for_portals.as_deref().and_then(|n| n.portal_for_segment(a, b)) {
-                        let (px, py) = to_px(portal);
-                        draw_disc(&mut img, px, py, 4, [70, 255, 255]);
+                    if let Some(plan) = nav_ref.as_deref().and_then(|n| n.ballistic_plan_for_segment(a, b)) {
+                        let pts = wf_nav::off_mesh::sample_ballistic_arc(a, b, plan, &phys);
+                        for seg in pts.windows(2) {
+                            let (px0, py0) = to_px(seg[0]);
+                            let (px1, py1) = to_px(seg[1]);
+                            draw_line(&mut img, px0, py0, px1, py1, [70, 255, 255], 2);
+                        }
+                        draw_disc(&mut img, x0, y0, 3, [70, 255, 255]);
                     }
                 }
                 if leg.jumps[i] && (b[1] - a[1]).abs() >= 1.5 {
@@ -1026,13 +1032,21 @@ fn build_route_response(do_audit: bool) -> RouteResponse {
                 })
                 .collect()
         });
-        let mut portals = Vec::new();
+        let mut ballistic_links = Vec::new();
         if let Some(nv) = nav.as_deref() {
             for i in 0..full_jumps.len().min(full_pts.len().saturating_sub(1)) {
                 if !full_jumps[i] { continue; }
                 let (a, b) = (full_pts[i], full_pts[i + 1]);
-                if let Some(pos) = nv.portal_for_segment(a, b) {
-                    portals.push(RoutePortalDto { seg_idx: i, pos, dy: b[1] - a[1] });
+                if let Some(plan) = nv.ballistic_plan_for_segment(a, b) {
+                    ballistic_links.push(RouteBallisticLinkDto {
+                        seg_idx: i,
+                        takeoff: a,
+                        landing: b,
+                        maneuver: format!("{:?}", plan.maneuver),
+                        launch_pitch_deg: plan.launch_pitch.to_degrees(),
+                        flight_time_s: plan.flight_time_s,
+                        dy: b[1] - a[1],
+                    });
                 }
             }
         }
@@ -1052,7 +1066,7 @@ fn build_route_response(do_audit: bool) -> RouteResponse {
         Some(RouteAuditDto {
             checked_segments,
             wall_clips,
-            portals,
+            ballistic_links,
             min_clearance_m: (c_n > 0).then_some(c_min),
             avg_clearance_m: (c_n > 0).then_some(c_sum / c_n as f32),
             pruned_edges: nav.as_deref().map_or(0, |n| n.pruned_edges),

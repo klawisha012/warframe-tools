@@ -330,8 +330,8 @@ fn run_cmd(port: u16, json_mode: bool, args: &[String]) -> Result<(), String> {
             );
             if let Some(au) = r.audit {
                 println!(
-                    "Аудит коридора: checked={} · wall_clips={} · portals={} · pruned_edges={} · exit_portal_y={:?} · clearance min={:?}m avg={:?}m",
-                    au.checked_segments, au.wall_clips.len(), au.portals.len(), au.pruned_edges,
+                    "Аудит коридора: checked={} · wall_clips={} · ballistic_links={} · pruned_edges={} · exit_portal_y={:?} · clearance min={:?}m avg={:?}m",
+                    au.checked_segments, au.wall_clips.len(), au.ballistic_links.len(), au.pruned_edges,
                     au.exit_portal_y.map(|v| (v * 10.0).round() / 10.0),
                     au.min_clearance_m.map(|v| (v * 100.0).round() / 100.0),
                     au.avg_clearance_m.map(|v| (v * 100.0).round() / 100.0),
@@ -343,8 +343,14 @@ fn run_cmd(port: u16, json_mode: bool, args: &[String]) -> Result<(), String> {
                         c.hit_t, c.hit_pos[0], c.hit_pos[1], c.hit_pos[2]
                     );
                 }
-                for p in &au.portals {
-                    println!("  [PORTAL seg={}] ({:.1},{:.1},{:.1}) dy={:+.1}m", p.seg_idx, p.pos[0], p.pos[1], p.pos[2], p.dy);
+                for b in &au.ballistic_links {
+                    println!(
+                        "  [PARKOUR seg={}] {} ({:.1},{:.1},{:.1}) -> ({:.1},{:.1},{:.1}) dy={:+.1}m pitch={:+.0}deg t={:.2}s",
+                        b.seg_idx, b.maneuver,
+                        b.takeoff[0], b.takeoff[1], b.takeoff[2],
+                        b.landing[0], b.landing[1], b.landing[2],
+                        b.dy, b.launch_pitch_deg, b.flight_time_s
+                    );
                 }
             }
             for (i, pt) in r.first_leg_pts.iter().enumerate() {

@@ -882,7 +882,6 @@ pub struct SharedLayers {
     pub route: bool,
     pub trail: bool,
     pub deviation: bool,
-    pub portals: bool,
     pub off_mesh: bool,
     pub dynamic_obstacles: bool,
     pub interactive_barriers: bool,
@@ -897,7 +896,6 @@ impl Default for SharedLayers {
             route: true,
             trail: true,
             deviation: true,
-            portals: true,
             off_mesh: true,
             dynamic_obstacles: true,
             interactive_barriers: true,
@@ -1318,5 +1316,118 @@ mod tests {
         assert!((dist2 - 2.0).abs() < 1e-4);
 
         assert!(nearest_point_on_route([0.0, 0.0, 0.0], &RouteSnapshot::default()).is_none());
+    }
+
+    #[test]
+    fn loads_wfs2_replay_with_legacy_wfn1_portals_and_wfn2_ballistic_links() {
+        let root = temp_store_dir("wfs2_wfn1_compat");
+
+        // 1. Hand-craft a legacy WFS2 .wfscene containing a WFN1 NavSnap with a non-empty portals block.
+        let mut wfn1 = Vec::new();
+        wfn1.extend_from_slice(b"WFN1");
+        let pu32 = |o: &mut Vec<u8>, v: u32| o.extend_from_slice(&v.to_le_bytes());
+        let pv3 = |o: &mut Vec<u8>, p: [f32; 3]| {
+            for c in p {
+                o.extend_from_slice(&c.to_le_bytes());
+            }
+        };
+        pu32(&mut wfn1, 1); // links
+        pu32(&mut wfn1, 0); // entity_links
+        pu32(&mut wfn1, 0); // drop_links
+        pu32(&mut wfn1, 2); // mid len
+        pv3(&mut wfn1, [0.0, 0.0, 0.0]);
+        pv3(&mut wfn1, [4.0, 2.0, 0.0]);
+        pu32(&mut wfn1, 0); // ends
+        pu32(&mut wfn1, 2); // adj len
+        pu32(&mut wfn1, 0);
+        pu32(&mut wfn1, 0);
+        pu32(&mut wfn1, 0); // tris
+        pu32(&mut wfn1, 0); // boundary
+        pu32(&mut wfn1, 2); // comp len
+        pu32(&mut wfn1, 0);
+        pu32(&mut wfn1, 0);
+        pu32(&mut wfn1, 1); // jump_edges
+        pu32(&mut wfn1, 0);
+        pu32(&mut wfn1, 1);
+        pu32(&mut wfn1, 0); // tele_edges
+        pu32(&mut wfn1, 1); // legacy portals block (1 entry)
+        pu32(&mut wfn1, 0);
+        pu32(&mut wfn1, 1);
+        pv3(&mut wfn1, [2.0, 2.2, 0.0]);
+        pu32(&mut wfn1, 0); // exempt_boxes
+
+        let meta_json = serde_json::json!({
+            "name": "legacy_wfn1_scene",
+            "ts_ms": 1000u64,
+            "player": [0.0, 0.0, 0.0],
+            "matrix": vec![0.0f32; 16],
+            "phase": "Capture",
+            "route_pts": [],
+            "route_jumps": [],
+            "stop": null,
+            "trace_samples": []
+        });
+        let meta_bytes = serde_json::to_vec(&meta_json).unwrap();
+        let mut wfs2 = Vec::new();
+        wfs2.extend_from_slice(b"WFS2");
+        pu32(&mut wfs2, meta_bytes.len() as u32);
+        wfs2.extend_from_slice(&meta_bytes);
+        pu32(&mut wfs2, wfn1.len() as u32);
+        wfs2.extend_from_slice(&wfn1);
+        pu32(&mut wfs2, 0); // collision
+        pu32(&mut wfs2, 0); // view
+        pu32(&mut wfs2, 0); // visual
+
+        let legacy_path = root.join("legacy_wfn1.wfscene");
+        fs::write(&legacy_path, &wfs2).unwrap();
+        let loaded_legacy = ReplayStore::load(&legacy_path)
+            .expect("WFS2 replay containing legacy WFN1 portal_links must deserialize cleanly");
+        assert_eq!(loaded_legacy.worlds.len(), 1);
+        assert!(loaded_legacy.worlds[0].nav.ballistic_links().is_empty());
+
+        // 2. Roundtrip a WFS2 scene carrying WFN2 ballistic_links.
+        let make_grid = |x0: f32, y: f32, z0: f32, w: usize, h: usize| -> RawMesh {
+            let verts: Vec<[f32; 3]> = (0..=h)
+                .flat_map(|j| (0..=w).map(move |i| [x0 + i as f32, y, z0 + j as f32]))
+                .collect();
+            let vi = |i: usize, j: usize| (j * (w + 1) + i) as u16;
+            let mut owners: std::collections::HashMap<(u16, u16), Vec<u16>> = std::collections::HashMap::new();
+            let mut tri_idx = 0u16;
+            for j in 0..h {
+                for i in 0..w {
+                    for tri in [
+                        [vi(i, j), vi(i + 1, j), vi(i + 1, j + 1)],
+                        [vi(i, j), vi(i + 1, j + 1), vi(i, j + 1)],
+                    ] {
+                        for k in 0..3 {
+                            let (a, b) = (tri[k], tri[(k + 1) % 3]);
+                            owners.entry((a.min(b), a.max(b))).or_default().push(tri_idx);
+                        }
+                        tri_idx += 1;
+                    }
+                }
+            }
+            let edges = owners
+                .into_iter()
+                .map(|((a, b), o)| [a, b, o[0], *o.get(1).unwrap_or(&0xFFFF)])
+                .collect();
+            RawMesh { verts, edges }
+        };
+        let low = make_grid(0.0, 0.0, 0.0, 6, 6);
+        let high = make_grid(0.0, 3.0, 6.4, 6, 4);
+        let nav = Nav::build_linked_geom(&[low, high], &[], None);
+        let mut dump = dummy_scene("wfn2_ballistic", 10.0);
+        dump.nav = nav.export_snap();
+        assert!(!dump.nav.ballistic_links().is_empty(), "two-tier floor must produce ballistic links");
+        let wfn2_path = root.join("wfn2_ballistic.wfscene");
+        dump.save(&wfn2_path).unwrap();
+
+        let loaded_wfn2 = ReplayStore::load(&wfn2_path).unwrap();
+        assert_eq!(
+            loaded_wfn2.worlds[0].nav.ballistic_links().len(),
+            dump.nav.ballistic_links().len(),
+            "WFS2/WFN2 roundtrip must preserve all ballistic Parkour Links"
+        );
+        let _ = fs::remove_dir_all(&root);
     }
 }

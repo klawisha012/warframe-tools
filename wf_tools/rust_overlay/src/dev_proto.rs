@@ -264,9 +264,13 @@ pub struct RouteWallClip {
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
-pub struct RoutePortalDto {
+pub struct RouteBallisticLinkDto {
     pub seg_idx: usize,
-    pub pos: [f32; 3],
+    pub takeoff: [f32; 3],
+    pub landing: [f32; 3],
+    pub maneuver: String,
+    pub launch_pitch_deg: f32,
+    pub flight_time_s: f32,
     pub dy: f32,
 }
 
@@ -275,7 +279,7 @@ pub struct RoutePortalDto {
 pub struct RouteAuditDto {
     pub checked_segments: usize,
     pub wall_clips: Vec<RouteWallClip>,
-    pub portals: Vec<RoutePortalDto>,
+    pub ballistic_links: Vec<RouteBallisticLinkDto>,
     pub min_clearance_m: Option<f32>,
     pub avg_clearance_m: Option<f32>,
     pub pruned_edges: usize,

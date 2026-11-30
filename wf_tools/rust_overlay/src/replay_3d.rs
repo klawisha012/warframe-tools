@@ -1,5 +1,5 @@
 //! 3D OpenGL-вьюпорт (`eframe::glow` + `egui_glow::CallbackFn`) для автономного просмотрщика `wf-replay`.
-//! Отрисовывает Static World Collision, Navigation Mesh, 3D-маршрут с Parkour Links и Traversal Portals,
+//! Отрисовывает Static World Collision, Navigation Mesh, 3D-маршрут с баллистическими Parkour Links,
 //! капсулу игрока, Dynamic Obstacles, Interactive Barriers, Ballistic Arc Check и Counterfactual Rollout.
 #![allow(dead_code)]
 
@@ -17,6 +17,8 @@ use std::sync::{Arc, Mutex};
 use wf_nav::level_render::{
     analyze_path_clearance, pick_shape_3d_filtered, ClearanceClass, LayerKind, LevelGeometry,
 };
+use wf_nav::off_mesh::{sample_ballistic_arc, BallisticPlan};
+use wf_nav::physics::PhysicsModel;
 use wf_nav::physx::Geometry;
 
 const VERT_STRIDE_FLOATS: usize = 7; // [x, y, z, r, g, b, a]
@@ -57,7 +59,7 @@ pub struct Viewport3DState {
     cached_col_wire: Vec<f32>,
     cached_nav_tris: Vec<f32>,
     cached_nav_wire: Vec<f32>,
-    cached_portal_links: Vec<([f32; 3], [f32; 3], [f32; 3])>,
+    cached_ballistic_links: Vec<([f32; 3], [f32; 3], BallisticPlan)>,
     cached_off_mesh: Vec<([f32; 3], [f32; 3], bool)>,
     cached_route_clearance: (usize, u32, u32, u64, Vec<ClearanceClass>),
     cached_trail_clearance: (usize, u32, usize, u64, Vec<ClearanceClass>),
@@ -89,7 +91,7 @@ impl Default for Viewport3DState {
             cached_col_wire: Vec::new(),
             cached_nav_tris: Vec::new(),
             cached_nav_wire: Vec::new(),
-            cached_portal_links: Vec::new(),
+            cached_ballistic_links: Vec::new(),
             cached_off_mesh: Vec::new(),
             cached_route_clearance: (0, u32::MAX, u32::MAX, 0, Vec::new()),
             cached_trail_clearance: (0, u32::MAX, 0, 0, Vec::new()),
@@ -107,7 +109,7 @@ impl Viewport3DState {
             self.cached_world_key = key;
             self.cached_nav_tris.clear();
             self.cached_nav_wire.clear();
-            self.cached_portal_links.clear();
+            self.cached_ballistic_links.clear();
             self.cached_off_mesh.clear();
             self.cached_collision_geom = None;
             self.inspected = None;
@@ -129,8 +131,13 @@ impl Viewport3DState {
                     &mut self.cached_nav_tris,
                     &mut self.cached_nav_wire,
                 );
-                self.cached_portal_links = world.nav.portal_links();
-                self.cached_off_mesh = world.nav.off_mesh_links();
+                self.cached_ballistic_links = world.nav.ballistic_links();
+                let raw_off_mesh = world.nav.off_mesh_links();
+                self.cached_off_mesh = if self.cached_ballistic_links.is_empty() {
+                    raw_off_mesh
+                } else {
+                    raw_off_mesh.into_iter().filter(|l| l.2).collect()
+                };
             } else {
                 self.cached_level = LevelGeometry::default();
             }
@@ -763,45 +770,24 @@ fn append_octahedron(
     }
 }
 
-/// Рисует точки Traversal Portals ровно в их 3D-координатах `p` (без лишнего сдвига вверх).
-pub fn append_portals_geometry(lines: &mut Vec<f32>, portals: &[[f32; 3]]) {
-    let portal_col = [1.0, 0.72, 0.22, 0.95];
-    for &p in portals {
-        let r = 0.35;
-        let top = [p[0], p[1] + r, p[2]];
-        let bot = [p[0], p[1] - r, p[2]];
-        let px = [p[0] + r, p[1], p[2]];
-        let nx = [p[0] - r, p[1], p[2]];
-        let pz = [p[0], p[1], p[2] + r];
-        let nz = [p[0], p[1], p[2] - r];
-        for (a, b) in [
-            (top, px), (top, pz), (top, nx), (top, nz),
-            (bot, px), (bot, pz), (bot, nx), (bot, nz),
-            (px, pz), (pz, nx), (nx, nz), (nz, px),
-        ] {
-            push_line(lines, a, b, portal_col);
-        }
-    }
-}
-
-/// Рисует Traversal Portals с октаэдром точно в `portal` и тонкими лучами к концам `from -> portal -> to`.
-pub fn append_portal_links_geometry(
-    tris: &mut Vec<f32>,
+/// Рисует валидированные баллистические траектории Parkour Links (`Takeoff Point -> landing`).
+pub fn append_ballistic_links(
     lines: &mut Vec<f32>,
-    portal_links: &[([f32; 3], [f32; 3], [f32; 3])],
+    links: &[([f32; 3], [f32; 3], BallisticPlan)],
     ceiling_cut_y: Option<f32>,
 ) {
-    let portal_col = [1.0, 0.74, 0.24, 0.95];
-    let ray_col = [1.0, 0.74, 0.24, 0.50];
-    for &(from, portal, to) in portal_links {
+    let jump_col = [0.22, 0.88, 0.98, 0.90];
+    let phys = PhysicsModel::default();
+    for &(from, to, plan) in links {
         if let Some(max_y) = ceiling_cut_y {
-            if portal[1] > max_y {
+            if from[1].min(to[1]) > max_y {
                 continue;
             }
         }
-        append_octahedron(tris, lines, portal, 0.32, portal_col);
-        push_line(lines, [from[0], from[1] + 0.15, from[2]], portal, ray_col);
-        push_line(lines, portal, [to[0], to[1] + 0.15, to[2]], ray_col);
+        let pts = sample_ballistic_arc(from, to, plan, &phys);
+        for seg in pts.windows(2) {
+            push_line(lines, seg[0], seg[1], jump_col);
+        }
     }
 }
 
@@ -1546,10 +1532,8 @@ pub fn draw_3d_viewport(
     }
     let cut_y = state.ceiling_cut.then_some(frame.player[1] + state.ceiling_cut_height);
     if layers.off_mesh {
+        append_ballistic_links(&mut lines, &state.cached_ballistic_links, cut_y);
         append_off_mesh_links(&mut lines, &state.cached_off_mesh, cut_y);
-    }
-    if layers.portals {
-        append_portal_links_geometry(&mut tris_alpha, &mut lines, &state.cached_portal_links, cut_y);
     }
     if layers.trail {
         let trail_end = (session.cursor + 1).min(session.replay.frames.len());
@@ -1852,14 +1836,15 @@ mod tests {
         let mut lines = Vec::new();
         append_player_geometry(&mut lines, &frame);
         append_route_geometry(&mut dyn_tris, &mut lines, Some(&route));
-        append_portals_geometry(&mut lines, &[[5.0, 2.0, 0.0]]);
-        append_portal_links_geometry(
-            &mut dyn_tris,
-            &mut lines,
-            &[([4.0, 0.0, 0.0], [5.0, 2.0, 0.0], [6.0, 1.0, 0.0])],
+        let (plan, _) = wf_nav::off_mesh::validate_parkour_link(
             None,
-        );
-        append_off_mesh_links(&mut lines, &[([0.0, 0.0, 0.0], [4.0, 2.0, 0.0], false), ([0.0, 0.0, 0.0], [10.0, 0.0, 0.0], true)], None);
+            [0.0, 0.0, 0.0],
+            [4.0, 2.0, 0.0],
+            &PhysicsModel::default(),
+        )
+        .expect("open-sky climb plan");
+        append_ballistic_links(&mut lines, &[([0.0, 0.0, 0.0], [4.0, 2.0, 0.0], plan)], None);
+        append_off_mesh_links(&mut lines, &[([0.0, 0.0, 0.0], [10.0, 0.0, 0.0], true)], None);
         append_trail_geometry(&mut dyn_tris, &mut lines, &[frame.clone(), frame.clone()], 0);
         append_deviation_geometry(&mut dyn_tris, &mut lines, frame.player, [2.0, 0.0, 1.0], 1.0);
         append_dynamic_obstacles(&mut dyn_tris, &mut lines, &frame);
@@ -2053,22 +2038,42 @@ mod tests {
     }
 
     #[test]
-    fn portals_center_at_exact_y_and_off_mesh_links_emit_arcs() {
-        let mut lines = Vec::new();
-        let p = [3.0, 2.5, -1.0];
-        append_portals_geometry(&mut lines, &[p]);
-        assert!(!lines.is_empty());
-        let ys: Vec<f32> = lines.chunks_exact(VERT_STRIDE_FLOATS).map(|v| v[1]).collect();
-        let min_y = ys.iter().cloned().fold(f32::INFINITY, f32::min);
-        let max_y = ys.iter().cloned().fold(f32::NEG_INFINITY, f32::max);
-        let center_y = 0.5 * (min_y + max_y);
-        assert!((center_y - p[1]).abs() < 1e-4, "portal must center at exact p.y={}, got {}", p[1], center_y);
+    fn ballistic_parkour_links_emit_sampled_parabolas_and_preserve_teleports() {
+        let phys = wf_nav::physics::PhysicsModel::default();
+        let takeoff = [0.0, 0.0, 0.0];
+        let landing = [6.0, 3.0, 0.0];
+        let (plan, _) = wf_nav::off_mesh::validate_parkour_link(None, takeoff, landing, &phys)
+            .expect("open-sky climb must produce a validated BallisticPlan");
+        let expected_pts = wf_nav::off_mesh::sample_ballistic_arc(takeoff, landing, plan, &phys);
+        assert!(expected_pts.len() >= 3, "ballistic arc must sample intermediate flight points");
 
-        let mut link_lines = Vec::new();
-        append_off_mesh_links(&mut link_lines, &[([0.0, 0.0, 0.0], [4.0, 0.0, 0.0], false)], None);
-        assert_eq!(link_lines.len(), 6 * 2 * VERT_STRIDE_FLOATS, "jump link must emit 6-segment parabolic arc");
-        let peak_y = link_lines.chunks_exact(VERT_STRIDE_FLOATS).map(|v| v[1]).fold(f32::NEG_INFINITY, f32::max);
-        assert!(peak_y > 0.5, "parabolic jump arc must rise above floor endpoints, peak_y={peak_y}");
+        let mut lines = Vec::new();
+        append_ballistic_links(&mut lines, &[(takeoff, landing, plan)], None);
+        let expected_verts = (expected_pts.len() - 1) * 2;
+        assert_eq!(
+            lines.len(),
+            expected_verts * VERT_STRIDE_FLOATS,
+            "ballistic link must emit sampled parabola segments with zero portal cubes"
+        );
+        let first_v = &lines[0..3];
+        let last_v = &lines[lines.len() - VERT_STRIDE_FLOATS..lines.len() - VERT_STRIDE_FLOATS + 3];
+        assert!((first_v[0] - takeoff[0]).abs() < 1e-3 && (first_v[1] - takeoff[1]).abs() < 1e-3);
+        assert!((last_v[0] - landing[0]).abs() < 1e-3 && (last_v[1] - landing[1]).abs() < 1e-3);
+        let peak_y = lines
+            .chunks_exact(VERT_STRIDE_FLOATS)
+            .map(|v| v[1])
+            .fold(f32::NEG_INFINITY, f32::max);
+        assert!(peak_y > landing[1], "ballistic climb arc must apex above landing, peak_y={peak_y}");
+
+        // Ceiling cut below both endpoints filters the ballistic arc out.
+        let mut cut_lines = Vec::new();
+        append_ballistic_links(&mut cut_lines, &[(takeoff, landing, plan)], Some(-1.0));
+        assert!(cut_lines.is_empty(), "ceiling cut below link must suppress ballistic arc");
+
+        // Teleport visuals are preserved in append_off_mesh_links (1 ray + 2 endpoint crosses = 7 segments).
+        let mut tele_lines = Vec::new();
+        append_off_mesh_links(&mut tele_lines, &[([0.0, 0.0, 0.0], [10.0, 0.0, 0.0], true)], None);
+        assert_eq!(tele_lines.len(), 7 * 2 * VERT_STRIDE_FLOATS, "teleport link must emit ray + endpoint crosses");
     }
 
     #[test]

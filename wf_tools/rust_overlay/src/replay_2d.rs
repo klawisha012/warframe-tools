@@ -813,10 +813,33 @@ pub fn draw_2d_navmesh(
         }
     }
 
-    // 2. Off-Mesh Links и Tile Portals
+    // 2. Off-Mesh Links (баллистические Parkour Links и телепорты)
     if let Some(world) = session.current_world() {
         if layers.off_mesh {
+            let ballistic = world.nav.ballistic_links();
+            let phys = wf_nav::physics::PhysicsModel::default();
+            let jump_col = Color32::from_rgb(60, 225, 245);
+            let jump_stroke = Stroke::new(1.5_f32, jump_col);
+            for &(from, to, plan) in &ballistic {
+                if !passes_y_filter(from[1].min(to[1]), from[1].max(to[1]), state.y_filter) {
+                    continue;
+                }
+                let a = to_s(from[0], from[2]);
+                let b = to_s(to[0], to[2]);
+                if !rect.intersects(Rect::from_two_pos(a, b)) {
+                    continue;
+                }
+                let pts = wf_nav::off_mesh::sample_ballistic_arc(from, to, plan, &phys);
+                let screen_pts: Vec<Pos2> = pts.iter().map(|p| to_s(p[0], p[2])).collect();
+                for seg in screen_pts.windows(2) {
+                    painter.line_segment([seg[0], seg[1]], jump_stroke);
+                }
+                painter.circle_filled(b, 2.5, jump_col);
+            }
             for (from, to, is_tele) in world.nav.off_mesh_links() {
+                if !is_tele && !ballistic.is_empty() {
+                    continue;
+                }
                 if !passes_y_filter(from[1].min(to[1]), from[1].max(to[1]), state.y_filter) {
                     continue;
                 }
@@ -828,36 +851,10 @@ pub fn draw_2d_navmesh(
                 let col = if is_tele {
                     Color32::from_rgb(195, 110, 255)
                 } else {
-                    Color32::from_rgb(60, 225, 245)
+                    jump_col
                 };
                 draw_dashed_line(&painter, a, b, 5.0, 3.0, Stroke::new(1.5_f32, col));
                 painter.circle_filled(b, 2.5, col);
-            }
-        }
-
-        if layers.portals {
-            let portal_fill = Color32::from_rgba_unmultiplied(255, 180, 45, 165);
-            let portal_stroke = Stroke::new(1.2_f32, Color32::from_rgb(255, 210, 90));
-            let clip = rect.expand(8.0);
-            for p in world.nav.portal_points() {
-                if !passes_y_filter(p[1], p[1], state.y_filter) {
-                    continue;
-                }
-                let sp = to_s(p[0], p[2]);
-                if !clip.contains(sp) {
-                    continue;
-                }
-                let r = 4.5_f32;
-                painter.add(egui::Shape::convex_polygon(
-                    vec![
-                        Pos2::new(sp.x, sp.y - r),
-                        Pos2::new(sp.x + r, sp.y),
-                        Pos2::new(sp.x, sp.y + r),
-                        Pos2::new(sp.x - r, sp.y),
-                    ],
-                    portal_fill,
-                    portal_stroke,
-                ));
             }
         }
     }

@@ -451,10 +451,8 @@ impl ReplayApp {
                     .on_hover_text("Фактическая траектория бота (2D + 3D ленты)");
                 ui.toggle_value(&mut self.layers.deviation, "Отклонение")
                     .on_hover_text("Связка от позиции бота до ближайшей точки маршрута");
-                ui.toggle_value(&mut self.layers.portals, "Порталы")
-                    .on_hover_text("Порталы переходов между тайлами");
                 ui.toggle_value(&mut self.layers.off_mesh, "Паркур-связи")
-                    .on_hover_text("Вне-сеточные паркур-переходы и телепорты (2D)");
+                    .on_hover_text("Баллистические паркур-переходы и телепорты (2D + 3D)");
                 ui.toggle_value(&mut self.layers.interactive_barriers, "Барьеры")
                     .on_hover_text("Интерактивные барьеры, решётки и консоли (3D)");
                 ui.toggle_value(&mut self.layers.arc_probes, "Дуги")
