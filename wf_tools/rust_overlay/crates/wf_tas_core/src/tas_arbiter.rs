@@ -575,8 +575,13 @@ impl TasInputArbiter {
         if let Some(action) = inp.action {
             self.schedule_movement_keys(action, inp.now_ms);
         }
-        if inp.combat.need_warframe_weapons && inp.in_operator {
-            self.sequencer.schedule_tap(SCAN_5, 12, inp.now_ms, None);
+        if inp.combat.need_warframe_weapons {
+            if inp.in_operator {
+                self.sequencer.schedule_tap(SCAN_5, 12, inp.now_ms, None);
+            } else {
+                // Non-operator non-weapon mode (Wukong Cloud Walker): cancel via [2] to shoot objectives/grates.
+                self.sequencer.schedule_tap(SCAN_2, 13, inp.now_ms, None);
+            }
         }
         if let CombatAction::Melee { .. } = inp.combat.action {
             self.sequencer.schedule_tap(SCAN_E, 14, inp.now_ms, None);

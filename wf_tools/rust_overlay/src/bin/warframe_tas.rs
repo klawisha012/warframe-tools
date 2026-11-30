@@ -870,6 +870,7 @@ impl TasApp {
                 _ => {}
             }
             ui.checkbox(&mut cfg.record_replay, "Записывать WFS2 Run Replay (wf-replay)");
+            ui.checkbox(&mut cfg.use_shortcut_cache, "Использовать потайловый кэш срезок (RRT*)");
         }
         if turn_off {
             tas::engine::release_all();

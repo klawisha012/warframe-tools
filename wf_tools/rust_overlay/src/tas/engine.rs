@@ -76,6 +76,7 @@ pub struct TasConfig {
     pub autofire: bool,
     pub loadout: LoadoutPolicy,
     pub record_replay: bool,
+    pub use_shortcut_cache: bool,
 }
 
 impl Default for TasConfig {
@@ -105,6 +106,7 @@ impl Default for TasConfig {
                 grate_range_m: 15.0,
             },
             record_replay: true,
+            use_shortcut_cache: true,
         }
     }
 }
@@ -126,6 +128,7 @@ pub static CONFIG: Mutex<TasConfig> = Mutex::new(TasConfig {
         grate_range_m: 15.0,
     },
     record_replay: true,
+    use_shortcut_cache: true,
 });
 
 #[derive(Clone, Debug, Default)]
@@ -778,6 +781,9 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) {
         let mut desync_observer = DesyncObserver::default();
         let mut tracked_mode = MoveMode::ParkourGround;
         let mut buff_remaining_s = 0.0f32;
+        let mut persisted_agent = AgentState::default();
+        let mut last_impulse_at = Instant::now();
+        let mut shortcuts_key: (usize, MovementProfile, bool) = (0, MovementProfile::UniversalParkour, false);
         let mut tile_capture = crate::tas::tile_capture::TileCaptureQueue::default_dir();
         let planner_t0 = Instant::now();
 
@@ -990,15 +996,41 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) {
                 DesyncCorrection::None => {}
             }
 
-            let agent = AgentState {
-                pos: player,
-                vel,
-                mode: current_mode,
-                grounded,
-                frame_energy,
-                buff_remaining_s,
-                ..AgentState::default()
-            };
+            // Refresh per-tile cached RRT* shortcuts when tiles, profile, or toggle change.
+            let next_sc_key = (tiles.len(), cfg.profile, cfg.use_shortcut_cache);
+            if next_sc_key != shortcuts_key {
+                shortcuts_key = next_sc_key;
+                planner.active_shortcuts.clear();
+                if cfg.use_shortcut_cache {
+                    let sc_dir = wf_tas_core::shortcut_cache::default_shortcuts_dir();
+                    let fam = wf_tas_core::shortcut_cache::ProfileFamily::from_profile(cfg.profile);
+                    for tp in &tiles {
+                        if let Ok(graph) = wf_tas_core::shortcut_cache::load_shortcuts(&sc_dir, &tp.tile_id, fam) {
+                            for sc in &graph.shortcuts {
+                                planner.active_shortcuts.push(sc.to_world(tp));
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Persist internal AgentState across live ticks (energy, charges, cooldowns).
+            persisted_agent.pos = player;
+            persisted_agent.vel = vel;
+            persisted_agent.mode = current_mode;
+            persisted_agent.grounded = grounded;
+            persisted_agent.frame_energy = frame_energy;
+            persisted_agent.buff_remaining_s = buff_remaining_s;
+            persisted_agent.wall_hop_cd_s = (persisted_agent.wall_hop_cd_s - dt).max(0.0);
+            persisted_agent.transference_cd_s = (persisted_agent.transference_cd_s - dt).max(0.0);
+            persisted_agent.action_lock_s = (persisted_agent.action_lock_s - dt).max(0.0);
+            if grounded {
+                persisted_agent.air_jumps = 1;
+                persisted_agent.air_roll_ok = true;
+            }
+            let sling_regen = if snap.in_operator { 12.0 } else { 25.0 };
+            persisted_agent.sling_energy = (persisted_agent.sling_energy + sling_regen * dt).min(100.0);
+
             planner.mpc_cfg.interact_stop = interact_requested.then_some(goal_pos);
 
             let world_ref = TasWorldRef {
@@ -1009,12 +1041,40 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) {
                 pits: &[],
             };
 
-            // Update bounded EMA speed calibrator during clean open-air / sprint motion.
+            // Update bounded EMA speed calibrator only during clean collision-free motion.
             let local_clr = TasPhysics::sample_clearance(player, &world_ref);
+            let since_impulse_ms = last_impulse_at.elapsed().as_millis() as u64;
+            let wall_contact = local_clr < 0.55;
             let expected_speed = cfg.profile.air_speed_m_s() * 0.6;
-            planner.calibrator.update(cur_speed, expected_speed, local_clr, 300, false);
+            planner.calibrator.update(cur_speed, expected_speed, local_clr, since_impulse_ms, wall_contact);
 
-            let plan = planner.plan_step(&agent, goal_pos, &world_ref, cached_hpa.as_ref(), &tiles);
+            let plan = planner.plan_step(&persisted_agent, goal_pos, &world_ref, cached_hpa.as_ref(), &tiles);
+
+            // Update persistent charges/cooldowns from committed action.
+            if plan.action.needs_camera_impulse() {
+                last_impulse_at = Instant::now();
+            }
+            match plan.action {
+                TasAction::DoubleJump { .. } | TasAction::BrakeDoubleJump => {
+                    persisted_agent.air_jumps = persisted_agent.air_jumps.saturating_sub(1);
+                }
+                TasAction::AirRoll { .. } | TasAction::GlideRoll { .. } => {
+                    persisted_agent.air_roll_ok = false;
+                }
+                TasAction::WallHop { .. } => {
+                    persisted_agent.air_jumps = 1;
+                    persisted_agent.air_roll_ok = true;
+                    persisted_agent.wall_hop_cd_s = 0.25;
+                }
+                TasAction::VoidSling { .. } => {
+                    persisted_agent.sling_energy = (persisted_agent.sling_energy - 25.0).max(0.0);
+                }
+                TasAction::TransferenceToggle => {
+                    persisted_agent.transference_cd_s = 0.25;
+                    persisted_agent.action_lock_s = 0.18;
+                }
+                _ => {}
+            }
 
             // Track modeled speed-frame toggle/duration ability state across live ticks.
             if let TasAction::AbilityCast(slot) = plan.action {

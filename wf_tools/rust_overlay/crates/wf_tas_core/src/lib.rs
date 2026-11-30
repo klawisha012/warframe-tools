@@ -41,6 +41,7 @@ pub struct TasPlanner {
     pub physics: TasPhysics,
     pub calibrator: SpeedCalibrator,
     pub mpc_cfg: TasMpcConfig,
+    pub active_shortcuts: Vec<shortcut_cache::WorldShortcut>,
     air_field: Option<AirField>,
     air_field_gen: u64,
     last_build_pos: [f32; 3],
@@ -55,6 +56,7 @@ impl TasPlanner {
             physics,
             calibrator: SpeedCalibrator::default(),
             mpc_cfg: TasMpcConfig::default(),
+            active_shortcuts: Vec::new(),
             air_field: None,
             air_field_gen: 0,
             last_build_pos: [f32::NAN; 3],
@@ -87,7 +89,11 @@ impl TasPlanner {
             }
         };
         if need_rebuild {
-            let af = AirField::build(pos, goal, self.profile, geom, clearance, nav, hpa, tiles, dynamics, pits);
+            let mut af = AirField::build(pos, goal, self.profile, geom, clearance, nav, hpa, tiles, dynamics, pits);
+            if !self.active_shortcuts.is_empty() {
+                let cap = self.profile.capsule_for(false, MoveMode::ParkourAir, self.physics.abilities.titania_capsule_radius);
+                let _ = af.inject_shortcuts(&self.active_shortcuts, dynamics, cap, geom);
+            }
             self.air_field = Some(af);
             self.air_field_gen += 1;
             self.last_build_pos = pos;
