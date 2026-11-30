@@ -156,6 +156,27 @@ impl TasPhysics {
         best.map(|(_, n)| n)
     }
 
+    /// Returns the safe straight-line 3D sweep distance (m) along unit `dir3` up to `max_dist`
+    /// using `WorldClearance` sphere-skip + exact `capsule_sweep` with `r_eff`.
+    pub fn sling_clear_dist(
+        pos: [f32; 3],
+        dir3: [f32; 3],
+        max_dist: f32,
+        r_eff: f32,
+        grounded: bool,
+        world: &TasWorldRef<'_>,
+    ) -> f32 {
+        let d = norm3(dir3);
+        let lift = if grounded { 0.25 } else { 0.0 };
+        let a = [pos[0], pos[1] + lift, pos[2]];
+        let b = [a[0] + d[0] * max_dist, a[1] + d[1] * max_dist, a[2] + d[2] * max_dist];
+        let cap = MovementProfile::OperatorParkour.capsule(false);
+        match Self::sweep_segment(a, b, r_eff, cap.height, false, world) {
+            Some(t) => ((t * max_dist) - r_eff).max(0.0),
+            None => max_dist,
+        }
+    }
+
     /// Propagates `state` forward by `tau_lag_s` (transport lag compensation) without changing actions.
     pub fn propagate_lag(&self, state: &AgentState, tau_lag_s: f32, r_eff: f32, world: &TasWorldRef<'_>) -> AgentState {
         if tau_lag_s <= 1e-4 {
@@ -209,7 +230,10 @@ impl TasPhysics {
         let mut glide_active = false;
         let mut wish_xz = [0.0f32; 2];
         let mut ground_target_speed = m.sprint_speed * s;
-        let mut flight_vel: Option<[f32; 3]> = None;
+        let mut flight_target: Option<[f32; 3]> = None;
+        let mut sling_active: Option<([f32; 3], f32, f32)> = None;
+        let mut is_sling_action = false;
+        let launched_from_ground = init.grounded;
 
         // Apply instantaneous impulse / mode transition at t = 0.
         match action {
@@ -288,7 +312,7 @@ impl TasPhysics {
                     let h = st.speed_xz().max(m.sprint_speed * s);
                     st.vel[0] = d[0] * h;
                     st.vel[2] = d[1] * h;
-                    st.vel[1] = m.double_jump_vv;
+                    st.vel[1] = st.vel[1].max(m.double_jump_vv);
                     st.mode = MoveMode::ParkourAir;
                 }
             }
@@ -297,7 +321,7 @@ impl TasPhysics {
                     st.air_jumps -= 1;
                     st.vel[0] *= 0.35;
                     st.vel[2] *= 0.35;
-                    st.vel[1] = m.double_jump_vv;
+                    st.vel[1] = st.vel[1].max(m.double_jump_vv);
                     st.mode = MoveMode::ParkourAir;
                 }
             }
@@ -337,28 +361,41 @@ impl TasPhysics {
                     } else {
                         MoveMode::OperatorSling
                     };
+                    // ~180 ms Warframe <-> Operator transference animation delay.
+                    st.action_lock_s = 0.18;
                     st.transference_cd_s = 0.25;
                 }
             }
             TasAction::VoidSling { yaw, pitch, charge_s } => {
-                let cost = (25.0 + 15.0 * charge_s.clamp(0.0, 0.5)).min(st.sling_energy);
-                if st.sling_energy >= 20.0 {
-                    st.sling_energy = (st.sling_energy - cost).max(0.0);
-                    energy_used += cost;
+                if st.sling_energy >= 25.0 {
+                    is_sling_action = true;
+                    let charge = charge_s.clamp(0.0, 0.35);
+                    let max_dist = 16.0 + (charge / 0.35) * 8.0;
+                    // Scale drain proportionally to dt_total (25 energy per full ~0.38 s sling).
+                    let drain = (25.0 * (dt_total / 0.38).min(1.0)).min(st.sling_energy);
+                    st.sling_energy = (st.sling_energy - drain).max(0.0);
+                    // Sling energy regenerates passively, so only apply a light tiebreaker cost.
+                    energy_used += 2.0 * (dt_total / 0.38).min(1.0);
+                    if st.mode != MoveMode::OperatorSling {
+                        st.mode = MoveMode::OperatorSling;
+                        st.action_lock_s = st.action_lock_s.max(0.18);
+                        st.transference_cd_s = 0.25;
+                    }
                     let cp = pitch.cos();
-                    let dir3 = [yaw.sin() * cp, pitch.sin(), yaw.cos() * cp];
-                    let sling_spd = 30.0 * s;
-                    flight_vel = Some([dir3[0] * sling_spd, dir3[1] * sling_spd, dir3[2] * sling_spd]);
-                    st.vel = flight_vel.unwrap();
+                    let mut dir3 = norm3([yaw.sin() * cp, pitch.sin(), yaw.cos() * cp]);
+                    if launched_from_ground && dir3[1] < 0.05 {
+                        dir3 = norm3([dir3[0], 0.05, dir3[2]]);
+                    }
+                    let sling_spd = (max_dist / 0.38).clamp(38.0, 56.0) * s;
+                    sling_active = Some((dir3, sling_spd, max_dist));
+                    st.vel = [dir3[0] * sling_spd, dir3[1] * sling_spd, dir3[2] * sling_spd];
                     st.grounded = false;
-                    st.mode = MoveMode::OperatorSling;
                 }
             }
             TasAction::FlightThrust3D { dir, boost } => {
                 let d3_n = norm3(dir);
                 let spd = if boost { 34.0 * s } else { 19.0 * s };
-                flight_vel = Some([d3_n[0] * spd, d3_n[1] * spd, d3_n[2] * spd]);
-                st.vel = flight_vel.unwrap();
+                flight_target = Some([d3_n[0] * spd, d3_n[1] * spd, d3_n[2] * spd]);
                 st.grounded = false;
                 st.mode = MoveMode::Flight3D;
                 energy_used += if boost { 2.5 * dt_total } else { 1.0 * dt_total };
@@ -385,12 +422,13 @@ impl TasPhysics {
             }
         }
 
-        // Substep integration (<= 0.10 s per substep; continuous `capsule_sweep` prevents thin-wall tunneling at any speed).
-        let max_sub_dt = if record_points { 0.05 } else { 0.11 };
+        // Substep integration (<= 0.14 s per substep; continuous `capsule_sweep` prevents thin-wall tunneling at any speed).
+        let max_sub_dt = if record_points { 0.05 } else { 0.14 };
         let sub_steps = ((dt_total / max_sub_dt).ceil() as usize).max(1);
         let sub_dt = dt_total / sub_steps as f32;
         let mut hit_wall = false;
         let mut hit_normal = None;
+        let mut sling_traveled = 0.0f32;
         let mut min_clearance = if world.clearance.is_some() {
             Self::sample_clearance(st.pos, world)
         } else {
@@ -401,19 +439,39 @@ impl TasPhysics {
             points.push(st.pos);
         }
 
-        for _ in 0..sub_steps {
+        for sub_i in 0..sub_steps {
+            let prev_lock = st.action_lock_s;
             st.wall_hop_cd_s = (st.wall_hop_cd_s - sub_dt).max(0.0);
             st.action_lock_s = (st.action_lock_s - sub_dt).max(0.0);
             st.transference_cd_s = (st.transference_cd_s - sub_dt).max(0.0);
             st.buff_remaining_s = (st.buff_remaining_s - sub_dt).max(0.0);
             if st.mode != MoveMode::OperatorSling {
                 st.sling_energy = (st.sling_energy + 25.0 * sub_dt).min(100.0);
+            } else if !is_sling_action {
+                st.sling_energy = (st.sling_energy + 12.0 * sub_dt).min(100.0);
             }
 
             let prev = st.pos;
-            let next = if let Some(fv) = flight_vel {
-                st.vel = fv;
-                [prev[0] + fv[0] * sub_dt, prev[1] + fv[1] * sub_dt, prev[2] + fv[2] * sub_dt]
+            let next = if let Some((dir3, spd, ref mut rem_dist)) = sling_active {
+                let move_dt = (sub_dt - prev_lock).max(0.0);
+                let step_d = (spd * move_dt).min(*rem_dist);
+                *rem_dist = (*rem_dist - step_d).max(0.0);
+                if step_d > 1e-4 {
+                    st.vel = [dir3[0] * spd, dir3[1] * spd, dir3[2] * spd];
+                    [prev[0] + dir3[0] * step_d, prev[1] + dir3[1] * step_d, prev[2] + dir3[2] * step_d]
+                } else {
+                    // Waiting out transference animation delay before sling fires.
+                    st.vel[0] *= 0.85;
+                    st.vel[2] *= 0.85;
+                    [prev[0] + st.vel[0] * sub_dt, prev[1], prev[2] + st.vel[2] * sub_dt]
+                }
+            } else if let Some(tv) = flight_target {
+                // Responsive 6-DOF 3D acceleration with zero gravity.
+                let k = (40.0 * sub_dt).min(1.0);
+                for ax in 0..3 {
+                    st.vel[ax] += (tv[ax] - st.vel[ax]) * k;
+                }
+                [prev[0] + st.vel[0] * sub_dt, prev[1] + st.vel[1] * sub_dt, prev[2] + st.vel[2] * sub_dt]
             } else if st.grounded {
                 let target_vx = wish_xz[0] * ground_target_speed;
                 let target_vz = wish_xz[1] * ground_target_speed;
@@ -446,14 +504,16 @@ impl TasPhysics {
             };
 
             let cap = profile.capsule(st.grounded);
-            if let Some(t) = Self::sweep_segment(prev, next, r_eff, cap.height, st.grounded, world) {
-                hit_wall = true;
-                let safe = (t - 0.05).max(0.0);
+            let floor_lift = st.grounded || (sub_i == 0 && launched_from_ground && next[1] >= prev[1] - 0.05);
+            if let Some(t) = Self::sweep_segment(prev, next, r_eff, cap.height, floor_lift, world) {
+                let seg_len = d3(prev, next).max(1e-4);
+                let safe = (t - (0.04 / seg_len).min(0.15)).max(0.0);
                 st.pos = [
                     prev[0] + (next[0] - prev[0]) * safe,
                     prev[1] + (next[1] - prev[1]) * safe,
                     prev[2] + (next[2] - prev[2]) * safe,
                 ];
+                sling_traveled += d3(prev, st.pos);
                 if hit_normal.is_none() {
                     if let Some(g) = world.geom {
                         let pa = [prev[0], prev[1] + 0.8, prev[2]];
@@ -461,16 +521,54 @@ impl TasPhysics {
                         hit_normal = g.raycast_normal(pa, pb).map(|(_, n)| n);
                     }
                 }
+                // Check whether a falling airborne capsule touched a walkable floor rather than a vertical wall.
+                let landed_gy = if flight_target.is_none() && !st.grounded && st.vel[1] < -0.1 {
+                    Self::find_ground(st.pos, world).filter(|&gy| (st.pos[1] - gy).abs() <= 0.25)
+                } else {
+                    None
+                };
+                if let Some(gy) = landed_gy {
+                    st.pos[1] = gy;
+                    st.vel[0] *= m.landing_keep;
+                    st.vel[2] *= m.landing_keep;
+                    st.vel[1] = 0.0;
+                    st.grounded = true;
+                    if st.mode != MoveMode::OperatorSling {
+                        st.mode = MoveMode::ParkourGround;
+                    }
+                    st.air_jumps = 1;
+                    st.air_roll_ok = true;
+                    if record_points {
+                        points.push(st.pos);
+                    }
+                    break;
+                }
+                // VoidSling projects its orb and stops safely before a wall; only flag hit_wall if immediately blocked.
+                if !is_sling_action || sling_traveled < 1.0 {
+                    hit_wall = true;
+                }
+                // Gently separate from vertical wall normal so the next tick is never embedded at d=0.
+                if let Some(n) = hit_normal {
+                    if n[1].abs() < 0.5 {
+                        let sep = [st.pos[0] + n[0] * 0.04, st.pos[1], st.pos[2] + n[2] * 0.04];
+                        if Self::sweep_segment(st.pos, sep, r_eff * 0.9, cap.height, floor_lift, world).is_none() {
+                            st.pos = sep;
+                        }
+                    }
+                }
                 st.vel = [0.0; 3];
-                min_clearance = 0.0;
+                if hit_wall {
+                    min_clearance = 0.0;
+                }
                 if record_points {
                     points.push(st.pos);
                 }
                 break;
             }
 
+            sling_traveled += d3(prev, next);
             st.pos = next;
-            if flight_vel.is_none() && (st.grounded || st.vel[1] <= 0.0) {
+            if flight_target.is_none() && sling_active.is_none() && (st.grounded || st.vel[1] <= 0.0) {
                 if let Some(gy) = Self::find_ground(st.pos, world) {
                     if st.pos[1] <= gy + 0.12 && st.vel[1] <= 0.0 {
                         if !st.grounded {
@@ -480,13 +578,17 @@ impl TasPhysics {
                         st.pos[1] = gy;
                         st.vel[1] = 0.0;
                         st.grounded = true;
-                        st.mode = MoveMode::ParkourGround;
+                        if st.mode != MoveMode::OperatorSling {
+                            st.mode = MoveMode::ParkourGround;
+                        }
                         st.air_jumps = 1;
                         st.air_roll_ok = true;
                     }
                 } else if st.grounded {
                     st.grounded = false;
-                    st.mode = MoveMode::ParkourAir;
+                    if st.mode != MoveMode::OperatorSling {
+                        st.mode = MoveMode::ParkourAir;
+                    }
                 }
             }
 

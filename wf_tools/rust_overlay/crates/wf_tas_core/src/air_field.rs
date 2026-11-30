@@ -120,7 +120,7 @@ impl AirField {
     pub const DEFAULT_STEP: f32 = 1.5;
     /// Maximum local box half-extent in XZ (~42 m full box) to guarantee `< 1 ms` build.
     const MAX_SPAN_XZ: f32 = 42.0;
-    const MAX_SPAN_Y: f32 = 18.0;
+    const MAX_SPAN_Y: f32 = 24.0;
 
     /// Builds a bounded 3D `AirField` around `start` and `local_goal` (or active tile)
     /// using 26-connected reverse Dijkstra with `WorldClearance` sphere-skip + exact `capsule_sweep`.
@@ -143,6 +143,10 @@ impl AirField {
         let step = Self::DEFAULT_STEP;
         let speed = profile.air_speed_m_s().max(1.0);
         let cap = profile.capsule(false);
+        let is_flight = matches!(
+            profile,
+            MovementProfile::Flight3D | MovementProfile::TitaniaFlight | MovementProfile::WukongCloud
+        );
         let can_climb = profile.can_climb_free();
 
         // Clamp local goal inside our ~42 m local box if the single-tile direct goal is farther away.
@@ -186,7 +190,7 @@ impl AirField {
 
         let origin = lo;
         let nx = (((hi[0] - lo[0]) / step).ceil() as usize).clamp(3, 30);
-        let ny = (((hi[1] - lo[1]) / step).ceil() as usize).clamp(3, 14);
+        let ny = (((hi[1] - lo[1]) / step).ceil() as usize).clamp(3, 18);
         let nz = (((hi[2] - lo[2]) / step).ceil() as usize).clamp(3, 30);
         let total = nx * ny * nz;
 
@@ -277,9 +281,13 @@ impl AirField {
 
                 // Reverse Dijkstra: motion goes FROM neighbor `v` TO `u`, so climb is `pu.y - pv.y = -dy * step`.
                 let move_dy = -(dy as f32) * step;
-                let climb_factor = if move_dy > 0.1 {
+                let climb_factor = if is_flight {
+                    // Flight3D treats all 3D open air uniformly with zero climb penalty.
+                    1.0
+                } else if move_dy > 0.1 {
                     if can_climb {
-                        1.05
+                        // Operator Void Sling / Nova Portal value straight 3D air & vertical shafts cheaply.
+                        1.02
                     } else if dx == 0 && dz == 0 {
                         // Pure vertical climb is expensive unless near a climbable wall.
                         if cu < 1.3 { 1.35 } else { 2.2 }

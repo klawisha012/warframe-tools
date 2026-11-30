@@ -72,6 +72,8 @@ fn run_replay_bench(lr: &LoadedReplay, profile: MovementProfile, max_s: f32) -> 
     };
 
     let mut planner = TasPlanner::new(profile, TasPhysics::default());
+    // Offline sim applies actions immediately at `state` (zero Win32 SendInput transport lag).
+    planner.mpc_cfg.tau_lag_s = 0.0;
     let mut state = AgentState::new_grounded(start);
     let dt = 0.05f32;
     let max_ticks = (max_s / dt) as usize;

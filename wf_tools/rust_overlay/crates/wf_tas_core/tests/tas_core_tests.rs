@@ -346,3 +346,204 @@ fn mpc_perf_budget() {
         plan.compute_us
     );
 }
+
+#[test]
+fn operator_void_sling_beats_parkour_on_vertical_shaft_and_returns_on_low_energy() {
+    // 8m x 22m x 8m vertical shaft with floor at y=0 and upper balcony goal at y=18.
+    let mut tris = floor_quad(-4.0, 4.0, -4.0, 4.0, 0.0);
+    tris.extend(box_tris([-4.5, 0.0, -4.5], [-4.0, 22.0, 4.5]));
+    tris.extend(box_tris([4.0, 0.0, -4.5], [4.5, 22.0, 4.5]));
+    tris.extend(box_tris([-4.5, 0.0, -4.5], [4.5, 22.0, -4.0]));
+    tris.extend(box_tris([-4.5, 0.0, 4.0], [4.5, 22.0, 4.5]));
+    let geom = Geometry::from_tris(tris);
+    let world = TasWorldRef { geom: Some(&geom), ..Default::default() };
+
+    let start = [0.0, 0.0, 0.0];
+    let goal = [0.0, 18.0, 0.0];
+    let af_op = AirField::build(
+        start,
+        goal,
+        MovementProfile::OperatorParkour,
+        Some(&geom),
+        None,
+        None,
+        None,
+        &[],
+        &[],
+        &[],
+    );
+    let af_pk = AirField::build(
+        start,
+        goal,
+        MovementProfile::UniversalParkour,
+        Some(&geom),
+        None,
+        None,
+        None,
+        &[],
+        &[],
+        &[],
+    );
+    assert!(
+        af_op.cost_to_go(start) < af_pk.cost_to_go(start) * 0.65,
+        "OperatorParkour AirField ({:.2}s) must strongly beat UniversalParkour ({:.2}s) on vertical shaft",
+        af_op.cost_to_go(start),
+        af_pk.cost_to_go(start)
+    );
+
+    let phys = TasPhysics::default();
+    let cfg = TasMpcConfig { tau_lag_s: 0.0, ..Default::default() };
+    let st_frame = AgentState::new_grounded(start);
+    let plan0 = plan_mpc(&st_frame, MovementProfile::OperatorParkour, &phys, &af_op, &world, None, &cfg);
+    assert_eq!(
+        plan0.action,
+        TasAction::TransferenceToggle,
+        "OperatorParkour must TransferenceToggle into Operator for 18m vertical shaft, got {:?}",
+        plan0.action
+    );
+
+    // Step transference (~180 ms delay) -> now in OperatorSling, MPC must fire VoidSling upward.
+    let after_tf = phys.step_action(
+        &st_frame,
+        TasAction::TransferenceToggle,
+        0.26,
+        0.42,
+        MovementProfile::OperatorParkour,
+        &world,
+        false,
+    );
+    assert_eq!(after_tf.state.mode, MoveMode::OperatorSling);
+    let plan1 = plan_mpc(&after_tf.state, MovementProfile::OperatorParkour, &phys, &af_op, &world, None, &cfg);
+    assert!(
+        matches!(plan1.action, TasAction::VoidSling { pitch, .. } if pitch > 0.7),
+        "Operator in vertical shaft must VoidSling steeply upward, got {:?}",
+        plan1.action
+    );
+
+    // Step VoidSling and verify upward distance + energy drain.
+    let slung = phys.step_action(
+        &after_tf.state,
+        plan1.action,
+        0.45,
+        0.42,
+        MovementProfile::OperatorParkour,
+        &world,
+        false,
+    );
+    assert!(slung.state.pos[1] > 10.0, "VoidSling must cover >10m vertically, got y={}", slung.state.pos[1]);
+    assert!(slung.state.sling_energy < after_tf.state.sling_energy, "VoidSling must drain sling_energy");
+
+    // When sling_energy drops below 25.0, MPC must switch back to Warframe via TransferenceToggle.
+    let low_e = AgentState {
+        mode: MoveMode::OperatorSling,
+        sling_energy: 15.0,
+        transference_cd_s: 0.0,
+        ..slung.state
+    };
+    let plan_ret = plan_mpc(&low_e, MovementProfile::OperatorParkour, &phys, &af_op, &world, None, &cfg);
+    assert_eq!(
+        plan_ret.action,
+        TasAction::TransferenceToggle,
+        "Operator with sling_energy < 25 must return to Warframe via TransferenceToggle, got {:?}",
+        plan_ret.action
+    );
+}
+
+#[test]
+fn operator_returns_to_warframe_near_interact_stop() {
+    let tris = floor_quad(-10.0, 10.0, -2.0, 20.0, 0.0);
+    let geom = Geometry::from_tris(tris);
+    let world = TasWorldRef { geom: Some(&geom), ..Default::default() };
+
+    let stop = [0.0, 0.0, 10.0];
+    let st = AgentState {
+        pos: [0.0, 0.5, 7.0], // 3.0 m from non-extraction [X] interact stop (< 4.5 m)
+        mode: MoveMode::OperatorSling,
+        grounded: false,
+        sling_energy: 100.0,
+        transference_cd_s: 0.0,
+        ..AgentState::default()
+    };
+    let af = AirField::build(
+        st.pos,
+        stop,
+        MovementProfile::OperatorParkour,
+        Some(&geom),
+        None,
+        None,
+        None,
+        &[],
+        &[],
+        &[],
+    );
+    let phys = TasPhysics::default();
+    let cfg = TasMpcConfig {
+        tau_lag_s: 0.0,
+        interact_stop: Some(stop),
+        ..Default::default()
+    };
+    let plan = plan_mpc(&st, MovementProfile::OperatorParkour, &phys, &af, &world, None, &cfg);
+    assert_eq!(
+        plan.action,
+        TasAction::TransferenceToggle,
+        "Operator within 4.5 m of [X] interact stop must TransferenceToggle back to Warframe, got {:?}",
+        plan.action
+    );
+    assert_ne!(plan.mode, MoveMode::OperatorSling, "resulting mode must exit OperatorSling");
+}
+
+#[test]
+fn flight3d_navigates_3d_room_collision_free() {
+    // 16m x 10m x 28m 3D room with:
+    // - low wall at z=8 (y=0..4, must fly OVER)
+    // - central vertical pillar at z=15 (x=-1.5..1.5, y=0..10, must steer AROUND)
+    // - high ceiling baffle at z=21 (y=5..10, must dive UNDER)
+    let mut tris = floor_quad(-8.0, 8.0, -2.0, 28.0, 0.0);
+    tris.extend(floor_quad(-8.0, 8.0, -2.0, 28.0, 10.0));
+    tris.extend(box_tris([-8.5, 0.0, -2.0], [-8.0, 10.0, 28.0]));
+    tris.extend(box_tris([8.0, 0.0, -2.0], [8.5, 10.0, 28.0]));
+    tris.extend(box_tris([-8.0, 0.0, 7.8], [8.0, 4.0, 8.4]));
+    tris.extend(box_tris([-1.5, 0.0, 14.5], [1.5, 10.0, 15.5]));
+    tris.extend(box_tris([-8.0, 5.0, 20.8], [8.0, 10.0, 21.4]));
+    let geom = Geometry::from_tris(tris);
+    let world = TasWorldRef { geom: Some(&geom), ..Default::default() };
+
+    let start = [0.0, 1.0, 1.0];
+    let goal = [0.0, 2.0, 26.0];
+    let mut planner = wf_tas_core::TasPlanner::new(MovementProfile::Flight3D, TasPhysics::default());
+    planner.mpc_cfg.tau_lag_s = 0.0;
+    let mut st = AgentState {
+        pos: start,
+        mode: MoveMode::Flight3D,
+        grounded: false,
+        ..AgentState::default()
+    };
+
+    let dt = 0.05f32;
+    let mut wall_hits = 0u32;
+    let mut reached = false;
+    let mut dist = 0.0f32;
+    let mut ticks = 0usize;
+    for t in 0..80 {
+        ticks = t + 1;
+        if wf_nav::d3(st.pos, goal) < 2.2 {
+            reached = true;
+            break;
+        }
+        let plan = planner.plan_step(&st, goal, &world, None, &[]);
+        let cap = MovementProfile::Flight3D.capsule(false);
+        let step = planner.physics.step_action(&st, plan.action, dt, cap.radius, MovementProfile::Flight3D, &world, false);
+        dist += wf_nav::d3(st.pos, step.state.pos);
+        if step.hit_wall {
+            wall_hits += 1;
+        }
+        st = step.state;
+        st.frame_energy = 150.0;
+    }
+
+    let elapsed = ticks as f32 * dt;
+    let avg_spd = dist / elapsed.max(1e-3);
+    assert!(reached, "Flight3D must reach 3D room goal, ended at {:?} (wall_hits={wall_hits})", st.pos);
+    assert_eq!(wall_hits, 0, "Flight3D must navigate 3D room collision-free");
+    assert!(avg_spd > 15.0, "Flight3D must maintain high 3D speed, got {avg_spd:.1} m/s");
+}
