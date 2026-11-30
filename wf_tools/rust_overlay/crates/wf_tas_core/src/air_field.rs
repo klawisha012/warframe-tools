@@ -406,6 +406,61 @@ impl AirField {
 
     /// Unit 3D steepest-descent direction of `V(p)` toward `local_goal`.
     pub fn descent_dir(&self, p: [f32; 3]) -> [f32; 3] {
+        // Only if ALL 8 trilinear neighbors around `p` are unreachable (truly trapped inside
+        // a blocked corner/wall zone), steer toward the nearest reachable open-air cell instead
+        // of falling back to a straight line through the solid wall.
+        let fx = (p[0] - self.origin[0]) / self.step - 0.5;
+        let fy = (p[1] - self.origin[1]) / self.step - 0.5;
+        let fz = (p[2] - self.origin[2]) / self.step - 0.5;
+        let x0 = fx.floor().clamp(0.0, (self.nx - 1) as f32) as usize;
+        let y0 = fy.floor().clamp(0.0, (self.ny - 1) as f32) as usize;
+        let z0 = fz.floor().clamp(0.0, (self.nz - 1) as f32) as usize;
+        let x1 = (x0 + 1).min(self.nx - 1);
+        let y1 = (y0 + 1).min(self.ny - 1);
+        let z1 = (z0 + 1).min(self.nz - 1);
+        let any_finite = [x0, x1].into_iter().any(|ix| {
+            [y0, y1].into_iter().any(|iy| {
+                [z0, z1].into_iter().any(|iz| self.cost[self.idx(ix, iy, iz)].is_finite())
+            })
+        });
+        if !any_finite {
+            let cx = fx.round().clamp(0.0, (self.nx - 1) as f32) as usize;
+            let cy = fy.round().clamp(0.0, (self.ny - 1) as f32) as usize;
+            let cz = fz.round().clamp(0.0, (self.nz - 1) as f32) as usize;
+            let mut best: Option<(f32, [f32; 3])> = None;
+            let rad = 3isize;
+            for dy in -1..=2 {
+                let iy = cy as isize + dy;
+                if iy < 0 || iy >= self.ny as isize { continue; }
+                for dz in -rad..=rad {
+                    let iz = cz as isize + dz;
+                    if iz < 0 || iz >= self.nz as isize { continue; }
+                    for dx in -rad..=rad {
+                        let ix = cx as isize + dx;
+                        if ix < 0 || ix >= self.nx as isize { continue; }
+                        let c = self.cost[self.idx(ix as usize, iy as usize, iz as usize)];
+                        if !c.is_finite() { continue; }
+                        let wp = [
+                            self.origin[0] + (ix as f32 + 0.5) * self.step,
+                            self.origin[1] + (iy as f32 + 0.5) * self.step,
+                            self.origin[2] + (iz as f32 + 0.5) * self.step,
+                        ];
+                        let score = d3(p, wp) + c * 0.5;
+                        if best.map_or(true, |(bs, _)| score < bs) {
+                            best = Some((score, wp));
+                        }
+                    }
+                }
+            }
+            if let Some((_, wp)) = best {
+                let d = [wp[0] - p[0], wp[1] - p[1], wp[2] - p[2]];
+                let len = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
+                if len > 1e-4 {
+                    return [d[0] / len, d[1] / len, d[2] / len];
+                }
+            }
+        }
+
         let eps = self.step * 0.6;
         let lo = [
             self.origin[0] + 0.5 * self.step,

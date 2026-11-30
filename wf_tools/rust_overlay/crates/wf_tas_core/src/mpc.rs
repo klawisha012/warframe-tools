@@ -168,7 +168,8 @@ pub fn plan_mpc(
     let mut eval_branches = 0usize;
 
     // Depth 0 expansion from lag-compensated root. If inflated Tube-MPC radius rejects every
-    // candidate (agent is already within margin of a wall/doorframe), retry with exact capsule radius.
+    // candidate (agent is already within margin of a wall/doorframe), retry with exact capsule radius
+    // (never smaller than real capsule, or MPC would plan clips); if still blocked, use 8-ray escape.
     let mut active_r_eff = r_eff;
     for attempt in 0..2 {
         beam.clear();
@@ -247,6 +248,64 @@ pub fn plan_mpc(
         break;
     }
     let r_eff = active_r_eff;
+
+    // Starting-contact corner escape: only when EVERY candidate collided with near-zero displacement
+    // (truly wedged in a corner), probe 8 horizontal directions at both knee and chest height and
+    // Sprint toward the clearest direction that also descends V(x) — never freezing in AimGlide.
+    let wedged_in_contact = beam
+        .first()
+        .map_or(true, |n| n.wall_hits > 0 && d3(n.state.pos, root_state.pos) < 0.12);
+    if wedged_in_contact && root_state.mode != MoveMode::Flight3D {
+        let knee = [root_state.pos[0], root_state.pos[1] + 0.45, root_state.pos[2]];
+        let chest = [root_state.pos[0], root_state.pos[1] + 1.05, root_state.pos[2]];
+        let mut best_dir = [0.0f32, 1.0f32];
+        let mut best_score = f32::NEG_INFINITY;
+        let mut max_open_dir = [0.0f32, 1.0f32];
+        let mut max_open_m = -1.0f32;
+        for k in 0..8 {
+            let ang = (k as f32) * std::f32::consts::FRAC_PI_4;
+            let dx = ang.sin();
+            let dz = ang.cos();
+            let open_chest = world
+                .geom
+                .and_then(|g| g.raycast_normal(chest, [chest[0] + dx * 4.5, chest[1], chest[2] + dz * 4.5]).map(|(t, _)| t * 4.5))
+                .unwrap_or(4.5);
+            let open_knee = world
+                .geom
+                .and_then(|g| g.raycast_normal(knee, [knee[0] + dx * 4.5, knee[1], knee[2] + dz * 4.5]).map(|(t, _)| t * 4.5))
+                .unwrap_or(4.5);
+            let open_m = open_chest.min(open_knee);
+            if open_m > max_open_m {
+                max_open_m = open_m;
+                max_open_dir = [dx, dz];
+            }
+            if open_m < 1.2 {
+                continue;
+            }
+            let step_m = (open_m - 0.45).clamp(0.0, 3.5);
+            let end_pt = [root_state.pos[0] + dx * step_m, root_state.pos[1], root_state.pos[2] + dz * step_m];
+            let v_end = air_field.cost_to_go(end_pt);
+            let score = open_m - 0.85 * v_end;
+            if score > best_score {
+                best_score = score;
+                best_dir = [dx, dz];
+            }
+        }
+        if best_score == f32::NEG_INFINITY {
+            best_dir = max_open_dir;
+        }
+        let act = TasAction::Sprint { dir: best_dir };
+        let end_pt = [root_state.pos[0] + best_dir[0] * 2.5, root_state.pos[1], root_state.pos[2] + best_dir[1] * 2.5];
+        return TasMpcPlan {
+            action: act,
+            mode: if root_state.grounded { MoveMode::ParkourGround } else { root_state.mode },
+            best_cost: 0.0,
+            min_clearance: local_clr,
+            trajectory: vec![state.pos, end_pt],
+            compute_us: t0.elapsed().as_micros() as u64,
+            eval_branches,
+        };
+    }
 
     // Depths 1..depth.
     let local_goal = air_field.local_goal();
@@ -584,20 +643,24 @@ fn generate_candidates(
                 out.push(TasAction::BrakeDoubleJump);
             }
         }
-        out.push(TasAction::AimGlide { dir: dir_xz });
+        if st.speed_3d() >= 2.5 {
+            out.push(TasAction::AimGlide { dir: dir_xz });
+        }
         // Normal-gravity air fall lets MPC land promptly to re-chain BulletJump instead of floating slow in AimGlide.
-        if is_root || (!st.air_roll_ok && st.speed_xz() < 10.0) {
+        if is_root || (!st.air_roll_ok && st.speed_xz() < 10.0) || st.speed_3d() < 2.5 {
             out.push(TasAction::Sprint { dir: dir_xz });
         }
         if is_root {
-            for &dy in &[-0.45f32, 0.45] {
-                let y2 = yaw + dy;
-                out.push(TasAction::AimGlide { dir: [y2.sin(), y2.cos()] });
-            }
-            if st.speed_3d() < 2.0 {
-                for &dy in &[-1.25f32, 1.25, std::f32::consts::PI] {
+            if st.speed_3d() >= 2.5 {
+                for &dy in &[-0.45f32, 0.45] {
                     let y2 = yaw + dy;
                     out.push(TasAction::AimGlide { dir: [y2.sin(), y2.cos()] });
+                }
+            }
+            if st.speed_3d() < 2.5 {
+                for &dy in &[-0.75f32, 0.75, -1.45, 1.45, std::f32::consts::PI] {
+                    let y2 = yaw + dy;
+                    out.push(TasAction::Sprint { dir: [y2.sin(), y2.cos()] });
                 }
             }
         }

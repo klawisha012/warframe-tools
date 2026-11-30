@@ -547,3 +547,67 @@ fn flight3d_navigates_3d_room_collision_free() {
     assert_eq!(wall_hits, 0, "Flight3D must navigate 3D room collision-free");
     assert!(avg_spd > 15.0, "Flight3D must maintain high 3D speed, got {avg_spd:.1} m/s");
 }
+
+#[test]
+fn mpc_escapes_corner_starting_contact_without_aimglide_freeze() {
+    // Reproduces tas_1796006592710: player wedged 0.20 m into a 90° solid corner
+    // (walls at x = +0.20 and z = +0.20) with the goal behind the corner walls at (+12, 0, +12).
+    // Even if `grounded` were falsely false and prev_action was AimGlide, MPC must escape
+    // away from the corner walls into open space (-x / -z), NEVER freezing in AimGlide.
+    let mut tris = Vec::new();
+    tris.extend(box_tris([-20.0, -1.0, -20.0], [20.0, 0.0, 20.0])); // floor
+    tris.extend(box_tris([-20.0, 4.0, -20.0], [20.0, 4.5, 20.0])); // ceiling (real Void room)
+    tris.extend(box_tris([0.20, 0.0, -10.0], [0.60, 4.5, 10.0])); // +X wall right next to player
+    tris.extend(box_tris([-10.0, 0.0, 0.20], [10.0, 4.5, 0.60])); // +Z wall right next to player
+    let geom = Geometry::from_tris(tris);
+
+    let start = [0.0, 0.05, 0.0];
+    let goal = [12.0, 0.05, 12.0];
+    let world = TasWorldRef { geom: Some(&geom), ..Default::default() };
+    let af = AirField::build(
+        start,
+        goal,
+        MovementProfile::UniversalParkour,
+        Some(&geom),
+        None,
+        None,
+        None,
+        &[],
+        &[],
+        &[],
+    );
+    let st = AgentState {
+        pos: start,
+        vel: [0.0; 3],
+        mode: MoveMode::ParkourAir,
+        grounded: false,
+        ..AgentState::default()
+    };
+    let phys = TasPhysics::default();
+    let cfg = TasMpcConfig { tau_lag_s: 0.0, ..Default::default() };
+    let plan = plan_mpc(
+        &st,
+        MovementProfile::UniversalParkour,
+        &phys,
+        &af,
+        &world,
+        Some(TasAction::AimGlide { dir: [0.7, 0.7] }),
+        &cfg,
+    );
+
+    assert!(
+        !matches!(plan.action, TasAction::AimGlide { .. }),
+        "MPC must never freeze in AimGlide during starting-contact corner wedge, got {:?}",
+        plan.action
+    );
+    let move_dir = match plan.action {
+        TasAction::Sprint { dir } | TasAction::Slide { dir } | TasAction::GroundRoll { dir } => dir,
+        TasAction::BulletJump { yaw, .. } => [yaw.sin(), yaw.cos()],
+        other => panic!("expected an active escape action out of the corner, got {:?}", other),
+    };
+    assert!(
+        move_dir[0] < 0.0 || move_dir[1] < 0.0,
+        "Escape direction {:?} must move away from the +X/+Z corner walls",
+        move_dir
+    );
+}

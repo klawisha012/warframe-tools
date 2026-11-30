@@ -783,6 +783,7 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) {
         let mut buff_remaining_s = 0.0f32;
         let mut persisted_agent = AgentState::default();
         let mut last_impulse_at = Instant::now();
+        let mut still_ticks: u32 = 0;
         let mut shortcuts_key: (usize, MovementProfile, bool) = (0, MovementProfile::UniversalParkour, false);
         let mut tile_capture = crate::tas::tile_capture::TileCaptureQueue::default_dir();
         let planner_t0 = Instant::now();
@@ -871,11 +872,29 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) {
                 cached_nav_arc = nav.clone();
             }
 
-            let grounded = coll.as_deref().map_or(vel[1].abs() < 0.8, |g| {
-                let probe_a = [player[0], player[1] + 0.35, player[2]];
-                let probe_b = [player[0], player[1] - 0.35, player[2]];
-                g.raycast(probe_a, probe_b).is_some() && vel[1].abs() < 2.5
-            });
+            if vel[1].abs() < 0.20 && cur_speed < 0.35 && tracked_mode != MoveMode::Flight3D {
+                still_ticks = still_ticks.saturating_add(1);
+            } else {
+                still_ticks = 0;
+            }
+            let grounded = if still_ticks >= 2 {
+                true
+            } else {
+                let ray_ground = coll.as_deref().map_or(vel[1].abs() < 0.8, |g| {
+                    if vel[1].abs() >= 2.5 {
+                        return false;
+                    }
+                    const OFFSETS: [[f32; 2]; 5] = [[0.0, 0.0], [0.28, 0.0], [-0.28, 0.0], [0.0, 0.28], [0.0, -0.28]];
+                    OFFSETS.iter().any(|&[ox, oz]| {
+                        let a = [player[0] + ox, player[1] + 0.45, player[2] + oz];
+                        let b = [player[0] + ox, player[1] - 0.55, player[2] + oz];
+                        g.raycast(a, b).is_some()
+                    })
+                });
+                let nav_ground = vel[1].abs() < 1.5
+                    && nav.as_deref().is_some_and(|n| n.locate(player).is_some());
+                ray_ground || nav_ground
+            };
 
             let tile_id = cache::locate_tile(player).map(|(t, _)| t.tile_id).unwrap_or_default();
             let (goal, phase, interact_gate) = resolve_goal(&snap, player, &mut scenario_mgr, nav_ptr);
