@@ -13,6 +13,7 @@ pub use wf_nav::{
     d3, dxz, nearest_forward_geom, right_xz, segment_geom, tail_lengths,
     CombatMovementHint,
 };
+use wf_nav::off_mesh::{sample_ballistic_arc, validate_parkour_link, BallisticPlan, ParkourManeuver};
 use wf_nav::physics::PhysicsModel;
 
 /// Интерактивная преграда/воздействие на маршруте (`Interactive Barrier`): разрушаемая решётка (`Hatch`),
@@ -1030,6 +1031,74 @@ fn quant_key(p: [f32; 3]) -> [i32; 3] {
 const LINK_BAN_TTL_MS: u64 = 30_000;
 const RETRY_STEP_BACK_MS: u64 = 350;
 const RETRY_PITCH_BOOST_RAD: f32 = 0.175; // ~+10°
+const TAKEOFF_BJ_SUPPRESS_M: f32 = 6.0;
+const TAKEOFF_ZONE_R: f32 = 1.5;
+const EARLY_LAUNCH_MAX_R: f32 = 3.0;
+
+/// Checks `Capsule::AIRBORNE` clearance of a sampled ballistic trajectory against static + dynamic obstacles.
+fn ballistic_trajectory_clear(
+    geom: Option<&Geometry>,
+    dynamic_obstacles: &[crate::geometry::DynamicObstacle],
+    from: [f32; 3],
+    to: [f32; 3],
+    plan: BallisticPlan,
+    physics: PhysicsModel,
+) -> bool {
+    let pts = sample_ballistic_arc(from, to, plan, &physics);
+    if pts.len() < 2 {
+        return true;
+    }
+    let cap = crate::geometry::Capsule::AIRBORNE;
+    let last = pts.len() - 1;
+    let lifted = |idx: usize| -> [f32; 3] {
+        let p = pts[idx];
+        let lift = if idx == 0 || idx == last { 0.15 } else { 0.0 };
+        [p[0], p[1] + lift, p[2]]
+    };
+    let mut i = 0usize;
+    while i < last {
+        let next = (i + 3).min(last);
+        let a = lifted(i);
+        let b = lifted(next);
+        if geom.is_some_and(|g| g.capsule_blocked(a, b, cap))
+            || capsule_hits_dynamic_ex(a, b, cap, dynamic_obstacles, true)
+        {
+            return false;
+        }
+        i = next;
+    }
+    true
+}
+
+/// Computes `look_pt` 5 m ahead from eye height along `(yaw, pitch)` where `yaw = atan2(dx, dz)`.
+fn look_point_for_angles(player: [f32; 3], yaw: f32, pitch: f32) -> [f32; 3] {
+    let d = 5.0f32;
+    let p = pitch.clamp(-0.65, 1.38);
+    [
+        player[0] + yaw.sin() * d,
+        player[1] + HEAD + d * p.tan(),
+        player[2] + yaw.cos() * d,
+    ]
+}
+
+/// Returns `(jump_seg_idx, dist_m)` for the nearest upcoming `Parkour Link` Takeoff Point along `pts`
+/// within `max_dist_m` ahead of `player` on segment `s`.
+fn upcoming_takeoff_within(pts: &[[f32; 3]], jumps: &[bool], s: usize, player: [f32; 3], max_dist_m: f32) -> Option<(usize, f32)> {
+    if s + 1 >= pts.len() {
+        return None;
+    }
+    let mut dist = dxz(player, pts[s + 1]);
+    for k in (s + 1)..pts.len().saturating_sub(1) {
+        if dist > max_dist_m {
+            break;
+        }
+        if jumps.get(k).copied().unwrap_or(false) {
+            return Some((k, dist));
+        }
+        dist += dxz(pts[k], pts[k + 1]);
+    }
+    None
+}
 
 /// Пороги ступеней лестницы восстановления (мс без прогресса с начала цикла):
 /// 1 — перепланировать от текущей позы; 2 — манёвр выхода по геометрии PhysX (BJ/прыжок/шаг вбок);
@@ -1481,6 +1550,15 @@ pub struct TickOutput {
     pub arc_probes: Vec<ArcProbe>,
 }
 
+/// Active ballistic Parkour Link flight state tracked inside `Maneuver Commitment` (ADR-0013).
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct BallisticFlight {
+    landing: [f32; 3],
+    launch_yaw: f32,
+    redirect_after_ms: Option<u64>,
+    dj_at_ms: Option<u64>,
+}
+
 /// Явная фаза `Maneuver Commitment` (ADR-0007).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub enum ManeuverPhase {
@@ -1522,6 +1600,7 @@ pub struct WalkEngine {
     mpc_plan: Option<crate::mpc::MpcPlan>,
     last_mpc_first: Option<crate::mpc::MpcAction>,
     maneuver: ManeuverPhase,
+    active_flight: Option<BallisticFlight>,
     last_forward_replan_ms: u64,
     last_revive_ms: Option<u64>,
     grounded_ticks: u8,
@@ -1529,6 +1608,7 @@ pub struct WalkEngine {
     active_link_key: Option<([i32; 3], [i32; 3])>,
     active_link_attempts: u8,
     active_link_bj_ms: Option<u64>,
+    retry_takeoff: Option<[f32; 3]>,
     retry_step_back_until_ms: u64,
     retry_pitch_boost: f32,
     banned_links: Vec<([i32; 3], [i32; 3], u64)>,
@@ -1563,6 +1643,7 @@ impl WalkEngine {
             mpc_plan: None,
             last_mpc_first: None,
             maneuver: ManeuverPhase::Grounded,
+            active_flight: None,
             last_forward_replan_ms: 0,
             last_revive_ms: None,
             grounded_ticks: 2,
@@ -1570,6 +1651,7 @@ impl WalkEngine {
             active_link_key: None,
             active_link_attempts: 0,
             active_link_bj_ms: None,
+            retry_takeoff: None,
             retry_step_back_until_ms: 0,
             retry_pitch_boost: 0.0,
             banned_links: Vec::new(),
@@ -1639,6 +1721,7 @@ impl WalkEngine {
         self.active_link_attempts = self.active_link_attempts.saturating_add(1);
         self.active_link_bj_ms = None;
         if self.active_link_attempts == 1 {
+            self.retry_takeoff = Some(a);
             self.retry_step_back_until_ms = now_ms.saturating_add(RETRY_STEP_BACK_MS);
             self.retry_pitch_boost = RETRY_PITCH_BOOST_RAD;
             None
@@ -1647,6 +1730,7 @@ impl WalkEngine {
             self.banned_links.push((key.0, key.1, now_ms.saturating_add(LINK_BAN_TTL_MS)));
             self.active_link_key = None;
             self.active_link_attempts = 0;
+            self.retry_takeoff = None;
             self.retry_step_back_until_ms = 0;
             self.retry_pitch_boost = 0.0;
             Some([(a[0] + b[0]) * 0.5, (a[1] + b[1]) * 0.5, (a[2] + b[2]) * 0.5])
@@ -1662,6 +1746,8 @@ impl WalkEngine {
         self.air_peak_y = 0.0;
         self.prev_speed = 0.0;
         self.maneuver = ManeuverPhase::Grounded;
+        self.active_flight = None;
+        self.retry_takeoff = None;
         self.last_forward_replan_ms = 0;
         self.last_revive_ms = None;
         self.last_wall_hop_ms = 0;
@@ -1704,6 +1790,8 @@ impl WalkEngine {
         self.min_tail = None;
         self.double_at_ms = None;
         self.maneuver = ManeuverPhase::Grounded;
+        self.active_flight = None;
+        self.retry_takeoff = None;
     }
 
     /// Фиксирует вертикальный Bullet Jump выхода из ямы и планирует Double Jump через `double_after_ms`.
@@ -1986,26 +2074,80 @@ impl WalkEngine {
         let end = inp.route_pts[s + 1];
         let cur_jump = inp.route_jumps.get(s).copied().unwrap_or(false);
         let next_jump = inp.route_jumps.get(s + 1).copied().unwrap_or(false);
-        // Отслеживание срыва активного `Parkour Link` (и вертикальных балконов, и плоских окон):
-        // если после прыжка приземлились обратно, не пройдя сегмент, — 1 ретрай, затем бан на 30 с.
-        if cur_jump && !inp.route_pts[s].iter().zip(end.iter()).all(|(a, b)| (a - b).abs() < 0.1) {
-            let key = (quant_key(inp.route_pts[s]), quant_key(end));
-            if self.active_link_key != Some(key) {
-                self.active_link_key = Some(key);
-                self.active_link_attempts = 0;
-                self.active_link_bj_ms = None;
-                self.retry_pitch_boost = 0.0;
+        let upcoming_takeoff = if !cur_jump {
+            upcoming_takeoff_within(inp.route_pts, inp.route_jumps, s, inp.player, TAKEOFF_BJ_SUPPRESS_M)
+        } else {
+            None
+        };
+        let near_upcoming_takeoff = upcoming_takeoff.is_some();
+        // Active or imminent ballistic Parkour Link (on current jump segment or immediately approaching its Takeoff Point).
+        let active_link: Option<([f32; 3], [f32; 3], Option<BallisticPlan>)> = if cur_jump {
+            let plan = inp.nav.and_then(|n| n.ballistic_plan_for_segment(inp.route_pts[s], end));
+            Some((inp.route_pts[s], end, plan))
+        } else if let Some((k, _)) = upcoming_takeoff {
+            if k == s + 1 && k + 1 < inp.route_pts.len() {
+                let plan = inp.nav.and_then(|n| n.ballistic_plan_for_segment(inp.route_pts[k], inp.route_pts[k + 1]));
+                Some((inp.route_pts[k], inp.route_pts[k + 1], plan))
+            } else {
+                None
             }
-            if let Some(t_bj) = self.active_link_bj_ms {
-                let failed_climb = end[1] > inp.player[1] + 0.8;
-                let failed_window = dxz(inp.player, end) > 2.2 && dxz(inp.player, inp.route_pts[s]) < dxz(inp.route_pts[s], end) * 0.85;
-                if inp.grounded && inp.now_ms.saturating_sub(t_bj) > 500 && (failed_climb || failed_window) {
-                    out.banned_link = self.report_parkour_link_failure(inp.route_pts[s], end, inp.now_ms);
+        } else {
+            None
+        };
+        // Отслеживание срыва активного `Parkour Link` (вертикальных балконов, окон и пролётов):
+        // 1-я неудача — возврат к Takeoff Point для 1 ретрая; 2-я неудача — бан на 30 с + A* reroute.
+        if let Some((takeoff, landing, _)) = active_link {
+            if !takeoff.iter().zip(landing.iter()).all(|(a, b)| (a - b).abs() < 0.1) {
+                let key = (quant_key(takeoff), quant_key(landing));
+                if self.active_link_key != Some(key) {
+                    self.active_link_key = Some(key);
+                    self.active_link_attempts = 0;
+                    self.active_link_bj_ms = None;
+                    self.retry_takeoff = None;
+                    self.retry_pitch_boost = 0.0;
+                }
+                if let Some(t_bj) = self.active_link_bj_ms {
+                    let failed_climb = landing[1] > inp.player[1] + 0.8;
+                    let failed_short = dxz(inp.player, landing) > 2.2
+                        && dxz(inp.player, takeoff) < dxz(takeoff, landing) * 0.85;
+                    if inp.grounded && inp.now_ms.saturating_sub(t_bj) > 500 && (failed_climb || failed_short) {
+                        if let Some(mid) = self.report_parkour_link_failure(takeoff, landing, inp.now_ms) {
+                            out.banned_link = Some(mid);
+                            out.replan = true;
+                        }
+                    }
                 }
             }
         } else if !cur_jump {
             self.active_link_bj_ms = None;
+            self.retry_takeoff = None;
             self.retry_pitch_boost = 0.0;
+        }
+        // Check whether we are currently walking back to the Takeoff Point for our 1 retry.
+        let mut retry_walk_back_target: Option<[f32; 3]> = None;
+        if let Some(rt_pos) = self.retry_takeoff {
+            let dist_rt = dxz(inp.player, rt_pos);
+            let stored_clear_retry = dist_rt <= TAKEOFF_ZONE_R
+                && active_link.is_none_or(|(_, landing, plan_opt)| {
+                    plan_opt.is_none_or(|p| {
+                        p.maneuver == ParkourManeuver::Drop
+                            || ballistic_trajectory_clear(inp.geom, inp.dynamic_obstacles, inp.player, landing, p, self.physics)
+                    })
+                });
+            let live_clear_retry = !self.in_retry_step_back(inp.now_ms)
+                && dist_rt <= EARLY_LAUNCH_MAX_R
+                && active_link.is_some_and(|(_, landing, _)| {
+                    validate_parkour_link(inp.geom, inp.player, landing, &self.physics)
+                        .is_some_and(|(p, _)| {
+                            p.maneuver != ParkourManeuver::Drop
+                                && ballistic_trajectory_clear(inp.geom, inp.dynamic_obstacles, inp.player, landing, p, self.physics)
+                        })
+                });
+            if !self.in_retry_step_back(inp.now_ms) && (stored_clear_retry || live_clear_retry) {
+                self.retry_takeoff = None;
+            } else {
+                retry_walk_back_target = Some(rt_pos);
+            }
         }
         let down = (cur_jump && end[1] < inp.player[1] - 0.7)
             || (end[1] < inp.player[1] - 2.0 && dxz(inp.player, end) < 8.0);
@@ -2096,7 +2238,16 @@ impl WalkEngine {
             raw_xz
         };
 
-        let (mut steered_xz, close_block) = if self.in_retry_step_back(inp.now_ms) || (climb && ceil_above && end_dxz < 5.0) {
+        let (mut steered_xz, close_block) = if let Some(rt_pos) = retry_walk_back_target {
+            let to_rt = [rt_pos[0] - inp.player[0], rt_pos[2] - inp.player[2]];
+            let rlen_rt = to_rt[0].hypot(to_rt[1]);
+            let back_v = if rlen_rt > 0.2 {
+                [to_rt[0] / rlen_rt * 3.0, to_rt[1] / rlen_rt * 3.0]
+            } else {
+                [-raw_xz[0], -raw_xz[1]]
+            };
+            depenetrate_if_touching_ex(inp.geom, inp.clearance, inp.player, back_v, !inp.grounded, speed)
+        } else if self.in_retry_step_back(inp.now_ms) || (climb && ceil_above && end_dxz < 5.0) {
             let away = [inp.player[0] - end[0], inp.player[2] - end[2]];
             let alen = away[0].hypot(away[1]);
             let back_v = if alen > 0.2 { [away[0] / alen * 3.0, away[1] / alen * 3.0] } else { [-raw_xz[0], -raw_xz[1]] };
@@ -2364,24 +2515,56 @@ impl WalkEngine {
         }
         self.prev_speed = speed;
 
-        let portal_override = if cur_jump {
-            inp.nav.and_then(|n| n.portal_for_segment(inp.route_pts[s], end))
-        } else {
-            None
-        };
-        if let Some(portal) = portal_override {
-            if capsule_hits_dynamic_ex(inp.player, portal, crate::geometry::Capsule::AIRBORNE, inp.dynamic_obstacles, true) {
-                if out.banned_link.is_none() {
-                    out.banned_link = Some([(inp.route_pts[s][0] + end[0]) * 0.5, (inp.route_pts[s][1] + end[1]) * 0.5, (inp.route_pts[s][2] + end[2]) * 0.5]);
+        // Evaluate Rolling Launch for an active or imminent ballistic Parkour Link (ADR-0013):
+        // fire without braking inside `TAKEOFF_ZONE_R`, or earlier when a live Ballistic Arc Check to landing is clear.
+        let mut rolling_launch: Option<([f32; 3], [f32; 3], BallisticPlan)> = None;
+        if let Some((takeoff, landing, Some(plan))) = active_link {
+            if plan.maneuver != ParkourManeuver::Drop
+                && inp.grounded
+                && !ceil_above
+                && !self.is_link_banned(takeoff, landing, inp.now_ms)
+                && !self.in_retry_step_back(inp.now_ms)
+                && retry_walk_back_target.is_none()
+            {
+                let dist_to_takeoff = dxz(inp.player, takeoff);
+                if dist_to_takeoff <= TAKEOFF_ZONE_R {
+                    let mut p = plan;
+                    if self.retry_pitch_boost > 0.01 {
+                        p.launch_pitch = (p.launch_pitch + self.retry_pitch_boost).min(1.38);
+                    }
+                    if ballistic_trajectory_clear(inp.geom, inp.dynamic_obstacles, inp.player, landing, p, self.physics) {
+                        rolling_launch = Some((takeoff, landing, p));
+                        out.critical_camera = true;
+                    }
+                } else if dist_to_takeoff <= EARLY_LAUNCH_MAX_R {
+                    if let Some((early_plan, _)) = validate_parkour_link(inp.geom, inp.player, landing, &self.physics) {
+                        if early_plan.maneuver != ParkourManeuver::Drop
+                            && ballistic_trajectory_clear(inp.geom, inp.dynamic_obstacles, inp.player, landing, early_plan, self.physics)
+                        {
+                            rolling_launch = Some((takeoff, landing, early_plan));
+                            out.critical_camera = true;
+                        }
+                    }
                 }
-            } else if !down && inp.grounded {
-                out.critical_camera = true;
             }
         }
         let air_roll_pending = matches!(self.maneuver, ManeuverPhase::Airborne { want_air_roll: true, did_air_roll: false, .. });
         let air_preturn_d = if air_roll_pending { 4.8 } else { (speed * 0.35).clamp(5.0, 9.5) };
-        let mut look_pt = if let Some(portal) = portal_override {
-            portal
+        let flight_elapsed_ms = match self.maneuver {
+            ManeuverPhase::Airborne { launched_ms, .. } => inp.now_ms.saturating_sub(launched_ms),
+            ManeuverPhase::Launching { started_ms, .. } => inp.now_ms.saturating_sub(started_ms),
+            _ => 0,
+        };
+        let mut look_pt = if let Some((_, _, plan)) = rolling_launch {
+            look_point_for_angles(inp.player, plan.launch_yaw, plan.launch_pitch)
+        } else if !inp.grounded && self.active_flight.is_some_and(|f| f.redirect_after_ms.is_some()) {
+            let fl = self.active_flight.unwrap();
+            let rt_ms = fl.redirect_after_ms.unwrap();
+            if flight_elapsed_ms < rt_ms {
+                look_point_for_angles(inp.player, fl.launch_yaw, 0.15)
+            } else {
+                [fl.landing[0], fl.landing[1] + HEAD * 0.5, fl.landing[2]]
+            }
         } else if climb {
             let target_pt = if end_dy > 0.75 { end } else { goal };
             let window_lintel = inp.geom.is_some_and(|g| {
@@ -2436,7 +2619,7 @@ impl WalkEngine {
         if let Some(top) = dyn_vault_top {
             look_pt[1] = look_pt[1].max(top + 0.95);
         }
-        if climb && self.retry_pitch_boost > 0.01 {
+        if climb && rolling_launch.is_none() && self.retry_pitch_boost > 0.01 {
             let dist_xz = (look_pt[0] - inp.player[0]).hypot(look_pt[2] - inp.player[2]).max(1.5);
             look_pt[1] += dist_xz * self.retry_pitch_boost.tan();
         }
@@ -2528,12 +2711,14 @@ impl WalkEngine {
                     };
                 } else if inp.now_ms.saturating_sub(started_ms) >= 140 {
                     self.maneuver = ManeuverPhase::Grounded;
+                    self.active_flight = None;
                 }
             }
             ManeuverPhase::Airborne { launched_ms, climb: m_climb, want_air_roll, want_double_jump, did_air_roll } => {
                 if inp.grounded && inp.now_ms.saturating_sub(launched_ms) >= 130 {
                     // `grounded_ticks >= 2` already enforces landing stability; skip extra 40ms Recovery wait.
                     self.maneuver = ManeuverPhase::Grounded;
+                    self.active_flight = None;
                     self.double_at_ms = None;
                     self.can_double_jump = true;
                     self.air_redirected = false;
@@ -2591,7 +2776,10 @@ impl WalkEngine {
         } else {
             inp.cam_forward
         };
-        let (selected_arc, arc_ok, arc_off_route, bj_probe) = if dyn_vault_top.is_some() {
+        let (selected_arc, arc_ok, arc_off_route, bj_probe) = if let Some((_, landing, plan)) = rolling_launch {
+            let pts = sample_ballistic_arc(inp.player, landing, plan, &self.physics);
+            (None, true, false, ArcProbe { kind: "bj".into(), points: pts, clear: true, hit_pos: None })
+        } else if dyn_vault_top.is_some() {
             // For a pop-up vault the clearance above its top was checked when selecting the maneuver.
             let probe = ballistic_arc_probe(
                 inp.geom, inp.dynamic_obstacles, inp.player, inp.cam_forward, base_pitch, 0.45, self.physics,
@@ -2605,7 +2793,7 @@ impl WalkEngine {
             let ev = evaluate_route_bound_arc(
                 inp.geom, inp.nav, inp.dynamic_obstacles, &avoid_zones,
                 inp.route_pts, s, inp.player, inp.cam_forward, 0.0, base_pitch, duration,
-                self.physics, false, portal_override.is_none() && !climb, start_has_floor,
+                self.physics, false, !climb, start_has_floor,
             );
             let ok = ev.accepted();
             let off_r = !ok && ev.geom_clear;
@@ -2678,7 +2866,8 @@ impl WalkEngine {
         let combo_min = 12.5f32.max(bj_min_eff + 3.5);
         let bj_straight = bj_clear >= bj_min_eff && bj_axis_ok
             && effective_ceil_ok && arc_ok && stop_dist >= bj_stop
-            && !near_target && !door_in_bj_range && !on_elevator;
+            && !near_target && !door_in_bj_range && !on_elevator
+            && !near_upcoming_takeoff && !cur_jump;
         let roll_straight = roll_clear >= inp.tp.roll_min && path_straight >= inp.tp.roll_min
             && cross_track_m <= 1.8 && stop_dist >= roll_stop && !down
             && (!inp.aiming || moving_forward) && (!near_target || stop_dist >= 4.0);
@@ -2888,13 +3077,25 @@ impl WalkEngine {
                 out.look_pt = [end[0], end[1] - 1.5, end[2]];
                 out.action = "Melee Slam";
             } else if want_double_jump && self.can_double_jump && !inp.aiming
-                && dt_flight >= double_after
-                && m_climb && (inp.vel[1] <= (if climb_dy > 2.2 { 3.0 } else { 1.5 }) || dt_flight >= double_after + 140) && end[1] - inp.player[1] > 0.6
+                && if let Some(fl) = self.active_flight {
+                    if let Some(rt_ms) = fl.redirect_after_ms {
+                        dt_flight >= rt_ms && (inp.vel[1] <= 3.5 || inp.player[1] < fl.landing[1] + 0.5)
+                    } else {
+                        dt_flight >= double_after.max(200)
+                            && (inp.vel[1] <= 1.2 || (inp.player[1] < fl.landing[1] + 0.8 && inp.vel[1] <= 2.5) || dt_flight >= double_after + 140)
+                    }
+                } else {
+                    dt_flight >= double_after
+                        && m_climb && (inp.vel[1] <= (if climb_dy > 2.2 { 3.0 } else { 1.5 }) || dt_flight >= double_after + 140) && end[1] - inp.player[1] > 0.6
+                }
             {
                 out.do_double_jump = true;
                 self.counters.double_jumps += 1;
                 self.can_double_jump = false;
                 self.double_at_ms = None;
+                if let Some(ref mut fl) = self.active_flight {
+                    fl.dj_at_ms = Some(inp.now_ms);
+                }
                 self.maneuver = ManeuverPhase::Airborne {
                     launched_ms,
                     climb: m_climb,
@@ -2903,15 +3104,28 @@ impl WalkEngine {
                     did_air_roll,
                 };
                 out.action = "Double Jump";
-            } else if (want_air_roll
-                || (m_climb && !want_double_jump && !self.can_double_jump && aligned && inp.player[1] >= end[1] - 0.45 && dt_flight >= 220)
-                || (!m_climb && aligned_combo && out.goal_angle_deg.abs() < 26.0 && roll_clear >= 7.5 && bj_clear >= 7.5
-                    && stop_dist >= roll_stop + 2.0 && dt_flight >= air_roll_after + 25
-                    && landing_runway_clear_at_speed(inp.nav, inp.geom, inp.player, straight_dir, slope, bj_clear, path_straight, true, speed))
-                || (!m_climb && aligned && out.goal_angle_deg.abs() < 26.0 && speed < 5.5 && roll_clear >= 3.2 && stop_dist >= roll_stop && dt_flight >= 140)
-                || (!m_climb && aligned && out.goal_angle_deg.abs() < 26.0 && speed < 3.2 && roll_clear >= 4.0 && stop_dist >= roll_stop && dt_flight >= 40)
-                || fresh_mpc.is_some_and(|p| matches!(p.first(), Some(crate::mpc::MpcAction::AirRoll | crate::mpc::MpcAction::GlideRoll)) && out.goal_angle_deg.abs() < 26.0))
-                && !did_air_roll && !inp.aiming && (dt_flight >= air_roll_after || (speed < 3.2 && dt_flight >= 40 && aligned && roll_clear >= 4.0)) {
+            } else if {
+                let ballistic_ar_ready = self.active_flight.is_some_and(|fl| {
+                    want_air_roll && !want_double_jump && if let Some(dj_t) = fl.dj_at_ms {
+                        let since_dj = inp.now_ms.saturating_sub(dj_t);
+                        since_dj >= 120 && (inp.vel[1] <= 2.2 || since_dj >= 260)
+                    } else {
+                        let min_t = fl.redirect_after_ms.unwrap_or(air_roll_after.max(200));
+                        dt_flight >= min_t && (fl.redirect_after_ms.is_some() || inp.vel[1] <= 2.2)
+                    }
+                });
+                let normal_ar_ready = self.active_flight.is_none()
+                    && (want_air_roll
+                        || (m_climb && !want_double_jump && !self.can_double_jump && aligned && inp.player[1] >= end[1] - 0.45 && dt_flight >= 220)
+                        || (!m_climb && aligned_combo && out.goal_angle_deg.abs() < 26.0 && roll_clear >= 7.5 && bj_clear >= 7.5
+                            && stop_dist >= roll_stop + 2.0 && dt_flight >= air_roll_after + 25
+                            && landing_runway_clear_at_speed(inp.nav, inp.geom, inp.player, straight_dir, slope, bj_clear, path_straight, true, speed))
+                        || (!m_climb && aligned && out.goal_angle_deg.abs() < 26.0 && speed < 5.5 && roll_clear >= 3.2 && stop_dist >= roll_stop && dt_flight >= 140)
+                        || (!m_climb && aligned && out.goal_angle_deg.abs() < 26.0 && speed < 3.2 && roll_clear >= 4.0 && stop_dist >= roll_stop && dt_flight >= 40)
+                        || fresh_mpc.is_some_and(|p| matches!(p.first(), Some(crate::mpc::MpcAction::AirRoll | crate::mpc::MpcAction::GlideRoll)) && out.goal_angle_deg.abs() < 26.0))
+                    && (dt_flight >= air_roll_after || (speed < 3.2 && dt_flight >= 40 && aligned && roll_clear >= 4.0));
+                (ballistic_ar_ready || normal_ar_ready) && !did_air_roll && !inp.aiming
+            } {
                 let roll_need = inp.tp.bj_roll.min(3.5).max(3.0);
                 // Горизонтальная проверка 3D-капсулы Air Roll (4.5 м вперёд на уровне тела — без влёта в стену).
                 let air_arc_clear = {
@@ -2921,7 +3135,7 @@ impl WalkEngine {
                     !capsule_hits_dynamic_ex(p0, p1, cap, inp.dynamic_obstacles, true)
                         && inp.geom.is_none_or(|g| !g.capsule_blocked(p0, p1, cap))
                 };
-                if dt_flight > 360 {
+                if self.active_flight.is_none() && dt_flight > 360 {
                     // Окно прошло, коридор не открылся — спокойно долетаем без мусорного нажатия.
                     self.maneuver = ManeuverPhase::Airborne {
                         launched_ms,
@@ -2931,9 +3145,9 @@ impl WalkEngine {
                         did_air_roll: false,
                     };
                     out.action = "Полёт";
-                } else if (m_climb || roll_clear >= roll_need) && air_arc_clear && stop_dist >= roll_stop && !wall_ahead_air {
+                } else if (self.active_flight.is_some() || m_climb || roll_clear >= roll_need) && air_arc_clear && (self.active_flight.is_some() || stop_dist >= roll_stop) && !wall_ahead_air {
                     // На плоских коридорах: ПКМ-отмена анимации + Ctrl+Shift перекат (выше скорость и ниже дуга).
-                    if m_climb {
+                    if m_climb || self.active_flight.is_some() {
                         out.do_air_roll = true;
                         out.action = "Air Roll";
                     } else {
@@ -3096,9 +3310,14 @@ impl WalkEngine {
         // срочные подъёмы/ямы и перекат стартуют на 1-м тике опоры; горизонтальный `BJ` после прыжка ждёт 2 тика (40 мс).
         let grounded_ready = self.grounded_ticks >= 1;
         let bj_grounded_ok = self.grounded_ticks >= 2 || self.last_bj_ms == 0;
-        let urgent_bj = (climb && !ceil_above)
-            || (flat_gap_jump && !ceil_above)
-            || dyn_vault_top.is_some();
+        let active_has_plan = active_link.is_some_and(|(_, _, p)| p.is_some());
+        let urgent_bj = if active_has_plan {
+            rolling_launch.is_some() || dyn_vault_top.is_some()
+        } else {
+            (climb && !ceil_above && retry_walk_back_target.is_none())
+                || (flat_gap_jump && !ceil_above && retry_walk_back_target.is_none())
+                || dyn_vault_top.is_some()
+        };
 
         // Запрет «воровства слота»: используем чистоту коридора по `straight_dir` (`bj_clear_corridor`),
         // чтобы на выходе из поворота (камера ещё смотрит в стену) `Ground Roll` не воровал слот у `BJ`.
@@ -3144,20 +3363,41 @@ impl WalkEngine {
         if grounded_ready && !standoff_active && !low_lintel_ahead && steer && aligned && !blocked_ceiling && bj_cd_ok && urgent_bj
             && arc_ok && !door_in_bj_range && !on_elevator
         {
-            let climbing_up = climb || vault_ahead || dyn_vault_top.is_some();
-            chosen = PlannedMove::BulletJump {
-                // При вертикальном подъёме (`climbing_up`) НЕ делаем ранний Air Roll: он гасит vy до Double Jump
-                // и вбивает в козырёк балкона (`01_stuck_1e709a3e`). Доводящий Air Roll сработает уже НАД краем.
-                air_roll: !climbing_up && flat_gap_jump,
-                double_jump: climbing_up && climb_dy > 1.1,
-                action: if dyn_vault_top.is_some() {
-                    "Барьер BJ"
-                } else if climbing_up {
-                    "Балкон BJ"
-                } else {
-                    "Bullet Jump"
-                },
-            };
+            if let Some((_, _, plan)) = rolling_launch {
+                let want_ar = matches!(
+                    plan.maneuver,
+                    ParkourManeuver::BulletJumpAirRoll | ParkourManeuver::BulletJumpDoubleJumpAirRoll
+                );
+                let want_dj = matches!(
+                    plan.maneuver,
+                    ParkourManeuver::BulletJumpDoubleJump | ParkourManeuver::BulletJumpDoubleJumpAirRoll
+                );
+                chosen = PlannedMove::BulletJump {
+                    air_roll: want_ar,
+                    double_jump: want_dj,
+                    action: match plan.maneuver {
+                        ParkourManeuver::BulletJumpDoubleJumpAirRoll => "Parkour BJ->DJ->Roll",
+                        ParkourManeuver::BulletJumpDoubleJump => "Parkour BJ->DJ",
+                        ParkourManeuver::BulletJumpAirRoll => "Parkour BJ->Roll",
+                        _ => "Parkour BJ",
+                    },
+                };
+            } else {
+                let climbing_up = climb || vault_ahead || dyn_vault_top.is_some();
+                chosen = PlannedMove::BulletJump {
+                    // При вертикальном подъёме (`climbing_up`) НЕ делаем ранний Air Roll: он гасит vy до Double Jump
+                    // и вбивает в козырёк балкона (`01_stuck_1e709a3e`). Доводящий Air Roll сработает уже НАД краем.
+                    air_roll: !climbing_up && flat_gap_jump,
+                    double_jump: climbing_up && climb_dy > 1.1,
+                    action: if dyn_vault_top.is_some() {
+                        "Барьер BJ"
+                    } else if climbing_up {
+                        "Балкон BJ"
+                    } else {
+                        "Bullet Jump"
+                    },
+                };
+            }
         } else if grounded_ready && !standoff_active && !near_target && !on_elevator && knee_blocked_slow
             && inp.now_ms.saturating_sub(self.last_jump_ms) > 420
         {
@@ -3306,8 +3546,25 @@ impl WalkEngine {
                 self.counters.bullet_jumps += 1;
                 self.last_bj_ms = inp.now_ms;
                 self.air_redirected = false;
-                if cur_jump && end[1] > inp.player[1] + 0.8 {
+                if let Some((takeoff, landing, plan)) = rolling_launch {
+                    let key = (quant_key(takeoff), quant_key(landing));
+                    if self.active_link_key != Some(key) {
+                        self.active_link_key = Some(key);
+                        self.active_link_attempts = 0;
+                        self.retry_pitch_boost = 0.0;
+                    }
                     self.active_link_bj_ms = Some(inp.now_ms);
+                    self.active_flight = Some(BallisticFlight {
+                        landing,
+                        launch_yaw: plan.launch_yaw,
+                        redirect_after_ms: plan.redirect_t.map(|t| (t * 1000.0).round().max(0.0) as u64),
+                        dj_at_ms: None,
+                    });
+                } else {
+                    self.active_flight = None;
+                    if cur_jump && end[1] > inp.player[1] + 0.8 {
+                        self.active_link_bj_ms = Some(inp.now_ms);
+                    }
                 }
                 self.double_at_ms = double_jump.then(|| inp.now_ms + double_after);
                 self.maneuver = ManeuverPhase::Launching {
@@ -4542,5 +4799,375 @@ mod tests {
             aligned_override: None, vitals: None, combat_hint: CombatMovementHint::default(), tp,
         });
         assert!(out.keys[0] && out.keys[1], "displaced +X must press W+A to return to axis, got keys={:?}", out.keys);
+    }
+
+    #[test]
+    fn corridor_bj_suppressed_within_6m_of_upcoming_takeoff_point_but_allowed_farther_back() {
+        let mut tp = TuneParams::default();
+        tp.bj_min = 4.0;
+        let pts = [[0.0, 0.0, 0.0], [0.0, 0.0, 14.0], [0.0, 3.5, 18.0], [0.0, 3.5, 28.0]];
+        let jumps = [false, true, false];
+
+        // 5.0 m before Takeoff Point (z = 9.0 -> takeoff z = 14.0): opportunistic corridor BJ must be suppressed.
+        let mut eng_near = WalkEngine::new();
+        let out_near = eng_near.tick(&TickInput {
+            now_ms: 500, player: [0.0, 0.0, 9.0], vel: [0.0, 0.0, 7.0], cam_forward: [0.0, 1.0],
+            grounded: true, nav: None, geom: None, clearance: None, dynamic_obstacles: &[], interactive_barriers: &[],
+            route_pts: &pts, route_jumps: &jumps, stop: pts[3], extracting: false,
+            parkour_on: true, sprint_on: true, aiming: false, hold_progress: false,
+            aligned_override: Some(true), vitals: None, combat_hint: CombatMovementHint::default(), tp,
+        });
+        assert!(!out_near.do_bj, "corridor BJ must be suppressed within 6 m of upcoming Takeoff Point, action={}", out_near.action);
+
+        // 11.0 m before Takeoff Point (z = 3.0 -> takeoff z = 14.0): corridor BJ is allowed.
+        let mut eng_far = WalkEngine::new();
+        let out_far = eng_far.tick(&TickInput {
+            now_ms: 500, player: [0.0, 0.0, 3.0], vel: [0.0, 0.0, 7.0], cam_forward: [0.0, 1.0],
+            grounded: true, nav: None, geom: None, clearance: None, dynamic_obstacles: &[], interactive_barriers: &[],
+            route_pts: &pts, route_jumps: &jumps, stop: pts[3], extracting: false,
+            parkour_on: true, sprint_on: true, aiming: false, hold_progress: false,
+            aligned_override: Some(true), vitals: None, combat_hint: CombatMovementHint::default(), tp,
+        });
+        assert!(out_far.do_bj, "corridor BJ must remain enabled outside 6 m of upcoming Takeoff Point, reject={}", out_far.bj_reject);
+    }
+
+    fn make_grid_mesh(x0: f32, z0: f32, nx: usize, nz: usize, y: f32) -> crate::nav::RawMesh {
+        let mut verts = Vec::new();
+        for iz in 0..=nz {
+            for ix in 0..=nx {
+                verts.push([x0 + ix as f32, y, z0 + iz as f32]);
+            }
+        }
+        let idx = |ix: usize, iz: usize| (iz * (nx + 1) + ix) as u16;
+        let mut edge_map = std::collections::BTreeMap::<(u16, u16), Vec<u16>>::new();
+        let mut pid = 0u16;
+        for iz in 0..nz {
+            for ix in 0..nx {
+                let (a, b, c, d) = (idx(ix, iz), idx(ix + 1, iz), idx(ix + 1, iz + 1), idx(ix, iz + 1));
+                for tri in [[a, b, c], [a, c, d]] {
+                    for e in [(tri[0], tri[1]), (tri[1], tri[2]), (tri[2], tri[0])] {
+                        let k = if e.0 < e.1 { e } else { (e.1, e.0) };
+                        edge_map.entry(k).or_default().push(pid);
+                    }
+                    pid += 1;
+                }
+            }
+        }
+        let edges = edge_map
+            .into_iter()
+            .map(|((a, b), ps)| [a, b, ps[0], *ps.get(1).unwrap_or(&0xFFFF)])
+            .collect();
+        crate::nav::RawMesh { verts, edges }
+    }
+
+    #[test]
+    fn rolling_launch_fires_in_takeoff_zone_or_earlier_on_clear_live_arc_without_braking() {
+        let lower = make_grid_mesh(0.0, 0.0, 8, 8, 0.0);
+        let upper = make_grid_mesh(0.0, 8.6, 8, 8, 4.5);
+        let nav = Nav::build_linked_geom(&[lower, upper], &[], None);
+        let start = [4.0, 0.0, 1.0];
+        let goal = [4.0, 4.5, 13.0];
+        let start_tri = nav.locate(start).expect("locate lower floor");
+        let search = nav.search(start_tri, start);
+        let end_tri = nav.locate(goal).expect("locate upper balcony");
+        let (_, end_node) = nav.cost(&search, end_tri, goal).expect("balcony must be reachable");
+        let path = nav.path(&search, end_node, goal);
+        let jump_idx = path.jumps.iter().position(|&j| j).unwrap_or_else(|| {
+            panic!("balcony path must contain a Parkour Link: pts={:?} jumps={:?} links={}", path.pts, path.jumps, nav.off_mesh_links().len())
+        });
+        let plan = path.ballistic_plan(&nav, jump_idx).expect("Parkour Link must have a BallisticPlan");
+        let takeoff = path.pts[jump_idx];
+        let landing = path.pts[jump_idx + 1];
+        assert!(jump_idx >= 1, "approach segment must precede Takeoff Point");
+        let tp = TuneParams::default();
+
+        // 1. Inside Takeoff Point zone (1.0 m before takeoff while sprinting on approach segment):
+        //    Rolling launch fires immediately without braking, aiming along BallisticPlan.
+        let approach_in_zone = [takeoff[0], takeoff[1], takeoff[2] - 1.0];
+        let mut eng_zone = WalkEngine::new();
+        let out_zone = eng_zone.tick(&TickInput {
+            now_ms: 500, player: approach_in_zone, vel: [0.0, 0.0, 7.5], cam_forward: [0.0, 1.0],
+            grounded: true, nav: Some(&nav), geom: None, clearance: None, dynamic_obstacles: &[], interactive_barriers: &[],
+            route_pts: &path.pts, route_jumps: &path.jumps, stop: *path.pts.last().unwrap(), extracting: false,
+            parkour_on: true, sprint_on: true, aiming: false, hold_progress: false,
+            aligned_override: Some(true), vitals: None, combat_hint: CombatMovementHint::default(), tp,
+        });
+        assert!(out_zone.do_bj, "must fire rolling launch inside Takeoff Point zone (1.0 m), action={}", out_zone.action);
+        assert!(out_zone.keys[0], "rolling launch must keep moving forward without braking, keys={:?}", out_zone.keys);
+        let look_pitch = out_zone.look_dir[1].asin();
+        assert!(
+            (look_pitch - plan.launch_pitch).abs() < 0.20,
+            "rolling launch pitch ({look_pitch:.2}) should follow BallisticPlan ({:.2})",
+            plan.launch_pitch
+        );
+
+        // 2. Earlier (2.2 m before takeoff): fires early when live Ballistic Arc Check to landing is clear,
+        //    but holds off and sprints cleanly when a low overhang blocks the early launch spot.
+        let approach_early = [takeoff[0], takeoff[1], takeoff[2] - 2.2];
+        let mut eng_early_clear = WalkEngine::new();
+        let out_early = eng_early_clear.tick(&TickInput {
+            now_ms: 500, player: approach_early, vel: [0.0, 0.0, 7.5], cam_forward: [0.0, 1.0],
+            grounded: true, nav: Some(&nav), geom: None, clearance: None, dynamic_obstacles: &[], interactive_barriers: &[],
+            route_pts: &path.pts, route_jumps: &path.jumps, stop: *path.pts.last().unwrap(), extracting: false,
+            parkour_on: true, sprint_on: true, aiming: false, hold_progress: false,
+            aligned_override: Some(true), vitals: None, combat_hint: CombatMovementHint::default(), tp,
+        });
+        assert!(out_early.do_bj, "must fire early rolling launch at 2.2 m when live Ballistic Arc Check to {:?} is clear, action={}", landing, out_early.action);
+
+        // Low ceiling slab directly above the early spot (z = approach_early.z - 0.5 .. approach_early.z + 1.0, y = 2.1):
+        // blocks early launch, so bot must suppress and keep sprinting to the open-sky Takeoff Point.
+        let early_roof = Geometry::from_tris(vec![
+            [[-2.0, 2.1, approach_early[2] - 0.5], [8.0, 2.1, approach_early[2] - 0.5], [8.0, 2.1, approach_early[2] + 1.0]],
+            [[-2.0, 2.1, approach_early[2] - 0.5], [8.0, 2.1, approach_early[2] + 1.0], [-2.0, 2.1, approach_early[2] + 1.0]],
+        ]);
+        let mut eng_early_blocked = WalkEngine::new();
+        let out_blocked = eng_early_blocked.tick(&TickInput {
+            now_ms: 500, player: approach_early, vel: [0.0, 0.0, 7.5], cam_forward: [0.0, 1.0],
+            grounded: true, nav: Some(&nav), geom: Some(&early_roof), clearance: None, dynamic_obstacles: &[], interactive_barriers: &[],
+            route_pts: &path.pts, route_jumps: &path.jumps, stop: *path.pts.last().unwrap(), extracting: false,
+            parkour_on: true, sprint_on: true, aiming: false, hold_progress: false,
+            aligned_override: Some(true), vitals: None, combat_hint: CombatMovementHint::default(), tp,
+        });
+        assert!(!out_blocked.do_bj, "must not early-launch under a low ceiling slab, action={}", out_blocked.action);
+        assert!(out_blocked.keys[0], "must keep sprinting toward Takeoff Point, keys={:?}", out_blocked.keys);
+    }
+
+    #[test]
+    fn ballistic_plan_executes_drop_multistage_dj_airroll_and_timed_lateral_redirect() {
+        let tp = TuneParams::default();
+
+        // 1. Drop link: upper floor (y=4.0) -> lower floor (y=0.0) must NOT fire Bullet Jump.
+        let lower_d = make_grid_mesh(0.0, 0.0, 8, 8, 0.0);
+        let upper_d = make_grid_mesh(0.0, 8.6, 8, 8, 4.0);
+        let nav_d = Nav::build_linked_geom(&[lower_d, upper_d], &[], None);
+        let s_drop = [4.0, 4.0, 14.0];
+        let g_drop = [4.0, 0.0, 2.0];
+        let st_d = nav_d.locate(s_drop).unwrap();
+        let et_d = nav_d.locate(g_drop).unwrap();
+        let srch_d = nav_d.search(st_d, s_drop);
+        let (_, en_d) = nav_d.cost(&srch_d, et_d, g_drop).unwrap();
+        let path_d = nav_d.path(&srch_d, en_d, g_drop);
+        let j_d = path_d.jumps.iter().position(|&j| j).expect("drop path must have a Parkour Link");
+        let plan_d = path_d.ballistic_plan(&nav_d, j_d).expect("drop must have BallisticPlan");
+        assert_eq!(plan_d.maneuver, ParkourManeuver::Drop);
+        let mut eng_d = WalkEngine::new();
+        let out_d = eng_d.tick(&TickInput {
+            now_ms: 500, player: path_d.pts[j_d], vel: [0.0, 0.0, -6.0], cam_forward: [0.0, -1.0],
+            grounded: true, nav: Some(&nav_d), geom: None, clearance: None, dynamic_obstacles: &[], interactive_barriers: &[],
+            route_pts: &path_d.pts, route_jumps: &path_d.jumps, stop: g_drop, extracting: false,
+            parkour_on: true, sprint_on: true, aiming: false, hold_progress: false,
+            aligned_override: Some(true), vitals: None, combat_hint: CombatMovementHint::default(), tp,
+        });
+        assert!(!out_d.do_bj, "Drop Parkour Link must not fire Bullet Jump, action={}", out_d.action);
+
+        // 2. Elevated + far ledge (3.0m high, ~20.5m far) linked via LinkBox -> BulletJumpDoubleJumpAirRoll.
+        //    Verify sequential BJ -> DJ -> AirRoll execution inside Maneuver Commitment even past 360ms and with roll_clear==0.
+        let pad_a = make_grid_mesh(0.0, 0.0, 6, 4, 0.0);
+        let pad_b = make_grid_mesh(0.0, 23.5, 6, 4, 3.0);
+        let jump_box = crate::nav::LinkBox {
+            kind: crate::nav::LinkKind::JumpAcross,
+            lo: [2.0, -0.5, 2.0],
+            hi: [4.0, 4.0, 25.5],
+        };
+        let nav_djar = Nav::build_linked_geom(&[pad_a, pad_b], &[jump_box], None);
+        let s_djar = [3.0, 0.0, 1.0];
+        let g_djar = [3.0, 3.0, 26.5];
+        let st_j = nav_djar.locate(s_djar).unwrap();
+        let et_j = nav_djar.locate(g_djar).unwrap();
+        let srch_j = nav_djar.search(st_j, s_djar);
+        let (_, en_j) = nav_djar.cost(&srch_j, et_j, g_djar).expect("elevated far ledge must be reachable");
+        let path_j = nav_djar.path(&srch_j, en_j, g_djar);
+        let j_idx = path_j.jumps.iter().position(|&j| j).expect("path must contain Parkour Link");
+        let plan_j = path_j.ballistic_plan(&nav_djar, j_idx).expect("link must have BallisticPlan");
+        assert_eq!(plan_j.maneuver, ParkourManeuver::BulletJumpDoubleJumpAirRoll, "expected BJ+DJ+AirRoll plan, got {plan_j:?}");
+        let takeoff_f = path_j.pts[j_idx];
+        let landing_f = path_j.pts[j_idx + 1];
+        let mut eng_f = WalkEngine::new();
+        // Tick 1: Launch at Takeoff Point.
+        let out_f1 = eng_f.tick(&TickInput {
+            now_ms: 1000, player: takeoff_f, vel: [0.0, 0.0, 7.0], cam_forward: [0.0, 1.0],
+            grounded: true, nav: Some(&nav_djar), geom: None, clearance: None, dynamic_obstacles: &[], interactive_barriers: &[],
+            route_pts: &path_j.pts, route_jumps: &path_j.jumps, stop: g_djar, extracting: false,
+            parkour_on: true, sprint_on: true, aiming: false, hold_progress: false,
+            aligned_override: Some(true), vitals: None, combat_hint: CombatMovementHint::default(), tp,
+        });
+        assert!(out_f1.do_bj, "BJ+DJ+AirRoll must launch BJ");
+        // Tick 2: Transition to Airborne.
+        let mid_air = [takeoff_f[0], takeoff_f[1] + 1.8, takeoff_f[2] + 3.0];
+        let _ = eng_f.tick(&TickInput {
+            now_ms: 1060, player: mid_air, vel: [0.0, 4.0, 16.0], cam_forward: [0.0, 1.0],
+            grounded: false, nav: Some(&nav_djar), geom: None, clearance: None, dynamic_obstacles: &[], interactive_barriers: &[],
+            route_pts: &path_j.pts, route_jumps: &path_j.jumps, stop: g_djar, extracting: false,
+            parkour_on: true, sprint_on: true, aiming: false, hold_progress: false,
+            aligned_override: Some(true), vitals: None, combat_hint: CombatMovementHint::default(), tp,
+        });
+        // Verify DJ fires first, then AirRoll fires after DJ (even past 360ms!).
+        let mut dj_at: Option<u64> = None;
+        let mut ar_at: Option<u64> = None;
+        for step in 1..=14u64 {
+            let now = 1060 + step * 50;
+            let z = takeoff_f[2] + 3.0 + step as f32 * 1.0;
+            let o = eng_f.tick(&TickInput {
+                now_ms: now, player: [takeoff_f[0], takeoff_f[1] + 2.0, z.min(landing_f[2] - 1.0)],
+                vel: [0.0, 1.0, 14.0], cam_forward: [0.0, 1.0],
+                grounded: false, nav: Some(&nav_djar), geom: None, clearance: None, dynamic_obstacles: &[], interactive_barriers: &[],
+                route_pts: &path_j.pts, route_jumps: &path_j.jumps, stop: g_djar, extracting: false,
+                parkour_on: true, sprint_on: true, aiming: false, hold_progress: false,
+                aligned_override: Some(true), vitals: None, combat_hint: CombatMovementHint::default(), tp,
+            });
+            if o.do_double_jump && dj_at.is_none() { dj_at = Some(now); }
+            if (o.do_air_roll || o.do_glide_roll) && ar_at.is_none() { ar_at = Some(now); }
+        }
+        let dj_ms = dj_at.expect("BJ+DJ+AirRoll must fire DoubleJump in Airborne phase");
+        let ar_ms = ar_at.expect("BJ+DJ+AirRoll must fire AirRoll after DoubleJump even past 360ms");
+        assert!(ar_ms > dj_ms, "AirRoll ({ar_ms}) must fire AFTER DoubleJump ({dj_ms})");
+
+        // 3. Lateral ±yaw redirect_t: narrow pads behind a central pillar force lateral launch + mid-air redirect.
+        let low_p = make_grid_mesh(4.0, 0.0, 2, 4, 0.0);
+        let high_p = make_grid_mesh(4.0, 9.0, 2, 4, 3.0);
+        let p_box = crate::nav::LinkBox {
+            kind: crate::nav::LinkKind::JumpAcross,
+            lo: [4.2, -0.5, 2.5],
+            hi: [5.8, 4.0, 10.5],
+        };
+        // Pillar directly blocking straight azimuth around x in [4.6..5.4], z in [5.5..6.5], y in [0..7].
+        let pillar = Geometry::from_tris(vec![
+            [[4.6, 0.0, 5.5], [5.4, 0.0, 5.5], [5.4, 7.0, 5.5]],
+            [[4.6, 0.0, 5.5], [5.4, 7.0, 5.5], [4.6, 7.0, 5.5]],
+            [[4.6, 0.0, 6.5], [5.4, 0.0, 6.5], [5.4, 7.0, 6.5]],
+            [[4.6, 0.0, 6.5], [5.4, 7.0, 6.5], [4.6, 7.0, 6.5]],
+        ]);
+        let nav_p = Nav::build_linked_geom(&[low_p, high_p], &[p_box], Some(&pillar));
+        let ps = [5.0, 0.0, 1.0];
+        let pg = [5.0, 3.0, 12.0];
+        let pst = nav_p.locate(ps).unwrap();
+        let pet = nav_p.locate(pg).unwrap();
+        let psrch = nav_p.search(pst, ps);
+        let (_, pen) = nav_p.cost(&psrch, pet, pg).expect("pillar bypass path must exist");
+        let ppath = nav_p.path(&psrch, pen, pg);
+        let pj = ppath.jumps.iter().position(|&j| j).expect("pillar bypass path must have Parkour Link");
+        let lat_plan = ppath.ballistic_plan(&nav_p, pj).expect("pillar link must have BallisticPlan");
+        let rt_ms = (lat_plan.redirect_t.expect("pillar link must have lateral redirect_t") * 1000.0) as u64;
+        let from_p = ppath.pts[pj];
+        let to_p = ppath.pts[pj + 1];
+        let pts_p = [from_p, to_p];
+        let jumps_p = [true];
+        let mut eng_p = WalkEngine::new();
+        let o_launch = eng_p.tick(&TickInput {
+            now_ms: 2000, player: from_p, vel: [0.0, 0.0, 6.0],
+            cam_forward: [lat_plan.launch_yaw.sin(), lat_plan.launch_yaw.cos()],
+            grounded: true, nav: Some(&nav_p), geom: Some(&pillar), clearance: None, dynamic_obstacles: &[], interactive_barriers: &[],
+            route_pts: &pts_p, route_jumps: &jumps_p, stop: to_p, extracting: false,
+            parkour_on: true, sprint_on: true, aiming: false, hold_progress: false,
+            aligned_override: Some(true), vitals: None, combat_hint: CombatMovementHint::default(), tp,
+        });
+        assert!(o_launch.do_bj, "lateral link must launch BJ");
+        // Before redirect_t: look_dir must still hold launch_yaw.
+        let pre_pos = [from_p[0] + lat_plan.launch_yaw.sin() * 1.5, from_p[1] + 1.5, from_p[2] + lat_plan.launch_yaw.cos() * 1.5];
+        let o_pre = eng_p.tick(&TickInput {
+            now_ms: 2000 + (rt_ms / 2).max(40), player: pre_pos, vel: [lat_plan.launch_yaw.sin() * 12.0, 4.0, lat_plan.launch_yaw.cos() * 12.0],
+            cam_forward: [lat_plan.launch_yaw.sin(), lat_plan.launch_yaw.cos()],
+            grounded: false, nav: Some(&nav_p), geom: Some(&pillar), clearance: None, dynamic_obstacles: &[], interactive_barriers: &[],
+            route_pts: &pts_p, route_jumps: &jumps_p, stop: to_p, extracting: false,
+            parkour_on: true, sprint_on: true, aiming: false, hold_progress: false,
+            aligned_override: Some(true), vitals: None, combat_hint: CombatMovementHint::default(), tp,
+        });
+        let pre_yaw = o_pre.look_dir[0].atan2(o_pre.look_dir[2]);
+        assert!((pre_yaw - lat_plan.launch_yaw).abs() < 0.15, "before redirect_t must hold launch_yaw ({:.2}), got {:.2}", lat_plan.launch_yaw, pre_yaw);
+        // After redirect_t: look_dir must redirect onto landing `to_p`.
+        let post_pos = [from_p[0] + lat_plan.launch_yaw.sin() * 3.5, from_p[1] + 2.8, from_p[2] + lat_plan.launch_yaw.cos() * 3.5];
+        let o_post = eng_p.tick(&TickInput {
+            now_ms: 2000 + rt_ms + 60, player: post_pos, vel: [lat_plan.launch_yaw.sin() * 12.0, 1.0, lat_plan.launch_yaw.cos() * 12.0],
+            cam_forward: [lat_plan.launch_yaw.sin(), lat_plan.launch_yaw.cos()],
+            grounded: false, nav: Some(&nav_p), geom: Some(&pillar), clearance: None, dynamic_obstacles: &[], interactive_barriers: &[],
+            route_pts: &pts_p, route_jumps: &jumps_p, stop: to_p, extracting: false,
+            parkour_on: true, sprint_on: true, aiming: false, hold_progress: false,
+            aligned_override: Some(true), vitals: None, combat_hint: CombatMovementHint::default(), tp,
+        });
+        let post_yaw = o_post.look_dir[0].atan2(o_post.look_dir[2]);
+        let want_yaw = (to_p[0] - post_pos[0]).atan2(to_p[2] - post_pos[2]);
+        assert!((post_yaw - want_yaw).abs() < 0.20, "after redirect_t must redirect onto landing ({:.2}), got {:.2}", want_yaw, post_yaw);
+    }
+
+    #[test]
+    fn failed_parkour_link_walks_back_to_takeoff_for_one_retry_then_bans_30s_and_reroutes() {
+        let lower = make_grid_mesh(0.0, 0.0, 8, 8, 0.0);
+        let upper = make_grid_mesh(0.0, 8.6, 8, 8, 4.5);
+        // Overhang slab at y=2.6 over z=5.5..8.6 so Takeoff Point is stepped back (<=5.0) and landing short at z=7.4 is deep under it.
+        let overhang = Geometry::from_tris(vec![
+            [[0.0, 2.6, 5.5], [8.0, 2.6, 5.5], [8.0, 2.6, 8.6]],
+            [[0.0, 2.6, 5.5], [8.0, 2.6, 8.6], [0.0, 2.6, 8.6]],
+        ]);
+        let nav = Nav::build_linked_geom(&[lower, upper], &[], Some(&overhang));
+        let start = [4.0, 0.0, 1.0];
+        let goal = [4.0, 4.5, 13.0];
+        let st = nav.locate(start).unwrap();
+        let et = nav.locate(goal).unwrap();
+        let srch = nav.search(st, start);
+        let (_, en) = nav.cost(&srch, et, goal).expect("balcony reachable from open-sky Takeoff Point");
+        let path = nav.path(&srch, en, goal);
+        let j = path.jumps.iter().position(|&x| x).expect("path must have Parkour Link");
+        let takeoff = path.pts[j];
+        let landing = path.pts[j + 1];
+        let tp = TuneParams::default();
+        let mut eng = WalkEngine::new();
+
+        // Attempt 1: Launch from Takeoff Point.
+        let o1 = eng.tick(&TickInput {
+            now_ms: 1000, player: takeoff, vel: [0.0, 0.0, 7.0], cam_forward: [0.0, 1.0],
+            grounded: true, nav: Some(&nav), geom: Some(&overhang), clearance: None, dynamic_obstacles: &[], interactive_barriers: &[],
+            route_pts: &path.pts, route_jumps: &path.jumps, stop: goal, extracting: false,
+            parkour_on: true, sprint_on: true, aiming: false, hold_progress: false,
+            aligned_override: Some(true), vitals: None, combat_hint: CombatMovementHint::default(), tp,
+        });
+        assert!(o1.do_bj, "attempt 1 must launch from Takeoff Point");
+
+        // Failure #1: Land short under the overhang (z = 7.4, > 1.5m past Takeoff Point, below landing).
+        let short_pos = [takeoff[0], 0.0, 7.4];
+        let o_fail1 = eng.tick(&TickInput {
+            now_ms: 1700, player: short_pos, vel: [0.0; 3], cam_forward: [0.0, 1.0],
+            grounded: true, nav: Some(&nav), geom: Some(&overhang), clearance: None, dynamic_obstacles: &[], interactive_barriers: &[],
+            route_pts: &path.pts, route_jumps: &path.jumps, stop: goal, extracting: false,
+            parkour_on: true, sprint_on: true, aiming: false, hold_progress: false,
+            aligned_override: Some(true), vitals: None, combat_hint: CombatMovementHint::default(), tp,
+        });
+        assert!(o_fail1.banned_link.is_none(), "first failure must NOT ban link yet");
+        assert!(!o_fail1.do_bj, "first failure must not relaunch from short position");
+        assert!(o_fail1.keys[2], "must walk back toward Takeoff Point (-Z => S key), keys={:?}", o_fail1.keys);
+
+        // Even after RETRY_STEP_BACK_MS (350ms) elapses, still at short_pos (>1.5m from takeoff under overhang):
+        // must keep walking back to Takeoff Point, NOT give up or launch.
+        let o_walkback = eng.tick(&TickInput {
+            now_ms: 2200, player: short_pos, vel: [0.0, 0.0, -4.0], cam_forward: [0.0, 1.0],
+            grounded: true, nav: Some(&nav), geom: Some(&overhang), clearance: None, dynamic_obstacles: &[], interactive_barriers: &[],
+            route_pts: &path.pts, route_jumps: &path.jumps, stop: goal, extracting: false,
+            parkour_on: true, sprint_on: true, aiming: false, hold_progress: false,
+            aligned_override: Some(true), vitals: None, combat_hint: CombatMovementHint::default(), tp,
+        });
+        assert!(!o_walkback.do_bj, "must not launch before returning to Takeoff Point");
+        assert!(o_walkback.keys[2], "must keep walking back to Takeoff Point after 350ms, keys={:?}", o_walkback.keys);
+
+        // Arrive back at Takeoff Point: fires 1 retry.
+        let o_retry = eng.tick(&TickInput {
+            now_ms: 2600, player: takeoff, vel: [0.0, 0.0, 6.0], cam_forward: [0.0, 1.0],
+            grounded: true, nav: Some(&nav), geom: Some(&overhang), clearance: None, dynamic_obstacles: &[], interactive_barriers: &[],
+            route_pts: &path.pts, route_jumps: &path.jumps, stop: goal, extracting: false,
+            parkour_on: true, sprint_on: true, aiming: false, hold_progress: false,
+            aligned_override: Some(true), vitals: None, combat_hint: CombatMovementHint::default(), tp,
+        });
+        assert!(o_retry.do_bj, "must fire 1 retry upon returning to Takeoff Point, action={}", o_retry.action);
+
+        // Failure #2: Land short again -> bans edge for 30s and requests A* reroute.
+        let o_fail2 = eng.tick(&TickInput {
+            now_ms: 3300, player: short_pos, vel: [0.0; 3], cam_forward: [0.0, 1.0],
+            grounded: true, nav: Some(&nav), geom: Some(&overhang), clearance: None, dynamic_obstacles: &[], interactive_barriers: &[],
+            route_pts: &path.pts, route_jumps: &path.jumps, stop: goal, extracting: false,
+            parkour_on: true, sprint_on: true, aiming: false, hold_progress: false,
+            aligned_override: Some(true), vitals: None, combat_hint: CombatMovementHint::default(), tp,
+        });
+        assert!(o_fail2.banned_link.is_some(), "second consecutive failure must ban link");
+        assert!(o_fail2.replan, "second consecutive failure must trigger A* reroute");
+        assert!(eng.is_link_banned(takeoff, landing, 10_000), "link must stay banned within 30s");
+        assert!(!eng.is_link_banned(takeoff, landing, 35_000), "link ban must expire after 30s");
     }
 }
