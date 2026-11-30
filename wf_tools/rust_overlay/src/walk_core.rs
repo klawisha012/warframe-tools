@@ -6,7 +6,6 @@ use crate::dev_proto::{TuneParams, WalkCounters};
 use crate::geometry::{Geometry, WorldClearance};
 use crate::nav::Nav;
 use crate::vitals::PlayerVitals;
-use serde::{Deserialize, Serialize};
 
 #[allow(unused_imports)]
 pub use wf_nav::{
@@ -15,41 +14,9 @@ pub use wf_nav::{
 };
 use wf_nav::off_mesh::{sample_ballistic_arc, validate_parkour_link, BallisticPlan, ParkourManeuver};
 use wf_nav::physics::PhysicsModel;
-
-/// Интерактивная преграда/воздействие на маршруте (`Interactive Barrier`): разрушаемая решётка (`Hatch`),
-/// консоль `[X]` или силовой поток/ловушка (водопад, струя, вентилятор, лазер, лёд, батут).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum InteractiveBarrierKind {
-    DestructibleGrate,
-    ConsoleX,
-    ForceHazard,
-}
-
-#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
-pub struct InteractiveBarrier {
-    pub pos: [f32; 3],
-    pub kind: InteractiveBarrierKind,
-}
-
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct ManeuverCandidate {
-    pub name: String,
-    pub feasible: bool,
-    pub reject_reason: String,
-    /// Оценка скорости прогресса по маршруту (`Δs / Δt`, м/с).
-    pub progress_rate: f32,
-    pub chosen: bool,
-}
-
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct ArcProbe {
-    pub kind: String,
-    pub points: Vec<[f32; 3]>,
-    pub clear: bool,
-    pub hit_pos: Option<[f32; 3]>,
-}
+pub use wf_nav::telemetry::{
+    ArcProbe, InteractiveBarrier, InteractiveBarrierKind, ManeuverCandidate,
+};
 
 pub const SECTOR: f32 = 0.383;
 pub const AT_JUMP: f32 = 1.2;

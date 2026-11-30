@@ -11,7 +11,10 @@ pub mod navmesh;
 pub mod off_mesh;
 pub mod physics;
 pub mod physx;
+pub mod telemetry;
 pub mod theta_star;
+
+pub use telemetry::{ArcProbe, InteractiveBarrier, InteractiveBarrierKind, ManeuverCandidate};
 
 use serde::{Deserialize, Serialize};
 

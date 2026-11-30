@@ -4,8 +4,7 @@
 
 use crate::geometry::DynamicObstacle;
 use crate::scene::SceneDump;
-use crate::walk_core::InteractiveBarrier;
-pub use crate::walk_core::{ArcProbe, ManeuverCandidate};
+pub use wf_nav::telemetry::{ArcProbe, InteractiveBarrier, ManeuverCandidate};
 use serde::{Deserialize, Serialize};
 use std::fs::{self, File, OpenOptions};
 use std::io::{BufWriter, Read, Write};

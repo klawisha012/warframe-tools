@@ -10,7 +10,7 @@ use crate::replay::{
 };
 use crate::replay_2d::deviation_color;
 use crate::scene::SceneDump;
-use crate::walk_core::{InteractiveBarrier, InteractiveBarrierKind};
+use wf_nav::telemetry::{InteractiveBarrier, InteractiveBarrierKind};
 use eframe::egui::{self, Align2, Color32, FontId, Key, PointerButton, Pos2, Rect, Sense, Stroke, StrokeKind, Vec2};
 use eframe::glow::{self, HasContext};
 use std::sync::{Arc, Mutex};

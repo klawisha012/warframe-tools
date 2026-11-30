@@ -6,7 +6,7 @@
 use crate::dev_proto::TraceSample;
 use crate::geometry::{DynamicObstacle, GeometrySnap};
 use crate::nav::NavSnap;
-use crate::walk_core::InteractiveBarrier;
+use wf_nav::telemetry::InteractiveBarrier;
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 
