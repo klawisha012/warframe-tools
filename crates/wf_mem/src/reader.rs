@@ -25,6 +25,269 @@ const CAMERA_VTABLE_RVA: u64 = 0x20B8E28;
 const MAX_BYTES: u32 = 64 * 1024 * 1024;
 const TICK: Duration = Duration::from_millis(50);
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RuntimeRvas {
+    pub context_handle: u64,
+    pub context_vtable: u64,
+    pub region_vtable: u64,
+    pub intern_table: u64,
+    pub entity_type: u64,
+    pub camera_vtable: u64,
+}
+
+impl RuntimeRvas {
+    pub const fn static_known() -> Self {
+        Self {
+            context_handle: CONTEXT_HANDLE_RVA,
+            context_vtable: CONTEXT_VTABLE_RVA,
+            region_vtable: REGION_VTABLE_RVA,
+            intern_table: INTERN_TABLE_RVA,
+            entity_type: ENTITY_TYPE_RVA,
+            camera_vtable: CAMERA_VTABLE_RVA,
+        }
+    }
+}
+
+pub fn scan_pattern(buf: &[u8], pattern: &str) -> Option<usize> {
+    let mut spec: Vec<Option<u8>> = Vec::new();
+    for tok in pattern.split_whitespace() {
+        if tok == "?" || tok == "??" {
+            spec.push(None);
+        } else {
+            spec.push(Some(u8::from_str_radix(tok, 16).ok()?));
+        }
+    }
+    if spec.is_empty() || spec.len() > buf.len() {
+        return None;
+    }
+    let (mut best_off, mut best_len, mut cur_off, mut cur_len) = (0usize, 0usize, 0usize, 0usize);
+    for (i, b) in spec.iter().enumerate() {
+        if b.is_some() {
+            if cur_len == 0 {
+                cur_off = i;
+            }
+            cur_len += 1;
+            if cur_len > best_len {
+                best_off = cur_off;
+                best_len = cur_len;
+            }
+        } else {
+            cur_len = 0;
+        }
+    }
+    if best_len == 0 {
+        return Some(0);
+    }
+    let anchor: Vec<u8> = spec[best_off..best_off + best_len]
+        .iter()
+        .map(|b| b.unwrap())
+        .collect();
+    let limit = buf.len() - spec.len();
+    let mut pos = best_off;
+    while pos + best_len <= buf.len() {
+        let rel = buf[pos..].windows(best_len).position(|w| w == anchor.as_slice())?;
+        let hit = pos + rel;
+        let cand = hit - best_off;
+        if cand > limit {
+            return None;
+        }
+        if spec
+            .iter()
+            .enumerate()
+            .all(|(i, expected)| expected.is_none_or(|b| buf[cand + i] == b))
+        {
+            return Some(cand);
+        }
+        pos = hit + 1;
+    }
+    None
+}
+
+pub fn resolve_rip_rva(
+    buf: &[u8],
+    match_offset: usize,
+    disp_offset: usize,
+    insn_len: usize,
+    section_rva: u64,
+) -> Option<u64> {
+    if insn_len == 0
+        || match_offset.checked_add(disp_offset)?.checked_add(4)? > buf.len()
+        || match_offset.checked_add(insn_len)? > buf.len()
+    {
+        return None;
+    }
+    let d_off = match_offset + disp_offset;
+    let disp = i32::from_le_bytes(buf[d_off..d_off + 4].try_into().ok()?);
+    let next_rip = section_rva.checked_add((match_offset + insn_len) as u64)?;
+    let target = next_rip.checked_add_signed(disp as i64)?;
+    (target > 0 && target <= 0xFFFF_FFFF).then_some(target)
+}
+
+const TEXT_SIGNATURES: &[(&[(&str, usize, usize)], fn(&mut RuntimeRvas, u64))] = &[
+    (
+        &[
+            ("48 8B 05 ? ? ? ? 48 85 C0 74 ? 48 8B 08 48 8B 81 90 00 00 00", 3, 7),
+            ("48 8B 0D ? ? ? ? 48 85 C9 74 ? 48 8B 09 48 8B 81 90 00 00 00", 3, 7),
+        ],
+        |r, v| r.context_handle = v,
+    ),
+    (
+        &[
+            ("48 8D 05 ? ? ? ? 48 89 01 48 89 ? 90 00 00 00", 3, 7),
+            ("48 8D 0D ? ? ? ? 48 39 08 75 ? 48 8B 80 90 00 00 00", 3, 7),
+        ],
+        |r, v| r.context_vtable = v,
+    ),
+    (
+        &[
+            ("48 8D 05 ? ? ? ? 48 89 01 48 89 ? 00 02 00 00", 3, 7),
+            ("48 8D 0D ? ? ? ? 48 39 08 75 ? 48 8B 80 00 02 00 00", 3, 7),
+        ],
+        |r, v| r.region_vtable = v,
+    ),
+    (
+        &[
+            ("48 8B 05 ? ? ? ? 8B 49 2C 0F B7 D1 48 C1 E2 04", 3, 7),
+            ("8B 41 2C 48 8B 05 ? ? ? ? 0F B7 D0 48 C1 E2 04", 6, 10),
+        ],
+        |r, v| r.intern_table = v,
+    ),
+    (
+        &[
+            ("48 8D 0D ? ? ? ? 48 3B D1 74 ? 48 8B 52 18", 3, 7),
+            ("48 8D 05 ? ? ? ? 48 3B D0 74 ? 48 8B 52 18", 3, 7),
+        ],
+        |r, v| r.entity_type = v,
+    ),
+    (
+        &[
+            ("48 8D 05 ? ? ? ? 48 89 01 0F 28 ? F0 04 00 00", 3, 7),
+            ("48 8D 0D ? ? ? ? 48 8B 80 08 03 00 00 48 8B 00 48 39 08", 3, 7),
+        ],
+        |r, v| r.camera_vtable = v,
+    ),
+];
+
+pub fn resolve_rvas_from_text(text: &[u8], text_rva: u64) -> (RuntimeRvas, usize) {
+    resolve_rvas_with_mask(text, text_rva).0
+}
+
+fn resolve_rvas_with_mask(text: &[u8], text_rva: u64) -> ((RuntimeRvas, usize), u8) {
+    let mut rvas = RuntimeRvas::static_known();
+    let mut matched = 0usize;
+    let mut mask = 0u8;
+    for (idx, &(rules, setter)) in TEXT_SIGNATURES.iter().enumerate() {
+        for &(pat, disp_off, insn_len) in rules {
+            if let Some(hit) = scan_pattern(text, pat) {
+                if let Some(rva) = resolve_rip_rva(text, hit, disp_off, insn_len, text_rva) {
+                    setter(&mut rvas, rva);
+                    matched += 1;
+                    mask |= 1u8 << idx;
+                    break;
+                }
+            }
+        }
+    }
+    ((rvas, matched), mask)
+}
+
+fn find_pe_section(pe_header: &[u8], section_name: &[u8]) -> Option<(u64, usize, usize, usize)> {
+    if pe_header.len() < 0x100 || &pe_header[0..2] != b"MZ" {
+        return None;
+    }
+    let e_lfanew = u32::from_le_bytes(pe_header[0x3C..0x40].try_into().ok()?) as usize;
+    if e_lfanew + 24 > pe_header.len() || &pe_header[e_lfanew..e_lfanew + 4] != b"PE\0\0" {
+        return None;
+    }
+    let num_sections = u16::from_le_bytes(pe_header[e_lfanew + 6..e_lfanew + 8].try_into().ok()?) as usize;
+    let opt_size = u16::from_le_bytes(pe_header[e_lfanew + 20..e_lfanew + 22].try_into().ok()?) as usize;
+    let sec_table = e_lfanew + 24 + opt_size;
+    if sec_table + num_sections * 40 > pe_header.len() {
+        return None;
+    }
+    for i in 0..num_sections {
+        let off = sec_table + i * 40;
+        let name_raw = &pe_header[off..off + 8];
+        let len = name_raw.iter().position(|&b| b == 0).unwrap_or(8);
+        if &name_raw[..len] == section_name {
+            let vsize = u32::from_le_bytes(pe_header[off + 8..off + 12].try_into().ok()?) as usize;
+            let va = u32::from_le_bytes(pe_header[off + 12..off + 16].try_into().ok()?) as u64;
+            let raw_size = u32::from_le_bytes(pe_header[off + 16..off + 20].try_into().ok()?) as usize;
+            let raw_ptr = u32::from_le_bytes(pe_header[off + 20..off + 24].try_into().ok()?) as usize;
+            return Some((va, vsize, raw_ptr, raw_size));
+        }
+    }
+    None
+}
+
+pub fn resolve_rvas_from_pe_bytes(pe_bytes: &[u8]) -> (RuntimeRvas, usize) {
+    let Some((va, vsize, raw_ptr, raw_size)) = find_pe_section(pe_bytes, b".text") else {
+        return (RuntimeRvas::static_known(), 0);
+    };
+    let span = raw_size.max(vsize).min(pe_bytes.len().saturating_sub(raw_ptr));
+    if raw_ptr >= pe_bytes.len() || span == 0 {
+        return (RuntimeRvas::static_known(), 0);
+    }
+    resolve_rvas_from_text(&pe_bytes[raw_ptr..raw_ptr + span], va)
+}
+
+fn refine_vtables_from_memory<M: crate::geometry::Memory>(
+    mem: &M,
+    base: u64,
+    module_size: u64,
+    rvas: &mut RuntimeRvas,
+    matched_mask: u8,
+) {
+    let read_q = |addr: u64| -> Option<u64> {
+        if addr == 0 {
+            return None;
+        }
+        let mut b = [0u8; 8];
+        mem.read(addr, &mut b).then(|| u64::from_le_bytes(b))
+    };
+    let in_mod = |vt: u64| vt > base && vt < base.saturating_add(module_size);
+
+    let Some(ctx_cell) = read_q(base.wrapping_add(rvas.context_handle)).filter(|&c| c != 0) else {
+        return;
+    };
+    let Some(ctx) = read_q(ctx_cell).filter(|&p| p != 0) else {
+        return;
+    };
+    if read_q(ctx.wrapping_add(0x10)) != Some(ctx_cell) {
+        return;
+    }
+    if matched_mask & (1 << 1) == 0 {
+        if let Some(vt) = read_q(ctx).filter(|&vt| in_mod(vt)) {
+            rvas.context_vtable = vt - base;
+        }
+    }
+    let Some(reg_cell) = read_q(ctx.wrapping_add(0x90)).filter(|&c| c != 0) else {
+        return;
+    };
+    let Some(reg) = read_q(reg_cell).filter(|&p| p != 0) else {
+        return;
+    };
+    if read_q(reg.wrapping_add(0x10)) != Some(reg_cell) {
+        return;
+    }
+    if matched_mask & (1 << 2) == 0 {
+        if let Some(vt) = read_q(reg).filter(|&vt| in_mod(vt)) {
+            rvas.region_vtable = vt - base;
+        }
+    }
+    if matched_mask & (1 << 5) == 0 {
+        if let Some(cam_cell) = read_q(reg.wrapping_add(0x308)).filter(|&c| c != 0) {
+            if let Some(cam) = read_q(cam_cell).filter(|&p| p != 0) {
+                if read_q(cam.wrapping_add(0x10)) == Some(cam_cell) {
+                    if let Some(vt) = read_q(cam).filter(|&vt| in_mod(vt)) {
+                        rvas.camera_vtable = vt - base;
+                    }
+                }
+            }
+        }
+    }
+}
+
 #[repr(C)]
 struct ModuleEntry {
     size: u32, module_id: u32, pid: u32, glbl: u32, proc_cnt: u32, base: usize, base_size: u32, module: isize,
@@ -91,7 +354,7 @@ impl Process {
         Ok([f32_at(&b, 0), f32_at(&b, 4), f32_at(&b, 8)])
     }
 
-    fn verify_build(&self) -> R<()> {
+    fn exe_sha256_and_path(&self) -> R<(String, String)> {
         let mut buf = vec![0u16; 32768];
         let mut len = buf.len() as u32;
         if unsafe { QueryFullProcessImageNameW(self.0, 0, buf.as_mut_ptr(), &mut len) } == 0 {
@@ -102,12 +365,59 @@ impl Process {
         let mut hasher = Sha256::new();
         std::io::copy(&mut file, &mut hasher).map_err(|e| format!("Ошибка чтения {path}: {e}"))?;
         let digest: String = hasher.finalize().iter().map(|b| format!("{b:02x}")).collect();
+        Ok((digest, path))
+    }
+
+    fn resolve_runtime_rvas(&self, pid: u32) -> R<(u64, RuntimeRvas)> {
+        let (base, mod_size) = self.module_info(pid, "Warframe.x64.exe")?;
+        let (digest, _path) = self.exe_sha256_and_path()?;
+        if digest == EXPECTED_SHA256 {
+            return Ok((base, RuntimeRvas::static_known()));
+        }
+        // Hotfix fallback: read-only PE `.text` signature scan + self-referential vtable cross-ref.
+        let mut hdr = [0u8; 0x1000];
+        let ((mut rvas, matched), mask) = if self.read_into(base, &mut hdr).is_ok() {
+            if let Some((va, vsize, _, raw_size)) = find_pe_section(&hdr, b".text") {
+                let len = vsize.max(raw_size).min(128 * 1024 * 1024);
+                let mut text = vec![0u8; len];
+                let mut off = 0usize;
+                while off < len {
+                    let chunk = (len - off).min(1024 * 1024);
+                    if self.read_into(base + va + off as u64, &mut text[off..off + chunk]).is_err() {
+                        text.truncate(off);
+                        break;
+                    }
+                    off += chunk;
+                }
+                resolve_rvas_with_mask(&text, va)
+            } else {
+                ((RuntimeRvas::static_known(), 0), 0)
+            }
+        } else {
+            ((RuntimeRvas::static_known(), 0), 0)
+        };
+        refine_vtables_from_memory(self, base, mod_size, &mut rvas, mask);
+        match resolve_with(self, base, &rvas) {
+            Ok(_) => Ok((base, rvas)),
+            Err(err) => Err(format!(
+                "Обновлённая сборка игры ({}): сигнатуры .text нашли {matched}/6 RVA; {err}",
+                &digest[..12.min(digest.len())]
+            )),
+        }
+    }
+
+    #[cfg(test)]
+    fn verify_build(&self) -> R<()> {
+        let (digest, _) = self.exe_sha256_and_path()?;
         if digest == EXPECTED_SHA256 { Ok(()) } else { Err(format!("Неподдерживаемая сборка игры: {digest}")) }
     }
 
+    #[cfg(test)]
     fn module_base(&self, pid: u32) -> R<u64> { self.module(pid, "Warframe.x64.exe") }
 
-    fn module(&self, pid: u32, name: &str) -> R<u64> {
+    fn module(&self, pid: u32, name: &str) -> R<u64> { self.module_info(pid, name).map(|(b, _)| b) }
+
+    fn module_info(&self, pid: u32, name: &str) -> R<(u64, u64)> {
         unsafe {
             let snap = CreateToolhelp32Snapshot(0x08 | 0x10, pid);
             if snap == -1 { return Err("Не удалось получить список модулей".into()); }
@@ -118,7 +428,7 @@ impl Process {
             while ok != 0 {
                 let len = entry.name.iter().position(|&c| c == 0).unwrap_or(entry.name.len());
                 if String::from_utf16_lossy(&entry.name[..len]).eq_ignore_ascii_case(name) {
-                    found = Some(entry.base as u64);
+                    found = Some((entry.base as u64, entry.base_size as u64));
                     break;
                 }
                 ok = Module32NextW(snap, &mut entry);
@@ -164,7 +474,15 @@ fn game_window(pid: Option<u32>) -> R<(isize, u32)> {
 
 // ---------- снимок реестра ----------
 
-struct TypeInfo { names: Vec<String>, is_entity: bool, categories: Vec<String>, is_level: bool, link: Option<LinkKind>, service: bool }
+struct TypeInfo {
+    names: Vec<String>,
+    is_entity: bool,
+    categories: Vec<String>,
+    is_level: bool,
+    link: Option<LinkKind>,
+    service: bool,
+    capability_relevant: bool,
+}
 
 /// Базовые классы декораций, являющихся игровыми объектами (контейнеры, коллекционки, бочки, мины, цели).
 /// Остальные `Decoration` без игровой категории (интерьер корабля/Додзё, мебель, кастомизация, пропы) — служебные.
@@ -256,12 +574,12 @@ fn categories(name: &str, h: &[String]) -> Vec<String> {
     c.into_iter().map(String::from).collect()
 }
 
-fn resolve(p: &Process, base: u64) -> R<(u64, u64, u64)> {
-    let cell = p.q(base + CONTEXT_HANDLE_RVA)?;
+fn resolve_with(p: &Process, base: u64, rvas: &RuntimeRvas) -> R<(u64, u64, u64)> {
+    let cell = p.q(base + rvas.context_handle)?;
     let context = p.q(cell)?;
-    if p.q(context)? != base + CONTEXT_VTABLE_RVA { return Err("current context is unavailable or has an unexpected vtable".into()); }
+    if p.q(context)? != base + rvas.context_vtable { return Err("current context is unavailable or has an unexpected vtable".into()); }
     let region = p.q(p.q(context + 0x90)?)?;
-    if p.q(region)? != base + REGION_VTABLE_RVA { return Err("RegionMgr is unavailable or has an unexpected vtable".into()); }
+    if p.q(region)? != base + rvas.region_vtable { return Err("RegionMgr is unavailable or has an unexpected vtable".into()); }
     Ok((cell, context, region))
 }
 
@@ -274,12 +592,12 @@ fn header(p: &Process, region: u64) -> R<(u64, u32)> {
     Ok((pointer, len))
 }
 
-fn type_info(p: &Process, base: u64, table: u64, descriptor: u64) -> R<TypeInfo> {
+fn type_info_with(p: &Process, base: u64, rvas: &RuntimeRvas, table: u64, descriptor: u64) -> R<TypeInfo> {
     let (mut names, mut seen, mut current, mut is_entity) = (Vec::new(), Vec::new(), descriptor, false);
     while current != 0 {
         if seen.contains(&current) || seen.len() >= 64 { return Err("invalid type inheritance chain".into()); }
         seen.push(current);
-        if current == base + ENTITY_TYPE_RVA { is_entity = true; }
+        if current == base + rvas.entity_type { is_entity = true; }
         let mut d = [0u8; 0x30];
         p.read_into(current, &mut d)?;
         let parent = u64_at(&d, 0x18);
@@ -306,21 +624,27 @@ fn type_info(p: &Process, base: u64, table: u64, descriptor: u64) -> R<TypeInfo>
         _ => None,
     };
     let service = service(&names, &categories);
-    Ok(TypeInfo { names, is_entity, categories, is_level, link, service })
+    let capability_relevant = crate::capability_reader::is_capability_or_marker_class(&names);
+    Ok(TypeInfo { names, is_entity, categories, is_level, link, service, capability_relevant })
 }
 
 struct Obj { address: u64, handle: u64, info: Arc<TypeInfo>, id: i32, position: Option<[f32; 3]> }
 struct Capture { objects: Vec<Obj>, errors: usize, stable: bool }
 enum Item { Skip, Err, Obj(Obj) }
 
+#[cfg(test)]
+fn capture(p: &Process, base: u64, cache: &mut HashMap<u64, Arc<TypeInfo>>, camera: u64) -> R<Capture> {
+    capture_with(p, base, &RuntimeRvas::static_known(), cache, camera)
+}
+
 /// Снимок реестра. Проход 1 (параллельно): ячейка → объект → заголовок. Типы разрешаются по уникальным
 /// дескрипторам. Проход 2 (параллельно): позиция только у нужных объектов (камера, аватар, интерактивные).
-fn capture(p: &Process, base: u64, cache: &mut HashMap<u64, Arc<TypeInfo>>, camera: u64) -> R<Capture> {
-    let root = resolve(p, base)?;
+fn capture_with(p: &Process, base: u64, rvas: &RuntimeRvas, cache: &mut HashMap<u64, Arc<TypeInfo>>, camera: u64) -> R<Capture> {
+    let root = resolve_with(p, base, rvas)?;
     let region = root.2;
     let (pointer, len) = header(p, region)?;
     let slots = if len > 0 { p.bytes(pointer, len as usize)? } else { Vec::new() };
-    let table = p.q(base + INTERN_TABLE_RVA)?;
+    let table = p.q(base + rvas.intern_table)?;
 
     let first: Vec<R<Option<(u64, u64, u64, i32)>>> = slots.par_chunks_exact(8).map(|c| {
         let cell = u64_at(c, 0);
@@ -335,14 +659,14 @@ fn capture(p: &Process, base: u64, cache: &mut HashMap<u64, Arc<TypeInfo>>, came
     let descriptors: HashSet<u64> = first.iter().flatten().flatten().map(|t| t.2).collect();
     for d in descriptors {
         if !cache.contains_key(&d) {
-            if let Ok(info) = type_info(p, base, table, d) { cache.insert(d, Arc::new(info)); }
+            if let Ok(info) = type_info_with(p, base, rvas, table, d) { cache.insert(d, Arc::new(info)); }
         }
     }
     let cache = &*cache;
     let items: Vec<Item> = first.par_iter().map(|r| {
         let Ok(Some((cell, obj, desc, id))) = r else { return if r.is_err() { Item::Err } else { Item::Skip } };
         let Some(info) = cache.get(desc) else { return Item::Err };
-        if *obj != camera && !info.is_entity && info.categories.is_empty() && !info.is_level && info.link.is_none() { return Item::Skip; }
+        if *obj != camera && !info.is_entity && info.categories.is_empty() && !info.is_level && info.link.is_none() && !info.capability_relevant { return Item::Skip; }
         let read = || -> R<Option<[f32; 3]>> {
             if p.q(*cell)? != *obj { return Err("object handle changed during capture".into()); }
             let position = if info.is_entity { Some(p.pos(*obj + 0x70)?).filter(|v| finite(v)) } else { None };
@@ -358,7 +682,7 @@ fn capture(p: &Process, base: u64, cache: &mut HashMap<u64, Arc<TypeInfo>>, came
     let (mut objects, mut errors) = (Vec::new(), 0);
     for item in items { match item { Item::Obj(o) => objects.push(o), Item::Err => errors += 1, Item::Skip => {} } }
 
-    let stable = root == resolve(p, base)? && (pointer, len) == header(p, region)?
+    let stable = root == resolve_with(p, base, rvas)? && (pointer, len) == header(p, region)?
         && slots == if len > 0 { p.bytes(pointer, len as usize)? } else { Vec::new() };
     Ok(Capture { objects, errors, stable })
 }
@@ -370,6 +694,7 @@ struct Frame {
     camera: u64, camera_handle: u64, player: u64, player_handle: u64,
     in_operator: bool,
     avatars: Vec<(u64, u64, bool)>, // все TennoAvatar (адрес, handle, is_operator) для 20 Гц переключения Варфрейм/Оператор
+    suit_hierarchy: Vec<String>,
     objects: Vec<Entry>, catalog: Arc<Vec<Object>>, names: Arc<HashMap<String, Name>>, captured: Instant, partial: bool,
     levels: Vec<(u64, u64)>, // (адрес, дескриптор) LevelInfo: у каждого свой навмеш
     links: Vec<(u64, u64, LinkKind)>, // сущности-связи уровня: мосты, двери, люки, прыжки
@@ -406,11 +731,46 @@ fn snapshot_names(entries: &[Entry]) -> HashMap<String, Name> {
     }).collect()
 }
 
+#[cfg(test)]
 fn build_frame(p: &Process, base: u64, cache: &mut HashMap<u64, Arc<TypeInfo>>) -> R<Frame> {
-    let region = resolve(p, base)?.2;
+    build_frame_with(p, base, &RuntimeRvas::static_known(), cache)
+}
+
+fn read_player_suit_hierarchy(
+    p: &Process,
+    base: u64,
+    rvas: &RuntimeRvas,
+    avatar: u64,
+    cache: &mut HashMap<u64, Arc<TypeInfo>>,
+) -> Vec<String> {
+    let Ok(ic) = p.q(avatar + 0x8E8).and_then(|h| p.q(h)) else {
+        return Vec::new();
+    };
+    let Ok(suit) = p.q(ic + 0xD00).and_then(|h| p.q(h)) else {
+        return Vec::new();
+    };
+    let Ok(desc) = p.q(suit + 0x08) else {
+        return Vec::new();
+    };
+    if let Some(info) = cache.get(&desc) {
+        return info.names.clone();
+    }
+    let Ok(table) = p.q(base + rvas.intern_table) else {
+        return Vec::new();
+    };
+    if let Ok(info) = type_info_with(p, base, rvas, table, desc) {
+        let names = info.names.clone();
+        cache.insert(desc, Arc::new(info));
+        return names;
+    }
+    Vec::new()
+}
+
+fn build_frame_with(p: &Process, base: u64, rvas: &RuntimeRvas, cache: &mut HashMap<u64, Arc<TypeInfo>>) -> R<Frame> {
+    let region = resolve_with(p, base, rvas)?.2;
     let camera = p.q(p.q(region + 0x308)?)?;
-    if p.q(camera)? != base + CAMERA_VTABLE_RVA { return Err("Camera vtable does not match".into()); }
-    let cap = capture(p, base, cache, camera)?;
+    if p.q(camera)? != base + rvas.camera_vtable { return Err("Camera vtable does not match".into()); }
+    let cap = capture_with(p, base, rvas, cache, camera)?;
     let cameras: Vec<&Obj> = cap.objects.iter().filter(|o| o.address == camera).collect();
     let camera_pos = match cameras.as_slice() {
         [c] if c.position.is_some() => c.position.unwrap(),
@@ -420,6 +780,25 @@ fn build_frame(p: &Process, base: u64, cache: &mut HashMap<u64, Arc<TypeInfo>>) 
     let player = cap.objects.iter()
         .filter(|o| o.id >= 0 && o.position.is_some() && o.info.names.iter().any(|n| n == "TennoAvatar"))
         .min_by(|a, b| dist(a).total_cmp(&dist(b))).ok_or("No active TennoAvatar")?;
+    let is_op = |o: &Obj| o.info.names.iter().any(|n| n.contains("Operator") || n.contains("Drifter"));
+    let in_operator = is_op(player);
+    let warframe_addr = if in_operator {
+        cap.objects.iter()
+            .filter(|o| o.id >= 0 && o.position.is_some() && o.info.names.iter().any(|n| n == "TennoAvatar") && !is_op(o))
+            .min_by(|a, b| dist(a).total_cmp(&dist(b)))
+            .map_or(player.address, |o| o.address)
+    } else {
+        player.address
+    };
+    let mut suit_hierarchy = read_player_suit_hierarchy(p, base, rvas, warframe_addr, cache);
+    if suit_hierarchy.is_empty() {
+        if let Some(owned_suit) = cap.objects.iter().find(|o| {
+            o.info.names.iter().any(|n| n == "PowerSuit")
+                && p.q(o.address + 0xF8).and_then(|h| p.q(h)).ok() == Some(warframe_addr)
+        }) {
+            suit_hierarchy = owned_suit.info.names.clone();
+        }
+    }
     // Все сущности с позицией: GUI фильтрует служебные по галочке, а быстрый цикл читает только выбранное и категории.
     let positioned = |o: &&Obj| o.position.is_some();
     let objects: Vec<Entry> = cap.objects.iter().filter(positioned)
@@ -431,14 +810,12 @@ fn build_frame(p: &Process, base: u64, cache: &mut HashMap<u64, Arc<TypeInfo>>) 
         rarity: rarity(&o.info.names[0]), head: None, service: o.info.service })).collect();
     let levels = cap.objects.iter().filter(|o| o.info.is_level).map(|o| (o.address, o.handle)).collect();
     let links = cap.objects.iter().filter_map(|o| o.info.link.map(|k| (o.address, o.handle, k))).collect();
-    let is_op = |o: &Obj| o.info.names.iter().any(|n| n.contains("Operator") || n.contains("Drifter"));
-    let in_operator = is_op(player);
     let avatars = cap.objects.iter()
         .filter(|o| o.id >= 0 && o.position.is_some() && o.info.names.iter().any(|n| n == "TennoAvatar"))
         .map(|o| (o.address, o.handle, is_op(o)))
         .collect();
     Ok(Frame { camera, camera_handle: cameras[0].handle, player: player.address, player_handle: player.handle,
-               in_operator, avatars,
+               in_operator, avatars, suit_hierarchy,
                names: Arc::new(snapshot_names(&objects)), objects, catalog: Arc::new(catalog), captured: Instant::now(),
                partial: cap.errors > 0 || !cap.stable, levels, links })
 }
@@ -657,12 +1034,12 @@ fn refresh_geometry(p: &Process, physx: u64, watch: &mut crate::geometry::Static
     }
 }
 
-fn watch(p: &Process, pid: u32, base: u64, registry: &RwLock<Registry>, stop: &AtomicBool) {
+fn watch(p: &Process, pid: u32, base: u64, rvas: &RuntimeRvas, registry: &RwLock<Registry>, stop: &AtomicBool) {
     let mut cache = HashMap::new();
     let mut nav_key = Vec::new();
     let (mut physx, mut geom_watch, mut meshes) = (None, crate::geometry::StaticWatch::default(), HashMap::new());
     while !stop.load(Ordering::Relaxed) {
-        let result = build_frame(p, base, &mut cache);
+        let result = build_frame_with(p, base, rvas, &mut cache);
         let mut found = None;
         let mut r = registry.write().unwrap();
         match result {
@@ -859,6 +1236,41 @@ fn tick(p: &Process, hwnd: isize, pid: u32, registry: &RwLock<Registry>) -> R<Sn
                       categories: e.info.categories.clone(), projected: project(&matrix, &pos),
                       distance, rarity: rarity(&e.info.names[0]), head, service: e.info.service })
     }).collect();
+    let cap_objects: Vec<Object> = frame.objects.par_iter()
+        .filter(|e| e.info.capability_relevant)
+        .filter_map(|e| {
+            if p.q(e.handle).ok()? != e.address { return None; }
+            if e.info.categories.iter().any(|c| c == "objectives" || c == "extraction_unlocked") {
+                let mut flags = [0u8; 4];
+                p.read_into(e.address + 0x24, &mut flags).ok()?;
+                if u32::from_le_bytes(flags) & ACTIVE_FLAG == 0 { return None; }
+            }
+            let pos = p.pos(e.address + 0x70).ok()?;
+            if !finite(&pos) { return None; }
+            let distance = (0..3).map(|i| (pos[i] - player[i]).powi(2)).sum::<f32>().sqrt();
+            Some(Object {
+                pos,
+                kind: e.info.names[0].clone(),
+                hierarchy: e.info.names.clone(),
+                categories: e.info.categories.clone(),
+                projected: None,
+                distance,
+                rarity: rarity(&e.info.names[0]),
+                head: None,
+                service: e.info.service,
+            })
+        })
+        .collect();
+    let energy = crate::LIVE_VITALS.read().unwrap().energy.unwrap_or(150.0);
+    let live_cap = crate::capability_reader::sense_capabilities_with_suit(
+        &cap_objects,
+        &frame.suit_hierarchy,
+        player,
+        in_operator,
+        energy,
+    );
+    let live_markers = crate::capability_reader::sense_interactive_markers(&cap_objects, player);
+    crate::capability_reader::publish_live_capabilities(live_cap, live_markers);
     Ok(Snapshot { pid, rect: [origin.x, origin.y, rect.right, rect.bottom], objects: Arc::new(objects),
                   catalog: frame.catalog.clone(), names: frame.names.clone(), partial: frame.partial || watch_error.is_some(),
                   hidden: unsafe { IsIconic(hwnd) != 0 }, updated: Instant::now(),
@@ -949,16 +1361,13 @@ pub fn start(shared: Arc<RwLock<Shared>>, pid: Option<u32>) {
     std::thread::spawn(move || loop {
         let attached = game_window(pid).and_then(|(hwnd, pid)| {
             let process = Process::open(pid)?;
-            process.verify_build()?;
-            let base = process.module_base(pid)?;
-            Ok((hwnd, pid, process, base))
+            let (base, rvas) = process.resolve_runtime_rvas(pid)?;
+            Ok((hwnd, pid, process, base, rvas))
         });
-        let (hwnd, pid, process, base) = match attached {
+        let (hwnd, pid, process, base, rvas) = match attached {
             Ok(a) => a,
             Err(e) => {
-                let fatal = e.starts_with("Неподдерживаемая");
                 publish(&shared, Err(e));
-                if fatal { return; }
                 std::thread::sleep(Duration::from_secs(1));
                 continue;
             }
@@ -966,7 +1375,7 @@ pub fn start(shared: Arc<RwLock<Shared>>, pid: Option<u32>) {
         let registry = RwLock::new(Registry::default());
         let stop = AtomicBool::new(false);
         std::thread::scope(|s| {
-            s.spawn(|| watch(&process, pid, base, &registry, &stop));
+            s.spawn(|| watch(&process, pid, base, &rvas, &registry, &stop));
             // Быстрый поток: матрица камеры (64 байта) и позиция игрока (12 байт), ~500–1000 Гц.
             s.spawn(|| {
                 let mut fill = EyeFill::default();
@@ -994,6 +1403,9 @@ pub fn start(shared: Arc<RwLock<Shared>>, pid: Option<u32>) {
                     // Stage 3A: подтверждённые цепочки (HP, щит, энергия, reserve_ammo); экспериментальные
                     // поля (ammo_in_clip, channel slot, TennoAvatar+0x518) выключены до живой проверки.
                     let (v, w) = crate::vitals::read_vitals_and_weapon(&process, base, snap.avatar, None, false);
+                    if let Some(energy) = v.energy {
+                        crate::capability_reader::update_live_frame_energy(energy);
+                    }
                     *crate::LIVE_VITALS.write().unwrap() = v;
                     *crate::LIVE_WEAPON.write().unwrap() = w;
                 }
@@ -1089,6 +1501,106 @@ mod tests {
         let mark = h(&["CaptureTargetObjectiveMarker", "AttackMarkerInfo", "ObjectiveMarkerInfo", "MarkerInfo", "BaseMarkerInfo", "Entity"]);
         assert_eq!(categories(&mark[0], &mark), ["objectives"]);
         assert!(service(&mark, &categories(&mark[0], &mark)));
+    }
+
+    #[test]
+    fn resolves_shifted_rip_relative_signatures_in_text_section() {
+        let shift = 0x1480u64;
+        let text_rva = 0x1000u64;
+        let mut text = vec![0x90u8; 0x6000];
+        let mut cur = 0x1480usize;
+
+        let mut place = |prefix: &[u8], target: u64, suffix: &[u8]| {
+            let next_rip = text_rva + (cur + prefix.len() + 4) as u64;
+            let disp = (target as i64 - next_rip as i64) as i32;
+            text[cur..cur + prefix.len()].copy_from_slice(prefix);
+            text[cur + prefix.len()..cur + prefix.len() + 4].copy_from_slice(&disp.to_le_bytes());
+            text[cur + prefix.len() + 4..cur + prefix.len() + 4 + suffix.len()].copy_from_slice(suffix);
+            cur += prefix.len() + 4 + suffix.len() + 0x40;
+        };
+
+        place(&[0x48, 0x8B, 0x05], CONTEXT_HANDLE_RVA + shift, &[0x48, 0x85, 0xC0, 0x74, 0x0C, 0x48, 0x8B, 0x08, 0x48, 0x8B, 0x81, 0x90, 0x00, 0x00, 0x00]);
+        place(&[0x48, 0x8D, 0x05], CONTEXT_VTABLE_RVA + shift, &[0x48, 0x89, 0x01, 0x48, 0x89, 0x91, 0x90, 0x00, 0x00, 0x00]);
+        place(&[0x48, 0x8D, 0x05], REGION_VTABLE_RVA + shift, &[0x48, 0x89, 0x01, 0x48, 0x89, 0x91, 0x00, 0x02, 0x00, 0x00]);
+        place(&[0x48, 0x8B, 0x05], INTERN_TABLE_RVA + shift, &[0x8B, 0x49, 0x2C, 0x0F, 0xB7, 0xD1, 0x48, 0xC1, 0xE2, 0x04]);
+        place(&[0x48, 0x8D, 0x0D], ENTITY_TYPE_RVA + shift, &[0x48, 0x3B, 0xD1, 0x74, 0x08, 0x48, 0x8B, 0x52, 0x18]);
+        place(&[0x48, 0x8D, 0x0D], CAMERA_VTABLE_RVA + shift, &[0x48, 0x8B, 0x80, 0x08, 0x03, 0x00, 0x00, 0x48, 0x8B, 0x00, 0x48, 0x39, 0x08]);
+
+        let (resolved, matched) = resolve_rvas_from_text(&text, text_rva);
+        assert_eq!(matched, 6);
+        assert_eq!(resolved.context_handle, CONTEXT_HANDLE_RVA + shift);
+        assert_eq!(resolved.context_vtable, CONTEXT_VTABLE_RVA + shift);
+        assert_eq!(resolved.region_vtable, REGION_VTABLE_RVA + shift);
+        assert_eq!(resolved.intern_table, INTERN_TABLE_RVA + shift);
+        assert_eq!(resolved.entity_type, ENTITY_TYPE_RVA + shift);
+        assert_eq!(resolved.camera_vtable, CAMERA_VTABLE_RVA + shift);
+
+        // Minimal PE32+ wrapper with `.text` at raw offset 0x200 and VA 0x1000.
+        let mut pe = vec![0u8; 0x200 + text.len()];
+        pe[0..2].copy_from_slice(b"MZ");
+        pe[0x3C..0x40].copy_from_slice(&0x80u32.to_le_bytes());
+        pe[0x80..0x84].copy_from_slice(b"PE\0\0");
+        pe[0x86..0x88].copy_from_slice(&1u16.to_le_bytes()); // NumberOfSections = 1
+        pe[0x94..0x96].copy_from_slice(&0xF0u16.to_le_bytes()); // SizeOfOptionalHeader
+        let sec = 0x80 + 24 + 0xF0;
+        pe[sec..sec + 5].copy_from_slice(b".text");
+        pe[sec + 8..sec + 12].copy_from_slice(&(text.len() as u32).to_le_bytes());
+        pe[sec + 12..sec + 16].copy_from_slice(&(text_rva as u32).to_le_bytes());
+        pe[sec + 16..sec + 20].copy_from_slice(&(text.len() as u32).to_le_bytes());
+        pe[sec + 20..sec + 24].copy_from_slice(&0x200u32.to_le_bytes());
+        pe[0x200..].copy_from_slice(&text);
+
+        let (pe_resolved, pe_matched) = resolve_rvas_from_pe_bytes(&pe);
+        assert_eq!(pe_matched, 6);
+        assert_eq!(pe_resolved, resolved);
+    }
+
+    #[test]
+    fn refines_vtables_via_self_handle_cross_ref_when_unmatched() {
+        struct MapMem(HashMap<u64, u8>);
+        impl MapMem {
+            fn put_u64(&mut self, addr: u64, val: u64) {
+                for (i, b) in val.to_le_bytes().into_iter().enumerate() {
+                    self.0.insert(addr + i as u64, b);
+                }
+            }
+        }
+        impl crate::geometry::Memory for MapMem {
+            fn read(&self, addr: u64, out: &mut [u8]) -> bool {
+                for (i, slot) in out.iter_mut().enumerate() {
+                    let Some(&b) = self.0.get(&(addr + i as u64)) else { return false };
+                    *slot = b;
+                }
+                true
+            }
+        }
+
+        let base = 0x1_4000_0000u64;
+        let mod_size = 0x0400_0000u64;
+        let mut rvas = RuntimeRvas::static_known();
+        rvas.context_handle = 0x279_9CF0;
+        let (ctx_cell, ctx) = (0x200_0000_1000u64, 0x200_0000_2000u64);
+        let (reg_cell, reg) = (0x200_0000_1010u64, 0x200_0000_3000u64);
+        let (cam_cell, cam) = (0x200_0000_1020u64, 0x200_0000_4000u64);
+
+        let mut mem = MapMem(HashMap::new());
+        mem.put_u64(base + rvas.context_handle, ctx_cell);
+        mem.put_u64(ctx_cell, ctx);
+        mem.put_u64(ctx, base + 0x219_E180);
+        mem.put_u64(ctx + 0x10, ctx_cell);
+        mem.put_u64(ctx + 0x90, reg_cell);
+        mem.put_u64(reg_cell, reg);
+        mem.put_u64(reg, base + 0x21A_1EA8);
+        mem.put_u64(reg + 0x10, reg_cell);
+        mem.put_u64(reg + 0x308, cam_cell);
+        mem.put_u64(cam_cell, cam);
+        mem.put_u64(cam, base + 0x20B_A2A8);
+        mem.put_u64(cam + 0x10, cam_cell);
+
+        refine_vtables_from_memory(&mem, base, mod_size, &mut rvas, 1 << 0);
+        assert_eq!(rvas.context_vtable, 0x219_E180);
+        assert_eq!(rvas.region_vtable, 0x21A_1EA8);
+        assert_eq!(rvas.camera_vtable, 0x20B_A2A8);
     }
 
     #[test]
