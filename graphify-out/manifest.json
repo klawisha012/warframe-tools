@@ -694,5 +694,11 @@
     "seen": 1796095280.050411,
     "ast_hash": "35ef70e244d51dff36c23a08bc5e5c72",
     "semantic_hash": ""
+  },
+  "hypotheses.md": {
+    "mtime": 1796097186.3133366,
+    "seen": 1796097197.855478,
+    "ast_hash": "d589759ab9e8d19deb136231182e09e9",
+    "semantic_hash": ""
   }
 }
