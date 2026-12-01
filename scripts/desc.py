@@ -1,7 +1,0 @@
-import sys,struct
-sys.path.insert(0,r"wf_tools")
-from wfmem import Process
-p=Process(11528); base,_=p.module_base()
-b=p.read(base+0x2966c80,0x120); p.close()
-for i in range(0,len(b),8):
-    print(hex(0x2966c80+i), hex(struct.unpack_from("<Q",b,i)[0]))

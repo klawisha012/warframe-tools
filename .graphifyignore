@@ -32,7 +32,8 @@ __pycache__/
 # High-volume raw dump JSONs & generated offset schemas
 warframe_anticheat_evidence.json
 warframe_anticheat_evidence_runtime.json
-wf_tools/entities.json
-wf_tools/rust_overlay/dumper/layout_samples.json
-wf_tools/output/
-wf_tools/rust_overlay/dumper/output/
+tools/dumper/__init__.py
+tools/dumper/layout_samples.json
+generated/offsets/
+*.toml
+*.excalidraw

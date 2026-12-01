@@ -32,9 +32,9 @@ _Avoid_: GEOM, view collision
 Non-trigger static PhysX level geometry outside Static World Collision and Sight Geometry—such as decorative props and query-only covers—kept in a separate visual layer so level rendering matches the in-game room without affecting navigation or aiming.
 _Avoid_: Extra static, render mesh, decorative collision
 
-**Clearance Field**:
-A per-tile sparse 3D distance map storing distance from navigable space to the nearest Static World Collision surface, used for corridor centering and smooth corner repulsion.
-_Avoid_: SDF, voxel map, grid
+**Wall Clearance**:
+Horizontal distance from a walkable position to the nearest lateral **Static World Collision** surface within standing body height, ignoring floors and ceilings while preserving 3D openings such as doorways, windows, and vents.
+_Avoid_: Clearance Field, SDF, voxel map, wall grid
 
 **PhysX Surface Graph**:
 A compact per-Tile 3D walkable surface and air-bridge graph extracted from Static World Collision within Navigation Mesh elevation and room bounds, cached on disk and built asynchronously for unseen Tiles.
@@ -86,6 +86,10 @@ _Avoid_: Parkour ladder, action picker, maneuver scorer
 The explicit phase lock (`Grounded` → `Launching` → `Airborne` → `Recovery`) ensuring a chosen maneuver completes cleanly unless interrupted by a phase switch, unexpected Dynamic Obstacle, or combat aiming takeover.
 _Avoid_: Action lock, parkour cooldown, timer latch
 
+**Locomotion Medium**:
+The physical movement domain currently governing the player—Ground, Air, Water (Sharkwing), 3D Flight, or Operator—which selects the dedicated planner responsible for generating and gating candidate maneuvers.
+_Avoid_: State bucket, movement mode switch, planner tab
+
 **Landing Slide**:
 A timed crouch-slide triggered before or upon touchdown after a high drop to cancel Warframe's heavy-landing stagger while preserving forward momentum and steering freedom.
 _Avoid_: Hard landing roll, drop crouch, fall cancel
@@ -121,7 +125,7 @@ A continuous-heading surface route whose segments connect non-adjacent walkable 
 _Avoid_: Smoothed A*, string-pulled path, raw theta
 
 **Flow Field**:
-A local 3D steering and cost-to-go vector field over a **Tile** or bounded neighborhood combining navigation distance with **Clearance Field** wall repulsion for constant-time direction queries.
+A local 3D steering and cost-to-go vector field over a **Tile** or bounded neighborhood combining navigation distance with **Wall Clearance** repulsion for constant-time direction queries.
 _Avoid_: Potential field, heat map, steering grid
 
 ## Combat & Loadout
@@ -155,3 +159,11 @@ _Avoid_: Full sim, replay bench, offline run
 **Sim-to-Real Gate**:
 A baseline calibration check verifying that a **Mission Benchmark Rollout** on unmodified code matches the recorded **Run Replay**'s live **Gameplay time** within tolerance before offline optimization begins.
 _Avoid_: Sim check, calibration check
+
+**Stall Hotspot**:
+A continuous non-kneeling, non-cutscene interval during a run where the player makes negligible forward progress, attributed to a specific **Tile** and dominant cause.
+_Avoid_: Stuck window, slow spot, time hole
+
+**Attach Gap**:
+A temporary loss of game-process snapshot continuity during a **Run Replay** that recovers within the same mission without splitting the run into separate archives.
+_Avoid_: Detach split, frame drop, reconnect pause

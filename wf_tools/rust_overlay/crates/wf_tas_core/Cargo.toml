@@ -1,9 +1,0 @@
-[package]
-name = "wf_tas_core"
-version = "0.1.0"
-edition = "2021"
-
-[dependencies]
-wf_nav = { path = "../wf_nav" }
-rayon = "1.10"
-serde = { version = "1", features = ["derive"] }

@@ -37,3 +37,5 @@ Thumbs.db
 # Runtime mission loot stats
 mission_stats.jsonl
 mission_stats.jsonl.tmp
+/target/
+runs.jsonl

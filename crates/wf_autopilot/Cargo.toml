@@ -1,0 +1,10 @@
+[package]
+name = "wf_autopilot"
+version = "0.2.0"
+edition = "2021"
+
+[dependencies]
+wf_proto = { path = "../wf_proto" }
+wf_spatial = { path = "../wf_spatial" }
+rayon = "1.10"
+serde = { version = "1", features = ["derive"] }

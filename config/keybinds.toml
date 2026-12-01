@@ -1,0 +1,7 @@
+# Пользовательские привязки колеса снаряжения и хоткеев для warframe-tas
+toggle_autopilot = "F6"
+archwing_launcher = "F9"
+kdrive_launcher = "F10"
+cipher_hotkey = "Y"
+transference_key = "5"
+interact_key = "X"
