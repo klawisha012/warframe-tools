@@ -17,7 +17,7 @@ use wf_spatial::d3;
 
 use crate::dev_proto::*;
 use crate::tas::engine;
-use crate::{aim, router, scenarios, Shared, LIVE, LIVE_PLAYER};
+use crate::{aim, router, Shared, LIVE, LIVE_PLAYER};
 
 pub const DEFAULT_TAS_PORT: u16 = 17845;
 static CANCEL_RUN: AtomicBool = AtomicBool::new(false);
@@ -310,16 +310,8 @@ fn apply_ctrl(req: &CtrlRequest) {
         engine::release_all();
     }
     if let Some(ref sc) = req.scenario {
-        let mode = match sc.to_ascii_lowercase().as_str() {
-            "auto" => Some(scenarios::Mode::Auto),
-            "capture" => Some(scenarios::Mode::Manual(scenarios::ScenarioId::Capture)),
-            "exterminate" => Some(scenarios::Mode::Manual(scenarios::ScenarioId::Exterminate)),
-            "off" => Some(scenarios::Mode::Off),
-            _ => None,
-        };
-        if let Some(m) = mode {
-            *scenarios::MODE.lock().unwrap() = m;
-        }
+        let mut cfg = engine::CONFIG.lock().unwrap();
+        cfg.director_enabled = !sc.trim().eq_ignore_ascii_case("off");
     }
 }
 
@@ -328,8 +320,6 @@ fn build_state(shared: &RwLock<Shared>) -> StateResponse {
     let snap = s.snapshot.as_ref();
     let cfg = engine::CONFIG.lock().unwrap().clone();
     let tel = engine::TELEMETRY.read().unwrap().clone();
-    let sc_mode = *scenarios::MODE.lock().unwrap();
-    let sc_st = scenarios::STATUS.lock().unwrap().clone();
 
     let player = LIVE_PLAYER
         .read()
@@ -384,9 +374,13 @@ fn build_state(shared: &RwLock<Shared>) -> StateResponse {
             melee: cfg.loadout.allow_melee,
         },
         scenario: ScenarioInfo {
-            mode: sc_mode.title().to_owned(),
-            active: sc_st.active.map(|id| id.title().to_owned()),
-            switched_from: sc_st.switched_from.map(|id| id.title().to_owned()),
+            mode: if cfg.director_enabled {
+                "MissionDirector".to_owned()
+            } else {
+                "Выкл".to_owned()
+            },
+            active: (!tel.phase.is_empty()).then(|| tel.phase.clone()),
+            switched_from: None,
             phase: tel.phase.clone(),
         },
         walk: WalkInfo {
@@ -1374,6 +1368,12 @@ fn build_tune_map() -> serde_json::Value {
     let cfg = engine::CONFIG.lock().unwrap().clone();
     let m = cfg.mpc_cfg;
     let a = cfg.abilities;
+    let d = cfg.director_cfg;
+    let hack_str = match d.hack_mode {
+        wf_proto::HackMode::AutoCipherWithFallback => "auto",
+        wf_proto::HackMode::CipherOnly => "cipher",
+        wf_proto::HackMode::ManualSolverOnly => "manual",
+    };
     serde_json::json!({
         "depth": m.depth,
         "step_dt": m.step_dt,
@@ -1396,6 +1396,12 @@ fn build_tune_map() -> serde_json::Value {
         "cloud_duration_s": a.cloud_duration_s,
         "cloud_energy_cost": a.cloud_energy_cost,
         "speed_duration_s": a.speed_duration_s,
+        "target_rotations": d.target_rotations,
+        "hack_mode": hack_str,
+        "bounty_tier": d.bounty_tier,
+        "auto_accept_hub_bounty": d.auto_accept_hub_bounty,
+        "bounty_repeat": d.bounty_repeat,
+        "auto_capabilities": cfg.auto_capabilities,
     })
 }
 
@@ -1447,6 +1453,41 @@ fn apply_tune_patch(body: &str) -> Result<serde_json::Value, String> {
                 "cloud_duration_s" => cfg.abilities.cloud_duration_s = as_f32(k, v)?.clamp(0.5, 15.0),
                 "cloud_energy_cost" => cfg.abilities.cloud_energy_cost = as_f32(k, v)?.clamp(1.0, 100.0),
                 "speed_duration_s" => cfg.abilities.speed_duration_s = as_f32(k, v)?.clamp(1.0, 60.0),
+                "target_rotations" => {
+                    let n = v
+                        .as_u64()
+                        .or_else(|| v.as_str().and_then(|s| s.parse::<u64>().ok()))
+                        .ok_or_else(|| format!("expected integer 1..=20 for '{k}'"))?;
+                    cfg.director_cfg.target_rotations = (n as u32).clamp(1, 20);
+                }
+                "hack_mode" => {
+                    let s = v.as_str().ok_or_else(|| format!("expected string for '{k}'"))?;
+                    cfg.director_cfg.hack_mode = match s.trim().to_ascii_lowercase().as_str() {
+                        "auto" | "autocipherwithfallback" => wf_proto::HackMode::AutoCipherWithFallback,
+                        "cipher" | "cipheronly" => wf_proto::HackMode::CipherOnly,
+                        "manual" | "manualsolveronly" | "solver" => wf_proto::HackMode::ManualSolverOnly,
+                        _ => return Err(format!("неизвестный hack_mode '{s}' (ожидался auto|cipher|manual)")),
+                    };
+                }
+                "bounty_tier" => {
+                    let n = v
+                        .as_u64()
+                        .or_else(|| v.as_str().and_then(|s| s.parse::<u64>().ok()))
+                        .ok_or_else(|| format!("expected integer 1..=5 for '{k}'"))?;
+                    cfg.director_cfg.bounty_tier = (n as u8).clamp(1, 5);
+                }
+                "auto_accept_hub_bounty" => {
+                    cfg.director_cfg.auto_accept_hub_bounty =
+                        v.as_bool().ok_or_else(|| format!("expected bool for '{k}'"))?;
+                }
+                "bounty_repeat" | "repeat_bounties" => {
+                    cfg.director_cfg.bounty_repeat =
+                        v.as_bool().ok_or_else(|| format!("expected bool for '{k}'"))?;
+                }
+                "auto_capabilities" => {
+                    cfg.auto_capabilities =
+                        v.as_bool().ok_or_else(|| format!("expected bool for '{k}'"))?;
+                }
                 _ => return Err(format!("неизвестный параметр TAS tune: '{k}'")),
             }
         }

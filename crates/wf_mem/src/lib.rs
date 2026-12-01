@@ -8,7 +8,6 @@ pub mod presets;
 pub mod reader;
 #[allow(dead_code)]
 pub mod route;
-pub mod scenarios;
 pub mod vitals;
 pub mod world_shims;
 

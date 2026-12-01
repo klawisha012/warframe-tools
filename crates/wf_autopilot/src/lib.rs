@@ -65,13 +65,25 @@ pub fn commitment_duration_s(act: TasAction) -> f32 {
     }
 }
 
-/// High-level facade owning cached `AirField`, `TasPhysics`, `SpeedCalibrator`, and **Maneuver Commitment**.
+/// High-level facade owning cached `AirField`, `MacroCorridorLock`, `TerrainSkyRouter`,
+/// `TabooMemory`, `EscapeSolver`, `CapabilityModel`, `TasPhysics`, `SpeedCalibrator`, and **Maneuver Commitment**.
 pub struct TasPlanner {
     pub profile: MovementProfile,
     pub physics: TasPhysics,
     pub calibrator: SpeedCalibrator,
     pub mpc_cfg: TasMpcConfig,
+    pub corridor_lock: wf_spatial::indoor::MacroCorridorLock,
+    pub taboo: wf_spatial::taboo::TabooMemory,
+    pub escape_solver: escape::EscapeSolver,
+    pub cave_detector: wf_spatial::landscape::CaveTransitionDetector,
+    pub capability_model: capabilities::CapabilityModel,
     air_field: Option<AirField>,
+    sky_field: Option<air_field::SkyRayField>,
+    landscape_router: Option<wf_spatial::landscape::TerrainSkyRouter>,
+    landscape_geom_ptr: usize,
+    active_topology: wf_proto::WorldTopology,
+    last_arc_probes: Vec<wf_spatial::telemetry::ArcProbe>,
+    elapsed_s: f64,
     air_field_gen: u64,
     last_build_pos: [f32; 3],
     last_goal: [f32; 3],
@@ -120,12 +132,27 @@ fn dynamics_signature(dynamics: &[DynamicObstacle], pos: [f32; 3]) -> u64 {
 
 impl TasPlanner {
     pub fn new(profile: MovementProfile, physics: TasPhysics) -> Self {
+        let abilities = physics.abilities;
         Self {
             profile,
             physics,
             calibrator: SpeedCalibrator::default(),
             mpc_cfg: TasMpcConfig::default(),
+            corridor_lock: wf_spatial::indoor::MacroCorridorLock::new(),
+            taboo: wf_spatial::taboo::TabooMemory::new(),
+            escape_solver: escape::EscapeSolver::new(),
+            cave_detector: wf_spatial::landscape::CaveTransitionDetector::default(),
+            capability_model: capabilities::CapabilityModel::with_params(
+                capabilities::CapabilityModel::new(),
+                abilities,
+            ),
             air_field: None,
+            sky_field: None,
+            landscape_router: None,
+            landscape_geom_ptr: 0,
+            active_topology: wf_proto::WorldTopology::Indoor,
+            last_arc_probes: Vec::new(),
+            elapsed_s: 0.0,
             air_field_gen: 0,
             last_build_pos: [f32::NAN; 3],
             last_goal: [f32::NAN; 3],
@@ -139,15 +166,17 @@ impl TasPlanner {
         }
     }
 
-    /// Forces the local `AirField` to rebuild on the next tick (e.g. after profile or shortcut-cache change).
+    /// Forces the local `AirField` to rebuild on the next tick (e.g. after profile or topology change).
     pub fn invalidate_air_field(&mut self) {
         self.air_field = None;
+        self.sky_field = None;
         self.last_action = None;
         self.commitment = None;
         self.last_grounded_pos = None;
         self.finite_miss_cd = 0;
         self.stuck_anchor = None;
         self.stuck_s = 0.0;
+        self.escape_solver.reset();
     }
 
     /// Resets live progress-based stuck tracking (call while intentionally stopped for `[X]` or combat).
@@ -155,6 +184,19 @@ impl TasPlanner {
         self.stuck_anchor = None;
         self.stuck_s = 0.0;
         self.commitment = None;
+        self.escape_solver.reset();
+    }
+
+    pub fn active_topology(&self) -> wf_proto::WorldTopology {
+        self.active_topology
+    }
+
+    pub fn sky_field(&self) -> Option<&air_field::SkyRayField> {
+        self.sky_field.as_ref()
+    }
+
+    pub fn last_arc_probes(&self) -> &[wf_spatial::telemetry::ArcProbe] {
+        &self.last_arc_probes
     }
 
     /// Remaining **Maneuver Commitment** time in seconds (`0.0` if uncommitted).
@@ -289,7 +331,118 @@ impl TasPlanner {
         tiles: &[TilePlacement],
     ) -> TasMpcPlan {
         let dt = dt_s.clamp(0.005, 0.25);
+        self.elapsed_s += dt as f64;
+        self.taboo.prune_expired(self.elapsed_s);
+        self.last_arc_probes.clear();
         self.physics.speed_scale = self.calibrator.speed_scale;
+
+        let local_clr = TasPhysics::sample_clearance(state.pos, world);
+        let topology = world.geom.map_or(wf_proto::WorldTopology::Indoor, |g| {
+            wf_spatial::landscape::detect_world_topology_with_tiles(g, tiles)
+        });
+        self.active_topology = topology;
+
+        // Open-World `Landscape` branch (`PxHeightField` `TerrainSkyRouter` + `< 2 ms` `SkyRayField`
+        // with seamless `CaveTransitionDetector` handoff to indoor `AirField` at cave mouths).
+        if topology == wf_proto::WorldTopology::Landscape {
+            if let Some(g) = world.geom {
+                let g_ptr = g as *const Geometry as usize;
+                if self.landscape_geom_ptr != g_ptr {
+                    self.landscape_router = wf_spatial::landscape::TerrainSkyRouter::from_geometry(
+                        g,
+                        wf_spatial::landscape::LandscapeConfig::default(),
+                    );
+                    self.landscape_geom_ptr = g_ptr;
+                }
+                let zone = self.cave_detector.update(
+                    g,
+                    self.landscape_router.as_ref().map(|r| r.grid()),
+                    state.pos,
+                    Some(goal),
+                );
+                if air_field::should_use_sky_field(topology, zone, state.pos, goal, Some(g)) {
+                    let sky_mode = if state.mode == MoveMode::Flight3D
+                        || self.profile.can_climb_free()
+                        || self.mpc_cfg.active_vehicle == wf_proto::VehicleKind::Archwing
+                    {
+                        wf_spatial::landscape::LandscapeLocomotion::SkyFlight
+                    } else {
+                        wf_spatial::landscape::LandscapeLocomotion::SurfaceTrack
+                    };
+                    let local_sky_goal = self
+                        .landscape_router
+                        .as_ref()
+                        .and_then(|r| r.plan_route(Some(g), state.pos, goal, sky_mode))
+                        .map(|rt| match rt {
+                            wf_spatial::landscape::MacroLandscapeRoute::Sky(sc) => {
+                                sc.lookahead_target(state.pos, 65.0)
+                            }
+                            wf_spatial::landscape::MacroLandscapeRoute::Ground(gt) => {
+                                gt.lookahead_target(state.pos, 48.0)
+                            }
+                        })
+                        .unwrap_or(goal);
+                    let rem_s = d3(state.pos, goal) / self.profile.air_speed_m_s().max(18.0);
+                    let sf = air_field::SkyRayField::evaluate(
+                        state.pos,
+                        local_sky_goal,
+                        rem_s,
+                        self.profile,
+                        Some(g),
+                        self.landscape_router.as_ref().map(|r| r.grid()),
+                        world.dynamics,
+                    );
+                    let dir3 = sf.sample_sky_direction(state.pos);
+                    let act = if state.mode == MoveMode::Flight3D
+                        || self.profile.can_climb_free()
+                        || self.mpc_cfg.active_vehicle == wf_proto::VehicleKind::Archwing
+                        || state.in_water
+                    {
+                        TasAction::FlightThrust3D { dir: dir3, boost: true }
+                    } else {
+                        let yaw = dir3[0].atan2(dir3[2]);
+                        if state.grounded {
+                            TasAction::BulletJump { yaw, pitch: dir3[1].clamp(0.18, 0.55) }
+                        } else if state.air_roll_ok {
+                            TasAction::GlideRoll { yaw }
+                        } else {
+                            TasAction::AimGlide { dir: [dir3[0], dir3[2]] }
+                        }
+                    };
+                    let end_pt = [
+                        state.pos[0] + dir3[0] * 14.0,
+                        state.pos[1] + dir3[1] * 14.0,
+                        state.pos[2] + dir3[2] * 14.0,
+                    ];
+                    let eval_us = sf.eval_us();
+                    let best_cost = sf.cost_to_go(end_pt);
+                    self.sky_field = Some(sf);
+                    self.last_action = Some(act);
+                    return TasMpcPlan {
+                        action: act,
+                        trajectory: vec![state.pos, end_pt],
+                        compute_us: eval_us,
+                        eval_branches: air_field::SkyRayField::RAY_COUNT,
+                        min_clearance: local_clr,
+                        mode: if matches!(act, TasAction::FlightThrust3D { .. }) {
+                            MoveMode::Flight3D
+                        } else {
+                            state.mode
+                        },
+                        best_cost,
+                        candidates: vec![wf_spatial::telemetry::ManeuverCandidate {
+                            name: act.short_name().to_owned(),
+                            feasible: true,
+                            reject_reason: "sky_ray_field".into(),
+                            progress_rate: self.profile.air_speed_m_s(),
+                            chosen: true,
+                        }],
+                    };
+                }
+            }
+        }
+        self.sky_field = None;
+
         let on_mesh_now = world
             .nav
             .is_some_and(|n| n.locate_floor_below(state.pos, 0.85, 2.2, 4.0).is_some());
@@ -304,22 +457,44 @@ impl TasPlanner {
         } else {
             state.pos
         };
+
+        // Monotonic Indoor `MacroCorridorLock` (#62): lock macro portal chain across local slides.
+        // Guard against degenerate 0-portal `HpaGraph` (e.g. before `TilePlacement`s populate).
+        let hpa_eff = hpa.filter(|h| !h.portals().is_empty());
+        let mut active_portal_edge: Option<(usize, usize)> = None;
+        let locked_goal = if let (Some(nav), Some(hpa_ref)) = (world.nav, hpa_eff) {
+            let _ = self.corridor_lock.update(
+                nav,
+                hpa_ref,
+                macro_anchor,
+                goal,
+                &self.taboo,
+                self.elapsed_s,
+            );
+            active_portal_edge = self.corridor_lock.active_portal().map(|p| p.edge_id);
+            self.corridor_lock
+                .current_target()
+                .filter(|&pt| d3(state.pos, pt) <= 36.0 && d3(pt, goal) > 2.0)
+                .unwrap_or(goal)
+        } else {
+            goal
+        };
+
         let _ = self.ensure_air_field_anchored(
             state.pos,
             macro_anchor,
             airborne_over_gap,
-            goal,
+            locked_goal,
             world.geom,
             world.clearance,
             world.nav,
-            hpa,
+            hpa_eff,
             tiles,
             world.dynamics,
             world.pits,
         );
         let af = self.air_field.as_ref().unwrap();
         let dyn_sig = dynamics_signature(world.dynamics, state.pos);
-        let local_clr = TasPhysics::sample_clearance(state.pos, world);
         let medium = detect_medium(state, self.profile);
 
         // Live progress-based multi-stage stuck escape (time-based so 20 Hz and 60 Hz behave identically).
@@ -413,13 +588,11 @@ impl TasPlanner {
             self.commitment = None;
             let desc = af.descent_dir(state.pos);
             let base_yaw = desc[0].atan2(desc[2]);
-            let dy_local = af.local_goal()[1] - state.pos[1];
-            let descending = desc[1] < -0.18 || dy_local < -2.0 || perched_above_floor;
             let interact_flat = self.mpc_cfg.interact_stop.is_some_and(|stop| (stop[1] - state.pos[1]) <= 2.0);
-            let climbing = !descending && !interact_flat && dy_local > 2.2;
             let elapsed_stuck_s = (self.stuck_s - stuck_threshold_s).max(0.0);
-            let stage_s = if interact_flat || (!descending && !climbing) { 0.25 } else { 0.30 };
+            let stage_s = if interact_flat { 0.25 } else { 0.30 };
             let stage = ((elapsed_stuck_s / stage_s) as u32) % 5;
+
             if state.mode == MoveMode::OperatorSling && stage == 0 && elapsed_stuck_s < 0.06 && state.transference_cd_s <= 0.0 {
                 let act = TasAction::TransferenceToggle;
                 self.last_action = Some(act);
@@ -440,15 +613,10 @@ impl TasPlanner {
                     }],
                 };
             }
-            let sprint_offset = |off: f32| {
-                let y = base_yaw + off;
-                let d = [y.sin(), y.cos()];
-                (TasAction::Sprint { dir: d }, d)
-            };
-            let (act, dir_xz) = if interact_flat {
-                // Near a same-floor [X] Capture target / console: NEVER BulletJump (avoids +11 m
-                // launches onto upper floors!). If direct chest LOS to `stop` is clear within 4.5 m,
-                // walk straight in (+0° / ±35°) instead of orbiting away at ±90°/180°!
+
+            // Precision walk-in near `[X]` Capture target / console (`<= 4.5 m` same-floor):
+            // never launch high parkour impulses right on top of an interact target.
+            if interact_flat {
                 let stop = self.mpc_cfg.interact_stop.unwrap();
                 let need_curb_hop = stop[1] > state.pos[1] + 0.45;
                 let direct_clear = d3(state.pos, stop) <= 4.5 && world.geom.map_or(true, |g| {
@@ -469,73 +637,90 @@ impl TasPlanner {
                     };
                     let y = direct_yaw + off;
                     let d = [y.sin(), y.cos()];
-                    // Use a clean vertical `Space` hop (`DoubleJump`) over 0.5..1.5 m floor curbs/steps
-                    // (never BulletJump, which overshoots 18 m or launches onto the 2nd floor!).
-                    if need_curb_hop && stage == 0 {
-                        (TasAction::DoubleJump { dir: d }, d)
+                    let act = if need_curb_hop && stage == 0 {
+                        TasAction::DoubleJump { dir: d }
                     } else {
-                        (TasAction::Sprint { dir: d }, d)
-                    }
-                } else {
-                    match stage {
-                        0 if need_curb_hop => {
-                            let d = [base_yaw.sin(), base_yaw.cos()];
-                            (TasAction::DoubleJump { dir: d }, d)
-                        }
-                        0 => sprint_offset(std::f32::consts::FRAC_PI_2),
-                        1 if need_curb_hop => sprint_offset(std::f32::consts::FRAC_PI_2),
-                        1 => {
-                            let d = [base_yaw.sin(), base_yaw.cos()];
-                            (TasAction::DoubleJump { dir: d }, d)
-                        }
-                        2 => sprint_offset(-std::f32::consts::FRAC_PI_2),
-                        3 => sprint_offset(std::f32::consts::PI),
-                        _ => sprint_offset(std::f32::consts::FRAC_PI_4),
-                    }
+                        TasAction::Sprint { dir: d }
+                    };
+                    let end_pt = [state.pos[0] + d[0] * 1.8, state.pos[1], state.pos[2] + d[1] * 1.8];
+                    self.last_action = Some(act);
+                    return TasMpcPlan {
+                        action: act,
+                        trajectory: vec![state.pos, end_pt],
+                        compute_us: 10,
+                        eval_branches: 1,
+                        min_clearance: local_clr,
+                        mode: state.mode,
+                        best_cost: af.cost_to_go(state.pos),
+                        candidates: vec![wf_spatial::telemetry::ManeuverCandidate {
+                            name: act.short_name().to_owned(),
+                            feasible: true,
+                            reject_reason: "interact_approach".to_owned(),
+                            progress_rate: 0.0,
+                            chosen: true,
+                        }],
+                    };
                 }
-            } else if descending {
-                // Perched on a door lintel / cornice above a lower floor: backstep 180° off the ledge first.
-                match stage {
-                    0 => sprint_offset(std::f32::consts::PI),
-                    1 => sprint_offset(std::f32::consts::FRAC_PI_2),
-                    2 => (TasAction::BulletJump { yaw: base_yaw, pitch: 0.68 }, [base_yaw.sin(), base_yaw.cos()]),
-                    3 => sprint_offset(-std::f32::consts::FRAC_PI_2),
-                    _ => (TasAction::BulletJump { yaw: base_yaw, pitch: 0.88 }, [base_yaw.sin(), base_yaw.cos()]),
-                }
-            } else if climbing {
-                // Step back 180° FIRST to clear overhanging ledges/railings before launching a climb BJ.
-                match stage {
-                    0 => sprint_offset(std::f32::consts::PI),
-                    1 => (TasAction::BulletJump { yaw: base_yaw, pitch: 0.72 }, [base_yaw.sin(), base_yaw.cos()]),
-                    2 => sprint_offset(std::f32::consts::FRAC_PI_2),
-                    3 => sprint_offset(-std::f32::consts::FRAC_PI_2),
-                    _ => (TasAction::BulletJump { yaw: base_yaw, pitch: 0.92 }, [base_yaw.sin(), base_yaw.cos()]),
-                }
-            } else {
-                // Flat corridor / doorway jamb bump: sidestep around the frame FIRST (0.28 s)
-                // instead of BulletJumping +8 m onto upper doorway cornices; escalate to BJ only at stage 3+.
-                match stage {
-                    0 => sprint_offset(std::f32::consts::FRAC_PI_2),
-                    1 => sprint_offset(-std::f32::consts::FRAC_PI_2),
-                    2 => sprint_offset(std::f32::consts::PI),
-                    3 => (TasAction::BulletJump { yaw: base_yaw, pitch: 0.56 }, [base_yaw.sin(), base_yaw.cos()]),
-                    _ => (TasAction::BulletJump { yaw: base_yaw, pitch: 0.85 }, [base_yaw.sin(), base_yaw.cos()]),
-                }
+            }
+
+            // Capsule-swept `EscapeSolver` + oriented 3D `TabooMemory` (#62):
+            // Evaluates 16 azimuths x 4 maneuvers against `Static World Collision` (`>= 0.35 m`
+            // clearance) + `validate_landing_zone` (`Respawn Pit` / floorless guard) + `TabooMemory`.
+            self.escape_solver.allow_operator = self.mpc_cfg.allow_operator;
+            if let Some(sol) = self.escape_solver.solve(
+                state,
+                desc,
+                locked_goal,
+                active_portal_edge,
+                self.profile,
+                &self.physics,
+                world,
+                &mut self.taboo,
+                self.elapsed_s,
+            ) {
+                self.last_arc_probes = sol.arc_probes;
+                self.last_action = Some(sol.action);
+                // Reset `stuck_s` partially so the chosen escape maneuver executes cleanly for ~0.45 s
+                // before re-evaluating, while `TabooMemory` remembers the blocked volume for 25 s!
+                self.stuck_s = (stuck_threshold_s - 0.42).max(0.0);
+                return TasMpcPlan {
+                    action: sol.action,
+                    trajectory: sol.trajectory,
+                    compute_us: 120,
+                    eval_branches: sol.evaluated_count,
+                    min_clearance: sol.min_clearance,
+                    mode: state.mode,
+                    best_cost: af.cost_to_go(sol.landing_pos),
+                    candidates: sol.candidates,
+                };
+            }
+
+            // Safe grounded fallback ONLY if all 64 capsule sweeps are boxed in (never blind vertical BJ!).
+            let off = match stage {
+                0 => std::f32::consts::PI,
+                1 => std::f32::consts::FRAC_PI_2,
+                2 => -std::f32::consts::FRAC_PI_2,
+                3 => std::f32::consts::FRAC_PI_4,
+                _ => -std::f32::consts::FRAC_PI_4,
             };
-            let end_pt = [state.pos[0] + dir_xz[0] * 3.0, state.pos[1] + 0.8, state.pos[2] + dir_xz[1] * 3.0];
+            let y = base_yaw + off;
+            let dir_xz = [y.sin(), y.cos()];
+            let act = TasAction::Sprint { dir: dir_xz };
+            let end_pt = [state.pos[0] + dir_xz[0] * 2.0, state.pos[1], state.pos[2] + dir_xz[1] * 2.0];
+            self.last_arc_probes = self.taboo.snapshot_arc_probes(self.elapsed_s);
             self.last_action = Some(act);
             return TasMpcPlan {
                 action: act,
                 trajectory: vec![state.pos, end_pt],
-                compute_us: 10,
+                compute_us: 15,
                 eval_branches: 0,
-                min_clearance: TasPhysics::sample_clearance(state.pos, world),
+                min_clearance: local_clr,
                 mode: state.mode,
                 best_cost: af.cost_to_go(state.pos),
                 candidates: vec![wf_spatial::telemetry::ManeuverCandidate {
                     name: act.short_name().to_owned(),
                     feasible: true,
-                    reject_reason: "stuck_escape".to_owned(),
+                    reject_reason: "stuck_escape_fallback".to_owned(),
                     progress_rate: 0.0,
                     chosen: true,
                 }],
@@ -772,6 +957,61 @@ mod tests {
         let clean = phys.step_action(&falling, TasAction::LandingCancel { dir: [1.0, 0.0] }, 0.35, 0.42, MovementProfile::UniversalParkour, &world, false);
         assert!(clean.state.grounded && clean.state.action_lock_s == 0.0, "LandingCancel must prevent heavy-landing stagger");
         assert!(clean.state.speed_xz() > 8.0, "LandingCancel must keep horizontal speed, got {}", clean.state.speed_xz());
+    }
+
+    #[test]
+    fn tas_planner_uses_capsule_escape_under_overhang_and_routes_open_landscape() {
+        // 1. Indoor overhang stall (`Tile f0866f6527ca` pattern): solid floor at y=0, low overhang at y=1.8 m,
+        //    front wall at x=1.2 m, open escape corridor behind/sideways.
+        let mut lb = wf_spatial::landscape::LandscapeGeometryBuilder::new();
+        lb.add_static_box([-15.0, -0.5, -15.0], [15.0, 0.0, 15.0]);
+        lb.add_static_box([-2.5, 1.75, -2.5], [2.5, 2.25, 2.5]);
+        lb.add_static_box([1.1, 0.0, -3.0], [1.6, 4.0, 3.0]);
+        let indoor_geom = lb.build();
+        let world = TasWorldRef {
+            geom: Some(&indoor_geom),
+            clearance: None,
+            nav: None,
+            dynamics: &[],
+            pits: &[],
+        };
+        let mut planner = TasPlanner::new(MovementProfile::UniversalParkour, TasPhysics::default());
+        let st = AgentState::new_grounded([0.0, 0.0, 0.0]);
+        let mut escape_plan = None;
+        for _ in 0..18 {
+            let p = planner.plan_step_dt(&st, [20.0, 4.0, 0.0], 0.05, &world, None, &[]);
+            if planner.taboo.len_active(planner.elapsed_s) > 0 {
+                escape_plan = Some(p);
+                break;
+            }
+        }
+        let ep = escape_plan.expect("EscapeSolver must engage and record 3D TabooMemory");
+        assert!(
+            !matches!(ep.action, TasAction::BulletJump { pitch, .. } if pitch > 0.35),
+            "EscapeSolver must never launch an upward BulletJump into a 1.8 m overhang, got {:?}",
+            ep.action
+        );
+        assert!(!planner.last_arc_probes().is_empty(), "active TabooMemory probes must be exported");
+
+        // 2. Open-World `PxHeightField` landscape (`1000 x 1000 m`): must dispatch to `SkyRayField`!
+        let mut ow = wf_spatial::landscape::LandscapeGeometryBuilder::new();
+        ow.add_heightfield([0.0, 0.0, 0.0], 11, 11, 100.0, 100.0, vec![0.0; 121], Vec::new());
+        let ow_geom = ow.build();
+        let ow_world = TasWorldRef {
+            geom: Some(&ow_geom),
+            clearance: None,
+            nav: None,
+            dynamics: &[],
+            pits: &[],
+        };
+        let mut ow_planner = TasPlanner::new(MovementProfile::TitaniaFlight, TasPhysics::default());
+        let mut flyer = AgentState::new_grounded([120.0, 22.0, 120.0]);
+        flyer.grounded = false;
+        flyer.mode = MoveMode::Flight3D;
+        let sky_plan = ow_planner.plan_step_dt(&flyer, [820.0, 25.0, 820.0], 0.05, &ow_world, None, &[]);
+        assert_eq!(ow_planner.active_topology(), wf_proto::WorldTopology::Landscape);
+        assert!(ow_planner.sky_field().is_some(), "Open-World must steer via SkyRayField without indoor voxel grid");
+        assert!(matches!(sky_plan.action, TasAction::FlightThrust3D { .. }));
     }
 }
 

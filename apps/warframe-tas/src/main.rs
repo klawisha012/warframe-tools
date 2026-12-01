@@ -13,8 +13,8 @@ use wf_autopilot::{FireMode, MoveMode, MovementProfile};
 
 pub use wf_mem::{
     aim, cache, geometry, is_selected, label, names, nav, presets, project, rarity, reader,
-    router, scenarios, vitals, Name, Object, Rarity, Shared, Snapshot, LIVE, LIVE_PLAYER,
-    LIVE_VITALS, LIVE_WEAPON,
+    router, vitals, Name, Object, Rarity, Shared, Snapshot, LIVE, LIVE_PLAYER, LIVE_VITALS,
+    LIVE_WEAPON,
 };
 pub use wf_proto as dev_proto;
 pub use wf_replay::{map_render, replay, scene};
@@ -609,27 +609,32 @@ impl TasApp {
     }
 
     fn route_tab(&mut self, ui: &mut egui::Ui) {
-        ui.label("Двухуровневый 3D-планировщик: HpaGraph + локальное 3D AirField + Kinodynamic MPC.");
-        let mut mode = *scenarios::MODE.lock().unwrap();
-        ui.horizontal(|ui| {
-            ui.label("Сценарий миссии:");
-            egui::ComboBox::from_id_salt("tas_scenario_mode")
-                .selected_text(mode.title())
-                .show_ui(ui, |ui| {
-                    ui.selectable_value(&mut mode, scenarios::Mode::Auto, "Авто");
-                    ui.selectable_value(&mut mode, scenarios::Mode::Manual(scenarios::ScenarioId::Capture), "Захват");
-                    ui.selectable_value(&mut mode, scenarios::Mode::Manual(scenarios::ScenarioId::Exterminate), "Зачистка");
-                    ui.selectable_value(&mut mode, scenarios::Mode::Off, "Выкл");
-                });
-        });
-        *scenarios::MODE.lock().unwrap() = mode;
-
-        let st = scenarios::STATUS.lock().unwrap().clone();
-        if let Some(active) = st.active {
-            ui.weak(format!("Активный сценарий: {} ({})", active.title(), st.phase));
-        }
-
+        ui.label("Dual-Scale 3D-планировщик: MacroCorridor / TerrainSkyRouter + AirField / SkyRayField + MPC.");
         let tel = tas::engine::TELEMETRY.read().unwrap().clone();
+        {
+            let mut cfg = tas::engine::CONFIG.lock().unwrap();
+            ui.checkbox(
+                &mut cfg.director_enabled,
+                "Универсальный MissionDirector (все миссии + открытые локации)",
+            );
+            ui.checkbox(
+                &mut cfg.auto_capabilities,
+                "Авто-адаптация способностей и транспорта (Titania / Wukong / Volt / Gauss / Nova / Archwing / K-Drive)",
+            );
+            ui.separator();
+            let mut hud_ctrl = hud_controls::HudMissionControls::from_director_config(
+                cfg.director_cfg,
+                tel.completed_rotations,
+            );
+            hud_controls::draw_autopilot_mission_controls(ui, &mut hud_ctrl);
+            cfg.director_cfg = hud_ctrl.to_director_config();
+        }
+        if !tel.phase.is_empty() {
+            ui.weak(format!(
+                "Активная фаза: {} · топология {:?} · фрейм {:?}",
+                tel.phase, tel.topology, tel.active_frame
+            ));
+        }
         ui.separator();
         ui.label(format!(
             "Цель: {} · дистанция {:.1} м · тайл {}",
