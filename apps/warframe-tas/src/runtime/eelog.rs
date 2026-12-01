@@ -1,13 +1,14 @@
+use crate::runtime::arc_slot::ArcSlot;
 use crate::tas::dev_api::{key_to_scancode, send_scan};
 use crate::Shared;
 use std::fs::File;
 use std::io::{BufRead, BufReader, Seek, SeekFrom};
-use std::sync::{Arc, Mutex, RwLock};
+use std::sync::{Arc, Mutex, OnceLock, RwLock};
 use std::time::{Duration, Instant};
 
 static ARMED: Mutex<Option<(Instant, u32)>> = Mutex::new(None);
 static CONTROL: Mutex<Option<Instant>> = Mutex::new(None);
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub enum MissionOutcome {
     Succeeded(Option<f64>),
     Failed,
@@ -15,128 +16,404 @@ pub enum MissionOutcome {
 
 static FINISH: Mutex<Option<(Instant, MissionOutcome)>> = Mutex::new(None);
 
+#[derive(Clone, Debug, PartialEq)]
+pub enum EeLogEvent {
+    MissionControlReady {
+        log_time_s: f64,
+    },
+    WaveOrRoundCompleted {
+        wave_or_round: u32,
+        completed_rotations: u32,
+    },
+    EndlessRotationPrompt {
+        completed_rotations: u32,
+        wave_or_round: u32,
+    },
+    BountyStageChanged {
+        stage: u32,
+        total_stages: Option<u32>,
+        label: String,
+        completed: bool,
+    },
+    MissionOutcome(MissionOutcome),
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct EeLogState {
+    pub seq: u64,
+    pub control_ready: bool,
+    pub control_log_time_s: Option<f64>,
+    pub extraction_log_time_s: Option<f64>,
+    pub completed_waves: u32,
+    pub completed_rotations: u32,
+    pub endless_prompt_open: bool,
+    pub bounty_stage: u32,
+    pub bounty_total_stages: Option<u32>,
+    pub bounty_stage_label: String,
+    pub outcome: Option<MissionOutcome>,
+    pub pending_skip_key: Option<&'static str>,
+}
+
+impl EeLogState {
+    pub fn ui_modal(&self) -> wf_proto::UiModalState {
+        if self.endless_prompt_open {
+            wf_proto::UiModalState::EndlessVote {
+                completed_rotations: self.completed_rotations,
+            }
+        } else {
+            wf_proto::UiModalState::None
+        }
+    }
+}
+
+fn state_slot() -> &'static ArcSlot<EeLogState> {
+    static SLOT: OnceLock<ArcSlot<EeLogState>> = OnceLock::new();
+    SLOT.get_or_init(ArcSlot::default)
+}
+
+pub fn latest_state() -> Arc<EeLogState> {
+    state_slot().load()
+}
+
 pub fn arm(pid: u32) {
     *ARMED.lock().unwrap() = Some((Instant::now(), pid));
 }
 
 pub fn ready() -> bool {
     let armed = *ARMED.lock().unwrap();
-    armed.zip(*CONTROL.lock().unwrap()).is_some_and(|((start, _), control)| control >= start)
+    armed
+        .zip(*CONTROL.lock().unwrap())
+        .is_some_and(|((start, _), control)| control >= start)
 }
 
 pub fn finish_since(start: Instant) -> Option<MissionOutcome> {
-    FINISH.lock().unwrap().filter(|(when, _)| *when >= start).map(|(_, outcome)| outcome)
+    FINISH
+        .lock()
+        .unwrap()
+        .filter(|(when, _)| *when >= start)
+        .map(|(_, outcome)| outcome)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Scene { Approach, Landing, Extraction }
-
-#[derive(Default)]
-struct Clock {
-    scene: Option<(Scene, String)>,
-    awaiting_control: bool,
-    control: Option<f64>,
-    extraction: Option<f64>,
-    success: bool,
-    failed: bool,
-    key: Option<&'static str>,
-    skip_requested: bool,
+enum Scene {
+    Approach,
+    Landing,
+    Extraction,
 }
 
-impl Clock {
-    fn observe(&mut self, line: &str) {
-        let Some((stamp, msg)) = line.trim_end().split_once(' ') else { return };
-        let Ok(t) = stamp.parse::<f64>() else { return };
+fn parse_u32_after_ci<'a>(haystack: &'a str, needle_lower: &str) -> Option<(u32, &'a str)> {
+    let lower = haystack.to_ascii_lowercase();
+    let idx = lower.find(needle_lower)?;
+    let rest = haystack[idx + needle_lower.len()..].trim_start();
+    let digits_len = rest.bytes().take_while(|b| b.is_ascii_digit()).count();
+    if digits_len == 0 {
+        return None;
+    }
+    let val = rest[..digits_len].parse::<u32>().ok()?;
+    Some((val, &rest[digits_len..]))
+}
+
+#[derive(Default)]
+pub struct EeLogParser {
+    scene: Option<(Scene, String)>,
+    awaiting_control: bool,
+    skip_requested: bool,
+    state: EeLogState,
+}
+
+impl EeLogParser {
+    pub fn state(&self) -> &EeLogState {
+        &self.state
+    }
+
+    pub fn gameplay_s(&self) -> Option<f64> {
+        let elapsed = self.state.extraction_log_time_s? - self.state.control_log_time_s?;
+        let succeeded = matches!(self.state.outcome, Some(MissionOutcome::Succeeded(_)));
+        (succeeded && elapsed >= 0.0).then_some(elapsed)
+    }
+
+    fn clear_skip_key(&mut self) {
+        self.state.pending_skip_key = None;
+    }
+
+    fn mark_skip_sent(&mut self) {
+        self.skip_requested = true;
+        self.state.pending_skip_key = None;
+    }
+
+    pub fn observe(&mut self, line: &str) -> Vec<EeLogEvent> {
+        let mut events = Vec::new();
+        let Some((stamp, msg)) = line.trim_end().split_once(' ') else {
+            return events;
+        };
+        let Ok(t) = stamp.parse::<f64>() else {
+            return events;
+        };
+
         if let Some(event) = msg.strip_prefix("Sys [Info]: Cinematic ") {
             if let Some((id, details)) = event.split_once(" Start, ") {
                 let asset = details.rsplit('/').next().unwrap_or("");
                 let scene = if asset.starts_with("ShipApproach") {
+                    let next_seq = self.state.seq.wrapping_add(1);
                     *self = Self::default();
+                    self.state.seq = next_seq;
                     Scene::Approach
                 } else if asset.ends_with("Spawn_cin.fbx") {
-                    self.control = None;
+                    self.state.control_ready = false;
+                    self.state.control_log_time_s = None;
                     Scene::Landing
                 } else if asset == "LotusDemoOutro_cin.fbx" {
-                    self.extraction = Some(t);
+                    self.state.extraction_log_time_s = Some(t);
                     Scene::Extraction
                 } else {
                     self.scene = None;
-                    self.key = None;
-                    return;
+                    self.state.pending_skip_key = None;
+                    return events;
                 };
                 self.scene = Some((scene, id.to_owned()));
                 self.skip_requested = false;
-                self.key = None;
+                self.state.pending_skip_key = None;
+                self.state.seq = self.state.seq.wrapping_add(1);
             } else if let Some((id, _)) = event.split_once(" Stop(") {
                 if let Some((kind, active)) = &self.scene {
                     if id == active {
                         self.awaiting_control = *kind == Scene::Landing;
                         self.scene = None;
-                        self.key = None;
+                        self.state.pending_skip_key = None;
+                        self.state.seq = self.state.seq.wrapping_add(1);
                     }
                 }
             }
-        } else if msg.starts_with("Input [Info]: InitMapping ") {
-            if msg.ends_with("/TennoInputFilter") && self.awaiting_control {
-                self.control = Some(t);
-                self.awaiting_control = false;
-            } else if msg.ends_with("/LotusCinematicInputFilter") && self.scene.is_some() && !self.skip_requested && self.key.is_none() {
-                self.key = Some("esc");
-            }
-        } else if msg.contains("Dialog::CreateOkCancel(description=") {
-            self.key = None;
-            if self.scene.is_some() && (msg.contains("description=ПРОПУСТИТЬ ВИДЕО?,")
-                || msg.to_ascii_lowercase().contains("description=skip cinematic?,")) {
-                self.key = Some("enter");
-            }
-        } else if msg.contains("Dialog::SendResult(") {
-            self.key = None;
-        } else if msg.ends_with("EndOfMatch.lua: Mission Succeeded") {
-            self.success = true;
-        } else if msg.ends_with("EndOfMatch.lua: Mission Failed") {
-            self.failed = true;
+            return events;
         }
-    }
 
-    fn gameplay_s(&self) -> Option<f64> {
-        let elapsed = self.extraction? - self.control?;
-        (self.success && elapsed >= 0.0).then_some(elapsed)
+        if msg.starts_with("Input [Info]: InitMapping ") {
+            if msg.ends_with("/TennoInputFilter") {
+                if self.state.endless_prompt_open {
+                    self.state.endless_prompt_open = false;
+                    self.state.seq = self.state.seq.wrapping_add(1);
+                }
+                if self.awaiting_control {
+                    self.awaiting_control = false;
+                    self.state.control_ready = true;
+                    self.state.control_log_time_s = Some(t);
+                    self.state.seq = self.state.seq.wrapping_add(1);
+                    events.push(EeLogEvent::MissionControlReady { log_time_s: t });
+                }
+            } else if msg.ends_with("/LotusCinematicInputFilter")
+                && self.scene.is_some()
+                && !self.skip_requested
+                && self.state.pending_skip_key.is_none()
+            {
+                self.state.pending_skip_key = Some("esc");
+                self.state.seq = self.state.seq.wrapping_add(1);
+            }
+            return events;
+        }
+
+        if msg.contains("Dialog::CreateOkCancel(description=") {
+            self.state.pending_skip_key = None;
+            if self.scene.is_some()
+                && (msg.contains("description=ПРОПУСТИТЬ ВИДЕО?,")
+                    || msg.to_ascii_lowercase().contains("description=skip cinematic?,"))
+            {
+                self.state.pending_skip_key = Some("enter");
+            }
+            self.state.seq = self.state.seq.wrapping_add(1);
+            return events;
+        }
+
+        if msg.contains("Dialog::SendResult(") {
+            self.state.pending_skip_key = None;
+            self.state.seq = self.state.seq.wrapping_add(1);
+            return events;
+        }
+
+        if msg.ends_with("EndOfMatch.lua: Mission Succeeded") {
+            let gp = self
+                .state
+                .extraction_log_time_s
+                .zip(self.state.control_log_time_s)
+                .map(|(ex, ctrl)| ex - ctrl)
+                .filter(|&d| d >= 0.0);
+            let out = MissionOutcome::Succeeded(gp);
+            self.state.outcome = Some(out);
+            self.state.seq = self.state.seq.wrapping_add(1);
+            events.push(EeLogEvent::MissionOutcome(out));
+            return events;
+        }
+
+        if msg.ends_with("EndOfMatch.lua: Mission Failed") {
+            let out = MissionOutcome::Failed;
+            self.state.outcome = Some(out);
+            self.state.seq = self.state.seq.wrapping_add(1);
+            events.push(EeLogEvent::MissionOutcome(out));
+            return events;
+        }
+
+        // Endless wave / round completion & Stay/Extract rotation prompts.
+        let lower = msg.to_ascii_lowercase();
+        if (msg.contains("Defense.lua") || lower.contains("defensewave"))
+            && (lower.contains("complete") || lower.contains("endofwave"))
+        {
+            let w = parse_u32_after_ci(msg, "wave ")
+                .map(|(n, _)| n)
+                .unwrap_or(self.state.completed_waves + 1);
+            self.state.completed_waves = w;
+            if w > 0 && w % 5 == 0 {
+                self.state.completed_rotations = self.state.completed_rotations.max(w / 5);
+            }
+            self.state.seq = self.state.seq.wrapping_add(1);
+            events.push(EeLogEvent::WaveOrRoundCompleted {
+                wave_or_round: w,
+                completed_rotations: self.state.completed_rotations,
+            });
+            return events;
+        }
+
+        if (msg.contains("TerritoryMission.lua")
+            || msg.contains("ArtifactMission.lua")
+            || msg.contains("SurvivalMission.lua")
+            || msg.contains("ExcavationMission.lua"))
+            && (lower.contains("complete") || lower.contains("rotation "))
+        {
+            let r = parse_u32_after_ci(msg, "round ")
+                .or_else(|| parse_u32_after_ci(msg, "rotation "))
+                .map(|(n, _)| n)
+                .unwrap_or(self.state.completed_rotations + 1);
+            self.state.completed_waves = r;
+            self.state.completed_rotations = self.state.completed_rotations.max(r);
+            self.state.seq = self.state.seq.wrapping_add(1);
+            events.push(EeLogEvent::WaveOrRoundCompleted {
+                wave_or_round: r,
+                completed_rotations: self.state.completed_rotations,
+            });
+            return events;
+        }
+
+        if msg.contains("TieredRewardChoice.lua")
+            || lower.contains("endlessextractvote")
+            || lower.contains("continueorextract")
+            || lower.contains("promptextract")
+        {
+            if lower.contains("close") || lower.contains("shutdown") {
+                self.state.endless_prompt_open = false;
+                self.state.seq = self.state.seq.wrapping_add(1);
+            } else {
+                if self.state.completed_rotations == 0 {
+                    self.state.completed_rotations = 1;
+                }
+                self.state.endless_prompt_open = true;
+                self.state.seq = self.state.seq.wrapping_add(1);
+                events.push(EeLogEvent::EndlessRotationPrompt {
+                    completed_rotations: self.state.completed_rotations,
+                    wave_or_round: self.state.completed_waves.max(self.state.completed_rotations),
+                });
+            }
+            return events;
+        }
+
+        // Open-world Bounty stage transitions (`Starting stage X of Y: Label` / `Completed stage X`).
+        let completed_stage = lower.contains("completed stage") || lower.contains("stage complete");
+        let starting_stage = lower.contains("starting stage")
+            || lower.contains("bounty stage")
+            || lower.contains("bountystage");
+        if completed_stage || starting_stage {
+            if let Some((stage, tail)) = parse_u32_after_ci(msg, "stage ") {
+                let tail_trimmed = tail.trim_start();
+                let (total, after_total) = if let Some(rest) = tail_trimmed
+                    .strip_prefix("of ")
+                    .or_else(|| tail_trimmed.strip_prefix("Of "))
+                    .or_else(|| tail_trimmed.strip_prefix('/'))
+                {
+                    let rest = rest.trim_start();
+                    let dlen = rest.bytes().take_while(|b| b.is_ascii_digit()).count();
+                    if dlen > 0 {
+                        (rest[..dlen].parse::<u32>().ok(), &rest[dlen..])
+                    } else {
+                        (None, tail_trimmed)
+                    }
+                } else {
+                    (None, tail_trimmed)
+                };
+                if let Some(tot) = total {
+                    self.state.bounty_total_stages = Some(tot);
+                }
+                let label = after_total
+                    .trim_start()
+                    .strip_prefix(':')
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty());
+                if let Some(lbl) = label {
+                    self.state.bounty_stage_label = lbl.to_owned();
+                } else if starting_stage && self.state.bounty_stage != stage {
+                    self.state.bounty_stage_label.clear();
+                }
+                self.state.bounty_stage = stage;
+                self.state.seq = self.state.seq.wrapping_add(1);
+                events.push(EeLogEvent::BountyStageChanged {
+                    stage,
+                    total_stages: self.state.bounty_total_stages,
+                    label: self.state.bounty_stage_label.clone(),
+                    completed: completed_stage,
+                });
+            }
+        }
+
+        events
     }
 }
 
 pub fn start(shared: Arc<RwLock<Shared>>) {
     std::thread::spawn(move || {
-        let Some(local) = std::env::var_os("LOCALAPPDATA") else { return };
+        let Some(local) = std::env::var_os("LOCALAPPDATA") else {
+            return;
+        };
         let path = std::path::PathBuf::from(local).join("Warframe/EE.log");
         loop {
             let Ok(mut file) = File::open(&path) else {
                 std::thread::sleep(Duration::from_secs(1));
                 continue;
             };
-            let Ok(mut pos) = file.seek(SeekFrom::End(0)) else { return };
+            let Ok(mut pos) = file.seek(SeekFrom::End(0)) else {
+                return;
+            };
             let mut reader = BufReader::new(file);
-            let mut clock = Clock::default();
+            let mut parser = EeLogParser::default();
             let mut bytes = Vec::new();
             let mut key_due = Instant::now();
             loop {
                 match reader.read_until(b'\n', &mut bytes) {
                     Ok(0) => {
-                        if reader.get_ref().metadata().map_or(true, |m| m.len() < pos) { break; }
-                        if let Some(key) = clock.key.filter(|_| Instant::now() >= key_due) {
-                            let armed = ARMED.lock().unwrap().filter(|(t, _)| t.elapsed() < Duration::from_secs(90));
-                            let current_pid = shared.read().unwrap().snapshot.as_ref().map(|s| s.pid);
+                        if reader.get_ref().metadata().map_or(true, |m| m.len() < pos) {
+                            break;
+                        }
+                        if let Some(key) = parser
+                            .state()
+                            .pending_skip_key
+                            .filter(|_| Instant::now() >= key_due)
+                        {
+                            let armed = ARMED
+                                .lock()
+                                .unwrap()
+                                .filter(|(t, _)| t.elapsed() < Duration::from_secs(90));
+                            let current_pid =
+                                shared.read().unwrap().snapshot.as_ref().map(|s| s.pid);
                             let pid = current_pid.or(armed.map(|(_, pid)| pid));
                             if armed.is_some() || crate::walk::active() {
-                                if let Some(scan) = key_to_scancode(key).filter(|_| pid.is_some_and(crate::aim::game_focused)) {
+                                if let Some(scan) = key_to_scancode(key)
+                                    .filter(|_| pid.is_some_and(crate::aim::game_focused))
+                                {
                                     send_scan(scan, true);
                                     std::thread::sleep(Duration::from_millis(90));
                                     send_scan(scan, false);
-                                    clock.skip_requested = true;
-                                    clock.key = None;
+                                    parser.mark_skip_sent();
+                                    state_slot().store(parser.state().clone());
                                 }
                                 key_due = Instant::now() + Duration::from_millis(150);
                             } else {
-                                clock.key = None;
+                                parser.clear_skip_key();
+                                state_slot().store(parser.state().clone());
                             }
                         }
                         std::thread::sleep(Duration::from_millis(40));
@@ -144,21 +421,30 @@ pub fn start(shared: Arc<RwLock<Shared>>) {
                     Ok(n) => {
                         pos += n as u64;
                         if bytes.last() == Some(&b'\n') {
-                            let succeeded_before = clock.success;
-                            let failed_before = clock.failed;
-                            let control_before = clock.control;
-                            let key_before = clock.key;
-                            clock.observe(&String::from_utf8_lossy(&bytes));
-                            if clock.control.is_some() && clock.control != control_before {
-                                *CONTROL.lock().unwrap() = Some(Instant::now());
+                            let seq_before = parser.state().seq;
+                            let key_before = parser.state().pending_skip_key;
+                            let events = parser.observe(&String::from_utf8_lossy(&bytes));
+                            for ev in events {
+                                match ev {
+                                    EeLogEvent::MissionControlReady { .. } => {
+                                        *CONTROL.lock().unwrap() = Some(Instant::now());
+                                    }
+                                    EeLogEvent::MissionOutcome(outcome) => {
+                                        *FINISH.lock().unwrap() = Some((Instant::now(), outcome));
+                                    }
+                                    _ => {}
+                                }
                             }
-                            if let Some(key) = clock.key.filter(|_| clock.key != key_before) {
-                                key_due = Instant::now() + Duration::from_millis(if key == "enter" { 160 } else { 80 });
+                            if let Some(key) = parser
+                                .state()
+                                .pending_skip_key
+                                .filter(|_| parser.state().pending_skip_key != key_before)
+                            {
+                                key_due = Instant::now()
+                                    + Duration::from_millis(if key == "enter" { 160 } else { 80 });
                             }
-                            if clock.success && !succeeded_before {
-                                *FINISH.lock().unwrap() = Some((Instant::now(), MissionOutcome::Succeeded(clock.gameplay_s())));
-                            } else if clock.failed && !failed_before {
-                                *FINISH.lock().unwrap() = Some((Instant::now(), MissionOutcome::Failed));
+                            if parser.state().seq != seq_before {
+                                state_slot().store(parser.state().clone());
                             }
                             bytes.clear();
                         }
@@ -176,13 +462,15 @@ mod tests {
 
     #[test]
     fn time_from_player_control_to_extraction_survives_two_intro_clips() {
-        let mut c = Clock::default();
+        let mut c = EeLogParser::default();
         for line in [
             "1 Sys [Info]: Cinematic /ship Start, 1 scene(s), first: /ShipApproachA_cin.fbx",
             "2 Input [Info]: InitMapping filter /LotusCinematicInputFilter",
             "2.1 Script [Info]: Dialog::CreateOkCancel(description=ПРОПУСТИТЬ ВИДЕО?, title=)",
-        ] { c.observe(line); }
-        assert_eq!(c.key, Some("enter"));
+        ] {
+            c.observe(line);
+        }
+        assert_eq!(c.state().pending_skip_key, Some("enter"));
         for line in [
             "3 Sys [Info]: Cinematic /ship Stop(stopFromSkipped=1)",
             "3 Input [Info]: InitMapping filter /TennoInputFilter",
@@ -190,9 +478,103 @@ mod tests {
             "3.1 Sys [Info]: Cinematic /spawn Stop(stopFromSkipped=1)",
             "3.1 Input [Info]: InitMapping filter /TennoInputFilter",
             "70 Sys [Info]: Cinematic /exit Start, 1 scene(s), first: /LotusDemoOutro_cin.fbx",
-        ] { c.observe(line); }
+        ] {
+            c.observe(line);
+        }
         assert_eq!(c.gameplay_s(), None);
         c.observe("70.1 Script [Info]: EndOfMatch.lua: Mission Succeeded");
         assert_eq!(c.gameplay_s(), Some(66.9));
+    }
+
+    #[test]
+    fn parser_emits_control_ready_endless_rotations_and_bounty_stages() {
+        let mut p = EeLogParser::default();
+        for line in [
+            "10.0 Sys [Info]: Cinematic /ship Start, 1 scene(s), first: /ShipApproachA_cin.fbx",
+            "10.5 Input [Info]: InitMapping filter /LotusCinematicInputFilter",
+            "10.8 Script [Info]: Dialog::CreateOkCancel(description=Skip cinematic?, title=)",
+            "11.0 Sys [Info]: Cinematic /ship Stop(stopFromSkipped=1)",
+            "11.2 Sys [Info]: Cinematic /spawn Start, 1 scene(s), first: /GrineerSpawn_cin.fbx",
+            "11.6 Sys [Info]: Cinematic /spawn Stop(stopFromSkipped=1)",
+        ] {
+            let _ = p.observe(line);
+        }
+        assert!(!p.state().control_ready);
+
+        let evs = p.observe("12.0 Input [Info]: InitMapping filter /TennoInputFilter");
+        assert_eq!(evs, vec![EeLogEvent::MissionControlReady { log_time_s: 12.0 }]);
+        assert!(p.state().control_ready);
+
+        // Defense waves 1..5 -> rotation 1 Stay/Extract prompt, closed when returning to TennoInputFilter.
+        let _ = p.observe("45.0 Script [Info]: Defense.lua: Wave 4 Complete");
+        assert_eq!(p.state().completed_waves, 4);
+        assert_eq!(p.state().completed_rotations, 0);
+
+        let rot_evs = p.observe("60.0 Script [Info]: Defense.lua: Wave 5 Complete");
+        assert!(rot_evs.contains(&EeLogEvent::WaveOrRoundCompleted {
+            wave_or_round: 5,
+            completed_rotations: 1,
+        }));
+        let modal_evs = p.observe("60.2 Script [Info]: TieredRewardChoice.lua: Initialize");
+        assert!(modal_evs.contains(&EeLogEvent::EndlessRotationPrompt {
+            completed_rotations: 1,
+            wave_or_round: 5,
+        }));
+        assert!(p.state().endless_prompt_open);
+        assert_eq!(
+            p.state().ui_modal(),
+            wf_proto::UiModalState::EndlessVote {
+                completed_rotations: 1
+            }
+        );
+
+        let _ = p.observe("65.0 Input [Info]: InitMapping filter /TennoInputFilter");
+        assert!(!p.state().endless_prompt_open);
+
+        // Interception / Disruption round completion also advances endless rotation.
+        let round_evs = p.observe("120.0 Script [Info]: TerritoryMission.lua: Round 2 Complete");
+        assert!(round_evs.contains(&EeLogEvent::WaveOrRoundCompleted {
+            wave_or_round: 2,
+            completed_rotations: 2,
+        }));
+
+        // Open-world Bounty stage transitions.
+        let b1 = p.observe(
+            "150.0 Script [Info]: EidolonMP.lua: EIDOLON MP: Starting stage 1 of 5: Liberate the Camp",
+        );
+        assert_eq!(
+            b1,
+            vec![EeLogEvent::BountyStageChanged {
+                stage: 1,
+                total_stages: Some(5),
+                label: "Liberate the Camp".into(),
+                completed: false,
+            }]
+        );
+        assert_eq!(p.state().bounty_stage, 1);
+        assert_eq!(p.state().bounty_total_stages, Some(5));
+
+        let b1_done = p.observe("185.0 Script [Info]: EidolonMP.lua: Completed stage 1 of 5");
+        assert_eq!(
+            b1_done,
+            vec![EeLogEvent::BountyStageChanged {
+                stage: 1,
+                total_stages: Some(5),
+                label: "Liberate the Camp".into(),
+                completed: true,
+            }]
+        );
+
+        // Extraction + Mission Succeeded gameplay_s.
+        let _ = p.observe(
+            "200.0 Sys [Info]: Cinematic /exit Start, 1 scene(s), first: /LotusDemoOutro_cin.fbx",
+        );
+        let fin = p.observe("200.5 Script [Info]: EndOfMatch.lua: Mission Succeeded");
+        assert_eq!(
+            fin,
+            vec![EeLogEvent::MissionOutcome(MissionOutcome::Succeeded(Some(
+                188.0
+            )))]
+        );
     }
 }
