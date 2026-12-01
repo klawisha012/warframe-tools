@@ -1,6 +1,6 @@
 //! Live TAS runtime engine for `warframe-tas.exe`:
-//! - 60 Hz planner thread: reads world statics + `scenarios::Manager`, steps `TasPlanner` + `TasCombat`,
-//!   records `WFS2` `Run Replay` archives via `replay::ReplayWriter`, and publishes directives.
+//! - 60 Hz planner thread: reads world statics + `MissionDirector`, steps `TasPlanner` + `TasCombat`,
+//!   records `WFS3` `Run Replay` archives via `AsyncReplayWriter`, and publishes directives.
 //! - 250 Hz arbiter thread: tracks `LIVE` matrix sequence counter, steps `TasInputArbiter`, and
 //!   dispatches minimal AT Set 1 scan codes + mouse deltas via Win32 `SendInput`.
 
@@ -9,7 +9,6 @@ use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
 
 use wf_spatial::d3;
-use wf_spatial::hpa::HpaGraph;
 use wf_spatial::telemetry::ArcProbe;
 use wf_autopilot::abilities::{AbilityBuildParams, DesyncCorrection, DesyncObserver};
 use wf_autopilot::{
@@ -23,7 +22,7 @@ use crate::dev_proto::{TraceSample, WalkCounters};
 use crate::replay::{self, DecisionFrame, RouteSnapshot};
 use crate::runtime::arc_slot::ArcSlot;
 use crate::scene::SceneDump;
-use crate::{aim, cache, is_selected, router, vitals, Object, Shared, LIVE, LIVE_PLAYER, LIVE_VITALS, LIVE_WEAPON};
+use crate::{aim, router, vitals, Object, Shared, LIVE, LIVE_PLAYER, LIVE_VITALS, LIVE_WEAPON};
 use wf_autopilot::director::{
     CarryItemKind, DirectorConfig, DirectorObservation, MissionDirector, SensedEntity,
 };
@@ -117,9 +116,6 @@ pub fn parse_hack_mode(s: &str) -> Option<wf_proto::HackMode> {
 
 pub fn parse_nav_mode(s: &str) -> Option<wf_autopilot::NavigationMode> {
     match s.trim().to_ascii_lowercase().as_str() {
-        "macro" | "macro_corridor" | "macrocorridor" | "navmesh" => {
-            Some(wf_autopilot::NavigationMode::MacroCorridor)
-        }
         "hud" | "hud_waypoint" | "hud_waypoint_local_3d" | "hudwaypointlocal3d" | "local3d" => {
             Some(wf_autopilot::NavigationMode::HudWaypointLocal3D)
         }
@@ -288,7 +284,7 @@ impl Default for TasConfig {
             director_enabled: true,
             director_cfg: default_director_cfg(),
             auto_capabilities: true,
-            nav_mode: wf_autopilot::NavigationMode::MacroCorridor,
+            nav_mode: wf_autopilot::NavigationMode::HudWaypointLocal3D,
         }
     }
 }
@@ -314,7 +310,7 @@ pub static CONFIG: Mutex<TasConfig> = Mutex::new(TasConfig {
     director_enabled: true,
     director_cfg: default_director_cfg(),
     auto_capabilities: true,
-    nav_mode: wf_autopilot::NavigationMode::MacroCorridor,
+    nav_mode: wf_autopilot::NavigationMode::HudWaypointLocal3D,
 });
 
 #[derive(Clone, Debug, Default)]
@@ -356,6 +352,7 @@ pub struct TasTelemetry {
     pub completed_rotations: u32,
     pub topology: wf_proto::WorldTopology,
     pub active_frame: wf_proto::FrameKind,
+    pub respawn_pits: usize,
 }
 
 pub static TELEMETRY: RwLock<TasTelemetry> = RwLock::new(TasTelemetry {
@@ -409,7 +406,56 @@ pub static TELEMETRY: RwLock<TasTelemetry> = RwLock::new(TasTelemetry {
     completed_rotations: 0,
     topology: wf_proto::WorldTopology::Indoor,
     active_frame: wf_proto::FrameKind::Generic,
+    respawn_pits: 0,
 });
+
+/// Deterministic, stateless 32 m quantized 3D XZ sector label (`sec_X_Z`) replacing legacy Tile IDs.
+pub fn sector_id_for_pos(pos: [f32; 3]) -> String {
+    format!(
+        "sec_{}_{}",
+        (pos[0] / 32.0).floor() as i32,
+        (pos[2] / 32.0).floor() as i32
+    )
+}
+
+/// Detects an unexpected fade-to-black respawn-pit teleport and records a deduplicated
+/// in-session RAM `RespawnPit` AABB (`r = 4.5 m`, `y ∈ [-6, +2]`). Returns `true` when
+/// a pit reset is detected so the caller can invalidate the active `AirField`.
+pub fn track_session_respawn_pit(
+    session_pits: &mut Vec<wf_autopilot::RespawnPit>,
+    prev_player: Option<[f32; 3]>,
+    player: [f32; 3],
+    goal_pos: [f32; 3],
+    last_drop_pos: Option<[f32; 3]>,
+    in_operator: bool,
+    prev_in_operator: bool,
+) -> bool {
+    let Some(pp) = prev_player else {
+        return false;
+    };
+    if d3(pp, player) < 6.0 || in_operator || prev_in_operator {
+        return false;
+    }
+    let moved_back = d3(player, goal_pos) > d3(pp, goal_pos) - 1.0;
+    let snapped_up = player[1] > pp[1] + 1.5;
+    if !moved_back && !snapped_up {
+        return false;
+    }
+    let pit_pos = last_drop_pos.unwrap_or(pp);
+    let dup = session_pits.iter().any(|p| {
+        let cx = (p.lo[0] + p.hi[0]) * 0.5;
+        let cz = (p.lo[2] + p.hi[2]) * 0.5;
+        (cx - pit_pos[0]).hypot(cz - pit_pos[2]) < 3.0
+    });
+    if !dup {
+        let r = 4.5f32;
+        session_pits.push(wf_autopilot::RespawnPit {
+            lo: [pit_pos[0] - r, pit_pos[1] - 6.0, pit_pos[2] - r],
+            hi: [pit_pos[0] + r, pit_pos[1] + 2.0, pit_pos[2] + r],
+        });
+    }
+    true
+}
 
 /// Optional run mission name passed from `POST /run` so `ReplayMeta.mission` is populated.
 pub static RUN_MISSION: Mutex<Option<String>> = Mutex::new(None);
@@ -658,9 +704,9 @@ fn release_all_hardware_immediate() {
     }
 }
 
-// ── WFS2 Run Replay frame mapping (pure & unit-tested) ───────────────────────────────────────────
+// ── WFS3 Run Replay frame mapping (pure & unit-tested) ───────────────────────────────────────────
 
-/// Maps a `TasMpcPlan` + `ArbiterTelemetry` into `wf-replay` (`WFS2`) `RouteSnapshot` and `DecisionFrame`.
+/// Maps a `TasMpcPlan` + `ArbiterTelemetry` into `wf-replay` (`WFS3`) `RouteSnapshot` and `DecisionFrame`.
 #[allow(clippy::too_many_arguments)]
 #[allow(clippy::too_many_arguments)]
 pub fn build_replay_records(
@@ -832,18 +878,12 @@ impl Default for LiveMissionEval {
     }
 }
 
-enum WorldIoJob {
-    ExportAndSendWorld {
-        player: [f32; 3],
-        matrix: [f32; 16],
-        phase: String,
-        tile_id: Option<String>,
-        stop: Option<[f32; 3]>,
-    },
-    RecordRespawnPit {
-        pos: [f32; 3],
-    },
-    RefreshAvoidZones,
+struct ExportWorldJob {
+    player: [f32; 3],
+    matrix: [f32; 16],
+    phase: String,
+    tile_id: Option<String>,
+    stop: Option<[f32; 3]>,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -852,7 +892,7 @@ fn evaluate_live_mission(
     player: [f32; 3],
     director: &mut MissionDirector,
     cfg: &TasConfig,
-    nav_id: usize,
+    world_id: usize,
     now_s: f64,
     topology: wf_proto::WorldTopology,
     cap_snap: &wf_proto::CapabilitySnapshot,
@@ -929,7 +969,7 @@ fn evaluate_live_mission(
             .collect();
 
         let obs = DirectorObservation {
-            level_id: nav_id as u64,
+            level_id: world_id as u64,
             now_s,
             player_pos: player,
             topology,
@@ -980,22 +1020,6 @@ fn evaluate_live_mission(
                 combat_stop: dec.combat_stop,
                 suppress_side_combat: dec.directive.suppress_side_combat,
                 reset_local_stop_gates: dec.reset_local_stop_gates,
-            };
-        }
-    }
-
-    // Fallback: user-selected objects from the "Объекты" tab.
-    if let Some(sel) = router::SELECTION.lock().unwrap().clone() {
-        let chosen = snap
-            .objects
-            .iter()
-            .filter(|o| is_selected(o, &sel.exact, &sel.hierarchy, &sel.categories, &sel.rarity))
-            .min_by(|a, b| d3(player, a.pos).total_cmp(&d3(player, b.pos)));
-        if let Some(obj) = chosen {
-            return LiveMissionEval {
-                goal: Some(obj.pos),
-                phase: "Выбранная цель".to_owned(),
-                ..LiveMissionEval::default()
             };
         }
     }
@@ -1091,8 +1115,7 @@ fn build_scene_dump(
     stop: Option<[f32; 3]>,
     route_pts: Vec<[f32; 3]>,
 ) -> Option<SceneDump> {
-    let nav = router::NAV.read().unwrap().clone()?;
-    let coll = router::COLLISION.read().unwrap().clone();
+    let coll = router::COLLISION.read().unwrap().clone()?;
     let view = router::GEOM.read().unwrap().clone();
     let visual = router::VISUAL_STATIC.read().unwrap().clone();
     let dynamics = router::DYNAMIC_OBSTACLES.read().unwrap().clone();
@@ -1104,8 +1127,7 @@ fn build_scene_dump(
         player,
         matrix,
         phase: phase.to_owned(),
-        nav: nav.export_snap(),
-        collision: coll.as_deref().map(|g| g.export_snap()),
+        collision: Some(coll.export_snap()),
         view: view.as_deref().map(|g| g.export_snap()),
         visual: visual.as_deref().cloned(),
         route_pts: route_pts.clone(),
@@ -1298,70 +1320,6 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
             .map(|s| wf_proto::KeybindsConfig::parse_toml_subset(&s))
             .unwrap_or_default();
 
-        // Offload heavy `HpaGraph::build` out of the 20 Hz planner loop (`max_dt <= 55 ms` invariant, #60).
-        let hpa_slot: Arc<ArcSlot<Option<(usize, usize, Arc<HpaGraph>)>>> =
-            Arc::new(ArcSlot::new(None));
-        let (hpa_tx, hpa_rx) =
-            std::sync::mpsc::sync_channel::<(usize, Arc<crate::nav::Nav>, Vec<wf_spatial::TilePlacement>)>(1);
-        {
-            let hpa_slot_bg = hpa_slot.clone();
-            std::thread::spawn(move || {
-                while let Ok((nav_ptr, nav_arc, tiles_snap)) = hpa_rx.recv() {
-                    let tlen = tiles_snap.len();
-                    let built = Arc::new(HpaGraph::build(&nav_arc, &tiles_snap));
-                    hpa_slot_bg.store(Some((nav_ptr, tlen, built)));
-                }
-            });
-        }
-        let mut requested_hpa_key: (usize, usize) = (0, 0);
-        let mut applied_hpa_key: (usize, usize) = (0, 0);
-
-        // Offload corridor-first NavMesh route optimization (`Nav::optimize_path_avoiding`) off the 20 Hz loop
-        // so `TELEMETRY.macro_route` / `route --audit` always reflects the real wall-clip-free polyline (0 ms stall).
-        type MacroRouteJob = (
-            u64,
-            Arc<crate::nav::Nav>,
-            Option<Arc<wf_spatial::physx::Geometry>>,
-            Option<Arc<wf_spatial::physx::WorldClearance>>,
-            [f32; 3],
-            [f32; 3],
-        );
-        let macro_route_slot: Arc<ArcSlot<Option<(u64, Vec<[f32; 3]>)>>> =
-            Arc::new(ArcSlot::new(None));
-        let (macro_route_tx, macro_route_rx) = std::sync::mpsc::sync_channel::<MacroRouteJob>(1);
-        {
-            let mr_slot_bg = macro_route_slot.clone();
-            std::thread::spawn(move || {
-                while let Ok((seq, nav_arc, coll_arc, clr_arc, start_pt, goal_pt)) = macro_route_rx.recv() {
-                    let start_tri = nav_arc
-                        .locate_player(start_pt)
-                        .or_else(|| nav_arc.locate(start_pt));
-                    let goal_tri = nav_arc
-                        .locate_player(goal_pt)
-                        .or_else(|| nav_arc.locate(goal_pt));
-                    let Some((st, gt)) = start_tri.zip(goal_tri) else {
-                        continue;
-                    };
-                    let search = nav_arc.search(st, start_pt);
-                    let Some((_, end_node)) = nav_arc.cost(&search, gt, goal_pt) else {
-                        continue;
-                    };
-                    let raw = nav_arc.path_raw(&search, end_node, goal_pt);
-                    let (opt, _) = nav_arc.optimize_path_avoiding(
-                        &raw,
-                        coll_arc.as_deref(),
-                        clr_arc.as_deref(),
-                        &[],
-                        0.0,
-                    );
-                    if opt.pts.len() >= 2 {
-                        mr_slot_bg.store(Some((seq, opt.pts)));
-                    }
-                }
-            });
-        }
-        let mut macro_route_seq: u64 = 0;
-        let mut applied_macro_route_seq: u64 = 0;
         let mut prev_escape_active = false;
 
         // Dedicated non-blocking SPSC/MPSC `AsyncReplayWriter` (#60): 0 filesystem I/O in control loop!
@@ -1369,30 +1327,22 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
         let replay_tx = async_replay.sender();
         let mut active_run_id: Option<(String, String)> = None;
 
-        // Background worker for `SceneDump` (`export_snap`) & `Respawn Pit` disk persistence:
-        // guarantees 0 mesh clones and 0 `std::fs` calls inside the 20 Hz planner loop!
-        let avoid_zones_slot: Arc<ArcSlot<Vec<[f32; 3]>>> =
-            Arc::new(ArcSlot::new(cache::persistent_world_avoid_zones()));
-        let (world_io_tx, world_io_rx) = std::sync::mpsc::sync_channel::<WorldIoJob>(16);
+        // Background worker for `SceneDump` (`export_snap`): guarantees 0 mesh clones and 0 `std::fs`
+        // calls inside the 20 Hz planner loop!
+        let (world_io_tx, world_io_rx) = std::sync::mpsc::sync_channel::<ExportWorldJob>(16);
         {
             let replay_tx_bg = replay_tx.clone();
-            let avoid_bg = avoid_zones_slot.clone();
             std::thread::spawn(move || {
                 while let Ok(job) = world_io_rx.recv() {
-                    match job {
-                        WorldIoJob::ExportAndSendWorld { player, matrix, phase, tile_id, stop } => {
-                            if let Some(dump) = build_scene_dump(player, matrix, &phase, tile_id, stop, Vec::new()) {
-                                let _ = replay_tx_bg.try_send(ReplayEvent::WorldSnapshot(Box::new(dump)));
-                            }
-                            avoid_bg.store(cache::persistent_world_avoid_zones());
-                        }
-                        WorldIoJob::RecordRespawnPit { pos } => {
-                            let _ = cache::record_respawn_pit(pos);
-                            avoid_bg.store(cache::persistent_world_avoid_zones());
-                        }
-                        WorldIoJob::RefreshAvoidZones => {
-                            avoid_bg.store(cache::persistent_world_avoid_zones());
-                        }
+                    if let Some(dump) = build_scene_dump(
+                        job.player,
+                        job.matrix,
+                        &job.phase,
+                        job.tile_id,
+                        job.stop,
+                        Vec::new(),
+                    ) {
+                        let _ = replay_tx_bg.push_world(dump);
                     }
                 }
             });
@@ -1407,11 +1357,11 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
         let mut speed_sum = 0.0f64;
         let mut speed_cnt = 0u64;
         let mut max_speed = 0.0f32;
-        let mut last_world_nav_ptr: usize = 0;
+        let mut last_world_coll_ptr: usize = 0;
         let mut prev_grineer_sample: Option<(f32, Instant)> = None;
         let mut modal_interact_until: Option<Instant> = None;
         let mut cached_topology = wf_proto::WorldTopology::Indoor;
-        let mut cached_topology_key: (usize, usize) = (0, 0);
+        let mut cached_topology_coll_ptr: usize = 0;
         let mut next_tap_id: u64 = 1;
         let mut last_one_shot_key: Option<String> = None;
         let mut one_shot_cd_s: f32 = 0.0;
@@ -1442,11 +1392,11 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
         let mut last_route_gen: u64 = u64::MAX;
         let mut last_route_goal: Option<[f32; 3]> = None;
         let mut last_route_phase: String = String::new();
-        let mut last_route_tile: String = String::new();
         let mut seen_phases: Vec<String> = Vec::new();
         let mut cached_macro_route: Vec<[f32; 3]> = Vec::new();
         let mut session_pits: Vec<wf_autopilot::RespawnPit> = Vec::new();
         let mut last_drop_pos: Option<[f32; 3]> = None;
+        let mut next_tick_at = Instant::now();
 
         loop {
             if SHUTDOWN.load(Ordering::Acquire) {
@@ -1474,8 +1424,14 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
                 let _ = async_replay.shutdown();
                 break;
             }
-            // 20 Hz (50 ms) Movement Core planner cadence (ADR-0016); TasInputArbiter stays at 250 Hz.
-            std::thread::sleep(Duration::from_millis(50));
+            // True 20 Hz (50 ms) Movement Core planner cadence (ADR-0016); TasInputArbiter stays at 250 Hz.
+            let now_pace = Instant::now();
+            if next_tick_at > now_pace {
+                std::thread::sleep(next_tick_at - now_pace);
+                next_tick_at += Duration::from_millis(50);
+            } else {
+                next_tick_at = now_pace + Duration::from_millis(50);
+            }
 
             let cfg = CONFIG.lock().unwrap().clone();
 
@@ -1531,8 +1487,9 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
                             last_route_gen = u64::MAX;
                             last_route_goal = None;
                             last_route_phase.clear();
-                            last_route_tile.clear();
                             cached_macro_route.clear();
+                            session_pits.clear();
+                            last_drop_pos = None;
                             run_started = None;
                             speed_sum = 0.0;
                             speed_cnt = 0;
@@ -1568,36 +1525,8 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
             let cur_speed = (vel[0] * vel[0] + vel[1] * vel[1] + vel[2] * vel[2]).sqrt();
 
             let coll = router::COLLISION.read().unwrap().clone();
-            let clearance = router::CLEARANCE.read().unwrap().clone();
-            let nav = router::NAV.read().unwrap().clone();
             let sight = router::GEOM.read().unwrap().clone();
             let mut dynamics = router::DYNAMIC_OBSTACLES.read().unwrap().clone();
-            let tiles = cache::ACTIVE_TILES.read().unwrap().clone();
-
-            // Non-blocking HPA graph refresh via background worker (`0 ms` stall in 20 Hz loop!).
-            let nav_ptr = nav.as_ref().map_or(0, |a| Arc::as_ptr(a) as usize);
-            let desired_hpa_key = (nav_ptr, tiles.len());
-            if nav_ptr != 0 && desired_hpa_key != requested_hpa_key {
-                if let Some(ref nav_arc) = nav {
-                    if hpa_tx.try_send((nav_ptr, nav_arc.clone(), tiles.clone())).is_ok() {
-                        requested_hpa_key = desired_hpa_key;
-                    }
-                }
-            }
-            let hpa_loaded = hpa_slot.load();
-            let cached_hpa: Option<&HpaGraph> = match hpa_loaded.as_ref() {
-                Some((built_ptr, built_tlen, ref hpa_arc)) if *built_ptr == nav_ptr => {
-                    if (*built_ptr, *built_tlen) != applied_hpa_key {
-                        applied_hpa_key = (*built_ptr, *built_tlen);
-                        updraft_blocks.clear();
-                        session_pits.clear();
-                        last_drop_pos = None;
-                        planner.invalidate_air_field();
-                    }
-                    Some(hpa_arc.as_ref())
-                }
-                _ => None,
-            };
 
             if vel[1].abs() < 0.20 && cur_speed < 0.35 && tracked_mode != MoveMode::Flight3D {
                 still_ticks = still_ticks.saturating_add(1);
@@ -1607,7 +1536,7 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
             let grounded = if still_ticks >= 2 {
                 true
             } else {
-                let ray_ground = coll.as_deref().map_or(vel[1].abs() < 0.8, |g| {
+                coll.as_deref().map_or(vel[1].abs() < 0.8, |g| {
                     if vel[1].abs() >= 2.5 {
                         return false;
                     }
@@ -1617,13 +1546,10 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
                         let b = [player[0] + ox, player[1] - 0.55, player[2] + oz];
                         g.raycast(a, b).is_some()
                     })
-                });
-                let nav_ground = vel[1].abs() < 1.5
-                    && nav.as_deref().is_some_and(|n| n.locate(player).is_some());
-                ray_ground || nav_ground
+                })
             };
 
-            let tile_id = cache::locate_tile(player).map(|(t, _)| t.tile_id).unwrap_or_default();
+            let tile_id = sector_id_for_pos(player);
             let vit = *LIVE_VITALS.read().unwrap();
             let frame_energy = vit.energy.unwrap_or(150.0);
             // Read live `PowerSuit` & vehicle capabilities sensed by `wf_mem::reader` (#64)!
@@ -1644,12 +1570,16 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
             cap_snap.speed_buff_remaining_s = buff_remaining_s;
 
             let coll_ptr = coll.as_ref().map_or(0, |a| Arc::as_ptr(a) as usize);
-            if (coll_ptr, tiles.len()) != cached_topology_key {
-                cached_topology = coll.as_deref().map_or(wf_proto::WorldTopology::Indoor, |g| {
-                    wf_spatial::landscape::detect_world_topology_with_tiles(g, &tiles)
-                });
-                cached_topology_key = (coll_ptr, tiles.len());
-                let _ = world_io_tx.try_send(WorldIoJob::RefreshAvoidZones);
+            if coll_ptr != cached_topology_coll_ptr {
+                cached_topology = coll.as_deref().map_or(
+                    wf_proto::WorldTopology::Indoor,
+                    wf_spatial::landscape::detect_world_topology,
+                );
+                cached_topology_coll_ptr = coll_ptr;
+                updraft_blocks.clear();
+                session_pits.clear();
+                last_drop_pos = None;
+                planner.invalidate_air_field();
             }
             let topology = cached_topology;
             let ee_state = crate::runtime::eelog::latest_state();
@@ -1659,7 +1589,7 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
                 player,
                 &mut director,
                 &cfg,
-                nav_ptr,
+                coll_ptr,
                 planner_t0.elapsed().as_secs_f64(),
                 topology,
                 &cap_snap,
@@ -1710,8 +1640,9 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
                 last_route_gen = u64::MAX;
                 last_route_goal = None;
                 last_route_phase.clear();
-                last_route_tile.clear();
                 cached_macro_route.clear();
+                session_pits.clear();
+                last_drop_pos = None;
                 run_started = None;
                 speed_sum = 0.0;
                 speed_cnt = 0;
@@ -1741,6 +1672,7 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
                     t.completed_rotations = ee_state.completed_rotations;
                     t.topology = topology;
                     t.active_frame = cap_snap.frame;
+                    t.respawn_pits = 0;
                 }
                 continue;
             }
@@ -1832,7 +1764,7 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
                 &MinigameObservation::None,
             );
 
-            // Start run metrics; only create WFS2 replay once an active mission goal exists
+            // Start run metrics; only create WFS3 replay once an active mission goal exists
             // (prevents empty 0-frame `tas_*` replays while toggled in the Orbiter).
             let Some(goal_pos) = goal else {
                 directive_slot().store(PlannerDirective::default());
@@ -1841,12 +1773,14 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
                     t.vy = vel[1];
                     t.grounded = grounded;
                     t.phase = phase.to_owned();
+                    t.tile_id = tile_id;
                     t.status = "нет цели".to_owned();
                     t.trajectory.clear();
                     t.combat_snap_line = None;
                     t.completed_rotations = ee_state.completed_rotations;
                     t.topology = topology;
                     t.active_frame = cap_snap.frame;
+                    t.respawn_pits = session_pits.len();
                 }
                 continue;
             };
@@ -1862,36 +1796,36 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
                 let label = format!("TAS {:?}", planner.profile);
                 let path_str = replay::replays_root().join("recent").join(&id).display().to_string();
                 if replay_tx.start_run(&id, &label, "tas") {
-                    if nav_ptr != 0
+                    if coll_ptr != 0
                         && world_io_tx
-                            .try_send(WorldIoJob::ExportAndSendWorld {
+                            .try_send(ExportWorldJob {
                                 player,
                                 matrix,
                                 phase: phase.to_owned(),
-                                tile_id: (!tile_id.is_empty()).then(|| tile_id.clone()),
+                                tile_id: Some(tile_id.clone()),
                                 stop: goal,
                             })
                             .is_ok()
                     {
-                        last_world_nav_ptr = nav_ptr;
+                        last_world_coll_ptr = coll_ptr;
                     }
                     TELEMETRY.write().unwrap().active_replay_id = Some(id.clone());
                     active_run_id = Some((id, path_str));
                 }
             } else if active_run_id.is_some()
-                && nav_ptr != 0
-                && nav_ptr != last_world_nav_ptr
+                && coll_ptr != 0
+                && coll_ptr != last_world_coll_ptr
                 && world_io_tx
-                    .try_send(WorldIoJob::ExportAndSendWorld {
+                    .try_send(ExportWorldJob {
                         player,
                         matrix,
                         phase: phase.to_owned(),
-                        tile_id: (!tile_id.is_empty()).then(|| tile_id.clone()),
+                        tile_id: Some(tile_id.clone()),
                         stop: goal,
                     })
                     .is_ok()
             {
-                last_world_nav_ptr = nav_ptr;
+                last_world_coll_ptr = coll_ptr;
             }
 
             buff_remaining_s = (buff_remaining_s - dt).max(0.0);
@@ -2094,53 +2028,26 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
                 planner.reset_stuck_timer();
             }
 
-            // Detect Warframe fade-to-black Respawn Pit teleports: unexpected >= 6 m position jump
-            // while not in Operator that moves backwards from goal or snaps upward to a higher ledge.
+            // Detect Warframe fade-to-black Respawn Pit teleports (RAM-only for current run).
             if !grounded || vel[1] < -2.0 {
                 last_drop_pos = Some(player);
             }
-            if let Some(pp) = prev_player_pos {
-                let jump_d = d3(pp, player);
-                if jump_d >= 6.0 && !snap.in_operator && !prev_in_operator {
-                    let moved_back = d3(player, goal_pos) > d3(pp, goal_pos) - 1.0;
-                    let snapped_up = player[1] > pp[1] + 1.5;
-                    if moved_back || snapped_up {
-                        let pit_pos = last_drop_pos.unwrap_or(pp);
-                        let _ = world_io_tx.try_send(WorldIoJob::RecordRespawnPit { pos: pit_pos });
-                        let r = 4.5f32;
-                        let pit = wf_autopilot::RespawnPit {
-                            lo: [pit_pos[0] - r, pit_pos[1] - 6.0, pit_pos[2] - r],
-                            hi: [pit_pos[0] + r, pit_pos[1] + 2.0, pit_pos[2] + r],
-                        };
-                        let dup = session_pits.iter().any(|p| {
-                            let cx = (p.lo[0] + p.hi[0]) * 0.5;
-                            let cz = (p.lo[2] + p.hi[2]) * 0.5;
-                            (cx - pit_pos[0]).hypot(cz - pit_pos[2]) < 3.0
-                        });
-                        if !dup {
-                            session_pits.push(pit);
-                        }
-                        planner.invalidate_air_field();
-                    }
-                }
-            }
-
-            // Project persisted per-Tile Respawn Pits (from lock-free `ArcSlot`, 0 disk I/O!) + session pits.
-            let mut active_pits = session_pits.clone();
-            for &c in avoid_zones_slot.load().iter() {
-                let r = 4.5f32;
-                active_pits.push(wf_autopilot::RespawnPit {
-                    lo: [c[0] - r, c[1] - 6.0, c[2] - r],
-                    hi: [c[0] + r, c[1] + 2.0, c[2] + r],
-                });
+            if track_session_respawn_pit(
+                &mut session_pits,
+                prev_player_pos,
+                player,
+                goal_pos,
+                last_drop_pos,
+                snap.in_operator,
+                prev_in_operator,
+            ) {
+                planner.invalidate_air_field();
             }
 
             let world_ref = TasWorldRef {
                 geom: coll.as_deref(),
-                clearance: clearance.as_deref(),
-                nav: nav.as_deref(),
                 dynamics: &dynamics,
-                pits: &active_pits,
+                pits: &session_pits,
             };
 
             // Update bounded EMA speed calibrator only during clean collision-free motion.
@@ -2215,14 +2122,13 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
                 }
             }
 
-            planner.nav_mode = cfg.nav_mode;
-            let use_hud_local_3d = cfg.nav_mode == wf_autopilot::NavigationMode::HudWaypointLocal3D
-                && topology != wf_proto::WorldTopology::Landscape;
+            planner.nav_mode = wf_autopilot::NavigationMode::HudWaypointLocal3D;
+            let use_hud_local_3d = topology != wf_proto::WorldTopology::Landscape;
             let plan = if use_hud_local_3d {
                 let raw_hud = wf_mem::latest_hud_waypoint().map(|w| w.pos).or(Some(goal_pos));
-                planner.plan_step_hud_with_portals(&persisted_agent, raw_hud, dt, &world_ref, cached_hpa, &tiles)
+                planner.plan_step_hud_dt(&persisted_agent, raw_hud, dt, &world_ref)
             } else {
-                planner.plan_step_dt(&persisted_agent, goal_pos, dt, &world_ref, cached_hpa, &tiles)
+                planner.plan_step_dt(&persisted_agent, goal_pos, dt, &world_ref)
             };
 
             // Update persistent charges/cooldowns from committed action.
@@ -2482,12 +2388,9 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
                 seen_phases.push(phase.to_owned());
             }
 
-            // Detect real macro-route changes locked by `MacroCorridorLock` (#62) so `route_rebuilds <= 25`!
-            let corridor_gen = if cached_hpa.is_some() && topology == wf_proto::WorldTopology::Indoor {
-                planner.corridor_lock.rebuild_count() as u64
-            } else {
-                planner.air_field_gen()
-            };
+            // Single source of truth for route telemetry & replay: the exact `Local3DPath` / `AirField`
+            // polyline that `TasMpc` is steering along (zero NavMesh / AirField divergence!).
+            let corridor_gen = planner.air_field_gen();
             let goal_shift_tol = (d3(player, goal_pos) * 0.20).clamp(4.0, 22.0);
             let goal_moved = last_route_goal.is_none_or(|g| d3(g, goal_pos) > goal_shift_tol);
             let phase_changed = last_route_phase != phase;
@@ -2498,80 +2401,34 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
             } else if goal_moved {
                 Some("goal_changed")
             } else if corridor_gen != last_route_gen {
-                Some(match planner.corridor_lock.last_rebuild_reason() {
-                    Some(wf_spatial::indoor::CorridorRebuildReason::TabooEdgeBlocked) => "taboo_detour",
-                    Some(wf_spatial::indoor::CorridorRebuildReason::BranchDiverged) => "branch_diverged",
-                    Some(wf_spatial::indoor::CorridorRebuildReason::GoalShifted) => "goal_changed",
-                    _ if !tile_id.is_empty() && last_route_tile != tile_id => "tile_changed",
-                    _ => "corridor_refresh",
+                Some(if planner.last_local_3d_path().is_some_and(|p| p.partial) {
+                    "hud_local_3d_partial"
+                } else {
+                    "hud_local_3d"
                 })
             } else {
                 None
             };
             if let Some(reason) = route_rebuild_reason {
-                if let Some(ref nav_arc) = nav {
-                    macro_route_seq = macro_route_seq.wrapping_add(1);
-                    let _ = macro_route_tx.try_send((
-                        macro_route_seq,
-                        nav_arc.clone(),
-                        coll.clone(),
-                        clearance.clone(),
-                        player,
-                        goal_pos,
-                    ));
-                }
-                if cached_macro_route.len() < 2 {
-                    let mut pts = vec![player];
-                    if let Some(cor) = planner.corridor_lock.active_corridor() {
-                        for p in cor.portals.iter().skip(planner.corridor_lock.progress_idx()) {
-                            if pts.last().is_none_or(|&prev| d3(prev, p.pos) > 1.0) {
-                                pts.push(p.pos);
-                            }
-                        }
-                    } else if let Some(af) = planner.air_field() {
-                        let lg = af.local_goal();
-                        if d3(player, lg) > 1.0 {
-                            pts.push(lg);
-                        }
+                if let Some(local) = planner.last_local_3d_path() {
+                    if local.pts.len() >= 2 {
+                        cached_macro_route = local.pts.clone();
                     }
-                    if pts.last().is_none_or(|&p| d3(p, goal_pos) > 1.0) {
-                        pts.push(goal_pos);
+                } else if let Some(af) = planner.air_field() {
+                    if af.pts().len() >= 2 {
+                        cached_macro_route = af.pts().to_vec();
                     }
-                    cached_macro_route = pts;
+                } else {
+                    cached_macro_route = vec![player, goal_pos];
                 }
                 last_route_gen = corridor_gen;
                 last_route_goal = Some(goal_pos);
                 last_route_phase = phase.to_owned();
-                last_route_tile = tile_id.clone();
                 if let Ok(mut t) = TELEMETRY.write() {
                     t.macro_route = cached_macro_route.clone();
                     t.route_gen = corridor_gen;
                     t.route_rebuild_reason = reason.to_owned();
                     t.counters.route_refreshes = t.counters.route_refreshes.saturating_add(1);
-                }
-            }
-            if use_hud_local_3d {
-                if let Some(local) = planner.last_local_3d_path() {
-                    if local.pts.len() >= 2 {
-                        cached_macro_route = local.pts.clone();
-                        if let Ok(mut t) = TELEMETRY.write() {
-                            t.macro_route = cached_macro_route.clone();
-                            t.route_rebuild_reason = if local.partial {
-                                "hud_local_3d_partial".into()
-                            } else {
-                                "hud_local_3d".into()
-                            };
-                        }
-                    }
-                }
-            }
-            if let Some((seq, ref pts)) = *macro_route_slot.load() {
-                if seq != applied_macro_route_seq && pts.len() >= 2 {
-                    applied_macro_route_seq = seq;
-                    cached_macro_route = pts.clone();
-                    if let Ok(mut t) = TELEMETRY.write() {
-                        t.macro_route = cached_macro_route.clone();
-                    }
                 }
             }
 
@@ -2631,6 +2488,7 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
                 t.completed_rotations = ee_state.completed_rotations;
                 t.topology = topology;
                 t.active_frame = cap_snap.frame;
+                t.respawn_pits = session_pits.len();
                 t.status = format!(
                     "{:?} · {} · {:.1} м/с",
                     plan.mode,
@@ -2643,10 +2501,10 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
             let t_ms = run_t0.elapsed().as_millis() as u32;
             let ts_ms = replay::now_unix_ms();
 
-            // Stream into WFS2 Run Replay via non-blocking `AsyncReplayWriter` (`0` FS I/O in control loop!).
+            // Stream into WFS3 Run Replay via non-blocking `AsyncReplayWriter` (`0` FS I/O in control loop!).
             if active_run_id.is_some() {
                 let world_ver = replay_tx.current_world_version();
-                let mut route_ver = replay_tx.current_route_version();
+                let route_ver = replay_tx.current_route_version();
                 let (route_snap, mut dec_frame) = build_replay_records(
                     t_ms,
                     ts_ms,
@@ -2671,15 +2529,10 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
                     route_rebuild_reason.unwrap_or(""),
                     active_barrier,
                 );
-                // Attach active 3D `TabooMemory` cylinders & escape probes for `wf-replay` 2D/3D inspection!
-                for probe in planner.last_arc_probes() {
-                    dec_frame.arc_probes.push(probe.clone());
-                }
-                if route_rebuild_reason.is_some()
-                    && replay_tx.try_send(ReplayEvent::RouteUpdate(route_snap))
-                {
-                    route_ver = route_ver.saturating_add(1);
-                    dec_frame.route_version = route_ver;
+                if route_rebuild_reason.is_some() {
+                    if let Some(new_ver) = replay_tx.push_route(route_snap) {
+                        dec_frame.route_version = new_ver;
+                    }
                 }
                 let _ = replay_tx.try_send(ReplayEvent::DecisionTick(dec_frame));
             }
@@ -2731,9 +2584,9 @@ mod tests {
     use crate::replay::{ReplayStore, ReplayWriter};
 
     #[test]
-    fn wfs2_replay_round_trip_from_tas_plan() {
+    fn wfs3_replay_round_trip_from_tas_plan() {
         let tmp = std::env::temp_dir().join(format!(
-            "wf_tas_wfs2_test_{}_{}",
+            "wf_tas_wfs3_test_{}_{}",
             std::process::id(),
             replay::now_unix_ms()
         ));
@@ -2771,6 +2624,7 @@ mod tests {
         };
         let matrix = wf_autopilot::matrix_from_yaw_pitch(0.35, 0.20);
         let macro_pts = vec![[0.0, 0.0, 0.0], [20.0, 1.0, 30.0]];
+        let sector = sector_id_for_pos([0.0, 0.0, 0.0]);
         let (route, frame) = build_replay_records(
             120,
             1_700_000_000_120,
@@ -2782,7 +2636,7 @@ mod tests {
             false,
             [true, false, false, false, true],
             "Захват",
-            "tile_abc123",
+            &sector,
             Some([20.0, 1.0, 30.0]),
             WeaponSlot::Primary,
             &plan,
@@ -2808,6 +2662,7 @@ mod tests {
         assert_eq!(loaded.routes[0].rebuild_reason, "initial");
         assert_eq!(loaded.frames.len(), 1);
         let f = &loaded.frames[0];
+        assert_eq!(f.tile_id, "sec_0_0");
         assert_eq!(f.action, format!("{:?}", plan.action));
         assert_eq!(f.maneuver_phase, format!("{:?}", plan.mode));
         assert_eq!(f.camera_owner, "MovementImpulse");
@@ -2822,84 +2677,129 @@ mod tests {
     }
 
     #[test]
-    fn saved_replays_chronic_hotspots_escape_cleanly_and_obey_route_and_camera_slas() {
-        let store = ReplayStore::default_store();
-        let cases = [
-            ("tas_1796074019839", 87_000u32), // Tile f0866f6527ca (-11.0s overhang oscillation)
-            ("tas_1796060152089", 2_500u32),  // Tile 1e709a3ee931 (-63.1s wall_pin stuck_timeout)
+    fn sector_id_for_pos_quantizes_32m_grid_deterministically() {
+        assert_eq!(sector_id_for_pos([0.0, 0.0, 0.0]), "sec_0_0");
+        assert_eq!(sector_id_for_pos([31.9, 12.0, 31.9]), "sec_0_0");
+        assert_eq!(sector_id_for_pos([32.0, -5.0, 64.5]), "sec_1_2");
+        assert_eq!(sector_id_for_pos([-0.1, 0.0, -32.1]), "sec_-1_-2");
+    }
+
+    #[test]
+    fn track_session_respawn_pit_records_deduped_ram_pits_and_ignores_normal_or_operator_motion() {
+        let mut pits = Vec::new();
+        let goal = [40.0, 0.0, 0.0];
+
+        // Normal forward step (< 6 m) does not record a pit.
+        assert!(!track_session_respawn_pit(
+            &mut pits,
+            Some([10.0, 0.0, 0.0]),
+            [12.0, 0.0, 0.0],
+            goal,
+            None,
+            false,
+            false,
+        ));
+        assert!(pits.is_empty());
+
+        // Operator Void Sling jump (>= 6 m) is ignored.
+        assert!(!track_session_respawn_pit(
+            &mut pits,
+            Some([10.0, -4.0, 0.0]),
+            [2.0, 1.0, 0.0],
+            goal,
+            Some([10.5, -3.5, 0.0]),
+            true,
+            false,
+        ));
+        assert!(pits.is_empty());
+
+        // Warframe fade-to-black respawn teleport backward & upward records a pit at `last_drop_pos`.
+        assert!(track_session_respawn_pit(
+            &mut pits,
+            Some([14.0, -6.0, 2.0]),
+            [4.0, 0.5, 1.0],
+            goal,
+            Some([13.0, -4.0, 2.0]),
+            false,
+            false,
+        ));
+        assert_eq!(pits.len(), 1);
+        assert!((pits[0].lo[0] - 8.5).abs() < 1e-4);
+        assert!((pits[0].hi[0] - 17.5).abs() < 1e-4);
+
+        // Second pit reset within 3 m XZ deduplicates instead of growing `session_pits`.
+        assert!(track_session_respawn_pit(
+            &mut pits,
+            Some([14.5, -5.5, 2.5]),
+            [4.0, 0.5, 1.0],
+            goal,
+            Some([14.0, -4.0, 2.5]),
+            false,
+            false,
+        ));
+        assert_eq!(pits.len(), 1);
+    }
+
+    #[test]
+    fn synthetic_3d_chronic_hotspots_escape_cleanly_and_obey_route_and_camera_slas() {
+        // Scene 1: Low-ceiling overhang corridor (former oscillation hotspot).
+        let mut overhang_b = wf_spatial::landscape::LandscapeGeometryBuilder::new();
+        overhang_b
+            .add_static_box([-10.0, -1.0, -8.0], [40.0, 0.0, 8.0]) // floor
+            .add_static_box([-10.0, 0.0, -5.0], [40.0, 6.0, -4.0]) // south wall
+            .add_static_box([-10.0, 0.0, 4.0], [40.0, 6.0, 5.0]) // north wall
+            .add_static_box([6.0, 2.6, -4.0], [12.0, 6.0, 4.0]); // low overhang at y=2.6m
+        let overhang_geom = overhang_b.build();
+
+        // Scene 2: Wall-pin chicane with a blocking partition wall + solid dynamic pillar.
+        let mut chicane_b = wf_spatial::landscape::LandscapeGeometryBuilder::new();
+        chicane_b
+            .add_static_box([-6.0, -1.0, -8.0], [36.0, 0.0, 12.0]) // floor
+            .add_static_box([-6.0, 0.0, -7.0], [36.0, 6.0, -6.0]) // south wall
+            .add_static_box([-6.0, 0.0, 10.0], [36.0, 6.0, 11.0]) // north wall
+            .add_static_box([-6.0, 0.0, -7.0], [-5.0, 6.0, 11.0]) // west wall
+            .add_static_box([3.5, 0.0, -6.0], [4.5, 6.0, 3.0]); // blocking partition (gap z=3..10)
+        let chicane_geom = chicane_b.build();
+        let chicane_dynamics = vec![wf_spatial::physx::DynamicObstacle {
+            lo: [10.0, 0.0, 5.5],
+            hi: [11.2, 3.5, 6.7],
+            kind: wf_spatial::physx::DynamicObstacleKind::TallPillar,
+            pose: None,
+            shape: None,
+        }];
+
+        let cases: [(&str, &wf_spatial::physx::Geometry, &[wf_spatial::physx::DynamicObstacle], [f32; 3], [f32; 3]); 2] = [
+            ("overhang_corridor", &overhang_geom, &[], [0.0, 0.0, 0.0], [26.0, 0.0, 0.0]),
+            ("wall_pin_chicane", &chicane_geom, &chicane_dynamics, [0.0, 0.0, 0.0], [22.0, 0.0, 0.0]),
         ];
 
-        for (replay_id, hotspot_t_ms) in cases {
-            let Ok(path) = store.resolve_target(Some(replay_id)) else {
-                // Skip gracefully on clean CI hosts without local saved Run Replays.
-                continue;
-            };
-            let loaded = ReplayStore::load(&path).expect("load saved replay");
-            let Some(start_frame) = loaded
-                .frames
-                .iter()
-                .find(|f| f.t_ms >= hotspot_t_ms)
-                .or_else(|| loaded.frames.first())
-            else {
-                continue;
-            };
-            let world_dump = loaded
-                .worlds
-                .get(start_frame.world_version as usize)
-                .or_else(|| loaded.worlds.first())
-                .expect("replay world");
-            let nav = crate::nav::Nav::from_snap(world_dump.nav.clone());
-            let coll = world_dump
-                .collision
-                .as_ref()
-                .map(|c| crate::geometry::Geometry::from_snap(c.clone()));
-            let hpa = HpaGraph::build(&nav, &[]);
-            let goal = loaded
-                .routes
-                .get(start_frame.route_version as usize)
-                .and_then(|r| r.stop)
-                .or(world_dump.stop)
-                .unwrap_or([start_frame.player[0] + 45.0, start_frame.player[1], start_frame.player[2]]);
-
-            let world_ref_non_door: Vec<_> = start_frame
-                .dynamic_obstacles
-                .iter()
-                .filter(|d| d.kind != wf_spatial::physx::DynamicObstacleKind::DoorLeaf)
-                .cloned()
-                .collect();
+        for (name, coll, dynamics, start_pos, goal) in cases {
             let world_ref = TasWorldRef {
-                geom: coll.as_ref(),
-                clearance: None,
-                nav: Some(&nav),
-                dynamics: &world_ref_non_door,
+                geom: Some(coll),
+                dynamics,
                 pits: &[],
             };
 
             let mut planner = TasPlanner::new(MovementProfile::UniversalParkour, TasPhysics::default());
+            planner.nav_mode = wf_autopilot::NavigationMode::HudWaypointLocal3D;
             let mut arbiter = TasInputArbiter::new();
-            let mut st = AgentState::new_grounded(start_frame.player);
-            st.grounded = start_frame.grounded;
+            let mut st = AgentState::new_grounded(start_pos);
             let origin = st.pos;
-            let mut yaw = start_frame.yaw;
-            let mut pitch = start_frame.pitch;
+            let mut yaw = 0.0f32;
+            let mut pitch = 0.0f32;
             let mut prev_cam_fwd: Option<[f32; 3]> = None;
             let mut prev_cam_vel = 0.0f32;
             let mut max_cam_accel = 0.0f32;
 
             // Simulate 8.0 s (160 planner ticks at 20 Hz, 12 arbiter sub-ticks of 4 ms per 50 ms step).
             for tick in 0..160u64 {
-                let plan = planner.plan_step_dt(&st, goal, 0.05, &world_ref, Some(&hpa), &[]);
-                let to_next = plan
-                    .trajectory
-                    .get(1)
-                    .copied()
-                    .unwrap_or(goal);
+                let plan = planner.plan_step_hud_dt(&st, Some(goal), 0.05, &world_ref);
+                let to_next = plan.trajectory.get(1).copied().unwrap_or(goal);
                 let move_dir = [to_next[0] - st.pos[0], to_next[1] - st.pos[1], to_next[2] - st.pos[2]];
 
                 for sub in 0..12u64 {
                     let now_ms = tick * 50 + sub * 4;
                     let mat = wf_autopilot::matrix_from_yaw_pitch(yaw, pitch);
-                    // Simulate realistic ~83 Hz (12 ms) game render frame updates for `matrix_seq`.
                     let matrix_seq = (now_ms / 12) + 1;
                     let inp = ArbiterTickInput {
                         now_ms,
@@ -2922,7 +2822,6 @@ mod tests {
                     pitch = (pitch + dpitch).clamp(-1.3, 1.3);
                 }
 
-                // Measure live 20 Hz camera angular velocity & acceleration identically to `engine.rs` / `wf-replay`.
                 let mat_after = wf_autopilot::matrix_from_yaw_pitch(yaw, pitch);
                 if let Some(basis) = wf_autopilot::tas_arbiter::camera_basis_from_matrix(&mat_after) {
                     if let Some(pf) = prev_cam_fwd {
@@ -2938,8 +2837,6 @@ mod tests {
                     prev_cam_fwd = Some(basis.fwd3);
                 }
 
-                // Step physics for 50 ms: if an impulse action was held across committed airborne ticks,
-                // coast ballistically instead of re-triggering a ground-only impulse mid-air.
                 let phys_act = match plan.action {
                     TasAction::BulletJump { yaw: y, .. } if !st.grounded => {
                         TasAction::Sprint { dir: [y.sin(), y.cos()] }
@@ -2964,19 +2861,19 @@ mod tests {
             }
 
             let net_disp = d3(origin, st.pos);
-            let rebuilds = planner.corridor_lock.rebuild_count();
+            let rebuilds = planner.air_field_gen();
             assert!(
                 net_disp >= 8.0,
-                "replay {replay_id} hotspot must advance cleanly (got net_disp={net_disp:.2}m from {origin:?} -> {:?})",
+                "synthetic scene {name} must advance cleanly (got net_disp={net_disp:.2}m from {origin:?} -> {:?})",
                 st.pos
             );
             assert!(
                 rebuilds <= 25,
-                "replay {replay_id} corridor rebuilds={rebuilds} exceeded SLA <= 25"
+                "synthetic scene {name} air_field rebuilds={rebuilds} exceeded SLA <= 25"
             );
             assert!(
                 max_cam_accel <= 75.0 + 1.5,
-                "replay {replay_id} cam_accel_max={max_cam_accel:.2} rad/s^2 exceeded SLA <= 75 rad/s^2"
+                "synthetic scene {name} cam_accel_max={max_cam_accel:.2} rad/s^2 exceeded SLA <= 75 rad/s^2"
             );
         }
     }

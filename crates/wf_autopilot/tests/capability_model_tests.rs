@@ -285,10 +285,6 @@ fn gauss_mach_rush_sustains_straight_and_cancels_before_60_deg_corner() {
         goal_around_bend,
         MovementProfile::GaussRush,
         Some(&geom),
-        None,
-        None,
-        None,
-        &[],
         &[],
         &[],
     );
@@ -511,10 +507,6 @@ fn landscape_archwing_summon_blink_cooldown_and_15m_cave_auto_dismount() {
         [0.0, 25.0, 140.0],
         MovementProfile::Flight3D,
         None,
-        None,
-        None,
-        None,
-        &[],
         &[],
         &[],
     );

@@ -3,7 +3,7 @@
 //! - Holds the last valid doorway waypoint across short HUD dropouts (`1.0–3.0 s`, default `2.5 s`).
 //! - Filters single-frame glitch jumps and sudden backward flips until confirmed across `confirm_ticks`.
 //! - Tracks stall / no-progress toward the stabilized waypoint so `Movement Core` can escalate to
-//!   `EscapeSolver` + `TabooMemory`.
+//!   `EscapeSolver`.
 
 use serde::{Deserialize, Serialize};
 use wf_spatial::d3;

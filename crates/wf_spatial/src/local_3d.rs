@@ -1,7 +1,7 @@
 //! Pure `Static World Collision` local 3D router (`~40–60 m` around the player, Issue #72).
 //!
-//! Operates strictly on `physx::Geometry`, `DynamicObstacle`s, `RespawnPit` exclusion AABBs,
-//! and oriented 3D `TabooMemory` with ZERO `Nav` / `Navigation Mesh` dependency.
+//! Operates strictly on `physx::Geometry`, `DynamicObstacle`s, and in-session `RespawnPit` exclusion
+//! AABBs with ZERO `Navigation Mesh` or `WorldClearance` dependency.
 //! Enforces `Corridor Integrity Guard` (`Geometry::corridor_sweep` with standing capsule radius)
 //! on every walking segment and verifies vertical parkour climbs/drops via `capsule_sweep`.
 
@@ -11,8 +11,7 @@ use std::time::Instant;
 
 use serde::{Deserialize, Serialize};
 
-use crate::physx::{Capsule, DynamicObstacle, DynamicObstacleKind, Geometry, WorldClearance};
-use crate::taboo::{seg_hits_aabb, seg_hits_cylinder, TabooMemory};
+use crate::physx::{Capsule, DynamicObstacle, DynamicObstacleKind, Geometry};
 use crate::{d3, dxz};
 
 /// Configuration for the bounded local 3D collision router.
@@ -180,6 +179,71 @@ fn snap_floor(geom: &Geometry, x: f32, y_top: f32, y_bot: f32, z: f32) -> Option
 }
 
 #[inline]
+fn point_in_aabb(p: [f32; 3], lo: [f32; 3], hi: [f32; 3]) -> bool {
+    p[0] >= lo[0]
+        && p[0] <= hi[0]
+        && p[1] >= lo[1]
+        && p[1] <= hi[1]
+        && p[2] >= lo[2]
+        && p[2] <= hi[2]
+}
+
+/// Slab intersection test between 3D segment `a..b` and axis-aligned bounding box `[lo, hi]`.
+pub fn seg_hits_aabb(a: [f32; 3], b: [f32; 3], lo: [f32; 3], hi: [f32; 3]) -> bool {
+    if point_in_aabb(a, lo, hi) || point_in_aabb(b, lo, hi) {
+        return true;
+    }
+    let mut tmin = 0.0f32;
+    let mut tmax = 1.0f32;
+    for k in 0..3 {
+        let d = b[k] - a[k];
+        if d.abs() < 1e-7 {
+            if a[k] < lo[k] || a[k] > hi[k] {
+                return false;
+            }
+        } else {
+            let inv = 1.0 / d;
+            let mut t1 = (lo[k] - a[k]) * inv;
+            let mut t2 = (hi[k] - a[k]) * inv;
+            if t1 > t2 {
+                std::mem::swap(&mut t1, &mut t2);
+            }
+            tmin = tmin.max(t1);
+            tmax = tmax.min(t2);
+            if tmin > tmax {
+                return false;
+            }
+        }
+    }
+    true
+}
+
+/// Audits every walking (`!jumps[i]`) segment of a 3D polyline against `Static World Collision`
+/// using the standing `Corridor Integrity Guard` capsule (`r = 0.36 m`).
+pub fn audit_corridor_clips(
+    geom: &Geometry,
+    pts: &[[f32; 3]],
+    jumps: &[bool],
+) -> Vec<(usize, f32, [f32; 3])> {
+    let mut clips = Vec::new();
+    for i in 0..jumps.len().min(pts.len().saturating_sub(1)) {
+        if jumps[i] {
+            continue;
+        }
+        let (a, b) = (pts[i], pts[i + 1]);
+        let h = dxz(a, b);
+        if h < 0.15 || ((b[1] - a[1]).abs() > 2.2 && h < 2.5) {
+            continue;
+        }
+        if let Some(t) = geom.corridor_sweep(a, b, 0.36) {
+            let hit = [0, 1, 2].map(|k| a[k] + (b[k] - a[k]) * t);
+            clips.push((i, t, hit));
+        }
+    }
+    clips
+}
+
+#[inline]
 fn seg_hits_pit(a: [f32; 3], b: [f32; 3], pits: &[([f32; 3], [f32; 3])]) -> bool {
     pits.iter().any(|&(lo, hi)| seg_hits_aabb(a, b, lo, hi))
 }
@@ -194,10 +258,9 @@ fn seg_hits_blocking_dynamic(
     let a_mid = [a[0], a[1] + 0.95, a[2]];
     let b_mid = [b[0], b[1] + 0.95, b[2]];
     for d in dynamics {
-        if !matches!(
-            d.kind,
-            DynamicObstacleKind::PopUpBarrier | DynamicObstacleKind::TallPillar
-        ) {
+        // Only tall solid pillars hard-block local 3D corridors; waist-high PopUpBarriers
+        // are vaulted in 3D by TasMpc (`BulletJump` / `CloudWalker`), and DoorLeaves open on approach.
+        if d.kind != DynamicObstacleKind::TallPillar {
             continue;
         }
         let lo = [d.lo[0] - radius, d.lo[1] - 0.65, d.lo[2] - radius];
@@ -207,29 +270,6 @@ fn seg_hits_blocking_dynamic(
         }
     }
     false
-}
-
-#[inline]
-fn taboo_edge_penalty(
-    a: [f32; 3],
-    b: [f32; 3],
-    start: [f32; 3],
-    taboo: Option<(&TabooMemory, f64)>,
-) -> f32 {
-    let Some((mem, now_s)) = taboo else {
-        return 0.0;
-    };
-    let mut pen = 0.0f32;
-    for vol in mem.active_entries(now_s) {
-        if !vol.contains_point(start) {
-            if seg_hits_cylinder(a, b, vol.center, vol.radius_m, vol.half_height_m) {
-                pen += vol.escalated_penalty();
-            }
-        } else if mem.blocks_escape(start, b, now_s) {
-            pen += vol.escalated_penalty() * 0.5;
-        }
-    }
-    pen
 }
 
 #[inline]
@@ -275,20 +315,17 @@ fn verify_vertical_drop(
 }
 
 /// Plans a collision-free local 3D corridor from `start` toward `goal` using ONLY
-/// `Static World Collision` (`geom`), `DynamicObstacle`s, `RespawnPit` AABBs, and `TabooMemory`.
+/// `Static World Collision` (`geom`), `DynamicObstacle`s, and in-session `RespawnPit` AABBs.
 ///
 /// Guarantees every walking (`!jump`) segment passes `geom.corridor_sweep(a, b, cfg.capsule_radius_m)`.
 /// If `goal` is outside `cfg.max_radius_m` or behind a sealed barrier, returns the best-progress
 /// partial path with `reached_goal = false, partial = true`.
-#[allow(clippy::too_many_arguments)]
 pub fn plan_local_3d(
     geom: &Geometry,
-    clearance: Option<&WorldClearance>,
     start: [f32; 3],
     goal: [f32; 3],
     dynamics: &[DynamicObstacle],
     pit_aabbs: &[([f32; 3], [f32; 3])],
-    taboo: Option<(&TabooMemory, f64)>,
     cfg: &Local3DConfig,
 ) -> Option<Local3DPath> {
     let t0 = Instant::now();
@@ -331,13 +368,12 @@ pub fn plan_local_3d(
     .unwrap_or(raw_eff_goal[1]);
     let eff_goal = [raw_eff_goal[0], goal_y, raw_eff_goal[2]];
 
-    // Fast direct-line check when unobstructed, flat, pit-free, dynamic-free, and taboo-free.
+    // Fast direct-line check when unobstructed, flat, pit-free, and dynamic-free.
     let direct_dy = (eff_goal[1] - start_pos[1]).abs();
     if d3(start_pos, eff_goal) <= max_r
         && direct_dy <= cfg.max_step_up_m
         && !seg_hits_pit(start_pos, eff_goal, pit_aabbs)
         && !seg_hits_blocking_dynamic(start_pos, eff_goal, dynamics, cfg.capsule_radius_m)
-        && taboo_edge_penalty(start_pos, eff_goal, start_pos, taboo) <= 1e-3
         && geom.corridor_sweep(start_pos, eff_goal, cfg.capsule_radius_m).is_none()
         && has_floor_along_walk(geom, start_pos, eff_goal, cell_xz)
     {
@@ -504,24 +540,11 @@ pub fn plan_local_3d(
             {
                 continue;
             }
-            // Fast clearance reject before corridor_sweep if WorldClearance is available.
-            let mut clr_pen = 0.0f32;
-            if let Some(wc) = clearance {
-                if let Some(c) = wc.clearance([vx, vy + 0.95, vz]) {
-                    if c < cfg.capsule_radius_m * 0.5 {
-                        continue;
-                    }
-                    if c < 0.85 {
-                        clr_pen = (0.85 - c) * 0.6;
-                    }
-                }
-            }
             // Corridor Integrity Guard on every walking edge.
             if geom.corridor_sweep(u_pos, v_pos, cfg.capsule_radius_m).is_some() {
                 continue;
             }
-            let pen = taboo_edge_penalty(u_pos, v_pos, start_pos, taboo);
-            let cost = d3(u_pos, v_pos) + clr_pen + pen;
+            let cost = d3(u_pos, v_pos);
             push_neighbor(v_pos, cost, false, &mut nodes, &mut open);
         }
 
@@ -550,8 +573,7 @@ pub fn plan_local_3d(
                             && !seg_hits_blocking_dynamic(u_pos, v_pos, dynamics, cfg.capsule_radius_m)
                             && verify_parkour_climb(geom, u_pos, v_pos, ceil_y, cap)
                         {
-                            let pen = taboo_edge_penalty(u_pos, v_pos, start_pos, taboo);
-                            let cost = d3(u_pos, v_pos) + 2.5 + pen;
+                            let cost = d3(u_pos, v_pos) + 2.5;
                             push_neighbor(v_pos, cost, true, &mut nodes, &mut open);
                         }
                     }
@@ -568,8 +590,7 @@ pub fn plan_local_3d(
                         && !seg_hits_blocking_dynamic(u_pos, ledge, dynamics, cfg.capsule_radius_m)
                         && verify_vertical_drop(geom, u_pos, v_pos, cfg.capsule_radius_m, cap)
                     {
-                        let pen = taboo_edge_penalty(u_pos, v_pos, start_pos, taboo);
-                        let cost = d3(u_pos, v_pos) + 1.5 + pen;
+                        let cost = d3(u_pos, v_pos) + 1.5;
                         push_neighbor(v_pos, cost, true, &mut nodes, &mut open);
                     }
                 }
@@ -603,16 +624,7 @@ pub fn plan_local_3d(
     }
 
     // String-pull smoothing on contiguous walking runs, preserving Corridor Integrity Guard.
-    smooth_walking_runs(
-        geom,
-        &mut pts,
-        &mut jumps,
-        start_pos,
-        dynamics,
-        pit_aabbs,
-        taboo,
-        cfg,
-    );
+    smooth_walking_runs(geom, &mut pts, &mut jumps, dynamics, pit_aabbs, cfg);
 
     let reached_goal = reached_eff && !goal_clamped;
     Some(Local3DPath {
@@ -660,15 +672,12 @@ fn has_floor_along_walk(geom: &Geometry, a: [f32; 3], b: [f32; 3], step: f32) ->
     true
 }
 
-#[allow(clippy::too_many_arguments)]
 fn smooth_walking_runs(
     geom: &Geometry,
     pts: &mut Vec<[f32; 3]>,
     jumps: &mut Vec<bool>,
-    start_pos: [f32; 3],
     dynamics: &[DynamicObstacle],
     pit_aabbs: &[([f32; 3], [f32; 3])],
-    taboo: Option<(&TabooMemory, f64)>,
     cfg: &Local3DConfig,
 ) {
     if pts.len() <= 2 {
@@ -703,7 +712,6 @@ fn smooth_walking_runs(
                 }
                 if seg_hits_pit(a, b, pit_aabbs)
                     || seg_hits_blocking_dynamic(a, b, dynamics, cfg.capsule_radius_m)
-                    || taboo_edge_penalty(a, b, start_pos, taboo) > 1e-3
                 {
                     continue;
                 }

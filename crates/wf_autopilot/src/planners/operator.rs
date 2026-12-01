@@ -11,6 +11,7 @@ pub fn generate(ctx: &PlanContext<'_>, out: &mut Vec<TasAction>) {
     if !ctx.op_allowed || ctx.approach_interact || ctx.near_combat || st.sling_energy < 25.0 {
         if st.transference_cd_s <= 0.0 {
             out.push(TasAction::TransferenceToggle);
+            return;
         }
         out.push(TasAction::Sprint { dir: ctx.dir_xz });
         if ctx.is_root && st.transference_cd_s > 0.0 {

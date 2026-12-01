@@ -9,4 +9,3 @@ wf_spatial = { path = "../wf_spatial" }
 rayon = "1.10"
 sha2 = "0.10"
 serde = { version = "1", features = ["derive"] }
-serde_json = "1"

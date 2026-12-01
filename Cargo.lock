@@ -2423,7 +2423,6 @@ dependencies = [
  "serde_json",
  "wf_proto",
  "wf_replay",
- "wf_spatial",
 ]
 
 [[package]]
@@ -2431,9 +2430,6 @@ name = "wf-replay"
 version = "0.2.0"
 dependencies = [
  "eframe",
- "serde",
- "serde_json",
- "wf_proto",
  "wf_replay",
  "wf_spatial",
 ]
@@ -2454,7 +2450,6 @@ version = "0.2.0"
 dependencies = [
  "rayon",
  "serde",
- "serde_json",
  "sha2",
  "wf_proto",
  "wf_spatial",
@@ -2472,7 +2467,6 @@ dependencies = [
 name = "wf_replay"
 version = "0.2.0"
 dependencies = [
- "image",
  "serde",
  "serde_json",
  "wf_proto",
@@ -2483,7 +2477,6 @@ dependencies = [
 name = "wf_spatial"
 version = "0.2.0"
 dependencies = [
- "rayon",
  "serde",
  "wf_proto",
 ]

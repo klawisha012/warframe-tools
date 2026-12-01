@@ -17,16 +17,14 @@ pub const DEFAULT_MAX_BYTES: u64 = 3 * 1024 * 1024 * 1024; // 3 GiB
 const FRAMES_MAGIC: &[u8; 4] = b"WFR1";
 const FLUSH_INTERVAL_MS: u64 = 1000;
 
-/// Общие переключатели видимости слоёв геометрии уровня в `wf-replay` (2D, 3D и инспектор, ADR-0011).
+/// Общие переключатели видимости слоёв 3D-геометрии уровня в `wf-replay` (ADR-0011).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct LayerVisibility {
     pub static_collision: bool,
     pub sight_geometry: bool,
     pub visual_static: bool,
     pub heightfield: bool,
-    pub navmesh: bool,
     pub dynamic_obstacles: bool,
-    pub clearance_field: bool,
     pub clipping_overlay: bool,
 }
 
@@ -35,11 +33,9 @@ impl Default for LayerVisibility {
         Self {
             static_collision: true,
             sight_geometry: false,
-            visual_static: true,
+            visual_static: false,
             heightfield: true,
-            navmesh: true,
             dynamic_obstacles: true,
-            clearance_field: false,
             clipping_overlay: true,
         }
     }
@@ -55,9 +51,7 @@ impl LayerVisibility {
             LayerKind::SightGeometry => self.sight_geometry,
             LayerKind::VisualStatic => self.visual_static,
             LayerKind::HeightField => self.heightfield,
-            LayerKind::NavMesh => self.navmesh,
             LayerKind::DynamicObstacle => self.dynamic_obstacles,
-            LayerKind::ClearanceField => self.clearance_field,
         }
     }
 }
@@ -234,7 +228,6 @@ pub struct TimelineEvent {
 pub struct LoadedReplay {
     pub meta: ReplayMeta,
     pub path: PathBuf,
-    pub is_legacy_scene: bool,
     pub worlds: Vec<SceneDump>,
     pub routes: Vec<RouteSnapshot>,
     pub frames: Vec<DecisionFrame>,
@@ -478,6 +471,7 @@ fn read_frames_stream(path: &Path) -> Result<(Vec<DecisionFrame>, Vec<RouteSnaps
     let mut off = 4usize;
     let mut frames = Vec::new();
     let mut routes = Vec::new();
+    let mut stream_route_at_frame: Vec<u32> = Vec::new();
     let mut active_dyn: Vec<DynamicObstacle> = Vec::new();
     while off + 4 <= bytes.len() {
         let len = u32::from_le_bytes(bytes[off..off + 4].try_into().unwrap()) as usize;
@@ -497,9 +491,16 @@ fn read_frames_stream(path: &Path) -> Result<(Vec<DecisionFrame>, Vec<RouteSnaps
                 } else if !active_dyn.is_empty() {
                     fr.dynamic_obstacles = active_dyn.clone();
                 }
+                stream_route_at_frame.push(routes.len().saturating_sub(1) as u32);
                 frames.push(fr);
             }
             StreamRecord::Route(rt) => routes.push(rt),
+        }
+    }
+    // Recover legacy replays recorded before `push_route` counter fix where every frame had route_version 0/1.
+    if routes.len() > 2 && frames.iter().all(|f| f.route_version <= 1) {
+        for (fr, &rv) in frames.iter_mut().zip(&stream_route_at_frame) {
+            fr.route_version = rv;
         }
     }
     Ok((frames, routes))
@@ -755,8 +756,11 @@ impl ReplayStore {
     
 
     pub fn load(path: &Path) -> Result<LoadedReplay, String> {
-        if path.is_file() {
-            return Self::load_legacy_scene(path);
+        if !path.is_dir() {
+            return Err(format!(
+                "replay path must be a run directory (legacy .wfscene files are unsupported): {}",
+                path.display()
+            ));
         }
         let meta_path = path.join("meta.json");
         let mut meta: ReplayMeta = fs::read_to_string(&meta_path)
@@ -789,133 +793,20 @@ impl ReplayStore {
         Ok(LoadedReplay {
             meta,
             path: path.to_path_buf(),
-            is_legacy_scene: false,
             worlds,
             routes,
             frames,
             events,
         })
     }
-
-    fn load_legacy_scene(path: &Path) -> Result<LoadedReplay, String> {
-        let dump = SceneDump::load(path)?;
-        let route = RouteSnapshot {
-            version: 0,
-            generation: 1,
-            mode: "static".into(),
-            rebuild_reason: "scene_dump".into(),
-            committed_prefix_len: dump.route_pts.len(),
-            pts: dump.route_pts.clone(),
-            jumps: dump.route_jumps.clone(),
-            stop: dump.stop,
-        };
-        let (legacy_yaw, legacy_pitch) = yaw_pitch_from_matrix(&dump.matrix);
-        let mut frames = Vec::with_capacity(dump.trace_samples.len().max(1));
-        if dump.trace_samples.is_empty() {
-            frames.push(DecisionFrame {
-                idx: 0,
-                t_ms: 0,
-                ts_ms: dump.ts_ms,
-                world_version: 0,
-                route_version: 0,
-                player: dump.player,
-                eye: [dump.player[0], dump.player[1] + 1.5, dump.player[2]],
-                yaw: legacy_yaw,
-                pitch: legacy_pitch,
-                phase: dump.phase.clone(),
-                tile_id: dump.tile_id.clone().unwrap_or_default(),
-                action: dump.incident_kind.clone().unwrap_or_else(|| "snapshot".into()),
-                dynamic_obstacles: dump.dynamic_obstacles.clone(),
-                active_barrier: dump.interactive_barriers.first().copied(),
-                ..Default::default()
-            });
-        } else {
-            let t0 = dump.trace_samples[0].ts_ms;
-            for (i, s) in dump.trace_samples.iter().enumerate() {
-                frames.push(DecisionFrame {
-                    idx: i as u32,
-                    t_ms: s.ts_ms.saturating_sub(t0) as u32,
-                    ts_ms: s.ts_ms,
-                    world_version: 0,
-                    route_version: 0,
-                    player: s.player,
-                    eye: [s.player[0], s.player[1] + 1.5, s.player[2]],
-                    speed: s.speed,
-                    grounded: s.grounded,
-                    keys: s.keys,
-                    action: s.action.clone(),
-                    phase: s.phase.clone(),
-                    tile_id: s.tile_id.clone(),
-                    cam_vel: s.cam_vel,
-                    cam_accel: s.cam_accel,
-                    stuck: s.stuck,
-                    backtracking: s.backtracking,
-                    close_block: s.close_block,
-                    aiming: s.aiming,
-                    ceil_ok: s.ceil_ok,
-                    arc_ok: s.arc_ok,
-                    bj_clear: s.bj_clear,
-                    roll_clear: s.roll_clear,
-                    stop_dist: s.stop_dist,
-                    goal_angle_deg: s.goal_angle_deg,
-                    leg_idx: s.leg_idx,
-                    bj_reject: s.bj_reject.clone(),
-                    aim_reject: s.aim_reject.clone(),
-                    dynamic_obstacles: if i + 1 == dump.trace_samples.len() {
-                        dump.dynamic_obstacles.clone()
-                    } else {
-                        Vec::new()
-                    },
-                    ..Default::default()
-                });
-            }
-        }
-        let duration_s = frames.last().map_or(0.0, |f| f.t_ms as f32 / 1000.0);
-        let mut events = extract_events(&frames, std::slice::from_ref(&route));
-        if let Some(kind) = &dump.incident_kind {
-            if let Some(last) = frames.last() {
-                events.push(TimelineEvent {
-                    frame_idx: frames.len() - 1,
-                    t_ms: last.t_ms,
-                    kind: "incident".into(),
-                    detail: kind.clone(),
-                });
-            }
-        }
-        let meta = ReplayMeta {
-            id: dump.name.clone(),
-            label: dump.phase.clone(),
-            started_ms: dump.ts_ms,
-            duration_s,
-            frames: frames.len(),
-            world_versions: 1,
-            stop_reason: dump
-                .incident_kind
-                .clone()
-                .unwrap_or_else(|| "wfscene".into()),
-            finalized: true,
-            ..Default::default()
-        };
-        Ok(LoadedReplay {
-            meta,
-            path: path.to_path_buf(),
-            is_legacy_scene: true,
-            worlds: vec![dump],
-            routes: vec![route],
-            frames,
-            events,
-        })
-    }
 }
 
-/// Единые переключатели слоёв для 2D-карты и 3D-вьюпорта `wf-replay` (без дублирования между панелями).
+/// Единые переключатели слоёв для 3D-вьюпорта `wf-replay`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SharedLayers {
-    pub navmesh: bool,
     pub route: bool,
     pub trail: bool,
     pub deviation: bool,
-    pub off_mesh: bool,
     pub dynamic_obstacles: bool,
     pub interactive_barriers: bool,
     pub arc_probes: bool,
@@ -924,11 +815,9 @@ pub struct SharedLayers {
 impl Default for SharedLayers {
     fn default() -> Self {
         Self {
-            navmesh: true,
             route: true,
             trail: true,
             deviation: true,
-            off_mesh: true,
             dynamic_obstacles: true,
             interactive_barriers: true,
             arc_probes: true,
@@ -1207,6 +1096,15 @@ fn d3_pos(a: [f32; 3], b: [f32; 3]) -> f32 {
     (dx * dx + dy * dy + dz * dz).sqrt()
 }
 
+/// Deterministic 32 m quantized 3D XZ sector label (`sec_X_Z`) used when `tile_id` is absent.
+pub fn sector_id_for_pos(pos: [f32; 3]) -> String {
+    format!(
+        "sec_{}_{}",
+        (pos[0] / 32.0).floor() as i32,
+        (pos[2] / 32.0).floor() as i32
+    )
+}
+
 /// Canonical Stall Hotspot & telemetry analysis shared by `wf-dev replay` and live `TraceReport` (ADR-0015).
 pub fn analyze_frames(frames: &[DecisionFrame], routes: &[RouteSnapshot]) -> ReplaySummaryReport {
     use std::collections::{BTreeMap, HashMap};
@@ -1290,11 +1188,14 @@ pub fn analyze_frames(frames: &[DecisionFrame], routes: &[RouteSnapshot]) -> Rep
                 });
             }
         }
-        if !f.tile_id.is_empty() {
-            let e = tile_map.entry(f.tile_id.clone()).or_insert((0.0, 0.0));
-            e.0 += dt;
-            e.1 += step_clean;
-        }
+        let sec_id = if f.tile_id.is_empty() {
+            sector_id_for_pos(f.player)
+        } else {
+            f.tile_id.clone()
+        };
+        let e = tile_map.entry(sec_id).or_insert((0.0, 0.0));
+        e.0 += dt;
+        e.1 += step_clean;
     }
     for p in &mut phases {
         p.avg_speed = if p.duration_s > 0.05 { p.distance_m / p.duration_s } else { 0.0 };
@@ -1419,11 +1320,12 @@ pub fn analyze_frames(frames: &[DecisionFrame], routes: &[RouteSnapshot]) -> Rep
         }
         .to_owned();
 
+        let mid = &slice[slice.len() / 2];
         let tile_id = tile_votes
             .into_iter()
             .max_by_key(|&(_, v)| v)
             .map(|(k, _)| k.to_owned())
-            .unwrap_or_default();
+            .unwrap_or_else(|| sector_id_for_pos(mid.player));
         let phase = phase_votes
             .into_iter()
             .max_by_key(|&(_, v)| v)
@@ -1445,7 +1347,6 @@ pub fn analyze_frames(frames: &[DecisionFrame], routes: &[RouteSnapshot]) -> Rep
             te.0 += dur_s;
             te.1 += 1;
         }
-        let mid = &slice[slice.len() / 2];
         hotspots.push(ReplayHotspot {
             idx: hotspots.len() + 1,
             t_start_s: slice[0].t_ms as f32 / 1000.0,
@@ -1654,7 +1555,7 @@ pub fn aggregate_batch(runs: &[(ReplayMeta, ReplaySummaryReport)]) -> BatchRepor
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::nav::{Nav, RawMesh};
+    use crate::geometry::Geometry;
     use std::sync::atomic::{AtomicU64, Ordering};
 
     static TEST_SEQ: AtomicU64 = AtomicU64::new(0);
@@ -1672,37 +1573,25 @@ mod tests {
         dir
     }
 
-    fn dummy_scene(name: &str, nav_size: f32) -> SceneDump {
-        let nav = Nav::build(&[RawMesh {
-            verts: vec![
-                [0.0, 0.0, 0.0],
-                [nav_size, 0.0, 0.0],
-                [nav_size, 0.0, nav_size],
-                [0.0, 0.0, nav_size],
-            ],
-            edges: vec![
-                [0, 1, 0, 0xFFFF],
-                [1, 2, 0, 0xFFFF],
-                [2, 0, 0, 1],
-                [2, 3, 1, 0xFFFF],
-                [3, 0, 1, 0xFFFF],
-            ],
-        }]);
+    fn dummy_scene(name: &str, box_size: f32) -> SceneDump {
+        let coll = Geometry::from_tris(vec![
+            [[0.0, 0.0, 0.0], [box_size, 0.0, 0.0], [box_size, 0.0, box_size]],
+            [[0.0, 0.0, 0.0], [box_size, 0.0, box_size], [0.0, 0.0, box_size]],
+        ]);
         SceneDump {
             name: name.into(),
-            tile_id: Some("tile_a".into()),
+            tile_id: Some("sec_0_0".into()),
             incident_kind: None,
             ts_ms: 1000,
             player: [1.0, 0.0, 1.0],
             matrix: [0.0; 16],
             phase: "Capture".into(),
-            nav: nav.export_snap_box([-1.0, -2.0, -1.0], [nav_size + 1.0, 4.0, nav_size + 1.0]),
-            collision: None,
+            collision: Some(coll.export_snap()),
             view: None,
             visual: None,
-            route_pts: vec![[1.0, 0.0, 1.0], [nav_size - 1.0, 0.0, nav_size - 1.0]],
+            route_pts: vec![[1.0, 0.0, 1.0], [box_size - 1.0, 0.0, box_size - 1.0]],
             route_jumps: vec![false],
-            stop: Some([nav_size - 1.0, 0.0, nav_size - 1.0]),
+            stop: Some([box_size - 1.0, 0.0, box_size - 1.0]),
             trace_samples: vec![],
             dynamic_obstacles: vec![],
             interactive_barriers: vec![],
@@ -1801,35 +1690,49 @@ mod tests {
     }
 
     #[test]
-    fn loads_legacy_wfscene_and_supports_2d_click_to_seek_and_events() {
-        let root = temp_store_dir("legacy");
-        let scene_path = root.join("inc.wfscene");
-        let mut dump = dummy_scene("inc_tile", 15.0);
-        dump.incident_kind = Some("stuck".into());
-        dump.trace_samples = vec![
-            crate::dev_proto::TraceSample {
-                ts_ms: 1000, t_s: 0.0, player: [1.0, 0.0, 1.0], speed: 8.0, grounded: true,
-                has_route: true, stuck: false, backtracking: false, close_block: false, aiming: false,
-                bj_clear: 12.0, roll_clear: 8.0, stop_dist: 14.0, keys: [true, false, false, false, true],
-                action: "Sprint".into(), phase: "Capture".into(), bj_reject: String::new(),
-                aim_reject: String::new(), tile_id: "t1".into(), goal_angle_deg: 0.0, leg_idx: 0,
-                ceil_ok: true, arc_ok: true, route_mode: "static".into(), route_gen: 1,
-                cam_vel: 0.0, cam_accel: 0.0, dyn_obs_near: 0,
-            },
-            crate::dev_proto::TraceSample {
-                ts_ms: 1200, t_s: 0.2, player: [9.0, 0.0, 9.0], speed: 0.5, grounded: true,
-                has_route: true, stuck: true, backtracking: false, close_block: true, aiming: false,
-                bj_clear: 1.0, roll_clear: 1.0, stop_dist: 5.0, keys: [true, false, false, false, false],
-                action: "Stuck".into(), phase: "Capture".into(), bj_reject: "close_block".into(),
-                aim_reject: String::new(), tile_id: "t2".into(), goal_angle_deg: 45.0, leg_idx: 1,
-                ceil_ok: true, arc_ok: false, route_mode: "static".into(), route_gen: 1,
-                cam_vel: 1.0, cam_accel: 2.0, dyn_obs_near: 1,
-            },
-        ];
-        dump.save(&scene_path).unwrap();
+    fn load_rejects_legacy_single_wfscene_file_and_supports_seek_and_events_in_wfs3_run() {
+        let root = temp_store_dir("no_legacy");
+        let legacy_file = root.join("inc.wfscene");
+        dummy_scene("inc_tile", 15.0).save(&legacy_file).unwrap();
+        assert!(
+            ReplayStore::load(&legacy_file).is_err(),
+            "single .wfscene file must be rejected"
+        );
 
-        let loaded = ReplayStore::load(&scene_path).unwrap();
-        assert!(loaded.is_legacy_scene);
+        let mut w = ReplayWriter::create(&root, "run_seek", "Capture", "tas").unwrap();
+        w.write_world(&dummy_scene("w0", 15.0)).unwrap();
+        w.push_route(RouteSnapshot {
+            rebuild_reason: "initial".into(),
+            pts: vec![[1.0, 0.0, 1.0], [9.0, 0.0, 9.0]],
+            jumps: vec![false],
+            stop: Some([9.0, 0.0, 9.0]),
+            ..Default::default()
+        })
+        .unwrap();
+        w.push_frame(DecisionFrame {
+            t_ms: 0,
+            player: [1.0, 0.0, 1.0],
+            speed: 8.0,
+            tile_id: "sec_0_0".into(),
+            action: "Sprint".into(),
+            ..Default::default()
+        })
+        .unwrap();
+        w.push_frame(DecisionFrame {
+            t_ms: 200,
+            player: [9.0, 0.0, 9.0],
+            speed: 0.5,
+            stuck: true,
+            close_block: true,
+            backtracking: true,
+            tile_id: "sec_1_0".into(),
+            action: "Stuck".into(),
+            ..Default::default()
+        })
+        .unwrap();
+        w.finish("mission_complete").unwrap();
+
+        let loaded = ReplayStore::load(&root.join("run_seek")).unwrap();
         assert_eq!(loaded.frames.len(), 2);
         assert!(loaded.events.iter().any(|e| e.kind == "stuck"));
         assert!(loaded.events.iter().any(|e| e.kind == "tile_change"));
@@ -1863,116 +1766,14 @@ mod tests {
     }
 
     #[test]
-    fn loads_wfs2_replay_with_legacy_wfn1_portals_and_wfn2_ballistic_links() {
-        let root = temp_store_dir("wfs2_wfn1_compat");
-
-        // 1. Hand-craft a legacy WFS2 .wfscene containing a WFN1 NavSnap with a non-empty portals block.
-        let mut wfn1 = Vec::new();
-        wfn1.extend_from_slice(b"WFN1");
-        let pu32 = |o: &mut Vec<u8>, v: u32| o.extend_from_slice(&v.to_le_bytes());
-        let pv3 = |o: &mut Vec<u8>, p: [f32; 3]| {
-            for c in p {
-                o.extend_from_slice(&c.to_le_bytes());
-            }
-        };
-        pu32(&mut wfn1, 1); // links
-        pu32(&mut wfn1, 0); // entity_links
-        pu32(&mut wfn1, 0); // drop_links
-        pu32(&mut wfn1, 2); // mid len
-        pv3(&mut wfn1, [0.0, 0.0, 0.0]);
-        pv3(&mut wfn1, [4.0, 2.0, 0.0]);
-        pu32(&mut wfn1, 0); // ends
-        pu32(&mut wfn1, 2); // adj len
-        pu32(&mut wfn1, 0);
-        pu32(&mut wfn1, 0);
-        pu32(&mut wfn1, 0); // tris
-        pu32(&mut wfn1, 0); // boundary
-        pu32(&mut wfn1, 2); // comp len
-        pu32(&mut wfn1, 0);
-        pu32(&mut wfn1, 0);
-        pu32(&mut wfn1, 1); // jump_edges
-        pu32(&mut wfn1, 0);
-        pu32(&mut wfn1, 1);
-        pu32(&mut wfn1, 0); // tele_edges
-        pu32(&mut wfn1, 1); // legacy portals block (1 entry)
-        pu32(&mut wfn1, 0);
-        pu32(&mut wfn1, 1);
-        pv3(&mut wfn1, [2.0, 2.2, 0.0]);
-        pu32(&mut wfn1, 0); // exempt_boxes
-
-        let meta_json = serde_json::json!({
-            "name": "legacy_wfn1_scene",
-            "ts_ms": 1000u64,
-            "player": [0.0, 0.0, 0.0],
-            "matrix": vec![0.0f32; 16],
-            "phase": "Capture",
-            "route_pts": [],
-            "route_jumps": [],
-            "stop": null,
-            "trace_samples": []
-        });
-        let meta_bytes = serde_json::to_vec(&meta_json).unwrap();
-        let mut wfs2 = Vec::new();
-        wfs2.extend_from_slice(b"WFS2");
-        pu32(&mut wfs2, meta_bytes.len() as u32);
-        wfs2.extend_from_slice(&meta_bytes);
-        pu32(&mut wfs2, wfn1.len() as u32);
-        wfs2.extend_from_slice(&wfn1);
-        pu32(&mut wfs2, 0); // collision
-        pu32(&mut wfs2, 0); // view
-        pu32(&mut wfs2, 0); // visual
-
-        let legacy_path = root.join("legacy_wfn1.wfscene");
-        fs::write(&legacy_path, &wfs2).unwrap();
-        let loaded_legacy = ReplayStore::load(&legacy_path)
-            .expect("WFS2 replay containing legacy WFN1 portal_links must deserialize cleanly");
-        assert_eq!(loaded_legacy.worlds.len(), 1);
-        assert!(loaded_legacy.worlds[0].nav.ballistic_links().is_empty());
-
-        // 2. Roundtrip a WFS2 scene carrying WFN2 ballistic_links.
-        let make_grid = |x0: f32, y: f32, z0: f32, w: usize, h: usize| -> RawMesh {
-            let verts: Vec<[f32; 3]> = (0..=h)
-                .flat_map(|j| (0..=w).map(move |i| [x0 + i as f32, y, z0 + j as f32]))
-                .collect();
-            let vi = |i: usize, j: usize| (j * (w + 1) + i) as u16;
-            let mut owners: std::collections::HashMap<(u16, u16), Vec<u16>> = std::collections::HashMap::new();
-            let mut tri_idx = 0u16;
-            for j in 0..h {
-                for i in 0..w {
-                    for tri in [
-                        [vi(i, j), vi(i + 1, j), vi(i + 1, j + 1)],
-                        [vi(i, j), vi(i + 1, j + 1), vi(i, j + 1)],
-                    ] {
-                        for k in 0..3 {
-                            let (a, b) = (tri[k], tri[(k + 1) % 3]);
-                            owners.entry((a.min(b), a.max(b))).or_default().push(tri_idx);
-                        }
-                        tri_idx += 1;
-                    }
-                }
-            }
-            let edges = owners
-                .into_iter()
-                .map(|((a, b), o)| [a, b, o[0], *o.get(1).unwrap_or(&0xFFFF)])
-                .collect();
-            RawMesh { verts, edges }
-        };
-        let low = make_grid(0.0, 0.0, 0.0, 6, 6);
-        let high = make_grid(0.0, 3.0, 6.4, 6, 4);
-        let nav = Nav::build_linked_geom(&[low, high], &[], None);
-        let mut dump = dummy_scene("wfn2_ballistic", 10.0);
-        dump.nav = nav.export_snap();
-        assert!(!dump.nav.ballistic_links().is_empty(), "two-tier floor must produce ballistic links");
-        let wfn2_path = root.join("wfn2_ballistic.wfscene");
-        dump.save(&wfn2_path).unwrap();
-
-        let loaded_wfn2 = ReplayStore::load(&wfn2_path).unwrap();
-        assert_eq!(
-            loaded_wfn2.worlds[0].nav.ballistic_links().len(),
-            dump.nav.ballistic_links().len(),
-            "WFS2/WFN2 roundtrip must preserve all ballistic Parkour Links"
-        );
-        let _ = fs::remove_dir_all(&root);
+    fn layer_visibility_maps_all_five_3d_layers() {
+        use wf_spatial::level_render::LayerKind;
+        let vis = LayerVisibility::default();
+        assert!(vis.is_visible(LayerKind::StaticCollision));
+        assert!(!vis.is_visible(LayerKind::SightGeometry));
+        assert!(!vis.is_visible(LayerKind::VisualStatic));
+        assert!(vis.is_visible(LayerKind::HeightField));
+        assert!(vis.is_visible(LayerKind::DynamicObstacle));
     }
 
     #[test]
@@ -2051,5 +1852,34 @@ mod tests {
         assert_eq!(rep.hotspots[0].top_action, "Sprint");
         assert_eq!(rep.hotspots[0].top_reject, "wall_clip");
         assert!(rep.hotspots[0].lost_s >= 4.5);
+    }
+
+    #[test]
+    fn read_frames_stream_recovers_legacy_stuck_route_versions() {
+        let dir = std::env::temp_dir().join(format!("wf_replay_rv_recover_{}", now_unix_ms()));
+        let mut w = ReplayWriter::create(&dir, "r1", "test", "tas").expect("create");
+        for i in 0..4u32 {
+            w.push_route(RouteSnapshot {
+                pts: vec![[i as f32 * 10.0, 0.0, 0.0], [i as f32 * 10.0 + 5.0, 0.0, 0.0]],
+                ..Default::default()
+            })
+            .expect("push_route");
+            // Simulate legacy bug: frames always wrote route_version = 1.
+            w.push_frame(DecisionFrame {
+                t_ms: i * 100,
+                route_version: 1,
+                player: [i as f32 * 10.0, 0.0, 0.0],
+                ..Default::default()
+            })
+            .expect("push_frame");
+        }
+        w.finish("ok").expect("finish");
+        let (frames, routes) = read_frames_stream(&dir.join("r1").join("frames.bin")).expect("read");
+        assert_eq!(routes.len(), 4);
+        assert_eq!(
+            frames.iter().map(|f| f.route_version).collect::<Vec<_>>(),
+            vec![0, 1, 2, 3]
+        );
+        let _ = fs::remove_dir_all(&dir);
     }
 }

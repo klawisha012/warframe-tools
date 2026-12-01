@@ -1,16 +1,14 @@
-//! Офлайн-дампы реальных сцен Warframe (NavMesh + PhysX + маршрут + траектория) для 3D-симулятора и регрессий.
-//! Формат `WFS1`: компактный гибридный бинарный файл (метаданные JSON + raw LE бинарные `NavSnap` и `GeometrySnap`),
-//! в ~10–15× меньше и быстрее текстового JSON; для совместимости `load` также читает старые `.json` дампы.
+//! Офлайн-дампы реальных 3D-сцен Warframe (PhysX + маршрут + траектория) для 3D-вьюпорта и регрессий.
+//! Формат `WFS3`: компактный чистый 3D-бинарный файл (метаданные JSON + raw LE бинарные `GeometrySnap`).
 #![allow(dead_code)]
 
 use crate::dev_proto::TraceSample;
 use crate::geometry::{DynamicObstacle, GeometrySnap};
-use crate::nav::NavSnap;
 use wf_spatial::telemetry::InteractiveBarrier;
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 
-const SCENE_MAGIC: &[u8; 4] = b"WFS2";
+const SCENE_MAGIC: &[u8; 4] = b"WFS3";
 
 #[derive(Clone, Serialize, Deserialize)]
 pub struct SceneDump {
@@ -23,7 +21,6 @@ pub struct SceneDump {
     pub player: [f32; 3],
     pub matrix: [f32; 16],
     pub phase: String,
-    pub nav: NavSnap,
     pub collision: Option<GeometrySnap>,
     pub view: Option<GeometrySnap>,
     #[serde(default)]
@@ -83,7 +80,7 @@ struct SceneMetaOwned {
 }
 
 impl SceneDump {
-    /// Сохраняет дамп в компактный бинарный формат `WFS1` (`.wfscene`).
+    /// Сохраняет дамп в компактный чистый 3D-бинарный формат `WFS3` (`.wfs`).
     pub fn save(&self, path: &Path) -> Result<usize, String> {
         if let Some(parent) = path.parent() {
             let _ = std::fs::create_dir_all(parent);
@@ -104,19 +101,16 @@ impl SceneDump {
             interactive_barriers: &self.interactive_barriers,
         };
         let meta_bytes = serde_json::to_vec(&meta).map_err(|e| format!("serialize meta: {e}"))?;
-        let nav_bytes = self.nav.to_bytes();
         let coll_bytes = self.collision.as_ref().map(|g| g.to_bytes()).unwrap_or_default();
         let view_bytes = self.view.as_ref().map(|g| g.to_bytes()).unwrap_or_default();
         let vis_bytes = self.visual.as_ref().map(|g| g.to_bytes()).unwrap_or_default();
 
         let mut out = Vec::with_capacity(
-            24 + meta_bytes.len() + nav_bytes.len() + coll_bytes.len() + view_bytes.len() + vis_bytes.len(),
+            20 + meta_bytes.len() + coll_bytes.len() + view_bytes.len() + vis_bytes.len(),
         );
         out.extend_from_slice(SCENE_MAGIC);
         out.extend_from_slice(&(meta_bytes.len() as u32).to_le_bytes());
         out.extend_from_slice(&meta_bytes);
-        out.extend_from_slice(&(nav_bytes.len() as u32).to_le_bytes());
-        out.extend_from_slice(&nav_bytes);
         out.extend_from_slice(&(coll_bytes.len() as u32).to_le_bytes());
         out.extend_from_slice(&coll_bytes);
         out.extend_from_slice(&(view_bytes.len() as u32).to_le_bytes());
@@ -128,62 +122,59 @@ impl SceneDump {
         Ok(out.len())
     }
 
-    /// Загружает дамп (поддерживает компактный бинарный `WFS2` и JSON).
+    /// Загружает дамп строго в бинарном формате `WFS3`.
     pub fn load(path: &Path) -> Result<Self, String> {
         let bytes = std::fs::read(path).map_err(|e| format!("read {}: {e}", path.display()))?;
-        if bytes.len() >= 8 && &bytes[0..4] == SCENE_MAGIC {
-            let mut off = 4usize;
-            let take_chunk = |o: &mut usize| -> Result<&[u8], String> {
-                let len_sl = bytes.get(*o..*o + 4).ok_or("truncated length in WFS2")?;
-                *o += 4;
-                let len = u32::from_le_bytes(len_sl.try_into().unwrap()) as usize;
-                let sl = bytes.get(*o..*o + len).ok_or("truncated payload in WFS2")?;
-                *o += len;
-                Ok(sl)
-            };
-            let meta_b = take_chunk(&mut off)?;
-            let nav_b = take_chunk(&mut off)?;
-            let coll_b = take_chunk(&mut off)?;
-            let view_b = take_chunk(&mut off)?;
-            let vis_b = take_chunk(&mut off)?;
-            let meta: SceneMetaOwned = serde_json::from_slice(meta_b).map_err(|e| format!("parse meta: {e}"))?;
-            let nav = NavSnap::from_bytes(nav_b).ok_or("parse binary NavSnap failed")?;
-            let collision = if coll_b.is_empty() {
-                None
-            } else {
-                Some(GeometrySnap::from_bytes(coll_b).ok_or("parse binary collision failed")?)
-            };
-            let view = if view_b.is_empty() {
-                None
-            } else {
-                Some(GeometrySnap::from_bytes(view_b).ok_or("parse binary view failed")?)
-            };
-            let visual = if vis_b.is_empty() {
-                None
-            } else {
-                Some(GeometrySnap::from_bytes(vis_b).ok_or("parse binary visual failed")?)
-            };
-            return Ok(SceneDump {
-                name: meta.name,
-                tile_id: meta.tile_id,
-                incident_kind: meta.incident_kind,
-                ts_ms: meta.ts_ms,
-                player: meta.player,
-                matrix: meta.matrix,
-                phase: meta.phase,
-                nav,
-                collision,
-                view,
-                visual,
-                route_pts: meta.route_pts,
-                route_jumps: meta.route_jumps,
-                stop: meta.stop,
-                trace_samples: meta.trace_samples,
-                dynamic_obstacles: meta.dynamic_obstacles,
-                interactive_barriers: meta.interactive_barriers,
-            });
+        if bytes.len() < 8 || &bytes[0..4] != SCENE_MAGIC {
+            return Err(format!("invalid WFS3 magic in {}", path.display()));
         }
-        serde_json::from_slice(&bytes).map_err(|e| format!("parse {}: {e}", path.display()))
+        let mut off = 4usize;
+        let take_chunk = |o: &mut usize| -> Result<&[u8], String> {
+            let len_sl = bytes.get(*o..*o + 4).ok_or("truncated length in WFS3")?;
+            *o += 4;
+            let len = u32::from_le_bytes(len_sl.try_into().unwrap()) as usize;
+            let sl = bytes.get(*o..*o + len).ok_or("truncated payload in WFS3")?;
+            *o += len;
+            Ok(sl)
+        };
+        let meta_b = take_chunk(&mut off)?;
+        let coll_b = take_chunk(&mut off)?;
+        let view_b = take_chunk(&mut off)?;
+        let vis_b = take_chunk(&mut off)?;
+        let meta: SceneMetaOwned = serde_json::from_slice(meta_b).map_err(|e| format!("parse meta: {e}"))?;
+        let collision = if coll_b.is_empty() {
+            None
+        } else {
+            Some(GeometrySnap::from_bytes(coll_b).ok_or("parse binary collision failed")?)
+        };
+        let view = if view_b.is_empty() {
+            None
+        } else {
+            Some(GeometrySnap::from_bytes(view_b).ok_or("parse binary view failed")?)
+        };
+        let visual = if vis_b.is_empty() {
+            None
+        } else {
+            Some(GeometrySnap::from_bytes(vis_b).ok_or("parse binary visual failed")?)
+        };
+        Ok(SceneDump {
+            name: meta.name,
+            tile_id: meta.tile_id,
+            incident_kind: meta.incident_kind,
+            ts_ms: meta.ts_ms,
+            player: meta.player,
+            matrix: meta.matrix,
+            phase: meta.phase,
+            collision,
+            view,
+            visual,
+            route_pts: meta.route_pts,
+            route_jumps: meta.route_jumps,
+            stop: meta.stop,
+            trace_samples: meta.trace_samples,
+            dynamic_obstacles: meta.dynamic_obstacles,
+            interactive_barriers: meta.interactive_barriers,
+        })
     }
 
     /// Обрезает конец маршрута до последней точки, где `keep` истинно (шаг 0.5 м), и ставит туда `stop`:
@@ -209,15 +200,11 @@ impl SceneDump {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::nav::{Nav, RawMesh};
+    use crate::geometry::{DynamicObstacleKind, DynamicShape, Geometry, Iso};
 
     #[test]
-    fn binary_wfs2_scene_dump_roundtrips_visual_and_dynamic_primitives() {
-        use crate::geometry::{DynamicObstacleKind, DynamicShape, Geometry, Iso};
-        let nav = Nav::build(&[RawMesh {
-            verts: vec![[0.0, 0.0, 0.0], [10.0, 0.0, 0.0], [10.0, 0.0, 10.0], [0.0, 0.0, 10.0]],
-            edges: vec![[0, 1, 0, 0xFFFF], [1, 2, 0, 0xFFFF], [2, 0, 0, 1], [2, 3, 1, 0xFFFF], [3, 0, 1, 0xFFFF]],
-        }]);
+    fn binary_wfs3_scene_dump_roundtrips_3d_geometry_and_dynamic_primitives() {
+        let coll_geom = Geometry::from_tris(vec![[[0.0, 0.0, 0.0], [10.0, 0.0, 0.0], [10.0, 0.0, 10.0]]]);
         let vis_geom = Geometry::from_tris(vec![[[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]]]);
         let dyn_obs = DynamicObstacle {
             lo: [2.0, 0.0, 2.0],
@@ -227,15 +214,14 @@ mod tests {
             shape: Some(DynamicShape::Box([1.0, 1.0, 0.5])),
         };
         let dump = SceneDump {
-            name: "test_tile".into(),
-            tile_id: Some("0123456789abcdef".into()),
+            name: "test_sector".into(),
+            tile_id: Some("sec_0_0".into()),
             incident_kind: Some("stuck".into()),
             ts_ms: 12345,
             player: [1.0, 0.0, 1.0],
             matrix: [0.0; 16],
             phase: "Эвакуация".into(),
-            nav: nav.export_snap_box([-1.0, -2.0, -1.0], [11.0, 4.0, 11.0]),
-            collision: None,
+            collision: Some(coll_geom.export_snap()),
             view: None,
             visual: Some(vis_geom.export_snap()),
             route_pts: vec![[1.0, 0.0, 1.0], [9.0, 0.0, 9.0]],
@@ -245,22 +231,23 @@ mod tests {
             dynamic_obstacles: vec![dyn_obs],
             interactive_barriers: vec![],
         };
-        let path = std::env::temp_dir().join("wf_test_scene_roundtrip_wfs2.wfscene");
+        let path = std::env::temp_dir().join("wf_test_scene_roundtrip_wfs3.wfs");
         let nbytes = dump.save(&path).unwrap();
-        assert!(nbytes > 24 && nbytes < 4096, "compact binary size: {nbytes}");
+        assert!(nbytes > 20 && nbytes < 4096, "compact binary size: {nbytes}");
         let raw = std::fs::read(&path).unwrap();
-        assert_eq!(&raw[0..4], b"WFS2");
+        assert_eq!(&raw[0..4], b"WFS3");
         let loaded = SceneDump::load(&path).unwrap();
-        assert_eq!(loaded.name, "test_tile");
-        assert_eq!(loaded.tile_id.as_deref(), Some("0123456789abcdef"));
+        assert_eq!(loaded.name, "test_sector");
+        assert_eq!(loaded.tile_id.as_deref(), Some("sec_0_0"));
         assert_eq!(loaded.incident_kind.as_deref(), Some("stuck"));
-        assert_eq!(Nav::from_snap(loaded.nav).triangles(), 2);
-        assert!(loaded.visual.is_some(), "visual layer must roundtrip in WFS2");
+        assert_eq!(Geometry::from_snap(loaded.collision.unwrap()).shape_count(), 1);
+        assert!(loaded.visual.is_some(), "visual layer must roundtrip in WFS3");
         assert_eq!(Geometry::from_snap(loaded.visual.unwrap()).shape_count(), 1);
         assert_eq!(loaded.dynamic_obstacles.len(), 1);
         assert_eq!(loaded.dynamic_obstacles[0].shape, Some(DynamicShape::Box([1.0, 1.0, 0.5])));
         assert!(loaded.dynamic_obstacles[0].pose.is_some());
         let _ = std::fs::remove_file(&path);
+
         let mut clipped = dump;
         clipped.route_pts = vec![[0.0, 0.0, 0.0], [4.0, 0.0, 0.0], [20.0, 0.0, 0.0]];
         clipped.route_jumps = vec![false, false];
@@ -270,5 +257,23 @@ mod tests {
         clipped.clip_route_end(|p| p[0] <= 2.0);
         assert_eq!((clipped.route_pts.len(), clipped.route_jumps.len()), (2, 1));
         assert_eq!(clipped.stop, Some([2.0, 0.0, 0.0]));
+    }
+
+    #[test]
+    fn wfs3_loader_rejects_legacy_wfs2_json_and_garbage() {
+        let dir = std::env::temp_dir();
+        for (tag, payload) in [
+            ("wfs2", b"WFS2\x02\x00\x00\x00{}".as_slice()),
+            ("wfs1", b"WFS1\x02\x00\x00\x00{}".as_slice()),
+            ("json", br#"{"name":"legacy","ts_ms":1}"#.as_slice()),
+            ("garbage", b"NOPE12345678".as_slice()),
+            ("short", b"WFS3".as_slice()),
+        ] {
+            let p = dir.join(format!("wf_test_reject_{tag}_{}.wfs", std::process::id()));
+            std::fs::write(&p, payload).unwrap();
+            let err = SceneDump::load(&p).err().expect("must reject non-WFS3 payload");
+            assert!(err.contains("WFS3"), "unexpected error for {tag}: {err}");
+            let _ = std::fs::remove_file(&p);
+        }
     }
 }

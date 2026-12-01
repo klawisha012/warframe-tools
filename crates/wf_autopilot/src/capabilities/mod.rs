@@ -590,11 +590,8 @@ impl CapabilityModel {
                 let hk = keybinds.archwing_launcher.clone();
                 return LocomotionPlan {
                     family: LocomotionFamily::Archwing,
-                    profile: MovementProfile::Flight3D,
-                    action: TasAction::FlightThrust3D {
-                        dir: dir3,
-                        boost: true,
-                    },
+                    profile: MovementProfile::UniversalParkour,
+                    action: TasAction::Sprint { dir: dir_xz },
                     ability_cast: None,
                     non_blocking_cast: false,
                     hold_ability: false,

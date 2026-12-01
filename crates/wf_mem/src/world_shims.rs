@@ -1,71 +1,17 @@
 //! Thin world-state statics (`router` & `aim` shims) required by `reader.rs` inside `warframe-tas`.
 //! Holds only shared read-only world data — zero legacy routing, walking, or aim logic.
 
-use std::collections::HashSet;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, RwLock};
+use std::sync::atomic::AtomicBool;
+use std::sync::{Arc, RwLock};
 
 pub mod router_shim {
     use super::*;
 
-    #[allow(dead_code)]
-    #[derive(Clone, Default)]
-    pub struct Selection {
-        pub exact: HashSet<String>,
-        pub hierarchy: HashSet<String>,
-        pub categories: HashSet<String>,
-        pub rarity: [bool; 4],
-    }
-
-    pub static NAV: RwLock<Option<Arc<crate::nav::Nav>>> = RwLock::new(None);
     pub static GEOM: RwLock<Option<Arc<crate::geometry::Geometry>>> = RwLock::new(None);
     pub static COLLISION: RwLock<Option<Arc<crate::geometry::Geometry>>> = RwLock::new(None);
     pub static VISUAL_STATIC: RwLock<Option<Arc<crate::geometry::GeometrySnap>>> = RwLock::new(None);
     pub static LIVE_HUD_GEOM_ENABLED: AtomicBool = AtomicBool::new(false);
-    pub static CLEARANCE: RwLock<Option<Arc<crate::geometry::WorldClearance>>> = RwLock::new(None);
     pub static DYNAMIC_OBSTACLES: RwLock<Vec<crate::geometry::DynamicObstacle>> = RwLock::new(Vec::new());
-    pub static SELECTION: Mutex<Option<Selection>> = Mutex::new(None);
-    pub static DIRTY_GEN: AtomicU64 = AtomicU64::new(0);
-
-    pub fn notify_dirty() {
-        DIRTY_GEN.fetch_add(1, Ordering::Release);
-    }
-
-    #[cfg(test)]
-    pub static FULL_CHAIN: AtomicBool = AtomicBool::new(true);
-
-    #[cfg(test)]
-    #[derive(Default)]
-    pub struct State;
-
-    #[cfg(test)]
-    pub struct DummyRoute {
-        pub stops: Vec<usize>,
-        pub total: f32,
-        pub unreachable: usize,
-        pub skipped: usize,
-        pub crossings: usize,
-        pub player_off_mesh: bool,
-        pub legs: Vec<usize>,
-    }
-
-    #[cfg(test)]
-    pub fn compute_for_test(
-        _snap: &crate::Snapshot,
-        _sel: &Selection,
-        _nav: Option<&crate::nav::Nav>,
-        _cache: &mut State,
-    ) -> DummyRoute {
-        DummyRoute {
-            stops: Vec::new(),
-            total: 0.0,
-            unreachable: 0,
-            skipped: 0,
-            crossings: 0,
-            player_off_mesh: false,
-            legs: Vec::new(),
-        }
-    }
 }
 
 pub mod aim_shim {

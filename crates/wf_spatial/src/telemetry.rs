@@ -1,4 +1,4 @@
-//! Shared POD telemetry types recorded in `WFS2` Run Replays and `.wfscene` dumps.
+//! Shared POD telemetry types recorded in `WFR1`/`WFS3` Run Replays.
 
 use serde::{Deserialize, Serialize};
 

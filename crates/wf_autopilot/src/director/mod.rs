@@ -212,8 +212,8 @@ pub struct DirectorDecision {
     pub modal_action: ModalAction,
     /// Signals that local stop/commitment gates (`interact_stop`, `InteractGate`, `stuck_s`) must reset.
     pub reset_local_stop_gates: bool,
-    /// Invariant across mid-mission shifts: per-Tile `TabooMemory` / avoid spots are preserved.
-    pub preserve_tile_taboo: bool,
+    /// Invariant across mid-mission shifts: in-session `RespawnPit` entries are preserved.
+    pub preserve_session_pits: bool,
 }
 
 /// Deterministic 8-Atom Universal Mission Director (`P0..P7`).
@@ -241,7 +241,7 @@ impl MissionDirector {
         Self::default()
     }
 
-    /// Resets per-mission state latches while preserving persistent cross-run Tile taboo knowledge.
+    /// Resets per-mission state latches while preserving in-session `RespawnPit` memory.
     pub fn reset_mission(&mut self) {
         self.last_atom = None;
         self.last_interact_gate = InteractGate::None;
@@ -271,7 +271,7 @@ impl MissionDirector {
     }
 
     /// Applies local stop gates (`interact_stop`, `combat_stop`) and mid-mission reset to [`TasPlanner`]
-    /// without clearing per-Tile `TabooMemory`.
+    /// without clearing in-session `RespawnPit` memory.
     pub fn apply_to_planner(&self, decision: &DirectorDecision, planner: &mut TasPlanner) {
         planner.mpc_cfg.interact_stop = decision.interact_stop;
         planner.mpc_cfg.combat_stop = decision.combat_stop;
@@ -961,7 +961,7 @@ impl MissionDirector {
             combat_stop: raw.combat_stop,
             modal_action: raw.modal_action,
             reset_local_stop_gates,
-            preserve_tile_taboo: true,
+            preserve_session_pits: true,
         }
     }
 }

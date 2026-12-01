@@ -32,21 +32,33 @@ pub fn generate(ctx: &PlanContext<'_>, out: &mut Vec<TasAction>) {
         out.push(TasAction::AbilityCast(2));
     }
 
-    // Precision approach when nearing a downed CaptureTarget / console (`<= 18.0 m`).
+    // Precision approach when nearing a downed CaptureTarget / console (`<= 8.0 m`).
     if ctx.approach_interact && (ctx.lg[1] - st.pos[1]) <= 2.8 {
         let mut ap_dir = ctx.dir_xz;
         let mut ap_yaw = ctx.yaw;
+        let mut railing_between = false;
         if let Some(stop) = ctx.cfg.interact_stop {
             if ctx.dist_interact.is_some_and(|d| d <= 6.5) {
+                let knee = [st.pos[0], st.pos[1] + 0.45, st.pos[2]];
+                let stop_knee = [stop[0], stop[1] + 0.45, stop[2]];
                 let eye = [st.pos[0], st.pos[1] + 1.15, st.pos[2]];
                 let stop_eye = [stop[0], stop[1] + 1.15, stop[2]];
                 if ctx.world.geom.map_or(true, |g| g.raycast(eye, stop_eye).is_none()) {
                     ap_dir = norm2([stop[0] - st.pos[0], stop[2] - st.pos[2]]);
                     ap_yaw = ap_dir[0].atan2(ap_dir[1]);
+                    railing_between = ctx
+                        .world
+                        .geom
+                        .is_some_and(|g| g.raycast(knee, stop_knee).is_some())
+                        || (stop[1] - st.pos[1]) > 0.45;
                 }
             }
         }
-        if ctx.dist_interact.is_some_and(|d| d > 7.5) {
+        if railing_between {
+            out.push(TasAction::DoubleJump { dir: ap_dir });
+            out.push(TasAction::BulletJump { yaw: ap_yaw, pitch: 0.35 });
+        }
+        if ctx.dist_interact.is_some_and(|d| d > 4.5) {
             out.push(TasAction::Slide { dir: ap_dir });
         }
         out.push(TasAction::Sprint { dir: ap_dir });

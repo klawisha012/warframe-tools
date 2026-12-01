@@ -4,7 +4,6 @@
 //! внутри параллельный через Rayon) + быстрый цикл 20 Гц (позиции объектов параллельно, проекция).
 //! Смещения верны для сборки с SHA-256 `EXPECTED_SHA256`.
 
-use crate::nav::{LinkBox, LinkKind};
 use crate::{names, project, rarity, Name, Object, Shared, Snapshot};
 use rayon::prelude::*;
 use sha2::{Digest, Sha256};
@@ -478,8 +477,7 @@ struct TypeInfo {
     names: Vec<String>,
     is_entity: bool,
     categories: Vec<String>,
-    is_level: bool,
-    link: Option<LinkKind>,
+    is_door_hint: bool,
     service: bool,
     capability_relevant: bool,
 }
@@ -611,21 +609,10 @@ fn type_info_with(p: &Process, base: u64, rvas: &RuntimeRvas, table: u64, descri
         current = parent;
     }
     let categories = categories(&names[0], &names);
-    let is_level = names.iter().any(|n| n == "LevelInfo");
-    // Сущности уровня, которые соединяют части навмеша (подтверждено: их триггер-коробки касаются разных частей).
-    let link = match names[0].as_str() {
-        "DynamicNavmeshBridge" | "FlyBridgeAction" => Some(LinkKind::Bridge),
-        "NpcDoorHint" | "LaserDoorHint" => Some(LinkKind::Door),
-        "ZarimanBreakableHatchDoorA" => Some(LinkKind::Hatch),
-        "JumpAcross" => Some(LinkKind::JumpAcross),
-        "JumpDown" => Some(LinkKind::JumpDown),
-        "JumpAction" | "WallJumpAction" | "MantleUp" => Some(LinkKind::JumpUp),
-        "TeleportAction" => Some(LinkKind::Teleport),
-        _ => None,
-    };
+    let is_door_hint = matches!(names[0].as_str(), "NpcDoorHint" | "LaserDoorHint");
     let service = service(&names, &categories);
     let capability_relevant = crate::capability_reader::is_capability_or_marker_class(&names);
-    Ok(TypeInfo { names, is_entity, categories, is_level, link, service, capability_relevant })
+    Ok(TypeInfo { names, is_entity, categories, is_door_hint, service, capability_relevant })
 }
 
 struct Obj { address: u64, handle: u64, info: Arc<TypeInfo>, id: i32, position: Option<[f32; 3]> }
@@ -666,7 +653,7 @@ fn capture_with(p: &Process, base: u64, rvas: &RuntimeRvas, cache: &mut HashMap<
     let items: Vec<Item> = first.par_iter().map(|r| {
         let Ok(Some((cell, obj, desc, id))) = r else { return if r.is_err() { Item::Err } else { Item::Skip } };
         let Some(info) = cache.get(desc) else { return Item::Err };
-        if *obj != camera && !info.is_entity && info.categories.is_empty() && !info.is_level && info.link.is_none() && !info.capability_relevant { return Item::Skip; }
+        if *obj != camera && !info.is_entity && info.categories.is_empty() && !info.is_door_hint && !info.capability_relevant { return Item::Skip; }
         let read = || -> R<Option<[f32; 3]>> {
             if p.q(*cell)? != *obj { return Err("object handle changed during capture".into()); }
             let position = if info.is_entity { Some(p.pos(*obj + 0x70)?).filter(|v| finite(v)) } else { None };
@@ -696,8 +683,7 @@ struct Frame {
     avatars: Vec<(u64, u64, bool)>, // все TennoAvatar (адрес, handle, is_operator) для 20 Гц переключения Варфрейм/Оператор
     suit_hierarchy: Vec<String>,
     objects: Vec<Entry>, catalog: Arc<Vec<Object>>, names: Arc<HashMap<String, Name>>, captured: Instant, partial: bool,
-    levels: Vec<(u64, u64)>, // (адрес, дескриптор) LevelInfo: у каждого свой навмеш
-    links: Vec<(u64, u64, LinkKind)>, // сущности-связи уровня: мосты, двери, люки, прыжки
+    door_hints: Vec<(u64, u64)>, // NpcDoorHint / LaserDoorHint для классификации динамических дверей PhysX
 }
 #[derive(Default)]
 struct Registry { frame: Option<Arc<Frame>>, error: Option<String> }
@@ -808,8 +794,7 @@ fn build_frame_with(p: &Process, base: u64, rvas: &RuntimeRvas, cache: &mut Hash
         pos, kind: o.info.names[0].clone(), hierarchy: o.info.names.clone(), categories: o.info.categories.clone(),
         projected: None, distance: (0..3).map(|i| (pos[i] - me[i]).powi(2)).sum::<f32>().sqrt(),
         rarity: rarity(&o.info.names[0]), head: None, service: o.info.service })).collect();
-    let levels = cap.objects.iter().filter(|o| o.info.is_level).map(|o| (o.address, o.handle)).collect();
-    let links = cap.objects.iter().filter_map(|o| o.info.link.map(|k| (o.address, o.handle, k))).collect();
+    let door_hints = cap.objects.iter().filter(|o| o.info.is_door_hint).map(|o| (o.address, o.handle)).collect();
     let avatars = cap.objects.iter()
         .filter(|o| o.id >= 0 && o.position.is_some() && o.info.names.iter().any(|n| n == "TennoAvatar"))
         .map(|o| (o.address, o.handle, is_op(o)))
@@ -817,7 +802,7 @@ fn build_frame_with(p: &Process, base: u64, rvas: &RuntimeRvas, cache: &mut Hash
     Ok(Frame { camera, camera_handle: cameras[0].handle, player: player.address, player_handle: player.handle,
                in_operator, avatars, suit_hierarchy,
                names: Arc::new(snapshot_names(&objects)), objects, catalog: Arc::new(catalog), captured: Instant::now(),
-               partial: cap.errors > 0 || !cap.stable, levels, links })
+               partial: cap.errors > 0 || !cap.stable, door_hints })
 }
 
 fn sleep_unless(stop: &AtomicBool, total: Duration) {
@@ -825,135 +810,14 @@ fn sleep_unless(stop: &AtomicBool, total: Duration) {
     while !stop.load(Ordering::Relaxed) && Instant::now() < end { std::thread::sleep(TICK); }
 }
 
-const MESH_VTABLE_RVA: u64 = 0x20F5230;
-const MESH_TYPE_RVA: u64 = 0x28C3C50;
-const LEVEL_MESH_HANDLE: usize = 0x4D8;
-const MAX_ARRAY_BYTES: u32 = 16 * 1024 * 1024;
-
-/// Массив из заголовка навмеша: (указатель u64, размер u32, ёмкость u32).
-fn mesh_array(p: &Process, head: &[u8], off: usize, stride: u32) -> R<Vec<u8>> {
-    let size = u32::from_le_bytes(head[off + 8..off + 12].try_into().unwrap());
-    let cap = u32::from_le_bytes(head[off + 12..off + 16].try_into().unwrap());
-    if size == 0 || size > cap || size > MAX_ARRAY_BYTES || size % stride != 0 { return Err(format!("invalid mesh array at +{off:#x}")); }
-    p.bytes(u64_at(head, off), size as usize)
-}
-
-/// Заголовок NavMeshRuntime уровня с проверкой vtable и типа: (адрес меша, заголовок, матрица уровня).
-fn mesh_head(p: &Process, base: u64, address: u64, handle: u64) -> R<(u64, Vec<u8>, [f32; 16])> {
-    if p.q(handle)? != address { return Err("level handle changed".into()); }
-    let data = p.bytes(address, LEVEL_MESH_HANDLE + 8)?;
-    let mesh_handle = u64_at(&data, LEVEL_MESH_HANDLE);
-    let mesh = p.q(mesh_handle)?;
-    let head = p.bytes(mesh, 0x120)?;
-    if u64_at(&head, 0) != base + MESH_VTABLE_RVA || u64_at(&head, 8) != base + MESH_TYPE_RVA || u64_at(&head, 16) != mesh_handle {
-        return Err("candidate is not a validated NavMeshRuntime".into());
-    }
-    let m: [f32; 16] = std::array::from_fn(|i| f32_at(&data, 0xA0 + i * 4));
-    if !m.iter().all(|x| x.is_finite() && x.abs() < 1e6) { return Err("invalid level transform".into()); }
-    Ok((mesh, head, m))
-}
-
-fn read_mesh(p: &Process, head: &[u8], m: &[f32; 16]) -> R<(crate::nav::RawMesh, crate::cache::TilePlacement)> {
-    let vb = mesh_array(p, head, 0x38, 12)?;
-    let eb = mesh_array(p, head, 0x48, 10)?;
-    let tile_id = crate::cache::hash_local_tile(&vb, &eb);
-    // shortcut: disk tile cache disabled, re-enable once 3D orientation stabilizes
-    let local_verts: Vec<[f32; 3]> = vb.chunks_exact(12).map(|c| {
-        [f32_at(c, 0), f32_at(c, 4), f32_at(c, 8)]
-    }).collect();
-    if !local_verts.iter().all(|v| finite(v) && v.iter().all(|x| x.abs() < 1e6)) {
-        return Err("invalid mesh vertex".into());
-    }
-    let edges: Vec<[u16; 4]> = eb.chunks_exact(10).map(|c| {
-        let w = |i: usize| u16::from_le_bytes([c[i], c[i + 1]]);
-        [w(0), w(2), w(4), w(6)]
-    }).collect();
-    let local = crate::nav::RawMesh { verts: local_verts, edges };
-    let (mut world_lo, mut world_hi) = ([f32::MAX; 3], [f32::MIN; 3]);
-    let verts: Vec<[f32; 3]> = local.verts.iter().map(|&lv| {
-        let w = crate::cache::mul_row_mat4(m, lv);
-        for k in 0..3 {
-            world_lo[k] = world_lo[k].min(w[k]);
-            world_hi[k] = world_hi[k].max(w[k]);
-        }
-        w
-    }).collect();
-    if !verts.iter().all(|v| finite(v) && v.iter().all(|x| x.abs() < 1e6)) {
-        return Err("invalid world mesh vertex".into());
-    }
-    let inv_matrix = crate::cache::invert_affine_mat4(m).unwrap_or([
-        1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0,
-    ]);
-    let placement = crate::cache::TilePlacement {
-        tile_id,
-        matrix: *m,
-        inv_matrix,
-        world_lo,
-        world_hi,
-        verts_n: verts.len() as u32,
-        edges_n: local.edges.len() as u32,
-    };
-    Ok((crate::nav::RawMesh { verts, edges: local.edges }, placement))
-}
-
-/// Коробка триггера сущности-связи: границы в мировых координатах по смещениям +0x100 (min) и +0x110 (max).
-fn read_link_box(p: &Process, address: u64, handle: u64, kind: LinkKind) -> R<LinkBox> {
-    if p.q(handle)? != address { return Err("link handle changed".into()); }
-    let b = p.bytes(address + 0x100, 28)?; // min на +0x100 (12 байт), 4 байта выравнивания, max на +0x110
+/// Коробка триггера дверного хинта (`NpcDoorHint` / `LaserDoorHint`): границы в мировых координатах по +0x100 (min) и +0x110 (max).
+fn read_door_box(p: &Process, address: u64, handle: u64) -> R<([f32; 3], [f32; 3])> {
+    if p.q(handle)? != address { return Err("door hint handle changed".into()); }
+    let b = p.bytes(address + 0x100, 28)?;
     let lo: [f32; 3] = std::array::from_fn(|i| f32_at(&b, i * 4));
     let hi: [f32; 3] = std::array::from_fn(|i| f32_at(&b, 16 + i * 4));
     let sane = lo.iter().chain(&hi).all(|v| v.is_finite() && v.abs() < 5000.0) && (0..3).all(|i| lo[i] <= hi[i]);
-    if sane { Ok(LinkBox { kind, lo, hi }) } else { Err("invalid link box".into()) }
-}
-
-/// Навмеш уровня статичен: массивы перечитываются, если изменился набор комнат, связей или загрузилась коллизия PhysX.
-fn refresh_nav(p: &Process, base: u64, levels: &[(u64, u64)], links: &[(u64, u64, LinkKind)],
-               coll: Option<&crate::geometry::Geometry>, key: &mut Vec<[u64; 4]>) {
-    let mut heads: Vec<_> = levels.iter().filter_map(|&(a, h)| mesh_head(p, base, a, h).ok().map(|x| (a, x))).collect();
-    heads.sort_by_key(|h| h.0);
-    heads.dedup_by_key(|h| h.0);
-    // Ключуем `refresh_nav` только по статическим комнатам (`LevelInfo`) и факту загрузки PhysX (`coll_ready`: 0 -> 1).
-    // Потоковые сущности-связи (`links`) читаются при сборке, но не триггерят повторные пересборки `Nav` в ходе миссии.
-    let mut new_key: Vec<[u64; 4]> = heads.iter().map(|(a, (mesh, head, _))| [*a, *mesh,
-        u32::from_le_bytes(head[0x40..0x44].try_into().unwrap()) as u64, u32::from_le_bytes(head[0x50..0x54].try_into().unwrap()) as u64]).collect();
-    let coll_ready = coll.is_some_and(|c| c.shapes() > 100) as u64;
-    new_key.push([u64::MAX, 0, 0, coll_ready]);
-    if new_key == *key { return; }
-    // Защита от транзиентных пропусков 1–2 комнат при `ReadProcessMemory` внутри той же миссии:
-    // если PhysX уже загружен и >= 80% комнат совпадают по адресу с текущим `key`, не перестраиваем `Nav`.
-    if coll_ready == 1 && key.last().is_some_and(|k| k[0] == u64::MAX && k[3] == 1) && key.len() >= 3 && new_key.len() >= 3 {
-        let prev_addrs: HashSet<u64> = key.iter().filter(|k| k[0] != u64::MAX).map(|k| k[0]).collect();
-        let cur_n = new_key.len() - 1;
-        let overlap = new_key.iter().filter(|k| k[0] != u64::MAX && prev_addrs.contains(&k[0])).count();
-        if overlap * 5 >= cur_n.max(prev_addrs.len()) * 4 {
-            return;
-        }
-    }
-    let boxes: Vec<LinkBox> = links.iter().filter_map(|&(a, h, k)| read_link_box(p, a, h, k).ok()).collect();
-    let loaded: Vec<_> = heads.par_iter().filter_map(|(_, (_, head, m))| read_mesh(p, head, m).ok()).collect();
-    if loaded.is_empty() { return; }
-    let (raws, placements): (Vec<_>, Vec<_>) = loaded.into_iter().unzip();
-    *key = new_key;
-    crate::cache::set_active_tiles(placements.clone());
-    let warm_surfaces = if let Some(coll_arc) = crate::router::COLLISION.read().unwrap().clone() {
-        let local_verts: Vec<Vec<[f32; 3]>> = raws.iter().zip(placements.iter())
-            .map(|(raw, tp)| raw.verts.iter().step_by(3).map(|&v| tp.world_to_local(v)).collect())
-            .collect();
-        crate::cache::build_world_clearance(placements.clone(), local_verts.clone(), coll_arc.clone(), |wc| {
-            *crate::router::CLEARANCE.write().unwrap() = Some(wc);
-        });
-        let raws_bg = raws.clone();
-        let boxes_bg = boxes.clone();
-        let coll_bg = coll_arc.clone();
-        crate::cache::build_world_surfaces(placements, local_verts, coll_arc, move |all_surfaces| {
-            let upgraded = Arc::new(crate::nav::Nav::build_linked_geom_surfaces(&raws_bg, &boxes_bg, Some(&coll_bg), &all_surfaces));
-            *crate::router::NAV.write().unwrap() = Some(upgraded);
-            crate::router::notify_dirty();
-        })
-    } else {
-        Vec::new()
-    };
-    *crate::router::NAV.write().unwrap() = Some(Arc::new(crate::nav::Nav::build_linked_geom_surfaces(&raws, &boxes, coll, &warm_surfaces)));
+    if sane { Ok((lo, hi)) } else { Err("invalid door box".into()) }
 }
 
 /// Статическая коллизия движения из PhysX (стены, перекрытия, перила, полы):
@@ -1004,7 +868,7 @@ pub fn capture_visual_static() -> Option<crate::geometry::GeometrySnap> {
     read_visual_static(&proc, physx, &mut cache).ok()
 }
 
-/// Геометрия уровня из PhysX: `GEOM` для видимости наводки (`VIEW_BITS`) и `COLLISION` для паркура и связей навмеша.
+/// Геометрия уровня из PhysX: `GEOM` для видимости наводки (`VIEW_BITS`) и `COLLISION` для паркура.
 /// Меши берутся из общего кэша `cache`, поэтому оба прохода дешёвые.
 fn refresh_geometry(p: &Process, physx: u64, watch: &mut crate::geometry::StaticWatch, cache: &mut crate::geometry::MeshCache) {
     let hud_geom = crate::router::LIVE_HUD_GEOM_ENABLED.load(Ordering::Relaxed);
@@ -1036,14 +900,13 @@ fn refresh_geometry(p: &Process, physx: u64, watch: &mut crate::geometry::Static
 
 fn watch(p: &Process, pid: u32, base: u64, rvas: &RuntimeRvas, registry: &RwLock<Registry>, stop: &AtomicBool) {
     let mut cache = HashMap::new();
-    let mut nav_key = Vec::new();
     let (mut physx, mut geom_watch, mut meshes) = (None, crate::geometry::StaticWatch::default(), HashMap::new());
     while !stop.load(Ordering::Relaxed) {
         let result = build_frame_with(p, base, rvas, &mut cache);
-        let mut found = None;
+        let mut door_hints = None;
         let mut r = registry.write().unwrap();
         match result {
-            Ok(frame) => { found = Some((frame.levels.clone(), frame.links.clone())); r.frame = Some(Arc::new(frame)); r.error = None; }
+            Ok(frame) => { door_hints = Some(frame.door_hints.clone()); r.frame = Some(Arc::new(frame)); r.error = None; }
             Err(e) => {
                 if r.frame.as_ref().is_some_and(|f| f.captured.elapsed() > Duration::from_secs(2)) { r.frame = None; }
                 r.error = Some(e);
@@ -1059,11 +922,9 @@ fn watch(p: &Process, pid: u32, base: u64, rvas: &RuntimeRvas, registry: &RwLock
         if let Some(px) = physx {
             refresh_geometry(p, px, &mut geom_watch, &mut meshes);
             if let Some(player) = *crate::LIVE_PLAYER.read().unwrap() {
-                let door_boxes: Vec<([f32; 3], [f32; 3])> = found.as_ref().map_or_else(Vec::new, |(_, links)| {
-                    links.iter()
-                        .filter(|&&(_, _, k)| k == LinkKind::Door)
-                        .filter_map(|&(a, h, k)| read_link_box(p, a, h, k).ok())
-                        .map(|lb| (lb.lo, lb.hi))
+                let door_boxes: Vec<([f32; 3], [f32; 3])> = door_hints.as_ref().map_or_else(Vec::new, |hints| {
+                    hints.iter()
+                        .filter_map(|&(a, h)| read_door_box(p, a, h).ok())
                         .collect()
                 });
                 let mut exclude = vec![player];
@@ -1082,10 +943,6 @@ fn watch(p: &Process, pid: u32, base: u64, rvas: &RuntimeRvas, registry: &RwLock
                     *crate::router::DYNAMIC_OBSTACLES.write().unwrap() = dyn_obs;
                 }
             }
-        }
-        if let Some((levels, links)) = found {
-            let coll = crate::router::COLLISION.read().unwrap().clone();
-            refresh_nav(p, base, &levels, &links, coll.as_deref(), &mut nav_key);
         }
         sleep_unless(stop, Duration::from_secs(1));
     }
@@ -1207,11 +1064,8 @@ fn tick(p: &Process, hwnd: isize, pid: u32, registry: &RwLock<Registry>) -> R<Sn
         }
     }
     if !finite(&matrix) || !finite(&player) { return Err("Invalid camera or player coordinates".into()); }
-    // Каждый тик читаем только то, что рисуется, наводится или идёт в маршрут: сущностей на миссии десятки тысяч.
-    let sel = crate::router::SELECTION.lock().unwrap().clone();
-    let live = |e: &&Entry| !e.info.categories.is_empty() || sel.as_ref().is_some_and(|s|
-        s.exact.contains(&e.info.names[0]) || e.info.names.iter().any(|n| s.hierarchy.contains(n)));
-    let objects: Vec<Object> = frame.objects.par_iter().filter(live).filter_map(|e| {
+    // Каждый тик читаем только категоризированные игровые объекты (цели, враги, маркеры, консоли): сущностей на миссии десятки тысяч.
+    let objects: Vec<Object> = frame.objects.par_iter().filter(|e| !e.info.categories.is_empty()).filter_map(|e| {
         if p.q(e.handle).ok()? != e.address { return None; }
         let enemy = e.info.categories.iter().any(|c| c == "enemies");
         let need_active = enemy || e.info.categories.iter().any(|c| c == "objectives" || c == "extraction_unlocked");
@@ -1622,20 +1476,10 @@ mod tests {
         let registry = RwLock::new(Registry { frame: Some(Arc::new(frame)), error: None });
         let snap = tick(&p, hwnd, pid, &registry).unwrap();
         println!("player={:?}", snap.player);
-        {
-            let (levels, links) = { let r = registry.read().unwrap(); let f = r.frame.as_ref().unwrap(); (f.levels.clone(), f.links.clone()) };
-            refresh_nav(&p, base, &levels, &links, None, &mut Vec::new());
-            let nav = crate::router::NAV.read().unwrap().clone().unwrap();
-            let t0 = nav.locate_player(snap.player).unwrap();
-            let t = Instant::now();
-            for _ in 0..20 { std::hint::black_box(nav.search(t0, snap.player)); }
-            println!("search x20: {:?} per call: {:?}, triangles={}", t.elapsed(), t.elapsed() / 20, nav.triangles());
-        }
         let mut v: Vec<_> = snap.objects.iter().filter(|o| o.categories.iter().any(|c| c == "enemies")).collect();
         v.sort_by(|a, b| a.distance.total_cmp(&b.distance));
         for o in v.iter().take(30) {
-            let nav = crate::router::NAV.read().unwrap().clone().unwrap();
-            println!("d={:.1} dy={:.1} visible={} {}", o.distance, o.pos[1] - snap.player[1], nav.visible([snap.player[0], snap.player[1] + crate::aim::HEAD, snap.player[2]], o.head.unwrap_or([o.pos[0], o.pos[1] + crate::aim::HEAD, o.pos[2]])), o.kind);
+            println!("d={:.1} dy={:.1} {}", o.distance, o.pos[1] - snap.player[1], o.kind);
         }
     }
 
@@ -1681,10 +1525,9 @@ mod tests {
         let second = w.changed(&p, physx).unwrap();
         println!("static watch: first={first} in {t1:?}, again={second} in {:?}", t.elapsed());
         let geom = Geometry::read(&p, physx, crate::aim::blocks_view, &mut cache).unwrap();
-        let nav = crate::router::NAV.read().unwrap().clone();
         for o in snap.objects.iter().filter(|o| o.categories.iter().any(|c| c == "enemies")).take(15) {
             let head = o.head.unwrap_or([o.pos[0], o.pos[1] + crate::aim::HEAD, o.pos[2]]);
-            println!("  enemy d={:.1} dy={:.1} geom_visible={} nav_visible={:?} {}", o.distance, o.pos[1] - snap.player[1], !geom.blocked(eye, head), nav.as_ref().map(|n| n.visible(eye, head)), o.kind);
+            println!("  enemy d={:.1} dy={:.1} geom_visible={} {}", o.distance, o.pos[1] - snap.player[1], !geom.blocked(eye, head), o.kind);
         }
     }
 
@@ -1730,64 +1573,9 @@ mod tests {
         let snap = tick(&p, hwnd, pid, &registry).unwrap();
         println!("tick {:?}: objects={} visible={} rect={:?}", t.elapsed(), snap.objects.len(),
                  snap.objects.iter().filter(|o| o.projected.is_some()).count(), snap.rect);
-        // Радар по матрице камеры должен согласоваться с экранной проекцией игры.
-        let basis = crate::route::radar_basis(&snap.matrix).expect("camera basis");
-        let (mut ok, mut total) = (0, 0);
-        for o in snap.objects.iter().filter(|o| o.projected.is_some()) {
-            let [sx, _] = o.projected.unwrap();
-            let r = crate::route::to_radar(basis, o.pos[0] - snap.player[0], o.pos[2] - snap.player[2]);
-            total += 1;
-            if r[1] > 0.0 && (sx - 0.5).abs() < 0.05 || (r[0] > 0.0) == (sx > 0.5) && r[1] > 0.0 { ok += 1; }
-            println!("  screen x={sx:.2} radar=({:.1},{:.1})", r[0], r[1]);
-        }
-        println!("radar/projection agreement: {ok}/{total}");
-        assert!(total - ok <= 1 + total / 30, "radar basis disagrees with projection"); // total == 0 допустим: в хабе объектов нет
-
-        // Навмеш: чтение из игры, покрытие точек, полный маршрут.
-        let (levels, links) = { let r = registry.read().unwrap(); let f = r.frame.as_ref().unwrap(); (f.levels.clone(), f.links.clone()) };
-        {
-            let boxes: Vec<_> = links.iter().filter_map(|&(a, h, k)| read_link_box(&p, a, h, k).ok()).collect();
-            println!("link boxes read: {}/{} ; first: {:?}", boxes.len(), links.len(), boxes.first());
-            let mut by_kind = std::collections::BTreeMap::new();
-            for (_, _, k) in &links { *by_kind.entry(format!("{k:?}")).or_insert(0) += 1; }
-            println!("by kind: {by_kind:?}");
-        }
-        let t = Instant::now();
-        refresh_nav(&p, base, &levels, &links, None, &mut Vec::new());
-        let nav = crate::router::NAV.read().unwrap().clone().expect("navmesh was not built");
-        println!("navmesh: levels={} triangles={} gap_links={} level_links={} drop_links={} (from {} entities) built in {:?}", levels.len(), nav.triangles(), nav.links, nav.entity_links, nav.drop_links, links.len(), t.elapsed());
-        let on = snap.objects.iter().filter(|o| nav.locate(o.pos).is_some()).count();
-        println!("player {:?} nearest triangle (dxz, dy, inside): {:?}", snap.player, nav.nearest_debug(snap.player));
-        println!("objects snapped to navmesh: {on}/{} ; player on navmesh: {}", snap.objects.len(), nav.locate(snap.player).is_some());
-        {
-            let pc = nav.locate_player(snap.player).map(|t| nav.component(t));
-            let mut rows: Vec<String> = Vec::new();
-            for o in snap.objects.iter() {
-                match nav.locate(o.pos) {
-                    None => rows.push(format!("{} off-mesh y={:.1}", o.kind, o.pos[1])),
-                    Some(t) if Some(nav.component(t)) != pc => rows.push(format!("{} comp_size={} dy_to_player={:.1}", o.kind, nav.component_size(t), o.pos[1] - snap.player[1])),
-                    _ => {}
-                }
-            }
-            if let Some(t) = snap.objects.iter().filter_map(|o| nav.locate(o.pos)).find(|&t| nav.component_size(t) == 587) {
-                { println!("isolated comp (size {}): nearest other comps (horiz, dy self-other, 3d, size): {:?}", nav.component_size(t), nav.nearest_other(t, 5)); }
-            }
-            println!("unreachable ({}):", rows.len());
-            for r in rows.iter().take(25) { println!("   {r}"); }
-        }
-        let sel = crate::router::Selection { exact: Default::default(), hierarchy: ["SyndicateObjectPickup".to_owned()].into(),
-            categories: ["caches", "containers", "pickups", "syndicate"].map(String::from).into(), rarity: [true; 4] };
-        let ps = nav.locate_player(snap.player).map(|t| nav.search(t, snap.player));
-        let reach = snap.objects.iter().filter(|o| ps.as_ref().zip(nav.locate(o.pos)).is_some_and(|(s, t)| nav.cost(s, t, o.pos).is_some())).count();
-        println!("objects reachable from player by navmesh: {reach}/{} ; components(top5)={:?}", snap.objects.len(), &nav.component_sizes()[..5]);
-        let mut cache = crate::router::State::default();
-        for pass in 0..3 {
-            crate::router::FULL_CHAIN.store(pass < 2, std::sync::atomic::Ordering::Relaxed);
-            let t = Instant::now();
-            let route = crate::router::compute_for_test(&snap, &sel, Some(&nav), &mut cache);
-            println!("route pass {pass}: stops={} legs={} unreachable={} skipped={} crossings={} off_mesh={} total={:.0} m in {:?}", route.stops.len(), route.legs.len(), route.unreachable, route.skipped, route.crossings, route.player_off_mesh, route.total, t.elapsed());
-        }
-        crate::router::FULL_CHAIN.store(true, std::sync::atomic::Ordering::Relaxed);
+        let door_hints = registry.read().unwrap().frame.as_ref().unwrap().door_hints.clone();
+        let boxes: Vec<_> = door_hints.iter().filter_map(|&(a, h)| read_door_box(&p, a, h).ok()).collect();
+        println!("door boxes read: {}/{} ; first: {:?}", boxes.len(), door_hints.len(), boxes.first());
     }
 }
 #[cfg(test)] mod tmp_probe { // TEMPPROBE

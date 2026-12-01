@@ -1,23 +1,16 @@
-//! Standalone native **Run Replay** 2D/3D viewer (`wf-replay`, ADR-0009 & ADR-0017).
+//! Standalone native **Run Replay** 3D viewer (`wf-replay`, ADR-0009 & ADR-0017).
 
-pub use wf_proto as dev_proto;
 pub use wf_replay::{replay, scene};
 pub mod geometry {
     pub use wf_spatial::physx::*;
 }
-pub mod nav {
-    pub use wf_spatial::navmesh::*;
-    pub use wf_spatial::off_mesh::*;
-}
 
-mod replay_2d;
 mod replay_3d;
 mod replay_inspector;
 
 use eframe::egui::{self, Color32, CornerRadius, Key, Stroke, Vec2};
 use replay::{InspectedShape, LayerVisibility, ReplayEntry, ReplaySession, ReplayStore, SharedLayers};
-use replay_2d::Map2DState;
-use replay_3d::Viewport3DState;
+use replay_3d::{CameraMode, Viewport3DState};
 use std::path::PathBuf;
 use wf_spatial::level_render::LayerKind;
 
@@ -28,30 +21,12 @@ fn inspected_key(ins: Option<InspectedShape>) -> Option<InspectedKey> {
 }
 
 fn sync_layer_visibility(
-    layer_vis: LayerVisibility,
+    layer_vis: &mut LayerVisibility,
     layers: &mut SharedLayers,
-    map_2d: &mut Map2DState,
     view_3d: &mut Viewport3DState,
 ) {
-    layers.navmesh = layer_vis.navmesh;
     layers.dynamic_obstacles = layer_vis.dynamic_obstacles;
-    map_2d.layer_vis = layer_vis;
-    view_3d.layer_vis = layer_vis;
-}
-
-fn propagate_inspected_change(
-    master: &mut Option<InspectedShape>,
-    before: Option<InspectedKey>,
-    from_view: Option<InspectedShape>,
-    other_view: &mut Option<InspectedShape>,
-) -> bool {
-    if inspected_key(from_view) != before {
-        *master = from_view;
-        *other_view = from_view;
-        true
-    } else {
-        false
-    }
+    view_3d.layer_vis = *layer_vis;
 }
 
 fn apply_theme(ctx: &egui::Context) {
@@ -89,8 +64,7 @@ struct ReplayApp {
     last_frame_time: std::time::Instant,
     layers: SharedLayers,
     layer_vis: LayerVisibility,
-    inspected: Option<InspectedShape>,
-    map_2d: Map2DState,
+    show_side_panel: bool,
     view_3d: Viewport3DState,
 }
 
@@ -106,8 +80,7 @@ impl ReplayApp {
             last_frame_time: std::time::Instant::now(),
             layers: SharedLayers::default(),
             layer_vis: LayerVisibility::default(),
-            inspected: None,
-            map_2d: Map2DState::default(),
+            show_side_panel: true,
             view_3d: Viewport3DState::default(),
         };
         app.sync_layers();
@@ -119,7 +92,7 @@ impl ReplayApp {
     }
 
     fn sync_layers(&mut self) {
-        sync_layer_visibility(self.layer_vis, &mut self.layers, &mut self.map_2d, &mut self.view_3d);
+        sync_layer_visibility(&mut self.layer_vis, &mut self.layers, &mut self.view_3d);
     }
 
     fn refresh_entries(&mut self) {
@@ -136,10 +109,7 @@ impl ReplayApp {
                     loaded.meta.duration_s
                 );
                 self.session = Some(ReplaySession::new(loaded));
-                self.map_2d.invalidate_cache();
-                self.map_2d.y_filter = None;
-                self.view_3d.inspected = None;
-                self.inspected = None;
+                self.view_3d.reset_for_new_replay();
             }
             Err(e) => {
                 self.status = format!("Ошибка загрузки {}: {e}", path.display());
@@ -185,16 +155,17 @@ impl ReplayApp {
                     self.refresh_entries();
                 }
                 if let Some(sess) = &mut self.session {
-                    if !sess.replay.is_legacy_scene {
-                        let mut pinned = sess.replay.meta.pinned;
-                        if ui.checkbox(&mut pinned, "Закрепить").changed()
-                            && self.store.set_pinned(&sess.replay.meta.id, pinned).is_ok()
-                        {
-                            sess.replay.meta.pinned = pinned;
-                            self.refresh_entries();
-                        }
+                    let mut pinned = sess.replay.meta.pinned;
+                    if ui.checkbox(&mut pinned, "Закрепить").changed()
+                        && self.store.set_pinned(&sess.replay.meta.id, pinned).is_ok()
+                    {
+                        sess.replay.meta.pinned = pinned;
+                        self.refresh_entries();
                     }
                 }
+                ui.separator();
+                ui.toggle_value(&mut self.show_side_panel, "Инспектор")
+                    .on_hover_text("Скрыть/показать панель инспектора (Tab)");
                 ui.separator();
                 ui.weak(&self.status);
             });
@@ -206,22 +177,11 @@ impl ReplayApp {
                 ui.toggle_value(&mut self.layers.route, "Маршрут");
                 ui.toggle_value(&mut self.layers.trail, "След");
                 ui.toggle_value(&mut self.layers.deviation, "Отклонение");
-                ui.toggle_value(&mut self.layers.off_mesh, "Паркур-связи");
-                ui.toggle_value(&mut self.layers.interactive_barriers, "Барьеры");
                 ui.toggle_value(&mut self.layers.arc_probes, "Дуги");
-            });
-
-            ui.add_space(2.0);
-            ui.horizontal_wrapped(|ui| {
-                ui.spacing_mut().item_spacing.x = 5.0;
+                ui.separator();
                 ui.weak("Геометрия:");
-                ui.toggle_value(&mut self.layer_vis.static_collision, "Static World Collision");
-                ui.toggle_value(&mut self.layer_vis.sight_geometry, "Sight Geometry");
-                ui.toggle_value(&mut self.layer_vis.visual_static, "Visual Static Geometry");
-                ui.toggle_value(&mut self.layer_vis.heightfield, "HeightField");
-                ui.toggle_value(&mut self.layer_vis.navmesh, "Navigation Mesh");
+                ui.toggle_value(&mut self.layer_vis.static_collision, "Static Collision");
                 ui.toggle_value(&mut self.layer_vis.dynamic_obstacles, "Dynamic Obstacles");
-                ui.toggle_value(&mut self.layer_vis.clearance_field, "Clearance Field");
                 ui.toggle_value(&mut self.layer_vis.clipping_overlay, "Clipping (<0.45m / <0.75m)");
             });
             self.sync_layers();
@@ -235,17 +195,54 @@ impl eframe::App for ReplayApp {
         let dt = (now - self.last_frame_time).as_secs_f32().min(0.1);
         self.last_frame_time = now;
 
+        let kbd_free = !ctx.wants_keyboard_input();
+        if kbd_free && ctx.input(|i| i.key_pressed(Key::Tab)) {
+            self.show_side_panel = !self.show_side_panel;
+        }
+
         if let Some(sess) = &mut self.session {
-            if ctx.input(|i| i.key_pressed(Key::Space)) {
-                sess.playing = !sess.playing;
-            }
-            if ctx.input(|i| i.key_pressed(Key::ArrowLeft)) {
-                sess.playing = false;
-                sess.step(-1);
-            }
-            if ctx.input(|i| i.key_pressed(Key::ArrowRight)) {
-                sess.playing = false;
-                sess.step(1);
+            if kbd_free {
+                let shift = ctx.input(|i| i.modifiers.shift);
+                let step = if shift { 10 } else { 1 };
+                if ctx.input(|i| i.key_pressed(Key::Space)) {
+                    sess.playing = !sess.playing;
+                }
+                if ctx.input(|i| i.key_pressed(Key::ArrowLeft)) {
+                    sess.playing = false;
+                    sess.step(-step);
+                }
+                if ctx.input(|i| i.key_pressed(Key::ArrowRight)) {
+                    sess.playing = false;
+                    sess.step(step);
+                }
+                if ctx.input(|i| i.key_pressed(Key::Home)) {
+                    sess.playing = false;
+                    sess.seek_frame(0);
+                }
+                if ctx.input(|i| i.key_pressed(Key::End)) {
+                    sess.playing = false;
+                    sess.seek_frame(sess.frame_count().saturating_sub(1));
+                }
+                if ctx.input(|i| i.key_pressed(Key::OpenBracket)) {
+                    replay_inspector::jump_to_adjacent_event(sess, false);
+                }
+                if ctx.input(|i| i.key_pressed(Key::CloseBracket)) {
+                    replay_inspector::jump_to_adjacent_event(sess, true);
+                }
+                if ctx.input(|i| i.key_pressed(Key::Num1)) {
+                    self.view_3d.set_camera_mode(CameraMode::Follow, sess.current_frame());
+                }
+                if ctx.input(|i| i.key_pressed(Key::Num2)) {
+                    self.view_3d.set_camera_mode(CameraMode::FreeFly, sess.current_frame());
+                }
+                if ctx.input(|i| i.key_pressed(Key::Num3)) {
+                    self.view_3d.set_camera_mode(CameraMode::FirstPerson, sess.current_frame());
+                }
+                if ctx.input(|i| i.key_pressed(Key::R)) {
+                    if let Some(frame) = sess.current_frame() {
+                        self.view_3d.reset_camera(frame);
+                    }
+                }
             }
             sess.advance(dt);
             if sess.playing {
@@ -266,57 +263,30 @@ impl eframe::App for ReplayApp {
                 }
             });
 
-        egui::SidePanel::left("left_column")
-            .resizable(true)
-            .default_width(470.0)
-            .min_width(340.0)
-            .show(ctx, |ui| {
-                let total_h = ui.available_height();
-                let top_h = (total_h * 0.48).max(190.0);
-                ui.allocate_ui(Vec2::new(ui.available_width(), top_h), |ui| {
-                    if let Some(sess) = &mut self.session {
-                        self.map_2d.inspected = self.inspected;
-                        let before_2d = inspected_key(self.map_2d.inspected);
-                        replay_2d::draw_2d_navmesh(ui, &mut self.map_2d, &self.layers, sess);
-                        propagate_inspected_change(
-                            &mut self.inspected,
-                            before_2d,
-                            self.map_2d.inspected,
-                            &mut self.view_3d.inspected,
-                        );
+        if self.show_side_panel {
+            egui::SidePanel::left("inspector_panel")
+                .resizable(true)
+                .default_width(380.0)
+                .min_width(300.0)
+                .show(ctx, |ui| {
+                    if let Some(sess) = &self.session {
+                        replay_inspector::draw_inspector(ui, sess, &mut self.view_3d.inspected);
                     } else {
-                        ui.weak("2D-карта");
+                        ui.weak("Инспектор кадра");
                     }
                 });
-                ui.separator();
-                if let Some(sess) = &self.session {
-                    let before_ins = inspected_key(self.inspected);
-                    replay_inspector::draw_inspector(ui, sess, &mut self.inspected);
-                    if inspected_key(self.inspected) != before_ins {
-                        self.map_2d.inspected = self.inspected;
-                        self.view_3d.inspected = self.inspected;
-                    }
-                } else {
-                    ui.weak("Инспектор кадра");
-                }
-            });
+        }
 
         egui::CentralPanel::default().show(ctx, |ui| {
             if let Some(sess) = &self.session {
-                self.view_3d.inspected = self.inspected;
                 let before_3d = inspected_key(self.view_3d.inspected);
                 replay_3d::draw_3d_viewport(ui, &mut self.view_3d, &self.layers, sess);
-                if propagate_inspected_change(
-                    &mut self.inspected,
-                    before_3d,
-                    self.view_3d.inspected,
-                    &mut self.map_2d.inspected,
-                ) {
+                if inspected_key(self.view_3d.inspected) != before_3d {
                     ctx.request_repaint();
                 }
             } else {
                 ui.centered_and_justified(|ui| {
-                    ui.weak("Выберите прогон сверху или передайте путь к .wfscene.");
+                    ui.weak("Выберите прогон сверху.");
                 });
             }
         });
@@ -345,86 +315,25 @@ fn main() -> eframe::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use wf_spatial::level_render::ShapeMeta;
-
-    fn sample_inspected(idx: usize, layer: LayerKind, pos: [f32; 3]) -> InspectedShape {
-        InspectedShape {
-            meta: ShapeMeta {
-                idx,
-                layer,
-                kind_name: "TriMesh",
-                flags: 0x03,
-                query0: 0x0000_0001,
-                lo: [0.0, 0.0, 0.0],
-                hi: [1.0, 2.0, 1.0],
-            },
-            clearance: Some(0.62),
-            world_pos: pos,
-        }
-    }
 
     #[test]
-    fn sync_layer_visibility_updates_shared_layers_2d_and_3d() {
-        let vis = LayerVisibility {
+    fn sync_layer_visibility_syncs_dynamic_obstacles_and_3d() {
+        let mut vis = LayerVisibility {
             static_collision: false,
             sight_geometry: true,
             visual_static: false,
             heightfield: false,
-            navmesh: false,
             dynamic_obstacles: false,
-            clearance_field: true,
             clipping_overlay: false,
         };
         let mut layers = SharedLayers::default();
-        let mut map_2d = Map2DState::default();
         let mut view_3d = Viewport3DState::default();
 
-        sync_layer_visibility(vis, &mut layers, &mut map_2d, &mut view_3d);
+        sync_layer_visibility(&mut vis, &mut layers, &mut view_3d);
 
-        assert!(!layers.navmesh);
+        assert!(!vis.is_visible(LayerKind::StaticCollision));
+        assert!(vis.is_visible(LayerKind::SightGeometry));
         assert!(!layers.dynamic_obstacles);
-        assert_eq!(map_2d.layer_vis, vis);
         assert_eq!(view_3d.layer_vis, vis);
-    }
-
-    #[test]
-    fn propagate_inspected_change_syncs_bidirectionally_and_clears() {
-        let mut master = None;
-        let mut other = None;
-
-        // 2D picks a shape -> master and 3D receive it
-        let hit_a = Some(sample_inspected(7, LayerKind::StaticCollision, [1.0, 2.0, 3.0]));
-        assert!(propagate_inspected_change(&mut master, inspected_key(None), hit_a, &mut other));
-        assert_eq!(inspected_key(master), inspected_key(hit_a));
-        assert_eq!(inspected_key(other), inspected_key(hit_a));
-
-        // Unchanged view does not trigger repaint
-        assert!(!propagate_inspected_change(
-            &mut master,
-            inspected_key(hit_a),
-            hit_a,
-            &mut other,
-        ));
-
-        // 3D picks a different shape -> master and 2D receive it
-        let hit_b = Some(sample_inspected(12, LayerKind::VisualStatic, [4.0, 5.0, 6.0]));
-        assert!(propagate_inspected_change(
-            &mut master,
-            inspected_key(hit_a),
-            hit_b,
-            &mut other,
-        ));
-        assert_eq!(inspected_key(master), inspected_key(hit_b));
-        assert_eq!(inspected_key(other), inspected_key(hit_b));
-
-        // Clearing selection propagates None
-        assert!(propagate_inspected_change(
-            &mut master,
-            inspected_key(hit_b),
-            None,
-            &mut other,
-        ));
-        assert!(master.is_none());
-        assert!(other.is_none());
     }
 }

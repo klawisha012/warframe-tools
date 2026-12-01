@@ -1,8 +1,7 @@
 //! Панели **Инспектор кадра** и синхронизированный **Таймлайн** для `wf-replay` (ADR-0009).
-#![allow(dead_code)]
 
 use crate::replay::{nearest_point_on_route, DecisionFrame, InspectedShape, ReplaySession, TimelineEvent};
-use crate::replay_2d::deviation_color;
+use crate::replay_3d::deviation_color;
 use eframe::egui::{self, Color32, CornerRadius, Margin, Pos2, Rect, RichText, Sense, Stroke, Vec2};
 use wf_spatial::level_render::LayerKind;
 
@@ -142,29 +141,13 @@ fn draw_key_pills(ui: &mut egui::Ui, keys: [bool; 5]) {
     }
 }
 
-fn format_keys(keys: [bool; 5]) -> String {
-    let labels = ["W", "A", "S", "D", "Shift"];
-    let active: Vec<&str> = keys
-        .iter()
-        .zip(labels)
-        .filter_map(|(&on, lbl)| on.then_some(lbl))
-        .collect();
-    if active.is_empty() {
-        "—".into()
-    } else {
-        active.join("+")
-    }
-}
-
 pub fn layer_display_name(layer: LayerKind) -> &'static str {
     match layer {
         LayerKind::StaticCollision => "Static World Collision",
         LayerKind::SightGeometry => "Sight Geometry",
         LayerKind::VisualStatic => "Visual Static Geometry",
         LayerKind::HeightField => "HeightField",
-        LayerKind::NavMesh => "Navigation Mesh",
         LayerKind::DynamicObstacle => "Dynamic Obstacle",
-        LayerKind::ClearanceField => "Clearance Field",
     }
 }
 
@@ -230,7 +213,7 @@ fn draw_inspected_shape_card(ui: &mut egui::Ui, inspected: &mut Option<Inspected
     }
 }
 
-/// Рисует панель **Инспектор кадра** (левая нижняя панель `wf-replay`).
+/// Рисует панель **Инспектор кадра** (левая панель `wf-replay`).
 pub fn draw_inspector(
     ui: &mut egui::Ui,
     session: &ReplaySession,
@@ -418,7 +401,7 @@ pub fn draw_inspector(
     });
 }
 
-fn jump_to_adjacent_event(session: &mut ReplaySession, forward: bool) {
+pub(crate) fn jump_to_adjacent_event(session: &mut ReplaySession, forward: bool) {
     let cur = session.cursor;
     let target = if forward {
         session.replay.events.iter().find(|e| e.frame_idx > cur).map(|e| e.frame_idx)
@@ -443,25 +426,33 @@ pub fn draw_timeline(ui: &mut egui::Ui, session: &mut ReplaySession) {
         if ui.button(if session.playing { "⏸ Пауза" } else { "▶ Пуск" }).clicked() {
             session.playing = !session.playing;
         }
-        if ui.button("◀").on_hover_text("Предыдущий кадр (←)").clicked() {
+        if ui
+            .button("◀")
+            .on_hover_text("Предыдущий кадр (←, Shift+←: −10)")
+            .clicked()
+        {
             session.playing = false;
             session.step(-1);
         }
-        if ui.button("▶").on_hover_text("Следующий кадр (→)").clicked() {
+        if ui
+            .button("▶")
+            .on_hover_text("Следующий кадр (→, Shift+→: +10)")
+            .clicked()
+        {
             session.playing = false;
             session.step(1);
         }
         ui.separator();
         if ui
             .add_enabled(has_events, egui::Button::new("⏮ Событие"))
-            .on_hover_text("Перейти к предыдущему событию")
+            .on_hover_text("Предыдущее событие ([)")
             .clicked()
         {
             jump_to_adjacent_event(session, false);
         }
         if ui
             .add_enabled(has_events, egui::Button::new("Событие ⏭"))
-            .on_hover_text("Перейти к следующему событию")
+            .on_hover_text("Следующее событие (])")
             .clicked()
         {
             jump_to_adjacent_event(session, true);
@@ -589,14 +580,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn layer_display_name_covers_all_layers() {
+    fn layer_display_name_covers_active_layers() {
         assert_eq!(layer_display_name(LayerKind::StaticCollision), "Static World Collision");
         assert_eq!(layer_display_name(LayerKind::SightGeometry), "Sight Geometry");
         assert_eq!(layer_display_name(LayerKind::VisualStatic), "Visual Static Geometry");
         assert_eq!(layer_display_name(LayerKind::HeightField), "HeightField");
-        assert_eq!(layer_display_name(LayerKind::NavMesh), "Navigation Mesh");
         assert_eq!(layer_display_name(LayerKind::DynamicObstacle), "Dynamic Obstacle");
-        assert_eq!(layer_display_name(LayerKind::ClearanceField), "Clearance Field");
     }
 
     #[test]

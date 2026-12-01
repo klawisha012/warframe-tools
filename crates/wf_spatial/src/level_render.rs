@@ -1,7 +1,6 @@
 //! Shared level-geometry extraction, feature-edge analysis, clearance classification,
-//! 2D/3D picking, and homogeneous clip-space projection (ADR-0011).
+//! 3D picking, and homogeneous clip-space projection (ADR-0011).
 
-use crate::navmesh::NavSnap;
 use crate::physx::{
     scale_apply, DynamicObstacle, DynamicShape, GeomSnap, Geometry, GeometrySnap, Iso, Kind,
     ShapeSnap,
@@ -17,9 +16,7 @@ pub enum LayerKind {
     SightGeometry,
     VisualStatic,
     HeightField,
-    NavMesh,
     DynamicObstacle,
-    ClearanceField,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -77,13 +74,6 @@ pub struct HeightCell {
 }
 
 #[derive(Clone, Copy, Debug)]
-pub struct NavContour {
-    pub a: V,
-    pub b: V,
-    pub y_avg: f32,
-}
-
-#[derive(Clone, Copy, Debug)]
 pub struct ShapeMeta {
     pub idx: usize,
     pub layer: LayerKind,
@@ -99,8 +89,6 @@ pub struct LevelGeometry {
     pub edges: Vec<FeatureEdge>,
     pub tris: Vec<ShadedTri>,
     pub hf_cells: Vec<HeightCell>,
-    pub nav_contours: Vec<NavContour>,
-    pub nav_tris: Vec<[V; 3]>,
     pub shapes: Vec<ShapeMeta>,
 }
 
@@ -176,7 +164,6 @@ impl LevelGeometry {
         collision: Option<&GeometrySnap>,
         sight: Option<&GeometrySnap>,
         visual: Option<&GeometrySnap>,
-        nav: Option<&NavSnap>,
         dynamics: &[DynamicObstacle],
     ) -> Self {
         let mut out = Self::default();
@@ -188,18 +175,6 @@ impl LevelGeometry {
         }
         if let Some(snap) = visual {
             out.append_snap(snap, LayerKind::VisualStatic);
-        }
-        if let Some(n) = nav {
-            for &(a, b) in n.boundary_edges() {
-                out.nav_contours.push(NavContour {
-                    a,
-                    b,
-                    y_avg: 0.5 * (a[1] + b[1]),
-                });
-            }
-            for (tri, _) in n.tri_vertices() {
-                out.nav_tris.push(tri);
-            }
         }
         for d in dynamics {
             out.append_dynamic(d);
@@ -725,73 +700,6 @@ pub fn project_clip_segment(vp: &[f32; 16], a: V, b: V) -> Option<([f32; 2], [f3
     (p0.iter().chain(&p1).all(|v| v.is_finite())).then_some((p0, p1))
 }
 
-fn pt_seg_dist_2d(px: f32, pz: f32, ax: f32, az: f32, bx: f32, bz: f32) -> f32 {
-    let (dx, dz) = (bx - ax, bz - az);
-    let l2 = dx * dx + dz * dz;
-    let t = if l2 > 1e-9 {
-        (((px - ax) * dx + (pz - az) * dz) / l2).clamp(0.0, 1.0)
-    } else {
-        0.0
-    };
-    (px - (ax + t * dx)).hypot(pz - (az + t * dz))
-}
-
-pub fn pick_shape_2d(
-    level: &LevelGeometry,
-    x: f32,
-    z: f32,
-    y_range: Option<(f32, f32)>,
-    tol: f32,
-) -> Option<ShapeMeta> {
-    pick_shape_2d_filtered(level, x, z, y_range, tol, |_| true)
-}
-
-pub fn pick_shape_2d_filtered(
-    level: &LevelGeometry,
-    x: f32,
-    z: f32,
-    y_range: Option<(f32, f32)>,
-    tol: f32,
-    visible: impl Fn(LayerKind) -> bool,
-) -> Option<ShapeMeta> {
-    let mut best: Option<(f32, usize)> = None;
-    for e in &level.edges {
-        if !visible(e.layer) {
-            continue;
-        }
-        if let Some((ylo, yhi)) = y_range {
-            if e.y_max < ylo || e.y_min > yhi {
-                continue;
-            }
-        }
-        let d = pt_seg_dist_2d(x, z, e.a[0], e.a[2], e.b[0], e.b[2]);
-        if d <= tol && best.is_none_or(|(bd, _)| d < bd) {
-            best = Some((d, e.shape_idx));
-        }
-    }
-    if let Some((_, idx)) = best {
-        return level.shapes.get(idx).copied();
-    }
-    let mut best_box: Option<(f32, ShapeMeta)> = None;
-    for s in &level.shapes {
-        if !visible(s.layer) {
-            continue;
-        }
-        if let Some((ylo, yhi)) = y_range {
-            if s.hi[1] < ylo || s.lo[1] > yhi {
-                continue;
-            }
-        }
-        if x >= s.lo[0] - tol && x <= s.hi[0] + tol && z >= s.lo[2] - tol && z <= s.hi[2] + tol {
-            let area = (s.hi[0] - s.lo[0]).max(0.01) * (s.hi[2] - s.lo[2]).max(0.01);
-            if best_box.is_none_or(|(ba, _)| area < ba) {
-                best_box = Some((area, *s));
-            }
-        }
-    }
-    best_box.map(|(_, s)| s)
-}
-
 fn ray_tri(ro: V, rd: V, a: V, b: V, c: V) -> Option<f32> {
     let e1 = sub(b, a);
     let e2 = sub(c, a);
@@ -894,7 +802,6 @@ pub fn pick_shape_3d_filtered(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::navmesh::{Nav, RawMesh};
     use crate::physx::{DynamicObstacleKind, FLAG_SCENE_QUERY, FLAG_SIMULATION, ShapeInfo};
 
     const ID_ISO: Iso = Iso { q: [0.0, 0.0, 0.0, 1.0], p: [0.0; 3] };
@@ -915,7 +822,7 @@ mod tests {
     #[test]
     fn trimesh_cube_emits_12_crease_edges_and_zero_diagonals_and_open_sheet_emits_boundary() {
         let cube = Geometry::from_tris(box_tris([0.0, 0.0, 0.0], [2.0, 2.0, 2.0])).export_snap();
-        let lvl = LevelGeometry::build(Some(&cube), None, None, None, &[]);
+        let lvl = LevelGeometry::build(Some(&cube), None, None, &[]);
         assert_eq!(lvl.edges.len(), 12, "closed cube must emit exactly 12 crease edges, got {}", lvl.edges.len());
         assert_eq!(lvl.tris.len(), 12);
 
@@ -925,7 +832,7 @@ mod tests {
             [[0.0, 0.0, 0.0], [4.0, 0.0, 4.0], [0.0, 0.0, 4.0]],
         ])
         .export_snap();
-        let lvl_sheet = LevelGeometry::build(Some(&sheet), None, None, None, &[]);
+        let lvl_sheet = LevelGeometry::build(Some(&sheet), None, None, &[]);
         assert_eq!(lvl_sheet.edges.len(), 4, "open quad sheet must emit 4 boundary edges and 0 interior diagonals");
     }
 
@@ -941,26 +848,8 @@ mod tests {
             }
         }
         let snap = Geometry::from_tris(tris).export_snap();
-        let lvl = LevelGeometry::build(Some(&snap), None, None, None, &[]);
+        let lvl = LevelGeometry::build(Some(&snap), None, None, &[]);
         assert_eq!(lvl.tris.len(), 64_800, "must not truncate >60,000 triangles");
-    }
-
-    #[test]
-    fn navmesh_emits_only_boundary_contours_without_internal_diagonals() {
-        let nav = Nav::build(&[RawMesh {
-            verts: vec![[0.0, 0.0, 0.0], [10.0, 0.0, 0.0], [10.0, 0.0, 10.0], [0.0, 0.0, 10.0]],
-            edges: vec![
-                [0, 1, 0, 0xFFFF],
-                [1, 2, 0, 0xFFFF],
-                [2, 0, 0, 1],
-                [2, 3, 1, 0xFFFF],
-                [3, 0, 1, 0xFFFF],
-            ],
-        }])
-        .export_snap();
-        let lvl = LevelGeometry::build(None, None, None, Some(&nav), &[]);
-        assert_eq!(lvl.nav_contours.len(), 4, "4 outer boundary edges, 0 internal diagonals");
-        assert_eq!(lvl.nav_tris.len(), 2);
     }
 
     #[test]
@@ -1033,7 +922,7 @@ mod tests {
             pose: Some(Iso { q: yaw45, p: [41.0, 1.0, 0.0] }),
             shape: Some(DynamicShape::Box([1.0, 1.0, 0.25])),
         }];
-        let lvl = LevelGeometry::build(Some(&snap), None, None, None, &dyn_obs);
+        let lvl = LevelGeometry::build(Some(&snap), None, None, &dyn_obs);
         // HeightField 3x3 has 4 cells, 1 corner is a hole -> exactly 3 valid HeightCells.
         assert_eq!(lvl.hf_cells.len(), 3);
         // Rotated box has 12 edges (shape 0) and is rotated (not axis-aligned).
@@ -1079,10 +968,7 @@ mod tests {
         assert_eq!(floor_band(6.9, 10.0), FloorBand::Lower);
 
         let cube = Geometry::from_tris(box_tris([4.0, 0.0, 4.0], [6.0, 2.0, 6.0])).export_snap();
-        let lvl = LevelGeometry::build(Some(&cube), None, None, None, &[]);
-        let hit2d = pick_shape_2d(&lvl, 4.05, 5.0, Some((-1.0, 3.0)), 0.25).expect("2D pick");
-        assert_eq!(hit2d.kind_name, "TriMesh");
-        assert!(pick_shape_2d(&lvl, 0.0, 0.0, None, 0.25).is_none());
+        let lvl = LevelGeometry::build(Some(&cube), None, None, &[]);
 
         let hit3d = pick_shape_3d(&lvl, [0.0, 1.0, 5.0], [1.0, 0.0, 0.0]).expect("3D pick");
         assert_eq!(hit3d.idx, 0);
@@ -1128,11 +1014,7 @@ mod tests {
         // Ceiling slab at y = 6..6.5 directly in front of a ray from above, plus a hidden sight box in front of the wall.
         let sight_front = Geometry::from_tris(box_tris([2.0, 0.0, 4.0], [3.0, 2.0, 6.0])).export_snap();
         let ceiling = Geometry::from_tris(box_tris([4.0, 6.0, 4.0], [6.0, 6.5, 6.0])).export_snap();
-        let lvl = LevelGeometry::build(Some(&wall), Some(&sight_front), Some(&ceiling), None, &[]);
-
-        // 2D filtered pick: when SightGeometry is hidden, clicking x=2.5 misses it.
-        assert!(pick_shape_2d_filtered(&lvl, 2.5, 5.0, None, 0.25, |l| l == LayerKind::SightGeometry).is_some());
-        assert!(pick_shape_2d_filtered(&lvl, 2.5, 5.0, None, 0.25, |l| l != LayerKind::SightGeometry).is_none());
+        let lvl = LevelGeometry::build(Some(&wall), Some(&sight_front), Some(&ceiling), &[]);
 
         // 3D filtered pick: ray along +X from [0, 1, 5] hits sight_front at x=2 when visible,
         // or skips it and hits wall at exact front face x=4.0 (NOT AABB center x=5.0) when hidden.

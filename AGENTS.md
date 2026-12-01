@@ -24,11 +24,13 @@ Detailed rule reference: `.agents/rules/graphify.md`.
 ## Live Testing Protocol
 
 - **Run to completion with 60 s dead-end abort**: Run `wf-dev bench <mission>` with full mission completion (`duration_s = 300` default); abort early only when immobile in one spot (`< 3 m` progress) for `>= 60 s` (`stop_reason == "stuck_timeout"`).
-- **Evidence loop**: After every live run, inspect `wf-dev trace summary` and `wf-dev route --audit`, and check auto-saved incident maps in `%USERPROFILE%\Pictures\warframe-issues` before the next optimization.
+- **Evidence loop**: After every live run, inspect `wf-dev trace summary`, `wf-dev route --audit`, and saved `Run Replays` (`wf-dev replay hotspots` / `wf-replay`) before the next optimization.
 
 ## Done Criteria for Code or Doc Changes
 
 Before concluding any task that creates, edits, or deletes tracked files:
+- **`ARCHITECTURE.md` & Excalidraw invalidation** (enforced by `.agents/hooks.json` → `.agents/hooks/docs_guard.py`): When a change adds, removes, renames, or moves crates, apps, modules, tools, dependency boundaries, runtime loops, storage paths, or ADRs, update both `ARCHITECTURE.md` and `docs/architecture/warframe-tools-architecture.excalidraw` in the same task so the subsystem map, repo layout, import guard, ADR index, and visual blueprint stay synchronized with the workspace.
+- **`GLOSSARY.md` invalidation** (enforced by `.agents/hooks.json` → `.agents/hooks/docs_guard.py`): When a change introduces, renames, redefines, or retires a domain concept, subsystem term, or algorithm name, update `GLOSSARY.md` in the same task so terminology stays synchronized with the codebase.
 - `graphify-out/graph.json` and `graphify-out/manifest.json` reflect the final workspace state (`graphify update .` clean, zero drift).
 - New exclusions belong in `.graphifyignore`.
 
@@ -44,4 +46,4 @@ Default five-role vocabulary (`needs-triage`, `needs-info`, `ready-for-agent`, `
 
 ### Domain docs
 
-Single-context layout (`GLOSSARY.md` + `docs/adr/` at the repo root). Read `docs/agents/domain.md` before exploring domain terms or architecture decisions.
+Single-context layout (`ARCHITECTURE.md` with inline ADR Index and `GLOSSARY.md` at the repo root). Read `docs/agents/domain.md` before exploring domain terms or architecture decisions.

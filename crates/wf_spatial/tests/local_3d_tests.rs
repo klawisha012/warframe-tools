@@ -1,7 +1,5 @@
 use wf_spatial::landscape::LandscapeGeometryBuilder;
-use wf_spatial::local_3d::{plan_local_3d, Local3DConfig};
-use wf_spatial::navmesh::Nav;
-use wf_spatial::taboo::{seg_hits_aabb, TabooMemory};
+use wf_spatial::local_3d::{audit_corridor_clips, plan_local_3d, seg_hits_aabb, Local3DConfig};
 
 #[test]
 fn doorway_and_wall_around_pure_static_collision_zero_corridor_clips() {
@@ -18,7 +16,7 @@ fn doorway_and_wall_around_pure_static_collision_zero_corridor_clips() {
     let cfg = Local3DConfig::default();
     let start = [1.0, 0.0, 0.0];
     let goal = [15.0, 0.0, 0.0];
-    let path = plan_local_3d(&geom, None, start, goal, &[], &[], None, &cfg)
+    let path = plan_local_3d(&geom, start, goal, &[], &[], &cfg)
         .expect("must find 3D corridor through offset doorway");
 
     assert!(path.reached_goal, "expected full reach to goal, got partial={}", path.partial);
@@ -30,7 +28,7 @@ fn doorway_and_wall_around_pure_static_collision_zero_corridor_clips() {
         path.pts
     );
     // Corridor Integrity Guard: zero wall clips on all walking segments!
-    let clips = Nav::audit_corridor_clips(&geom, &path.pts, &path.jumps);
+    let clips = audit_corridor_clips(&geom, &path.pts, &path.jumps);
     assert!(clips.is_empty(), "Corridor Integrity Guard failed with clips: {:?}", clips);
 }
 
@@ -45,7 +43,7 @@ fn multi_floor_balcony_climb_and_drop_pure_static_collision() {
 
     let cfg = Local3DConfig::default();
     // 1. Climb from ground floor up onto balcony
-    let climb = plan_local_3d(&geom, None, [1.0, 0.0, 0.0], [11.0, 3.6, 0.0], &[], &[], None, &cfg)
+    let climb = plan_local_3d(&geom, [1.0, 0.0, 0.0], [11.0, 3.6, 0.0], &[], &[], &cfg)
         .expect("must find parkour climb path onto balcony");
     assert!(climb.reached_goal, "expected to reach balcony goal");
     assert!(
@@ -54,55 +52,57 @@ fn multi_floor_balcony_climb_and_drop_pure_static_collision() {
     );
     let last_y = climb.pts.last().unwrap()[1];
     assert!((last_y - 3.6).abs() < 0.6, "must land on balcony y=3.6, got {last_y}");
-    let climb_clips = Nav::audit_corridor_clips(&geom, &climb.pts, &climb.jumps);
+    let climb_clips = audit_corridor_clips(&geom, &climb.pts, &climb.jumps);
     assert!(climb_clips.is_empty(), "balcony climb walking clips: {:?}", climb_clips);
 
     // 2. Drop from balcony back to ground floor
-    let drop = plan_local_3d(&geom, None, [11.0, 3.6, 0.0], [1.0, 0.0, 0.0], &[], &[], None, &cfg)
+    let drop = plan_local_3d(&geom, [11.0, 3.6, 0.0], [1.0, 0.0, 0.0], &[], &[], &cfg)
         .expect("must find drop path from balcony to ground");
     assert!(drop.reached_goal, "expected to reach ground goal from balcony");
     assert!(drop.jumps.iter().any(|&j| j), "dropping 3.6 m must include a jump/drop segment");
-    let drop_clips = Nav::audit_corridor_clips(&geom, &drop.pts, &drop.jumps);
+    let drop_clips = audit_corridor_clips(&geom, &drop.pts, &drop.jumps);
     assert!(drop_clips.is_empty(), "balcony drop walking clips: {:?}", drop_clips);
 }
 
 #[test]
-fn respawn_pit_and_taboo_memory_avoidance() {
+fn respawn_pit_avoidance() {
     let mut b = LandscapeGeometryBuilder::new();
     // Wide open floor: x in [-2, 20], z in [-10, 10], top at y = 0.0
     b.add_static_box([-2.0, -0.5, -10.0], [20.0, 0.0, 10.0]);
     let geom = b.build();
 
-    let pit = ([5.5, -2.0, -2.5], [10.5, 2.5, 2.5]);
+    let pit_center = ([5.5, -2.0, -2.5], [10.5, 2.5, 2.5]);
     let cfg = Local3DConfig::default();
     let start = [1.0, 0.0, 0.0];
     let goal = [16.0, 0.0, 0.0];
 
     // 1. Avoid RespawnPit in the middle of the room
-    let path_pit = plan_local_3d(&geom, None, start, goal, &[], &[pit], None, &cfg)
+    let path_pit = plan_local_3d(&geom, start, goal, &[], &[pit_center], &cfg)
         .expect("must route around RespawnPit");
     assert!(path_pit.reached_goal);
     for w in path_pit.pts.windows(2) {
         assert!(
-            !seg_hits_aabb(w[0], w[1], pit.0, pit.1),
+            !seg_hits_aabb(w[0], w[1], pit_center.0, pit_center.1),
             "segment {:?} -> {:?} must not enter RespawnPit {:?}",
             w[0],
             w[1],
-            pit
+            pit_center
         );
     }
 
-    // 2. Add TabooMemory stall hotspot on the +Z detour side -> must choose the -Z detour side!
-    let mut taboo = TabooMemory::new();
-    taboo.record_stall([8.0, 0.0, 4.5], [1.0, 0.0, 0.0], None, 10.0);
-    taboo.record_stall([8.0, 0.0, 4.5], [1.0, 0.0, 0.0], None, 10.1);
-    let path_taboo = plan_local_3d(&geom, None, start, goal, &[], &[pit], Some((&taboo, 10.5)), &cfg)
-        .expect("must route around both RespawnPit and TabooMemory");
-    assert!(path_taboo.reached_goal);
+    // 2. Add second RespawnPit blocking the +Z detour side -> must choose the -Z detour side!
+    let pit_plus_z = ([5.5, -2.0, 2.5], [10.5, 2.5, 10.5]);
+    let path_dual = plan_local_3d(&geom, start, goal, &[], &[pit_center, pit_plus_z], &cfg)
+        .expect("must route around both RespawnPits via -Z");
+    assert!(path_dual.reached_goal);
+    for w in path_dual.pts.windows(2) {
+        assert!(!seg_hits_aabb(w[0], w[1], pit_center.0, pit_center.1));
+        assert!(!seg_hits_aabb(w[0], w[1], pit_plus_z.0, pit_plus_z.1));
+    }
     assert!(
-        path_taboo.pts.iter().any(|p| p[2] < -2.2),
-        "with +Z blocked by TabooMemory, route must detour via -Z, got {:?}",
-        path_taboo.pts
+        path_dual.pts.iter().any(|p| p[2] < -2.2),
+        "with +Z blocked by RespawnPit, route must detour via -Z, got {:?}",
+        path_dual.pts
     );
 }
 
@@ -118,12 +118,12 @@ fn sealed_room_returns_best_progress_partial_path() {
         max_expansions: 300,
         ..Local3DConfig::default()
     };
-    let path = plan_local_3d(&geom, None, [1.0, 0.0, 0.0], [15.0, 0.0, 0.0], &[], &[], None, &cfg)
+    let path = plan_local_3d(&geom, [1.0, 0.0, 0.0], [15.0, 0.0, 0.0], &[], &[], &cfg)
         .expect("must gracefully return partial best-progress path");
     assert!(!path.reached_goal, "goal behind sealed wall must not report reached_goal");
     assert!(path.partial, "must flag partial path");
     let end = *path.pts.last().unwrap();
     assert!(end[0] > 4.0 && end[0] < 7.5, "partial path must advance toward wall without clipping, end={:?}", end);
-    let clips = Nav::audit_corridor_clips(&geom, &path.pts, &path.jumps);
+    let clips = audit_corridor_clips(&geom, &path.pts, &path.jumps);
     assert!(clips.is_empty(), "partial path must still pass Corridor Integrity Guard: {:?}", clips);
 }

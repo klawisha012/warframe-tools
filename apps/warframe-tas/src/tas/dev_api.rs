@@ -1,7 +1,9 @@
 //! Full `wf-dev bench` & `reload` HTTP API for `warframe-tas.exe`.
 //! Listens on `127.0.0.1:<port>` (`WF_TAS_PORT`, default `17845`).
-//! Endpoints: `GET /ping`, `GET /state`, `POST /input`, `POST /ctrl`, `POST /run`,
-//! `POST /cancel` (and `/run/cancel`), `GET /trace/summary`, `POST /mission/arm`,
+//! Endpoints: `GET /ping`, `GET /state`, `GET /route`, `GET /world`, `GET /objects`,
+//! `POST /raycast`, `GET|POST /screenshot`, `GET /ui/ocr`, `POST /mission/launch_vision`,
+//! `GET|POST /tune`, `POST /tune/reset`, `POST /input`, `POST /ctrl`, `POST /run`,
+//! `POST /cancel` (and `/run/cancel`), `GET /trace/*`, `POST /mission/arm`,
 //! `GET /mission/ready`, `POST /reload`.
 
 use crate::runtime::eelog as cinematics;
@@ -160,10 +162,6 @@ fn route_request(method: &str, path: &str, query_str: &str, body: &str, shared: 
             Ok(req) => (200, serde_json::to_string(&execute_raycast(&req)).unwrap()),
             Err(e) => (400, format!(r#"{{"error":"invalid raycast json: {e}"}}"#)),
         },
-        ("GET" | "POST", "/map") => match execute_map(shared, &q) {
-            Ok(r) => (200, serde_json::to_string(&r).unwrap()),
-            Err(e) => (500, format!(r#"{{"error":"{e}"}}"#)),
-        },
         ("GET" | "POST", "/screenshot") => match execute_screenshot(shared, &q) {
             Ok(r) => (200, serde_json::to_string(&r).unwrap()),
             Err(e) => (500, format!(r#"{{"error":"{e}"}}"#)),
@@ -191,10 +189,6 @@ fn route_request(method: &str, path: &str, query_str: &str, body: &str, shared: 
                 cfg.abilities = wf_autopilot::abilities::AbilityBuildParams::default_const();
             }
             (200, serde_json::to_string(&build_tune_map()).unwrap())
-        }
-        ("GET", "/tiles") | ("GET", "/tiles/stats") => {
-            let resp = build_tiles_stats();
-            (200, serde_json::to_string(&resp).unwrap())
         }
         ("POST", "/ctrl") => match serde_json::from_str::<CtrlRequest>(body) {
             Ok(req) => {
@@ -355,7 +349,6 @@ fn build_state(shared: &RwLock<Shared>) -> StateResponse {
         None => (0, false, true, [0; 4], 0, 0, 0, 0),
     };
 
-    let nav_tris = router::NAV.read().unwrap().as_ref().map_or(0, |n| n.triangles());
     let coll_shapes = router::COLLISION.read().unwrap().as_ref().map_or(0, |g| g.shapes());
     let view_shapes = router::GEOM.read().unwrap().as_ref().map_or(0, |g| g.shapes());
 
@@ -410,7 +403,6 @@ fn build_state(shared: &RwLock<Shared>) -> StateResponse {
             stop_dist: tel.stop_dist,
             stop_dy: tel.goal.map_or(0.0, |g| g[1] - player[1]),
             keys: tel.keys_wasd_shift,
-            avoid_zones: Vec::new(),
             bj_reject: tel.last_bj_reject.clone(),
             aim_reject: String::new(),
             tile_id: tel.tile_id.clone(),
@@ -421,8 +413,6 @@ fn build_state(shared: &RwLock<Shared>) -> StateResponse {
             cam_accel: tel.cam_accel,
         },
         route: RouteSummary {
-            navmesh: nav_tris > 0,
-            player_off_mesh: false,
             stops: usize::from(tel.goal.is_some()),
             unreachable: 0,
             total_m: tel.stop_dist,
@@ -442,7 +432,6 @@ fn build_state(shared: &RwLock<Shared>) -> StateResponse {
             enemies,
             objectives,
             exits,
-            nav_tris,
             coll_shapes,
             view_shapes,
         },
@@ -1035,6 +1024,93 @@ fn execute_input(shared: &RwLock<Shared>, req: &InputRequest) -> Result<InputRes
 
 // ── Diagnostic parity handlers (ADR-0015) ────────────────────────────────────────────────────────
 
+fn pt_aabb_dist(p: [f32; 3], lo: [f32; 3], hi: [f32; 3]) -> f32 {
+    let mut d2 = 0.0f32;
+    for k in 0..3 {
+        let v = if p[k] < lo[k] {
+            lo[k] - p[k]
+        } else if p[k] > hi[k] {
+            p[k] - hi[k]
+        } else {
+            0.0
+        };
+        d2 += v * v;
+    }
+    d2.sqrt()
+}
+
+/// Direct 3D route clipping & clearance audit over `Static World Collision` (`Geometry`) and
+/// solid `DynamicObstacle`s (zero `Navigation Mesh` dependency).
+fn audit_route_3d(
+    pts: &[[f32; 3]],
+    coll: Option<&wf_spatial::physx::Geometry>,
+    dynamics: &[wf_spatial::physx::DynamicObstacle],
+    fallback_clearance: f32,
+) -> RouteAuditDto {
+    let mut wall_clips = Vec::new();
+    let mut checked = 0usize;
+    let solid_dyn: Vec<&wf_spatial::physx::DynamicObstacle> = dynamics
+        .iter()
+        .filter(|d| d.kind != wf_spatial::physx::DynamicObstacleKind::DoorLeaf)
+        .collect();
+
+    if coll.is_some() || !solid_dyn.is_empty() {
+        for (seg_idx, w) in pts.windows(2).enumerate() {
+            checked += 1;
+            let a = [w[0][0], w[0][1] + 0.9, w[0][2]];
+            let b = [w[1][0], w[1][1] + 0.9, w[1][2]];
+            let mut best_t: Option<f32> = coll
+                .and_then(|g| g.raycast(a, b))
+                .filter(|&t| t > 0.02 && t < 0.98);
+            for d in &solid_dyn {
+                if let Some(t) = wf_autopilot::air_field::seg_aabb_hit(a, b, d.lo, d.hi)
+                    .filter(|&t| t > 0.02 && t < 0.98)
+                {
+                    best_t = Some(best_t.map_or(t, |cur| cur.min(t)));
+                }
+            }
+            if let Some(t) = best_t {
+                let hit_pos = [
+                    a[0] + (b[0] - a[0]) * t,
+                    a[1] + (b[1] - a[1]) * t,
+                    a[2] + (b[2] - a[2]) * t,
+                ];
+                wall_clips.push(RouteWallClip {
+                    seg_idx,
+                    from: w[0],
+                    to: w[1],
+                    hit_t: t,
+                    hit_pos,
+                });
+            }
+        }
+    }
+
+    let (min_clearance_m, avg_clearance_m) = if !pts.is_empty() && (coll.is_some() || !solid_dyn.is_empty()) {
+        let mut min_c = f32::MAX;
+        let mut sum_c = 0.0f32;
+        for &p in pts {
+            let sample = [p[0], p[1] + 0.9, p[2]];
+            let mut c = coll.map_or(5.0f32, |g| g.point_distance(sample, 5.0));
+            for d in &solid_dyn {
+                c = c.min(pt_aabb_dist(sample, d.lo, d.hi));
+            }
+            min_c = min_c.min(c);
+            sum_c += c;
+        }
+        (Some(min_c), Some(sum_c / pts.len() as f32))
+    } else {
+        (Some(fallback_clearance), Some(fallback_clearance))
+    };
+
+    RouteAuditDto {
+        checked_segments: checked,
+        wall_clips,
+        min_clearance_m,
+        avg_clearance_m,
+    }
+}
+
 fn build_route(shared: &RwLock<Shared>, audit: bool) -> RouteResponse {
     let st = build_state(shared);
     let tel = engine::TELEMETRY.read().unwrap().clone();
@@ -1048,44 +1124,8 @@ fn build_route(shared: &RwLock<Shared>, audit: bool) -> RouteResponse {
 
     let audit_dto = if audit {
         let coll = router::COLLISION.read().unwrap().clone();
-        let mut wall_clips = Vec::new();
-        let mut checked = 0usize;
-        if let Some(ref g) = coll {
-            for (seg_idx, w) in pts.windows(2).enumerate() {
-                checked += 1;
-                let a = [w[0][0], w[0][1] + 0.9, w[0][2]];
-                let b = [w[1][0], w[1][1] + 0.9, w[1][2]];
-                if let Some(t) = g.raycast(a, b) {
-                    if t > 0.02 && t < 0.98 {
-                        let hit_pos = [
-                            a[0] + (b[0] - a[0]) * t,
-                            a[1] + (b[1] - a[1]) * t,
-                            a[2] + (b[2] - a[2]) * t,
-                        ];
-                        wall_clips.push(RouteWallClip {
-                            seg_idx,
-                            from: w[0],
-                            to: w[1],
-                            hit_t: t,
-                            hit_pos,
-                        });
-                    }
-                }
-            }
-        }
-        let pruned_edges = router::NAV
-            .read()
-            .unwrap()
-            .as_ref()
-            .map_or(0, |n| n.pruned_edges);
-        Some(RouteAuditDto {
-            checked_segments: checked,
-            wall_clips,
-            pruned_edges,
-            min_clearance_m: Some(tel.min_clearance),
-            avg_clearance_m: Some(tel.min_clearance),
-            ..RouteAuditDto::default()
-        })
+        let dynamics = router::DYNAMIC_OBSTACLES.read().unwrap().clone();
+        Some(audit_route_3d(&pts, coll.as_deref(), &dynamics, tel.min_clearance))
     } else {
         None
     };
@@ -1128,27 +1168,6 @@ fn build_world(shared: &RwLock<Shared>) -> WorldSnapshotResponse {
             }
         })
         .collect();
-    let tiles = crate::cache::ACTIVE_TILES.read().unwrap().clone();
-    let clearance_tiles: Vec<ClearanceTileStatusDto> = tiles
-        .iter()
-        .map(|t| ClearanceTileStatusDto {
-            tile_id: t.tile_id.clone(),
-            warm: true,
-            voxels: 0,
-        })
-        .collect();
-
-    let (surface_cached, surface_building, surface_total_raw) = crate::cache::surface_build_status();
-    let surface_tiles_total = if surface_total_raw > 0 {
-        surface_total_raw
-    } else {
-        tiles.len()
-    };
-    let (physx_surfaces, air_bridges) = router::NAV
-        .read()
-        .unwrap()
-        .as_ref()
-        .map_or((0, 0), |n| (n.physx_surfaces, n.air_bridges));
 
     WorldSnapshotResponse {
         player,
@@ -1156,7 +1175,6 @@ fn build_world(shared: &RwLock<Shared>) -> WorldSnapshotResponse {
         route_gen: tel.route_gen,
         dynamic_obstacles: dyn_dtos,
         interactive_barriers: Vec::new(),
-        clearance_tiles,
         ballistic: BallisticProfileDto {
             bj_vh: 15.0 * tel.speed_scale,
             bj_vv: 10.5,
@@ -1168,12 +1186,7 @@ fn build_world(shared: &RwLock<Shared>) -> WorldSnapshotResponse {
             critical_active: tel.camera_owner == wf_autopilot::CameraOwner::MovementImpulse,
             handoff_active: tel.camera_owner == wf_autopilot::CameraOwner::CombatFreeFrame,
         },
-        surface_tiles_cached: surface_cached,
-        surface_tiles_building: surface_building,
-        surface_tiles_total,
-        physx_surfaces,
-        air_bridges,
-        respawn_pits: crate::cache::active_respawn_pits_count(),
+        respawn_pits: tel.respawn_pits,
     }
 }
 
@@ -1183,7 +1196,6 @@ fn build_objects(shared: &RwLock<Shared>, q: &BTreeMap<String, String>) -> Objec
         return ObjectsResponse { total_matched: 0, items: Vec::new() };
     };
     let player = LIVE_PLAYER.read().unwrap().unwrap_or(snap.player);
-    let nav = router::NAV.read().unwrap().clone();
     let filter = q.get("filter").map(|v| v.to_ascii_lowercase());
     let category = q.get("category").map(|v| v.to_ascii_lowercase());
     let limit = q.get("limit").and_then(|v| v.parse::<usize>().ok()).unwrap_or(40).clamp(1, 300);
@@ -1204,18 +1216,12 @@ fn build_objects(shared: &RwLock<Shared>, q: &BTreeMap<String, String>) -> Objec
             }
             true
         })
-        .map(|o| {
-            let on_navmesh = nav.as_deref().is_some_and(|n| n.locate(o.pos).is_some());
-            ObjectEntry {
-                kind: o.kind.clone(),
-                distance: d3(player, o.pos),
-                pos: o.pos,
-                dy: o.pos[1] - player[1],
-                categories: o.categories.clone(),
-                on_navmesh,
-                reachable: on_navmesh,
-                path_cost: None,
-            }
+        .map(|o| ObjectEntry {
+            kind: o.kind.clone(),
+            distance: d3(player, o.pos),
+            pos: o.pos,
+            dy: o.pos[1] - player[1],
+            categories: o.categories.clone(),
         })
         .collect();
     items.sort_by(|a, b| a.distance.total_cmp(&b.distance));
@@ -1254,47 +1260,6 @@ fn execute_raycast(req: &RaycastRequest) -> RaycastResponse {
         dist_m,
         hit_pos: None,
     }
-}
-
-fn execute_map(shared: &RwLock<Shared>, q: &BTreeMap<String, String>) -> Result<MapResponse, String> {
-    let s = shared.read().unwrap();
-    let player = LIVE_PLAYER
-        .read()
-        .unwrap()
-        .or_else(|| s.snapshot.as_ref().map(|sn| sn.player))
-        .unwrap_or([0.0; 3]);
-    let tel = engine::TELEMETRY.read().unwrap().clone();
-    let nav = router::NAV.read().unwrap().clone();
-    let coll = router::COLLISION.read().unwrap().clone();
-    let dynamics = router::DYNAMIC_OBSTACLES.read().unwrap().clone();
-    let radius_m = q.get("radius").and_then(|v| v.parse::<f32>().ok()).unwrap_or(35.0);
-    let size = q.get("size").and_then(|v| v.parse::<u32>().ok()).unwrap_or(512);
-    let out_path = std::env::temp_dir().join("warframe-tas-map.png");
-    let route = if tel.macro_route.len() >= 2 { &tel.macro_route } else { &tel.trajectory };
-    let (_w, _h, _bytes) = crate::map_render::render_topdown_png(
-        &crate::map_render::MapRenderInput {
-            center: player,
-            radius_m,
-            size,
-            nav: nav.as_deref(),
-            geom: coll.as_deref(),
-            route,
-            trail: &tel.trajectory,
-            dynamics: &dynamics,
-            player,
-            goal: tel.goal,
-        },
-        &out_path,
-    )?;
-    Ok(MapResponse {
-        path: out_path.display().to_string(),
-        width: _w,
-        height: _h,
-        radius_m,
-        player,
-        action: tel.action_name,
-        phase: tel.phase,
-    })
 }
 
 fn execute_screenshot(shared: &RwLock<Shared>, q: &BTreeMap<String, String>) -> Result<ScreenshotResponse, String> {
@@ -1545,7 +1510,6 @@ fn build_tune_map() -> serde_json::Value {
         "bounty_repeat": d.bounty_repeat,
         "auto_capabilities": cfg.auto_capabilities,
         "nav_mode": match cfg.nav_mode {
-            wf_autopilot::NavigationMode::MacroCorridor => "macro_corridor",
             wf_autopilot::NavigationMode::HudWaypointLocal3D => "hud_waypoint_local_3d",
         },
     })
@@ -1615,7 +1579,7 @@ fn apply_tune_patch(body: &str) -> Result<serde_json::Value, String> {
                 "nav_mode" => {
                     let s = v.as_str().ok_or_else(|| format!("expected string for '{k}'"))?;
                     cfg.nav_mode = engine::parse_nav_mode(s).ok_or_else(|| {
-                        format!("неизвестный nav_mode '{s}' (ожидался macro_corridor|hud_waypoint_local_3d)")
+                        format!("неизвестный nav_mode '{s}' (ожидался hud_waypoint_local_3d)")
                     })?;
                 }
                 "bounty_tier" => {
@@ -1642,31 +1606,6 @@ fn apply_tune_patch(body: &str) -> Result<serde_json::Value, String> {
         }
     }
     Ok(build_tune_map())
-}
-
-fn build_tiles_stats() -> TilesListResponse {
-    let tel = engine::TELEMETRY.read().unwrap().clone();
-    let active = crate::cache::ACTIVE_TILES.read().unwrap().clone();
-    let tiles: Vec<TileEntryDto> = active
-        .iter()
-        .map(|t| TileEntryDto {
-            tile_id: t.tile_id.clone(),
-            active_in_level: true,
-            ..TileEntryDto::default()
-        })
-        .collect();
-    let sc_dir = crate::cache::cache_root();
-    let sc_files = active.len();
-    TilesListResponse {
-        current_tile: (!tel.tile_id.is_empty()).then_some(tel.tile_id),
-        active_count: tiles.len(),
-        tiles,
-        cache: CacheStatsDto {
-            root: sc_dir.display().to_string(),
-            tile_files: sc_files,
-            ..CacheStatsDto::default()
-        },
-    }
 }
 
 fn build_trace_events() -> Vec<TraceEvent> {
@@ -1753,5 +1692,108 @@ mod tests {
         assert_eq!(st, 200);
         let state: StateResponse = serde_json::from_str(&body).expect("valid state json");
         assert!(!state.walk.on);
+    }
+
+    #[test]
+    fn http_removed_map_and_tiles_return_404_and_pure_3d_endpoints_succeed() {
+        let shared = RwLock::new(Shared {
+            snapshot: None,
+            error: String::new(),
+        });
+
+        // Removed 2D / tile-cache endpoints must return 404.
+        for (method, path) in [
+            ("GET", "/map"),
+            ("POST", "/map"),
+            ("GET", "/tiles"),
+            ("GET", "/tiles/stats"),
+        ] {
+            let (st, _) = route_request(method, path, "", "", &shared, DEFAULT_TAS_PORT);
+            assert_eq!(st, 404, "{method} {path} must return 404");
+        }
+
+        // Stage synthetic pure 3D PhysX Static World Collision + Dynamic Obstacle without any NavMesh.
+        let mut builder = wf_spatial::landscape::LandscapeGeometryBuilder::new();
+        builder
+            .add_static_box([-10.0, -1.0, -10.0], [30.0, 0.0, 10.0]) // floor
+            .add_static_box([4.5, 0.0, -3.0], [5.5, 4.0, 3.0]); // static blocking wall at x=5
+        let geom = Arc::new(builder.build());
+        let dyn_pillar = wf_spatial::physx::DynamicObstacle {
+            lo: [14.5, 0.0, -1.5],
+            hi: [15.5, 3.5, 1.5],
+            kind: wf_spatial::physx::DynamicObstacleKind::TallPillar,
+            pose: None,
+            shape: None,
+        };
+
+        let prev_coll = router::COLLISION.read().unwrap().clone();
+        let prev_dyn = router::DYNAMIC_OBSTACLES.read().unwrap().clone();
+        let prev_tel = engine::TELEMETRY.read().unwrap().clone();
+
+        *router::COLLISION.write().unwrap() = Some(geom);
+        *router::DYNAMIC_OBSTACLES.write().unwrap() = vec![dyn_pillar];
+        {
+            let mut t = engine::TELEMETRY.write().unwrap();
+            t.tile_id = engine::sector_id_for_pos([1.0, 0.0, 0.0]);
+            t.respawn_pits = 2;
+            t.goal = Some([20.0, 0.0, 0.0]);
+            // Segment 0 clips static wall at x=5; segment 1 clips dynamic pillar at x=15.
+            t.macro_route = vec![[0.0, 0.0, 0.0], [10.0, 0.0, 0.0], [20.0, 0.0, 0.0]];
+        }
+
+        // GET /state (status)
+        let (st, body) = route_request("GET", "/state", "", "", &shared, DEFAULT_TAS_PORT);
+        assert_eq!(st, 200);
+        let state_val: serde_json::Value = serde_json::from_str(&body).expect("valid state json value");
+        assert!(state_val["walk"].get("avoid_zones").is_none());
+        assert!(state_val["route"].get("navmesh").is_none());
+        assert!(state_val["route"].get("player_off_mesh").is_none());
+        assert!(state_val["counts"].get("nav_tris").is_none());
+        let state: StateResponse = serde_json::from_value(state_val).expect("valid state json");
+        assert!(state.counts.coll_shapes >= 2);
+        assert_eq!(state.walk.tile_id, "sec_0_0");
+
+        // GET /world
+        let (st, body) = route_request("GET", "/world", "", "", &shared, DEFAULT_TAS_PORT);
+        assert_eq!(st, 200);
+        let world_val: serde_json::Value = serde_json::from_str(&body).expect("valid world json value");
+        for removed in [
+            "clearance_tiles",
+            "surface_tiles_cached",
+            "surface_tiles_building",
+            "surface_tiles_total",
+            "air_bridges",
+            "physx_surfaces",
+        ] {
+            assert!(world_val.get(removed).is_none(), "GET /world must omit '{removed}'");
+        }
+        let world: WorldSnapshotResponse = serde_json::from_value(world_val).expect("valid world json");
+        assert_eq!(world.respawn_pits, 2);
+        assert_eq!(world.dynamic_obstacles.len(), 1);
+
+        // GET /route?audit=1 (pure 3D PhysX + DynamicObstacle clipping audit)
+        let (st, body) = route_request("GET", "/route", "audit=1", "", &shared, DEFAULT_TAS_PORT);
+        assert_eq!(st, 200);
+        let route_val: serde_json::Value = serde_json::from_str(&body).expect("valid route json value");
+        assert!(route_val["audit"].get("pruned_edges").is_none());
+        assert!(route_val["audit"].get("exit_portal_y").is_none());
+        let route: RouteResponse = serde_json::from_value(route_val).expect("valid route json");
+        let audit = route.audit.expect("audit payload present");
+        assert_eq!(audit.checked_segments, 2);
+        assert_eq!(
+            audit.wall_clips.len(),
+            2,
+            "expected static wall clip + dynamic pillar clip, got {:?}",
+            audit.wall_clips
+        );
+        assert_eq!(audit.wall_clips[0].seg_idx, 0);
+        assert_eq!(audit.wall_clips[1].seg_idx, 1);
+        assert_eq!(route.summary.wall_clips, 2);
+        assert!(audit.min_clearance_m.is_some());
+
+        // Restore shared globals cleanly.
+        *router::COLLISION.write().unwrap() = prev_coll;
+        *router::DYNAMIC_OBSTACLES.write().unwrap() = prev_dyn;
+        *engine::TELEMETRY.write().unwrap() = prev_tel;
     }
 }

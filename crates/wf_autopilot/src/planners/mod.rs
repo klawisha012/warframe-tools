@@ -111,8 +111,8 @@ pub fn generate_for_medium(
     let interact_need_climb = cfg.interact_stop.is_some_and(|stop| (stop[1] - st.pos[1]) > 3.0);
     let interact_same_floor = cfg.interact_stop.is_some_and(|stop| (stop[1] - st.pos[1]).abs() <= 3.5);
     let dist_interact = cfg.interact_stop.map(|stop| d3(st.pos, stop));
-    let near_interact = !interact_need_climb && dist_interact.is_some_and(|d| d <= 6.5);
-    let approach_interact = !interact_need_climb && dist_interact.is_some_and(|d| d <= 18.0);
+    let near_interact = !interact_need_climb && dist_interact.is_some_and(|d| d <= 5.5);
+    let approach_interact = !interact_need_climb && dist_interact.is_some_and(|d| d <= 8.0);
     let near_combat = is_near_combat(st.pos, cfg.combat_stop, world.geom);
     let op_allowed = cfg.allow_operator && allows_operator_profile(profile);
 

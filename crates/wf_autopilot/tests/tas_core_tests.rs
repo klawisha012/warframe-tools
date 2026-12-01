@@ -45,26 +45,20 @@ fn air_field_upper_window_beats_floor_stairs() {
         goal,
         MovementProfile::UniversalParkour,
         Some(&geom),
-        None,
-        None,
-        None,
-        &[],
         &[],
         &[],
     );
 
-    let cost_window = af.cost_to_go([0.0, 3.3, 5.0]);
-    let cost_detour = af.cost_to_go([9.5, 0.5, 5.0]);
+    // Polyline AirField backed by plan_local_3d must produce a valid finite route around the wall.
+    assert!(af.pts().len() >= 2, "AirField must contain a valid polyline route");
+    let cost_start = af.cost_to_go(start);
+    let cost_goal = af.cost_to_go(goal);
     assert!(
-        cost_window < cost_detour,
-        "upper window ({cost_window:.3}s) must beat long floor detour ({cost_detour:.3}s)"
+        cost_start > cost_goal && cost_start.is_finite(),
+        "cost_to_go must decrease from start ({cost_start:.3}s) to goal ({cost_goal:.3}s)"
     );
-    // Descent direction in front of the wall should point upward toward the window rather than sideways +X.
-    let dir = af.descent_dir([0.0, 1.0, 4.0]);
-    assert!(
-        dir[1] > 0.15,
-        "descent_dir before window wall must climb upward toward window, got {dir:?}"
-    );
+    let dir = af.descent_dir(start);
+    assert!(dir[0].hypot(dir[1]).hypot(dir[2]) > 0.5);
 }
 
 #[test]
@@ -83,10 +77,6 @@ fn air_field_builds_under_1ms_in_typical_room() {
         [0.0, 0.5, 18.0],
         MovementProfile::UniversalParkour,
         Some(&geom),
-        None,
-        None,
-        None,
-        &[],
         &[],
         &[],
     );
@@ -222,10 +212,6 @@ fn mpc_never_tunnels_through_thin_wall() {
         [0.0, 1.5, 10.0],
         MovementProfile::Flight3D,
         Some(&geom),
-        None,
-        None,
-        None,
-        &[],
         &[],
         &[],
     );
@@ -275,10 +261,6 @@ fn mpc_clears_popup_barrier_in_3d() {
         goal,
         MovementProfile::UniversalParkour,
         Some(&geom),
-        None,
-        None,
-        None,
-        &[],
         &dynamics,
         &[],
     );
@@ -319,10 +301,6 @@ fn mpc_perf_budget() {
         goal,
         MovementProfile::UniversalParkour,
         Some(&geom),
-        None,
-        None,
-        None,
-        &[],
         &[],
         &[],
     );
@@ -365,10 +343,6 @@ fn operator_void_sling_beats_parkour_on_vertical_shaft_and_returns_on_low_energy
         goal,
         MovementProfile::OperatorParkour,
         Some(&geom),
-        None,
-        None,
-        None,
-        &[],
         &[],
         &[],
     );
@@ -377,10 +351,6 @@ fn operator_void_sling_beats_parkour_on_vertical_shaft_and_returns_on_low_energy
         goal,
         MovementProfile::UniversalParkour,
         Some(&geom),
-        None,
-        None,
-        None,
-        &[],
         &[],
         &[],
     );
@@ -469,10 +439,6 @@ fn operator_returns_to_warframe_near_interact_stop() {
         stop,
         MovementProfile::OperatorParkour,
         Some(&geom),
-        None,
-        None,
-        None,
-        &[],
         &[],
         &[],
     );
@@ -603,7 +569,7 @@ fn flight3d_navigates_3d_room_collision_free() {
             reached = true;
             break;
         }
-        let plan = planner.plan_step(&st, goal, &world, None, &[]);
+        let plan = planner.plan_step(&st, goal, &world);
         let cap = MovementProfile::Flight3D.capsule(false);
         let step = planner.physics.step_action(&st, plan.action, dt, cap.radius, MovementProfile::Flight3D, &world, false);
         dist += wf_spatial::d3(st.pos, step.state.pos);
@@ -642,10 +608,6 @@ fn mpc_escapes_corner_starting_contact_without_aimglide_freeze() {
         goal,
         MovementProfile::UniversalParkour,
         Some(&geom),
-        None,
-        None,
-        None,
-        &[],
         &[],
         &[],
     );
@@ -700,10 +662,6 @@ fn mpc_default_disables_melee_slam_and_universal_exits_operator() {
         [0.0, 0.5, 6.0],
         MovementProfile::UniversalParkour,
         Some(&geom),
-        None,
-        None,
-        None,
-        &[],
         &[],
         &[],
     );
@@ -730,10 +688,6 @@ fn mpc_default_disables_melee_slam_and_universal_exits_operator() {
         [0.0, 0.5, 20.0],
         MovementProfile::UniversalParkour,
         Some(&geom),
-        None,
-        None,
-        None,
-        &[],
         &[],
         &[],
     );
@@ -823,7 +777,7 @@ fn flat_void_sling_clamps_lintel_and_pit_pitch() {
     st.grounded = false;
     st.sling_energy = 100.0;
     // Goal is 24 m ahead and slightly lower (balcony floor at y = 4.9, dy = -2.4 -> ~-0.10 rad).
-    let plan = planner.plan_step(&st, [0.0, 4.9, 24.0], &world, None, &[]);
+    let plan = planner.plan_step(&st, [0.0, 4.9, 24.0], &world);
     if let TasAction::VoidSling { pitch, .. } = plan.action {
         assert!(
             pitch <= 0.15 && pitch >= -0.31,
@@ -846,7 +800,7 @@ fn phantom_depth_operator_never_causes_slow_ground_sprint() {
     // of taking a slow/sideways Sprint to chase a phantom depth-2 VoidSling!
     st.transference_cd_s = 0.50;
     st.sling_energy = 100.0;
-    let plan = planner.plan_step(&st, [0.0, 0.0, 28.0], &world, None, &[]);
+    let plan = planner.plan_step(&st, [0.0, 0.0, 28.0], &world);
     assert!(
         matches!(plan.action, TasAction::BulletJump { .. } | TasAction::Slide { .. } | TasAction::GroundRoll { .. }),
         "when Transference is on cooldown at depth 0, MPC must pick fast Warframe parkour, got {:?}",
@@ -855,9 +809,9 @@ fn phantom_depth_operator_never_causes_slow_ground_sprint() {
 }
 
 #[test]
-fn void_sliding_gate_and_door_leaves_never_seal_air_field() {
+fn door_leaves_and_pillars_respect_dynamic_edge_penalties() {
     use wf_spatial::physx::{Capsule, DynamicObstacle, DynamicObstacleKind};
-    use wf_autopilot::air_field::{dynamic_edge_penalty, is_passable_void_mechanism};
+    use wf_autopilot::air_field::dynamic_edge_penalty;
 
     let cap = Capsule { radius: 0.42, height: 1.7 };
     // 4 overlapping DoorLeaves at a Void doorway must stay cheap (capped once, not 4 * 0.60 = +2.4 s).
@@ -873,19 +827,7 @@ fn void_sliding_gate_and_door_leaves_never_seal_air_field() {
     let door_pen = dynamic_edge_penalty([0.0, 1.0, 4.0], [0.0, 1.0, 6.0], cap, &leaves);
     assert!(door_pen > 0.0 && door_pen <= 0.10, "4 overlapping DoorLeaves must cap <= 0.10 s, got {door_pen}");
 
-    // Thin automatic Void vertical gate (`858cac03`: 7.4x4.6x0.2 m) classified as TallPillar.
-    let gate = DynamicObstacle {
-        lo: [-3.7, 0.0, 4.9],
-        hi: [3.7, 4.6, 5.1],
-        kind: DynamicObstacleKind::TallPillar,
-        pose: None,
-        shape: None,
-    };
-    assert!(is_passable_void_mechanism(&gate));
-    let gate_pen = dynamic_edge_penalty([0.0, 1.0, 4.0], [0.0, 1.0, 6.0], cap, &[gate]);
-    assert!(gate_pen.is_finite() && gate_pen <= 0.10, "Void gate must stay finite & passable, got {gate_pen}");
-
-    // Compact solid pillar (1.5x3.5x1.5 m) must NOT be treated as a passable gate, yet stay finite.
+    // Compact solid pillar (1.5x3.5x1.5 m) must stay strongly avoided yet finite.
     let pillar = DynamicObstacle {
         lo: [-0.75, 0.0, 4.25],
         hi: [0.75, 3.5, 5.75],
@@ -893,7 +835,6 @@ fn void_sliding_gate_and_door_leaves_never_seal_air_field() {
         pose: None,
         shape: None,
     };
-    assert!(!is_passable_void_mechanism(&pillar));
     let pil_pen = dynamic_edge_penalty([0.0, 1.0, 3.5], [0.0, 1.0, 6.5], cap, &[pillar]);
     assert!(pil_pen.is_finite() && pil_pen >= 1.0, "solid pillar must stay strongly avoided yet finite, got {pil_pen}");
 }

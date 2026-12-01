@@ -6,12 +6,12 @@ use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
 pub use wf_mem::{
-    aim, cache, geometry, is_selected, label, names, nav, presets, project, rarity, reader,
+    aim, geometry, label, names, project, rarity, reader,
     router, vitals, Name, Object, Rarity, Shared, Snapshot, LIVE, LIVE_PLAYER, LIVE_VITALS,
     LIVE_WEAPON,
 };
 pub use wf_proto as dev_proto;
-pub use wf_replay::{map_render, replay, scene};
+pub use wf_replay::{replay, scene};
 
 pub mod runtime;
 pub mod tas;

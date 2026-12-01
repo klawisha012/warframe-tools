@@ -475,7 +475,7 @@ fn worker_loop(
                     }
                     if let Some(mut scene) = inc.scene.take() {
                         scene.incident_kind = Some(inc.kind);
-                        let _ = scene.save(&w.dir().join(format!("incident_{incident_idx}.wfscene")));
+                        let _ = scene.save(&w.dir().join(format!("incident_{incident_idx}.wfs")));
                     }
                     incident_idx += 1;
                 }
@@ -519,8 +519,11 @@ fn worker_loop(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::nav::NavSnap;
-    use crate::replay::{now_unix_ms, ReplayStore};
+    use crate::geometry::Geometry;
+    use crate::replay::{
+        aggregate_batch, analyze_frames, analyze_replay_dir, now_unix_ms, sector_id_for_pos,
+        ReplayStore,
+    };
     use std::path::Path;
 
     fn temp_dir(tag: &str) -> PathBuf {
@@ -534,14 +537,10 @@ mod tests {
     }
 
     fn minimal_scene(name: &str) -> SceneDump {
-        let mut wfn2 = Vec::new();
-        wfn2.extend_from_slice(b"WFN2");
-        for _ in 0..13 {
-            wfn2.extend_from_slice(&0u32.to_le_bytes());
-        }
+        let coll = Geometry::from_tris(vec![[[0.0, 0.0, 0.0], [10.0, 0.0, 0.0], [10.0, 0.0, 10.0]]]);
         SceneDump {
             name: name.to_owned(),
-            tile_id: Some("tile_01".into()),
+            tile_id: Some("sec_0_0".into()),
             incident_kind: None,
             ts_ms: 1_700_000_000_000,
             player: [1.0, 2.0, 3.0],
@@ -549,8 +548,7 @@ mod tests {
                 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0,
             ],
             phase: "Capture".into(),
-            nav: NavSnap::from_bytes(&wfn2).expect("valid empty WFN2"),
-            collision: None,
+            collision: Some(coll.export_snap()),
             view: None,
             visual: None,
             route_pts: vec![[0.0, 0.0, 0.0], [10.0, 0.0, 0.0]],
@@ -702,6 +700,159 @@ mod tests {
         assert!(loaded.meta.finalized);
         assert_eq!(loaded.meta.stop_reason, "shutdown");
         assert_eq!(loaded.frames.len(), 1);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn seam2_wfs3_async_roundtrip_hotspot_sectors_and_route_version_continuity() {
+        let root = temp_dir("seam2_wfs3");
+        let writer = AsyncReplayWriter::new(&root);
+        assert!(writer.start_run("run_seam2", "Seam 2 WFS3", "tas"));
+
+        let w0 = writer.push_world(minimal_scene("sector_world_0")).expect("push_world 0");
+        assert_eq!(w0, 0);
+
+        let r0 = writer
+            .push_route(RouteSnapshot {
+                rebuild_reason: "initial".into(),
+                pts: vec![[0.0, 0.0, 0.0], [40.0, 0.0, 0.0]],
+                jumps: vec![false, false],
+                stop: Some([40.0, 0.0, 0.0]),
+                ..Default::default()
+            })
+            .expect("route 0");
+        assert_eq!(r0, 0);
+
+        // 0..2s: fast travel in sec_0_0 on route v0
+        for i in 0..20u32 {
+            let pos = [i as f32 * 1.5, 0.0, 4.0];
+            assert!(writer.try_push_frame(DecisionFrame {
+                t_ms: i * 100,
+                ts_ms: 1_700_000_000_000 + i as u64 * 100,
+                world_version: w0,
+                route_version: r0,
+                player: pos,
+                speed: 15.0,
+                phase: "Захват: эвакуация".into(),
+                tile_id: sector_id_for_pos(pos),
+                action: "BulletJump".into(),
+                ..Default::default()
+            }));
+        }
+
+        // Route v1 rebuild: 2..6s wall_pin stall in explicit 3D sector sec_1_0 (x=40, z=5)
+        let r1 = writer
+            .push_route(RouteSnapshot {
+                rebuild_reason: "corridor_replan".into(),
+                pts: vec![[40.0, 0.0, 5.0], [-10.0, 0.0, 70.0]],
+                jumps: vec![false, false],
+                stop: Some([-10.0, 0.0, 70.0]),
+                ..Default::default()
+            })
+            .expect("route 1");
+        assert_eq!(r1, 1);
+        for i in 20..60u32 {
+            let pos = [40.0, 1.0, 5.0];
+            assert!(writer.try_push_frame(DecisionFrame {
+                t_ms: i * 100,
+                ts_ms: 1_700_000_000_000 + i as u64 * 100,
+                world_version: w0,
+                route_version: r1,
+                player: pos,
+                speed: 0.3,
+                close_block: true,
+                phase: "Захват: эвакуация".into(),
+                tile_id: sector_id_for_pos(pos),
+                action: "Sprint".into(),
+                bj_reject: "wall_clip".into(),
+                ..Default::default()
+            }));
+        }
+
+        // Route v2 rebuild: 6..10s fast move then 10..15s oscillation stall with empty tile_id
+        // at (-10, 0, 70) -> must auto-group into 3D sector sec_-1_2.
+        let r2 = writer
+            .push_route(RouteSnapshot {
+                rebuild_reason: "detour".into(),
+                pts: vec![[40.0, 0.0, 5.0], [-10.0, 0.0, 70.0]],
+                jumps: vec![false, false],
+                stop: Some([-10.0, 0.0, 70.0]),
+                ..Default::default()
+            })
+            .expect("route 2");
+        assert_eq!(r2, 2);
+        for i in 60..100u32 {
+            let k = (i - 60) as f32 / 40.0;
+            let pos = [40.0 - 50.0 * k, 0.0, 5.0 + 65.0 * k];
+            assert!(writer.try_push_frame(DecisionFrame {
+                t_ms: i * 100,
+                ts_ms: 1_700_000_000_000 + i as u64 * 100,
+                world_version: w0,
+                route_version: r2,
+                player: pos,
+                speed: 14.0,
+                phase: "Захват: эвакуация".into(),
+                tile_id: sector_id_for_pos(pos),
+                action: "AirRoll".into(),
+                ..Default::default()
+            }));
+        }
+        for i in 100..150u32 {
+            assert!(writer.try_push_frame(DecisionFrame {
+                t_ms: i * 100,
+                ts_ms: 1_700_000_000_000 + i as u64 * 100,
+                world_version: w0,
+                route_version: r2,
+                player: [-10.0, 0.0, 70.0],
+                speed: 0.4,
+                phase: "Захват: эвакуация".into(),
+                tile_id: String::new(), // tests automatic 3D sector fallback sec_-1_2
+                action: "Sprint".into(),
+                ..Default::default()
+            }));
+        }
+
+        assert!(writer.finish_run("mission_complete"));
+        let meta = writer.shutdown().expect("shutdown").expect("meta");
+        assert!(meta.finalized);
+        assert_eq!(meta.world_versions, 1);
+
+        let run_dir = root.join("run_seam2");
+        let raw_world = std::fs::read(run_dir.join("world.wfs")).expect("read world.wfs");
+        assert_eq!(&raw_world[0..4], b"WFS3", "world.wfs must use pure-3D WFS3 magic");
+
+        let loaded = ReplayStore::load(&run_dir).expect("ReplayStore::load");
+        assert_eq!(loaded.worlds.len(), 1);
+        assert!(loaded.worlds[0].collision.is_some());
+        assert_eq!(loaded.routes.len(), 3);
+        assert_eq!(loaded.frames.len(), 150);
+        // Verify route_version continuity across all 3 route snapshots.
+        assert_eq!(loaded.frames[0].route_version, 0);
+        assert_eq!(loaded.frames[20].route_version, 1);
+        assert_eq!(loaded.frames[60].route_version, 2);
+        assert_eq!(loaded.frames[149].route_version, 2);
+        let route_rebuilds: Vec<&str> = loaded
+            .events
+            .iter()
+            .filter(|e| e.kind == "route_rebuild")
+            .map(|e| e.detail.as_str())
+            .collect();
+        assert_eq!(route_rebuilds, vec!["route v1: corridor_replan", "route v2: detour"]);
+
+        // HotspotAnalyzer: verify stalls grouped by 3D spatial sector sec_X_Z.
+        let report = analyze_frames(&loaded.frames, &loaded.routes);
+        assert_eq!(report.hotspots.len(), 2, "expected 2 stall hotspots: {:?}", report.hotspots);
+        assert_eq!(report.hotspots[0].tile_id, "sec_-1_2");
+        assert_eq!(report.hotspots[0].dominant_reason, "oscillation");
+        assert_eq!(report.hotspots[1].tile_id, "sec_1_0");
+        assert_eq!(report.hotspots[1].dominant_reason, "wall_pin");
+
+        let (dir_meta, dir_rep) = analyze_replay_dir(&run_dir).expect("analyze_replay_dir");
+        let batch = aggregate_batch(&[(dir_meta, dir_rep)]);
+        assert_eq!(batch.worst_tiles.len(), 2);
+        assert_eq!(batch.worst_tiles[0].tile_id, "sec_-1_2");
+        assert_eq!(batch.worst_tiles[1].tile_id, "sec_1_0");
+
         let _ = std::fs::remove_dir_all(&root);
     }
 }

@@ -1,14 +1,7 @@
 //! Slim agent CLI `wf-dev` for live `warframe-tas` control, benchmarking, and offline `Run Replay` analysis.
 
 pub use wf_proto as dev_proto;
-pub use wf_replay::{map_render, replay, scene};
-pub mod geometry {
-    pub use wf_spatial::physx::*;
-}
-pub mod nav {
-    pub use wf_spatial::navmesh::*;
-    pub use wf_spatial::off_mesh::*;
-}
+pub use wf_replay::replay;
 
 const DEFAULT_TAS_PORT: u16 = 17845;
 
@@ -26,25 +19,23 @@ fn usage_text() -> String {
          Команды:\n\
            ping                                          Проверка связи с сервером\n\
            state                                         Полное состояние (позиция, скорость, сценарий, walk, лучи, маршрут)\n\
-           route [--audit]                               Детали маршрута (`--audit`: пробои стен, порталы, зазоры)\n\
-           world                                         Живые Dynamic Obstacles, Interactive Barriers, Clearance Field, Ballistic/Camera\n\
-           objects [--filter S] [--category C] [--limit N]  Живые объекты/маркеры с достижимостью по навмешу\n\
+           route [--audit]                               Детали маршрута (`--audit`: пробои стен, зазоры)\n\
+           world                                         Живые Dynamic Obstacles, Interactive Barriers, Respawn Pits, Ballistic/Camera\n\
+           objects [--filter S] [--category C] [--limit N]  Живые объекты/маркеры с координатами и достижимостью\n\
            raycast x0 y0 z0 x1 y1 z1 [--layer collision|view]  Произвольный луч PhysX\n\
            screenshot [--crop full|minimap|center|hud] [--max-w 960] [--quality 75]\n\
-           map [--radius 35] [--size 512] [--north] [--clearance]  2D-рентген PNG (+ динамика, порталы, опц. Clearance Field)\n\
            trace start [--keep] | stop | report | summary | events [--kind K] [--limit N] | samples [--event ID] [--window S] [--limit N] | strip [--event ID]\n\
            tune get | set [key=val...] [--rotations N] [--hack-mode auto|cipher|manual] [--bounty-tier 1..5] | reset | list | save <NAME> | load <NAME>\n\
            ctrl [--walk on|off] [--parkour on|off] [--sprint on|off] [--aim on|off] [--autofire on|off] [--primary on|off] [--secondary on|off] [--melee on|off] [--radar on|off]\n\
-                [--scenario auto|capture|exterminate|off] [--profile NAME] [--rotations N] [--hack-mode auto|cipher|manual] [--bounty-tier 1..5] [--clear-avoid] [--clear-visited]\n\
+                [--scenario auto|capture|exterminate|off] [--profile NAME] [--rotations N] [--hack-mode auto|cipher|manual] [--bounty-tier 1..5] [--clear-visited]\n\
            input key <K> [--hold MS] | click <nx> <ny> [--right] [--double] | move <nx> <ny> | type <TEXT>\n\
            mission list | save <NAME> <STEP...> | set [--rotations N] [--hack-mode auto|cipher|manual] [--bounty-tier 1..5]\n\
                    launch <NAME> [--wait SEC] [--rotations N] [--hack-mode auto|cipher|manual] [--bounty-tier 1..5] | abort [--timeout SEC] | restart <NAME> [--wait SEC] [--rotations N] [--hack-mode ...] [--bounty-tier ...] | wait [--timeout SEC]\n\
            run --duration SEC [--parkour on|off] [--sprint on|off] [--aim on|off] [--autofire on|off] [--scenario S] [--profile NAME] [--rotations N] [--hack-mode auto|cipher|manual] [--bounty-tier 1..5] [--auto-dump on|off]\n\
            bench <MISSION> [--runs N] [--duration SEC] [--parkour on|off] [--sprint on|off] [--aim on|off] [--autofire on|off] [--profile NAME] [--rotations N] [--hack-mode auto|cipher|manual] [--bounty-tier 1..5]\n\
            compare [MISSION]                             Сравнение последнего прогона в runs.jsonl с лучшим/предыдущим\n\
-           replay list | report <ID|last> | hotspots <ID|last> | slice <ID|last> (--t A..B | --hotspot N) [--map]\n\
+           replay list | report <ID|last> | hotspots <ID|last> | slice <ID|last> (--t A..B | --hotspot N)\n\
            replay diff <A> <B> | batch [--last N] [--mission M] [--anomaly] [--since-rev REV] | pin <ID> | unpin <ID> | open [ID]\n\
-           tiles list | inspect <ID> | mark-avoid [ID] [x y z] [--radius R] | clear-avoid [ID] | stats\n\
            reload [--build] [--regress] [--timeout SEC]  Пересборка, регрессия, перезапуск (--minimized) и ожидание attach\n\
            cancel                                        Экстренная остановка активного run и walk"
     )
@@ -209,13 +200,12 @@ fn build_tune_set_patch(
             "hack_mode" => serde_json::Value::String(parse_hack_mode_arg(v)?.to_owned()),
             "nav_mode" => {
                 let norm = match v.to_ascii_lowercase().as_str() {
-                    "macro" | "macro_corridor" | "macrocorridor" | "navmesh" => "macro_corridor",
                     "hud" | "hud_waypoint" | "hud_waypoint_local_3d" | "hudwaypointlocal3d" | "local3d" => {
                         "hud_waypoint_local_3d"
                     }
                     _ => {
                         return Err(format!(
-                            "ожидалось macro_corridor|hud_waypoint_local_3d для nav_mode, получено '{v}'"
+                            "ожидалось hud_waypoint_local_3d для nav_mode, получено '{v}'"
                         ))
                     }
                 };
@@ -282,8 +272,6 @@ fn apply_tune_kv(tp: &mut TuneParams, kv: &str) -> Result<(), String> {
         "look_up_climb" => tp.look_up_climb = f()?,
         "bj_shoulder" => tp.bj_shoulder = f()?,
         "ceil_min_clear" => tp.ceil_min_clear = f()?,
-        "avoid_radius" => tp.avoid_radius = f()?,
-        "avoid_penalty" => tp.avoid_penalty = f()?,
         "backtrack_after_ms" => tp.backtrack_after_ms = u()?,
         "bj_every_ms" => tp.bj_every_ms = u()?,
         "roll_every_ms" => tp.roll_every_ms = u()?,
@@ -450,9 +438,9 @@ fn run_cmd(port: u16, json_mode: bool, args: &[String]) -> Result<(), String> {
             if json_mode { println!("{body}"); return Ok(()); }
             let s: StateResponse = serde_json::from_str(&body).map_err(|e| e.to_string())?;
             println!(
-                "attached={} focused={} player=({:.1},{:.1},{:.1}) spd={:.1} vy={:.1} ground={} nav={} coll={} view={}",
+                "attached={} focused={} player=({:.1},{:.1},{:.1}) spd={:.1} vy={:.1} ground={} coll={} view={}",
                 s.attached, s.focused, s.player[0], s.player[1], s.player[2], s.speed, s.vy, s.grounded,
-                s.counts.nav_tris, s.counts.coll_shapes, s.counts.view_shapes
+                s.counts.coll_shapes, s.counts.view_shapes
             );
             println!(
                 "scenario: mode={} active={:?} phase='{}' | objs={} enemies={} objectives={} exits={}",
@@ -460,16 +448,16 @@ fn run_cmd(port: u16, json_mode: bool, args: &[String]) -> Result<(), String> {
                 s.counts.objects, s.counts.enemies, s.counts.objectives, s.counts.exits
             );
             println!(
-                "route: mode={} gen={} reason='{}' clips={} stops={} first={:.1}m total={:.1}m jumps={} unreachable={} off_mesh={} label={:?}",
+                "route: mode={} gen={} reason='{}' clips={} stops={} first={:.1}m total={:.1}m jumps={} unreachable={} label={:?}",
                 s.route.mode, s.route.generation, s.route.rebuild_reason, s.route.wall_clips,
                 s.route.stops, s.route.first_m, s.route.total_m, s.route.jumps,
-                s.route.unreachable, s.route.player_off_mesh, s.route.label
+                s.route.unreachable, s.route.label
             );
             println!(
-                "walk: on={} parkour={} act='{}' bt={} stuck={}ms BJ={:.1}m Roll={:.1}m ceil_ok={} arc_ok={} ceil_above={} wall_air={} aligned={} cam_v={:.1} cam_a={:.0} avoid_zones={} | tile={} leg={} ang={:+.0}° bj_rej='{}' aim_rej='{}'",
+                "walk: on={} parkour={} act='{}' bt={} stuck={}ms BJ={:.1}m Roll={:.1}m ceil_ok={} arc_ok={} ceil_above={} wall_air={} aligned={} cam_v={:.1} cam_a={:.0} | tile={} leg={} ang={:+.0}° bj_rej='{}' aim_rej='{}'",
                 s.walk.on, s.walk.parkour, s.walk.action, s.walk.backtracking, s.walk.stuck_ms,
                 s.walk.bj_clear, s.walk.roll_clear, s.walk.ceil_ok, s.walk.arc_ok, s.walk.ceil_above,
-                s.walk.wall_ahead_air, s.walk.aligned, s.walk.cam_vel, s.walk.cam_accel, s.walk.avoid_zones.len(),
+                s.walk.wall_ahead_air, s.walk.aligned, s.walk.cam_vel, s.walk.cam_accel,
                 s.walk.tile_id, s.walk.leg_idx, s.walk.goal_angle_deg, s.walk.bj_reject, s.walk.aim_reject
             );
             if let Some(ref wp) = s.hud_waypoint {
@@ -489,9 +477,8 @@ fn run_cmd(port: u16, json_mode: bool, args: &[String]) -> Result<(), String> {
             );
             if let Some(au) = r.audit {
                 println!(
-                    "Аудит коридора: checked={} · wall_clips={} · ballistic_links={} · pruned_edges={} · exit_portal_y={:?} · clearance min={:?}m avg={:?}m",
-                    au.checked_segments, au.wall_clips.len(), au.ballistic_links.len(), au.pruned_edges,
-                    au.exit_portal_y.map(|v| (v * 10.0).round() / 10.0),
+                    "Аудит коридора: checked={} · wall_clips={} · clearance min={:?}m avg={:?}m",
+                    au.checked_segments, au.wall_clips.len(),
                     au.min_clearance_m.map(|v| (v * 100.0).round() / 100.0),
                     au.avg_clearance_m.map(|v| (v * 100.0).round() / 100.0),
                 );
@@ -500,15 +487,6 @@ fn run_cmd(port: u16, json_mode: bool, args: &[String]) -> Result<(), String> {
                         "  [CLIP seg={}] ({:.1},{:.1},{:.1}) -> ({:.1},{:.1},{:.1}) hit@{:.2} ({:.1},{:.1},{:.1})",
                         c.seg_idx, c.from[0], c.from[1], c.from[2], c.to[0], c.to[1], c.to[2],
                         c.hit_t, c.hit_pos[0], c.hit_pos[1], c.hit_pos[2]
-                    );
-                }
-                for b in &au.ballistic_links {
-                    println!(
-                        "  [PARKOUR seg={}] {} ({:.1},{:.1},{:.1}) -> ({:.1},{:.1},{:.1}) dy={:+.1}m pitch={:+.0}deg t={:.2}s",
-                        b.seg_idx, b.maneuver,
-                        b.takeoff[0], b.takeoff[1], b.takeoff[2],
-                        b.landing[0], b.landing[1], b.landing[2],
-                        b.dy, b.launch_pitch_deg, b.flight_time_s
                     );
                 }
             }
@@ -521,18 +499,12 @@ fn run_cmd(port: u16, json_mode: bool, args: &[String]) -> Result<(), String> {
             let body = check(http_call(port, "GET", "/world", None, 5))?;
             if json_mode { println!("{body}"); return Ok(()); }
             let w: WorldSnapshotResponse = serde_json::from_str(&body).map_err(|e| e.to_string())?;
-            let warm = w.clearance_tiles.iter().filter(|t| t.warm).count();
             println!(
-                "Мир: player=({:.1},{:.1},{:.1}) route=[{} gen={}] | Ballistic vh={:.1} vv={:.1} g={:.1} | Cam vel=({:+.2},{:+.2}) crit={} handoff={}",
+                "Мир: player=({:.1},{:.1},{:.1}) route=[{} gen={}] | Ballistic vh={:.1} vv={:.1} g={:.1} | Cam vel=({:+.2},{:+.2}) crit={} handoff={} | Respawn Pits={}",
                 w.player[0], w.player[1], w.player[2], w.route_mode, w.route_gen,
                 w.ballistic.bj_vh, w.ballistic.bj_vv, w.ballistic.gravity,
-                w.camera.vel_yaw, w.camera.vel_pitch, w.camera.critical_active, w.camera.handoff_active
-            );
-            println!("Clearance Field: {warm}/{} активных тайлов в кэше", w.clearance_tiles.len());
-            println!(
-                "PhysX Surface Graph: {}/{} тайлов (в сборке: {}) · узлов={} · 3D-перелётов={} · Respawn Pits={}",
-                w.surface_tiles_cached, w.surface_tiles_total, w.surface_tiles_building,
-                w.physx_surfaces, w.air_bridges, w.respawn_pits
+                w.camera.vel_yaw, w.camera.vel_pitch, w.camera.critical_active, w.camera.handoff_active,
+                w.respawn_pits
             );
             println!("Dynamic Obstacles ({}):", w.dynamic_obstacles.len());
             for o in w.dynamic_obstacles.iter().take(15) {
@@ -566,8 +538,8 @@ fn run_cmd(port: u16, json_mode: bool, args: &[String]) -> Result<(), String> {
             println!("Объектов найдено: {} (показано {})", o.total_matched, o.items.len());
             for it in o.items {
                 println!(
-                    "  d={:5.1}m dy={:+5.1}m mesh={} reach={} cost={:?} cats={:?} | {}",
-                    it.distance, it.dy, it.on_navmesh, it.reachable, it.path_cost.map(|c| (c * 10.0).round() / 10.0), it.categories, it.kind
+                    "  d={:5.1}m dy={:+5.1}m cats={:?} | {}",
+                    it.distance, it.dy, it.categories, it.kind
                 );
             }
         }
@@ -600,24 +572,6 @@ fn run_cmd(port: u16, json_mode: bool, args: &[String]) -> Result<(), String> {
             if json_mode { println!("{body}"); return Ok(()); }
             let r: ScreenshotResponse = serde_json::from_str(&body).map_err(|e| e.to_string())?;
             println!("{} ({}x{}, {} КБ, crop={}, act='{}', phase='{}')", r.path, r.width, r.height, r.bytes / 1024, r.crop, r.action, r.phase);
-        }
-        "map" => {
-            let (mut radius, mut size, mut north, mut clearance) = (35.0f32, 512u32, false, false);
-            let mut i = 1;
-            while i < args.len() {
-                match args[i].as_str() {
-                    "--radius" if i + 1 < args.len() => { radius = args[i + 1].parse().unwrap_or(35.0); i += 2; }
-                    "--size" if i + 1 < args.len() => { size = args[i + 1].parse().unwrap_or(512); i += 2; }
-                    "--north" => { north = true; i += 1; }
-                    "--clearance" => { clearance = true; i += 1; }
-                    _ => i += 1,
-                }
-            }
-            let path = format!("/map?radius={radius}&size={size}&north={}&clearance={}", if north { 1 } else { 0 }, if clearance { 1 } else { 0 });
-            let body = check(http_call(port, "POST", &path, None, 10))?;
-            if json_mode { println!("{body}"); return Ok(()); }
-            let r: MapResponse = serde_json::from_str(&body).map_err(|e| e.to_string())?;
-            println!("{} ({}x{}, r={}м, act='{}', phase='{}')", r.path, r.width, r.height, r.radius_m, r.action, r.phase);
         }
         "trace" => {
             let sub = args.get(1).map(String::as_str).unwrap_or("report");
@@ -797,7 +751,6 @@ fn run_cmd(port: u16, json_mode: bool, args: &[String]) -> Result<(), String> {
                     "--radar" if i + 1 < rest.len() => { req.radar = Some(parse_bool(&rest[i + 1])?); i += 2; }
                     "--scenario" if i + 1 < rest.len() => { req.scenario = Some(rest[i + 1].clone()); i += 2; }
                     "--profile" if i + 1 < rest.len() => { req.profile = Some(rest[i + 1].clone()); i += 2; }
-                    "--clear-avoid" => { req.clear_avoid = Some(true); i += 1; }
                     "--clear-visited" => { req.clear_visited = Some(true); i += 1; }
                     other => return Err(format!("неизвестный флаг ctrl: {other}")),
                 }
@@ -916,7 +869,7 @@ fn run_cmd(port: u16, json_mode: bool, args: &[String]) -> Result<(), String> {
                     }
                     let st = wait_mission_loaded(port, timeout)?;
                     if json_mode { println!("{}", serde_json::to_string(&st).unwrap()); return Ok(()); }
-                    println!("Миссия загружена: nav={} objectives={} enemies={} phase='{}'", st.counts.nav_tris, st.counts.objectives, st.counts.enemies, st.scenario.phase);
+                    println!("Миссия загружена: coll={} objectives={} enemies={} phase='{}'", st.counts.coll_shapes, st.counts.objectives, st.counts.enemies, st.scenario.phase);
                 }
                 "set" => {
                     let patch = build_tune_set_patch(&args[2..])?;
@@ -951,7 +904,7 @@ fn run_cmd(port: u16, json_mode: bool, args: &[String]) -> Result<(), String> {
                     if wait_s > 0 {
                         let st = wait_mission_loaded(port, wait_s)?;
                         if json_mode { println!("{}", serde_json::to_string(&st).unwrap()); return Ok(()); }
-                        println!("Миссия '{name}' загружена: nav={} objectives={} enemies={} phase='{}'", st.counts.nav_tris, st.counts.objectives, st.counts.enemies, st.scenario.phase);
+                        println!("Миссия '{name}' загружена: coll={} objectives={} enemies={} phase='{}'", st.counts.coll_shapes, st.counts.objectives, st.counts.enemies, st.scenario.phase);
                     } else {
                         println!("Шаги запуска '{name}' выполнены");
                     }
@@ -964,7 +917,7 @@ fn run_cmd(port: u16, json_mode: bool, args: &[String]) -> Result<(), String> {
                     }
                     let st = abort_to_orbiter(port, timeout)?;
                     if json_mode { println!("{}", serde_json::to_string(&st).unwrap()); return Ok(()); }
-                    println!("В Орбитере: nav={} attached={}", st.counts.nav_tris, st.attached);
+                    println!("В Орбитере: coll={} attached={}", st.counts.coll_shapes, st.attached);
                 }
                 "restart" => {
                     let (dir_flags, rest) = extract_director_flags(&args[2..])?;
@@ -983,96 +936,9 @@ fn run_cmd(port: u16, json_mode: bool, args: &[String]) -> Result<(), String> {
                     launch_steps(port, steps)?;
                     let st = wait_mission_loaded(port, wait_s)?;
                     if json_mode { println!("{}", serde_json::to_string(&st).unwrap()); return Ok(()); }
-                    println!("Миссия '{name}' перезапущена: nav={} objectives={} enemies={} phase='{}'", st.counts.nav_tris, st.counts.objectives, st.counts.enemies, st.scenario.phase);
+                    println!("Миссия '{name}' перезапущена: coll={} objectives={} enemies={} phase='{}'", st.counts.coll_shapes, st.counts.objectives, st.counts.enemies, st.scenario.phase);
                 }
                 _ => return Err(format!("неизвестная подкоманда mission: {sub}")),
-            }
-        }
-        "tiles" => {
-            let sub = args.get(1).map(String::as_str).unwrap_or("list");
-            match sub {
-                "list" | "stats" => {
-                    let body = check(http_call(port, "GET", "/tiles", None, 5))?;
-                    if json_mode { println!("{body}"); return Ok(()); }
-                    let r: TilesListResponse = serde_json::from_str(&body).map_err(|e| e.to_string())?;
-                    println!(
-                        "Кэш ({}): {:.1}/{:.0} МБ | meshes={} (hits={}/miss={}) · tiles={} (hits={}/miss={}) · knowledge={} · last_run={} · pinned={}",
-                        r.cache.root, r.cache.total_mb, r.cache.cap_mb,
-                        r.cache.mesh_files, r.cache.mesh_disk_hits, r.cache.mesh_disk_misses,
-                        r.cache.tile_files, r.cache.tile_disk_hits, r.cache.tile_disk_misses,
-                        r.cache.knowledge_files, r.cache.last_run_files, r.cache.pinned_files
-                    );
-                    if sub == "stats" { return Ok(()); }
-                    println!("Текущий тайл: {:?} · активных в миссии: {} · всего в базе: {}", r.current_tile, r.active_count, r.tiles.len());
-                    for t in r.tiles.iter().take(30) {
-                        let mark = if r.current_tile.as_deref() == Some(t.tile_id.as_str()) {
-                            "*"
-                        } else if t.active_in_level {
-                            "+"
-                        } else {
-                            " "
-                        };
-                        println!(
-                            " {mark} {:16} visits={:3} avg={:4.1}м/с best={:4.1}с worst={:4.1}с inc={:2} avoid={}/{}",
-                            t.tile_id, t.visits, t.avg_speed, t.best_time_s, t.worst_time_s,
-                            t.incidents, t.active_avoids, t.total_avoids
-                        );
-                    }
-                }
-                "inspect" => {
-                    let id = args.get(2).ok_or("usage: wf-dev tiles inspect <tile_id>")?;
-                    let body = check(http_call(port, "GET", &format!("/tiles/inspect?id={}", url_encode(id)), None, 5))?;
-                    if json_mode { println!("{body}"); return Ok(()); }
-                    let t: TileEntryDto = serde_json::from_str(&body).map_err(|e| e.to_string())?;
-                    println!(
-                        "Тайл {} (active={}): visits={} avg={:.1}м/с best={:.1}с worst={:.1}с incidents={} avoids={}/{}",
-                        t.tile_id, t.active_in_level, t.visits, t.avg_speed, t.best_time_s, t.worst_time_s,
-                        t.incidents, t.active_avoids, t.total_avoids
-                    );
-                    for (i, s) in t.avoid_spots.iter().enumerate() {
-                        println!(
-                            "  #{i}: local=({:.1},{:.1},{:.1}) r={:.1}м hits={} manual={} active={} reason='{}'",
-                            s.local_pos[0], s.local_pos[1], s.local_pos[2], s.radius, s.hits, s.manual, s.active, s.last_reason
-                        );
-                    }
-                }
-                "mark-avoid" => {
-                    let mut radius: Option<f32> = None;
-                    let mut pos_args: Vec<String> = Vec::new();
-                    let mut i = 2;
-                    while i < args.len() {
-                        if args[i] == "--radius" && i + 1 < args.len() {
-                            radius = args[i + 1].parse().ok();
-                            i += 2;
-                        } else {
-                            pos_args.push(args[i].clone());
-                            i += 1;
-                        }
-                    }
-                    let (tile_id, local_pos) = match pos_args.as_slice() {
-                        [] => (Some("current".into()), None),
-                        [id] => (Some(id.clone()), None),
-                        [id, x, y, z] => {
-                            let lp = [
-                                x.parse::<f32>().map_err(|_| "x")?,
-                                y.parse::<f32>().map_err(|_| "y")?,
-                                z.parse::<f32>().map_err(|_| "z")?,
-                            ];
-                            (Some(id.clone()), Some(lp))
-                        }
-                        _ => return Err("usage: wf-dev tiles mark-avoid [tile_id] [x y z] [--radius R]".into()),
-                    };
-                    let req = TileMarkAvoidRequest { tile_id, local_pos, radius, reason: Some("manual".into()) };
-                    let body = check(http_call(port, "POST", "/tiles/mark-avoid", Some(&serde_json::to_string(&req).unwrap()), 5))?;
-                    println!("{body}");
-                }
-                "clear-avoid" => {
-                    let tile_id = args.get(2).cloned();
-                    let req = TileClearAvoidRequest { tile_id };
-                    let body = check(http_call(port, "POST", "/tiles/clear-avoid", Some(&serde_json::to_string(&req).unwrap()), 5))?;
-                    println!("{body}");
-                }
-                _ => return Err(format!("неизвестная подкоманда tiles: {sub}")),
             }
         }
         "reload" => {
@@ -1446,12 +1312,26 @@ fn append_run_log(path: &std::path::Path, mission: &str, res: &RunResponse) {
     }
 }
 
+fn is_orbiter_state(st: &StateResponse) -> bool {
+    st.attached
+        && st.counts.coll_shapes > 0
+        && st.counts.objectives == 0
+        && st.counts.exits == 0
+        && st.counts.enemies <= 2
+}
+
+fn is_mission_loaded_state(st: &StateResponse) -> bool {
+    st.attached
+        && st.counts.coll_shapes > 0
+        && (st.counts.objectives > 0 || st.counts.enemies > 0)
+}
+
 fn wait_orbiter(port: u16, timeout_s: u64) -> Result<StateResponse, String> {
     let deadline = std::time::Instant::now() + Duration::from_secs(timeout_s.clamp(5, 120));
     while std::time::Instant::now() < deadline {
         if let Ok(body) = check(http_call(port, "GET", "/state", None, 5)) {
             if let Ok(st) = serde_json::from_str::<StateResponse>(&body) {
-                if st.attached && st.counts.nav_tris > 100 && st.counts.nav_tris <= 750 && st.counts.objectives == 0 && st.counts.exits == 0 && st.counts.enemies <= 2 {
+                if is_orbiter_state(&st) {
                     return Ok(st);
                 }
             }
@@ -1477,12 +1357,12 @@ fn abort_to_orbiter(port: u16, timeout_s: u64) -> Result<StateResponse, String> 
         std::thread::sleep(Duration::from_millis(250));
     };
     if let Some(st) = initial_state {
-        if st.counts.nav_tris > 100 && st.counts.nav_tris <= 750 && st.counts.objectives == 0 && st.counts.exits == 0 && st.counts.enemies <= 2 {
+        if is_orbiter_state(&st) {
             let _ = exec_mission_step(port, "click:0.920,0.935");
             std::thread::sleep(Duration::from_millis(700));
             return Ok(st);
         }
-        if st.counts.nav_tris > 800 {
+        if st.counts.coll_shapes > 0 {
             exec_mission_step(port, "key:esc")?;
             std::thread::sleep(Duration::from_millis(600));
             exec_mission_step(port, "click:0.17,0.80")?;
@@ -1519,8 +1399,8 @@ fn wait_mission_loaded(port: u16, timeout_s: u64) -> Result<StateResponse, Strin
     while std::time::Instant::now() < deadline {
         if let Ok(body) = check(http_call(port, "GET", "/state", None, 5)) {
             if let Ok(st) = serde_json::from_str::<StateResponse>(&body) {
-                // Вне Орбитера (в Орбитере nav_tris ~547 и 0 целей/врагов): миссия загрузилась, когда появились цели/враги и навмеш.
-                if st.attached && st.counts.nav_tris > 800 && (st.counts.objectives > 0 || st.counts.enemies > 0) {
+                // В чистом 3D миссия загрузилась, когда загружена PhysX-геометрия и появились цели/враги.
+                if is_mission_loaded_state(&st) {
                     return Ok(st);
                 }
             }
@@ -1533,7 +1413,10 @@ fn wait_mission_loaded(port: u16, timeout_s: u64) -> Result<StateResponse, Strin
 // ── Offline Run Replay CLI suite (ADR-0015) ─────────────────────────────────────────────────────
 
 fn handle_replay_cmd(args: &[String], json_mode: bool) -> Result<(), String> {
-    let store = replay::ReplayStore::default_store();
+    handle_replay_cmd_with_store(&replay::ReplayStore::default_store(), args, json_mode)
+}
+
+fn handle_replay_cmd_with_store(store: &replay::ReplayStore, args: &[String], json_mode: bool) -> Result<(), String> {
     let sub = args.first().map(String::as_str).unwrap_or("list");
 
     let parse_filters = |slice: &[String]| -> (Option<usize>, Option<String>, bool, Option<String>) {
@@ -1695,13 +1578,13 @@ fn handle_replay_cmd(args: &[String], json_mode: bool) -> Result<(), String> {
             }
         }
         "slice" => {
+            if args.iter().any(|a| a == "--map") {
+                return Err("флаг --map удалён (2D-карты не поддерживаются; используй 3D-просмотрщик `wf-replay`)".into());
+            }
             let target = store.resolve_target(args.get(1).map(String::as_str))?;
             let (meta, frames, routes) = replay::load_frames_only(&target)?;
             let mut t_range: Option<(f32, f32)> = None;
             let mut hotspot_idx: Option<usize> = None;
-            let mut render_map = false;
-            let mut radius_m = 30.0f32;
-            let mut map_size = 512u32;
             let mut stride = 5usize;
             let mut i = 2;
             while i < args.len() {
@@ -1718,9 +1601,6 @@ fn handle_replay_cmd(args: &[String], json_mode: bool) -> Result<(), String> {
                         hotspot_idx = args[i + 1].parse::<usize>().ok();
                         i += 2;
                     }
-                    "--map" => { render_map = true; i += 1; }
-                    "--radius" if i + 1 < args.len() => { radius_m = args[i + 1].parse().unwrap_or(30.0); i += 2; }
-                    "--size" if i + 1 < args.len() => { map_size = args[i + 1].parse().unwrap_or(512); i += 2; }
                     "--stride" if i + 1 < args.len() => { stride = args[i + 1].parse::<usize>().unwrap_or(5).max(1); i += 2; }
                     _ => i += 1,
                 }
@@ -1741,39 +1621,6 @@ fn handle_replay_cmd(args: &[String], json_mode: bool) -> Result<(), String> {
                 .collect();
             if slice_frames.is_empty() {
                 return Err(format!("нет кадров в окне {t_a:.1}..{t_b:.1}s"));
-            }
-
-            let mut map_path_out: Option<String> = None;
-            if render_map {
-                let loaded = replay::ReplayStore::load(&target)?;
-                let mid = slice_frames[slice_frames.len() / 2];
-                let world = loaded.worlds.get(mid.world_version as usize).or_else(|| loaded.worlds.first())
-                    .ok_or("в реплее нет world.wfs")?;
-                let nav_obj = nav::Nav::from_snap(world.nav.clone());
-                let geom_obj = world.collision.clone().map(geometry::Geometry::from_snap_simulation);
-                let route_pts: Vec<[f32; 3]> = routes
-                    .get(mid.route_version as usize)
-                    .map(|r| r.pts.clone())
-                    .unwrap_or_default();
-                let trail: Vec<[f32; 3]> = slice_frames.iter().map(|f| f.player).collect();
-                let goal = routes.get(mid.route_version as usize).and_then(|r| r.stop);
-                let out_path = std::env::temp_dir().join(format!("wf-replay-{}-{:.0}s.png", meta.id, t_a));
-                let _ = map_render::render_topdown_png(
-                    &map_render::MapRenderInput {
-                        center: mid.player,
-                        radius_m,
-                        size: map_size,
-                        nav: Some(&nav_obj),
-                        geom: geom_obj.as_ref(),
-                        route: &route_pts,
-                        trail: &trail,
-                        dynamics: &world.dynamic_obstacles,
-                        player: mid.player,
-                        goal,
-                    },
-                    &out_path,
-                )?;
-                map_path_out = Some(out_path.display().to_string());
             }
 
             let sampled: Vec<serde_json::Value> = slice_frames
@@ -1801,15 +1648,11 @@ fn handle_replay_cmd(args: &[String], json_mode: bool) -> Result<(), String> {
                     "id": meta.id,
                     "window_s": [t_a, t_b],
                     "total_frames_in_window": slice_frames.len(),
-                    "map_path": map_path_out,
                     "frames": sampled,
                 })).unwrap());
                 return Ok(());
             }
             println!("Срез {} [{:.1}..{:.1}s] ({} кадров, шаг {}):", meta.id, t_a, t_b, slice_frames.len(), stride);
-            if let Some(mp) = &map_path_out {
-                println!("  2D-карта: {mp}");
-            }
             for f in slice_frames.iter().step_by(stride) {
                 println!(
                     "  {:5.2}s pos=({:6.1},{:5.1},{:6.1}) spd={:4.1} g={} blk={} act={:<14} cam={:<15} rej={}",
@@ -1892,8 +1735,8 @@ fn handle_replay_cmd(args: &[String], json_mode: bool) -> Result<(), String> {
                 println!("Run Replay {id}: pinned={pin}");
             }
         }
-        _ => {
-            let target = if sub == "open" { args.get(1).map(String::as_str) } else { Some(sub) };
+        "open" => {
+            let target = args.get(1).map(String::as_str);
             let exe_dir = std::env::current_exe().ok().and_then(|p| p.parent().map(|d| d.to_path_buf()));
             let replay_bin = exe_dir
                 .as_ref()
@@ -1908,6 +1751,7 @@ fn handle_replay_cmd(args: &[String], json_mode: bool) -> Result<(), String> {
                 .map_err(|e| format!("не удалось запустить {}: {e} (собери `cargo build --bin wf-replay`)", replay_bin.display()))?;
             println!("Запущен {} {}", replay_bin.display(), target.unwrap_or("last"));
         }
+        _ => return Err(format!("неизвестная подкоманда replay: {sub}")),
     }
     Ok(())
 }
@@ -2049,5 +1893,216 @@ mod tests {
         assert!(line.contains("age=42ms"), "{line}");
         assert!(line.contains("valid=true"), "{line}");
         assert!(line.contains("src=CaptureTargetObjectiveMarker"), "{line}");
+    }
+
+    #[test]
+    fn usage_omits_removed_2d_and_tile_commands_and_documents_3d_cli() {
+        let help = usage_text();
+        for removed in [
+            "tiles list",
+            "map [--radius",
+            "[--map]",
+            "Clearance Field",
+            "--clear-avoid",
+            "по навмешу",
+        ] {
+            assert!(!help.contains(removed), "help must not mention '{removed}'");
+        }
+        for kept in [
+            "route [--audit]",
+            "world",
+            "bench",
+            "trace",
+            "replay list",
+            "report <ID|last>",
+            "hotspots <ID|last>",
+            "slice <ID|last>",
+            "batch",
+        ] {
+            assert!(help.contains(kept), "help must document '{kept}'");
+        }
+    }
+
+    #[test]
+    fn cli_rejects_removed_tiles_map_and_legacy_flags() {
+        for cmd in [
+            &["tiles"][..],
+            &["tiles", "list"],
+            &["tiles", "stats"],
+            &["tiles", "inspect", "abc"],
+            &["tiles", "mark-avoid"],
+            &["tiles", "clear-avoid"],
+            &["map"],
+            &["map", "--radius", "35"],
+            &["replay", "map"],
+            &["replay", "map", "last", "--hotspot", "1"],
+            &["replay", "slice", "last", "--map"],
+            &["ctrl", "--clear-avoid"],
+        ] {
+            assert!(
+                run_cmd(0, false, &vec_s(cmd)).is_err(),
+                "expected removed CLI invocation {cmd:?} to fail"
+            );
+        }
+
+        assert!(build_tune_set_patch(&vec_s(&["nav_mode=macro_corridor"])).is_err());
+        let ok = build_tune_set_patch(&vec_s(&["nav_mode=hud_waypoint_local_3d"])).unwrap();
+        assert_eq!(ok.get("nav_mode"), Some(&serde_json::json!("hud_waypoint_local_3d")));
+    }
+
+    #[test]
+    fn pure_3d_http_commands_route_audit_world_trace_and_bench_work() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = std::thread::spawn(move || {
+            let mut seen = Vec::new();
+            for _ in 0..5 {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut buf = [0u8; 4096];
+                let n = stream.read(&mut buf).unwrap();
+                let raw = String::from_utf8_lossy(&buf[..n]).into_owned();
+                let req_line = raw.lines().next().unwrap_or("").to_owned();
+                let (status, body) = if req_line.starts_with("GET /route?audit=1 ") {
+                    (
+                        "200 OK",
+                        serde_json::json!({
+                            "summary": { "mode": "hud_local_3d", "generation": 3, "stops": 1, "first_m": 12.5, "total_m": 12.5 },
+                            "stops": [[10.0, 0.0, 0.0]],
+                            "first_leg_pts": [[0.0, 0.0, 0.0], [10.0, 0.0, 0.0]],
+                            "first_leg_jumps": [false, false],
+                            "audit": { "checked_segments": 1, "wall_clips": [], "min_clearance_m": 1.2, "avg_clearance_m": 1.8 }
+                        })
+                        .to_string(),
+                    )
+                } else if req_line.starts_with("GET /world ") {
+                    (
+                        "200 OK",
+                        serde_json::json!({
+                            "player": [1.0, 2.0, 3.0],
+                            "route_mode": "hud_local_3d",
+                            "route_gen": 3,
+                            "respawn_pits": 1,
+                            "dynamic_obstacles": [{ "kind": "DoorLeaf", "lo": [0.0, 0.0, 0.0], "hi": [1.0, 2.0, 1.0], "dist_m": 4.2 }],
+                            "interactive_barriers": [],
+                            "ballistic": { "bj_vh": 18.0, "bj_vv": 10.5, "gravity": 19.6 },
+                            "camera": { "vel_yaw": 0.1, "vel_pitch": -0.05, "critical_active": false, "handoff_active": false }
+                        })
+                        .to_string(),
+                    )
+                } else if req_line.starts_with("GET /trace/summary ") {
+                    (
+                        "200 OK",
+                        serde_json::json!({ "samples": 20, "duration_s": 2.0, "avg_speed": 14.5 }).to_string(),
+                    )
+                } else if req_line.starts_with("GET /trace/report ") {
+                    (
+                        "200 OK",
+                        serde_json::json!({ "samples": 20, "duration_s": 2.0, "distance_m": 29.0, "avg_speed": 14.5 }).to_string(),
+                    )
+                } else if req_line.starts_with("POST /tune ") {
+                    ("400 Bad Request", "mock_bench_stop".to_owned())
+                } else {
+                    ("404 Not Found", "unexpected".to_owned())
+                };
+                seen.push(req_line);
+                let resp = format!(
+                    "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+                    body.len()
+                );
+                stream.write_all(resp.as_bytes()).unwrap();
+            }
+            seen
+        });
+
+        run_cmd(port, false, &vec_s(&["route", "--audit"])).unwrap();
+        run_cmd(port, false, &vec_s(&["world"])).unwrap();
+        run_cmd(port, false, &vec_s(&["trace", "summary"])).unwrap();
+        run_cmd(port, false, &vec_s(&["trace", "report"])).unwrap();
+        let bench_err = run_cmd(
+            port,
+            false,
+            &vec_s(&["bench", "hepit", "--runs", "1", "--duration", "5", "--rotations", "2"]),
+        )
+        .unwrap_err();
+        assert!(bench_err.contains("mock_bench_stop"), "{bench_err}");
+
+        let seen = server.join().unwrap();
+        assert_eq!(
+            seen,
+            vec![
+                "GET /route?audit=1 HTTP/1.1",
+                "GET /world HTTP/1.1",
+                "GET /trace/summary HTTP/1.1",
+                "GET /trace/report HTTP/1.1",
+                "POST /tune HTTP/1.1",
+            ]
+        );
+    }
+
+    #[test]
+    fn replay_commands_work_in_pure_3d_and_reject_map_subcommands() {
+        let root = std::env::temp_dir().join(format!(
+            "wf-dev-replay-test-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_nanos())
+        ));
+        let _ = std::fs::remove_dir_all(&root);
+
+        let mut writer = replay::ReplayWriter::create(&root, "run_3d_test", "hepit", "Volt").unwrap();
+        writer
+            .push_route(replay::RouteSnapshot {
+                generation: 1,
+                mode: "hud_local_3d".into(),
+                rebuild_reason: "initial".into(),
+                pts: vec![[0.0, 0.0, 0.0], [12.0, 0.0, 0.0]],
+                jumps: vec![false, false],
+                stop: Some([12.0, 0.0, 0.0]),
+                ..Default::default()
+            })
+            .unwrap();
+        for i in 0..6u32 {
+            writer
+                .push_frame(replay::DecisionFrame {
+                    t_ms: i * 100,
+                    player: [i as f32 * 2.0, 0.0, 0.0],
+                    speed: 12.0,
+                    grounded: true,
+                    action: "Sprint".into(),
+                    phase: "capture".into(),
+                    tile_id: "sec_0_0".into(),
+                    ..Default::default()
+                })
+                .unwrap();
+        }
+        writer.finish("mission_complete").unwrap();
+
+        let store = replay::ReplayStore::new(&root);
+        for ok_cmd in [
+            &["list"][..],
+            &["report", "last"],
+            &["hotspots", "last"],
+            &["slice", "last", "--t", "0..1"],
+            &["batch"],
+        ] {
+            handle_replay_cmd_with_store(&store, &vec_s(ok_cmd), false)
+                .unwrap_or_else(|e| panic!("replay {ok_cmd:?} failed: {e}"));
+            handle_replay_cmd_with_store(&store, &vec_s(ok_cmd), true)
+                .unwrap_or_else(|e| panic!("replay {ok_cmd:?} --json failed: {e}"));
+        }
+
+        for removed_cmd in [
+            &["map"][..],
+            &["map", "last"],
+            &["slice", "last", "--map"],
+        ] {
+            assert!(
+                handle_replay_cmd_with_store(&store, &vec_s(removed_cmd), false).is_err(),
+                "expected replay {removed_cmd:?} to be rejected"
+            );
+        }
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

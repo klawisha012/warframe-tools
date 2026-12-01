@@ -291,6 +291,17 @@ impl SCurveCameraArbiter {
         self.step_error(ey, ep, dt_s)
     }
 
+    /// Exits `AbsoluteUiCursor` mode cleanly without stepping 3D S-curve state with zero error.
+    pub fn leave_ui_cursor_if_active(&mut self) {
+        if self.in_ui_cursor {
+            self.in_ui_cursor = false;
+            self.ui_vel = [0.0, 0.0];
+            self.latched_left_target = None;
+            self.latched_right_target = None;
+            self.reset_3d_state();
+        }
+    }
+
     /// Executes seamless handoff between `Relative3DCamera` and `AbsoluteUiCursor`.
     /// Returning from `AbsoluteUiCursor` zeroes 3D velocity, acceleration, and fractional remainders.
     pub fn step_cursor_mode(

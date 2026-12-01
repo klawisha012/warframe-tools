@@ -1,9 +1,8 @@
 //! Layer 2 physics: `TasPhysics` wrapping `wf_spatial::physics::PhysicsModel` with exact
-//! `WorldClearance` sphere-skip + `Geometry::capsule_sweep` + analytical `DynamicObstacle` collision.
+//! `Geometry::capsule_sweep` + analytical `DynamicObstacle` collision and `RespawnPit` guards.
 
 use wf_spatial::d3;
-use wf_spatial::navmesh::Nav;
-use wf_spatial::physx::{Capsule, DynamicObstacle, DynamicObstacleKind, Geometry, WorldClearance};
+use wf_spatial::physx::{Capsule, DynamicObstacle, DynamicObstacleKind, Geometry};
 use wf_spatial::physics::PhysicsModel;
 
 use crate::abilities::AbilityBuildParams;
@@ -14,8 +13,6 @@ use crate::state::{AgentState, MoveMode, MovementProfile, TasAction};
 #[derive(Clone, Copy, Default)]
 pub struct TasWorldRef<'a> {
     pub geom: Option<&'a Geometry>,
-    pub clearance: Option<&'a WorldClearance>,
-    pub nav: Option<&'a Nav>,
     pub dynamics: &'a [DynamicObstacle],
     pub pits: &'a [RespawnPit],
 }
@@ -72,15 +69,10 @@ impl TasPhysics {
         self
     }
 
-    /// Queries conservative torso-height clearance around `p` (m) using `WorldClearance` first, then `Geometry`.
+    /// Queries torso-height clearance around `p` (m) directly against 3D `Static World Collision` (`Geometry`).
     /// Probes at chest height (`+1.15 m`) so flat floor beneath feet never falsely clamps clearance to `0.20 m`.
     pub fn sample_clearance(p: [f32; 3], world: &TasWorldRef<'_>) -> f32 {
         let probe = [p[0], p[1] + 1.15, p[2]];
-        if let Some(wc) = world.clearance {
-            if let Some(c) = wc.clearance(probe) {
-                return (c - 0.40).max(0.0);
-            }
-        }
         if let Some(g) = world.geom {
             return g.point_distance(probe, 1.4);
         }
@@ -88,7 +80,7 @@ impl TasPhysics {
     }
 
     /// Exact segment sweep combining `RespawnPit`, analytical `DynamicObstacle`s,
-    /// `WorldClearance` sphere-skip, and `Geometry::capsule_sweep` (zero thin-wall tunneling).
+    /// and `Geometry::capsule_sweep` (zero thin-wall tunneling).
     pub fn sweep_segment(
         a: [f32; 3],
         b: [f32; 3],
@@ -123,9 +115,7 @@ impl TasPhysics {
         //    Void sliding doors/gates & wide rotating rings, and skip all in Wukong ghost flight).
         if !ignore_dynamic_barriers {
             for obs in world.dynamics {
-                if !matches!(obs.kind, DynamicObstacleKind::PopUpBarrier | DynamicObstacleKind::TallPillar)
-                    || crate::air_field::is_passable_void_mechanism(obs)
-                {
+                if !matches!(obs.kind, DynamicObstacleKind::PopUpBarrier | DynamicObstacleKind::TallPillar) {
                     continue;
                 }
                 let lo = [obs.lo[0] - r_eff, obs.lo[1] - cap_h, obs.lo[2] - r_eff];
@@ -156,61 +146,77 @@ impl TasPhysics {
             }
         }
 
-        // 3. Static geometry: WorldClearance sphere-skip -> exact Geometry::capsule_sweep.
+        // 3. Static geometry: direct 3D `Geometry::capsule_sweep`.
         if let Some(g) = world.geom {
-            let seg_len = d3(a, b);
-            let skip = world.clearance.is_some_and(|wc| {
-                let mid_x = 0.5 * (a[0] + b[0]);
-                let mid_z = 0.5 * (a[2] + b[2]);
-                let mid_y = 0.5 * (a[1] + b[1]);
-                let need = 0.5 * seg_len + r_eff + 0.15;
-                let lo_ok = wc.clearance([mid_x, mid_y + 0.60, mid_z]).is_some_and(|c| c - 0.40 > need);
-                let hi_ok = cap_h <= 1.25
-                    || wc.clearance([mid_x, mid_y + (cap_h - 0.35), mid_z]).is_some_and(|c| c - 0.40 > need);
-                lo_ok && hi_ok
-            });
-            if !skip {
-                let lift = if grounded_lift { 0.22 } else { 0.0 };
-                let cap = Capsule { radius: r_eff, height: (cap_h - lift).max(r_eff * 2.0 + 0.05) };
-                let sa = [a[0], a[1] + lift, a[2]];
-                let sb = [b[0], b[1] + lift, b[2]];
-                if let Some(t) = g.capsule_sweep(sa, sb, cap) {
-                    best_t = Some(best_t.map_or(t, |bt| bt.min(t)));
-                }
+            let lift = if grounded_lift { 0.22 } else { 0.0 };
+            let cap = Capsule { radius: r_eff, height: (cap_h - lift).max(r_eff * 2.0 + 0.05) };
+            let sa = [a[0], a[1] + lift, a[2]];
+            let sb = [b[0], b[1] + lift, b[2]];
+            if let Some(t) = g.capsule_sweep(sa, sb, cap) {
+                best_t = Some(best_t.map_or(t, |bt| bt.min(t)));
             }
         }
 
         best_t
     }
 
-    /// Detects floor height directly beneath `pos` via `Geometry::raycast_normal` (center + 4 capsule-rim
-    /// foot probes matching live `engine.rs`, preventing mid-air hangs on railing/stair rims) and `Nav::ground`.
-    pub fn find_ground(pos: [f32; 3], world: &TasWorldRef<'_>) -> Option<f32> {
+    /// Finds the highest walkable 3D `Static World Collision` floor beneath `pos` within
+    /// `[pos.y - max_drop, pos.y + up_margin]` using center + 4 capsule-rim foot probes.
+    pub fn find_floor_below(
+        pos: [f32; 3],
+        geom: Option<&Geometry>,
+        up_margin: f32,
+        max_drop: f32,
+    ) -> Option<f32> {
+        let g = geom?;
+        const OFFSETS: [[f32; 2]; 5] = [[0.0, 0.0], [0.30, 0.0], [-0.30, 0.0], [0.0, 0.30], [0.0, -0.30]];
         let mut best: Option<f32> = None;
-        if let Some(g) = world.geom {
-            const OFFSETS: [[f32; 2]; 5] = [[0.0, 0.0], [0.30, 0.0], [-0.30, 0.0], [0.0, 0.30], [0.0, -0.30]];
-            for [ox, oz] in OFFSETS {
-                let top = [pos[0] + ox, pos[1] + 0.55, pos[2] + oz];
-                let bot = [pos[0] + ox, pos[1] - 0.45, pos[2] + oz];
-                if let Some((t, n)) = g.raycast_normal(top, bot) {
-                    if n[1] > 0.55 {
-                        let gy = top[1] + (bot[1] - top[1]) * t;
-                        best = Some(best.map_or(gy, |b| b.max(gy)));
-                        if ox == 0.0 && oz == 0.0 {
-                            break;
-                        }
+        for [ox, oz] in OFFSETS {
+            let top = [pos[0] + ox, pos[1] + up_margin, pos[2] + oz];
+            let bot = [pos[0] + ox, pos[1] - max_drop, pos[2] + oz];
+            if let Some((t, n)) = g.raycast_normal(top, bot) {
+                if n[1] >= 0.55 {
+                    let gy = top[1] + (bot[1] - top[1]) * t;
+                    best = Some(best.map_or(gy, |b| b.max(gy)));
+                    if ox == 0.0 && oz == 0.0 {
+                        break;
                     }
                 }
             }
         }
-        if let Some(nav) = world.nav {
-            if let Some(gy) = nav.ground(pos[0], pos[2], pos[1]) {
-                if (gy - pos[1]).abs() <= 0.60 {
-                    best = Some(best.map_or(gy, |b| if (gy - pos[1]).abs() < (b - pos[1]).abs() { gy } else { b }));
+        best
+    }
+
+    /// Returns `true` when `pos` sits perched on an elevated narrow ledge/railing or hangs in air
+    /// more than `min_height_m` above a lower walkable `Static World Collision` floor within `max_drop_m`.
+    pub fn is_perched_above_floor(
+        pos: [f32; 3],
+        geom: Option<&Geometry>,
+        min_height_m: f32,
+        max_drop_m: f32,
+    ) -> bool {
+        let Some(g) = geom else {
+            return false;
+        };
+        const OFFSETS: [[f32; 2]; 5] = [[0.0, 0.0], [0.45, 0.0], [-0.45, 0.0], [0.0, 0.45], [0.0, -0.45]];
+        for [ox, oz] in OFFSETS {
+            let top = [pos[0] + ox, pos[1] + 0.25, pos[2] + oz];
+            let bot = [pos[0] + ox, pos[1] - max_drop_m, pos[2] + oz];
+            if let Some((t, n)) = g.raycast_normal(top, bot) {
+                if n[1] >= 0.55 {
+                    let fy = top[1] + (bot[1] - top[1]) * t;
+                    if pos[1] - fy > min_height_m {
+                        return true;
+                    }
                 }
             }
         }
-        best
+        false
+    }
+
+    /// Detects floor height directly beneath `pos` via 3D `Static World Collision` (`Geometry::raycast_normal`).
+    pub fn find_ground(pos: [f32; 3], world: &TasWorldRef<'_>) -> Option<f32> {
+        Self::find_floor_below(pos, world.geom, 0.55, 0.45)
     }
 
     /// Finds the closest near-vertical wall normal within `max_dist` around chest height for `WallHop`.
@@ -234,7 +240,7 @@ impl TasPhysics {
     }
 
     /// Returns the safe straight-line 3D sweep distance (m) along unit `dir3` up to `max_dist`
-    /// using `WorldClearance` sphere-skip + exact `capsule_sweep` with `r_eff`.
+    /// using exact 3D `capsule_sweep` with `r_eff`.
     pub fn sling_clear_dist(
         pos: [f32; 3],
         dir3: [f32; 3],
@@ -663,11 +669,7 @@ impl TasPhysics {
         let mut hit_wall = false;
         let mut hit_normal = None;
         let mut sling_traveled = 0.0f32;
-        let mut min_clearance = if world.clearance.is_some() {
-            Self::sample_clearance(st.pos, world)
-        } else {
-            4.0
-        };
+        let mut min_clearance = 4.0f32;
         let mut points = if record_points { Vec::with_capacity(sub_steps + 1) } else { Vec::new() };
         if record_points {
             points.push(st.pos);
@@ -906,18 +908,12 @@ impl TasPhysics {
                 }
             }
 
-            if world.clearance.is_some() {
-                let c = Self::sample_clearance(st.pos, world);
-                if c < min_clearance {
-                    min_clearance = c;
-                }
-            }
             if record_points {
                 points.push(st.pos);
             }
         }
 
-        if !hit_wall && world.clearance.is_none() {
+        if !hit_wall {
             min_clearance = Self::sample_clearance(st.pos, world);
         }
 

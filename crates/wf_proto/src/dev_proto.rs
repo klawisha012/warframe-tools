@@ -21,8 +21,6 @@ pub struct TuneParams {
     pub look_up_climb: f32,
     pub bj_shoulder: f32,
     pub ceil_min_clear: f32,
-    pub avoid_radius: f32,
-    pub avoid_penalty: f32,
     pub backtrack_after_ms: u64,
     pub bj_every_ms: u64,
     pub roll_every_ms: u64,
@@ -60,8 +58,6 @@ impl Default for TuneParams {
             look_up_climb: 1.35,
             bj_shoulder: 0.25,
             ceil_min_clear: 1.20,
-            avoid_radius: 2.4,
-            avoid_penalty: 220.0,
             backtrack_after_ms: 700,
             bj_every_ms: 100,
             roll_every_ms: 115,
@@ -162,7 +158,6 @@ pub struct WalkInfo {
     pub stop_dist: f32,
     pub stop_dy: f32,
     pub keys: [bool; 5],
-    pub avoid_zones: Vec<[f32; 3]>,
     #[serde(default)]
     pub bj_reject: String,
     #[serde(default)]
@@ -184,8 +179,6 @@ pub struct WalkInfo {
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct RouteSummary {
-    pub navmesh: bool,
-    pub player_off_mesh: bool,
     pub stops: usize,
     pub unreachable: usize,
     pub total_m: f32,
@@ -271,7 +264,6 @@ pub struct WorldCounts {
     pub enemies: usize,
     pub objectives: usize,
     pub exits: usize,
-    pub nav_tris: usize,
     pub coll_shapes: usize,
     pub view_shapes: usize,
 }
@@ -286,26 +278,12 @@ pub struct RouteWallClip {
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
-pub struct RouteBallisticLinkDto {
-    pub seg_idx: usize,
-    pub takeoff: [f32; 3],
-    pub landing: [f32; 3],
-    pub maneuver: String,
-    pub launch_pitch_deg: f32,
-    pub flight_time_s: f32,
-    pub dy: f32,
-}
-
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct RouteAuditDto {
     pub checked_segments: usize,
     pub wall_clips: Vec<RouteWallClip>,
-    pub ballistic_links: Vec<RouteBallisticLinkDto>,
     pub min_clearance_m: Option<f32>,
     pub avg_clearance_m: Option<f32>,
-    pub pruned_edges: usize,
-    pub exit_portal_y: Option<f32>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -334,13 +312,6 @@ pub struct InteractiveBarrierDto {
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
-pub struct ClearanceTileStatusDto {
-    pub tile_id: String,
-    pub warm: bool,
-    pub voxels: usize,
-}
-
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct BallisticProfileDto {
     pub bj_vh: f32,
     pub bj_vv: f32,
@@ -363,14 +334,8 @@ pub struct WorldSnapshotResponse {
     pub route_gen: u64,
     pub dynamic_obstacles: Vec<DynamicObstacleDto>,
     pub interactive_barriers: Vec<InteractiveBarrierDto>,
-    pub clearance_tiles: Vec<ClearanceTileStatusDto>,
     pub ballistic: BallisticProfileDto,
     pub camera: CameraArbiterDto,
-    pub surface_tiles_cached: usize,
-    pub surface_tiles_building: usize,
-    pub surface_tiles_total: usize,
-    pub air_bridges: usize,
-    pub physx_surfaces: usize,
     pub respawn_pits: usize,
 }
 
@@ -381,9 +346,6 @@ pub struct ObjectEntry {
     pub pos: [f32; 3],
     pub dy: f32,
     pub categories: Vec<String>,
-    pub on_navmesh: bool,
-    pub reachable: bool,
-    pub path_cost: Option<f32>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -428,7 +390,6 @@ pub struct CtrlRequest {
     pub scenario: Option<String>,
     #[serde(default)]
     pub profile: Option<String>,
-    pub clear_avoid: Option<bool>,
     pub clear_visited: Option<bool>,
 }
 
@@ -439,17 +400,6 @@ pub struct ScreenshotResponse {
     pub width: u32,
     pub height: u32,
     pub bytes: usize,
-    pub player: [f32; 3],
-    pub action: String,
-    pub phase: String,
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct MapResponse {
-    pub path: String,
-    pub width: u32,
-    pub height: u32,
-    pub radius_m: f32,
     pub player: [f32; 3],
     pub action: String,
     pub phase: String,
@@ -650,72 +600,9 @@ pub struct DumpResponse {
     pub ok: bool,
     pub path: String,
     pub bytes: usize,
-    pub nav_tris: usize,
     pub coll_shapes: usize,
     pub trace_samples: usize,
     #[serde(default)]
-    pub tile_id: Option<String>,
-}
-
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
-pub struct TileAvoidDto {
-    pub local_pos: [f32; 3],
-    pub radius: f32,
-    pub hits: u32,
-    pub manual: bool,
-    pub active: bool,
-    pub last_reason: String,
-    pub last_ts_ms: u64,
-}
-
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
-pub struct TileEntryDto {
-    pub tile_id: String,
-    pub active_in_level: bool,
-    pub visits: u32,
-    pub avg_speed: f32,
-    pub best_time_s: f32,
-    pub worst_time_s: f32,
-    pub incidents: u32,
-    pub active_avoids: usize,
-    pub total_avoids: usize,
-    pub avoid_spots: Vec<TileAvoidDto>,
-}
-
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
-pub struct CacheStatsDto {
-    pub root: String,
-    pub mesh_files: usize,
-    pub tile_files: usize,
-    pub knowledge_files: usize,
-    pub last_run_files: usize,
-    pub pinned_files: usize,
-    pub total_mb: f32,
-    pub cap_mb: f32,
-    pub mesh_disk_hits: u64,
-    pub mesh_disk_misses: u64,
-    pub tile_disk_hits: u64,
-    pub tile_disk_misses: u64,
-}
-
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
-pub struct TilesListResponse {
-    pub current_tile: Option<String>,
-    pub active_count: usize,
-    pub tiles: Vec<TileEntryDto>,
-    pub cache: CacheStatsDto,
-}
-
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
-pub struct TileMarkAvoidRequest {
-    pub tile_id: Option<String>,
-    pub local_pos: Option<[f32; 3]>,
-    pub radius: Option<f32>,
-    pub reason: Option<String>,
-}
-
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
-pub struct TileClearAvoidRequest {
     pub tile_id: Option<String>,
 }
 
@@ -806,6 +693,172 @@ mod tests {
         let encoded = serde_json::to_string(&wp).unwrap();
         let decoded: HudWaypointTelemetry = serde_json::from_str(&encoded).unwrap();
         assert_eq!(decoded, wp);
+    }
+
+    #[test]
+    fn cleaned_3d_dtos_omit_obsolete_tile_navmesh_and_avoid_fields() {
+        let world = WorldSnapshotResponse {
+            player: [1.0, 2.0, 3.0],
+            route_mode: "HudWaypointLocal3D".into(),
+            route_gen: 7,
+            dynamic_obstacles: vec![DynamicObstacleDto {
+                kind: "DoorLeaf".into(),
+                lo: [0.0; 3],
+                hi: [1.0, 2.0, 1.0],
+                dist_m: 4.5,
+            }],
+            interactive_barriers: vec![InteractiveBarrierDto {
+                kind: "Laser".into(),
+                pos: [5.0, 1.0, 0.0],
+                dist_m: 5.0,
+            }],
+            ballistic: BallisticProfileDto { bj_vh: 15.0, bj_vv: 10.5, gravity: 21.0 },
+            camera: CameraArbiterDto {
+                vel_yaw: 0.2,
+                vel_pitch: -0.1,
+                critical_active: false,
+                handoff_active: true,
+            },
+            respawn_pits: 2,
+        };
+        let world_val = serde_json::to_value(&world).unwrap();
+        let world_obj = world_val.as_object().unwrap();
+        for kept in [
+            "player",
+            "route_mode",
+            "route_gen",
+            "dynamic_obstacles",
+            "interactive_barriers",
+            "ballistic",
+            "camera",
+            "respawn_pits",
+        ] {
+            assert!(world_obj.contains_key(kept), "missing key '{kept}'");
+        }
+        for removed in [
+            "clearance_tiles",
+            "surface_tiles_cached",
+            "surface_tiles_building",
+            "surface_tiles_total",
+            "air_bridges",
+            "physx_surfaces",
+        ] {
+            assert!(!world_obj.contains_key(removed), "obsolete key '{removed}' present");
+        }
+        let world_rt: WorldSnapshotResponse = serde_json::from_value(world_val).unwrap();
+        assert_eq!(world_rt.respawn_pits, 2);
+        assert_eq!(world_rt.route_gen, 7);
+
+        let walk = WalkInfo {
+            on: true,
+            sprint: true,
+            parkour: true,
+            action: "BulletJump".into(),
+            status: "ok".into(),
+            backtracking: false,
+            deadend_attempts: 0,
+            stuck_ms: 0,
+            bj_clear: 3.0,
+            roll_clear: 2.5,
+            ceil_ok: true,
+            ceil_above: false,
+            wall_ahead_air: false,
+            close_block: false,
+            aligned: true,
+            aiming: false,
+            stop_dist: 12.0,
+            stop_dy: 0.5,
+            keys: [true, false, false, false, true],
+            bj_reject: String::new(),
+            aim_reject: String::new(),
+            tile_id: "sec_0_0".into(),
+            goal_angle_deg: 0.0,
+            leg_idx: 0,
+            arc_ok: true,
+            cam_vel: 1.0,
+            cam_accel: 2.0,
+        };
+        let walk_val = serde_json::to_value(&walk).unwrap();
+        assert!(!walk_val.as_object().unwrap().contains_key("avoid_zones"));
+
+        let state = StateResponse {
+            attached: true,
+            error: String::new(),
+            pid: 1234,
+            focused: true,
+            hidden: false,
+            rect: [0, 0, 1920, 1080],
+            player: [1.0, 2.0, 3.0],
+            speed: 14.0,
+            vy: 0.0,
+            grounded: true,
+            cam_forward: Some([1.0, 0.0]),
+            cam_right: Some([0.0, 1.0]),
+            radar_on: true,
+            aim_on: false,
+            autofire_on: false,
+            loadout: LoadoutPolicyDto::default(),
+            scenario: ScenarioInfo {
+                mode: "MissionDirector".into(),
+                active: Some("capture".into()),
+                switched_from: None,
+                phase: "capture".into(),
+            },
+            walk,
+            route: RouteSummary {
+                stops: 1,
+                total_m: 12.0,
+                first_m: 12.0,
+                mode: "HudWaypointLocal3D".into(),
+                generation: 7,
+                ..RouteSummary::default()
+            },
+            counters: WalkCounters::default(),
+            counts: WorldCounts {
+                objects: 5,
+                enemies: 2,
+                objectives: 1,
+                exits: 1,
+                coll_shapes: 42,
+                view_shapes: 42,
+            },
+            trace_recording: false,
+            trace_events: 0,
+            hud_waypoint: None,
+        };
+        let state_val = serde_json::to_value(&state).unwrap();
+        assert!(!state_val["walk"].as_object().unwrap().contains_key("avoid_zones"));
+        assert!(!state_val["route"].as_object().unwrap().contains_key("navmesh"));
+        assert!(!state_val["route"].as_object().unwrap().contains_key("player_off_mesh"));
+        assert!(!state_val["counts"].as_object().unwrap().contains_key("nav_tris"));
+        let state_rt: StateResponse = serde_json::from_value(state_val).unwrap();
+        assert_eq!(state_rt.counts.coll_shapes, 42);
+        assert_eq!(state_rt.route.generation, 7);
+
+        let audit_val = serde_json::to_value(RouteAuditDto::default()).unwrap();
+        assert!(!audit_val.as_object().unwrap().contains_key("pruned_edges"));
+        assert!(!audit_val.as_object().unwrap().contains_key("exit_portal_y"));
+
+        let obj_val = serde_json::to_value(ObjectEntry {
+            kind: "CaptureTarget".into(),
+            distance: 10.0,
+            pos: [10.0, 0.0, 0.0],
+            dy: 0.0,
+            categories: vec!["objectives".into()],
+        })
+        .unwrap();
+        let obj_map = obj_val.as_object().unwrap();
+        for removed in ["on_navmesh", "reachable", "path_cost"] {
+            assert!(!obj_map.contains_key(removed), "obsolete ObjectEntry key '{removed}'");
+        }
+
+        let ctrl_val = serde_json::to_value(CtrlRequest::default()).unwrap();
+        assert!(!ctrl_val.as_object().unwrap().contains_key("clear_avoid"));
+
+        let tune_val = serde_json::to_value(TuneParams::default()).unwrap();
+        let tune_map = tune_val.as_object().unwrap();
+        assert!(!tune_map.contains_key("avoid_radius"));
+        assert!(!tune_map.contains_key("avoid_penalty"));
     }
 }
 

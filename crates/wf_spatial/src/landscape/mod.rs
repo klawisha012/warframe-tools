@@ -11,7 +11,7 @@ use crate::physx::{
     rot, scale_apply, GeomSnap, Geometry, GeometrySnap, Iso, Kind, ShapeInfo, ShapeSnap,
     FLAG_SCENE_QUERY, FLAG_SIMULATION,
 };
-use crate::{d3, dxz, TilePlacement};
+use crate::{d3, dxz};
 
 const CELL_HAS_GROUND: u8 = 1 << 0;
 const CELL_HOLE: u8 = 1 << 1;
@@ -212,10 +212,20 @@ fn inv_scale_point((sc, sq): ([f32; 3], [f32; 4]), v: [f32; 3]) -> [f32; 3] {
     rot([-sq[0], -sq[1], -sq[2], sq[3]], [w[0] / sc[0], w[1] / sc[1], w[2] / sc[2]])
 }
 
+#[inline]
+fn has_terrain_heightfield(geom: &Geometry) -> bool {
+    geom.shape_bounds().any(|(info, slo, shi)| {
+        !info.dynamic
+            && info.kind == Kind::HeightField
+            && shape_bounds_valid(slo, shi)
+            && (shi[0] - slo[0]).max(shi[2] - slo[2]) >= 200.0
+    })
+}
+
 /// Inspects `physx::Geometry` shapes and bounds to classify `WorldTopology::Landscape` vs `WorldTopology::Indoor`
 /// with zero heap allocations or mesh clones.
 pub fn detect_world_topology(geom: &Geometry) -> WorldTopology {
-    if geom.infos().any(|info| !info.dynamic && info.kind == Kind::HeightField) {
+    if has_terrain_heightfield(geom) {
         return WorldTopology::Landscape;
     }
     let mut lo = [f32::MAX; 3];
@@ -285,17 +295,6 @@ pub fn detect_world_topology(geom: &Geometry) -> WorldTopology {
     } else {
         WorldTopology::Indoor
     }
-}
-
-/// Variant of [`detect_world_topology`] incorporating procedural `TilePlacement` room clustering.
-pub fn detect_world_topology_with_tiles(geom: &Geometry, tiles: &[TilePlacement]) -> WorldTopology {
-    if geom.infos().any(|info| !info.dynamic && info.kind == Kind::HeightField) {
-        return WorldTopology::Landscape;
-    }
-    if tiles.len() >= 2 {
-        return WorldTopology::Indoor;
-    }
-    detect_world_topology(geom)
 }
 
 /// 2.5D terrain height, slope, water-hazard, and tall-cliff grid over `2x2..4x4 km`.
@@ -1769,31 +1768,34 @@ mod tests {
 
         // Multi-room indoor ship corridor spanning 360 m made of 12 enclosed 30m rooms with ceilings -> Indoor.
         let mut indoor = LandscapeGeometryBuilder::new();
-        let mut tiles = Vec::new();
-        let id = [
-            1.0, 0.0, 0.0, 0.0,
-            0.0, 1.0, 0.0, 0.0,
-            0.0, 0.0, 1.0, 0.0,
-            0.0, 0.0, 0.0, 1.0,
-        ];
         for i in 0..12 {
             let x0 = i as f32 * 30.0;
             let x1 = x0 + 30.0;
             indoor.add_static_box([x0, -0.5, -12.0], [x1, 0.0, 12.0]);
             indoor.add_static_box([x0, 8.0, -12.0], [x1, 8.5, 12.0]);
-            tiles.push(TilePlacement {
-                tile_id: format!("room_{i}"),
-                matrix: id,
-                inv_matrix: id,
-                world_lo: [x0, -0.5, -12.0],
-                world_hi: [x1, 8.5, 12.0],
-                verts_n: 8,
-                edges_n: 8,
-            });
         }
         let indoor_geom = indoor.build();
         assert_eq!(detect_world_topology(&indoor_geom), WorldTopology::Indoor);
-        assert_eq!(detect_world_topology_with_tiles(&indoor_geom, &tiles), WorldTopology::Indoor);
+
+        // Decorative small HeightField (e.g. 24x24 m Void garden planter) inside indoor rooms -> still Indoor.
+        let mut indoor_with_planter = LandscapeGeometryBuilder::new();
+        for i in 0..4 {
+            let x0 = i as f32 * 30.0;
+            let x1 = x0 + 30.0;
+            indoor_with_planter.add_static_box([x0, -0.5, -12.0], [x1, 0.0, 12.0]);
+            indoor_with_planter.add_static_box([x0, 8.0, -12.0], [x1, 8.5, 12.0]);
+        }
+        indoor_with_planter.add_heightfield(
+            [-12.0, 0.0, -12.0],
+            8,
+            8,
+            3.0,
+            3.0,
+            vec![0.0; 64],
+            vec![0; 64],
+        );
+        let planter_geom = indoor_with_planter.build();
+        assert_eq!(detect_world_topology(&planter_geom), WorldTopology::Indoor);
     }
 
     #[test]

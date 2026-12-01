@@ -49,10 +49,6 @@ fn titania_casts_razorwing_and_recovers_from_gravity_desync() {
         goal,
         MovementProfile::TitaniaFlight,
         Some(&geom),
-        None,
-        None,
-        None,
-        &[],
         &[],
         &[],
     );
@@ -169,7 +165,7 @@ fn titania_exits_flight_before_capture_interact() {
     let world = TasWorldRef { geom: Some(&geom), ..TasWorldRef::default() };
     let pos = [0.0, 1.5, 8.0];
     let stop = [0.0, 0.0, 10.0];
-    let af = AirField::build(pos, stop, MovementProfile::TitaniaFlight, Some(&geom), None, None, None, &[], &[], &[]);
+    let af = AirField::build(pos, stop, MovementProfile::TitaniaFlight, Some(&geom), &[], &[]);
     let mut st = AgentState::new_grounded(pos);
     st.mode = MoveMode::Flight3D;
     st.grounded = false;
@@ -203,10 +199,6 @@ fn wukong_cloud_walker_auto_recasts_and_ignores_trash_mobs() {
         goal,
         MovementProfile::WukongCloud,
         Some(&geom),
-        None,
-        None,
-        None,
-        &[],
         &dynamics,
         &[],
     );
@@ -304,7 +296,7 @@ fn volt_speed_and_gauss_rush_select_ability_on_clear_corridor() {
     let cfg = TasMpcConfig::default();
 
     // 1. VoltSpeed casts [2] Speed on a clear corridor and applies 1.50x speed_multiplier in SpeedSprint.
-    let af_volt = AirField::build(start, goal, MovementProfile::VoltSpeed, Some(&geom), None, None, None, &[], &[], &[]);
+    let af_volt = AirField::build(start, goal, MovementProfile::VoltSpeed, Some(&geom), &[], &[]);
     let mut st_volt = AgentState::new_grounded(start);
     st_volt.frame_energy = 100.0;
     let plan_volt = plan_mpc(&st_volt, MovementProfile::VoltSpeed, &phys, &af_volt, &world, None, &cfg);
@@ -343,7 +335,7 @@ fn volt_speed_and_gauss_rush_select_ability_on_clear_corridor() {
     );
 
     // 2. GaussRush casts [1] Mach Rush on a clear straight corridor (>= 12 m) and hits gauss_rush_speed.
-    let af_gauss = AirField::build(start, goal, MovementProfile::GaussRush, Some(&geom), None, None, None, &[], &[], &[]);
+    let af_gauss = AirField::build(start, goal, MovementProfile::GaussRush, Some(&geom), &[], &[]);
     let mut st_gauss = AgentState::new_grounded(start);
     st_gauss.frame_energy = 100.0;
     let plan_gauss = plan_mpc(&st_gauss, MovementProfile::GaussRush, &phys, &af_gauss, &world, None, &cfg);
@@ -382,7 +374,7 @@ fn nova_wormhole_selects_3d_los_portal_and_rejects_blocked_dest() {
     let world_open = TasWorldRef { geom: Some(&geom_open), ..TasWorldRef::default() };
     let start = [0.0, 0.0, 0.0];
     let goal = [0.0, 1.0, 44.0];
-    let af_open = AirField::build(start, goal, MovementProfile::NovaPortal, Some(&geom_open), None, None, None, &[], &[], &[]);
+    let af_open = AirField::build(start, goal, MovementProfile::NovaPortal, Some(&geom_open), &[], &[]);
 
     let tgt = find_wormhole_target(start, 120.0, &af_open, &world_open, 0.42, &params);
     assert!(tgt.is_some(), "expected clear 3D LOS wormhole target in open 45 m corridor");
@@ -406,7 +398,7 @@ fn nova_wormhole_selects_3d_los_portal_and_rejects_blocked_dest() {
     tris.extend(box_tris([-6.0, 0.0, 5.8], [6.0, 8.0, 6.2]));
     let geom_blocked = Geometry::from_tris(tris);
     let world_blocked = TasWorldRef { geom: Some(&geom_blocked), ..TasWorldRef::default() };
-    let af_blocked = AirField::build(start, goal, MovementProfile::NovaPortal, Some(&geom_blocked), None, None, None, &[], &[], &[]);
+    let af_blocked = AirField::build(start, goal, MovementProfile::NovaPortal, Some(&geom_blocked), &[], &[]);
 
     let blocked_tgt = find_wormhole_target(start, 120.0, &af_blocked, &world_blocked, 0.42, &params);
     assert!(

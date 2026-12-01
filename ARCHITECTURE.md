@@ -1,0 +1,91 @@
+# Архитектура Warframe Tools (`ARCHITECTURE.md`)
+
+> **Визуальный чертёж (7 фреймов Excalidraw):** [`docs/architecture/warframe-tools-architecture.excalidraw`](docs/architecture/warframe-tools-architecture.excalidraw)
+> - **Фрейм 1:** Абстрактная архитектура (`C4 Container` — Pure 3D Lock-Free Autopilot)
+> - **Фрейм 2:** Декомпозированная архитектура (`[svc]` / `[mod]` / `[infra]` и неблокирующие контуры)
+> - **Фрейм 3:** Сквозной сценарий `1 -> 9` (закрытые миссии + открытые миры) и контуры защиты от затупов
+> - **Фрейм 4:** Выбор архитектурных решений (`ADR-0001`, `ADR-0009 (rev)`, `ADR-0015`, `ADR-0017`, `ADR-0018 (rev)`, `ADR-0019`), аналоги и уровни масштабирования
+> - **Фрейм 5:** Карта репозитория — корневой Monorepo (`5 crates + 3 apps + tools/dumper`)
+> - **Фрейм 6:** Структура `crates/` (строгий compile-time DAG без дублей и платформенных утечек)
+> - **Фрейм 7:** Структура `apps/` (3 бинарника) и `tools/dumper/`
+
+---
+
+## 1. Карта подсистем (`[svc]` / `[mod]` / `[infra]`)
+
+| Сущность | Тип | Стек | Ответственность |
+| :--- | :--- | :--- | :--- |
+| `warframe-tas` | `[svc]` | Rust (headless, `ArcSlot`) | Headless-демон автопилота (управление по HTTP `:17845` и хоткеям `F8`/`End`): 60 Гц планировщик + 250 Гц исполнитель ввода, `ui_vision` (OCR запуск миссий через `Windows.Media.Ocr`, голосование endless, мини-игры), парсер `eelog`, RAM-трекинг внутрисессионных `Respawn Pit`, фоновый `AsyncReplayWriter`, локальный `Dev HTTP API`. |
+| `wf_autopilot` | `[svc]` | Rust (`rlib`, чистый домен) | Детерминированный мозг бота без OS/UI/FS: `MissionDirector` (универсальный автомат миссий, ротаций и хабов NPC), `MinigameSolver` (взлом Гринир/Корпус), `CapabilityModel` (`Titania/Wukong/Volt/Gauss/Nova`, `VoidSling`, `Archwing`, `K-Drive`), `TasPlanner` (`HudWaypointLocal3D` + `TerrainSkyRouter`), in-memory `AirField` / `SkyRayField` + `TasMpc`, капсульный `EscapeSolver` со встроенной 3D-валидацией пола/ям, `TasCombat`, `SCurveArbiter` & `TasArbiter`. |
+| `wf_spatial` | `[svc]` | Rust (`rlib`, чистая 3D-геометрия) | Чистый 3D пространственный движок поверх `Static World Collision` (`PhysX BVH`, `WFG2`), `DynamicObstacle` и `HeightField`: `Local 3D PhysX Router` (`plan_local_3d`), `TerrainSkyRouter` + `CaveTransitionDetector` (`WorldTopology::Indoor` / `Landscape`), 3D `LevelGeometry` + `analyze_path_clearance` (`Clipping <0.45m / <0.75m`) и 3D-пикинг. |
+| `wf_mem` | `[mod]` | Rust (`rlib`, `#[cfg(windows)]`) | Единственный read-only адаптер памяти (`ReadProcessMemory`): живая поза и матрица камеры, `Static World Collision`, `Sight Geometry`, `Visual Static Geometry`, `HeightField`, `DynamicObstacle`, сущности и маркеры, `HUD Waypoint Pipeline`, `capability_reader` (`PowerSuit`, `FlightJetPack`, `LotusVehicleAvatar`, `CombatOperatorAvatar`), `PlayerVitals` и `WeaponState`. Без дискового тайл-кэша и без чтения `Navigation Mesh`. |
+| `wf_replay` | `[mod]` | Rust (`rlib`, `serde`) | Асинхронная потоковая запись `WFR1` и чистый 3D-формат сцен `WFS3` (`SceneDump` без `NavSnap`, без legacy `WFS1`/`WFS2`/`.wfscene`), ротация `ReplayStore` (`30` обычных + `20` аномалий, лимит `3 GiB`), `HotspotAnalyzer` с группировкой по 3D-секторам `sec_X_Z`. |
+| `wf_proto` | `[mod]` | Rust (`rlib`, `serde`) | Чистые wire-DTO для `Dev HTTP API` (`GET /state`, `/world`, `/route?audit=1`, `/trace/*`, `/run`, `/tune`), телеметрии SLA и схемы конфигов `config/keybinds.toml` (нулевые внутренние зависимости). |
+| `wf-dev` | `[svc]` | Rust CLI | Тонкий агентный CLI без зависимости от `wf_spatial`: живые прогоны (`bench`, `run`, `state`, `world`, `route --audit`, `trace`, `tune`, `compare`, `mission`, `input`, `screenshot`) и офлайн-анализ реплеев (`replay list/report/hotspots/slice/batch/open`). |
+| `wf-replay` | `[svc]` | Rust GUI (`eframe/glow`) | Нативный 3D-просмотрщик `WFR1`/`WFS3`: 3D OpenGL-вьюпорт (камеры `За ботом`, `Свободная`, `От 1-го лица`) с GPU-буферами в памяти, 3D-подсветка `Clipping (<0.45m / <0.75m)`, 3D click-to-inspect коллайдеров, Инспектор кадра и таймлайн. |
+| `tools/dumper` | `[svc]` | Python 3.10+ (`ctypes`) | Read-only дамп RTTI-иерархии и `PhysX`, PE-сигнатурный поиск корневых указателей, экспорт оффсетов в `generated/offsets/`. |
+| `ReplayStore WFR1/WFS3` | `[infra]` | Local FS | `%LOCALAPPDATA%/warframe-overlay/replays` — потоковые `frames.bin` (`WFR1`) + `world*.wfs` (`WFS3`) + `meta.json` в фоне (`0 мс` задержки управления); двухпульная ротация `30 + 20` (лимит `3 GiB`). |
+| `In-Session Pit Memory` | `[infra]` | RAM only | Лёгкий внутрисессионный список `Respawn Pit` в RAM на время текущего забега (сбрасывается при смене мира/остановке, без записи на диск). |
+| `Offsets & Keybinds` | `[infra]` | Codegen / TOML | `generated/offsets/{offsets.rs, warframe_x64_exe.json, physx_dll.json}` + `config/{keybinds.toml, tas.toml}`. |
+| `Bench Runs & Trace` | `[infra]` | Local FS / RAM | `%LOCALAPPDATA%/warframe-tools/runs.jsonl` (база сравнений `wf-dev compare`) и in-memory `TraceSamples`. |
+
+---
+
+## 2. Масштабирование и целевые уровни охвата (Target = Tier 2)
+
+- **Целевой тир:** **Tier 2 — Universal Star Chart + Open-World Pure-3D Autopilot** (1 локальный клиент `Warframe.x64.exe`, все типы узлов карты + открытые ландшафты до `4×4 км`, целевые рамки: `max_dt <= 55 мс`, `stuck_timeout = 0`, `wall_clips = 0`, `cam_accel_max <= 75 rad/s²`).
+- **Первичное узкое место на целевом тире:** смена бинарных смещений `Warframe.x64.exe` при выходе крупных обновлений игры — купируется PE-сигнатурным сканером и авто-экспортом `tools/dumper -> generated/offsets/`.
+
+| Параметр | Tier 1: Гибридный 2D/NavMesh *(Было)* | **Tier 2: Pure-3D Universal + Open-World TAS *(Текущий)*** | Tier 3: Регрессионная ферма *(Будущее)* |
+| :--- | :--- | :--- | :--- |
+| **Охват миссий и карт** | Зависимость от `Navigation Mesh`, `HPA*` и тайл-кэша в комнатах | Все миссии Звёздной карты (`HUD Waypoint Pipeline` + `Local 3D PhysX Router`) + открытые миры `4×4 км` (`TerrainSkyRouter` / `HeightField`) | Автоматический ночной прогон всего пула миссий на `N` стендах после каждого патча |
+| **Локомоция и билды** | Ручной выбор профиля, расхождение NavMesh и PhysX | Авто-детект из памяти: `Parkour`, `VoidSling`, `Archwing`, `K-Drive` и скиллы `Titania / Wukong / Volt / Gauss / Nova` | Авто-калибровка новых варфреймов и оружия по телеметрии живых прогонов |
+| **Потоки и навигация** | `AsyncTileCache` на диске, перестроения `MacroCorridor`, синхронная запись | Lock-free `ArcSlot` + фоновый `AsyncReplayWriter`, чистый 3D PhysX + in-memory переиспользование `AirField` (без дискового кэша) | Централизованный прогон синтетических и записанных `WFS3` сцен в CI |
+| **Выход из затупов** | `TabooMemory` цилиндры, замусоривающие коридоры, и проверки пола по `Nav` | Капсульный `EscapeSolver` с прямой 3D PhysX-проверкой пола + RAM-защита от `Respawn Pit` | Автоматическая кластеризация новых геометрий из пула аномалий `WFS3` |
+| **Артефакты и реплеи** | `WFS1`/`WFS2` + `NavSnap`, 2D PNG-рендер, 2D/3D просмотрщик | Чистый 3D `WFR1`/`WFS3` без `NavSnap`, 3D-only `wf-replay` с `Clipping (<0.45m / <0.75m)`, группировка хотспотов по 3D-секторам `sec_X_Z` | Централизованное хранилище аномальных `WFR1`/`WFS3` + CI-проверка дампера |
+
+---
+
+## 3. Структура репозитория и маппинг модулей
+
+- **Топология:** Корневой **Cargo Workspace** (`5 crates + 3 apps`) + Python-пакет `tools/dumper/` + `generated/offsets/` и `config/`.
+- **Стиль кода:** Hexagonal / Pure-Core Workspace — детерминированные крейты `wf_spatial` и `wf_autopilot` не содержат кода ОС/UI/ФС; вся работа с потоками, памятью, диском и окнами изолирована в `apps/*` и адаптерах `wf_mem` / `wf_replay`.
+- **Удалённый legacy-балласт (чистый 3D-переход `#75`):** `wf_spatial::{navmesh, hpa, indoor, taboo}`, `ClearanceField`, `WorldClearance`, `TileSurfaceGraph`, `TilePlacement`, `WFG1`, 2D-пикинг; `wf_mem::{cache, presets, route}`, парсер `Navigation Mesh` и мёртвые заглушки роутера; `wf_replay::map_render`, `WFS1`/`WFS2`/`.wfscene` загрузчики; `wf-replay::replay_2d`; эндпоинты `/map`, `/tiles*` и команды `wf-dev map`, `wf-dev replay map`, `wf-dev tiles`.
+
+| Компонент (`[svc]` / `[mod]`) | Стек / Слой | Путь в репозитории | Ключевые опорные файлы |
+| :--- | :--- | :--- | :--- |
+| `wf_proto [mod]` | Rust / Wire & Config | `crates/wf_proto/` | `src/{lib,contracts,dev_proto}.rs` |
+| `wf_spatial [svc]` | Rust / Pure 3D Spatial Core | `crates/wf_spatial/` | `src/{lib,physx,local_3d,level_render,physics,telemetry}.rs`, `src/landscape/mod.rs` |
+| `wf_autopilot [svc]` | Rust / Pure 3D Brain Core | `crates/wf_autopilot/` | `src/{lib,air_field,physics,mpc,escape,hud_waypoint,tas_combat,minigames,tas_arbiter,arbiter_scurve,abilities,state}.rs`, `src/planners/{mod,ground,air,operator,water_flight}.rs`, `src/director/mod.rs`, `src/capabilities/mod.rs` |
+| `wf_mem [mod]` | Rust / Win32 RO Adapter | `crates/wf_mem/` | `src/{lib,offsets,reader,hud_waypoint,capability_reader,vitals,names,world_shims}.rs` |
+| `wf_replay [mod]` | Rust / Async WFR1 + WFS3 | `crates/wf_replay/` | `src/{lib,scene,replay,async_writer}.rs` |
+| `warframe-tas [svc]` | Rust / Headless Runtime | `apps/warframe-tas/` | `src/main.rs`, `src/runtime/{mod,arc_slot,eelog}.rs`, `src/tas/{mod,engine,dev_api}.rs`, `src/ui_vision.rs` |
+| `wf-replay [svc]` | Rust / 3D Replay GUI | `apps/wf-replay/` | `src/{main,replay_3d,replay_inspector}.rs` |
+| `wf-dev [svc]` | Rust / Agent CLI | `apps/wf-dev/` | `src/main.rs` |
+| `tools/dumper [svc]` | Python / RE Suite | `tools/dumper/` | `wfmem.py`, `entity_dump.py`, `hud_waypoint_probe.py` и вспомогательные скрипты дампа |
+
+### Правила границ зависимостей (Compile-Time Import Guard)
+
+| Источник (путь) | Запрещённый импорт | Правило / Причина |
+| :--- | :--- | :--- |
+| `crates/wf_proto` | Любые крейты workspace, `eframe`, `rayon`, `windows` | Базовый контракт DTO и конфигов (`serde`). |
+| `crates/wf_spatial` | `wf_autopilot`, `wf_mem`, `wf_replay`, `windows`, `std::fs`, `eframe` | Чистое 3D геометрическое ядро данжей и открытых миров. |
+| `crates/wf_autopilot` | `wf_mem`, `wf_replay`, `windows`, `eframe`, `mlua`, `std::fs`, `std::net` | Детерминированный 3D-мозг бота; получает мир только через `TasWorldRef`. |
+| `crates/wf_mem` | `wf_autopilot`, `wf_replay`, `eframe` | Единственный крейт во всём workspace с Win32 `ReadProcessMemory`. |
+| `crates/wf_replay` | `wf_autopilot`, `wf_mem`, `eframe`, `windows` | Независимый стриминг `WFR1`/`WFS3` и анализ `HotspotAnalyzer`. |
+| `apps/wf-dev` | `wf_spatial`, `wf_autopilot`, `wf_mem`, `eframe` | Тонкий HTTP/CLI клиент (`wf_proto` + `wf_replay`). |
+| `apps/wf-replay` | `wf_autopilot`, `wf_mem`, `wf_proto` | Чистый 3D OpenGL-просмотрщик (`wf_replay` + `wf_spatial` + `eframe/glow`). |
+| `apps/*` | `#[path = "..."]`, импорты соседних `apps/*` | Бинарники связывают крейты и общаются только через HTTP `:17845` или файлы `WFR1`/`WFS3`. |
+
+---
+
+## 4. Выбор стека и архитектурные решения (ADR Index)
+
+| ADR | Слой | Выбранное решение | Ключевые аналоги | Причина выбора (кратко) |
+| :--- | :--- | :--- | :--- | :--- |
+| **ADR-0001** | Spatial `[svc]` | Pure 3D PhysX BVH (`Static World Collision` + `HeightField` + `DynamicObstacle`, `WFG2`) | `Navigation Mesh`, плотные воксели | Единый источник 3D-истины для локальной навигации, капсульных проверок, дверей и открытых миров из памяти `PhysX 4.1`. |
+| **ADR-0009 (пересмотрен в `#75`)** | Replay `[svc]` | Чистый 3D-формат `WFR1`/`WFS3` без `NavSnap` и 3D-only `wf-replay` (`egui/glow`) + 3D `Clipping (<0.45m / <0.75m)` | 2D/3D вьюер с `TabooMemory`, совместимость с `WFS1`/`WFS2` | 2D-карта, `Navigation Mesh` и `TabooMemory` создавали визуальный шум и дублировали 3D-вьюпорт; чистый 3D `WFS3` компактен и самодостаточен. |
+| **ADR-0015** | Dev CLI `[svc]` | Единый `wf-dev` + HTTP `:17845` + пул аномалий `30+20` + прямой 3D `route --audit` | Разрозненные скрипты отладки, 2D PNG `/map` | Быстрый JSON-цикл диагностики и 3D-аудит клиппинга без лишних 2D-рендеров и кэш-команд. |
+| **ADR-0017** | Workspace | Корневой Workspace: `5 crates + 3 apps + tools/dumper` | Монолит с `#[path]`, внешние FFI DLL | Жёсткие compile-time границы крейтов и нулевой мёртвый код. |
+| **ADR-0018 (пересмотрен в `#75`)** | Runtime & Nav `[svc]` | Lock-free `ArcSlot` + `HUD Waypoint Pipeline` + `Local 3D PhysX Router` (Indoor) + `TerrainSkyRouter` (Landscape) + капсульный `EscapeSolver` с RAM-ямами | `Indoor MacroCorridor` (`NavMesh + HPA*`), `AsyncTileCache` на диске, `3D TabooMemory` | Прямой 3D поиск по `Static World Collision` и `HUD Waypoint` сделал `NavMesh`, `HPA*`, дисковый тайл-кэш и `TabooMemory` избыточными; in-memory переиспользование `AirField` сохраняет 20 Гц без I/O. |
+| **ADR-0019** | Brain `[svc]` | Граф примитивов `MissionDirector` + `CapabilityModel` + `SCurveArbiter` | Отдельный код под каждую миссию, ручной выбор профиля | Покрывает закрытые миссии и открытые миры с авто-использованием способностей фреймов, `Archwing` и `K-Drive`. |

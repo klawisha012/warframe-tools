@@ -1,157 +1,164 @@
-# Warframe Tools — Navigation & Movement
+# Глоссарий понятий и алгоритмов `warframe-tools`
 
-Domain language for location sensing, 3D pathfinding, and Warframe movement automation.
+Единый словарь терминов, структур данных и алгоритмов кодовой базы `warframe-tools` с отметкой актуального статуса в чистой 3D-архитектуре (`warframe-tas`, `wf-dev`, `wf-replay`).
 
-## Mission timing
+**Обозначения статуса:**
+- **`[Используется]`** — активно работает в основном пайплайне живого бота и/или инструментов диагностики.
+- **`[Опционально]`** — присутствует в коде и включается конфигурацией (например, визуальный решатель взлома).
+- **`[Удалено]`** — полностью выведено из кодовой базы в рамках перехода на чистый 3D (`#75`).
 
-**Gameplay time** covers the interval from regaining control after landing to the start of the extraction cinematic in a successfully completed mission. It includes pursuit, interaction with the capture target, and travel to extraction.
+---
 
-## World Model
+## 1. Модель мира и геометрия (`wf_spatial`, `wf_mem`)
 
-**Tile**:
-A reusable room template instantiated at a specific world transform inside a procedural mission layout.
-_Avoid_: Level, room chunk, map piece
+### Static World Collision (Статическая коллизия мира, `Geometry`, `WFG2`) — `[Используется]`
+Неподвижная геометрия уровня PhysX (стены, потолки, полы, уступы, колонны, перила, оконные рамы; `Geometry` + BVH). Единственный источник 3D-истины для локального 3D-поиска пути (`plan_local_3d`), проверок пола и капсулой (`Capsule`), расчёта зазора до стен, 3D-аудита маршрута и баллистических проверок манёвров.
 
-**Navigation Mesh**:
-The game's static walkable floor triangulation defining valid standing surfaces and excluding out-of-bounds voids.
-_Avoid_: Nav, floor mesh, path grid
+### Dynamic Obstacle (Динамическое препятствие) — `[Используется]`
+Подвижный или меняющий состояние коллайдер PhysX рядом с игроком (двери, выдвижные укрытия, лифты, ящики, разрушаемые решётки), считываемый каждый кадр и передаваемый в локальное 3D-планирование, аудит и реплеи.
 
-**Static World Collision**:
-Immovable PhysX level geometry (walls, ceilings, ledges, pillars, railings, window frames) used for spatial clearance and parkour traversal.
-_Avoid_: GEOM, world mesh, static actors
+### Sight Geometry (Геометрия видимости) — `[Используется]`
+Подмножество статической геометрии PhysX (`GEOM`), перекрывающее линию взгляда (LOS). Используется **только** для проверок видимости целей в бою; в навигации и построении маршрутов не участвует.
 
-**Dynamic Obstacle**:
-A movable or state-changing PhysX collider near the player—such as doors, pop-up cover pillars, elevators, destructible grates, or crates—that can temporarily block a corridor or require vaulting or routing around.
-_Avoid_: Dynamic actor, moving prop
+### Visual Static Geometry (Декоративная статическая геометрия) — `[Опционально]`
+Декоративные не-триггерные статические меши PhysX вне `Static World Collision` и `Sight Geometry`. В навигации и бою не участвует; доступна как отдельный слой в `wf-replay` (отключена по умолчанию).
 
-**Sight Geometry**:
-The subset of static PhysX geometry that blocks line-of-sight checks for target visibility and aiming.
-_Avoid_: GEOM, view collision
+### HeightField (Карта высот) — `[Используется]`
+Поле высот рельефа PhysX для открытых локаций (Равнины Эйдолона, Долина Сфер, Камбионский Дрейф). Используется классификатором топологии (`WorldTopology::Landscape`) и `TerrainSkyRouter`; на закрытых миссиях отсутствует.
 
-**Visual Static Geometry**:
-Non-trigger static PhysX level geometry outside Static World Collision and Sight Geometry—such as decorative props and query-only covers—kept in a separate visual layer so level rendering matches the in-game room without affecting navigation or aiming.
-_Avoid_: Extra static, render mesh, decorative collision
+### WorldTopology (Топология мира: `Indoor` / `Landscape`) — `[Используется]`
+Классификация текущей миссии напрямую по `Geometry` (`detect_world_topology`) на закрытые коридорные локации (`Indoor`) или открытый ландшафт (`Landscape`), определяющая выбор между `HudWaypointLocal3D` и `TerrainSkyRouter`.
 
-**Wall Clearance**:
-Horizontal distance from a walkable position to the nearest lateral **Static World Collision** surface within standing body height, ignoring floors and ceilings while preserving 3D openings such as doorways, windows, and vents.
-_Avoid_: Clearance Field, SDF, voxel map, wall grid
+### Wall Clearance (Зазор до стен) — `[Используется]`
+Горизонтальное расстояние от позиции игрока до ближайшей боковой поверхности `Static World Collision` на высоте стоящего тела, рассчитываемое напрямую по 3D `Geometry` (используется в `AirField`, `plan_local_3d` и 3D-подсветке `Clipping <0.45m / <0.75m`).
 
-**PhysX Surface Graph**:
-A compact per-Tile 3D walkable surface and air-bridge graph extracted from Static World Collision within Navigation Mesh elevation and room bounds, cached on disk and built asynchronously for unseen Tiles.
-_Avoid_: Voxel navmesh, PhysX mesh, custom nav
+### Respawn Pit (Яма респавна) — `[Используется]`
+Зона падения за пределы карты, вызывающая затемнение и телепорт-сброс игрока. Детектируется по резкому сбросу координат и хранится **только в RAM на время текущего забега** (`session_pits`), передаваясь в `AirField`, `plan_local_3d` и 3D-валидацию приземления `EscapeSolver`.
 
-**Tile Portal**:
-A doorway or threshold connecting two adjacent Tiles whose elevation determines whether changing floors inside a multi-story Tile moves toward or away from the next room.
-_Avoid_: Room exit, tile doorway, transition node
+### 3D Spatial Sector (`sec_X_Z`) — `[Используется]`
+Детерминированная stateless-метка пространственного сектора по квантованной 32-метровой 3D-сетке (`sec_{floor(x/32)}_{floor(z/32)}`). Записывается в `tile_id` каждого `DecisionFrame` / `TraceSample` и используется `HotspotAnalyzer` для группировки `Stall Hotspot` по локации без тайл-хэширования и дискового кэша.
 
-**Respawn Pit**:
-An out-of-bounds drop volume that triggers Warframe's fade-to-black teleport reset, detected automatically from unexpected position jumps and persisted per Tile as an exclusion zone.
-_Avoid_: Kill volume, void hole, reset trap
+### Interactive Barrier (Интерактивный барьер) — `[Используется]`
+Препятствие на маршруте, устраняемое действием (разрушаемая решётка вентиляции `DestructibleGrate` или дверь/лифт с консолью `[X]`). Боевой модуль активно пробивает `DestructibleGrate` (`active_barrier`).
 
-## Traversal & Control
+### TilePlacement, Navigation Mesh (`Nav`, `WFN1`/`WFN2`), Clearance Field (`WFC1`), PhysX Surface Graph (`TileSurfaceGraph`), Tile Portal (`HpaPortal`), TabooMemory — `[Удалено]`
+Устаревшие 2D/тайловые структуры (`navmesh.rs`, `hpa.rs`, `indoor/mod.rs`, `taboo.rs`, `ClearanceField`, `WorldClearance`, `TileSurfaceGraph`, `TilePlacement`, `WFG1`) полностью удалены в `#75`.
 
-**Off-Mesh Link**:
-Any non-walking traversal connection between two walkable surfaces—including a **Parkour Link**, teleport, elevator, or **Interactive Barrier** passage—that cannot be shortcut by straight-line walking.
-_Avoid_: Special edge, jump connection, link hack
+---
 
-**Parkour Link**:
-A synthetic 3D **Off-Mesh Link** connecting a **Takeoff Point** to a landing surface via a ballistically verified Warframe maneuver chain (drop, Bullet Jump, Double Jump, Air Roll, or lateral-offset redirect) whose full flight trajectory clears **Static World Collision**.
-_Avoid_: Jump edge, drop link, shortcut, portal link
+## 2. Навигация и алгоритмы поиска пути (`wf_spatial`, `wf_autopilot`, `wf_mem`)
 
-**Takeoff Point**:
-A walkable **Navigation Mesh** position—typically stepped back into open overhead clearance away from overhangs—from which a **Parkour Link** launches along a verified parabolic maneuver to its landing surface.
-_Avoid_: Portal, launch box, jump trigger
+### Local 3D PhysX Router (`plan_local_3d`, `HudWaypointLocal3D`) — `[Используется]`
+Основной алгоритм локальной 3D-навигации для закрытых локаций (`WorldTopology::Indoor`) поверх чистого `Static World Collision`, `DynamicObstacle` и внутрисессионных `Respawn Pit`. Выполняет 3D A* по адаптивной сетке с проверкой стоячей/воздушной капсулы, поддержкой многоэтажных подъёмов и спусков и in-memory переиспользованием результата между тиками.
 
-**Ballistic Arc Check**:
-A full-flight 3D capsule sweep along a predicted maneuver parabola (evaluating a yaw-by-pitch fan) that verifies physical clearance against Static World Collision and Dynamic Obstacles, forward progress within the route corridor (`cross_track_m`), and walkable floor below the landing point before committing to a Bullet Jump or roll.
-_Avoid_: Corridor raycast, jump check
+### HUD Waypoint Pipeline (`HudDoorwayWaypoint`, `wf_mem::hud_waypoint`) — `[Используется]`
+Чтение целевых и дверных HUD-маркеров миссии (цель захвата, эвакуация, терминалы, дверные вейпоинты) из памяти игры и передача их в `TasPlanner::plan_step_hud_dt`.
 
-**Interactive Barrier**:
-A passable obstruction on the route cleared by an action rather than a detour—such as a destructible vent grate (`Hatch`) broken by melee or fire, or a locked door or elevator triggered by an `[X]` console.
-_Avoid_: Unblock target, breakable prop
+### AirField (Локальное 3D-поле следования по полилинии, `wf_autopilot::air_field`) — `[Используется]`
+Локальная 3D-оболочка над полилинией `Local 3D PhysX Router` (`Local3DPath`), вычисляющая остаточную дистанцию до цели (`cost-to-go`), касательное направление коридора, близость к `DynamicObstacle` и отсечение внутрисессионных `Respawn Pit`. Переиспользуется в RAM между тиками 20 Гц и перестраивается только при смещении игрока/цели, изменении динамических препятствий или таймауте устаревания.
 
-**Camera Arbiter**:
-The single controller owning mouse steering across navigation and combat aiming, applying angular smoothing, slew-rate limits, and blended handoff.
-_Avoid_: Mouse mover, turn controller
+### SkyRayField (Поле лучей открытого мира) — `[Используется]`
+Облегчённый аналог `AirField` для открытых локаций (`WorldTopology::Landscape`), заменяющий комнатную 3D-сетку на направленные лучи в открытом пространстве.
 
-**Movement Core**:
-The single pure decision engine governing path following, obstacle avoidance, parkour execution, and camera steering, shared identically between live gameplay and offline simulation.
-_Avoid_: Walk loop, tick logic, bot controller
+### TerrainSkyRouter & CaveTransitionDetector (`wf_spatial::landscape`) — `[Используется]`
+Маршрутизатор для открытых миров (полёт на Арчвинге / наземный трек поверх `HeightField` с обходом скал и глубоких водоёмов) и детектор входа в пещеры, автоматически спешивающий игрока и переключающий режим на подземный.
 
-**Maneuver Planner**:
-The two-stage selector inside Movement Core that filters candidate Warframe maneuvers against physical clearance and upcoming turns, then picks the highest route-progress rate (`Δs / Δt`) among feasible options.
-_Avoid_: Parkour ladder, action picker, maneuver scorer
+### Hierarchical Pathfinding (HPA*), MacroCorridor & MacroCorridorLock, Corridor-First Optimizer, Any-Angle Path (Funnel), Three-Tier Planner, Multi-Stop TSP Route, Parkour/Off-Mesh Links — `[Удалено]`
+Полностью удалены в рамках перехода на чистый 3D (`#75`).
 
-**Maneuver Commitment**:
-The explicit phase lock (`Grounded` → `Launching` → `Airborne` → `Recovery`) ensuring a chosen maneuver completes cleanly unless interrupted by a phase switch, unexpected Dynamic Obstacle, or combat aiming takeover.
-_Avoid_: Action lock, parkour cooldown, timer latch
+---
 
-**Locomotion Medium**:
-The physical movement domain currently governing the player—Ground, Air, Water (Sharkwing), 3D Flight, or Operator—which selects the dedicated planner responsible for generating and gating candidate maneuvers.
-_Avoid_: State bucket, movement mode switch, planner tab
+## 3. Движение, физика и управление (`wf_autopilot`, `wf_spatial::physics`)
 
-**Landing Slide**:
-A timed crouch-slide triggered before or upon touchdown after a high drop to cancel Warframe's heavy-landing stagger while preserving forward momentum and steering freedom.
-_Avoid_: Hard landing roll, drop crouch, fall cancel
+### Movement Core (`TasPlanner`) — `[Используется]`
+Единый чистый 3D-движок принятия решений (следование по маршруту, выбор паркура, уклонение от препятствий, управление камерой), одинаково работающий в живой игре и офлайн-тестах.
 
-## Route Lifecycle
+### PhysicsModel (Физическая модель Warframe) — `[Используется]`
+Детерминированный пошаговый симулятор кинематики варфрейма (бег, подкат, Bullet Jump, Double Jump, Air Roll, Aim Glide, Wall Hop, гравитация и сопротивление воздуха) с прямыми 3D-запросами пола к `Static World Collision`, используемый для предиктивных прогонов в `TasMpc`.
 
-**Static Route**:
-An immutable world-space route built once to a fixed destination (extraction, console, container, medallion) that never rebuilds on a timer and recomputes only on explicit invalidation events.
-_Avoid_: Cached path, locked route
+### Maneuver Planner & TasMpc (Предиктивный планировщик манёвров) — `[Используется]`
+Двухэтапный выбор действий (Model Predictive Control) на 20 Гц: генерирует кандидатов паркура и способностей, прогоняет их через `PhysicsModel` + 3D-свип капсулой (`Ballistic Arc Check`) и выбирает допустимый манёвр с максимальной скоростью продвижения по `AirField` (`Δs / Δt`).
 
-**Dynamic Route**:
-A route to a moving destination (capture target, live enemy) split into an immutable Committed Prefix ahead of the player and a lazily re-stitched Dynamic Tail.
-_Avoid_: Live path, 10 Hz route
+### Ballistic Arc Check (Баллистическая проверка дуги) — `[Используется]`
+3D-свип капсулы вдоль предсказанной траектории манёвра с проверкой клиренса против `Static World Collision` и `DynamicObstacle`, бокового отклонения и наличия 3D PhysX-пола под точкой приземления до фиксации Bullet Jump или переката.
 
-**Committed Prefix**:
-The frozen leading corridor of a Dynamic Route through the player's current and immediate next room that does not shift under the player's feet while the destination remains ahead.
-_Avoid_: Locked leg, sticky head
+### Maneuver Commitment (`CommitmentState`) — `[Используется]`
+Явная блокировка фазы манёвра (`Grounded` → `Launching` → `Airborne` → `Recovery`), гарантирующая чистое завершение начатого приёма на тиках 20 Гц, если его не прервали смена среды, внезапное препятствие или боевой захват камеры.
 
-**Dynamic Tail**:
-The trailing portion of a Dynamic Route that re-plans only when a moving destination drifts beyond a threshold or changes Tile, splicing onto an anchor waypoint ahead of the player.
-_Avoid_: Tail path, target suffix
+### Locomotion Medium & Medium Planners (`planners/{ground,air,operator,water_flight}`) — `[Используется]`
+Определение текущей физической среды персонажа (земля, воздух, вода/Шарквинг, 3D-полёт/Арчвинг, Оператор) и делегирование генерации допустимых манёвров профильному планировщику.
 
-**Corridor Integrity Guard**:
-The publication invariant verifying that every walking segment of a route passes 3D standing-capsule clearance against Static World Collision before the route is handed to Movement Core or drawn on the minimap.
-_Avoid_: Wall check, visibility filter
+### Landing Slide (Подкат при приземлении) — `[Используется]`
+Своевременный подкат перед/в момент касания земли после высокого падения для отмены тяжёлого приземления (stagger) с сохранением инерции.
 
-**Hierarchical Pathfinding (HPA*)**:
-Two-level macro routing over a **Tile** cluster graph connected by **Tile Portals**, producing a room-level corridor before local refinement.
-_Avoid_: Macro graph, room A*, cluster cache
+### Escape Maneuvers (`wf_autopilot::escape`) — `[Используется]`
+Аварийный выход из застреваний, козырьков и вертикальных ям (`EscapeSolver`, капсульный поиск свободного вектора) со встроенной 3D-валидацией приземления (проверка 3D PhysX-пола + защита от внутрисессионных `Respawn Pit` + исключения для лифтов и эвакуации).
 
-**Any-Angle Path (Lazy Theta*)**:
-A continuous-heading surface route whose segments connect non-adjacent walkable points whenever line-of-sight clearance holds, stopping at **Off-Mesh Link** boundaries.
-_Avoid_: Smoothed A*, string-pulled path, raw theta
+### Capability Model & Frame Abilities (`capabilities`, `abilities`) — `[Используется]`
+Модель доступных возможностей (`CapabilitySnapshot`), параметров билда способностей (`AbilityBuildParams`: Titania, Gauss, Volt, Wukong, Nova и др.), управления транспортом и наблюдателя рассинхрона (`DesyncObserver`).
 
-**Flow Field**:
-A local 3D steering and cost-to-go vector field over a **Tile** or bounded neighborhood combining navigation distance with **Wall Clearance** repulsion for constant-time direction queries.
-_Avoid_: Potential field, heat map, steering grid
+### Camera Arbiter & S-Curve Steering (`TasArbiter`, `SCurveArbiter`) — `[Используется]`
+Единый владелец управления мышью между навигацией и боевым прицеливанием. Применяет S-кривые с ограничением угловой скорости и ускорения (`cam_accel`), а также плавную передачу управления.
 
-## Combat & Loadout
+---
 
-**Weapon Slot**:
-One of the Warframe's three discrete weapon slots read from game state—Primary, Secondary, or Melee—determining which weapon profile and input action apply.
-_Avoid_: Gun type, hand slot, equip index
+## 4. Бой, директор миссий и компьютерное зрение (`wf_autopilot`, `warframe-tas`)
 
-**Loadout Policy**:
-The user-configured set of allowed Weapon Slots and weapon presets governing which weapons the bot may fire, auto-swap to, or melee with in combat, with an emergency fallback when all allowed firearms are completely out of ammo and an explicit carve-out for breaking Interactive Barriers (`DestructibleGrate`) on the route.
-_Avoid_: Weapon filter, slot lock, gear config
+### MissionDirector (`wf_autopilot::director`) — `[Используется]`
+Универсальный конечный автомат управления миссией (перемещение, захват, бой, взаимодействие, взлом, переноска предметов `CarryItemKind`, эвакуация, голосование endless-ротаций и цикл баунти в хабах).
 
-## Replay & Diagnostics
+### Combat System (`tas_combat`, `WeaponSlot`, `LoadoutPolicy`) — `[Используется]`
+Выбор целей, учёт трёх слотов оружия (`Primary`, `Secondary`, `Melee`), политика разрешённого снаряжения с аварийным переключением при пустом боезапасе и исключением для разрушения `DestructibleGrate`.
 
-**Run Replay**:
-A self-contained archive of a single autonomous bot run combining level geometry, route history, and the sequence of **Decision Frames** for frame-by-frame inspection and offline comparison.
-_Avoid_: Recording, trace dump, log
+### UI Vision & OCR Launcher (`apps/warframe-tas/src/ui_vision.rs`) — `[Используется]`
+Модуль компьютерного зрения:
+- **Универсальный запуск миссий (`POST /mission/launch_vision`)** — `[Используется]`: распознавание интерфейса звёздной карты через встроенный `Windows.Media.Ocr` (`en-US` + `ru-RU`) без захардкоженных координат.
+- **Детектор голосования endless-миссий** — `[Используется]`: распознавание кнопок продолжения/выхода на 16:9 и 21:9.
+- **Решатели взлома Grineer / Corpus (`minigames.rs`)** — `[Опционально]`: по умолчанию активен режим `HackMode::CipherOnly` (мгновенный дешифратор); визуальные решатели (`solve_grineer_step`, `solve_corpus_board`) работают при переключении `hack_mode` в `Visual` или `Auto`.
 
-**Decision Frame**:
-A single **Movement Core** tick record capturing player state, chosen action, **Maneuver Planner** candidate evaluations and rejection reasons, **Camera Arbiter** ownership, combat or **Interactive Barrier** context, and the active route version.
-_Avoid_: Tick log, trace sample, snapshot
+---
 
-**Stall Hotspot**:
-A continuous non-kneeling, non-cutscene interval during a run where the player makes negligible forward progress, attributed to a specific **Tile** and dominant cause.
-_Avoid_: Stuck window, slow spot, time hole
+## 5. Рантайм и архитектура исполнения (`warframe-tas`, `wf_mem`, `wf_proto`)
 
-**Attach Gap**:
-A temporary loss of game-process snapshot continuity during a **Run Replay** that recovers within the same mission without splitting the run into separate archives.
-_Avoid_: Detach split, frame drop, reconnect pause
+### Memory Reader & Signature Scanner (`wf_mem::reader`, `offsets.rs`, `tools/dumper`) — `[Используется]`
+Изолированный read-only адаптер `ReadProcessMemory` для чтения состояния игрока, витальных показателей (`PlayerVitals`), оружия (`WeaponState`), способностей (`CapabilitySnapshot`), сущностей, маркеров, `HUD Waypoint Pipeline`, `Static World Collision`, `Sight Geometry`, `Visual Static Geometry`, `HeightField` и `DynamicObstacle`; офсеты обновляются скриптами `tools/dumper`.
+
+### ArcSlot (`runtime/arc_slot.rs`) — `[Используется]`
+Lock-free/атомарный обмен снимками мира между потоками без глубокого копирования (`ArcSlot`). (`EyeFillInterpolator` — `[Удалено]`.)
+
+### EE.log Parser (`runtime/eelog.rs`) — `[Используется]`
+Потоковый парсер игрового лога `EE.log` для определения момента передачи управления игроку, начала/конца миссии, ротаций endless и стадий баунти.
+
+### Focus Guard (`tas/engine.rs`) — `[Используется]`
+Защитный механизм, мгновенно отпускающий все зажатые клавиши и кнопки мыши в пределах одного тика при потере фокуса окна Warframe (`focus_lost`).
+
+### Dev HTTP API (`tas/dev_api.rs`, `wf_proto`, `wf-dev`) — `[Используется]`
+Локальный HTTP-сервер управления headless-демоном `warframe-tas` (телеметрия `/state` и `/world`, прямой 3D-аудит `/route?audit=1`, горячая настройка `/tune`, запуск миссий, бенчмарки, `trace`, `raycast`, hot-reload).
+
+### AsyncTileCache (`wf_mem::cache`, `runtime/tile_cache.rs`, `~/.warframe-tools/tiles`) — `[Удалено]`
+Асинхронный дисковый и RAM-кэш тайлов полностью удалён в `#75`.
+
+---
+
+## 6. Реплеи и диагностика (`wf_replay`, `wf-replay`, `wf-dev`)
+
+### Gameplay Time (Игровое время) — `[Используется]`
+Интервал от получения управления после высадки до начала кат-сцены эвакуации в успешно завершённой миссии.
+
+### Run Replay (`WFR1` / `WFS3`, `AsyncReplayWriter`) — `[Используется]`
+Самодостаточный чистый 3D-архив одного автономного прогона: бинарный снимок 3D PhysX-геометрии `SceneDump` формата **`WFS3`** (без `NavSnap` и без legacy `WFS1`/`WFS2`/`.wfscene`), история маршрутов и поток `DecisionFrame` (`WFR1`), записываемые асинхронно без задержек основного цикла.
+
+### Decision Frame (Кадр решения) — `[Используется]`
+Запись одного тика `Movement Core`: позиция и скорость игрока, 3D-сектор `sec_X_Z`, выбранный манёвр, кандидаты `Maneuver Planner` и причины отказов, дуги проверок (`arc_probes`), владелец `Camera Arbiter`, `DynamicObstacle` и активная версия маршрута.
+
+### Stall Hotspot (Очаг застревания) — `[Используется]`
+Непрерывный интервал прогона (вне кат-сцен и преклонения), где игрок почти не продвигается вперёд; группируется по 3D-сектору `sec_X_Z` и доминирующей причине отказа.
+
+### Attach Gap (Разрыв подключения) — `[Используется]`
+Временная потеря непрерывности снимков процесса игры во время записи `Run Replay`, восстанавливаемая в рамках той же миссии без дробления архива.
+
+### `wf-replay` (3D-просмотрщик прогонов) — `[Используется]`
+Нативное приложение (`eframe` + OpenGL) для покадрового разбора `Run Replay` (`WFR1`/`WFS3`): 3D-вьюпорт (камеры `За ботом`, `Свободная`, `От 1-го лица`) с GPU-буферами в памяти, 3D-подсветка `Clipping (<0.45m / <0.75m)`, 3D click-to-inspect коллайдеров, инспектор кадра и таймлайн событий.
+
+### 2D Map Renderer (`wf_replay::map_render`, `wf-replay::replay_2d`, `/map`, `WFS1`/`WFS2`/`.wfscene`) — `[Удалено]`
+Генератор 2D PNG-карт, 2D-панель просмотрщика и legacy-загрузчики старых сцен полностью удалены в `#75`.

@@ -54,13 +54,13 @@ const CALIB_SETTLE_MS: u64 = 48;
 const LIVE_MIN_PX_PER_RAD: f32 = 280.0;
 const LIVE_MAX_PX_PER_RAD: f32 = 600.0;
 /// Critically-damped / S-curve camera limits (`<= 75 rad/s²`, proven ringing-free under 25–40 ms transport lag).
-const IDLE_MAX_VEL_YAW: f32 = 10.5;
-const IDLE_MAX_VEL_PITCH: f32 = 6.0;
-const IDLE_MAX_ACCEL: f32 = 58.0;
-const IMPULSE_MAX_VEL: f32 = 12.5;
-const IMPULSE_MAX_ACCEL: f32 = 64.0;
-const COMBAT_TRACK_MAX_VEL: f32 = 14.0;
-const COMBAT_TRACK_MAX_ACCEL: f32 = 70.0;
+const IDLE_MAX_VEL_YAW: f32 = 5.5;
+const IDLE_MAX_VEL_PITCH: f32 = 4.5;
+const IDLE_MAX_ACCEL: f32 = 45.0;
+const IMPULSE_MAX_VEL: f32 = 7.0;
+const IMPULSE_MAX_ACCEL: f32 = 52.0;
+const COMBAT_TRACK_MAX_VEL: f32 = 8.0;
+const COMBAT_TRACK_MAX_ACCEL: f32 = 58.0;
 /// Minimum pause (ms) between consecutive Free-Frame combat flick cycles to stop camera chatter.
 const COMBAT_REFLICK_COOLDOWN_MS: u64 = 200;
 /// Semi-auto fire pulse timing (ms) for sustained mission-target engagement (`CaptureTarget` / `Grate`).
@@ -705,8 +705,15 @@ impl TasInputArbiter {
                 (frame, ui)
             }
             wf_proto::CursorMode::Relative3DCamera => {
-                let ui = self.scurve.step_cursor_mode(cursor_mode, 0.0, 0.0, dt);
+                self.scurve.leave_ui_cursor_if_active();
                 let frame = self.step(inp);
+                let ui = CursorModeStepOutput {
+                    mode: cursor_mode,
+                    camera: SCurveStepOutput::default(),
+                    ui_norm_pos: None,
+                    ui_click_left: false,
+                    ui_click_right: false,
+                };
                 (frame, ui)
             }
         }
@@ -1280,7 +1287,20 @@ impl TasInputArbiter {
     }
 
     fn steer_idle_move(&mut self, frame: &mut TasInputFrame, b: CameraBasis, raw_move_dir: [f32; 3], now_ms: u64, matrix_seq: u64) {
-        let Some(dir) = calm_move_dir(raw_move_dir) else { return };
+        let Some(dir) = calm_move_dir(raw_move_dir) else {
+            let (vy, vp) = self.scurve.omega();
+            if vy.hypot(vp) > 0.05 {
+                let dt = self
+                    .last_slew_ms
+                    .map_or(0.016, |prev| (now_ms.saturating_sub(prev) as f32 / 1000.0).clamp(0.004, 0.045));
+                self.last_slew_ms = Some(now_ms);
+                self.scurve.set_px_per_rad(self.calibrator.px_per_rad_x, self.calibrator.px_per_rad_y);
+                self.scurve.set_limits(IDLE_MAX_VEL_YAW, IDLE_MAX_ACCEL, MOVE_IDLE_DEADZONE_RAD);
+                let out = self.scurve.step_error(0.0, 0.0, dt);
+                self.record_mouse_delta(frame, out.mouse_dx, out.mouse_dy, b, now_ms, matrix_seq);
+            }
+            return;
+        };
         self.steer_slew(
             frame,
             b,

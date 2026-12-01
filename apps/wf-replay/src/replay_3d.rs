@@ -1,27 +1,39 @@
 //! 3D OpenGL-вьюпорт (`eframe::glow` + `egui_glow::CallbackFn`) для автономного просмотрщика `wf-replay`.
-//! Отрисовывает Static World Collision, Navigation Mesh, 3D-маршрут с баллистическими Parkour Links,
-//! капсулу игрока, Dynamic Obstacles, Interactive Barriers, Ballistic Arc Check и Counterfactual Rollout.
-#![allow(dead_code)]
+//! Отрисовывает Static World Collision, 3D-маршрут с баллистическими Parkour Links,
+//! капсулу игрока, Dynamic Obstacles, Interactive Barriers и Ballistic Arc Check.
 
 use crate::geometry::DynamicObstacleKind;
 use crate::replay::{
-    dynamic_obstacles_fingerprint, nearest_point_on_route, ArcProbe, 
-    DecisionFrame, InspectedShape, LayerVisibility, ReplaySession, RouteSnapshot, SharedLayers,
+    dynamic_obstacles_fingerprint, nearest_point_on_route, ArcProbe, DecisionFrame, InspectedShape,
+    LayerVisibility, ReplaySession, RouteSnapshot, SharedLayers,
 };
-use crate::replay_2d::deviation_color;
 use crate::scene::SceneDump;
-use wf_spatial::telemetry::{InteractiveBarrier, InteractiveBarrierKind};
 use eframe::egui::{self, Align2, Color32, FontId, Key, PointerButton, Pos2, Rect, Sense, Stroke, StrokeKind, Vec2};
 use eframe::glow::{self, HasContext};
 use std::sync::{Arc, Mutex};
 use wf_spatial::level_render::{
     analyze_path_clearance, pick_shape_3d_filtered, ClearanceClass, LayerKind, LevelGeometry,
 };
-use wf_spatial::off_mesh::{sample_ballistic_arc, BallisticPlan};
-use wf_spatial::physics::PhysicsModel;
 use wf_spatial::physx::Geometry;
+use wf_spatial::telemetry::{InteractiveBarrier, InteractiveBarrierKind};
+
+/// Цвет индикатора отклонения от маршрута (зелёный < 1.5 м, жёлтый 1.5–4 м, красный > 4 м).
+pub fn deviation_color(dist_m: f32) -> Color32 {
+    if dist_m < 1.5 {
+        Color32::from_rgb(72, 220, 138)
+    } else if dist_m < 4.0 {
+        Color32::from_rgb(248, 192, 68)
+    } else {
+        Color32::from_rgb(245, 92, 84)
+    }
+}
 
 const VERT_STRIDE_FLOATS: usize = 7; // [x, y, z, r, g, b, a]
+const DEFAULT_FOV_DEG: f32 = 75.0;
+const DEFAULT_FOLLOW_DIST: f32 = 6.5;
+const DEFAULT_FOLLOW_PITCH: f32 = 0.35;
+const CAMERA_WALL_MARGIN: f32 = 0.35;
+const CAMERA_WHISKER_RADIUS: f32 = 0.22;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CollisionDisplay {
@@ -40,6 +52,8 @@ pub enum CameraMode {
 pub struct Viewport3DState {
     pub camera_mode: CameraMode,
     pub collision: CollisionDisplay,
+    pub fov_deg: f32,
+    pub camera_collision: bool,
     pub free_pos: [f32; 3],
     pub free_yaw: f32,
     pub free_pitch: f32,
@@ -50,6 +64,7 @@ pub struct Viewport3DState {
     pub ceiling_cut: bool,
     pub ceiling_cut_height: f32,
     pub inspected: Option<InspectedShape>,
+    follow_current_dist: Option<f32>,
     free_initialized: bool,
     cached_world_key: (usize, u32),
     cached_level: LevelGeometry,
@@ -57,10 +72,6 @@ pub struct Viewport3DState {
     cached_buf_key: (LayerVisibility, Option<i32>),
     cached_col_tris: Vec<f32>,
     cached_col_wire: Vec<f32>,
-    cached_nav_tris: Vec<f32>,
-    cached_nav_wire: Vec<f32>,
-    cached_ballistic_links: Vec<([f32; 3], [f32; 3], BallisticPlan)>,
-    cached_off_mesh: Vec<([f32; 3], [f32; 3], bool)>,
     cached_route_clearance: (usize, u32, u32, u64, Vec<ClearanceClass>),
     cached_trail_clearance: (usize, u32, usize, u64, Vec<ClearanceClass>),
     last_frame: Option<DecisionFrame>,
@@ -69,30 +80,30 @@ pub struct Viewport3DState {
 
 impl Default for Viewport3DState {
     fn default() -> Self {
+        let layer_vis = LayerVisibility::default();
         Self {
             camera_mode: CameraMode::Follow,
             collision: CollisionDisplay::Shaded,
+            fov_deg: DEFAULT_FOV_DEG,
+            camera_collision: true,
             free_pos: [0.0, 4.0, -8.0],
             free_yaw: 0.0,
             free_pitch: -0.35,
-            follow_dist: 9.0,
+            follow_dist: DEFAULT_FOLLOW_DIST,
             follow_yaw_offset: 0.0,
-            follow_pitch: 0.42,
-            layer_vis: LayerVisibility::default(),
+            follow_pitch: DEFAULT_FOLLOW_PITCH,
+            layer_vis,
             ceiling_cut: false,
             ceiling_cut_height: 4.5,
             inspected: None,
+            follow_current_dist: None,
             free_initialized: false,
             cached_world_key: (0, u32::MAX),
             cached_level: LevelGeometry::default(),
             cached_collision_geom: None,
-            cached_buf_key: (LayerVisibility::default(), Some(i32::MIN)),
+            cached_buf_key: (layer_vis, Some(i32::MIN)),
             cached_col_tris: Vec::new(),
             cached_col_wire: Vec::new(),
-            cached_nav_tris: Vec::new(),
-            cached_nav_wire: Vec::new(),
-            cached_ballistic_links: Vec::new(),
-            cached_off_mesh: Vec::new(),
             cached_route_clearance: (0, u32::MAX, u32::MAX, 0, Vec::new()),
             cached_trail_clearance: (0, u32::MAX, 0, 0, Vec::new()),
             last_frame: None,
@@ -102,15 +113,50 @@ impl Default for Viewport3DState {
 }
 
 impl Viewport3DState {
+    pub fn reset_for_new_replay(&mut self) {
+        self.inspected = None;
+        self.follow_current_dist = None;
+        self.free_initialized = false;
+    }
+
+    pub fn set_camera_mode(&mut self, mode: CameraMode, frame: Option<&DecisionFrame>) {
+        if mode == CameraMode::FreeFly && !self.free_initialized {
+            if let Some(frame) = frame {
+                let (eye, _) = compute_camera_vp(self, frame, 1.0);
+                self.free_pos = eye;
+                self.free_yaw = frame.yaw + self.follow_yaw_offset;
+                self.free_pitch = -self.follow_pitch.clamp(-1.4, 1.4);
+                self.free_initialized = true;
+            }
+        }
+        self.camera_mode = mode;
+    }
+
+    pub fn reset_camera(&mut self, frame: &DecisionFrame) {
+        match self.camera_mode {
+            CameraMode::Follow => {
+                self.follow_yaw_offset = 0.0;
+                self.follow_pitch = DEFAULT_FOLLOW_PITCH;
+                self.follow_dist = DEFAULT_FOLLOW_DIST;
+                self.follow_current_dist = None;
+            }
+            CameraMode::FreeFly => {
+                self.camera_mode = CameraMode::Follow;
+                let (eye, _) = compute_camera_vp(self, frame, 1.0);
+                self.camera_mode = CameraMode::FreeFly;
+                self.free_pos = eye;
+                self.free_yaw = frame.yaw + self.follow_yaw_offset;
+                self.free_pitch = -self.follow_pitch.clamp(-1.4, 1.4);
+                self.free_initialized = true;
+            }
+            CameraMode::FirstPerson => {}
+        }
+    }
     fn ensure_world_cache(&mut self, world: Option<&SceneDump>, world_version: u32, player_y: f32) {
         let key = (world.map_or(0, |w| w as *const SceneDump as usize), world_version);
         let world_changed = self.cached_world_key != key;
         if world_changed {
             self.cached_world_key = key;
-            self.cached_nav_tris.clear();
-            self.cached_nav_wire.clear();
-            self.cached_ballistic_links.clear();
-            self.cached_off_mesh.clear();
             self.cached_collision_geom = None;
             self.inspected = None;
 
@@ -119,25 +165,12 @@ impl Viewport3DState {
                     world.collision.as_ref(),
                     world.view.as_ref(),
                     world.visual.as_ref(),
-                    Some(&world.nav),
                     &world.dynamic_obstacles,
                 );
                 self.cached_collision_geom = world
                     .collision
                     .as_ref()
                     .map(|g| Geometry::from_snap_simulation(g.clone()));
-                build_navmesh_buffers(
-                    &self.cached_level,
-                    &mut self.cached_nav_tris,
-                    &mut self.cached_nav_wire,
-                );
-                self.cached_ballistic_links = world.nav.ballistic_links();
-                let raw_off_mesh = world.nav.off_mesh_links();
-                self.cached_off_mesh = if self.cached_ballistic_links.is_empty() {
-                    raw_off_mesh
-                } else {
-                    raw_off_mesh.into_iter().filter(|l| l.2).collect()
-                };
             } else {
                 self.cached_level = LevelGeometry::default();
             }
@@ -162,13 +195,14 @@ impl Viewport3DState {
 
     /// Unprojects `screen_pos` inside `rect` using the current 3D camera (`compute_camera_vp`)
     /// and picks the closest shape in the cached `LevelGeometry`.
+    #[cfg(test)]
     pub fn pick_at_screen_pos(&self, screen_pos: Pos2, rect: Rect) -> Option<InspectedShape> {
         let default_frame = DecisionFrame::default();
         let frame = self.last_frame.as_ref().unwrap_or(&default_frame);
         self.pick_at_screen_pos_with_frame(screen_pos, rect, frame)
     }
 
-    /// Variant of [`Self::pick_at_screen_pos`] taking an explicit `DecisionFrame`.
+    /// Variant of `pick_at_screen_pos` taking an explicit `DecisionFrame`.
     pub fn pick_at_screen_pos_with_frame(
         &self,
         screen_pos: Pos2,
@@ -388,6 +422,98 @@ fn frame_eye(frame: &DecisionFrame) -> [f32; 3] {
     }
 }
 
+/// Spring-arm raycast with 4 near-plane corner whiskers so the follow camera never clips into walls.
+fn resolve_follow_distance(
+    geom: &Geometry,
+    target: [f32; 3],
+    desired_eye: [f32; 3],
+    desired_dist: f32,
+) -> f32 {
+    let dir = norm3(sub3(desired_eye, target));
+    let mut right = cross3(dir, [0.0, 1.0, 0.0]);
+    if dot3(right, right) < 1e-6 {
+        right = cross3(dir, [1.0, 0.0, 0.0]);
+    }
+    let right = norm3(right);
+    let up = cross3(right, dir);
+
+    let offsets = [
+        [0.0, 0.0, 0.0],
+        scale3(right, CAMERA_WHISKER_RADIUS),
+        scale3(right, -CAMERA_WHISKER_RADIUS),
+        scale3(up, CAMERA_WHISKER_RADIUS),
+        scale3(up, -CAMERA_WHISKER_RADIUS),
+    ];
+
+    let mut min_t = 1.0_f32;
+    for off in offsets {
+        if let Some(t) = geom.raycast(target, add3(desired_eye, off)) {
+            if t < min_t {
+                min_t = t;
+            }
+        }
+    }
+    if min_t < 1.0 {
+        let hit_dist = min_t * desired_dist;
+        // Keep strictly in front of close walls and outside the 0.15m near plane.
+        (hit_dist - CAMERA_WALL_MARGIN)
+            .max(hit_dist * 0.6)
+            .max(0.20)
+            .min(desired_dist)
+    } else {
+        desired_dist
+    }
+}
+
+/// Moves a FreeFly camera while preventing it from clipping into walls (with wall sliding).
+fn move_free_camera(geom: Option<&Geometry>, pos: [f32; 3], step: [f32; 3]) -> [f32; 3] {
+    let Some(geom) = geom else {
+        return add3(pos, step);
+    };
+    let step_len = dot3(step, step).sqrt();
+    if step_len < 1e-6 {
+        return pos;
+    }
+    let dir = scale3(step, 1.0 / step_len);
+    let probe_len = step_len + CAMERA_WALL_MARGIN;
+    let probe_end = add3(pos, scale3(dir, probe_len));
+    if let Some((t, normal)) = geom.raycast_normal(pos, probe_end) {
+        let allowed = (t * probe_len - CAMERA_WALL_MARGIN).max(0.0).min(step_len);
+        let p1 = add3(pos, scale3(dir, allowed));
+        let rem = sub3(step, scale3(dir, allowed));
+        let vn = dot3(rem, normal);
+        let slide = if vn < 0.0 {
+            sub3(rem, scale3(normal, vn))
+        } else {
+            rem
+        };
+        let slide_len = dot3(slide, slide).sqrt();
+        if slide_len > 1e-5 {
+            let sdir = scale3(slide, 1.0 / slide_len);
+            let s_probe_len = slide_len + CAMERA_WALL_MARGIN;
+            if let Some(st) = geom.raycast(p1, add3(p1, scale3(sdir, s_probe_len))) {
+                let s_allowed = (st * s_probe_len - CAMERA_WALL_MARGIN)
+                    .max(0.0)
+                    .min(slide_len);
+                return add3(p1, scale3(sdir, s_allowed));
+            }
+            return add3(p1, slide);
+        }
+        return p1;
+    }
+    add3(pos, step)
+}
+
+fn desired_follow_geometry(state: &Viewport3DState, frame: &DecisionFrame) -> ([f32; 3], [f32; 3], f32) {
+    let target = [frame.player[0], frame.player[1] + 1.3, frame.player[2]];
+    let yaw = frame.yaw + state.follow_yaw_offset;
+    let pitch = state.follow_pitch.clamp(-1.45, 1.45);
+    let dist = state.follow_dist.clamp(1.5, 60.0);
+    let cp = pitch.cos();
+    let dir = [-yaw.sin() * cp, pitch.sin(), -yaw.cos() * cp];
+    (target, dir, dist)
+}
+
 /// Computes `(camera_eye, view_projection_mat4)` for the active `CameraMode`.
 pub fn compute_camera_vp(
     state: &Viewport3DState,
@@ -396,17 +522,22 @@ pub fn compute_camera_vp(
 ) -> ([f32; 3], [f32; 16]) {
     let (eye, target) = match state.camera_mode {
         CameraMode::Follow => {
-            let target = [frame.player[0], frame.player[1] + 1.3, frame.player[2]];
-            let yaw = frame.yaw + state.follow_yaw_offset;
-            let pitch = state.follow_pitch.clamp(-1.45, 1.45);
-            let dist = state.follow_dist.clamp(2.0, 60.0);
-            let cp = pitch.cos();
-            let eye = [
-                target[0] - yaw.sin() * cp * dist,
-                target[1] + pitch.sin() * dist,
-                target[2] - yaw.cos() * cp * dist,
-            ];
-            (eye, target)
+            let (target, dir, desired_dist) = desired_follow_geometry(state, frame);
+            let desired_eye = add3(target, scale3(dir, desired_dist));
+            let clamped_dist = if state.camera_collision && !state.ceiling_cut {
+                state
+                    .cached_collision_geom
+                    .as_ref()
+                    .map_or(desired_dist, |g| {
+                        resolve_follow_distance(g, target, desired_eye, desired_dist)
+                    })
+            } else {
+                desired_dist
+            };
+            let dist = state
+                .follow_current_dist
+                .map_or(clamped_dist, |cur| cur.min(clamped_dist));
+            (add3(target, scale3(dir, dist)), target)
         }
         CameraMode::FreeFly => {
             let eye = state.free_pos;
@@ -419,7 +550,8 @@ pub fn compute_camera_vp(
             (eye, add3(eye, fwd))
         }
     };
-    let proj = perspective_mat4(60.0_f32.to_radians(), aspect, 0.15, 600.0);
+    let fov = state.fov_deg.clamp(45.0, 110.0).to_radians();
+    let proj = perspective_mat4(fov, aspect, 0.15, 600.0);
     let view = look_at_mat4(eye, target, [0.0, 1.0, 0.0]);
     (eye, mul_mat4(proj, view))
 }
@@ -448,10 +580,7 @@ fn push_tri(out: &mut Vec<f32>, a: [f32; 3], b: [f32; 3], c: [f32; 3], col: [f32
 
 #[inline]
 fn static_layer_visible(layer: LayerKind, vis: LayerVisibility) -> bool {
-    !matches!(
-        layer,
-        LayerKind::NavMesh | LayerKind::DynamicObstacle | LayerKind::ClearanceField
-    ) && vis.is_visible(layer)
+    layer != LayerKind::DynamicObstacle && vis.is_visible(layer)
 }
 
 #[inline]
@@ -482,8 +611,6 @@ fn layer_edge_color(layer: LayerKind) -> [f32; 4] {
         LayerKind::VisualStatic => [0.54, 0.58, 0.66, 0.58],
         LayerKind::HeightField => [0.56, 0.76, 0.48, 0.58],
         LayerKind::DynamicObstacle => [1.0, 0.65, 0.15, 0.92],
-        LayerKind::NavMesh => [0.35, 0.80, 0.96, 0.72],
-        LayerKind::ClearanceField => [0.85, 0.35, 0.35, 0.75],
     }
 }
 
@@ -531,7 +658,7 @@ pub fn build_level_buffers(
                 LayerKind::SightGeometry => ([0.24, 0.46, 0.52], 0.90),
                 LayerKind::VisualStatic => ([0.36, 0.36, 0.42], 0.90),
                 LayerKind::HeightField => ([0.36, 0.48, 0.34], 0.94),
-                _ => ([0.44, 0.47, 0.54], 0.92),
+                LayerKind::DynamicObstacle => ([0.44, 0.47, 0.54], 0.92),
             }
         };
         let col = [base[0] * shade, base[1] * shade, base[2] * shade, alpha];
@@ -548,54 +675,6 @@ pub fn build_level_buffers(
             }
         }
         push_line(edges_out, e.a, e.b, layer_edge_color(e.layer));
-    }
-}
-
-pub fn build_collision_buffers(
-    tris: &[[[f32; 3]; 3]],
-    shaded_out: &mut Vec<f32>,
-    wire_out: &mut Vec<f32>,
-) {
-    let key_light = norm3([0.42, 0.82, 0.38]);
-    let rim_light = norm3([-0.55, 0.35, -0.75]);
-    shaded_out.reserve(tris.len() * 3 * VERT_STRIDE_FLOATS);
-    wire_out.reserve(tris.len() * 6 * VERT_STRIDE_FLOATS);
-    let wire_col = [0.48, 0.58, 0.72, 0.50];
-    for t in tris {
-        let n = norm3(cross3(sub3(t[1], t[0]), sub3(t[2], t[0])));
-        let ndl = dot3(n, key_light).abs();
-        let rim = dot3(n, rim_light).abs();
-        let up = n[1].abs();
-        // Разделяем тон горизонтальных поверхностей (пол/потолок) и вертикальных стен.
-        let shade = (0.28 + 0.56 * ndl + 0.16 * rim).min(1.0);
-        let base = if up > 0.65 {
-            [0.34, 0.40, 0.48]
-        } else {
-            [0.44, 0.47, 0.54]
-        };
-        let col = [base[0] * shade, base[1] * shade, base[2] * shade, 0.94];
-        push_tri(shaded_out, t[0], t[1], t[2], col);
-        push_line(wire_out, t[0], t[1], wire_col);
-        push_line(wire_out, t[1], t[2], wire_col);
-        push_line(wire_out, t[2], t[0], wire_col);
-    }
-}
-
-pub fn build_navmesh_buffers(
-    level: &LevelGeometry,
-    tris_out: &mut Vec<f32>,
-    wire_out: &mut Vec<f32>,
-) {
-    tris_out.reserve(level.nav_tris.len() * 3 * VERT_STRIDE_FLOATS);
-    wire_out.reserve(level.nav_contours.len() * 2 * VERT_STRIDE_FLOATS);
-    let lift = |p: [f32; 3]| [p[0], p[1] + 0.03, p[2]];
-    let fill = [0.16, 0.46, 0.64, 0.28];
-    let edge = [0.35, 0.84, 0.98, 0.78];
-    for t in &level.nav_tris {
-        push_tri(tris_out, lift(t[0]), lift(t[1]), lift(t[2]), fill);
-    }
-    for c in &level.nav_contours {
-        push_line(wire_out, lift(c.a), lift(c.b), edge);
     }
 }
 
@@ -690,14 +769,6 @@ fn clearance_override_color(cls: Option<ClearanceClass>) -> Option<[f32; 4]> {
     }
 }
 
-pub fn append_route_geometry(
-    tris: &mut Vec<f32>,
-    lines: &mut Vec<f32>,
-    route: Option<&RouteSnapshot>,
-) {
-    append_route_geometry_with_clearance(tris, lines, route, None);
-}
-
 pub fn append_route_geometry_with_clearance(
     tris: &mut Vec<f32>,
     lines: &mut Vec<f32>,
@@ -768,77 +839,6 @@ fn append_octahedron(
         push_line(lines, bot, a, col);
         push_line(lines, a, b, col);
     }
-}
-
-/// Рисует валидированные баллистические траектории Parkour Links (`Takeoff Point -> landing`).
-pub fn append_ballistic_links(
-    lines: &mut Vec<f32>,
-    links: &[([f32; 3], [f32; 3], BallisticPlan)],
-    ceiling_cut_y: Option<f32>,
-) {
-    let jump_col = [0.22, 0.88, 0.98, 0.90];
-    let phys = PhysicsModel::default();
-    for &(from, to, plan) in links {
-        if let Some(max_y) = ceiling_cut_y {
-            if from[1].min(to[1]) > max_y {
-                continue;
-            }
-        }
-        let pts = sample_ballistic_arc(from, to, plan, &phys);
-        for seg in pts.windows(2) {
-            push_line(lines, seg[0], seg[1], jump_col);
-        }
-    }
-}
-
-/// Рисует Off-Mesh Links (паркур-связи параболическими дугами, телепорты прямыми лучами).
-pub fn append_off_mesh_links(
-    lines: &mut Vec<f32>,
-    links: &[([f32; 3], [f32; 3], bool)],
-    ceiling_cut_y: Option<f32>,
-) {
-    let jump_col = [0.22, 0.88, 0.98, 0.85];
-    let tele_col = [0.85, 0.38, 1.0, 0.90];
-    for &(from, to, is_tele) in links {
-        if let Some(max_y) = ceiling_cut_y {
-            if from[1].min(to[1]) > max_y {
-                continue;
-            }
-        }
-        let a = [from[0], from[1] + 0.18, from[2]];
-        let b = [to[0], to[1] + 0.18, to[2]];
-        if is_tele {
-            push_line(lines, a, b, tele_col);
-            append_cross(lines, a, 0.28, tele_col);
-            append_cross(lines, b, 0.28, tele_col);
-            continue;
-        }
-        // Параболическая 3D-дуга для наглядности паркур-перехода
-        let dist = ((b[0] - a[0]).hypot(b[2] - a[2])).max(0.5);
-        let arc_h = (dist * 0.18).clamp(0.45, 2.2);
-        const STEPS: usize = 6;
-        let mut prev = a;
-        for s in 1..=STEPS {
-            let t = s as f32 / STEPS as f32;
-            let lift = 4.0 * t * (1.0 - t) * arc_h;
-            let cur = [
-                a[0] + (b[0] - a[0]) * t,
-                a[1] + (b[1] - a[1]) * t + lift,
-                a[2] + (b[2] - a[2]) * t,
-            ];
-            push_line(lines, prev, cur, jump_col);
-            prev = cur;
-        }
-    }
-}
-
-pub fn append_trail_geometry(
-    tris: &mut Vec<f32>,
-    lines: &mut Vec<f32>,
-    trail_frames: &[DecisionFrame],
-    active_route_version: u32,
-) {
-    append_trail_geometry_with_clearance(tris, lines, trail_frames, active_route_version, None);
 }
 
 pub fn append_trail_geometry_with_clearance(
@@ -958,7 +958,7 @@ pub fn append_dynamic_obstacles(
     if frame.dynamic_obstacles.is_empty() {
         return;
     }
-    let dyn_level = LevelGeometry::build(None, None, None, None, &frame.dynamic_obstacles);
+    let dyn_level = LevelGeometry::build(None, None, None, &frame.dynamic_obstacles);
     let key_light = norm3([0.42, 0.82, 0.38]);
     for t in &dyn_level.tris {
         let col = frame
@@ -1065,78 +1065,10 @@ pub fn append_interactive_barriers(
     }
 }
 
-pub fn append_taboo_zones(
-    tris: &mut Vec<f32>,
-    lines: &mut Vec<f32>,
-    zones: &[wf_spatial::taboo::TabooZoneRender],
-    ceiling_cut_y: Option<f32>,
-) {
-    const SEGS: usize = 16;
-    for z in zones {
-        let y_bot = z.center[1] - z.half_height_m;
-        let y_top = z.center[1] + z.half_height_m;
-        if let Some(max_y) = ceiling_cut_y {
-            if y_bot > max_y {
-                continue;
-            }
-        }
-        let y_top_clamped = ceiling_cut_y.map_or(y_top, |max_y| y_top.min(max_y));
-        let r = z.radius_m.max(0.2);
-        let fill_alpha = (0.18_f32 + 0.06_f32 * (z.strikes.min(4) as f32)).min(0.42_f32);
-        let wall_col = [0.96, 0.20, 0.42, fill_alpha];
-        let line_col = [1.0, 0.36, 0.56, 0.92];
-
-        for i in 0..SEGS {
-            let a0 = (i as f32 / SEGS as f32) * std::f32::consts::TAU;
-            let a1 = ((i + 1) as f32 / SEGS as f32) * std::f32::consts::TAU;
-            let (s0, c0) = a0.sin_cos();
-            let (s1, c1) = a1.sin_cos();
-            let b0 = [z.center[0] + c0 * r, y_bot, z.center[2] + s0 * r];
-            let b1 = [z.center[0] + c1 * r, y_bot, z.center[2] + s1 * r];
-            let t0 = [z.center[0] + c0 * r, y_top_clamped, z.center[2] + s0 * r];
-            let t1 = [z.center[0] + c1 * r, y_top_clamped, z.center[2] + s1 * r];
-            push_tri(tris, b0, b1, t1, wall_col);
-            push_tri(tris, b0, t1, t0, wall_col);
-            push_line(lines, b0, b1, line_col);
-            push_line(lines, t0, t1, line_col);
-            if i % 4 == 0 {
-                push_line(lines, b0, t0, line_col);
-            }
-        }
-
-        // Oriented blocked-direction arrow inside cylinder
-        let fwd = norm3(z.forward_dir);
-        let arrow_y = z.center[1].min(y_top_clamped);
-        let origin = [z.center[0], arrow_y, z.center[2]];
-        let tip = add3(origin, scale3(fwd, r));
-        let arrow_col = [1.0, 0.72, 0.24, 0.98];
-        push_line(lines, origin, tip, arrow_col);
-        let mut side = cross3(fwd, [0.0, 1.0, 0.0]);
-        if dot3(side, side) < 1e-6 {
-            side = [1.0, 0.0, 0.0];
-        } else {
-            side = norm3(side);
-        }
-        let head = (r * 0.24).clamp(0.25, 0.65);
-        let back = sub3(tip, scale3(fwd, head));
-        push_line(lines, tip, add3(back, scale3(side, head * 0.6)), arrow_col);
-        push_line(lines, tip, sub3(back, scale3(side, head * 0.6)), arrow_col);
-    }
-}
-
 pub fn append_arc_probes(tris: &mut Vec<f32>, lines: &mut Vec<f32>, probes: &[ArcProbe]) {
-    append_arc_probes_clipped(tris, lines, probes, None);
-}
-
-fn append_arc_probes_clipped(
-    tris: &mut Vec<f32>,
-    lines: &mut Vec<f32>,
-    probes: &[ArcProbe],
-    ceiling_cut_y: Option<f32>,
-) {
     for probe in probes {
-        if let Some(zone) = wf_spatial::taboo::TabooZoneRender::from_arc_probe(probe) {
-            append_taboo_zones(tris, lines, std::slice::from_ref(&zone), ceiling_cut_y);
+        // Legacy replays may still embed retired taboo probes; ignore them silently.
+        if probe.kind == "taboo" || probe.kind.starts_with("taboo:") {
             continue;
         }
         if probe.kind == "ceiling" {
@@ -1356,7 +1288,7 @@ impl GlRenderer {
         // Opaque world collision first with depth writes
         draw_slice(tris_opaque, glow::TRIANGLES);
 
-        // Translucent overlays (navmesh, dynamic obstacle fills) without clobbering depth
+        // Translucent overlays (route, trail, dynamic obstacle fills) without clobbering depth
         gl.depth_mask(false);
         draw_slice(tris_alpha, glow::TRIANGLES);
         gl.depth_mask(true);
@@ -1421,9 +1353,9 @@ fn draw_3d_hud_overlay(
 
     // Нижняя левая подсказка по управлению камерой
     let hint = match camera_mode {
-        CameraMode::Follow => "ПКМ: вращение вокруг бота · Колесо: зум",
-        CameraMode::FreeFly => "ПКМ: обзор · WASD/QE: полёт · Shift: быстрее",
-        CameraMode::FirstPerson => "Камера от 1-го лица (взгляд бота)",
+        CameraMode::Follow => "ЛКМ/ПКМ: вращение · Колесо: зум · 2×клик/R: сброс · 1/2/3: камера",
+        CameraMode::FreeFly => "ЛКМ/ПКМ: обзор · WASD/QE/Колесо: полёт · Shift: быстрее · R: к боту",
+        CameraMode::FirstPerson => "От 1-го лица (взгляд бота) · 1/2/3: камера · Tab: панель",
     };
     let hint_w = (hint.chars().count() as f32 * 6.4 + 18.0).min(max_w);
     let hint_rect = Rect::from_min_size(
@@ -1459,18 +1391,28 @@ pub fn draw_3d_viewport(
             (CameraMode::FirstPerson, "От 1-го лица"),
         ] {
             if ui.selectable_label(state.camera_mode == mode, label).clicked() {
-                if mode == CameraMode::FreeFly && !state.free_initialized {
-                    if let Some(frame) = session.current_frame() {
-                        let (eye, _) = compute_camera_vp(state, frame, 1.0);
-                        state.free_pos = eye;
-                        state.free_yaw = frame.yaw + state.follow_yaw_offset;
-                        state.free_pitch = -state.follow_pitch.clamp(-1.4, 1.4);
-                        state.free_initialized = true;
-                    }
-                }
-                state.camera_mode = mode;
+                state.set_camera_mode(mode, session.current_frame());
             }
         }
+        if ui
+            .small_button("Сброс")
+            .on_hover_text("Вернуть камеру к боту (R)")
+            .clicked()
+        {
+            if let Some(frame) = session.current_frame() {
+                state.reset_camera(frame);
+            }
+        }
+        ui.separator();
+        ui.weak("FOV:");
+        ui.add(
+            egui::DragValue::new(&mut state.fov_deg)
+                .range(45.0..=110.0)
+                .speed(0.5)
+                .max_decimals(0)
+                .suffix("°"),
+        );
+        ui.checkbox(&mut state.camera_collision, "Не влетать в стены");
         ui.separator();
         ui.weak("Стены:");
         for (disp, label) in [
@@ -1503,13 +1445,41 @@ pub fn draw_3d_viewport(
         return;
     };
 
-    // Camera interaction (FreeFly WASD/QE + right-drag, Follow orbit/zoom)
-    handle_camera_input(ui, &resp, state, frame);
-
-    // Refresh static world buffers if world, layer visibility, or ceiling cut changed
+    // Refresh static world buffers first so camera wall-collision uses current geometry
     let world = session.current_world();
     state.ensure_world_cache(world, frame.world_version, frame.player[1]);
+
+    // Camera interaction (Follow orbit/zoom/reset, FreeFly WASD/QE/scroll + drag)
+    handle_camera_input(ui, &resp, state, frame);
     state.last_frame = Some(frame.clone());
+
+    // Smooth Follow spring-arm: pull in immediately on wall hit, ease back out when clear
+    if state.camera_mode == CameraMode::Follow {
+        let (target, dir, desired_dist) = desired_follow_geometry(state, frame);
+        let desired_eye = add3(target, scale3(dir, desired_dist));
+        let clamped_dist = if state.camera_collision && !state.ceiling_cut {
+            state
+                .cached_collision_geom
+                .as_ref()
+                .map_or(desired_dist, |g| {
+                    resolve_follow_distance(g, target, desired_eye, desired_dist)
+                })
+        } else {
+            desired_dist
+        };
+        let dt = ui.input(|i| i.unstable_dt.clamp(0.001, 0.05));
+        let next_dist = match state.follow_current_dist {
+            Some(cur) if cur < clamped_dist => {
+                let step = (cur + 14.0 * dt).min(clamped_dist);
+                if (clamped_dist - step) > 0.01 {
+                    ui.ctx().request_repaint();
+                }
+                step
+            }
+            _ => clamped_dist,
+        };
+        state.follow_current_dist = Some(next_dist);
+    }
 
     if resp.clicked_by(PointerButton::Primary) {
         if let Some(pos) = resp.interact_pointer_pos() {
@@ -1532,10 +1502,6 @@ pub fn draw_3d_viewport(
         }
         CollisionDisplay::Wireframe => lines.extend_from_slice(&state.cached_col_wire),
         CollisionDisplay::Off => {}
-    }
-    if layers.navmesh && state.layer_vis.navmesh {
-        tris_alpha.extend_from_slice(&state.cached_nav_tris);
-        lines.extend_from_slice(&state.cached_nav_wire);
     }
 
     append_player_geometry(&mut lines, frame);
@@ -1570,11 +1536,6 @@ pub fn draw_3d_viewport(
             None
         };
         append_route_geometry_with_clearance(&mut tris_alpha, &mut lines, current_route, route_clearance);
-    }
-    let cut_y = state.ceiling_cut.then_some(frame.player[1] + state.ceiling_cut_height);
-    if layers.off_mesh {
-        append_ballistic_links(&mut lines, &state.cached_ballistic_links, cut_y);
-        append_off_mesh_links(&mut lines, &state.cached_off_mesh, cut_y);
     }
     if layers.trail {
         let trail_end = (session.cursor + 1).min(session.replay.frames.len());
@@ -1624,7 +1585,7 @@ pub fn draw_3d_viewport(
         append_interactive_barriers(&mut tris_alpha, &mut lines, wb, frame.active_barrier);
     }
     if layers.arc_probes {
-        append_arc_probes_clipped(&mut tris_alpha, &mut lines, &frame.arc_probes, cut_y);
+        append_arc_probes(&mut tris_alpha, &mut lines, &frame.arc_probes);
     }
     if let Some(insp) = state.inspected {
         append_inspected_highlight(&mut lines, &state.cached_level, &insp);
@@ -1669,9 +1630,14 @@ fn handle_camera_input(
     state: &mut Viewport3DState,
     frame: &DecisionFrame,
 ) {
+    let dragged =
+        resp.dragged_by(PointerButton::Secondary) || resp.dragged_by(PointerButton::Primary);
     match state.camera_mode {
         CameraMode::Follow => {
-            if resp.dragged_by(PointerButton::Secondary) {
+            if resp.double_clicked() {
+                state.reset_camera(frame);
+            }
+            if dragged {
                 let d = resp.drag_delta();
                 state.follow_yaw_offset -= d.x * 0.007;
                 state.follow_pitch = (state.follow_pitch + d.y * 0.007).clamp(-1.35, 1.45);
@@ -1679,23 +1645,33 @@ fn handle_camera_input(
             if resp.hovered() {
                 let scroll = ui.input(|i| i.smooth_scroll_delta.y);
                 if scroll.abs() > 0.1 {
-                    state.follow_dist = (state.follow_dist * (1.0 - scroll * 0.0018)).clamp(2.0, 60.0);
+                    state.follow_dist =
+                        (state.follow_dist * (1.0 - scroll * 0.0018)).clamp(1.5, 60.0);
+                    state.follow_current_dist = None;
                 }
             }
         }
         CameraMode::FreeFly => {
             if !state.free_initialized {
-                state.free_pos = [frame.player[0], frame.player[1] + 4.0, frame.player[2] - 8.0];
-                state.free_yaw = frame.yaw;
-                state.free_pitch = -0.35;
-                state.free_initialized = true;
+                state.reset_camera(frame);
             }
-            if resp.dragged_by(PointerButton::Secondary) {
+            if dragged {
                 let d = resp.drag_delta();
                 state.free_yaw -= d.x * 0.006;
                 state.free_pitch = (state.free_pitch - d.y * 0.006).clamp(-1.50, 1.50);
             }
-            if resp.hovered() || resp.has_focus() || resp.dragged_by(PointerButton::Secondary) {
+            let wall_geom = (state.camera_collision && !state.ceiling_cut)
+                .then_some(state.cached_collision_geom.as_ref())
+                .flatten();
+            if resp.hovered() {
+                let scroll = ui.input(|i| i.smooth_scroll_delta.y);
+                if scroll.abs() > 0.1 {
+                    let fwd = dir_from_yaw_pitch(state.free_yaw, state.free_pitch);
+                    state.free_pos =
+                        move_free_camera(wall_geom, state.free_pos, scale3(fwd, scroll * 0.03));
+                }
+            }
+            if resp.hovered() || resp.has_focus() || dragged {
                 let (dt, fwd_k, back_k, left_k, right_k, up_k, down_k, fast) = ui.input(|i| {
                     (
                         i.unstable_dt.clamp(0.001, 0.05),
@@ -1731,7 +1707,8 @@ fn handle_camera_input(
                     delta[1] -= 1.0;
                 }
                 if dot3(delta, delta) > 1e-6 {
-                    state.free_pos = add3(state.free_pos, scale3(norm3(delta), speed));
+                    let step = scale3(norm3(delta), speed);
+                    state.free_pos = move_free_camera(wall_geom, state.free_pos, step);
                     ui.ctx().request_repaint();
                 }
             }
@@ -1810,27 +1787,14 @@ mod tests {
 
     #[test]
     fn vertex_builders_emit_valid_aligned_buffers() {
-        let col_tris = vec![[[0.0, 0.0, 0.0], [2.0, 0.0, 0.0], [0.0, 0.0, 2.0]]];
+        let col_snap = Geometry::from_tris(vec![[[0.0, 0.0, 0.0], [2.0, 0.0, 0.0], [0.0, 0.0, 2.0]]])
+            .export_snap();
+        let level = LevelGeometry::build(Some(&col_snap), None, None, &[]);
         let mut shaded = Vec::new();
         let mut wire = Vec::new();
-        build_collision_buffers(&col_tris, &mut shaded, &mut wire);
+        build_level_buffers(&level, LayerVisibility::default(), None, &mut shaded, &mut wire);
         assert_eq!(shaded.len(), 3 * VERT_STRIDE_FLOATS);
         assert_eq!(wire.len(), 6 * VERT_STRIDE_FLOATS);
-
-        let nav_level = LevelGeometry {
-            nav_tris: vec![[[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]]],
-            nav_contours: vec![
-                wf_spatial::level_render::NavContour { a: [0.0, 0.0, 0.0], b: [1.0, 0.0, 0.0], y_avg: 0.0 },
-                wf_spatial::level_render::NavContour { a: [1.0, 0.0, 0.0], b: [0.0, 0.0, 1.0], y_avg: 0.0 },
-                wf_spatial::level_render::NavContour { a: [0.0, 0.0, 1.0], b: [0.0, 0.0, 0.0], y_avg: 0.0 },
-            ],
-            ..Default::default()
-        };
-        let mut nav_fill = Vec::new();
-        let mut nav_wire = Vec::new();
-        build_navmesh_buffers(&nav_level, &mut nav_fill, &mut nav_wire);
-        assert_eq!(nav_fill.len(), 3 * VERT_STRIDE_FLOATS);
-        assert_eq!(nav_wire.len(), 6 * VERT_STRIDE_FLOATS);
 
         let frame = DecisionFrame {
             player: [1.0, 0.0, 1.0],
@@ -1868,17 +1832,14 @@ mod tests {
         let mut dyn_tris = Vec::new();
         let mut lines = Vec::new();
         append_player_geometry(&mut lines, &frame);
-        append_route_geometry(&mut dyn_tris, &mut lines, Some(&route));
-        let plan = wf_spatial::off_mesh::validate_parkour_link(
+        append_route_geometry_with_clearance(&mut dyn_tris, &mut lines, Some(&route), None);
+        append_trail_geometry_with_clearance(
+            &mut dyn_tris,
+            &mut lines,
+            &[frame.clone(), frame.clone()],
+            0,
             None,
-            [0.0, 0.0, 0.0],
-            [4.0, 2.0, 0.0],
-            &PhysicsModel::default(),
-        )
-        .expect("open-sky climb plan");
-        append_ballistic_links(&mut lines, &[([0.0, 0.0, 0.0], [4.0, 2.0, 0.0], plan)], None);
-        append_off_mesh_links(&mut lines, &[([0.0, 0.0, 0.0], [10.0, 0.0, 0.0], true)], None);
-        append_trail_geometry(&mut dyn_tris, &mut lines, &[frame.clone(), frame.clone()], 0);
+        );
         append_deviation_geometry(&mut dyn_tris, &mut lines, frame.player, [2.0, 0.0, 1.0], 1.0);
         append_dynamic_obstacles(&mut dyn_tris, &mut lines, &frame);
         append_interactive_barriers(
@@ -1939,7 +1900,7 @@ mod tests {
             [[5.0, 0.0, 0.0], [7.0, 0.0, 2.0], [5.0, 0.0, 2.0]],
         ])
         .export_snap();
-        let level = LevelGeometry::build(Some(&cube), None, Some(&visual), None, &[]);
+        let level = LevelGeometry::build(Some(&cube), None, Some(&visual), &[]);
 
         let mut shaded = Vec::new();
         let mut edges = Vec::new();
@@ -1972,32 +1933,77 @@ mod tests {
     }
 
     #[test]
-    fn navmesh_buffers_emit_only_boundary_contours_without_internal_diagonals() {
-        use wf_spatial::level_render::LevelGeometry;
-        use wf_spatial::navmesh::{Nav, RawMesh};
-
-        let nav = Nav::build(&[RawMesh {
-            verts: vec![[0.0, 0.0, 0.0], [10.0, 0.0, 0.0], [10.0, 0.0, 10.0], [0.0, 0.0, 10.0]],
-            edges: vec![
-                [0, 1, 0, 0xFFFF],
-                [1, 2, 0, 0xFFFF],
-                [2, 0, 0, 1],
-                [2, 3, 1, 0xFFFF],
-                [3, 0, 1, 0xFFFF],
+    fn clipping_overlay_highlights_clip_and_tight_segments_on_route_and_trail() {
+        let route = RouteSnapshot {
+            pts: vec![
+                [0.0, 0.0, 0.0],
+                [2.0, 0.0, 0.0],
+                [4.0, 0.0, 0.0],
+                [6.0, 0.0, 0.0],
             ],
-        }])
-        .export_snap();
-        let level = LevelGeometry::build(None, None, None, Some(&nav), &[]);
+            jumps: vec![false, false, false],
+            committed_prefix_len: 4,
+            ..Default::default()
+        };
+        let classes = [ClearanceClass::Clip, ClearanceClass::Tight, ClearanceClass::Clear];
+        let mut tris = Vec::new();
+        let mut lines = Vec::new();
+        append_route_geometry_with_clearance(&mut tris, &mut lines, Some(&route), Some(&classes));
+        assert_eq!(lines.len(), 3 * 2 * VERT_STRIDE_FLOATS);
+        assert_eq!(tris.len(), 3 * 6 * VERT_STRIDE_FLOATS);
 
-        let mut nav_fill = Vec::new();
-        let mut nav_wire = Vec::new();
-        build_navmesh_buffers(&level, &mut nav_fill, &mut nav_wire);
-        assert_eq!(nav_fill.len(), 2 * 3 * VERT_STRIDE_FLOATS);
-        assert_eq!(
-            nav_wire.len(),
-            4 * 2 * VERT_STRIDE_FLOATS,
-            "2-tri quad navmesh must emit only 4 outer boundary contour lines, 0 internal diagonals"
+        // Segment 0 (Clip): red override
+        let seg0 = &lines[3..6];
+        assert!(seg0[0] > 0.9 && seg0[1] < 0.25 && seg0[2] < 0.25, "clip={seg0:?}");
+        // Segment 1 (Tight): amber override
+        let seg1 = &lines[2 * VERT_STRIDE_FLOATS + 3..2 * VERT_STRIDE_FLOATS + 6];
+        assert!(seg1[0] > 0.9 && seg1[1] > 0.6 && seg1[2] < 0.2, "tight={seg1:?}");
+        // Segment 2 (Clear): normal committed green
+        let seg2 = &lines[4 * VERT_STRIDE_FLOATS + 3..4 * VERT_STRIDE_FLOATS + 6];
+        assert!(seg2[1] > 0.85 && seg2[0] < 0.3, "clear={seg2:?}");
+
+        // Trail with clipping classification highlights Clip/Tight and preserves normal Clear.
+        let frames: Vec<DecisionFrame> = route
+            .pts
+            .iter()
+            .map(|&player| DecisionFrame { player, route_version: 1, ..Default::default() })
+            .collect();
+        let mut trail_tris = Vec::new();
+        let mut trail_lines = Vec::new();
+        append_trail_geometry_with_clearance(
+            &mut trail_tris,
+            &mut trail_lines,
+            &frames,
+            1,
+            Some(&classes),
         );
+        assert_eq!(trail_lines.len(), 3 * 2 * VERT_STRIDE_FLOATS);
+        let t0 = &trail_lines[3..6];
+        assert!(t0[0] > 0.9 && t0[1] < 0.25, "trail clip={t0:?}");
+        let t1 = &trail_lines[2 * VERT_STRIDE_FLOATS + 3..2 * VERT_STRIDE_FLOATS + 6];
+        assert!(t1[0] > 0.9 && t1[1] > 0.6 && t1[2] < 0.2, "trail tight={t1:?}");
+        let t2 = &trail_lines[4 * VERT_STRIDE_FLOATS + 3..4 * VERT_STRIDE_FLOATS + 6];
+        assert!(t2[0] > 0.9 && t2[1] > 0.85 && t2[2] > 0.45, "trail clear={t2:?}");
+    }
+
+    #[test]
+    fn deviation_color_scale_matches_thresholds() {
+        let near = deviation_color(0.8);
+        let mid = deviation_color(2.5);
+        let far = deviation_color(5.0);
+        // Green (< 1.5m), yellow/amber (1.5..4m), red (>= 4m)
+        assert!(near.g() > 200 && near.r() < 100);
+        assert!(mid.r() > 220 && mid.g() > 170 && mid.b() < 100);
+        assert!(far.r() > 220 && far.g() < 120 && far.b() < 120);
+
+        let mut tris = Vec::new();
+        let mut lines = Vec::new();
+        append_deviation_geometry(&mut tris, &mut lines, [0.0, 0.0, 0.0], [5.0, 0.0, 0.0], 5.0);
+        assert_eq!(tris.len(), 6 * VERT_STRIDE_FLOATS);
+        assert_eq!(lines.len(), 8 * VERT_STRIDE_FLOATS);
+        assert!(tris.iter().chain(&lines).all(|v| v.is_finite()));
+        // Line color reflects the red threshold for 5.0m deviation
+        assert!(lines[3] > 0.9 && lines[4] < 0.45);
     }
 
     #[test]
@@ -2014,7 +2020,7 @@ mod tests {
             [[0.0, 6.0, 0.0], [4.0, 6.0, 4.0], [0.0, 6.0, 4.0]],
         ])
         .export_snap();
-        let level = LevelGeometry::build(Some(&snap), None, None, None, &[]);
+        let level = LevelGeometry::build(Some(&snap), None, None, &[]);
 
         let mut shaded = Vec::new();
         let mut edges = Vec::new();
@@ -2042,7 +2048,7 @@ mod tests {
         state.free_pos = [0.0, 1.0, 0.0];
         state.free_yaw = 0.0; // looking along +Z
         state.free_pitch = 0.0;
-        state.cached_level = LevelGeometry::build(Some(&cube), None, None, None, &[]);
+        state.cached_level = LevelGeometry::build(Some(&cube), None, None, &[]);
 
         let rect = Rect::from_min_size(Pos2::new(0.0, 0.0), Vec2::new(800.0, 600.0));
         let hit = state.pick_at_screen_pos(Pos2::new(400.0, 300.0), rect);
@@ -2060,45 +2066,6 @@ mod tests {
         // Top-left corner misses the small cube.
         let miss = state.pick_at_screen_pos(Pos2::new(10.0, 10.0), rect);
         assert!(miss.is_none(), "corner ray must miss the cube");
-    }
-
-    #[test]
-    fn ballistic_parkour_links_emit_sampled_parabolas_and_preserve_teleports() {
-        let phys = wf_spatial::physics::PhysicsModel::default();
-        let takeoff = [0.0, 0.0, 0.0];
-        let landing = [6.0, 3.0, 0.0];
-        let plan = wf_spatial::off_mesh::validate_parkour_link(None, takeoff, landing, &phys)
-            .expect("open-sky climb must produce a validated BallisticPlan");
-        let expected_pts = wf_spatial::off_mesh::sample_ballistic_arc(takeoff, landing, plan, &phys);
-        assert!(expected_pts.len() >= 3, "ballistic arc must sample intermediate flight points");
-
-        let mut lines = Vec::new();
-        append_ballistic_links(&mut lines, &[(takeoff, landing, plan)], None);
-        let expected_verts = (expected_pts.len() - 1) * 2;
-        assert_eq!(
-            lines.len(),
-            expected_verts * VERT_STRIDE_FLOATS,
-            "ballistic link must emit sampled parabola segments with zero portal cubes"
-        );
-        let first_v = &lines[0..3];
-        let last_v = &lines[lines.len() - VERT_STRIDE_FLOATS..lines.len() - VERT_STRIDE_FLOATS + 3];
-        assert!((first_v[0] - takeoff[0]).abs() < 1e-3 && (first_v[1] - takeoff[1]).abs() < 1e-3);
-        assert!((last_v[0] - landing[0]).abs() < 1e-3 && (last_v[1] - landing[1]).abs() < 1e-3);
-        let peak_y = lines
-            .chunks_exact(VERT_STRIDE_FLOATS)
-            .map(|v| v[1])
-            .fold(f32::NEG_INFINITY, f32::max);
-        assert!(peak_y > landing[1], "ballistic climb arc must apex above landing, peak_y={peak_y}");
-
-        // Ceiling cut below both endpoints filters the ballistic arc out.
-        let mut cut_lines = Vec::new();
-        append_ballistic_links(&mut cut_lines, &[(takeoff, landing, plan)], Some(-1.0));
-        assert!(cut_lines.is_empty(), "ceiling cut below link must suppress ballistic arc");
-
-        // Teleport visuals are preserved in append_off_mesh_links (1 ray + 2 endpoint crosses = 7 segments).
-        let mut tele_lines = Vec::new();
-        append_off_mesh_links(&mut tele_lines, &[([0.0, 0.0, 0.0], [10.0, 0.0, 0.0], true)], None);
-        assert_eq!(tele_lines.len(), 7 * 2 * VERT_STRIDE_FLOATS, "teleport link must emit ray + endpoint crosses");
     }
 
     #[test]
@@ -2181,42 +2148,69 @@ mod tests {
             "clear roll must be cyan, got {:?}",
             roll_col
         );
+
+        // 5. legacy taboo probes are silently ignored (0 tris, 0 lines)
+        tris.clear();
+        lines.clear();
+        append_arc_probes(
+            &mut tris,
+            &mut lines,
+            &[ArcProbe {
+                kind: "taboo:r=2.500,hh=1.600,ttl=22.00,s=2,e=0-1".into(),
+                points: vec![[2.0, 1.0, 3.0], [2.0, 1.0, 5.5]],
+                clear: false,
+                hit_pos: Some([2.0, 1.0, 3.0]),
+            }],
+        );
+        assert!(tris.is_empty() && lines.is_empty(), "legacy taboo probes must not render");
     }
 
     #[test]
-    fn taboo_volume_3d_cylinders_emit_aligned_geometry_and_respect_ceiling_cut() {
-        use wf_spatial::taboo::TabooZoneRender;
-
-        let zone = TabooZoneRender {
-            center: [2.0, 1.0, 3.0],
-            forward_dir: [0.0, 0.0, 1.0],
-            radius_m: 2.5,
-            half_height_m: 1.6,
-            remaining_ttl_s: 22.0,
-            strikes: 2,
-            portal_edge: Some((0, 1)),
+    fn camera_collision_blocks_follow_and_freefly_from_entering_walls_and_fov_is_wider() {
+        // Wall plane at z = -2.0 spanning x in [-10, 10], y in [-5, 10]
+        let wall = Geometry::from_tris(vec![
+            [[-10.0, -5.0, -2.0], [10.0, -5.0, -2.0], [10.0, 10.0, -2.0]],
+            [[-10.0, -5.0, -2.0], [10.0, 10.0, -2.0], [-10.0, 10.0, -2.0]],
+        ]);
+        let frame = DecisionFrame {
+            player: [0.0, 0.0, 0.0],
+            yaw: 0.0, // Follow camera wants to sit at -Z behind player
+            ..Default::default()
         };
+        let mut state = Viewport3DState::default();
+        assert!(state.fov_deg > 60.0, "default FOV should be wider than 60°");
+        state.follow_pitch = 0.0;
+        state.follow_dist = 8.0;
+        state.cached_collision_geom = Some(wall);
 
-        let mut tris = Vec::new();
-        let mut lines = Vec::new();
-        append_taboo_zones(&mut tris, &mut lines, std::slice::from_ref(&zone), None);
-        assert!(!tris.is_empty(), "3D taboo cylinder must emit translucent wall triangles");
-        assert!(!lines.is_empty(), "3D taboo cylinder must emit wireframe rings + arrow");
-        assert_eq!(tris.len() % (3 * VERT_STRIDE_FLOATS), 0);
-        assert_eq!(lines.len() % (2 * VERT_STRIDE_FLOATS), 0);
-        assert!(tris.iter().chain(&lines).all(|v| v.is_finite()));
+        // With camera_collision enabled, Follow eye stays strictly in front of wall (z > -2.0)
+        let (eye_clamped, vp_wide) = compute_camera_vp(&state, &frame, 16.0 / 9.0);
+        assert!(
+            eye_clamped[2] > -2.0 + 0.25 && eye_clamped[2] < 0.0,
+            "Follow camera clipped wall: eye={eye_clamped:?}"
+        );
 
-        // Ceiling cut below cylinder bottom (-0.6 m) culls it cleanly.
-        let mut culled_tris = Vec::new();
-        let mut culled_lines = Vec::new();
-        append_taboo_zones(&mut culled_tris, &mut culled_lines, std::slice::from_ref(&zone), Some(-1.0));
-        assert!(culled_tris.is_empty() && culled_lines.is_empty());
+        // Disabling camera_collision restores full desired distance behind wall
+        state.camera_collision = false;
+        let (eye_noclip, _) = compute_camera_vp(&state, &frame, 16.0 / 9.0);
+        assert!((eye_noclip[2] - (-8.0)).abs() < 1e-3);
 
-        // Encoded taboo ArcProbe renders via append_arc_probes automatically.
-        let mut probe_tris = Vec::new();
-        let mut probe_lines = Vec::new();
-        append_arc_probes(&mut probe_tris, &mut probe_lines, &[zone.to_arc_probe()]);
-        assert_eq!(probe_tris.len(), tris.len());
-        assert_eq!(probe_lines.len(), lines.len());
+        // Wider FOV shrinks projected screen-space extent of an off-axis point
+        state.camera_collision = true;
+        state.fov_deg = 60.0;
+        let (_, vp_narrow) = compute_camera_vp(&state, &frame, 16.0 / 9.0);
+        let p = [1.0, 1.3, 4.0, 1.0];
+        let c_wide = mul_mat4_vec4(vp_wide, p);
+        let c_narrow = mul_mat4_vec4(vp_narrow, p);
+        assert!((c_wide[0] / c_wide[3]).abs() < (c_narrow[0] / c_narrow[3]).abs());
+
+        // FreeFly stops in front of wall and slides along X instead of passing through z = -2.0
+        let geom = state.cached_collision_geom.as_ref();
+        let next = move_free_camera(geom, [0.0, 1.0, -1.0], [2.0, 0.0, -4.0]);
+        assert!(
+            next[2] > -2.0 + 0.25,
+            "FreeFly camera passed through wall: next={next:?}"
+        );
+        assert!(next[0] > 0.5, "FreeFly camera should slide along wall: next={next:?}");
     }
 }

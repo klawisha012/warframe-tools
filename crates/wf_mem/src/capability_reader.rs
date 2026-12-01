@@ -219,22 +219,26 @@ pub fn sense_capabilities_with_suit(
 ) -> CapabilitySnapshot {
     let not_enemy = |o: &Object| !o.categories.iter().any(|c| c == "enemies");
 
-    // 1. Equipped Warframe (PowerSuit hierarchy preferred, then closest player suit/avatar).
+    // 1. Equipped Warframe (trust live PowerSuit hierarchy when present; otherwise require an
+    // actual PowerSuit/TennoAvatar within 2.5 m of player_pos so props/allies never hijack frame).
     let mut frame = classify_frame_kind(suit_hierarchy).unwrap_or(FrameKind::Generic);
-    if frame == FrameKind::Generic {
+    if suit_hierarchy.is_empty() && frame == FrameKind::Generic {
         let mut candidates: Vec<(bool, f32, FrameKind)> = objects
             .iter()
-            .filter(|o| not_enemy(o))
+            .filter(|o| not_enemy(o) && dist3(o.pos, player_pos) <= 2.5)
             .filter(|o| {
                 !o.hierarchy.iter().any(|h| h == "LotusNpcAvatar")
                     || o.hierarchy.iter().any(|h| h == POWERSUIT_CLASS)
             })
             .filter_map(|o| {
-                let kind = classify_frame_kind(&o.hierarchy)?;
                 let is_suit = o
                     .hierarchy
                     .iter()
-                    .any(|h| h == POWERSUIT_CLASS || contains_ci(h, "PowerSuit"));
+                    .any(|h| h == POWERSUIT_CLASS || h == "TennoAvatar" || contains_ci(h, "PowerSuit"));
+                if !is_suit {
+                    return None;
+                }
+                let kind = classify_frame_kind(&o.hierarchy)?;
                 Some((!is_suit, dist3(o.pos, player_pos), kind))
             })
             .collect();
@@ -383,6 +387,21 @@ mod tests {
             assert_eq!(snap.frame, expected, "hierarchy={hier:?}");
             assert_eq!(snap.frame_energy, 185.0);
         }
+
+        // Distant or non-PowerSuit Nova/Volt entities must never hijack a Generic frame (e.g. Saryn).
+        let saryn_suit = vec!["SarynPrimePowerSuit".to_owned(), "PowerSuit".to_owned()];
+        let noisy_objs = vec![
+            obj([0.2, 0.0, 0.0], &["NovaPropMarker", "Entity"]),
+            obj([18.0, 0.0, 0.0], &["NovaPrimePowerSuit", "PowerSuit", "Entity"]),
+        ];
+        assert_eq!(
+            sense_capabilities_with_suit(&noisy_objs, &saryn_suit, [0.0, 0.0, 0.0], false, 150.0).frame,
+            FrameKind::Generic
+        );
+        assert_eq!(
+            sense_capabilities_from_objects(&noisy_objs, [0.0, 0.0, 0.0], false, 150.0).frame,
+            FrameKind::Generic
+        );
     }
 
     #[test]

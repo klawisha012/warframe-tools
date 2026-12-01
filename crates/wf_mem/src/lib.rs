@@ -1,23 +1,15 @@
-//! `wf_mem`: Isolated read-only Win32 `ReadProcessMemory` adapter, vitals, entity catalog, and tile cache.
+//! `wf_mem`: Isolated read-only Win32 `ReadProcessMemory` adapter, vitals, and entity catalog.
 
-pub mod cache;
 pub mod capability_reader;
 pub mod hud_waypoint;
 pub mod names;
 pub mod offsets;
-pub mod presets;
 pub mod reader;
-#[allow(dead_code)]
-pub mod route;
 pub mod vitals;
 pub mod world_shims;
 
 pub mod geometry {
     pub use wf_spatial::physx::*;
-}
-pub mod nav {
-    pub use wf_spatial::navmesh::*;
-    pub use wf_spatial::off_mesh::*;
 }
 
 pub use hud_waypoint::{
