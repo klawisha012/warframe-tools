@@ -1238,3 +1238,561 @@ pub fn seg_aabb_hit(a: [f32; 3], b: [f32; 3], lo: [f32; 3], hi: [f32; 3]) -> Opt
     }
     Some(tmin)
 }
+
+/// Returns `true` when open-world / long-span flight or surface cruising should use [`SkyRayField`]
+/// instead of allocating a 42 m indoor 3D voxel [`AirField`].
+pub fn should_use_sky_field(
+    topology: wf_proto::WorldTopology,
+    zone: wf_spatial::landscape::LandscapeZone,
+    pos: [f32; 3],
+    goal: [f32; 3],
+    geom: Option<&Geometry>,
+) -> bool {
+    if topology != wf_proto::WorldTopology::Landscape
+        || zone != wf_spatial::landscape::LandscapeZone::OpenSky
+    {
+        return false;
+    }
+    if d3(pos, goal) < 20.0 {
+        return false;
+    }
+    if let Some(g) = geom {
+        let up_a = [pos[0], pos[1] + 1.0, pos[2]];
+        let up_b = [pos[0] + 0.03, pos[1] + 13.0, pos[2]];
+        if g.raycast(up_a, up_b).is_some() {
+            return false;
+        }
+    }
+    true
+}
+
+/// 32 spherical/fan `(azimuth_deg, pitch_deg)` offsets covering direct line, inner cone,
+/// lateral cliff-bypass arcs, and vertical ridge-climb angles.
+const SKY_FAN_ANGLES_DEG: [(f32, f32); SkyRayField::RAY_COUNT] = [
+    (0.0, 0.0),
+    (-16.0, 0.0),
+    (16.0, 0.0),
+    (0.0, 14.0),
+    (0.0, -12.0),
+    (-12.0, 10.0),
+    (12.0, 10.0),
+    (-12.0, -9.0),
+    (12.0, -9.0),
+    (-32.0, 0.0),
+    (32.0, 0.0),
+    (-48.0, 0.0),
+    (48.0, 0.0),
+    (-28.0, 16.0),
+    (28.0, 16.0),
+    (0.0, 26.0),
+    (-44.0, 14.0),
+    (44.0, 14.0),
+    (-28.0, -12.0),
+    (28.0, -12.0),
+    (-66.0, 0.0),
+    (66.0, 0.0),
+    (-84.0, 0.0),
+    (84.0, 0.0),
+    (-64.0, 18.0),
+    (64.0, 18.0),
+    (-84.0, 18.0),
+    (84.0, 18.0),
+    (-20.0, 36.0),
+    (20.0, 36.0),
+    (0.0, 44.0),
+    (0.0, -24.0),
+];
+
+#[inline]
+fn dot3(a: [f32; 3], b: [f32; 3]) -> f32 {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+
+#[inline]
+fn normalize3(v: [f32; 3], fallback: [f32; 3]) -> [f32; 3] {
+    let l = dot3(v, v).sqrt();
+    if l > 1e-5 {
+        [v[0] / l, v[1] / l, v[2] / l]
+    } else {
+        fallback
+    }
+}
+
+/// Lightweight 32-ray open-sky local steering & cost-to-go field (`< 2.0 ms`, zero 3D voxel grid).
+#[derive(Clone, Debug)]
+pub struct SkyRayField {
+    origin: [f32; 3],
+    local_goal: [f32; 3],
+    macro_rem_s: f32,
+    speed: f32,
+    best_dir: [f32; 3],
+    ray_dirs: [[f32; 3]; Self::RAY_COUNT],
+    ray_clear_m: [f32; Self::RAY_COUNT],
+    floor_y: f32,
+    min_agl_m: f32,
+    probe_range_m: f32,
+    eval_us: u64,
+}
+
+impl SkyRayField {
+    pub const RAY_COUNT: usize = 32;
+
+    pub fn should_use_sky_field(
+        topology: wf_proto::WorldTopology,
+        zone: wf_spatial::landscape::LandscapeZone,
+        pos: [f32; 3],
+        goal: [f32; 3],
+        geom: Option<&Geometry>,
+    ) -> bool {
+        should_use_sky_field(topology, zone, pos, goal, geom)
+    }
+
+    pub fn evaluate(
+        pos: [f32; 3],
+        local_goal: [f32; 3],
+        macro_rem_s: f32,
+        profile: MovementProfile,
+        geom: Option<&Geometry>,
+        grid: Option<&wf_spatial::landscape::HeightMapGrid>,
+        dynamics: &[DynamicObstacle],
+    ) -> Self {
+        let t0 = Instant::now();
+        let speed = profile.air_speed_m_s().max(1.0);
+        let to_goal = [
+            local_goal[0] - pos[0],
+            local_goal[1] - pos[1],
+            local_goal[2] - pos[2],
+        ];
+        let dist_goal = dot3(to_goal, to_goal).sqrt();
+        let fwd = normalize3(to_goal, [0.0, 0.0, 1.0]);
+
+        // Level right & up basis aligned with `fwd` (zero camera roll).
+        let horiz_len = fwd[0].hypot(fwd[2]);
+        let right = if horiz_len > 1e-4 {
+            [-fwd[2] / horiz_len, 0.0, fwd[0] / horiz_len]
+        } else {
+            [1.0, 0.0, 0.0]
+        };
+        let up_ortho = normalize3(
+            [
+                right[1] * fwd[2] - right[2] * fwd[1],
+                right[2] * fwd[0] - right[0] * fwd[2],
+                right[0] * fwd[1] - right[1] * fwd[0],
+            ],
+            [0.0, 1.0, 0.0],
+        );
+
+        let probe_range_m = dist_goal.clamp(24.0, 68.0);
+        let eye = [pos[0], pos[1] + 0.9, pos[2]];
+        let cap = profile.capsule(false);
+        let is_flight = profile.can_climb_free();
+
+        let water_y = grid
+            .and_then(|gr| gr.water_level_y())
+            .unwrap_or(f32::NEG_INFINITY);
+        let floor_y = if let Some(gr) = grid {
+            gr.sample_ground_y(pos[0], pos[2]).max(water_y)
+        } else if let Some(g) = geom {
+            let a = [pos[0], pos[1] + 1.0, pos[2]];
+            let b = [pos[0] + 0.08, pos[1] - 60.0, pos[2]];
+            g.raycast(a, b)
+                .map_or(pos[1] - 25.0, |t| a[1] + (b[1] - a[1]) * t)
+        } else {
+            pos[1] - 25.0
+        };
+
+        let goal_ground = grid
+            .map(|gr| gr.sample_ground_y(local_goal[0], local_goal[2]).max(water_y))
+            .unwrap_or(floor_y);
+        let goal_agl = (local_goal[1] - goal_ground).max(1.8);
+        let min_agl_m = if is_flight {
+            if dist_goal > 28.0 {
+                18.0f32.min(goal_agl.max(18.0))
+            } else {
+                goal_agl.clamp(2.0, 18.0)
+            }
+        } else {
+            1.0
+        };
+
+        // Immediate cliff-wall repulsion when close to a rock face.
+        let (near_dist, repulse_xz) = if let Some(g) = geom {
+            let d = g.point_distance(eye, 8.0);
+            let grad = if d < 7.5 {
+                g.clearance_gradient_xz(eye, 8.0)
+            } else {
+                [0.0, 0.0]
+            };
+            (d, grad)
+        } else {
+            (8.0, [0.0, 0.0])
+        };
+
+        let mut ray_dirs = [[0.0f32, 0.0, 1.0]; Self::RAY_COUNT];
+        let mut ray_clear_m = [probe_range_m; Self::RAY_COUNT];
+
+        for i in 0..Self::RAY_COUNT {
+            let (az_deg, el_deg) = SKY_FAN_ANGLES_DEG[i];
+            let (sa, ca) = az_deg.to_radians().sin_cos();
+            let (se, ce) = el_deg.to_radians().sin_cos();
+            let ca_ce = ca * ce;
+            let sa_ce = sa * ce;
+            let dir = normalize3(
+                [
+                    fwd[0] * ca_ce + right[0] * sa_ce + up_ortho[0] * se,
+                    fwd[1] * ca_ce + right[1] * sa_ce + up_ortho[1] * se,
+                    fwd[2] * ca_ce + right[2] * sa_ce + up_ortho[2] * se,
+                ],
+                fwd,
+            );
+            ray_dirs[i] = dir;
+
+            let end = [
+                eye[0] + dir[0] * probe_range_m,
+                eye[1] + dir[1] * probe_range_m,
+                eye[2] + dir[2] * probe_range_m,
+            ];
+            let mut best_t = geom.and_then(|g| g.raycast(eye, end)).unwrap_or(1.0);
+            for obs in dynamics {
+                let lo = [obs.lo[0] - cap.radius, obs.lo[1] - cap.height, obs.lo[2] - cap.radius];
+                let hi = [obs.hi[0] + cap.radius, obs.hi[1], obs.hi[2] + cap.radius];
+                if let Some(dt) = seg_aabb_hit(eye, end, lo, hi) {
+                    best_t = best_t.min(dt);
+                }
+            }
+            ray_clear_m[i] = best_t * probe_range_m;
+        }
+
+        let mut best_score = f32::NEG_INFINITY;
+        let mut best_idx = 0usize;
+        for i in 0..Self::RAY_COUNT {
+            let clr = ray_clear_m[i];
+            if clr < 4.5 {
+                continue;
+            }
+            let dir = ray_dirs[i];
+            let align = dot3(dir, fwd);
+
+            let obs_pen = if clr < probe_range_m * 0.98 {
+                let frac = clr / probe_range_m;
+                3.2 + 7.5 * (1.0 - frac).powi(2)
+            } else {
+                0.0
+            };
+
+            // Angular cliff repulsion from blocked neighboring rays so flight arcs keep wide lateral margin.
+            let mut neighbor_cliff_pen = 0.0f32;
+            for j in 0..Self::RAY_COUNT {
+                if ray_clear_m[j] < probe_range_m * 0.92 {
+                    let c_ij = dot3(dir, ray_dirs[j]);
+                    if c_ij > 0.88 {
+                        let prox = (c_ij - 0.88) / 0.12;
+                        let sev = 1.0 - (ray_clear_m[j] / probe_range_m);
+                        neighbor_cliff_pen += 2.4 * prox * sev;
+                    }
+                }
+            }
+
+            let look_d = 18.0f32.min(clr);
+            let look_p = [
+                pos[0] + dir[0] * look_d,
+                pos[1] + dir[1] * look_d,
+                pos[2] + dir[2] * look_d,
+            ];
+            let ground_ahead = grid
+                .map(|gr| gr.sample_ground_y(look_p[0], look_p[2]).max(water_y))
+                .unwrap_or(floor_y);
+            let floor_target = ground_ahead + min_agl_m;
+            let mut floor_pen = 0.0f32;
+            if is_flight {
+                if look_p[1] < floor_target {
+                    let deficit = floor_target - look_p[1];
+                    floor_pen += 0.55 * deficit + 0.10 * deficit * deficit;
+                } else if look_p[1] > ground_ahead + 36.0 && dir[1] > 0.15 {
+                    floor_pen += 0.65 * dir[1];
+                }
+            } else if let Some(gr) = grid {
+                if gr.is_deep_water(look_p[0], look_p[2]) || gr.sample_slope_deg(look_p[0], look_p[2]) > 42.0 {
+                    floor_pen += 6.0;
+                }
+            }
+
+            let wall_push = if near_dist < 7.5 {
+                1.4 * ((7.5 - near_dist) / 7.5) * (dir[0] * repulse_xz[0] + dir[2] * repulse_xz[1])
+            } else {
+                0.0
+            };
+
+            // Deterministic tie-break on perfectly symmetric obstacles (never averaging opposite sides).
+            let tie_break = 0.003 * dot3(dir, right);
+            let score = 2.2 * align + wall_push + tie_break - obs_pen - neighbor_cliff_pen - floor_pen;
+            if score > best_score {
+                best_score = score;
+                best_idx = i;
+            }
+        }
+
+        let mut best_dir = ray_dirs[best_idx];
+        // Enforce immediate upward lift when already below the terrain clearance floor.
+        if is_flight && pos[1] < floor_y + min_agl_m - 0.5 {
+            let lift = ((floor_y + min_agl_m - pos[1]) / 8.0).clamp(0.15, 0.75);
+            best_dir = normalize3([best_dir[0], best_dir[1].max(lift), best_dir[2]], [0.0, 1.0, 0.0]);
+        }
+
+        Self {
+            origin: pos,
+            local_goal,
+            macro_rem_s,
+            speed,
+            best_dir,
+            ray_dirs,
+            ray_clear_m,
+            floor_y,
+            min_agl_m,
+            probe_range_m,
+            eval_us: t0.elapsed().as_micros() as u64,
+        }
+    }
+
+    /// Samples the 3D steering unit vector at `p`, applying terrain floor protection and cliff avoidance.
+    pub fn sample_sky_direction(&self, p: [f32; 3]) -> [f32; 3] {
+        let mut dir = self.best_dir;
+        if p[1] < self.floor_y + self.min_agl_m - 0.5 {
+            let lift = ((self.floor_y + self.min_agl_m - p[1]) / 8.0).clamp(0.15, 0.75);
+            dir = normalize3([dir[0], dir[1].max(lift), dir[2]], dir);
+        }
+        dir
+    }
+
+    /// Smooth 3D cost-to-go (`V(p)` in seconds) aligned with `best_dir` and penalizing blocked cliff rays.
+    pub fn cost_to_go(&self, p: [f32; 3]) -> f32 {
+        let rel = [p[0] - self.origin[0], p[1] - self.origin[1], p[2] - self.origin[2]];
+        let step_len = dot3(rel, rel).sqrt();
+        let base_rem = (d3(self.origin, self.local_goal) - dot3(rel, self.best_dir)).max(0.0);
+        let mut pen_s = 0.0f32;
+        if p[1] < self.floor_y + self.min_agl_m {
+            pen_s += 0.25 * (self.floor_y + self.min_agl_m - p[1]);
+        }
+        if step_len > 0.5 {
+            let rel_u = [rel[0] / step_len, rel[1] / step_len, rel[2] / step_len];
+            for i in 0..Self::RAY_COUNT {
+                if self.ray_clear_m[i] < self.probe_range_m * 0.85 {
+                    let c = dot3(rel_u, self.ray_dirs[i]);
+                    if c > 0.90 {
+                        pen_s += 1.5 * ((c - 0.90) / 0.10) * (1.0 - self.ray_clear_m[i] / self.probe_range_m);
+                    }
+                }
+            }
+        }
+        base_rem / self.speed + self.macro_rem_s + pen_s
+    }
+
+    pub fn local_goal(&self) -> [f32; 3] {
+        self.local_goal
+    }
+
+    pub fn eval_us(&self) -> u64 {
+        self.eval_us
+    }
+
+    pub fn ray_clearances(&self) -> &[f32; Self::RAY_COUNT] {
+        &self.ray_clear_m
+    }
+}
+
+/// Unified local guidance pairing indoor 3D voxel [`AirField`] with open-landscape [`SkyRayField`].
+#[derive(Clone, Debug)]
+pub enum LandscapeGuidance {
+    Indoor(AirField),
+    OpenSky(SkyRayField),
+}
+
+impl LandscapeGuidance {
+    pub fn is_open_sky(&self) -> bool {
+        matches!(self, Self::OpenSky(_))
+    }
+
+    pub fn cost_to_go(&self, p: [f32; 3]) -> f32 {
+        match self {
+            Self::Indoor(af) => af.cost_to_go(p),
+            Self::OpenSky(sf) => sf.cost_to_go(p),
+        }
+    }
+
+    pub fn descent_dir(&self, p: [f32; 3]) -> [f32; 3] {
+        match self {
+            Self::Indoor(af) => af.descent_dir(p),
+            Self::OpenSky(sf) => sf.sample_sky_direction(p),
+        }
+    }
+
+    pub fn local_goal(&self) -> [f32; 3] {
+        match self {
+            Self::Indoor(af) => af.local_goal(),
+            Self::OpenSky(sf) => sf.local_goal(),
+        }
+    }
+
+    pub fn eval_us(&self) -> u64 {
+        match self {
+            Self::Indoor(af) => af.build_us(),
+            Self::OpenSky(sf) => sf.eval_us(),
+        }
+    }
+}
+
+#[cfg(test)]
+mod sky_ray_tests {
+    use super::*;
+    use wf_proto::WorldTopology;
+    use wf_spatial::landscape::{
+        HeightMapGrid, LandscapeConfig, LandscapeGeometryBuilder, LandscapeZone,
+    };
+
+    #[test]
+    fn sky_ray_field_steers_cleanly_around_cliff_pillar_under_2ms() {
+        // 512x512 m landscape patch with a rising hill and a tall cliff pillar blocking straight flight.
+        let rows = 33usize;
+        let cols = 33usize;
+        let step = 16.0f32;
+        let origin = [-256.0f32, 0.0, -256.0];
+        let heights = vec![0.0f32; rows * cols];
+        let mut builder = LandscapeGeometryBuilder::new();
+        builder.add_heightfield(origin, rows, cols, step, step, heights, Vec::new());
+        // Symmetric cliff pillar at z = 36..54, x = -11..11, y = 0..95 directly on Z axis.
+        builder.add_static_box([-11.0, 0.0, 36.0], [11.0, 95.0, 54.0]);
+        let geom = builder.build();
+        let grid = HeightMapGrid::build(&geom, &LandscapeConfig::default())
+            .expect("HeightMapGrid must build");
+
+        let start = [0.0f32, 26.0, 0.0];
+        let goal = [0.0f32, 26.0, 120.0];
+
+        assert!(should_use_sky_field(
+            WorldTopology::Landscape,
+            LandscapeZone::OpenSky,
+            start,
+            goal,
+            Some(&geom),
+        ));
+        assert!(!should_use_sky_field(
+            WorldTopology::Indoor,
+            LandscapeZone::OpenSky,
+            start,
+            goal,
+            Some(&geom),
+        ));
+        assert!(!should_use_sky_field(
+            WorldTopology::Landscape,
+            LandscapeZone::CaveEntrance {
+                portal_pos: [0.0, 2.0, 40.0],
+                should_dismount_vehicle: true,
+            },
+            start,
+            goal,
+            Some(&geom),
+        ));
+
+        let t0 = Instant::now();
+        let sky = SkyRayField::evaluate(
+            start,
+            goal,
+            0.0,
+            MovementProfile::Flight3D,
+            Some(&geom),
+            Some(&grid),
+            &[],
+        );
+        let elapsed_us = t0.elapsed().as_micros();
+        assert!(
+            elapsed_us < 2_000,
+            "SkyRayField exceeded 2.0 ms budget: {elapsed_us} us"
+        );
+
+        let guidance = LandscapeGuidance::OpenSky(sky.clone());
+        assert!(guidance.is_open_sky());
+        let dir0 = guidance.descent_dir(start);
+        assert!(
+            dir0[0].abs() > 0.22 && dir0[2] > 0.30,
+            "SkyRayField must deflect laterally around centered cliff pillar instead of flying straight into it: dir={dir0:?}"
+        );
+
+        // Closed-loop simulation from start -> goal using SkyRayField every 4 m step:
+        // must clear the cliff pillar and maintain terrain floor clearance (>= 16 m AGL).
+        let mut pos = start;
+        let step_m = 4.0f32;
+        for _ in 0..55 {
+            if d3(pos, goal) <= 6.0 {
+                break;
+            }
+            let sf = SkyRayField::evaluate(
+                pos,
+                goal,
+                0.0,
+                MovementProfile::Flight3D,
+                Some(&geom),
+                Some(&grid),
+                &[],
+            );
+            assert!(sf.eval_us() < 2_000, "tick eval_us={} >= 2000 us", sf.eval_us());
+            let dir = sf.sample_sky_direction(pos);
+            let next = [
+                pos[0] + dir[0] * step_m,
+                pos[1] + dir[1] * step_m,
+                pos[2] + dir[2] * step_m,
+            ];
+            assert!(
+                !geom.blocked(pos, next),
+                "SkyRayField collided with cliff pillar or terrain on step {pos:?} -> {next:?}"
+            );
+            assert!(
+                next[1] >= 16.0,
+                "SkyRayField violated terrain clearance floor: y={} < 16.0",
+                next[1]
+            );
+            pos = next;
+        }
+        assert!(
+            d3(pos, goal) <= 6.0,
+            "SkyRayField failed to reach goal behind cliff pillar, ended at {pos:?}"
+        );
+    }
+
+    #[test]
+    fn sky_ray_field_enforces_terrain_clearance_floor_over_rising_hill() {
+        let rows = 17usize;
+        let cols = 17usize;
+        let step = 16.0f32;
+        let origin = [-128.0f32, 0.0, -128.0];
+        let mut heights = Vec::with_capacity(rows * cols);
+        for _r in 0..rows {
+            for c in 0..cols {
+                let z = origin[2] + c as f32 * step;
+                let hill = (0.35 * z).clamp(0.0, 40.0);
+                heights.push(hill);
+            }
+        }
+        let mut builder = LandscapeGeometryBuilder::new();
+        builder.add_heightfield(origin, rows, cols, step, step, heights, Vec::new());
+        let geom = builder.build();
+        let grid = HeightMapGrid::build(&geom, &LandscapeConfig::default()).unwrap();
+
+        // Low flight at y = 8 m over ground y = 0 m heading into rising slope -> must pitch up.
+        let sf = SkyRayField::evaluate(
+            [0.0, 8.0, 0.0],
+            [0.0, 52.0, 96.0],
+            0.0,
+            MovementProfile::TitaniaFlight,
+            Some(&geom),
+            Some(&grid),
+            &[],
+        );
+        assert_eq!(sf.ray_clearances().len(), 32);
+        let dir = sf.sample_sky_direction([0.0, 8.0, 0.0]);
+        assert!(
+            dir[1] > 0.25,
+            "SkyRayField must climb to restore >= 18 m terrain clearance floor, got dir={dir:?}"
+        );
+        assert!(sf.eval_us() < 2_000);
+    }
+}
