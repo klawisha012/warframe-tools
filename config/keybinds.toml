@@ -1,4 +1,16 @@
-# Пользовательские привязки колеса снаряжения и хоткеев для warframe-tas
+# Пользовательские привязки колеса снаряжения, способностей и хоткеев для warframe-tas (#65)
+#
+# Слоты колеса снаряжения (Gear Wheel Hotkeys — настройте те же клавиши в Warframe -> Привязки снаряжения):
+# - `archwing_launcher`: призыв Арчвинга в открытых мирах (Landscape >= 95 м, открытое небо)
+# - `kdrive_launcher`: резервный призыв К-Драйва (Landscape >= 80 м, если Арчвинг недоступен)
+# - Автоспешивание с Арчвинга / К-Драйва за <= 15 м до входа в пещеру или консоли выполняется ударом ближнего боя (`E`).
+# - Полет Арчвинга удерживает ускоритель (`Shift` Afterburner) и импульс `Blink` каждые 3.0 с при чистой прямой видимости >= 90 м.
+#
+# Автоадаптируемые способности Варфреймов и Оператора (`CapabilityModel` использует стандартные слоты `1`..`4` + перенос):
+# - Titania `Razorwing` (`4`), Wukong `Cloud Walker` (`2`), Volt `Speed` (`2`),
+#   Gauss `Mach Rush` (`1`), Nova `Wormhole` (`3`), Zephyr `Tail Wind` (`1`),
+#   Operator `Void Sling` (`transference_key` -> `Ctrl + Space`).
+
 toggle_autopilot = "F6"
 archwing_launcher = "F9"
 kdrive_launcher = "F10"

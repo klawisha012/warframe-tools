@@ -390,6 +390,90 @@ fn draw_dashed_line(
     }
 }
 
+#[derive(Clone, Copy, Debug)]
+pub struct TabooCircle2D {
+    pub center: Pos2,
+    pub radius_px: f32,
+    pub arrow_end: Pos2,
+    pub fill: Color32,
+    pub stroke: Stroke,
+}
+
+pub fn extract_taboo_zones_from_probes(
+    probes: &[crate::replay::ArcProbe],
+) -> Vec<wf_spatial::taboo::TabooZoneRender> {
+    probes
+        .iter()
+        .filter_map(wf_spatial::taboo::TabooZoneRender::from_arc_probe)
+        .collect()
+}
+
+pub fn build_2d_taboo_primitives(
+    view: View2D,
+    ref_y: f32,
+    y_filter: Option<(f32, f32)>,
+    zones: &[wf_spatial::taboo::TabooZoneRender],
+) -> Vec<TabooCircle2D> {
+    let mut out = Vec::with_capacity(zones.len());
+    for z in zones {
+        let y_min = z.center[1] - z.half_height_m;
+        let y_max = z.center[1] + z.half_height_m;
+        if !passes_y_filter(y_min, y_max, y_filter) {
+            continue;
+        }
+        let band = edge_floor_band(y_min, y_max, ref_y);
+        let fill_alpha = (54 + (z.strikes.saturating_sub(1) as u16) * 20).min(118) as u8;
+        let base_fill = Color32::from_rgba_unmultiplied(245, 58, 108, fill_alpha);
+        let base_ring = Color32::from_rgba_unmultiplied(255, 96, 142, 225);
+        let width = if band == FloorBand::Current { 1.8_f32 } else { 1.25_f32 };
+        let r = z.radius_m.max(0.25);
+        out.push(TabooCircle2D {
+            center: view.world_to_screen(z.center[0], z.center[2]),
+            radius_px: (r * view.zoom).max(3.0),
+            arrow_end: view.world_to_screen(
+                z.center[0] + z.forward_dir[0] * r,
+                z.center[2] + z.forward_dir[2] * r,
+            ),
+            fill: floor_band_color(base_fill, band),
+            stroke: Stroke::new(width, floor_band_color(base_ring, band)),
+        });
+    }
+    out
+}
+
+pub fn draw_2d_taboo_zones(
+    painter: &egui::Painter,
+    rect: Rect,
+    view: View2D,
+    ref_y: f32,
+    y_filter: Option<(f32, f32)>,
+    zones: &[wf_spatial::taboo::TabooZoneRender],
+) {
+    for prim in build_2d_taboo_primitives(view, ref_y, y_filter, zones) {
+        if !rect.expand(prim.radius_px + 4.0).contains(prim.center) {
+            continue;
+        }
+        painter.circle_filled(prim.center, prim.radius_px, prim.fill);
+        painter.circle_stroke(prim.center, prim.radius_px, prim.stroke);
+        let delta = prim.arrow_end - prim.center;
+        let len = delta.length();
+        if len > 4.0 {
+            painter.line_segment([prim.center, prim.arrow_end], prim.stroke);
+            let dir = delta / len;
+            let perp = Vec2::new(-dir.y, dir.x);
+            let head = (len * 0.25).clamp(3.5, 7.5);
+            painter.line_segment(
+                [prim.arrow_end, prim.arrow_end - dir * head + perp * (head * 0.6)],
+                prim.stroke,
+            );
+            painter.line_segment(
+                [prim.arrow_end, prim.arrow_end - dir * head - perp * (head * 0.6)],
+                prim.stroke,
+            );
+        }
+    }
+}
+
 fn draw_2d_overlays(
     painter: &egui::Painter,
     rect: Rect,
@@ -966,6 +1050,34 @@ pub fn draw_2d_navmesh(
         }
     }
 
+    // 6. TabooVolumes и баллистические/escape-зонды (`layers.arc_probes`)
+    if layers.arc_probes && !frame.arc_probes.is_empty() {
+        let taboo_zones = extract_taboo_zones_from_probes(&frame.arc_probes);
+        if !taboo_zones.is_empty() {
+            draw_2d_taboo_zones(&painter, rect, view, ref_y, state.y_filter, &taboo_zones);
+        }
+        for probe in &frame.arc_probes {
+            if probe.kind.starts_with(wf_spatial::taboo::TABOO_ARC_PROBE_PREFIX)
+                || probe.points.len() < 2
+            {
+                continue;
+            }
+            let col = if probe.clear {
+                Color32::from_rgba_unmultiplied(64, 238, 120, 195)
+            } else {
+                Color32::from_rgba_unmultiplied(250, 72, 72, 185)
+            };
+            let stroke = Stroke::new(1.5_f32, col);
+            for w in probe.points.windows(2) {
+                let a = to_s(w[0][0], w[0][2]);
+                let b = to_s(w[1][0], w[1][2]);
+                if rect.intersects(Rect::from_two_pos(a, b)) {
+                    painter.line_segment([a, b], stroke);
+                }
+            }
+        }
+    }
+
     // Линия отклонения от позиции бота к ближайшей точке активного маршрута
     let p_scr = to_s(frame.player[0], frame.player[2]);
     if layers.deviation {
@@ -1228,5 +1340,53 @@ mod tests {
         assert_eq!(edge_floor_band(0.0, 10.0, 1.0), FloorBand::Current);
         assert_eq!(edge_floor_band(5.0, 12.0, 1.0), FloorBand::Upper);
         assert_eq!(edge_floor_band(-10.0, -3.0, 1.0), FloorBand::Lower);
+    }
+
+    #[test]
+    fn taboo_volume_2d_circles_project_scale_filter_and_decode_probes() {
+        use wf_spatial::taboo::TabooZoneRender;
+
+        let zone_cur = TabooZoneRender {
+            center: [4.0, 1.0, -2.0],
+            forward_dir: [0.0, 0.0, 1.0],
+            radius_m: 3.1,
+            half_height_m: 1.6,
+            remaining_ttl_s: 20.0,
+            strikes: 2,
+            portal_edge: Some((1, 2)),
+        };
+        let zone_upper = TabooZoneRender {
+            center: [0.0, 12.0, 0.0],
+            forward_dir: [1.0, 0.0, 0.0],
+            radius_m: 2.2,
+            half_height_m: 1.6,
+            remaining_ttl_s: 15.0,
+            strikes: 1,
+            portal_edge: None,
+        };
+
+        let view = View2D {
+            center: Pos2::new(200.0, 200.0),
+            pan: [0.0, 0.0],
+            zoom: 10.0,
+        };
+
+        let prims = build_2d_taboo_primitives(view, 1.0, None, &[zone_cur.clone(), zone_upper.clone()]);
+        assert_eq!(prims.len(), 2);
+        assert!((prims[0].radius_px - 31.0).abs() < 1e-3);
+        // +Z forward_dir moves UP in screen space (smaller Y).
+        assert!(prims[0].arrow_end.y < prims[0].center.y - 10.0);
+        // Upper floor band dims alpha relative to Current floor.
+        assert!(prims[1].stroke.color.a() < prims[0].stroke.color.a());
+
+        // Manual Y-filter culls out-of-band taboo volume.
+        let filtered = build_2d_taboo_primitives(view, 1.0, Some((-1.0, 3.0)), &[zone_cur.clone(), zone_upper]);
+        assert_eq!(filtered.len(), 1);
+
+        // Decodes taboo zones embedded in ArcProbes without touching SharedLayers.
+        let probes = vec![zone_cur.to_arc_probe()];
+        let extracted = extract_taboo_zones_from_probes(&probes);
+        assert_eq!(extracted.len(), 1);
+        assert_eq!(extracted[0].strikes, 2);
     }
 }

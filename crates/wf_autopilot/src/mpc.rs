@@ -3,11 +3,15 @@
 use std::time::Instant;
 
 use serde::{Deserialize, Serialize};
+use wf_proto::VehicleKind;
 use wf_spatial::d3;
 
-use crate::abilities::AbilityBuildParams;
+use crate::abilities::{
+    clear_los_range_m, should_cancel_gauss_rush, step_archwing_6dof, step_kdrive_turn,
+    AbilityBuildParams,
+};
 use crate::air_field::AirField;
-use crate::physics::{norm2, TasPhysics, TasWorldRef};
+use crate::physics::{norm2, norm3, StepResult, TasPhysics, TasWorldRef};
 use crate::state::{AgentState, MoveMode, MovementProfile, TasAction};
 
 /// Hyperparameters for the receding-horizon beam-search MPC.
@@ -51,11 +55,21 @@ pub struct TasMpcConfig {
     /// Multiplier on **Maneuver Commitment** hold durations (default `1.0`).
     #[serde(default = "default_commit_scale")]
     pub commit_scale: f32,
+    /// Active non-Warframe vehicle (`Archwing` / `KDrive` / `Operator`) for vehicle MPC dynamics (#65).
+    #[serde(default)]
+    pub active_vehicle: VehicleKind,
+    /// True when Open-World `Archwing` `Blink` cooldown (`3.0 s`) is ready (#65).
+    #[serde(default)]
+    pub archwing_blink_ready: bool,
+    /// Toggle for `Zephyr` `TailWind` (`[1]`) open-air dash (#65).
+    #[serde(default = "default_allow_true")]
+    pub allow_zephyr: bool,
 }
 
 fn default_bj_min_clear() -> f32 { 5.0 }
 fn default_bj_min_clr() -> f32 { 0.38 }
 fn default_commit_scale() -> f32 { 0.85 }
+fn default_allow_true() -> bool { true }
 
 impl TasMpcConfig {
     pub const fn default_const() -> Self {
@@ -81,6 +95,9 @@ impl TasMpcConfig {
             bj_min_clear: 5.0,
             bj_min_clr: 0.38,
             commit_scale: 0.85,
+            active_vehicle: VehicleKind::None,
+            archwing_blink_ready: false,
+            allow_zephyr: true,
         }
     }
 }
@@ -168,7 +185,21 @@ fn terminal_buff_credit(
 }
 
 #[inline]
-fn interact_penalty(profile: MovementProfile, mode: MoveMode, pos: [f32; 3], cfg: &TasMpcConfig) -> f32 {
+fn interact_penalty(
+    profile: MovementProfile,
+    mode: MoveMode,
+    pos: [f32; 3],
+    cfg: &TasMpcConfig,
+    ab: &AbilityBuildParams,
+) -> f32 {
+    if matches!(cfg.active_vehicle, VehicleKind::Archwing | VehicleKind::KDrive)
+        && cfg
+            .interact_stop
+            .is_some_and(|stop| d3(pos, stop) <= ab.vehicle_dismount_dist_m)
+        && mode == MoveMode::Flight3D
+    {
+        return 5.0;
+    }
     let blocked_mode = mode == MoveMode::OperatorSling
         || (profile == MovementProfile::TitaniaFlight && mode == MoveMode::Flight3D);
     if blocked_mode && cfg.interact_stop.is_some_and(|stop| d3(pos, stop) <= 4.5) {
@@ -176,6 +207,142 @@ fn interact_penalty(profile: MovementProfile, mode: MoveMode, pos: [f32; 3], cfg
     } else {
         0.0
     }
+}
+
+/// Detects whether Gauss `MachRush` is within the `0.25 s` / `7 m` pre-turn cancel window
+/// before a `> 38 deg` corner along current velocity.
+fn gauss_needs_pre_turn_cancel(
+    st: &AgentState,
+    local_goal: [f32; 3],
+    air_field: &AirField,
+    world: &TasWorldRef<'_>,
+    ab: &AbilityBuildParams,
+) -> bool {
+    let spd = st.speed_xz();
+    let fwd = if spd > 3.0 {
+        norm2([st.vel[0], st.vel[2]])
+    } else {
+        let d = air_field.descent_dir(st.pos);
+        norm2([d[0], d[2]])
+    };
+    let chest = [st.pos[0], st.pos[1] + 1.15, st.pos[2]];
+    let probe_len = 24.0;
+    let end = [
+        chest[0] + fwd[0] * probe_len,
+        chest[1],
+        chest[2] + fwd[1] * probe_len,
+    ];
+    let clear_m = world
+        .geom
+        .and_then(|g| g.raycast_normal(chest, end).map(|(t, _)| t * probe_len))
+        .unwrap_or(probe_len);
+    let goal_xz = norm2([local_goal[0] - st.pos[0], local_goal[2] - st.pos[2]]);
+    let desc = air_field.descent_dir(st.pos);
+    let desc_xz = norm2([desc[0], desc[2]]);
+    let dot_goal = (fwd[0] * goal_xz[0] + fwd[1] * goal_xz[1]).clamp(-1.0, 1.0);
+    let dot_desc = (fwd[0] * desc_xz[0] + fwd[1] * desc_xz[1]).clamp(-1.0, 1.0);
+    let turn_deg = dot_goal.min(dot_desc).acos().to_degrees();
+    should_cancel_gauss_rush(clear_m, turn_deg, spd, ab)
+}
+
+/// Steps one MPC action accounting for `Archwing` 6-DoF high-speed damping + `Blink` and
+/// `K-Drive` minimum turn-radius kinematics when a vehicle is active.
+#[allow(clippy::too_many_arguments)]
+fn step_mpc_branch(
+    physics: &TasPhysics,
+    st: &AgentState,
+    act: TasAction,
+    act_dt: f32,
+    r_eff: f32,
+    profile: MovementProfile,
+    local_goal: [f32; 3],
+    cfg: &TasMpcConfig,
+    world: &TasWorldRef<'_>,
+    is_root: bool,
+) -> (StepResult, f32) {
+    match cfg.active_vehicle {
+        VehicleKind::Archwing => {
+            if let TasAction::FlightThrust3D { dir, boost } = act {
+                let blink = is_root
+                    && cfg.archwing_blink_ready
+                    && boost
+                    && d3(st.pos, local_goal) >= physics.abilities.archwing_blink_min_los_m;
+                let (next_pos, next_vel, _blinked) = step_archwing_6dof(
+                    st.pos,
+                    st.vel,
+                    dir,
+                    boost,
+                    blink,
+                    act_dt,
+                    world,
+                    &physics.abilities,
+                );
+                let mut next_st = *st;
+                next_st.pos = next_pos;
+                next_st.vel = next_vel;
+                next_st.grounded = false;
+                next_st.mode = MoveMode::Flight3D;
+                let clr = TasPhysics::sample_clearance(next_pos, world);
+                return (
+                    StepResult {
+                        state: next_st,
+                        hit_wall: clr <= 0.15,
+                        hit_normal: None,
+                        min_clearance: clr,
+                        energy_used: 0.0,
+                        points: Vec::new(),
+                    },
+                    0.0,
+                );
+            }
+        }
+        VehicleKind::KDrive => {
+            if let Some(wish_xz) = action_dir_xz(act) {
+                let jump = matches!(act, TasAction::DoubleJump { .. } | TasAction::BulletJump { .. });
+                let (next_pos, next_vel, applied_yaw) = step_kdrive_turn(
+                    st.pos,
+                    [st.vel[0], st.vel[2]],
+                    wish_xz,
+                    jump,
+                    act_dt,
+                    &physics.abilities,
+                );
+                let mut next_st = *st;
+                next_st.pos = next_pos;
+                next_st.vel = next_vel;
+                next_st.grounded = !jump;
+                next_st.mode = if jump { MoveMode::ParkourAir } else { MoveMode::ParkourGround };
+                let hit = TasPhysics::sweep_segment(st.pos, next_pos, r_eff, 1.6, true, world).is_some();
+                let clr = TasPhysics::sample_clearance(next_pos, world);
+                let cur_spd = st.speed_xz();
+                let turn_pen = if cur_spd > 4.0 {
+                    let cur_dir = norm2([st.vel[0], st.vel[2]]);
+                    let req_turn = (cur_dir[0] * wish_xz[0] + cur_dir[1] * wish_xz[1])
+                        .clamp(-1.0, 1.0)
+                        .acos();
+                    (req_turn - applied_yaw.abs()).max(0.0) * 0.35
+                } else {
+                    0.0
+                };
+                return (
+                    StepResult {
+                        state: next_st,
+                        hit_wall: hit,
+                        hit_normal: None,
+                        min_clearance: clr,
+                        energy_used: 0.0,
+                        points: Vec::new(),
+                    },
+                    turn_pen,
+                );
+            }
+        }
+        _ => {}
+    }
+    (
+        physics.step_action(st, act, act_dt, r_eff, profile, world, false),
+        0.0,
+    )
 }
 
 /// Output of one MPC planning tick.
@@ -229,6 +396,8 @@ pub fn plan_mpc(
     // 1. Forward-propagate state by transport lag `tau_lag_s`.
     let root_state = physics.propagate_lag(state, cfg.tau_lag_s, r_eff, world);
     let local_goal = air_field.local_goal();
+    let gauss_cancel_root = profile == MovementProfile::GaussRush
+        && gauss_needs_pre_turn_cancel(&root_state, local_goal, air_field, world, &physics.abilities);
     // Only apply chasm-landing avoidance when the level actually has floor geometry beneath `local_goal`.
     let goal_has_floor = world.geom.is_some_and(|g| {
         g.raycast(
@@ -261,31 +430,75 @@ pub fn plan_mpc(
             true,
             &mut cands,
         );
+        if cfg.active_vehicle == VehicleKind::Archwing && cfg.archwing_blink_ready {
+            let g_dir = norm3([
+                local_goal[0] - root_state.pos[0],
+                local_goal[1] - root_state.pos[1],
+                local_goal[2] - root_state.pos[2],
+            ]);
+            if d3(root_state.pos, local_goal) >= physics.abilities.archwing_blink_min_los_m
+                && clear_los_range_m(
+                    root_state.pos,
+                    g_dir,
+                    physics.abilities.archwing_blink_range_m,
+                    active_r_eff,
+                    world,
+                ) >= physics.abilities.archwing_blink_min_los_m
+            {
+                cands.push(TasAction::FlightThrust3D {
+                    dir: g_dir,
+                    boost: true,
+                });
+            }
+        }
         for &act in &cands {
             eval_branches += 1;
             let mut act_dt = action_dt(act, cfg);
             if matches!(act, TasAction::FlightThrust3D { .. }) {
                 act_dt = act_dt.min(0.42);
                 let dist_g = d3(root_state.pos, local_goal);
-                if dist_g < 14.0 {
+                if cfg.active_vehicle == VehicleKind::Archwing && dist_g < 26.0 {
+                    act_dt = (dist_g / physics.abilities.archwing_afterburner_speed.max(34.0))
+                        .clamp(0.08, act_dt);
+                } else if dist_g < 14.0 {
                     act_dt = (dist_g / 28.0).clamp(0.12, act_dt);
                 }
             }
-            let res = physics.step_action(&root_state, act, act_dt, active_r_eff, profile, world, false);
+            let (res, veh_pen) = step_mpc_branch(
+                physics,
+                &root_state,
+                act,
+                act_dt,
+                active_r_eff,
+                profile,
+                local_goal,
+                cfg,
+                world,
+                true,
+            );
             let eff_comfort = if res.state.mode == MoveMode::Flight3D { cfg.r_comfort } else { cfg.r_comfort.min(0.55) };
             let eff_w_clear = if res.state.mode == MoveMode::Flight3D { cfg.w_clear.max(0.55) } else { cfg.w_clear };
             let clear_pen = (eff_comfort - res.min_clearance).max(0.0) * act_dt;
             let switch_pen = if mode_family(res.state.mode) != mode_family(root_state.mode) { 1.0 } else { 0.0 };
-            let interact_pen = interact_penalty(profile, res.state.mode, res.state.pos, cfg);
+            let interact_pen = interact_penalty(profile, res.state.mode, res.state.pos, cfg, &physics.abilities);
             let chasm_pen = if goal_has_floor {
                 chasm_penalty(&res.state, local_goal, world)
+            } else {
+                0.0
+            };
+            let gauss_turn_pen = if gauss_cancel_root && res.state.mode == MoveMode::SpeedSprint {
+                4.5
             } else {
                 0.0
             };
             let hyst = if action_matches_prev(act, prev_action) { cfg.hysteresis_bonus } else { 0.0 };
             let wall_hits = u32::from(res.hit_wall);
             let v_end = air_field.cost_to_go(res.state.pos);
-            let buff_credit = terminal_buff_credit(profile, res.state.mode, res.state.buff_remaining_s, v_end, &physics.abilities);
+            let buff_credit = if gauss_cancel_root {
+                0.0
+            } else {
+                terminal_buff_credit(profile, res.state.mode, res.state.buff_remaining_s, v_end, &physics.abilities)
+            };
             let score = act_dt
                 + v_end
                 + eff_w_clear * clear_pen
@@ -293,6 +506,8 @@ pub fn plan_mpc(
                 + cfg.w_switch * switch_pen
                 + interact_pen
                 + chasm_pen
+                + veh_pen
+                + gauss_turn_pen
                 + (wall_hits as f32) * 12.0
                 - buff_credit
                 - hyst;
@@ -503,11 +718,25 @@ pub fn plan_mpc(
                 if matches!(act, TasAction::FlightThrust3D { .. }) {
                     act_dt = act_dt.min(0.42);
                     let dist_g = d3(node.state.pos, local_goal);
-                    if dist_g < 14.0 {
+                    if cfg.active_vehicle == VehicleKind::Archwing && dist_g < 26.0 {
+                        act_dt = (dist_g / physics.abilities.archwing_afterburner_speed.max(34.0))
+                            .clamp(0.08, act_dt);
+                    } else if dist_g < 14.0 {
                         act_dt = (dist_g / 28.0).clamp(0.12, act_dt);
                     }
                 }
-                let res = physics.step_action(&node.state, act, act_dt, r_eff, profile, world, false);
+                let (res, veh_pen) = step_mpc_branch(
+                    physics,
+                    &node.state,
+                    act,
+                    act_dt,
+                    r_eff,
+                    profile,
+                    local_goal,
+                    cfg,
+                    world,
+                    false,
+                );
                 let t_elapsed = node.t_elapsed + act_dt;
                 let eff_comfort = if res.state.mode == MoveMode::Flight3D { cfg.r_comfort } else { cfg.r_comfort.min(0.55) };
                 let eff_w_clear = if res.state.mode == MoveMode::Flight3D { cfg.w_clear.max(0.55) } else { cfg.w_clear };
@@ -515,9 +744,17 @@ pub fn plan_mpc(
                 let energy_sum = node.energy_sum + res.energy_used;
                 let switch_pen = node.switch_pen
                     + if mode_family(res.state.mode) != mode_family(node.state.mode) { 1.0 } else { 0.0 };
-                let interact_pen = interact_penalty(profile, res.state.mode, res.state.pos, cfg);
+                let interact_pen = interact_penalty(profile, res.state.mode, res.state.pos, cfg, &physics.abilities);
                 let chasm_pen = if goal_has_floor {
                     chasm_penalty(&res.state, local_goal, world)
+                } else {
+                    0.0
+                };
+                let gauss_cancel_node = gauss_cancel_root
+                    || (profile == MovementProfile::GaussRush
+                        && gauss_needs_pre_turn_cancel(&node.state, local_goal, air_field, world, &physics.abilities));
+                let gauss_turn_pen = if gauss_cancel_node && res.state.mode == MoveMode::SpeedSprint {
+                    4.5
                 } else {
                     0.0
                 };
@@ -528,7 +765,11 @@ pub fn plan_mpc(
                     0.0
                 };
                 let v_end = air_field.cost_to_go(res.state.pos);
-                let buff_credit = terminal_buff_credit(profile, res.state.mode, res.state.buff_remaining_s, v_end, &physics.abilities);
+                let buff_credit = if gauss_cancel_node {
+                    0.0
+                } else {
+                    terminal_buff_credit(profile, res.state.mode, res.state.buff_remaining_s, v_end, &physics.abilities)
+                };
                 let score = t_elapsed
                     + v_end
                     + eff_w_clear * clear_pen
@@ -536,6 +777,8 @@ pub fn plan_mpc(
                     + cfg.w_switch * switch_pen
                     + interact_pen
                     + chasm_pen
+                    + veh_pen
+                    + gauss_turn_pen
                     + (wall_hits as f32) * 12.0
                     - buff_credit
                     - hyst;

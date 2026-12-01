@@ -17,8 +17,8 @@ use std::io::{Read, Write};
 use std::net::TcpStream;
 use std::time::Duration;
 
-fn usage() {
-    eprintln!(
+fn usage_text() -> String {
+    format!(
         "wf-dev — CLI для анализа и тюнинга warframe-tas (127.0.0.1:{DEFAULT_TAS_PORT})\n\
          \n\
          Глобальные флаги: [--port N] [--json]\n\
@@ -33,13 +33,14 @@ fn usage() {
            screenshot [--crop full|minimap|center|hud] [--max-w 960] [--quality 75]\n\
            map [--radius 35] [--size 512] [--north] [--clearance]  2D-рентген PNG (+ динамика, порталы, опц. Clearance Field)\n\
            trace start [--keep] | stop | report | summary | events [--kind K] [--limit N] | samples [--event ID] [--window S] [--limit N] | strip [--event ID]\n\
-           tune get | set key=val [key=val...] | reset | list | save <NAME> | load <NAME>\n\
+           tune get | set [key=val...] [--rotations N] [--hack-mode auto|cipher|manual] [--bounty-tier 1..5] | reset | list | save <NAME> | load <NAME>\n\
            ctrl [--walk on|off] [--parkour on|off] [--sprint on|off] [--aim on|off] [--autofire on|off] [--primary on|off] [--secondary on|off] [--melee on|off] [--radar on|off]\n\
-                [--scenario auto|capture|exterminate|off] [--profile NAME] [--clear-avoid] [--clear-visited]\n\
+                [--scenario auto|capture|exterminate|off] [--profile NAME] [--rotations N] [--hack-mode auto|cipher|manual] [--bounty-tier 1..5] [--clear-avoid] [--clear-visited]\n\
            input key <K> [--hold MS] | click <nx> <ny> [--right] [--double] | move <nx> <ny> | type <TEXT>\n\
-           mission list | save <NAME> <STEP...> | launch <NAME> [--wait SEC] | abort [--timeout SEC] | restart <NAME> [--wait SEC] | wait [--timeout SEC]\n\
-           run --duration SEC [--parkour on|off] [--sprint on|off] [--aim on|off] [--autofire on|off] [--scenario S] [--profile NAME] [--auto-dump on|off]\n\
-           bench <MISSION> [--runs N] [--duration SEC] [--parkour on|off] [--sprint on|off] [--aim on|off] [--autofire on|off] [--profile NAME]\n\
+           mission list | save <NAME> <STEP...> | set [--rotations N] [--hack-mode auto|cipher|manual] [--bounty-tier 1..5]\n\
+                   launch <NAME> [--wait SEC] [--rotations N] [--hack-mode auto|cipher|manual] [--bounty-tier 1..5] | abort [--timeout SEC] | restart <NAME> [--wait SEC] [--rotations N] [--hack-mode ...] [--bounty-tier ...] | wait [--timeout SEC]\n\
+           run --duration SEC [--parkour on|off] [--sprint on|off] [--aim on|off] [--autofire on|off] [--scenario S] [--profile NAME] [--rotations N] [--hack-mode auto|cipher|manual] [--bounty-tier 1..5] [--auto-dump on|off]\n\
+           bench <MISSION> [--runs N] [--duration SEC] [--parkour on|off] [--sprint on|off] [--aim on|off] [--autofire on|off] [--profile NAME] [--rotations N] [--hack-mode auto|cipher|manual] [--bounty-tier 1..5]\n\
            compare [MISSION]                             Сравнение последнего прогона в runs.jsonl с лучшим/предыдущим\n\
            dump [NAME] [--tile] [--pin]                  Сохранить компактный бинарный дамп (.wfscene) для wf-sim\n\
            replay list | report <ID|last> | hotspots <ID|last> | slice <ID|last> (--t A..B | --hotspot N) [--map]\n\
@@ -47,7 +48,11 @@ fn usage() {
            tiles list | inspect <ID> | mark-avoid [ID] [x y z] [--radius R] | clear-avoid [ID] | stats\n\
            reload [--build] [--regress] [--timeout SEC]  Пересборка, регрессия, перезапуск (--minimized) и ожидание attach\n\
            cancel                                        Экстренная остановка активного run и walk"
-    );
+    )
+}
+
+fn usage() {
+    eprintln!("{}", usage_text());
 }
 
 fn http_call(port: u16, method: &str, path: &str, body: Option<&str>, timeout_s: u64) -> Result<(u16, String), String> {
@@ -79,6 +84,159 @@ fn parse_bool(s: &str) -> Result<bool, String> {
         "0" | "false" | "off" | "no" => Ok(false),
         _ => Err(format!("ожидалось on/off или true/false, получено '{s}'")),
     }
+}
+
+fn parse_rotations_arg(s: &str) -> Result<u32, String> {
+    let n: u32 = s
+        .parse()
+        .map_err(|_| format!("ожидалось целое число ротаций >= 1, получено '{s}'"))?;
+    if !(1..=99).contains(&n) {
+        return Err(format!(
+            "число ротаций должно быть в диапазоне 1..=99, получено {n}"
+        ));
+    }
+    Ok(n)
+}
+
+fn parse_hack_mode_arg(s: &str) -> Result<&'static str, String> {
+    match s.to_ascii_lowercase().as_str() {
+        "auto" | "auto_cipher" | "autocipherwithfallback" => Ok("auto"),
+        "cipher" | "cipher_only" | "cipheronly" => Ok("cipher"),
+        "manual" | "manual_only" | "manualsolveronly" => Ok("manual"),
+        _ => Err(format!(
+            "ожидалось auto|cipher|manual для --hack-mode, получено '{s}'"
+        )),
+    }
+}
+
+fn parse_bounty_tier_arg(s: &str) -> Result<u8, String> {
+    let tier: u8 = s
+        .parse()
+        .map_err(|_| format!("ожидался тир заказа 1..=5, получено '{s}'"))?;
+    if !(1..=5).contains(&tier) {
+        return Err(format!(
+            "тир заказа должен быть в диапазоне 1..=5, получено {tier}"
+        ));
+    }
+    Ok(tier)
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct DirectorCliFlags {
+    target_rotations: Option<u32>,
+    hack_mode: Option<&'static str>,
+    bounty_tier: Option<u8>,
+}
+
+impl DirectorCliFlags {
+    fn apply_into(&self, patch: &mut serde_json::Map<String, serde_json::Value>) {
+        if let Some(r) = self.target_rotations {
+            patch.insert("target_rotations".to_owned(), serde_json::Value::from(r));
+        }
+        if let Some(hm) = self.hack_mode {
+            patch.insert(
+                "hack_mode".to_owned(),
+                serde_json::Value::String(hm.to_owned()),
+            );
+        }
+        if let Some(bt) = self.bounty_tier {
+            patch.insert("bounty_tier".to_owned(), serde_json::Value::from(bt));
+        }
+    }
+
+    fn to_tune_patch(&self) -> Option<serde_json::Map<String, serde_json::Value>> {
+        if self.target_rotations.is_none() && self.hack_mode.is_none() && self.bounty_tier.is_none()
+        {
+            return None;
+        }
+        let mut patch = serde_json::Map::new();
+        self.apply_into(&mut patch);
+        Some(patch)
+    }
+}
+
+fn extract_director_flags(args: &[String]) -> Result<(DirectorCliFlags, Vec<String>), String> {
+    let mut flags = DirectorCliFlags::default();
+    let mut rest = Vec::with_capacity(args.len());
+    let mut i = 0;
+    while i < args.len() {
+        let a = args[i].as_str();
+        if a == "--rotations" {
+            let v = args
+                .get(i + 1)
+                .ok_or("укажи число после --rotations <N>")?;
+            flags.target_rotations = Some(parse_rotations_arg(v)?);
+            i += 2;
+        } else if let Some(v) = a.strip_prefix("--rotations=") {
+            flags.target_rotations = Some(parse_rotations_arg(v)?);
+            i += 1;
+        } else if a == "--hack-mode" {
+            let v = args
+                .get(i + 1)
+                .ok_or("укажи auto|cipher|manual после --hack-mode")?;
+            flags.hack_mode = Some(parse_hack_mode_arg(v)?);
+            i += 2;
+        } else if let Some(v) = a.strip_prefix("--hack-mode=") {
+            flags.hack_mode = Some(parse_hack_mode_arg(v)?);
+            i += 1;
+        } else if a == "--bounty-tier" {
+            let v = args
+                .get(i + 1)
+                .ok_or("укажи тир 1..5 после --bounty-tier")?;
+            flags.bounty_tier = Some(parse_bounty_tier_arg(v)?);
+            i += 2;
+        } else if let Some(v) = a.strip_prefix("--bounty-tier=") {
+            flags.bounty_tier = Some(parse_bounty_tier_arg(v)?);
+            i += 1;
+        } else {
+            rest.push(args[i].clone());
+            i += 1;
+        }
+    }
+    Ok((flags, rest))
+}
+
+fn build_tune_set_patch(
+    args: &[String],
+) -> Result<serde_json::Map<String, serde_json::Value>, String> {
+    let (flags, rest) = extract_director_flags(args)?;
+    let mut patch = serde_json::Map::new();
+    for kv in &rest {
+        let (k, v) = kv
+            .split_once('=')
+            .ok_or_else(|| format!("ожидалось key=val, получено '{kv}'"))?;
+        let val = match k {
+            "target_rotations" => serde_json::Value::from(parse_rotations_arg(v)?),
+            "hack_mode" => serde_json::Value::String(parse_hack_mode_arg(v)?.to_owned()),
+            "bounty_tier" => serde_json::Value::from(parse_bounty_tier_arg(v)?),
+            _ if v.eq_ignore_ascii_case("true") || v.eq_ignore_ascii_case("on") => {
+                serde_json::Value::Bool(true)
+            }
+            _ if v.eq_ignore_ascii_case("false") || v.eq_ignore_ascii_case("off") => {
+                serde_json::Value::Bool(false)
+            }
+            _ if v.parse::<i64>().is_ok() => serde_json::Value::from(v.parse::<i64>().unwrap()),
+            _ if v.parse::<f64>().is_ok() => serde_json::Value::from(v.parse::<f64>().unwrap()),
+            _ => serde_json::Value::String(v.to_owned()),
+        };
+        patch.insert(k.to_owned(), val);
+    }
+    flags.apply_into(&mut patch);
+    if patch.is_empty() {
+        return Err(
+            "укажи хотя бы один параметр key=val или флаг (--rotations / --hack-mode / --bounty-tier)"
+                .into(),
+        );
+    }
+    Ok(patch)
+}
+
+fn send_tune_patch(
+    port: u16,
+    patch: &serde_json::Map<String, serde_json::Value>,
+) -> Result<String, String> {
+    let payload = serde_json::to_string(&serde_json::Value::Object(patch.clone())).unwrap();
+    check(http_call(port, "POST", "/tune", Some(&payload), 5))
 }
 
 fn url_encode(s: &str) -> String {
@@ -551,25 +709,13 @@ fn run_cmd(port: u16, json_mode: bool, args: &[String]) -> Result<(), String> {
                     println!("{body}");
                 }
                 "set" => {
-                    if args.len() < 3 { return Err("укажи хотя бы один параметр key=val".into()); }
-                    let mut patch = serde_json::Map::new();
-                    for kv in &args[2..] {
-                        let (k, v) = kv.split_once('=').ok_or_else(|| format!("ожидалось key=val, получено '{kv}'"))?;
-                        let val = if v.eq_ignore_ascii_case("true") || v.eq_ignore_ascii_case("on") {
-                            serde_json::Value::Bool(true)
-                        } else if v.eq_ignore_ascii_case("false") || v.eq_ignore_ascii_case("off") {
-                            serde_json::Value::Bool(false)
-                        } else if let Ok(i) = v.parse::<i64>() {
-                            serde_json::Value::from(i)
-                        } else if let Ok(f) = v.parse::<f64>() {
-                            serde_json::Value::from(f)
-                        } else {
-                            serde_json::Value::String(v.to_owned())
-                        };
-                        patch.insert(k.to_owned(), val);
-                    }
-                    let payload = serde_json::to_string(&serde_json::Value::Object(patch)).unwrap();
-                    let body = check(http_call(port, "POST", "/tune", Some(&payload), 5))?;
+                    let patch = build_tune_set_patch(&args[2..])?;
+                    let body = send_tune_patch(port, &patch)?;
+                    println!("{body}");
+                }
+                s if s.starts_with("--") => {
+                    let patch = build_tune_set_patch(&args[1..])?;
+                    let body = send_tune_patch(port, &patch)?;
                     println!("{body}");
                 }
                 "list" => {
@@ -600,25 +746,29 @@ fn run_cmd(port: u16, json_mode: bool, args: &[String]) -> Result<(), String> {
             }
         }
         "ctrl" => {
+            let (dir_flags, rest) = extract_director_flags(&args[1..])?;
             let mut req = CtrlRequest::default();
-            let mut i = 1;
-            while i < args.len() {
-                match args[i].as_str() {
-                    "--walk" if i + 1 < args.len() => { req.walk = Some(parse_bool(&args[i + 1])?); i += 2; }
-                    "--parkour" if i + 1 < args.len() => { req.parkour = Some(parse_bool(&args[i + 1])?); i += 2; }
-                    "--sprint" if i + 1 < args.len() => { req.sprint = Some(parse_bool(&args[i + 1])?); i += 2; }
-                    "--aim" if i + 1 < args.len() => { req.aim = Some(parse_bool(&args[i + 1])?); i += 2; }
-                    "--autofire" if i + 1 < args.len() => { req.autofire = Some(parse_bool(&args[i + 1])?); i += 2; }
-                    "--primary" if i + 1 < args.len() => { req.allow_primary = Some(parse_bool(&args[i + 1])?); i += 2; }
-                    "--secondary" if i + 1 < args.len() => { req.allow_secondary = Some(parse_bool(&args[i + 1])?); i += 2; }
-                    "--melee" if i + 1 < args.len() => { req.allow_melee = Some(parse_bool(&args[i + 1])?); i += 2; }
-                    "--radar" if i + 1 < args.len() => { req.radar = Some(parse_bool(&args[i + 1])?); i += 2; }
-                    "--scenario" if i + 1 < args.len() => { req.scenario = Some(args[i + 1].clone()); i += 2; }
-                    "--profile" if i + 1 < args.len() => { req.profile = Some(args[i + 1].clone()); i += 2; }
+            let mut i = 0;
+            while i < rest.len() {
+                match rest[i].as_str() {
+                    "--walk" if i + 1 < rest.len() => { req.walk = Some(parse_bool(&rest[i + 1])?); i += 2; }
+                    "--parkour" if i + 1 < rest.len() => { req.parkour = Some(parse_bool(&rest[i + 1])?); i += 2; }
+                    "--sprint" if i + 1 < rest.len() => { req.sprint = Some(parse_bool(&rest[i + 1])?); i += 2; }
+                    "--aim" if i + 1 < rest.len() => { req.aim = Some(parse_bool(&rest[i + 1])?); i += 2; }
+                    "--autofire" if i + 1 < rest.len() => { req.autofire = Some(parse_bool(&rest[i + 1])?); i += 2; }
+                    "--primary" if i + 1 < rest.len() => { req.allow_primary = Some(parse_bool(&rest[i + 1])?); i += 2; }
+                    "--secondary" if i + 1 < rest.len() => { req.allow_secondary = Some(parse_bool(&rest[i + 1])?); i += 2; }
+                    "--melee" if i + 1 < rest.len() => { req.allow_melee = Some(parse_bool(&rest[i + 1])?); i += 2; }
+                    "--radar" if i + 1 < rest.len() => { req.radar = Some(parse_bool(&rest[i + 1])?); i += 2; }
+                    "--scenario" if i + 1 < rest.len() => { req.scenario = Some(rest[i + 1].clone()); i += 2; }
+                    "--profile" if i + 1 < rest.len() => { req.profile = Some(rest[i + 1].clone()); i += 2; }
                     "--clear-avoid" => { req.clear_avoid = Some(true); i += 1; }
                     "--clear-visited" => { req.clear_visited = Some(true); i += 1; }
                     other => return Err(format!("неизвестный флаг ctrl: {other}")),
                 }
+            }
+            if let Some(patch) = dir_flags.to_tune_patch() {
+                send_tune_patch(port, &patch)?;
             }
             let payload = serde_json::to_string(&req).unwrap();
             let body = check(http_call(port, "POST", "/ctrl", Some(&payload), 5))?;
@@ -632,27 +782,31 @@ fn run_cmd(port: u16, json_mode: bool, args: &[String]) -> Result<(), String> {
             );
         }
         "run" => {
+            let (dir_flags, rest) = extract_director_flags(&args[1..])?;
             let mut req = RunRequest { duration_s: 15.0, auto_dump: true, ..RunRequest::default() };
-            let mut i = 1;
-            while i < args.len() {
-                match args[i].as_str() {
-                    "--duration" if i + 1 < args.len() => {
-                        let s = args[i + 1].trim_end_matches('s');
-                        req.duration_s = s.parse().map_err(|_| format!("некорректная длительность: {}", args[i + 1]))?;
+            let mut i = 0;
+            while i < rest.len() {
+                match rest[i].as_str() {
+                    "--duration" if i + 1 < rest.len() => {
+                        let s = rest[i + 1].trim_end_matches('s');
+                        req.duration_s = s.parse().map_err(|_| format!("некорректная длительность: {}", rest[i + 1]))?;
                         i += 2;
                     }
-                    "--parkour" if i + 1 < args.len() => { req.parkour = Some(parse_bool(&args[i + 1])?); i += 2; }
-                    "--sprint" if i + 1 < args.len() => { req.sprint = Some(parse_bool(&args[i + 1])?); i += 2; }
-                    "--aim" if i + 1 < args.len() => { req.aim = Some(parse_bool(&args[i + 1])?); i += 2; }
-                    "--autofire" if i + 1 < args.len() => { req.autofire = Some(parse_bool(&args[i + 1])?); i += 2; }
-                    "--primary" if i + 1 < args.len() => { req.allow_primary = Some(parse_bool(&args[i + 1])?); i += 2; }
-                    "--secondary" if i + 1 < args.len() => { req.allow_secondary = Some(parse_bool(&args[i + 1])?); i += 2; }
-                    "--melee" if i + 1 < args.len() => { req.allow_melee = Some(parse_bool(&args[i + 1])?); i += 2; }
-                    "--scenario" if i + 1 < args.len() => { req.scenario = Some(args[i + 1].clone()); i += 2; }
-                    "--profile" if i + 1 < args.len() => { req.profile = Some(args[i + 1].clone()); i += 2; }
-                    "--auto-dump" if i + 1 < args.len() => { req.auto_dump = parse_bool(&args[i + 1])?; i += 2; }
+                    "--parkour" if i + 1 < rest.len() => { req.parkour = Some(parse_bool(&rest[i + 1])?); i += 2; }
+                    "--sprint" if i + 1 < rest.len() => { req.sprint = Some(parse_bool(&rest[i + 1])?); i += 2; }
+                    "--aim" if i + 1 < rest.len() => { req.aim = Some(parse_bool(&rest[i + 1])?); i += 2; }
+                    "--autofire" if i + 1 < rest.len() => { req.autofire = Some(parse_bool(&rest[i + 1])?); i += 2; }
+                    "--primary" if i + 1 < rest.len() => { req.allow_primary = Some(parse_bool(&rest[i + 1])?); i += 2; }
+                    "--secondary" if i + 1 < rest.len() => { req.allow_secondary = Some(parse_bool(&rest[i + 1])?); i += 2; }
+                    "--melee" if i + 1 < rest.len() => { req.allow_melee = Some(parse_bool(&rest[i + 1])?); i += 2; }
+                    "--scenario" if i + 1 < rest.len() => { req.scenario = Some(rest[i + 1].clone()); i += 2; }
+                    "--profile" if i + 1 < rest.len() => { req.profile = Some(rest[i + 1].clone()); i += 2; }
+                    "--auto-dump" if i + 1 < rest.len() => { req.auto_dump = parse_bool(&rest[i + 1])?; i += 2; }
                     other => return Err(format!("неизвестный флаг run: {other}")),
                 }
+            }
+            if let Some(patch) = dir_flags.to_tune_patch() {
+                send_tune_patch(port, &patch)?;
             }
             let payload = serde_json::to_string(&req).unwrap();
             let timeout = (req.duration_s.ceil() as u64).saturating_add(15);
@@ -729,15 +883,29 @@ fn run_cmd(port: u16, json_mode: bool, args: &[String]) -> Result<(), String> {
                     if json_mode { println!("{}", serde_json::to_string(&st).unwrap()); return Ok(()); }
                     println!("Миссия загружена: nav={} objectives={} enemies={} phase='{}'", st.counts.nav_tris, st.counts.objectives, st.counts.enemies, st.scenario.phase);
                 }
+                "set" => {
+                    let patch = build_tune_set_patch(&args[2..])?;
+                    let body = send_tune_patch(port, &patch)?;
+                    println!("{body}");
+                }
+                s if s.starts_with("--") => {
+                    let patch = build_tune_set_patch(&args[1..])?;
+                    let body = send_tune_patch(port, &patch)?;
+                    println!("{body}");
+                }
                 "launch" => {
-                    let name = args.get(2).ok_or("usage: wf-dev mission launch <name> [--wait SEC]")?.to_ascii_lowercase();
+                    let (dir_flags, rest) = extract_director_flags(&args[2..])?;
+                    let name = rest.first().ok_or("usage: wf-dev mission launch <name> [--wait SEC] [--rotations N] [--hack-mode auto|cipher|manual] [--bounty-tier 1..5]")?.to_ascii_lowercase();
                     let mut wait_s = 60u64;
-                    let mut i = 3;
-                    while i < args.len() {
-                        if args[i] == "--wait" && i + 1 < args.len() { wait_s = args[i + 1].parse().unwrap_or(60); i += 2; } else { i += 1; }
+                    let mut i = 1;
+                    while i < rest.len() {
+                        if rest[i] == "--wait" && i + 1 < rest.len() { wait_s = rest[i + 1].parse().unwrap_or(60); i += 2; } else { i += 1; }
                     }
                     let map = load_missions(&path);
                     let steps = map.get(&name).ok_or_else(|| format!("миссия '{name}' не сохранена; используй `wf-dev mission save`"))?;
+                    if let Some(patch) = dir_flags.to_tune_patch() {
+                        send_tune_patch(port, &patch)?;
+                    }
                     launch_steps(port, steps)?;
                     if wait_s > 0 {
                         let st = wait_mission_loaded(port, wait_s)?;
@@ -758,15 +926,19 @@ fn run_cmd(port: u16, json_mode: bool, args: &[String]) -> Result<(), String> {
                     println!("В Орбитере: nav={} attached={}", st.counts.nav_tris, st.attached);
                 }
                 "restart" => {
-                    let name = args.get(2).ok_or("usage: wf-dev mission restart <name> [--wait SEC]")?.to_ascii_lowercase();
+                    let (dir_flags, rest) = extract_director_flags(&args[2..])?;
+                    let name = rest.first().ok_or("usage: wf-dev mission restart <name> [--wait SEC] [--rotations N] [--hack-mode auto|cipher|manual] [--bounty-tier 1..5]")?.to_ascii_lowercase();
                     let mut wait_s = 60u64;
-                    let mut i = 3;
-                    while i < args.len() {
-                        if args[i] == "--wait" && i + 1 < args.len() { wait_s = args[i + 1].parse().unwrap_or(60); i += 2; } else { i += 1; }
+                    let mut i = 1;
+                    while i < rest.len() {
+                        if rest[i] == "--wait" && i + 1 < rest.len() { wait_s = rest[i + 1].parse().unwrap_or(60); i += 2; } else { i += 1; }
                     }
                     let _ = abort_to_orbiter(port, 40)?;
                     let map = load_missions(&path);
                     let steps = map.get(&name).ok_or_else(|| format!("миссия '{name}' не сохранена"))?;
+                    if let Some(patch) = dir_flags.to_tune_patch() {
+                        send_tune_patch(port, &patch)?;
+                    }
                     launch_steps(port, steps)?;
                     let st = wait_mission_loaded(port, wait_s)?;
                     if json_mode { println!("{}", serde_json::to_string(&st).unwrap()); return Ok(()); }
@@ -939,7 +1111,8 @@ fn run_cmd(port: u16, json_mode: bool, args: &[String]) -> Result<(), String> {
             return Err(format!("оверлей не поднялся после reload за {timeout} с"));
         }
         "bench" => {
-            let name = args.get(1).ok_or("usage: wf-dev bench <mission> [--runs N] [--duration SEC] ...")?.to_ascii_lowercase();
+            let (dir_flags, rest) = extract_director_flags(&args[1..])?;
+            let name = rest.first().ok_or("usage: wf-dev bench <mission> [--runs N] [--duration SEC] ...")?.to_ascii_lowercase();
             let mut runs = 2usize;
             let mut req = RunRequest {
                 duration_s: 300.0,
@@ -956,22 +1129,25 @@ fn run_cmd(port: u16, json_mode: bool, args: &[String]) -> Result<(), String> {
                 require_mission_success: true,
                 mission: Some(name.clone()),
             };
-            let mut i = 2;
-            while i < args.len() {
-                match args[i].as_str() {
-                    "--runs" if i + 1 < args.len() => { runs = args[i + 1].parse().unwrap_or(2).clamp(1, 20); i += 2; }
-                    "--duration" if i + 1 < args.len() => { req.duration_s = args[i + 1].trim_end_matches('s').parse().unwrap_or(300.0); i += 2; }
-                    "--parkour" if i + 1 < args.len() => { req.parkour = Some(parse_bool(&args[i + 1])?); i += 2; }
-                    "--sprint" if i + 1 < args.len() => { req.sprint = Some(parse_bool(&args[i + 1])?); i += 2; }
-                    "--aim" if i + 1 < args.len() => { req.aim = Some(parse_bool(&args[i + 1])?); i += 2; }
-                    "--autofire" if i + 1 < args.len() => { req.autofire = Some(parse_bool(&args[i + 1])?); i += 2; }
-                    "--primary" if i + 1 < args.len() => { req.allow_primary = Some(parse_bool(&args[i + 1])?); i += 2; }
-                    "--secondary" if i + 1 < args.len() => { req.allow_secondary = Some(parse_bool(&args[i + 1])?); i += 2; }
-                    "--melee" if i + 1 < args.len() => { req.allow_melee = Some(parse_bool(&args[i + 1])?); i += 2; }
-                    "--scenario" if i + 1 < args.len() => { req.scenario = Some(args[i + 1].clone()); i += 2; }
-                    "--profile" if i + 1 < args.len() => { req.profile = Some(args[i + 1].clone()); i += 2; }
+            let mut i = 1;
+            while i < rest.len() {
+                match rest[i].as_str() {
+                    "--runs" if i + 1 < rest.len() => { runs = rest[i + 1].parse().unwrap_or(2).clamp(1, 20); i += 2; }
+                    "--duration" if i + 1 < rest.len() => { req.duration_s = rest[i + 1].trim_end_matches('s').parse().unwrap_or(300.0); i += 2; }
+                    "--parkour" if i + 1 < rest.len() => { req.parkour = Some(parse_bool(&rest[i + 1])?); i += 2; }
+                    "--sprint" if i + 1 < rest.len() => { req.sprint = Some(parse_bool(&rest[i + 1])?); i += 2; }
+                    "--aim" if i + 1 < rest.len() => { req.aim = Some(parse_bool(&rest[i + 1])?); i += 2; }
+                    "--autofire" if i + 1 < rest.len() => { req.autofire = Some(parse_bool(&rest[i + 1])?); i += 2; }
+                    "--primary" if i + 1 < rest.len() => { req.allow_primary = Some(parse_bool(&rest[i + 1])?); i += 2; }
+                    "--secondary" if i + 1 < rest.len() => { req.allow_secondary = Some(parse_bool(&rest[i + 1])?); i += 2; }
+                    "--melee" if i + 1 < rest.len() => { req.allow_melee = Some(parse_bool(&rest[i + 1])?); i += 2; }
+                    "--scenario" if i + 1 < rest.len() => { req.scenario = Some(rest[i + 1].clone()); i += 2; }
+                    "--profile" if i + 1 < rest.len() => { req.profile = Some(rest[i + 1].clone()); i += 2; }
                     other => return Err(format!("неизвестный флаг bench: {other}")),
                 }
+            }
+            if let Some(patch) = dir_flags.to_tune_patch() {
+                send_tune_patch(port, &patch)?;
             }
             let mpath = missions_file();
             let map = load_missions(&mpath);
@@ -1686,6 +1862,11 @@ fn handle_replay_cmd(args: &[String], json_mode: bool) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::net::TcpListener;
+
+    fn vec_s(items: &[&str]) -> Vec<String> {
+        items.iter().map(|s| (*s).to_owned()).collect()
+    }
 
     #[test]
     fn tune_kv_updates_fields_and_rejects_unknown_keys() {
@@ -1695,5 +1876,108 @@ mod tests {
         assert!((tp.bj_min - 9.5).abs() < 1e-5);
         assert_eq!(tp.backtrack_after_ms, 1800);
         assert!(apply_tune_kv(&mut tp, "unknown_param=1").is_err());
+    }
+
+    #[test]
+    fn usage_documents_rotations_hack_mode_and_bounty_tier() {
+        let help = usage_text();
+        assert!(help.contains("--rotations"));
+        assert!(help.contains("--hack-mode auto|cipher|manual"));
+        assert!(help.contains("--bounty-tier 1..5"));
+    }
+
+    #[test]
+    fn director_cli_flags_build_tune_set_patch_and_validate_bounds() {
+        let patch = build_tune_set_patch(&vec_s(&[
+            "beam_width=16",
+            "--rotations",
+            "3",
+            "--hack-mode",
+            "cipher",
+            "--bounty-tier",
+            "4",
+        ]))
+        .unwrap();
+        assert_eq!(patch.get("beam_width"), Some(&serde_json::json!(16)));
+        assert_eq!(patch.get("target_rotations"), Some(&serde_json::json!(3)));
+        assert_eq!(patch.get("hack_mode"), Some(&serde_json::json!("cipher")));
+        assert_eq!(patch.get("bounty_tier"), Some(&serde_json::json!(4)));
+
+        // Key=val form also normalizes & validates director keys.
+        let kv_patch = build_tune_set_patch(&vec_s(&[
+            "target_rotations=5",
+            "hack_mode=manual",
+            "bounty_tier=2",
+        ]))
+        .unwrap();
+        assert_eq!(kv_patch.get("target_rotations"), Some(&serde_json::json!(5)));
+        assert_eq!(kv_patch.get("hack_mode"), Some(&serde_json::json!("manual")));
+        assert_eq!(kv_patch.get("bounty_tier"), Some(&serde_json::json!(2)));
+
+        // Invalid values must error cleanly.
+        assert!(build_tune_set_patch(&vec_s(&["--rotations", "0"])).is_err());
+        assert!(build_tune_set_patch(&vec_s(&["--hack-mode", "invalid"])).is_err());
+        assert!(build_tune_set_patch(&vec_s(&["--bounty-tier", "0"])).is_err());
+        assert!(build_tune_set_patch(&vec_s(&["--bounty-tier", "6"])).is_err());
+    }
+
+    #[test]
+    fn tune_and_mission_commands_forward_director_keys_over_http_tune_endpoint() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = std::thread::spawn(move || {
+            let mut captured = Vec::new();
+            for _ in 0..2 {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut buf = [0u8; 4096];
+                let n = stream.read(&mut buf).unwrap();
+                let raw = String::from_utf8_lossy(&buf[..n]).into_owned();
+                let split = raw.find("\r\n\r\n").unwrap();
+                let req_line = raw.lines().next().unwrap().to_owned();
+                let body: serde_json::Value =
+                    serde_json::from_str(&raw[split + 4..]).unwrap();
+                captured.push((req_line, body));
+                let ok = "{\"ok\":true}";
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{ok}",
+                    ok.len()
+                );
+                stream.write_all(resp.as_bytes()).unwrap();
+            }
+            captured
+        });
+
+        run_cmd(
+            port,
+            true,
+            &vec_s(&["tune", "--rotations", "3", "--hack-mode", "auto", "--bounty-tier", "5"]),
+        )
+        .unwrap();
+        run_cmd(
+            port,
+            true,
+            &vec_s(&["mission", "set", "--rotations=2", "--hack-mode=manual", "--bounty-tier=3"]),
+        )
+        .unwrap();
+
+        let captured = server.join().unwrap();
+        assert_eq!(captured[0].0, "POST /tune HTTP/1.1");
+        assert_eq!(
+            captured[0].1,
+            serde_json::json!({
+                "target_rotations": 3,
+                "hack_mode": "auto",
+                "bounty_tier": 5
+            })
+        );
+        assert_eq!(captured[1].0, "POST /tune HTTP/1.1");
+        assert_eq!(
+            captured[1].1,
+            serde_json::json!({
+                "target_rotations": 2,
+                "hack_mode": "manual",
+                "bounty_tier": 3
+            })
+        );
     }
 }

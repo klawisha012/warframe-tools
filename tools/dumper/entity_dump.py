@@ -18,6 +18,7 @@ import sys
 from collections import Counter
 from pathlib import Path
 
+import sig_scanner
 from wfmem import Process
 
 EXPECTED_SHA256 = "dae100202115919c89440c9ef320f691113ee8dcaf01205cbd180072c35aabdb"
@@ -27,6 +28,28 @@ REGION_VTABLE_RVA = 0x21A0A28
 INTERN_TABLE_RVA = 0x288E610
 ENTITY_TYPE_RVA = 0x28BFB20
 MAX_BYTES = 64 * 1024 * 1024
+
+
+def _active_rvas(rvas=None):
+    if rvas is not None:
+        return rvas
+    return {
+        "contextHandle": CONTEXT_HANDLE_RVA,
+        "contextVtable": CONTEXT_VTABLE_RVA,
+        "regionVtable": REGION_VTABLE_RVA,
+        "internTable": INTERN_TABLE_RVA,
+        "entityType": ENTITY_TYPE_RVA,
+        "cameraVtable": sig_scanner.STATIC_RVAS["cameraVtable"],
+    }
+
+
+def resolve_executable_rvas(exe_bytes: bytes) -> tuple[str, dict[str, int], set[str]]:
+    """Verify SHA-256 or resolve engine RVAs via PE `.text` byte-pattern signatures."""
+    digest = hashlib.sha256(exe_bytes).hexdigest()
+    if digest == EXPECTED_SHA256:
+        return digest, dict(sig_scanner.STATIC_RVAS), set(sig_scanner.STATIC_RVAS)
+    resolved, matched = sig_scanner.scan_rvas(exe_bytes)
+    return digest, resolved, matched
 
 
 class ReadError(Exception):
@@ -90,13 +113,14 @@ def qword(p, address):
     return struct.unpack("<Q", read(p, address, 8))[0]
 
 
-def resolve(p, base):
-    cell = qword(p, base + CONTEXT_HANDLE_RVA)
+def resolve(p, base, rvas=None):
+    active = _active_rvas(rvas)
+    cell = qword(p, base + active["contextHandle"])
     context = qword(p, cell)
-    if qword(p, context) != base + CONTEXT_VTABLE_RVA:
+    if qword(p, context) != base + active["contextVtable"]:
         raise ReadError("current context is unavailable or has an unexpected vtable")
     region = qword(p, qword(p, context + 0x90))
-    if qword(p, region) != base + REGION_VTABLE_RVA:
+    if qword(p, region) != base + active["regionVtable"]:
         raise ReadError("RegionMgr is unavailable or has an unexpected vtable")
     return cell, context, region
 
@@ -111,9 +135,10 @@ def header(p, region):
     return pointer, byte_length
 
 
-def type_info(p, base, table, descriptor, cache):
+def type_info(p, base, table, descriptor, cache, rvas=None):
     if descriptor in cache:
         return cache[descriptor]
+    active = _active_rvas(rvas)
     names, seen = [], set()
     current = descriptor
     is_entity = False
@@ -121,7 +146,7 @@ def type_info(p, base, table, descriptor, cache):
         if current in seen or len(seen) >= 64:
             raise ReadError("invalid type inheritance chain")
         seen.add(current)
-        if current == base + ENTITY_TYPE_RVA:
+        if current == base + active["entityType"]:
             is_entity = True
         data = read(p, current, 0x30)
         parent = struct.unpack_from("<Q", data, 0x18)[0]
@@ -145,13 +170,14 @@ def type_info(p, base, table, descriptor, cache):
     return result
 
 
-def capture(p, base, wanted=None):
+def capture(p, base, wanted=None, rvas=None):
     # wanted(address, type_names) -> bool пропускает ненужные объекты до чтения позиции (меньше вызовов RPM).
-    root = resolve(p, base)
+    active = _active_rvas(rvas)
+    root = resolve(p, base, active)
     region = root[2]
     pointer, byte_length = header(p, region)
     slots = read(p, pointer, byte_length) if byte_length else b""
-    table = qword(p, base + INTERN_TABLE_RVA)
+    table = qword(p, base + active["internTable"])
     objects, errors, type_cache = [], [], {}
     for index, (cell,) in enumerate(struct.iter_unpack("<Q", slots)):
         try:
@@ -162,7 +188,7 @@ def capture(p, base, wanted=None):
             vtable, descriptor, self_cell = struct.unpack_from("<QQQ", head)
             if self_cell != cell:
                 raise ReadError("object handle changed during capture")
-            names, is_entity = type_info(p, base, table, descriptor, type_cache)
+            names, is_entity = type_info(p, base, table, descriptor, type_cache, active)
             if wanted is not None and not wanted(obj, names):
                 continue
             if qword(p, cell) != obj:
@@ -179,7 +205,7 @@ def capture(p, base, wanted=None):
             objects.append(entry)
         except (ReadError, OSError, struct.error) as exc:
             errors.append({"slot": index, "handle": hex(cell), "reason": str(exc)})
-    stable = root == resolve(p, base) and (pointer, byte_length) == header(p, region)
+    stable = root == resolve(p, base, active) and (pointer, byte_length) == header(p, region)
     stable = stable and slots == (read(p, pointer, byte_length) if byte_length else b"")
     return {"captured_at_utc": datetime.datetime.now(datetime.timezone.utc).isoformat(),
             "pid": p.pid, "module_base": hex(base), "context": hex(root[1]),
@@ -211,26 +237,38 @@ def main():
         length = wintypes.DWORD(len(image))
         if not query(p.h, 0, image, ctypes.byref(length)):
             raise OSError(ctypes.get_last_error(), "cannot determine process image path")
-        with Path(image.value).open("rb") as executable:
-            digest = hashlib.file_digest(executable, "sha256").hexdigest()
+        exe_bytes = Path(image.value).read_bytes()
+        digest, active_rvas, matched = resolve_executable_rvas(exe_bytes)
+        profile = "verified_static_build_profile" if digest == EXPECTED_SHA256 else "pe_signature_resolved"
         if digest != EXPECTED_SHA256:
-            raise ReadError(f"unsupported executable SHA-256: {digest}")
+            print(
+                f"Hotfix build SHA-256 {digest}: resolved {len(matched)}/{len(active_rvas)} RVAs via PE signatures",
+                file=sys.stderr,
+            )
         base, p.module_size = p.module_base()
-        for attempt in range(3):
-            result = capture(p, base)
-            if result["registry_stable"] and not result["errors"]:
-                break
+        try:
+            for attempt in range(3):
+                result = capture(p, base, rvas=active_rvas)
+                if result["registry_stable"] and not result["errors"]:
+                    break
+        except ReadError as exc:
+            if digest != EXPECTED_SHA256:
+                raise ReadError(
+                    f"build SHA-256 {digest} incompatible after PE signature scan (matched={sorted(matched)}): {exc}"
+                ) from exc
+            raise
         result["attempts"] = attempt + 1
         result["executable_sha256"] = digest
+        result["rva_profile"] = profile
         result["complete"] = result["registry_stable"] and not result["errors"]
         import cs2_export
         import layout_infer
-        table = qword(p, base + INTERN_TABLE_RVA)
+        table = qword(p, base + active_rvas["internTable"])
         names_cache = {}
 
         def names(descriptor):
             try:
-                return type_info(p, base, table, descriptor, names_cache)[0]
+                return type_info(p, base, table, descriptor, names_cache, active_rvas)[0]
             except (ReadError, OSError, struct.error):
                 return None
         records, runs = layout_infer.analyse(p, base, p.module_size, result, names), 1
@@ -250,7 +288,12 @@ def main():
                 output.write(data + "\n")
             print(f"Saved {result['object_count']} objects to {args.entities_output}; complete={result['complete']}", file=sys.stderr)
         from cs2_export import export
-        class_count, file_count = export(result, args.output)
+        class_count, file_count = export(
+            result,
+            args.output,
+            offsets=sig_scanner.to_cs2_offsets(active_rvas),
+            profile=profile,
+        )
         print(f"Saved {file_count} files and {class_count} observed/verified classes to {args.output} (PID {pid})", file=sys.stderr)
         if not result["complete"]:
             print(f"Snapshot incomplete: registry_stable={result['registry_stable']}, read_errors={len(result['errors'])}; see info.json", file=sys.stderr)

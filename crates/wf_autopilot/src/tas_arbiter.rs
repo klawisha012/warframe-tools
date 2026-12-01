@@ -6,8 +6,17 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::arbiter_scurve::DEFAULT_MAX_ACCEL_RAD_S2;
+pub use crate::arbiter_scurve::{
+    CursorModeStepOutput, DirectionalImpulse, PreAlignDecision, PreAlignGate, PreAlignState,
+    SCurveCameraArbiter, SCurveConfig, SCurveStepOutput, TransitionGate, TransitionKind,
+    TransitionStatus, TransitionStepOutput, DEFAULT_PRE_ALIGN_CONE_RAD, HARD_MAX_ACCEL_RAD_S2,
+};
 use crate::state::TasAction;
 use crate::tas_combat::{CombatAction, CombatDirective, FireMode, EYE_HEIGHT_M};
+
+/// Ergonomic alias for [`TasInputArbiter`].
+pub type TasArbiter = TasInputArbiter;
 
 // Hardware AT Set 1 scan codes (Warframe reads hardware scan codes).
 pub const SCAN_1: u16 = 0x02;
@@ -44,24 +53,16 @@ const CALIB_SETTLE_MS: u64 = 48;
 /// Safe live `px_per_rad` bounds inside `TasInputArbiter` (Warframe 1080p calibrated ~420 px/rad).
 const LIVE_MIN_PX_PER_RAD: f32 = 280.0;
 const LIVE_MAX_PX_PER_RAD: f32 = 600.0;
-/// Critically-damped slew-rate camera limits (proven ringing-free under 25–40 ms transport lag).
-const IDLE_OMEGA: f32 = 15.0;
+/// Critically-damped / S-curve camera limits (`<= 75 rad/s²`, proven ringing-free under 25–40 ms transport lag).
 const IDLE_MAX_VEL_YAW: f32 = 10.5;
 const IDLE_MAX_VEL_PITCH: f32 = 6.0;
 const IDLE_MAX_ACCEL: f32 = 58.0;
-const IMPULSE_OMEGA: f32 = 22.0;
 const IMPULSE_MAX_VEL: f32 = 12.5;
 const IMPULSE_MAX_ACCEL: f32 = 64.0;
-const COMBAT_TRACK_OMEGA: f32 = 24.0;
 const COMBAT_TRACK_MAX_VEL: f32 = 14.0;
 const COMBAT_TRACK_MAX_ACCEL: f32 = 70.0;
 const COMBAT_MAX_STEP_RAD: f32 = 0.45;
 const RESTORE_MAX_STEP_RAD: f32 = 0.30;
-/// Alignment window before firing camera-directed `BulletJump` / `VoidSling` keys.
-const IMPULSE_ALIGN_YAW_RAD: f32 = 0.40;   // ~22.9°
-const IMPULSE_ALIGN_PITCH_RAD: f32 = 0.28; // ~16.0° (prevents flat BJ firing at +25° into lintels)
-const IMPULSE_SLING_ALIGN_YAW_RAD: f32 = 0.24;   // ~13.7° (fast lock + clean doorway aim)
-const IMPULSE_SLING_ALIGN_PITCH_RAD: f32 = 0.20; // ~11.5° (prevents lintel slams & pit dives)
 /// Minimum pause (ms) between consecutive Free-Frame combat flick cycles to stop camera chatter.
 const COMBAT_REFLICK_COOLDOWN_MS: u64 = 200;
 /// Semi-auto fire pulse timing (ms) for sustained mission-target engagement (`CaptureTarget` / `Grate`).
@@ -637,16 +638,14 @@ pub struct TasInputArbiter {
     pub calibrator: PxPerRadCalibrator,
     pub sequencer: KeySequencer,
     pub flick_state: FlickState,
+    pub scurve: SCurveCameraArbiter,
+    pub pre_align_gate: PreAlignGate,
+    pub transition_gate: TransitionGate,
     /// `matrix_seq` and timestamp on which the last non-zero mouse delta was emitted; enforces
     /// at most ONE mouse send per observed `LIVE` game frame AND `>= MIN_MOUSE_SEND_INTERVAL_MS`
     /// so 144–240 FPS frames never stack deltas inside the mouse transport pipeline.
     last_mouse_seq: Option<u64>,
     last_mouse_ms: Option<u64>,
-    /// Critically-damped slew-rate camera controller state (rad/s & sub-pixel accumulator).
-    cam_vel_yaw: f32,
-    cam_vel_pitch: f32,
-    acc_px_x: f32,
-    acc_px_y: f32,
     last_slew_ms: Option<u64>,
     flick_cooldown_until_ms: u64,
     firing_started_ms: u64,
@@ -666,12 +665,11 @@ impl TasInputArbiter {
         Self::default()
     }
 
-    /// Resets slew-rate camera velocity & sub-pixel accumulators (e.g. on pause/focus loss).
+    /// Resets S-curve camera velocity, acceleration & sub-pixel accumulators (e.g. on pause/UI handoff).
     pub fn reset_camera_state(&mut self) {
-        self.cam_vel_yaw = 0.0;
-        self.cam_vel_pitch = 0.0;
-        self.acc_px_x = 0.0;
-        self.acc_px_y = 0.0;
+        self.scurve.reset_3d_state();
+        self.pre_align_gate = PreAlignGate::default();
+        self.transition_gate.reset();
         self.last_slew_ms = None;
         self.last_mouse_seq = None;
         self.last_mouse_ms = None;
@@ -679,6 +677,37 @@ impl TasInputArbiter {
         self.pending_dy = 0;
         self.pending_base_basis = None;
         self.active_sling_aim = None;
+    }
+
+    /// Steps the multiplexer with explicit [`wf_proto::CursorMode`] (`Relative3DCamera` vs `AbsoluteUiCursor`).
+    pub fn step_cursor_mode(
+        &mut self,
+        inp: &ArbiterTickInput,
+        cursor_mode: wf_proto::CursorMode,
+    ) -> (TasInputFrame, CursorModeStepOutput) {
+        let dt = self
+            .last_slew_ms
+            .map_or(0.004, |prev| (inp.now_ms.saturating_sub(prev) as f32 / 1000.0).clamp(0.001, 0.05));
+        match cursor_mode {
+            wf_proto::CursorMode::AbsoluteUiCursor { .. } => {
+                self.last_slew_ms = Some(inp.now_ms);
+                self.sequencer.clear();
+                self.flick_state = FlickState::Idle;
+                let ui = self.scurve.step_cursor_mode(cursor_mode, 0.0, 0.0, dt);
+                let mut frame = TasInputFrame {
+                    lmb: ui.ui_click_left,
+                    rmb: ui.ui_click_right,
+                    ..TasInputFrame::default()
+                };
+                frame.telemetry = self.build_telemetry(CameraOwner::Idle, inp.interact_gate, false, false);
+                (frame, ui)
+            }
+            wf_proto::CursorMode::Relative3DCamera => {
+                let ui = self.scurve.step_cursor_mode(cursor_mode, 0.0, 0.0, dt);
+                let frame = self.step(inp);
+                (frame, ui)
+            }
+        }
     }
 
     /// Advances the 250 Hz multiplexer by one tick and returns the abstract [`TasInputFrame`].
@@ -722,8 +751,7 @@ impl TasInputArbiter {
 
         if effective_gate != InteractGate::None {
             self.flick_state = FlickState::Idle;
-            self.cam_vel_yaw = 0.0;
-            self.cam_vel_pitch = 0.0;
+            self.scurve.reset_3d_state();
             match effective_gate {
                 InteractGate::ReviveDowned => {
                     self.sequencer.schedule_revive_hold(inp.now_ms);
@@ -807,25 +835,21 @@ impl TasInputArbiter {
                             }))
                 }));
 
-        // Alignment check for camera-directed impulses (BulletJump / VoidSling launch along camera!).
-        // Never fire Ctrl+Space / Space while camera is 60-120° away from the intended launch vector,
-        // and suppress BulletJump while actively shooting a close CaptureTarget / Grate.
-        let impulse_aligned = if close_priority_combat
+        // Pre-Align Gate (`<= 10°` / `0.1745 rad` cone) for directional launch impulses
+        // (`BulletJump`, `VoidSling`, `WormholeCast`). Holds preparatory crouch/charge while
+        // slewing camera into the launch cone, suppressing the jump/cast pulse until aligned.
+        let (impulse_aligned, pre_align_crouch, pre_align_charge) = if close_priority_combat
             && matches!(inp.action, Some(TasAction::BulletJump { .. } | TasAction::VoidSling { .. }))
         {
-            false
+            (false, false, false)
         } else {
-            match (inp.action, basis, impulse_dir) {
-                (Some(TasAction::BulletJump { .. }), Some(b), Some(dir)) => {
-                    let (ey, ep) = angular_error_to_dir(&b, dir);
-                    ey.abs() <= IMPULSE_ALIGN_YAW_RAD && ep.abs() <= IMPULSE_ALIGN_PITCH_RAD
-                }
-                (Some(TasAction::VoidSling { .. }), Some(b), Some(dir)) => {
-                    let (ey, ep) = angular_error_to_dir(&b, dir);
-                    ey.abs() <= IMPULSE_SLING_ALIGN_YAW_RAD && ep.abs() <= IMPULSE_SLING_ALIGN_PITCH_RAD
-                }
-                _ => true,
-            }
+            let dir_imp = if in_tf_settle {
+                None
+            } else {
+                inp.action.and_then(|a| DirectionalImpulse::from_tas_action(a, inp.player_pos))
+            };
+            let dec = self.pre_align_gate.evaluate_matrix(dir_imp, &inp.camera_matrix);
+            (dec.allow_fire, dec.hold_crouch, dec.hold_charge && !inp.grounded)
         };
 
         // 3. Schedule movement keyboard combos and non-weapon drop-back / reload / swap.
@@ -887,7 +911,6 @@ impl TasInputArbiter {
                         dir,
                         inp.now_ms,
                         inp.matrix_seq,
-                        IMPULSE_OMEGA,
                         IMPULSE_MAX_VEL,
                         IMPULSE_MAX_VEL,
                         IMPULSE_MAX_ACCEL,
@@ -915,7 +938,6 @@ impl TasInputArbiter {
                                 to_tgt,
                                 inp.now_ms,
                                 inp.matrix_seq,
-                                COMBAT_TRACK_OMEGA,
                                 COMBAT_TRACK_MAX_VEL,
                                 COMBAT_TRACK_MAX_VEL * 0.85,
                                 COMBAT_TRACK_MAX_ACCEL,
@@ -967,8 +989,6 @@ impl TasInputArbiter {
                                 }
                             } else {
                                 camera_owner = CameraOwner::CombatFreeFrame;
-                                self.cam_vel_yaw *= 0.25;
-                                self.cam_vel_pitch *= 0.25;
                                 if ang_err < FLICK_CONFIRM_ERR_RAD {
                                     // Already on target: fire immediately.
                                     self.firing_started_ms = inp.now_ms;
@@ -1078,8 +1098,6 @@ impl TasInputArbiter {
                             let (my, mp) = angular_error_to_dir(&b, move_dir);
                             if my.hypot(mp) < MOVE_IDLE_DEADZONE_RAD || (interval_ok && frames_waited + 1 >= 2) {
                                 self.flick_state = FlickState::Idle;
-                                self.cam_vel_yaw = 0.0;
-                                self.cam_vel_pitch = 0.0;
                             } else if interval_ok {
                                 let (dx, dy) = self.damped_rad_to_px(my, mp, 0.55, RESTORE_MAX_STEP_RAD, RESTORE_MAX_STEP_RAD * 0.6);
                                 self.record_mouse_delta(&mut frame, dx, dy, b, inp.now_ms, inp.matrix_seq);
@@ -1132,9 +1150,12 @@ impl TasInputArbiter {
             if matches!(inp.action, Some(TasAction::AimGlide { .. })) {
                 frame.rmb = true;
             }
-            // Hold Ctrl continuously during LandingCancel so crouch-slide is guaranteed active at touchdown.
-            if matches!(inp.action, Some(TasAction::LandingCancel { .. })) {
+            // Hold Ctrl continuously during LandingCancel or BulletJump pre-alignment.
+            if pre_align_crouch || matches!(inp.action, Some(TasAction::LandingCancel { .. })) {
                 frame.keys_down.push(SCAN_CTRL);
+            }
+            if pre_align_charge {
+                frame.keys_down.push(SCAN_SPACE);
             }
             if let Some(TasAction::FlightThrust3D { dir, .. }) = inp.action {
                 if dir[1] > 0.20 {
@@ -1211,7 +1232,6 @@ impl TasInputArbiter {
             dir,
             now_ms,
             matrix_seq,
-            IDLE_OMEGA,
             IDLE_MAX_VEL_YAW,
             IDLE_MAX_VEL_PITCH,
             IDLE_MAX_ACCEL,
@@ -1219,8 +1239,7 @@ impl TasInputArbiter {
         );
     }
 
-    /// Critically-damped time-optimal `v_brake` slew-rate angular controller (`rad/s` & `rad/s²` bounded).
-    /// Eliminates FPS-dependent gain explosion and 25–40 ms transport-lag ringing.
+    /// Jerk-limited S-curve angular controller (`<= 75 rad/s²` bounded via [`SCurveCameraArbiter`]).
     #[allow(clippy::too_many_arguments)]
     fn steer_slew(
         &mut self,
@@ -1229,7 +1248,6 @@ impl TasInputArbiter {
         target_dir: [f32; 3],
         now_ms: u64,
         matrix_seq: u64,
-        omega: f32,
         max_vel_yaw: f32,
         max_vel_pitch: f32,
         max_accel: f32,
@@ -1238,55 +1256,22 @@ impl TasInputArbiter {
         let (ey, ep) = angular_error_to_dir(&b, target_dir);
         let dt = self
             .last_slew_ms
-            .map_or(0.016, |prev| (now_ms.saturating_sub(prev) as f32 / 1000.0).clamp(0.008, 0.045));
+            .map_or(0.016, |prev| (now_ms.saturating_sub(prev) as f32 / 1000.0).clamp(0.004, 0.045));
         self.last_slew_ms = Some(now_ms);
 
-        let update_axis = |err: f32, vel: &mut f32, max_v: f32| {
-            let prev = if vel.is_finite() { *vel } else { 0.0 };
-            if err.abs() <= deadzone {
-                let target_v = 0.0f32;
-                *vel = target_v.clamp(prev - max_accel * dt, prev + max_accel * dt);
-                if vel.abs() < 0.08 {
-                    *vel = 0.0;
-                }
-                return;
-            }
-            let v_brake = (2.0 * (max_accel * 0.72) * err.abs()).sqrt();
-            let v_cap = max_v.min(v_brake);
-            let target_v = (omega * err).clamp(-v_cap, v_cap);
-            let a = ((target_v - prev) / dt).clamp(-max_accel, max_accel);
-            *vel = (prev + a * dt).clamp(-max_v, max_v);
-            let step = *vel * dt;
-            if step.abs() > err.abs() && step * err > 0.0 {
-                *vel = (err / dt).clamp(prev - max_accel * dt, prev + max_accel * dt);
-            }
+        let pitch_scale = if max_vel_yaw > 1e-3 {
+            (max_vel_pitch / max_vel_yaw).clamp(0.25, 1.0)
+        } else {
+            1.0
         };
-
-        let prev_vy = self.cam_vel_yaw;
-        let prev_vp = self.cam_vel_pitch;
-        update_axis(ey, &mut self.cam_vel_yaw, max_vel_yaw);
-        update_axis(ep, &mut self.cam_vel_pitch, max_vel_pitch);
-
-        // Joint 2D acceleration cap `|(Δvy, Δvp)| / dt <= max_accel`.
-        let dvy = self.cam_vel_yaw - prev_vy;
-        let dvp = self.cam_vel_pitch - prev_vp;
-        let dv_norm = dvy.hypot(dvp);
-        let max_dv = max_accel * dt;
-        if dv_norm > max_dv && dv_norm > 1e-6 {
-            let k = max_dv / dv_norm;
-            self.cam_vel_yaw = prev_vy + dvy * k;
-            self.cam_vel_pitch = prev_vp + dvp * k;
-        }
-
-        let dyaw = self.cam_vel_yaw * dt;
-        let dpitch = self.cam_vel_pitch * dt;
-        self.acc_px_x += dyaw * self.calibrator.px_per_rad_x;
-        self.acc_px_y += -dpitch * self.calibrator.px_per_rad_y;
-        let dx = self.acc_px_x.trunc() as i32;
-        let dy = self.acc_px_y.trunc() as i32;
-        self.acc_px_x -= dx as f32;
-        self.acc_px_y -= dy as f32;
-        self.record_mouse_delta(frame, dx, dy, b, now_ms, matrix_seq);
+        self.scurve.set_px_per_rad(self.calibrator.px_per_rad_x, self.calibrator.px_per_rad_y);
+        self.scurve.set_limits(
+            max_vel_yaw,
+            max_accel.min(DEFAULT_MAX_ACCEL_RAD_S2),
+            deadzone,
+        );
+        let out = self.scurve.step_error(ey, ep * pitch_scale, dt);
+        self.record_mouse_delta(frame, out.mouse_dx, out.mouse_dy, b, now_ms, matrix_seq);
     }
 
     fn damped_rad_to_px(&self, err_yaw: f32, err_pitch: f32, gain: f32, max_yaw: f32, max_pitch: f32) -> (i32, i32) {

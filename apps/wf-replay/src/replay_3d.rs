@@ -1065,8 +1065,80 @@ pub fn append_interactive_barriers(
     }
 }
 
+pub fn append_taboo_zones(
+    tris: &mut Vec<f32>,
+    lines: &mut Vec<f32>,
+    zones: &[wf_spatial::taboo::TabooZoneRender],
+    ceiling_cut_y: Option<f32>,
+) {
+    const SEGS: usize = 16;
+    for z in zones {
+        let y_bot = z.center[1] - z.half_height_m;
+        let y_top = z.center[1] + z.half_height_m;
+        if let Some(max_y) = ceiling_cut_y {
+            if y_bot > max_y {
+                continue;
+            }
+        }
+        let y_top_clamped = ceiling_cut_y.map_or(y_top, |max_y| y_top.min(max_y));
+        let r = z.radius_m.max(0.2);
+        let fill_alpha = (0.18_f32 + 0.06_f32 * (z.strikes.min(4) as f32)).min(0.42_f32);
+        let wall_col = [0.96, 0.20, 0.42, fill_alpha];
+        let line_col = [1.0, 0.36, 0.56, 0.92];
+
+        for i in 0..SEGS {
+            let a0 = (i as f32 / SEGS as f32) * std::f32::consts::TAU;
+            let a1 = ((i + 1) as f32 / SEGS as f32) * std::f32::consts::TAU;
+            let (s0, c0) = a0.sin_cos();
+            let (s1, c1) = a1.sin_cos();
+            let b0 = [z.center[0] + c0 * r, y_bot, z.center[2] + s0 * r];
+            let b1 = [z.center[0] + c1 * r, y_bot, z.center[2] + s1 * r];
+            let t0 = [z.center[0] + c0 * r, y_top_clamped, z.center[2] + s0 * r];
+            let t1 = [z.center[0] + c1 * r, y_top_clamped, z.center[2] + s1 * r];
+            push_tri(tris, b0, b1, t1, wall_col);
+            push_tri(tris, b0, t1, t0, wall_col);
+            push_line(lines, b0, b1, line_col);
+            push_line(lines, t0, t1, line_col);
+            if i % 4 == 0 {
+                push_line(lines, b0, t0, line_col);
+            }
+        }
+
+        // Oriented blocked-direction arrow inside cylinder
+        let fwd = norm3(z.forward_dir);
+        let arrow_y = z.center[1].min(y_top_clamped);
+        let origin = [z.center[0], arrow_y, z.center[2]];
+        let tip = add3(origin, scale3(fwd, r));
+        let arrow_col = [1.0, 0.72, 0.24, 0.98];
+        push_line(lines, origin, tip, arrow_col);
+        let mut side = cross3(fwd, [0.0, 1.0, 0.0]);
+        if dot3(side, side) < 1e-6 {
+            side = [1.0, 0.0, 0.0];
+        } else {
+            side = norm3(side);
+        }
+        let head = (r * 0.24).clamp(0.25, 0.65);
+        let back = sub3(tip, scale3(fwd, head));
+        push_line(lines, tip, add3(back, scale3(side, head * 0.6)), arrow_col);
+        push_line(lines, tip, sub3(back, scale3(side, head * 0.6)), arrow_col);
+    }
+}
+
 pub fn append_arc_probes(tris: &mut Vec<f32>, lines: &mut Vec<f32>, probes: &[ArcProbe]) {
+    append_arc_probes_clipped(tris, lines, probes, None);
+}
+
+fn append_arc_probes_clipped(
+    tris: &mut Vec<f32>,
+    lines: &mut Vec<f32>,
+    probes: &[ArcProbe],
+    ceiling_cut_y: Option<f32>,
+) {
     for probe in probes {
+        if let Some(zone) = wf_spatial::taboo::TabooZoneRender::from_arc_probe(probe) {
+            append_taboo_zones(tris, lines, std::slice::from_ref(&zone), ceiling_cut_y);
+            continue;
+        }
         if probe.kind == "ceiling" {
             let col = if probe.clear {
                 [0.55, 0.62, 0.72, 0.55]
@@ -1552,7 +1624,7 @@ pub fn draw_3d_viewport(
         append_interactive_barriers(&mut tris_alpha, &mut lines, wb, frame.active_barrier);
     }
     if layers.arc_probes {
-        append_arc_probes(&mut tris_alpha, &mut lines, &frame.arc_probes);
+        append_arc_probes_clipped(&mut tris_alpha, &mut lines, &frame.arc_probes, cut_y);
     }
     if let Some(insp) = state.inspected {
         append_inspected_highlight(&mut lines, &state.cached_level, &insp);
@@ -2109,5 +2181,42 @@ mod tests {
             "clear roll must be cyan, got {:?}",
             roll_col
         );
+    }
+
+    #[test]
+    fn taboo_volume_3d_cylinders_emit_aligned_geometry_and_respect_ceiling_cut() {
+        use wf_spatial::taboo::TabooZoneRender;
+
+        let zone = TabooZoneRender {
+            center: [2.0, 1.0, 3.0],
+            forward_dir: [0.0, 0.0, 1.0],
+            radius_m: 2.5,
+            half_height_m: 1.6,
+            remaining_ttl_s: 22.0,
+            strikes: 2,
+            portal_edge: Some((0, 1)),
+        };
+
+        let mut tris = Vec::new();
+        let mut lines = Vec::new();
+        append_taboo_zones(&mut tris, &mut lines, std::slice::from_ref(&zone), None);
+        assert!(!tris.is_empty(), "3D taboo cylinder must emit translucent wall triangles");
+        assert!(!lines.is_empty(), "3D taboo cylinder must emit wireframe rings + arrow");
+        assert_eq!(tris.len() % (3 * VERT_STRIDE_FLOATS), 0);
+        assert_eq!(lines.len() % (2 * VERT_STRIDE_FLOATS), 0);
+        assert!(tris.iter().chain(&lines).all(|v| v.is_finite()));
+
+        // Ceiling cut below cylinder bottom (-0.6 m) culls it cleanly.
+        let mut culled_tris = Vec::new();
+        let mut culled_lines = Vec::new();
+        append_taboo_zones(&mut culled_tris, &mut culled_lines, std::slice::from_ref(&zone), Some(-1.0));
+        assert!(culled_tris.is_empty() && culled_lines.is_empty());
+
+        // Encoded taboo ArcProbe renders via append_arc_probes automatically.
+        let mut probe_tris = Vec::new();
+        let mut probe_lines = Vec::new();
+        append_arc_probes(&mut probe_tris, &mut probe_lines, &[zone.to_arc_probe()]);
+        assert_eq!(probe_tris.len(), tris.len());
+        assert_eq!(probe_lines.len(), lines.len());
     }
 }
