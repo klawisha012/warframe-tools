@@ -168,6 +168,14 @@ fn route_request(method: &str, path: &str, query_str: &str, body: &str, shared: 
             Ok(r) => (200, serde_json::to_string(&r).unwrap()),
             Err(e) => (500, format!(r#"{{"error":"{e}"}}"#)),
         },
+        ("GET", "/ui/ocr") => match execute_ui_ocr(shared) {
+            Ok(boxes) => (200, serde_json::to_string(&boxes).unwrap()),
+            Err(e) => (500, format!(r#"{{"error":"{e}"}}"#)),
+        },
+        ("POST", "/mission/launch_vision") => match execute_launch_vision(shared, body) {
+            Ok(detail) => (200, serde_json::to_string(&InputResponse { ok: true, detail }).unwrap()),
+            Err(e) => (400, serde_json::to_string(&InputResponse { ok: false, detail: e }).unwrap()),
+        },
         ("GET", "/tune") => {
             let resp = build_tune_map();
             (200, serde_json::to_string(&resp).unwrap())
@@ -1384,6 +1392,118 @@ fn capture_screen_region(x: i32, y: i32, w: u32, h: u32) -> Result<image::RgbIma
         }
         image::RgbImage::from_raw(w, h, rgb).ok_or_else(|| "RgbImage::from_raw failed".into())
     }
+}
+
+fn execute_ui_ocr(shared: &RwLock<Shared>) -> Result<Vec<crate::ui_vision::OcrTextBox>, String> {
+    let snap = shared.read().unwrap().snapshot.clone().ok_or("нет активного снимка игры")?;
+    if snap.hidden {
+        return Err("окно Warframe скрыто или свёрнуто".into());
+    }
+    let [ox, oy, rw, rh] = snap.rect;
+    if rw <= 0 || rh <= 0 {
+        return Err("нулевой размер окна Warframe".into());
+    }
+    let img = capture_screen_region(ox, oy, rw as u32, rh as u32)?;
+    let out_path = std::env::temp_dir().join("warframe-tas-ocr.png");
+    img.save(&out_path).map_err(|e| format!("save ocr png: {e}"))?;
+    crate::ui_vision::ocr_scan_image_path(&out_path, &["en-US", "ru-RU"])
+}
+
+fn execute_launch_vision(shared: &RwLock<Shared>, body: &str) -> Result<String, String> {
+    let val: serde_json::Value =
+        serde_json::from_str(body).map_err(|e| format!("invalid launch_vision json: {e}"))?;
+    let mission = val
+        .get("mission")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or("ожидалось поле 'mission'")?;
+
+    let pid = shared
+        .read()
+        .unwrap()
+        .snapshot
+        .as_ref()
+        .map(|s| s.pid)
+        .ok_or("нет активного снимка игры")?;
+    let (planet_aliases, node_label) = crate::ui_vision::resolve_mission_planet(mission);
+    cinematics::arm(pid);
+    let mut trace = Vec::new();
+    let mut esc_sent = false;
+    let click = |nx: f32, ny: f32| -> Result<InputResponse, String> {
+        execute_input(shared, &InputRequest::Click { nx, ny, right: false, double: false })
+    };
+
+    for step in 0..7 {
+        let boxes = execute_ui_ocr(shared)?;
+
+        // 1. Target node is visible on screen -> click its diamond/label and confirm if a popup opens.
+        if let Some(node_box) = crate::ui_vision::find_ui_label(&boxes, &[&node_label]) {
+            let click_x = (node_box.min_x - 0.012).clamp(0.02, 0.98);
+            let click_y = node_box.center[1].clamp(0.02, 0.98);
+            click(click_x, click_y)?;
+            trace.push(format!("step{step}:click_node('{}'@{:.3},{:.3})", node_box.text, click_x, click_y));
+            std::thread::sleep(Duration::from_millis(900));
+
+            if let Ok(post_boxes) = execute_ui_ocr(shared) {
+                if let Some(confirm) = crate::ui_vision::find_ui_label(
+                    &post_boxes,
+                    &["начать таймер", "start timer", "принять", "accept", "начать миссию", "play now"],
+                ) {
+                    click(confirm.center[0], confirm.center[1])?;
+                    trace.push(format!("confirm('{}'@{:.3},{:.3})", confirm.text, confirm.center[0], confirm.center[1]));
+                }
+            }
+            return Ok(trace.join(" -> "));
+        }
+
+        // 2. Orbiter Pause Menu is open -> click "ЗВЁЗДНАЯ КАРТА" / "NAVIGATION" (upper-left menu band only,
+        // ignoring the in-world "[X] НАВИГАЦИЯ" interact prompt near the bottom center).
+        if let Some(nav_btn) = crate::ui_vision::find_ui_label(
+            &boxes,
+            &["звездная карта", "навигация", "navigation", "star chart"],
+        )
+        .filter(|b| b.center[0] < 0.35 && b.center[1] < 0.55)
+        {
+            click(nav_btn.center[0], nav_btn.center[1])?;
+            trace.push(format!("step{step}:open_star_chart({:.3},{:.3})", nav_btn.center[0], nav_btn.center[1]));
+            std::thread::sleep(Duration::from_millis(2200));
+            continue;
+        }
+
+        // 3. Zoomed into a different planet -> click "УМЕНЬШИТЬ МАСШТАБ" / "ZOOM OUT".
+        if let Some(zoom_out) = crate::ui_vision::find_ui_label(
+            &boxes,
+            &["уменьшить масштаб", "zoom out"],
+        ) {
+            click(zoom_out.center[0], zoom_out.center[1])?;
+            trace.push(format!("step{step}:zoom_out({:.3},{:.3})", zoom_out.center[0], zoom_out.center[1]));
+            std::thread::sleep(Duration::from_millis(1400));
+            continue;
+        }
+
+        // 4. Solar System view -> click target planet if known.
+        if let Some(ref p_aliases) = planet_aliases {
+            let p_refs: Vec<&str> = p_aliases.iter().map(String::as_str).collect();
+            if let Some(p_box) = crate::ui_vision::find_ui_label(&boxes, &p_refs) {
+                click(p_box.center[0], p_box.center[1])?;
+                trace.push(format!("step{step}:click_planet('{}'@{:.3},{:.3})", p_box.text, p_box.center[0], p_box.center[1]));
+                std::thread::sleep(Duration::from_millis(1800));
+                continue;
+            }
+        }
+
+        // 5. Otherwise open Pause Menu via Esc once (or retry if still in Orbiter).
+        execute_input(shared, &InputRequest::Key { key: "esc".into(), hold_ms: 60 })?;
+        trace.push(format!("step{step}:key_esc"));
+        esc_sent = true;
+        std::thread::sleep(Duration::from_millis(750));
+    }
+
+    Err(format!(
+        "ui_vision не нашёл узел '{node_label}' (planet={planet_aliases:?}, esc_sent={esc_sent}): {}",
+        trace.join(" -> ")
+    ))
 }
 
 fn build_tune_map() -> serde_json::Value {

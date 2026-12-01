@@ -292,14 +292,8 @@ pub fn detect_world_topology_with_tiles(geom: &Geometry, tiles: &[TilePlacement]
     if geom.infos().any(|info| !info.dynamic && info.kind == Kind::HeightField) {
         return WorldTopology::Landscape;
     }
-    if tiles.len() >= 4 {
-        let max_tile_span = tiles
-            .iter()
-            .map(|t| (t.world_hi[0] - t.world_lo[0]).max(t.world_hi[2] - t.world_lo[2]))
-            .fold(0.0f32, f32::max);
-        if max_tile_span < 220.0 {
-            return WorldTopology::Indoor;
-        }
+    if tiles.len() >= 2 {
+        return WorldTopology::Indoor;
     }
     detect_world_topology(geom)
 }

@@ -922,6 +922,265 @@ pub fn analyze_modal_frame(
     }
 }
 
+// ── Universal Star Chart / Menu UI Vision (Windows.Media.Ocr, zero hardcoded coordinates) ───────
+
+#[derive(Clone, Debug, PartialEq, serde::Serialize)]
+pub struct OcrTextBox {
+    pub text: String,
+    pub min_x: f32,
+    pub min_y: f32,
+    pub max_x: f32,
+    pub max_y: f32,
+    pub center: [f32; 2],
+}
+
+fn normalize_ui_token(s: &str) -> String {
+    s.chars()
+        .map(|c| match c {
+            'ё' | 'Ё' => 'е',
+            _ => c,
+        })
+        .flat_map(|c| c.to_lowercase())
+        .filter(|c| c.is_alphanumeric() || c.is_whitespace())
+        .collect::<String>()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn edit_distance(a: &str, b: &str) -> usize {
+    let av: Vec<char> = a.chars().collect();
+    let bv: Vec<char> = b.chars().collect();
+    let mut prev: Vec<usize> = (0..=bv.len()).collect();
+    let mut cur = vec![0usize; bv.len() + 1];
+    for (i, &ca) in av.iter().enumerate() {
+        cur[0] = i + 1;
+        for (j, &cb) in bv.iter().enumerate() {
+            let cost = usize::from(ca != cb);
+            cur[j + 1] = (prev[j + 1] + 1).min(cur[j] + 1).min(prev[j] + cost);
+        }
+        std::mem::swap(&mut prev, &mut cur);
+    }
+    prev[bv.len()]
+}
+
+/// Finds the best matching OCR label among `boxes` for any of `aliases` (case-insensitive,
+/// exact token > substring > bounded Levenshtein fuzzy match).
+pub fn find_ui_label(boxes: &[OcrTextBox], aliases: &[&str]) -> Option<OcrTextBox> {
+    let norm_aliases: Vec<String> = aliases
+        .iter()
+        .map(|a| normalize_ui_token(a))
+        .filter(|a| !a.is_empty())
+        .collect();
+    if norm_aliases.is_empty() {
+        return None;
+    }
+
+    let mut best: Option<(u8, usize, &OcrTextBox)> = None;
+    for b in boxes {
+        let nb = normalize_ui_token(&b.text);
+        if nb.is_empty() {
+            continue;
+        }
+        let words: Vec<&str> = nb.split_whitespace().collect();
+        for alias in &norm_aliases {
+            let a_len = alias.chars().count();
+            let candidate = if nb == *alias || words.iter().any(|w| *w == alias.as_str()) {
+                Some((0u8, 0usize))
+            } else if a_len >= 4 && nb.contains(alias.as_str()) {
+                Some((1u8, nb.chars().count().saturating_sub(a_len)))
+            } else {
+                let max_d = if a_len >= 8 {
+                    2
+                } else if a_len >= 4 {
+                    1
+                } else {
+                    0
+                };
+                if max_d > 0 {
+                    let d_line = edit_distance(&nb, alias);
+                    let d_word = words
+                        .iter()
+                        .map(|w| edit_distance(w, alias))
+                        .min()
+                        .unwrap_or(usize::MAX);
+                    let d = d_line.min(d_word);
+                    (d <= max_d).then_some((2u8, d))
+                } else {
+                    None
+                }
+            };
+            if let Some((tier, penalty)) = candidate {
+                let better = best.is_none_or(|(bt, bp, _)| (tier, penalty) < (bt, bp));
+                if better {
+                    best = Some((tier, penalty, b));
+                }
+            }
+        }
+    }
+    best.map(|(_, _, b)| b.clone())
+}
+
+const PLANET_ALIASES: &[(&[&str], &[&str])] = &[
+    (&["void", "бездна"], &["БЕЗДНА", "VOID"]),
+    (&["earth", "земля"], &["ЗЕМЛЯ", "EARTH"]),
+    (&["venus", "венера"], &["ВЕНЕРА", "VENUS"]),
+    (&["mercury", "меркурий"], &["МЕРКУРИЙ", "MERCURY"]),
+    (&["mars", "марс"], &["МАРС", "MARS"]),
+    (&["phobos", "фобос"], &["ФОБОС", "PHOBOS"]),
+    (&["ceres", "церера"], &["ЦЕРЕРА", "CERES"]),
+    (&["jupiter", "юпитер"], &["ЮПИТЕР", "JUPITER"]),
+    (&["europa", "европа"], &["ЕВРОПА", "EUROPA"]),
+    (&["saturn", "сатурн"], &["САТУРН", "SATURN"]),
+    (&["uranus", "уран"], &["УРАН", "URANUS"]),
+    (&["neptune", "нептун"], &["НЕПТУН", "NEPTUNE"]),
+    (&["pluto", "плутон"], &["ПЛУТОН", "PLUTO"]),
+    (&["sedna", "седна"], &["СЕДНА", "SEDNA"]),
+    (&["eris", "эрида"], &["ЭРИДА", "ERIS"]),
+    (&["deimos", "деймос"], &["ДЕЙМОС", "DEIMOS"]),
+    (&["lua", "луа"], &["ЛУА", "LUA"]),
+    (&["kuva", "крепость кувы"], &["КРЕПОСТЬ КУВЫ", "KUVA FORTRESS"]),
+    (&["zariman", "зариман"], &["ЗАРИМАН", "ZARIMAN"]),
+];
+
+const KNOWN_NODE_PLANETS: &[(&str, &str)] = &[
+    ("ukko", "void"), ("hepit", "void"), ("mot", "void"), ("oxomoco", "void"),
+    ("marduk", "void"), ("taranis", "void"), ("teshub", "void"), ("ani", "void"),
+    ("stribog", "void"), ("tiwaz", "void"), ("aten", "void"), ("mithra", "void"), ("belenus", "void"),
+    ("mantle", "earth"), ("e prime", "earth"), ("mariana", "earth"), ("pacific", "earth"), ("gaia", "earth"),
+    ("hydron", "sedna"), ("adaro", "sedna"), ("kappa", "sedna"), ("rusalka", "sedna"),
+    ("cassini", "saturn"), ("helen", "saturn"), ("telesto", "saturn"), ("titan", "saturn"),
+    ("apollo", "lua"), ("copernicus", "lua"), ("pavlov", "lua"), ("yuvarium", "lua"), ("circulus", "lua"),
+    ("seimeni", "ceres"), ("gabii", "ceres"), ("lex", "ceres"), ("nuovo", "ceres"),
+    ("olympus", "mars"), ("ares", "mars"), ("ara", "mars"), ("augustus", "mars"),
+    ("io", "jupiter"), ("themisto", "jupiter"), ("elara", "jupiter"), ("ananke", "jupiter"),
+    ("laomedeia", "neptune"), ("despina", "neptune"), ("triton", "neptune"),
+    ("hieracon", "pluto"), ("hydra", "pluto"), ("oceanum", "pluto"),
+    ("ophelia", "uranus"), ("umbriel", "uranus"), ("titania", "uranus"),
+    ("ishtar", "venus"), ("venera", "venus"), ("kiliken", "venus"),
+    ("termina", "mercury"), ("apollodorus", "mercury"), ("m prime", "mercury"),
+    ("magnacidium", "deimos"), ("horend", "deimos"), ("terrorem", "deimos"),
+];
+
+/// Resolves `"planet/node"` (in EN or RU) or bare `"node"` into `(planet_ocr_aliases, node_label)`.
+pub fn resolve_mission_planet(mission: &str) -> (Option<Vec<String>>, String) {
+    let trimmed = mission.trim();
+    let lookup_planet = |key: &str| -> Option<Vec<String>> {
+        let nk = normalize_ui_token(key);
+        for &(keys, labels) in PLANET_ALIASES {
+            if keys.iter().any(|k| *k == nk) {
+                return Some(labels.iter().map(|s| (*s).to_owned()).collect());
+            }
+        }
+        (!nk.is_empty()).then(|| vec![key.trim().to_owned()])
+    };
+
+    if let Some((planet_raw, node_raw)) = trimmed.split_once('/').or_else(|| trimmed.split_once(':')) {
+        return (lookup_planet(planet_raw), node_raw.trim().to_owned());
+    }
+
+    let n_node = normalize_ui_token(trimmed);
+    let planet = KNOWN_NODE_PLANETS
+        .iter()
+        .find(|(n, _)| *n == n_node)
+        .and_then(|(_, p)| lookup_planet(p));
+    (planet, trimmed.to_owned())
+}
+
+/// Runs built-in `Windows.Media.Ocr` over an image file on disk (`en-US`, `ru-RU`, etc.),
+/// returning normalized `[0..1]` text bounding boxes without external crates or hardcoded coordinates.
+pub fn ocr_scan_image_path(path: &std::path::Path, langs: &[&str]) -> Result<Vec<OcrTextBox>, String> {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+    let path_escaped = path.to_string_lossy().replace('\'', "''");
+    let langs_ps = langs
+        .iter()
+        .map(|l| format!("'{}'", l.replace('\'', "''")))
+        .collect::<Vec<_>>()
+        .join(",");
+
+    let script = format!(
+        r#"
+[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+Add-Type -AssemblyName System.Runtime.WindowsRuntime
+$null = [Windows.Storage.StorageFile, Windows.Storage, ContentType=WindowsRuntime]
+$null = [Windows.Graphics.Imaging.BitmapDecoder, Windows.Graphics.Imaging, ContentType=WindowsRuntime]
+$null = [Windows.Media.Ocr.OcrEngine, Windows.Foundation, ContentType=WindowsRuntime]
+$null = [Windows.Globalization.Language, Windows.Globalization, ContentType=WindowsRuntime]
+$asTask = ([System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object {{ $_.Name -eq 'AsTask' -and $_.IsGenericMethod -and $_.GetParameters().Count -eq 1 -and $_.GetParameters()[0].ParameterType.Name -like 'IAsyncOperation*' }})[0]
+function Await($op, $type) {{ $m = $asTask.MakeGenericMethod($type); $t = $m.Invoke($null, @($op)); $t.Wait(); $t.Result }}
+$file = Await ([Windows.Storage.StorageFile]::GetFileFromPathAsync('{path_escaped}')) ([Windows.Storage.StorageFile])
+$stream = Await ($file.OpenAsync([Windows.Storage.FileAccessMode]::Read)) ([Windows.Storage.Streams.IRandomAccessStream])
+$decoder = Await ([Windows.Graphics.Imaging.BitmapDecoder]::CreateAsync($stream)) ([Windows.Graphics.Imaging.BitmapDecoder])
+$bmp = Await ($decoder.GetSoftwareBitmapAsync()) ([Windows.Graphics.Imaging.SoftwareBitmap])
+$pw = [double]$bmp.PixelWidth; $ph = [double]$bmp.PixelHeight
+$inv = [System.Globalization.CultureInfo]::InvariantCulture
+foreach ($lang in @({langs_ps})) {{
+  $eng = [Windows.Media.Ocr.OcrEngine]::TryCreateFromLanguage([Windows.Globalization.Language]::new($lang))
+  if ($null -eq $eng) {{ continue }}
+  $res = Await ($eng.RecognizeAsync($bmp)) ([Windows.Media.Ocr.OcrResult])
+  foreach ($line in $res.Lines) {{
+    $minX = 1e9; $minY = 1e9; $maxX = 0.0; $maxY = 0.0
+    foreach ($w in $line.Words) {{
+      $r = $w.BoundingRect
+      if ($r.X -lt $minX) {{ $minX = $r.X }}
+      if ($r.Y -lt $minY) {{ $minY = $r.Y }}
+      if (($r.X + $r.Width) -gt $maxX) {{ $maxX = $r.X + $r.Width }}
+      if (($r.Y + $r.Height) -gt $maxY) {{ $maxY = $r.Y + $r.Height }}
+    }}
+    $txt = ($line.Text -replace "[\r\n\t]+", " ").Trim()
+    if ($txt.Length -gt 0) {{
+      [Console]::WriteLine(($minX/$pw).ToString('F4',$inv) + "`t" + ($minY/$ph).ToString('F4',$inv) + "`t" + ($maxX/$pw).ToString('F4',$inv) + "`t" + ($maxY/$ph).ToString('F4',$inv) + "`t" + $txt)
+    }}
+  }}
+}}
+"#
+    );
+
+    let out = std::process::Command::new("powershell")
+        .args(["-NoProfile", "-NonInteractive", "-Command", &script])
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
+        .map_err(|e| format!("powershell ocr spawn: {e}"))?;
+
+    if !out.status.success() {
+        let err = String::from_utf8_lossy(&out.stderr);
+        return Err(format!("ocr failed: {}", err.trim()));
+    }
+
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let mut boxes = Vec::new();
+    for line in stdout.lines() {
+        let mut parts = line.splitn(5, '\t');
+        let (Some(x0), Some(y0), Some(x1), Some(y1), Some(txt)) =
+            (parts.next(), parts.next(), parts.next(), parts.next(), parts.next())
+        else {
+            continue;
+        };
+        let (Ok(min_x), Ok(min_y), Ok(max_x), Ok(max_y)) = (
+            x0.trim().parse::<f32>(),
+            y0.trim().parse::<f32>(),
+            x1.trim().parse::<f32>(),
+            y1.trim().parse::<f32>(),
+        ) else {
+            continue;
+        };
+        let text = txt.trim().to_owned();
+        if !text.is_empty() && max_x > min_x && max_y > min_y {
+            boxes.push(OcrTextBox {
+                text,
+                min_x,
+                min_y,
+                max_x,
+                max_y,
+                center: [0.5 * (min_x + max_x), 0.5 * (min_y + max_y)],
+            });
+        }
+    }
+    Ok(boxes)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1205,5 +1464,48 @@ mod tests {
         assert_eq!(extract_corpus_hex_masks(&bright), None);
         assert_eq!(extract_grineer_observation(&dark, None, 0.02), None);
         assert_eq!(extract_grineer_observation(&bright, None, 0.02), None);
+    }
+
+    #[test]
+    fn ui_vision_find_label_and_resolve_planet_work_for_any_mission() {
+        let mk = |text: &str, cx: f32, cy: f32| OcrTextBox {
+            text: text.to_owned(),
+            min_x: cx - 0.03,
+            min_y: cy - 0.015,
+            max_x: cx + 0.03,
+            max_y: cy + 0.015,
+            center: [cx, cy],
+        };
+        let boxes = vec![
+            mk("ЗВЁЗДНАЯ КАРТА", 0.21, 0.32),
+            mk("• HEPIT", 0.499, 0.376),
+            mk("UKKO", 0.384, 0.711),
+            mk("УМЕНЬШИТЬ МАСШТАБ", 0.872, 0.933),
+            mk("ОБЕЗДН", 0.292, 0.181),
+        ];
+
+        assert_eq!(find_ui_label(&boxes, &["ukko"]).unwrap().center, [0.384, 0.711]);
+        assert_eq!(find_ui_label(&boxes, &["HEPIT"]).unwrap().center, [0.499, 0.376]);
+        assert_eq!(
+            find_ui_label(&boxes, &["звездная карта", "navigation"]).unwrap().center,
+            [0.21, 0.32]
+        );
+        assert_eq!(
+            find_ui_label(&boxes, &["уменьшить масштаб", "zoom out"]).unwrap().center,
+            [0.872, 0.933]
+        );
+        assert_eq!(find_ui_label(&boxes, &["hydron"]), None);
+
+        let (void_aliases, node) = resolve_mission_planet("ukko");
+        assert_eq!(node, "ukko");
+        assert!(void_aliases.unwrap().iter().any(|s| s == "БЕЗДНА"));
+
+        let (sedna_aliases, node2) = resolve_mission_planet("sedna/hydron");
+        assert_eq!(node2, "hydron");
+        assert!(sedna_aliases.unwrap().iter().any(|s| s == "СЕДНА"));
+
+        let (custom_aliases, node3) = resolve_mission_planet("земля/mantle");
+        assert_eq!(node3, "mantle");
+        assert!(custom_aliases.unwrap().iter().any(|s| s == "ЗЕМЛЯ"));
     }
 }

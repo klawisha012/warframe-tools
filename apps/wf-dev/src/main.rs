@@ -937,11 +937,17 @@ fn run_cmd(port: u16, json_mode: bool, args: &[String]) -> Result<(), String> {
                         if rest[i] == "--wait" && i + 1 < rest.len() { wait_s = rest[i + 1].parse().unwrap_or(60); i += 2; } else { i += 1; }
                     }
                     let map = load_missions(&path);
-                    let steps = map.get(&name).ok_or_else(|| format!("миссия '{name}' не сохранена; используй `wf-dev mission save`"))?;
                     if let Some(patch) = dir_flags.to_tune_patch() {
                         send_tune_patch(port, &patch)?;
                     }
-                    launch_steps(port, steps)?;
+                    if let Err(v_err) = launch_mission_vision(port, &name) {
+                        if let Some(steps) = map.get(&name) {
+                            if !json_mode { eprintln!("ui_vision launch fallback ({v_err}), используем рецепт '{name}'"); }
+                            launch_steps(port, steps)?;
+                        } else {
+                            return Err(v_err);
+                        }
+                    }
                     if wait_s > 0 {
                         let st = wait_mission_loaded(port, wait_s)?;
                         if json_mode { println!("{}", serde_json::to_string(&st).unwrap()); return Ok(()); }
@@ -1166,18 +1172,34 @@ fn run_cmd(port: u16, json_mode: bool, args: &[String]) -> Result<(), String> {
             }
             let mpath = missions_file();
             let map = load_missions(&mpath);
-            let steps = map.get(&name).ok_or_else(|| format!("миссия '{name}' не сохранена"))?.clone();
+            let saved_steps = map.get(&name).cloned();
             let prev_best = best_logged_duration(&runs_log_file(), &name);
             let mut results: Vec<RunResponse> = Vec::new();
             for r_idx in 1..=runs {
                 let _ = abort_to_orbiter(port, 45)?;
-                launch_steps(port, &steps)?;
+                let launch_once = || -> Result<(), String> {
+                    match launch_mission_vision(port, &name) {
+                        Ok(detail) => {
+                            if !json_mode { eprintln!("[ui_vision] {detail}"); }
+                            Ok(())
+                        }
+                        Err(v_err) => {
+                            if let Some(ref steps) = saved_steps {
+                                if !json_mode { eprintln!("ui_vision launch fallback ({v_err}), используем рецепт '{name}'"); }
+                                launch_steps(port, steps)
+                            } else {
+                                Err(v_err)
+                            }
+                        }
+                    }
+                };
+                launch_once()?;
                 if let Err(first_error) = wait_mission_loaded(port, 60) {
                     // A return to the Orbiter can consume input while the HUD is still initializing.
                     // Retry only when a fresh snapshot confirms that there is no active mission.
                     wait_orbiter(port, 5).map_err(|_| first_error)?;
                     if !json_mode { eprintln!("Орбитер открыт, повторяем запуск '{name}'"); }
-                    launch_steps(port, &steps)?;
+                    launch_once()?;
                     wait_mission_loaded(port, 60)?;
                 }
                 wait_player_control(port);
@@ -1285,6 +1307,17 @@ fn load_missions(path: &std::path::Path) -> std::collections::BTreeMap<String, V
 fn save_missions(path: &std::path::Path, map: &std::collections::BTreeMap<String, Vec<String>>) -> Result<(), String> {
     let text = serde_json::to_string_pretty(map).map_err(|e| e.to_string())?;
     std::fs::write(path, text).map_err(|e| format!("write {}: {e}", path.display()))
+}
+
+fn launch_mission_vision(port: u16, mission: &str) -> Result<String, String> {
+    let payload = serde_json::json!({ "mission": mission }).to_string();
+    let body = check(http_call(port, "POST", "/mission/launch_vision", Some(&payload), 35))?;
+    let resp: InputResponse = serde_json::from_str(&body).map_err(|e| format!("launch_vision parse: {e}"))?;
+    if resp.ok {
+        Ok(resp.detail)
+    } else {
+        Err(resp.detail)
+    }
 }
 
 fn launch_steps(port: u16, steps: &[String]) -> Result<(), String> {
