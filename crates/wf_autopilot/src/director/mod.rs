@@ -353,7 +353,7 @@ impl MissionDirector {
             if world.lotus_plan_changed_to_exterminate || has_exterminate_zone {
                 self.extraction_latched = false;
             }
-        } else if raw_extraction_unlocked {
+        } else if raw_extraction_unlocked && !has_capture_any {
             self.extraction_latched = true;
         }
 
@@ -1068,7 +1068,6 @@ fn is_lockdown_console(e: &SensedEntity) -> bool {
     e.has_cat("lockdown")
         || e.has_cat("alarm_console")
         || e.has_type("PanicButtonMarkerInfo")
-        || e.has_type("TacticalHackMarkerInfo")
         || e.has_type("SecurityHackMarkerInfo")
 }
 

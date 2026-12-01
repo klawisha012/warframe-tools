@@ -656,6 +656,9 @@ pub struct TasInputArbiter {
     /// brief intervening `Sprint` frames never pull vertical shaft pitch back down to horizontal.
     active_sling_aim: Option<([f32; 3], u64)>,
     prev_in_operator: bool,
+    /// Timestamp when `PreAlignGate` began holding `Ctrl`; capped at `220 ms` so the Warframe
+    /// never stalls in a crouch if camera alignment takes longer or target shifts mid-turn.
+    pre_align_crouch_since_ms: Option<u64>,
 }
 
 impl TasInputArbiter {
@@ -675,6 +678,7 @@ impl TasInputArbiter {
         self.pending_dy = 0;
         self.pending_base_basis = None;
         self.active_sling_aim = None;
+        self.pre_align_crouch_since_ms = None;
     }
 
     /// Steps the multiplexer with explicit [`wf_proto::CursorMode`] (`Relative3DCamera` vs `AbsoluteUiCursor`).
@@ -839,6 +843,7 @@ impl TasInputArbiter {
         let (impulse_aligned, pre_align_crouch, pre_align_charge) = if close_priority_combat
             && matches!(inp.action, Some(TasAction::BulletJump { .. } | TasAction::VoidSling { .. }))
         {
+            self.pre_align_crouch_since_ms = None;
             (false, false, false)
         } else {
             let dir_imp = if in_tf_settle {
@@ -847,7 +852,20 @@ impl TasInputArbiter {
                 inp.action.and_then(|a| DirectionalImpulse::from_tas_action(a, inp.player_pos))
             };
             let dec = self.pre_align_gate.evaluate_matrix(dir_imp, &inp.camera_matrix);
-            (dec.allow_fire, dec.hold_crouch, dec.hold_charge && !inp.grounded)
+            let mut allow_fire = dec.allow_fire;
+            let mut hold_crouch = dec.hold_crouch;
+            if hold_crouch {
+                let since = *self.pre_align_crouch_since_ms.get_or_insert(inp.now_ms);
+                if inp.now_ms.saturating_sub(since) >= 220 {
+                    hold_crouch = false;
+                    if dec.angular_error_rad <= 0.62 {
+                        allow_fire = true;
+                    }
+                }
+            } else {
+                self.pre_align_crouch_since_ms = None;
+            }
+            (allow_fire, hold_crouch, dec.hold_charge && !inp.grounded)
         };
 
         // 3. Schedule movement keyboard combos and non-weapon drop-back / reload / swap.

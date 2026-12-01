@@ -251,19 +251,27 @@ impl EscapeSolver {
                             state.pos,
                         );
                         let rep_align = mv[0] * rep[0] + mv[1] * rep[1] + mv[2] * rep[2];
+                        let need_ledge_climb = goal[1] > state.pos[1] + 0.7
+                            && (goal[0] - state.pos[0]).hypot(goal[2] - state.pos[2]) <= 12.0;
                         let kind_bias = match kind {
-                            EscapeManeuverKind::BackstepSlide => 1.25,
-                            EscapeManeuverKind::RollDodge => 1.0,
+                            EscapeManeuverKind::BackstepSlide => {
+                                if need_ledge_climb { 0.0 } else { 1.25 }
+                            }
+                            EscapeManeuverKind::RollDodge => {
+                                if need_ledge_climb { 0.0 } else { 1.0 }
+                            }
                             EscapeManeuverKind::LowBulletJump => {
-                                if goal[1] > state.pos[1] + 1.5 {
-                                    1.4
+                                if need_ledge_climb {
+                                    3.2
+                                } else if goal[1] > state.pos[1] + 0.8 {
+                                    1.6
                                 } else {
                                     0.15
                                 }
                             }
                             EscapeManeuverKind::HighBulletJump => {
-                                if goal[1] > state.pos[1] + 2.5 {
-                                    1.8
+                                if need_ledge_climb || goal[1] > state.pos[1] + 1.2 {
+                                    3.0
                                 } else {
                                     -0.35
                                 }
@@ -323,7 +331,62 @@ impl EscapeSolver {
             }
         }
 
-        let (chosen_idx, mut sol) = best?;
+        let (chosen_idx, mut sol) = match best {
+            Some(pair) => pair,
+            None => {
+                // Narrow open-top pit/trench escape (e.g. Orokin recessed trench `f88667d3f99d`):
+                // when all 64 wide-capsule horizontal/angled sweeps are boxed in by pit walls,
+                // verify straight-up headroom (`0.25 m -> +2.55 m`, radius `0.25 m`) so low ceilings
+                // still reject, then launch a steep 68° BulletJump out of the trench.
+                let p0 = state.pos;
+                let top_clear = world.geom.is_some_and(|g| {
+                    g.capsule_sweep(
+                        [p0[0], p0[1] + 0.25, p0[2]],
+                        [p0[0], p0[1] + 2.55, p0[2]],
+                        Capsule {
+                            radius: 0.25,
+                            height: 1.10,
+                        },
+                    )
+                    .is_none()
+                });
+                if !top_clear {
+                    return None;
+                }
+                let pitch = 68.0f32.to_radians();
+                let act = TasAction::BulletJump { yaw: base_yaw, pitch };
+                let landing_pos = [
+                    p0[0] + base_yaw.sin() * 2.2,
+                    p0[1] + 3.2,
+                    p0[2] + base_yaw.cos() * 2.2,
+                ];
+                let traj = vec![p0, [p0[0], p0[1] + 2.6, p0[2]], landing_pos];
+                let idx = candidates.len();
+                candidates.push(ManeuverCandidate {
+                    name: "VerticalPitBJ".to_owned(),
+                    feasible: true,
+                    reject_reason: "vertical_pit_escape".to_owned(),
+                    progress_rate: 3.0,
+                    chosen: true,
+                });
+                (
+                    idx,
+                    EscapeSolution {
+                        action: act,
+                        maneuver: EscapeManeuverKind::HighBulletJump,
+                        azimuth_idx: 0,
+                        yaw: base_yaw,
+                        trajectory: traj,
+                        landing_pos,
+                        min_clearance: 0.25,
+                        score: 0.0,
+                        evaluated_count: candidates.len(),
+                        candidates: Vec::new(),
+                        arc_probes: Vec::new(),
+                    },
+                )
+            }
+        };
         if let Some(c) = candidates.get_mut(chosen_idx) {
             c.chosen = true;
         }
@@ -447,8 +510,10 @@ impl EscapeSolver {
                         dir: [dir[0], 0.0, dir[1]],
                         boost: false,
                     }
-                } else {
+                } else if state.vel[0].hypot(state.vel[2]) >= 5.0 {
                     TasAction::Slide { dir }
+                } else {
+                    TasAction::Sprint { dir }
                 };
                 Ok((act, traj, landed, min_clr))
             }
@@ -984,6 +1049,54 @@ mod tests {
         assert!(
             !matches!(sol.action, TasAction::VoidSling { .. } | TasAction::BulletJump { .. }),
             "VoidSling42 must be rejected under 1.80 m overhang"
+        );
+    }
+
+    #[test]
+    fn narrow_open_top_pit_escapes_via_steep_bullet_jump() {
+        // 1.1 m x 1.1 m recessed pit (walls at ±0.55 m, height 2.2 m, open top) with goal +2.0 m up.
+        let mut tris = Vec::new();
+        // Floor
+        tris.push([[-5.0, 0.0, -5.0], [5.0, 0.0, -5.0], [5.0, 0.0, 5.0]]);
+        tris.push([[-5.0, 0.0, -5.0], [5.0, 0.0, 5.0], [-5.0, 0.0, 5.0]]);
+        // 4 enclosing pit walls (height 2.2 m, open top)
+        for &(a, b) in &[
+            ([-0.55, -0.55], [0.55, -0.55]),
+            ([0.55, -0.55], [0.55, 0.55]),
+            ([0.55, 0.55], [-0.55, 0.55]),
+            ([-0.55, 0.55], [-0.55, -0.55]),
+        ] {
+            tris.push([[a[0], 0.0, a[1]], [b[0], 0.0, b[1]], [b[0], 2.2, b[1]]]);
+            tris.push([[a[0], 0.0, a[1]], [b[0], 2.2, b[1]], [a[0], 2.2, a[1]]]);
+        }
+        let geom = Geometry::from_tris(tris);
+        let world = TasWorldRef {
+            geom: Some(&geom),
+            clearance: None,
+            nav: None,
+            dynamics: &[],
+            pits: &[],
+        };
+        let mut solver = EscapeSolver::new();
+        let mut taboo = TabooMemory::new();
+        let state = AgentState::new_grounded([0.0, 0.0, 0.0]);
+        let sol = solver
+            .solve(
+                &state,
+                [0.0, 0.0, 1.0],
+                [0.0, 2.0, 10.0],
+                None,
+                MovementProfile::OperatorParkour,
+                &TasPhysics::default(),
+                &world,
+                &mut taboo,
+                10.0,
+            )
+            .expect("narrow open-top pit must emit steep vertical BulletJump");
+        assert!(
+            matches!(sol.action, TasAction::BulletJump { pitch, .. } if pitch > 0.9),
+            "expected steep vertical BulletJump out of narrow pit, got {:?}",
+            sol.action
         );
     }
 }

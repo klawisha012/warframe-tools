@@ -24,7 +24,7 @@ Detailed rule reference: `.agents/rules/graphify.md`.
 ## Live Testing Protocol
 
 - **Run to completion with 60 s dead-end abort**: Run `wf-dev bench <mission>` with full mission completion (`duration_s = 300` default); abort early only when immobile in one spot (`< 3 m` progress) for `>= 60 s` (`stop_reason == "stuck_timeout"`).
-- **Evidence loop**: After every live run, inspect `wf-dev trace summary` and `wf-dev route --audit`, check auto-saved incident maps in `%USERPROFILE%\Pictures\warframe-issues`, and score/update `hypotheses.md` before the next optimization.
+- **Evidence loop**: After every live run, inspect `wf-dev trace summary` and `wf-dev route --audit`, and check auto-saved incident maps in `%USERPROFILE%\Pictures\warframe-issues` before the next optimization.
 
 ## Done Criteria for Code or Doc Changes
 

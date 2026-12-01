@@ -82,7 +82,7 @@ fn priority_order_all_8_atoms_and_lockdown_preempts_extract() {
         extraction_unlocked: true,
         entities: vec![
             ent("ExitMarkerInfo", [120.0, 0.0, 0.0], &["exit_pad"]),
-            ent("TacticalHackMarkerInfo", [15.0, 0.0, 0.0], &["objectives"]),
+            ent("SecurityHackMarkerInfo", [15.0, 0.0, 0.0], &["objectives"]),
         ],
         ..DirectorObservation::default()
     };
@@ -598,4 +598,38 @@ fn star_chart_mission_matrix_rescue_spy_sabotage_interception_disruption_void_ca
     assert_eq!(dir.evaluate(&cascade, &cfg).directive.atom, TaskAtomKind::HoldOrClearZone);
     cascade.completed_rotations = 2;
     assert_eq!(dir.evaluate(&cascade, &cfg).directive.atom, TaskAtomKind::Extract);
+}
+
+#[test]
+fn passive_exit_pad_never_preempts_capture_target() {
+    let mut dir = MissionDirector::new();
+    let cfg = DirectorConfig::default();
+
+    // Even if `extraction_unlocked` is spuriously true while a live CaptureTarget exists,
+    // MissionDirector must pursue and capture the target first before latching Extract.
+    let mut obs = DirectorObservation {
+        level_id: 99,
+        extraction_unlocked: true,
+        entities: vec![
+            ent("CaptureTargetObjectiveMarker", [40.0, 0.0, 0.0], &["objectives"]),
+            ent("ExitMarkerInfo", [200.0, 0.0, 0.0], &["exit_pad"]),
+        ],
+        ..DirectorObservation::default()
+    };
+    let d1 = dir.evaluate(&obs, &cfg);
+    assert_eq!(d1.directive.atom, TaskAtomKind::ChaseKill);
+    assert_eq!(d1.directive.goal_pos, Some([40.0, 0.0, 0.0]));
+
+    // Downed capture target -> InteractObjective [X], still not Extract.
+    obs.entities[0] = ent("CaptureTargetObjectiveNoKillMarker", [45.0, 0.0, 0.0], &["objectives"]);
+    let d2 = dir.evaluate(&obs, &cfg);
+    assert_eq!(d2.directive.atom, TaskAtomKind::InteractObjective);
+    assert_eq!(d2.directive.goal_pos, Some([45.0, 0.0, 0.0]));
+
+    // Target captured and removed -> now Extract activates cleanly.
+    obs.entities.remove(0);
+    obs.entities[0] = ent("ExitMarkerInfo", [200.0, 0.0, 0.0], &["exit_pad", "objectives"]);
+    let d3 = dir.evaluate(&obs, &cfg);
+    assert_eq!(d3.directive.atom, TaskAtomKind::Extract);
+    assert_eq!(d3.directive.goal_pos, Some([200.0, 0.0, 0.0]));
 }

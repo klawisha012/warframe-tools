@@ -195,6 +195,24 @@ pub struct MacroCorridorLock {
     progress_idx: usize,
     rebuild_count: u32,
     last_rebuild_reason: Option<CorridorRebuildReason>,
+    last_taboo_rebuild_sig: u64,
+}
+
+fn taboo_signature(taboo: &TabooMemory, now_s: f64) -> u64 {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for e in taboo.active_entries(now_s) {
+        let mut mix = |v: u64| {
+            h ^= v;
+            h = h.wrapping_mul(0x0000_0100_0000_01b3);
+        };
+        mix((e.center[0] * 2.0).round() as i64 as u64);
+        mix((e.center[1] * 2.0).round() as i64 as u64);
+        mix((e.center[2] * 2.0).round() as i64 as u64);
+        if let Some((u, v)) = e.portal_edge {
+            mix(((u as u64) << 32) ^ (v as u64));
+        }
+    }
+    h
 }
 
 impl MacroCorridorLock {
@@ -211,12 +229,16 @@ impl MacroCorridorLock {
         taboo: &TabooMemory,
         now_s: f64,
     ) -> Option<&MacroCorridor> {
+        let cur_taboo_sig = taboo_signature(taboo, now_s);
+        let goal_shift_tol = (d3(player_pos, goal) * 0.20).clamp(GOAL_SHIFT_REBUILD_M, 22.0);
         let reason = match &self.corridor {
             None => Some(CorridorRebuildReason::Initial),
             Some(cur) => {
-                if d3(goal, cur.goal) > GOAL_SHIFT_REBUILD_M {
+                if d3(goal, cur.goal) > goal_shift_tol {
                     Some(CorridorRebuildReason::GoalShifted)
-                } else if self.has_taboo_portal_ahead(cur, hpa, taboo, now_s) {
+                } else if cur_taboo_sig != self.last_taboo_rebuild_sig
+                    && self.has_taboo_portal_ahead(cur, hpa, taboo, now_s)
+                {
                     Some(CorridorRebuildReason::TabooEdgeBlocked)
                 } else if self.is_diverged_onto_branch(cur, nav, hpa, player_pos, taboo, now_s) {
                     Some(CorridorRebuildReason::BranchDiverged)
@@ -227,11 +249,32 @@ impl MacroCorridorLock {
         };
 
         if let Some(why) = reason {
+            if why == CorridorRebuildReason::TabooEdgeBlocked {
+                self.last_taboo_rebuild_sig = cur_taboo_sig;
+            }
             if let Some(fresh) = MacroCorridor::plan(nav, hpa, player_pos, goal, taboo, now_s) {
-                self.corridor = Some(fresh);
-                self.progress_idx = 0;
-                self.rebuild_count = self.rebuild_count.saturating_add(1);
-                self.last_rebuild_reason = Some(why);
+                let identical_edges = self.corridor.as_ref().is_some_and(|cur| {
+                    matches!(
+                        why,
+                        CorridorRebuildReason::TabooEdgeBlocked
+                            | CorridorRebuildReason::BranchDiverged
+                    ) && cur.portals.get(self.progress_idx..).is_some_and(|rem| {
+                        rem.len() == fresh.portals.len()
+                            && rem
+                                .iter()
+                                .zip(fresh.portals.iter())
+                                .all(|(a, b)| a.edge_id == b.edge_id)
+                    })
+                });
+                if !identical_edges {
+                    self.corridor = Some(fresh);
+                    self.progress_idx = 0;
+                    self.rebuild_count = self.rebuild_count.saturating_add(1);
+                    self.last_rebuild_reason = Some(why);
+                    if why != CorridorRebuildReason::TabooEdgeBlocked {
+                        self.last_taboo_rebuild_sig = cur_taboo_sig;
+                    }
+                }
             }
         }
 
@@ -553,6 +596,35 @@ mod tests {
             c_div.clusters.contains(&2),
             "diverged route from T2_South must originate in cluster 2, got {:?}",
             c_div.clusters
+        );
+    }
+
+    #[test]
+    fn taboo_on_single_corridor_does_not_spin_rebuilds() {
+        let meshes = vec![room(0.0, 0.0, 10, 6), room(10.6, 0.0, 10, 6)];
+        let nav = Nav::build_linked_geom(&meshes, &[], None);
+        let tiles = vec![
+            make_tile("A", [0.0, -1.0, 0.0], [10.0, 3.0, 6.0]),
+            make_tile("B", [10.6, -1.0, 0.0], [20.6, 3.0, 6.0]),
+        ];
+        let hpa = HpaGraph::build(&nav, &tiles);
+        let mut taboo = TabooMemory::new();
+        let mut lock = MacroCorridorLock::new();
+        let start = [2.0, 0.0, 3.0];
+        let goal = [18.5, 0.0, 3.0];
+
+        let c0 = lock.update(&nav, &hpa, start, goal, &taboo, 1.0).unwrap().clone();
+        assert_eq!(lock.rebuild_count(), 1);
+        let edge = c0.portals[0].edge_id;
+        taboo.record_stall(c0.portals[0].pos, [1.0, 0.0, 0.0], Some(edge), 2.0);
+
+        for i in 0..50 {
+            let _ = lock.update(&nav, &hpa, start, goal, &taboo, 2.05 + i as f64 * 0.05);
+        }
+        assert!(
+            lock.rebuild_count() <= 2,
+            "single corridor must not spin rebuilds across 50 ticks on taboo, got {}",
+            lock.rebuild_count()
         );
     }
 }

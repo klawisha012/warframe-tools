@@ -7,6 +7,7 @@
 
 use crate::geometry::Mesh;
 use crate::nav::RawMesh;
+use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
@@ -179,11 +180,28 @@ pub fn build_world_surfaces(
 ) -> Vec<(TilePlacement, Arc<crate::geometry::TileSurfaceGraph>)> {
     let epoch = SURFACE_EPOCH.fetch_add(1, Ordering::SeqCst) + 1;
     let total = placements.len();
-    // shortcut: surface disk/RAM cache disabled, build fresh from live 3D PhysX
-    let mut cold: Vec<_> = placements.into_iter().zip(local_verts.into_iter()).collect();
-    let ready: Vec<(TilePlacement, Arc<crate::geometry::TileSurfaceGraph>)> = Vec::new();
-    *SURFACE_STATUS.write().unwrap() = (0, cold.len(), total);
-    let initial = Vec::new();
+    let pairs: Vec<(TilePlacement, Vec<[f32; 3]>)> =
+        placements.into_iter().zip(local_verts.into_iter()).collect();
+    let split: Vec<_> = pairs
+        .into_par_iter()
+        .map(|(tp, verts)| {
+            if let Some(sg) = load_surface_graph(&tp.tile_id) {
+                Ok((tp, Arc::new(sg)))
+            } else {
+                Err((tp, verts))
+            }
+        })
+        .collect();
+    let mut ready = Vec::with_capacity(total);
+    let mut cold = Vec::new();
+    for item in split {
+        match item {
+            Ok(warm) => ready.push(warm),
+            Err(miss) => cold.push(miss),
+        }
+    }
+    *SURFACE_STATUS.write().unwrap() = (ready.len(), cold.len(), total);
+    let initial = ready.clone();
     if cold.is_empty() {
         return initial;
     }
@@ -197,13 +215,24 @@ pub fn build_world_surfaces(
     std::thread::spawn(move || {
         let mut all = ready;
         let mut remaining = cold.len();
-        for (tp, verts) in cold {
+        let batch = rayon::current_num_threads().clamp(2, 8);
+        for chunk in cold.chunks(batch) {
             if SURFACE_EPOCH.load(Ordering::SeqCst) != epoch {
                 return;
             }
-            let sg = crate::geometry::TileSurfaceGraph::build_for_tile(&tp, &verts, &geom);
-            all.push((tp, Arc::new(sg)));
-            remaining = remaining.saturating_sub(1);
+            let built: Vec<_> = chunk
+                .par_iter()
+                .map(|(tp, verts)| {
+                    let sg = crate::geometry::TileSurfaceGraph::build_for_tile(tp, verts, &geom);
+                    save_surface_graph(&tp.tile_id, &sg);
+                    (tp.clone(), Arc::new(sg))
+                })
+                .collect();
+            if SURFACE_EPOCH.load(Ordering::SeqCst) != epoch {
+                return;
+            }
+            remaining = remaining.saturating_sub(built.len());
+            all.extend(built);
             *SURFACE_STATUS.write().unwrap() = (all.len(), remaining, total);
         }
         if SURFACE_EPOCH.load(Ordering::SeqCst) == epoch {
@@ -252,8 +281,30 @@ pub fn build_world_clearance(
     on_update: impl Fn(Arc<crate::geometry::WorldClearance>) + Send + Sync + 'static,
 ) {
     let epoch = CLEARANCE_EPOCH.fetch_add(1, Ordering::SeqCst) + 1;
-    // shortcut: clearance disk/RAM cache disabled, build fresh from live 3D PhysX
-    let mut cold: Vec<_> = placements.into_iter().zip(local_verts.into_iter()).collect();
+    let total = placements.len();
+    let pairs: Vec<(TilePlacement, Vec<[f32; 3]>)> =
+        placements.into_iter().zip(local_verts.into_iter()).collect();
+    let split: Vec<_> = pairs
+        .into_par_iter()
+        .map(|(tp, verts)| {
+            if let Some(cf) = load_clearance(&tp.tile_id) {
+                Ok((tp, Arc::new(cf)))
+            } else {
+                Err((tp, verts))
+            }
+        })
+        .collect();
+    let mut ready = Vec::with_capacity(total);
+    let mut cold = Vec::new();
+    for item in split {
+        match item {
+            Ok(warm) => ready.push(warm),
+            Err(miss) => cold.push(miss),
+        }
+    }
+    if !ready.is_empty() && CLEARANCE_EPOCH.load(Ordering::SeqCst) == epoch {
+        on_update(Arc::new(crate::geometry::WorldClearance { tiles: ready.clone() }));
+    }
     if cold.is_empty() {
         return;
     }
@@ -265,16 +316,25 @@ pub fn build_world_clearance(
         });
     }
     std::thread::spawn(move || {
-        let mut all = Vec::with_capacity(cold.len());
-        for (tp, verts) in cold {
+        let mut all = ready;
+        let batch = rayon::current_num_threads().clamp(2, 8);
+        for chunk in cold.chunks(batch) {
             if CLEARANCE_EPOCH.load(Ordering::SeqCst) != epoch {
                 return;
             }
-            let cf = crate::geometry::ClearanceField::build_for_tile(&tp, &verts, &geom);
-            all.push((tp, Arc::new(cf)));
-            if CLEARANCE_EPOCH.load(Ordering::SeqCst) == epoch {
-                on_update(Arc::new(crate::geometry::WorldClearance { tiles: all.clone() }));
+            let built: Vec<_> = chunk
+                .par_iter()
+                .map(|(tp, verts)| {
+                    let cf = crate::geometry::ClearanceField::build_for_tile(tp, verts, &geom);
+                    save_clearance(&tp.tile_id, &cf);
+                    (tp.clone(), Arc::new(cf))
+                })
+                .collect();
+            if CLEARANCE_EPOCH.load(Ordering::SeqCst) != epoch {
+                return;
             }
+            all.extend(built);
+            on_update(Arc::new(crate::geometry::WorldClearance { tiles: all.clone() }));
         }
     });
 }
