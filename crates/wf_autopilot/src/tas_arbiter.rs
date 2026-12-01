@@ -61,8 +61,6 @@ const IMPULSE_MAX_VEL: f32 = 12.5;
 const IMPULSE_MAX_ACCEL: f32 = 64.0;
 const COMBAT_TRACK_MAX_VEL: f32 = 14.0;
 const COMBAT_TRACK_MAX_ACCEL: f32 = 70.0;
-const COMBAT_MAX_STEP_RAD: f32 = 0.45;
-const RESTORE_MAX_STEP_RAD: f32 = 0.30;
 /// Minimum pause (ms) between consecutive Free-Frame combat flick cycles to stop camera chatter.
 const COMBAT_REFLICK_COOLDOWN_MS: u64 = 200;
 /// Semi-auto fire pulse timing (ms) for sustained mission-target engagement (`CaptureTarget` / `Grate`).
@@ -999,8 +997,17 @@ impl TasInputArbiter {
                                     };
                                     frame.lmb = true;
                                 } else if can_send_mouse {
-                                    let (dx, dy) = self.damped_rad_to_px(ey, ep, 0.65, COMBAT_MAX_STEP_RAD, COMBAT_MAX_STEP_RAD);
-                                    self.record_mouse_delta(&mut frame, dx, dy, b, inp.now_ms, inp.matrix_seq);
+                                    self.steer_slew(
+                                        &mut frame,
+                                        b,
+                                        to_tgt,
+                                        inp.now_ms,
+                                        inp.matrix_seq,
+                                        COMBAT_TRACK_MAX_VEL,
+                                        COMBAT_TRACK_MAX_VEL * 0.85,
+                                        COMBAT_TRACK_MAX_ACCEL,
+                                        FLICK_CONFIRM_ERR_RAD,
+                                    );
                                     self.flick_state = FlickState::AimingTarget {
                                         target: aim_point,
                                         sent_at_ms: inp.now_ms,
@@ -1022,8 +1029,6 @@ impl TasInputArbiter {
                         frames_waited,
                     } => {
                         camera_owner = CameraOwner::CombatFreeFrame;
-                        // Wait for both `matrix_seq` advance AND settled mouse interval so 200 FPS
-                        // 5 ms ticks never time out before Warframe processes the mouse delta.
                         if inp.matrix_seq != matrix_seq {
                             let to_tgt = [target[0] - eye[0], target[1] - eye[1], target[2] - eye[2]];
                             let (ey, ep) = angular_error_to_dir(&b, to_tgt);
@@ -1037,22 +1042,38 @@ impl TasInputArbiter {
                                 };
                                 frame.lmb = true;
                             } else if interval_ok {
-                                if frames_waited + 1 >= 2 {
-                                    // Abort shot after 2 settled frames without convergence -> restore camera.
+                                if frames_waited + 1 >= 4 {
                                     flick_timed_out = true;
                                     self.flick_cooldown_until_ms = inp.now_ms.saturating_add(COMBAT_REFLICK_COOLDOWN_MS);
                                     let restore_dir = calm_move_dir(inp.move_dir).unwrap_or(b.fwd3);
-                                    let (my, mp) = angular_error_to_dir(&b, restore_dir);
-                                    let (dx, dy) = self.damped_rad_to_px(my, mp, 0.55, RESTORE_MAX_STEP_RAD, RESTORE_MAX_STEP_RAD * 0.6);
-                                    self.record_mouse_delta(&mut frame, dx, dy, b, inp.now_ms, inp.matrix_seq);
+                                    self.steer_slew(
+                                        &mut frame,
+                                        b,
+                                        restore_dir,
+                                        inp.now_ms,
+                                        inp.matrix_seq,
+                                        IDLE_MAX_VEL_YAW,
+                                        IDLE_MAX_VEL_PITCH,
+                                        IDLE_MAX_ACCEL,
+                                        MOVE_IDLE_DEADZONE_RAD,
+                                    );
                                     self.flick_state = FlickState::Restoring {
                                         move_dir: restore_dir,
                                         matrix_seq: inp.matrix_seq,
                                         frames_waited: 0,
                                     };
                                 } else {
-                                    let (dx, dy) = self.damped_rad_to_px(ey, ep, 0.65, COMBAT_MAX_STEP_RAD, COMBAT_MAX_STEP_RAD);
-                                    self.record_mouse_delta(&mut frame, dx, dy, b, inp.now_ms, inp.matrix_seq);
+                                    self.steer_slew(
+                                        &mut frame,
+                                        b,
+                                        to_tgt,
+                                        inp.now_ms,
+                                        inp.matrix_seq,
+                                        COMBAT_TRACK_MAX_VEL,
+                                        COMBAT_TRACK_MAX_VEL * 0.85,
+                                        COMBAT_TRACK_MAX_ACCEL,
+                                        FLICK_CONFIRM_ERR_RAD,
+                                    );
                                     self.flick_state = FlickState::AimingTarget {
                                         target,
                                         sent_at_ms,
@@ -1067,10 +1088,8 @@ impl TasInputArbiter {
                     FlickState::Firing { matrix_seq, .. } => {
                         camera_owner = CameraOwner::CombatFreeFrame;
                         if inp.matrix_seq == matrix_seq || inp.now_ms.saturating_sub(self.firing_started_ms) < 15 {
-                            // Hold LMB for at least 1 settled frame (>= 15 ms) so 200 FPS games register clicks.
                             frame.lmb = true;
                         } else {
-                            // Next game frame after firing: release LMB and emit smooth restore delta back to move_dir.
                             frame.lmb = false;
                             self.flick_cooldown_until_ms = inp.now_ms.saturating_add(COMBAT_REFLICK_COOLDOWN_MS);
                             let restore_dir = calm_move_dir(inp.move_dir).unwrap_or(b.fwd3);
@@ -1078,8 +1097,17 @@ impl TasInputArbiter {
                             if my.hypot(mp) < FLICK_CONFIRM_ERR_RAD {
                                 self.flick_state = FlickState::Idle;
                             } else {
-                                let (dx, dy) = self.damped_rad_to_px(my, mp, 0.55, RESTORE_MAX_STEP_RAD, RESTORE_MAX_STEP_RAD * 0.6);
-                                self.record_mouse_delta(&mut frame, dx, dy, b, inp.now_ms, inp.matrix_seq);
+                                self.steer_slew(
+                                    &mut frame,
+                                    b,
+                                    restore_dir,
+                                    inp.now_ms,
+                                    inp.matrix_seq,
+                                    IDLE_MAX_VEL_YAW,
+                                    IDLE_MAX_VEL_PITCH,
+                                    IDLE_MAX_ACCEL,
+                                    MOVE_IDLE_DEADZONE_RAD,
+                                );
                                 self.flick_state = FlickState::Restoring {
                                     move_dir: restore_dir,
                                     matrix_seq: inp.matrix_seq,
@@ -1096,11 +1124,20 @@ impl TasInputArbiter {
                         camera_owner = CameraOwner::CombatFreeFrame;
                         if inp.matrix_seq != matrix_seq {
                             let (my, mp) = angular_error_to_dir(&b, move_dir);
-                            if my.hypot(mp) < MOVE_IDLE_DEADZONE_RAD || (interval_ok && frames_waited + 1 >= 2) {
+                            if my.hypot(mp) < MOVE_IDLE_DEADZONE_RAD || (interval_ok && frames_waited + 1 >= 4) {
                                 self.flick_state = FlickState::Idle;
                             } else if interval_ok {
-                                let (dx, dy) = self.damped_rad_to_px(my, mp, 0.55, RESTORE_MAX_STEP_RAD, RESTORE_MAX_STEP_RAD * 0.6);
-                                self.record_mouse_delta(&mut frame, dx, dy, b, inp.now_ms, inp.matrix_seq);
+                                self.steer_slew(
+                                    &mut frame,
+                                    b,
+                                    move_dir,
+                                    inp.now_ms,
+                                    inp.matrix_seq,
+                                    IDLE_MAX_VEL_YAW,
+                                    IDLE_MAX_VEL_PITCH,
+                                    IDLE_MAX_ACCEL,
+                                    MOVE_IDLE_DEADZONE_RAD,
+                                );
                                 self.flick_state = FlickState::Restoring {
                                     move_dir,
                                     matrix_seq: inp.matrix_seq,
@@ -1272,14 +1309,6 @@ impl TasInputArbiter {
         );
         let out = self.scurve.step_error(ey, ep * pitch_scale, dt);
         self.record_mouse_delta(frame, out.mouse_dx, out.mouse_dy, b, now_ms, matrix_seq);
-    }
-
-    fn damped_rad_to_px(&self, err_yaw: f32, err_pitch: f32, gain: f32, max_yaw: f32, max_pitch: f32) -> (i32, i32) {
-        let sy = (err_yaw * gain).clamp(-max_yaw, max_yaw);
-        let sp = (err_pitch * gain).clamp(-max_pitch, max_pitch);
-        let dx = (sy * self.calibrator.px_per_rad_x).round() as i32;
-        let dy = (-sp * self.calibrator.px_per_rad_y).round() as i32;
-        (dx, dy)
     }
 
     fn record_mouse_delta(&mut self, frame: &mut TasInputFrame, dx: i32, dy: i32, base: CameraBasis, now_ms: u64, matrix_seq: u64) {

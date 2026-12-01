@@ -818,11 +818,61 @@ pub fn detect_endless_vote_buttons(frame: &RgbaFrame) -> Option<EndlessVoteButto
     })
 }
 
+/// Extracts glowing golden/amber Narmer console nodes (`8` radial slots) from a captured ROI.
+pub fn extract_narmer_observation(
+    frame: &RgbaFrame,
+) -> Option<wf_autopilot::minigames::NarmerObservation> {
+    const SLOTS: usize = 8;
+    const RING_R_H: f32 = 0.22;
+    let mut nodes = Vec::new();
+    let mut bg_sum = 0.0f32;
+    for k in 0..SLOTS {
+        let ang = (k as f32) * std::f32::consts::TAU / (SLOTS as f32);
+        if let Some(bg) = frame.sample_centered_vh(ang.sin() * 0.11, -ang.cos() * 0.11) {
+            bg_sum += (bg[0] as f32 + bg[1] as f32 + bg[2] as f32) / 3.0;
+        }
+    }
+    let bg_avg = bg_sum / SLOTS as f32;
+    if !(2.0..=235.0).contains(&bg_avg) {
+        return None;
+    }
+
+    for k in 0..SLOTS {
+        let ang = (k as f32) * std::f32::consts::TAU / (SLOTS as f32);
+        let u_h = ang.sin() * RING_R_H;
+        let v_h = -ang.cos() * RING_R_H;
+        let Some(px) = frame.sample_centered_vh(u_h, v_h) else {
+            continue;
+        };
+        let lum = (px[0] as f32 * 0.35 + px[1] as f32 * 0.45 + px[2] as f32 * 0.20) - bg_avg;
+        let warm = (px[0] as i32 - px[2] as i32) >= 28;
+        if lum >= 38.0 && warm {
+            let [nx, ny] = frame.centered_vh_to_client_norm(u_h, v_h);
+            let connected = px[1] >= 210 && px[2] >= 140;
+            nodes.push(wf_autopilot::minigames::NarmerNode {
+                norm_x: nx,
+                norm_y: ny,
+                connected,
+            });
+        }
+    }
+    if nodes.is_empty() {
+        return None;
+    }
+    Some(wf_autopilot::minigames::NarmerObservation {
+        cursor_norm: None,
+        mirrored: true,
+        nodes,
+        align_tol: 0.025,
+    })
+}
+
 /// High-level output from on-demand modal vision polling.
 #[derive(Clone, Debug, PartialEq)]
 pub enum ModalVisionResult {
     Grineer(GrineerObservation),
     Corpus(CorpusHexExtraction),
+    Narmer(wf_autopilot::minigames::NarmerObservation),
     EndlessVote(EndlessVoteButtons),
 }
 
@@ -865,7 +915,9 @@ pub fn analyze_modal_frame(
                     extract_grineer_observation(frame, prev_grineer_needle, latency_comp_s)
                         .map(ModalVisionResult::Grineer)
                 }),
-            HackFaction::Narmer => None,
+            HackFaction::Narmer => {
+                extract_narmer_observation(frame).map(ModalVisionResult::Narmer)
+            }
         },
     }
 }

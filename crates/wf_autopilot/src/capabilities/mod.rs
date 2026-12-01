@@ -278,11 +278,12 @@ impl CapabilityModel {
     pub const VOLT_REFRESH_THRESHOLD_S: f32 = 0.4;
     pub const VOLT_SPEED_MULTIPLIER: f32 = 1.6;
     pub const GAUSS_MIN_STRAIGHT_M: f32 = 16.0;
-    pub const NOVA_MIN_PORTAL_M: f32 = 25.0;
+    pub const NOVA_MIN_PORTAL_M: f32 = 18.0;
     pub const NOVA_MAX_PORTAL_M: f32 = 50.0;
+    pub const NOVA_MIN_ENERGY: f32 = 35.0;
     pub const OPERATOR_MIN_SPAN_M: f32 = 28.0;
     pub const OPERATOR_MIN_ENERGY: f32 = 35.0;
-    pub const ARCHWING_SUMMON_MIN_DIST_M: f32 = 95.0;
+    pub const ARCHWING_SUMMON_MIN_DIST_M: f32 = 80.0;
     pub const KDRIVE_SUMMON_MIN_DIST_M: f32 = 80.0;
 
     pub const fn new() -> Self {
@@ -404,7 +405,7 @@ impl CapabilityModel {
                     non_blocking_cast: false,
                     hold_ability: false,
                     vehicle_cmd: VehicleCommand::None,
-                    hotkey: blink.then(|| "Shift".to_owned()),
+                    hotkey: blink.then(|| "Space".to_owned()),
                     sprint_boost: true,
                     archwing_blink: blink,
                     kdrive_jump: false,
@@ -813,7 +814,7 @@ impl CapabilityModel {
                 if !query.approaching_cave_or_interact
                     && query.valid_landing_floor
                     && reach_m >= Self::NOVA_MIN_PORTAL_M
-                    && snap.frame_energy >= self.params.wormhole_energy_cost
+                    && snap.frame_energy >= self.params.wormhole_energy_cost.max(Self::NOVA_MIN_ENERGY)
                 {
                     let target = [
                         query.origin_pos[0] + dir3[0] * reach_m,

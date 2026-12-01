@@ -7,8 +7,8 @@ use crate::navmesh::Nav;
 use crate::physx::Geometry;
 use crate::telemetry::ArcProbe;
 
-pub const BASE_TABOO_RADIUS_M: f32 = 2.2;
-pub const RADIUS_GROWTH_PER_STRIKE_M: f32 = 0.90;
+pub const BASE_TABOO_RADIUS_M: f32 = 2.8;
+pub const RADIUS_GROWTH_PER_STRIKE_M: f32 = 2.2;
 pub const MAX_TABOO_RADIUS_M: f32 = 6.8;
 pub const DEFAULT_TABOO_TTL_S: f32 = 25.0;
 pub const DEFAULT_TABOO_HALF_HEIGHT_M: f32 = 1.6;
@@ -407,22 +407,24 @@ impl TabooMemory {
                 }
             } else {
                 // Starting inside a stall hotspot:
-                // - Inside the cylinder, forbid pushing forward (`dot > 0.30` or forward half-space).
-                // - Outside the cylinder, forbid launching through the forward obstacle corridor
-                //   unless laterally detoured (`>= 0.65 * radius_m` off the stalled forward axis).
+                // - Forbid pushing into the forward stalled corridor unless laterally detoured
+                //   around the obstacle (`>= 1.25 m` inside cylinder, `>= max(1.25 m, 0.55 * r)` outside).
                 let rel_end = [
                     end[0] - e.center[0],
                     end[1] - e.center[1],
                     end[2] - e.center[2],
                 ];
                 let along = dot3(rel_end, e.forward_dir);
+                let lat_sq = (dot3(rel_end, rel_end) - along * along).max(0.0);
                 if e.contains_point(end) {
-                    if dot3(move_dir, e.forward_dir) > 0.30 || along > 0.15 {
+                    let min_detour_in = 1.25_f32;
+                    if (dot3(move_dir, e.forward_dir) > 0.30 || along > 0.15)
+                        && lat_sq < min_detour_in * min_detour_in
+                    {
                         return true;
                     }
                 } else if along > 0.0 {
-                    let lat_sq = (dot3(rel_end, rel_end) - along * along).max(0.0);
-                    let min_detour = e.radius_m * 0.65;
+                    let min_detour = (e.radius_m * 0.55).max(1.25);
                     if lat_sq < min_detour * min_detour {
                         return true;
                     }

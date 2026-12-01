@@ -1817,6 +1817,9 @@ impl Geometry {
 
     pub fn shapes(&self) -> usize { self.shapes.len() }
     pub fn infos(&self) -> impl Iterator<Item = &ShapeInfo> { self.shapes.iter().map(|s| &s.info) }
+    pub fn shape_bounds(&self) -> impl Iterator<Item = (&ShapeInfo, V, V)> {
+        self.shapes.iter().map(|s| (&s.info, s.lo, s.hi))
+    }
 
     /// Diagnostic helper: returns shapes within `radius` of world point `p` with their `(ShapeInfo, lo, hi, dist)`.
     pub fn shapes_near(&self, p: V, radius: f32) -> Vec<(ShapeInfo, V, V, f32)> {

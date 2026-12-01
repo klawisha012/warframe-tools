@@ -629,6 +629,48 @@ fn infer_carry_kind(objects: &[Object], player: [f32; 3], carrying_item: bool) -
     Some(near.unwrap_or(CarryItemKind::DataMass))
 }
 
+struct LiveMissionEval {
+    goal: Option<[f32; 3]>,
+    phase: String,
+    interact_gate: InteractGate,
+    cursor_mode: wf_proto::CursorMode,
+    ui_modal: wf_proto::UiModalState,
+    interact_stop: Option<[f32; 3]>,
+    combat_stop: Option<[f32; 3]>,
+    suppress_side_combat: bool,
+    reset_local_stop_gates: bool,
+}
+
+impl Default for LiveMissionEval {
+    fn default() -> Self {
+        Self {
+            goal: None,
+            phase: String::new(),
+            interact_gate: InteractGate::None,
+            cursor_mode: wf_proto::CursorMode::Relative3DCamera,
+            ui_modal: wf_proto::UiModalState::None,
+            interact_stop: None,
+            combat_stop: None,
+            suppress_side_combat: false,
+            reset_local_stop_gates: false,
+        }
+    }
+}
+
+enum WorldIoJob {
+    ExportAndSendWorld {
+        player: [f32; 3],
+        matrix: [f32; 16],
+        phase: String,
+        tile_id: Option<String>,
+        stop: Option<[f32; 3]>,
+    },
+    RecordRespawnPit {
+        pos: [f32; 3],
+    },
+    RefreshAvoidZones,
+}
+
 #[allow(clippy::too_many_arguments)]
 fn evaluate_live_mission(
     snap: &crate::Snapshot,
@@ -640,26 +682,40 @@ fn evaluate_live_mission(
     topology: wf_proto::WorldTopology,
     cap_snap: &wf_proto::CapabilitySnapshot,
     ee_state: &crate::runtime::eelog::EeLogState,
-) -> (
-    Option<[f32; 3]>,
-    String,
-    InteractGate,
-    wf_proto::CursorMode,
-    wf_proto::UiModalState,
-    Option<[f32; 3]>,
-    Option<[f32; 3]>,
-    bool,
-    bool,
-) {
+    modal_interact_latched: bool,
+) -> LiveMissionEval {
     if cfg.director_enabled {
-        let near_cipher = snap
+        // Gate `ConsoleHack` and `HubBountyBoard` behind `<= 1.5 m` + `[X]` interact latch so the bot
+        // walks up to `<= 1.5 m` and presses `[X]` BEFORE entering 2D `P0 UiModalAndMinigame`!
+        let near_cipher = modal_interact_latched
+            .then(|| {
+                snap.objects
+                    .iter()
+                    .filter(|o| {
+                        (o.kind.contains("Cipher")
+                            || o.hierarchy.iter().any(|h| h.contains("CipherAction")))
+                            && d3(player, o.pos) <= 1.65
+                    })
+                    .min_by(|a, b| d3(player, a.pos).total_cmp(&d3(player, b.pos)))
+            })
+            .flatten();
+
+        let in_hub = snap.objects.iter().any(|o| {
+            o.kind.contains("BountyBoard")
+                || o.kind.contains("HubGate")
+                || o.hierarchy.iter().any(|h| h.contains("ConversationAction"))
+        }) && !snap
             .objects
             .iter()
-            .filter(|o| {
-                (o.kind.contains("Cipher") || o.hierarchy.iter().any(|h| h.contains("CipherAction")))
-                    && d3(player, o.pos) <= 3.0
-            })
-            .min_by(|a, b| d3(player, a.pos).total_cmp(&d3(player, b.pos)));
+            .any(|o| o.categories.iter().any(|c| c == "enemies"));
+
+        let near_hub_npc = in_hub
+            && modal_interact_latched
+            && snap.objects.iter().any(|o| {
+                (o.kind.contains("BountyBoard")
+                    || o.hierarchy.iter().any(|h| h.contains("ConversationAction")))
+                    && d3(player, o.pos) <= 2.2
+            });
 
         let ui_modal = if ee_state.endless_prompt_open {
             wf_proto::UiModalState::EndlessVote {
@@ -671,18 +727,13 @@ fn evaluate_live_mission(
                 faction,
                 ciphers_blocked: faction == wf_proto::HackFaction::Narmer,
             }
+        } else if near_hub_npc && cfg.director_cfg.auto_accept_hub_bounty {
+            wf_proto::UiModalState::HubBountyBoard {
+                bounty_tier: cfg.director_cfg.bounty_tier,
+            }
         } else {
             wf_proto::UiModalState::None
         };
-
-        let in_hub = snap.objects.iter().any(|o| {
-            o.kind.contains("BountyBoard")
-                || o.kind.contains("HubGate")
-                || o.hierarchy.iter().any(|h| h.contains("ConversationAction"))
-        }) && !snap
-            .objects
-            .iter()
-            .any(|o| o.categories.iter().any(|c| c == "enemies"));
 
         let extraction_unlocked = snap
             .objects
@@ -726,17 +777,17 @@ fn evaluate_live_mission(
         if dec.directive.goal_pos.is_some()
             || dec.directive.atom == wf_proto::TaskAtomKind::UiModalAndMinigame
         {
-            return (
-                dec.directive.goal_pos,
-                dec.directive.phase_label,
-                dec.interact_gate,
-                dec.cursor_mode,
-                dec.directive.ui_modal,
-                dec.interact_stop,
-                dec.combat_stop,
-                dec.directive.suppress_side_combat,
-                dec.reset_local_stop_gates,
-            );
+            return LiveMissionEval {
+                goal: dec.directive.goal_pos,
+                phase: dec.directive.phase_label,
+                interact_gate: dec.interact_gate,
+                cursor_mode: dec.cursor_mode,
+                ui_modal: dec.directive.ui_modal,
+                interact_stop: dec.interact_stop,
+                combat_stop: dec.combat_stop,
+                suppress_side_combat: dec.directive.suppress_side_combat,
+                reset_local_stop_gates: dec.reset_local_stop_gates,
+            };
         }
     }
 
@@ -748,31 +799,15 @@ fn evaluate_live_mission(
             .filter(|o| is_selected(o, &sel.exact, &sel.hierarchy, &sel.categories, &sel.rarity))
             .min_by(|a, b| d3(player, a.pos).total_cmp(&d3(player, b.pos)));
         if let Some(obj) = chosen {
-            return (
-                Some(obj.pos),
-                "Выбранная цель".to_owned(),
-                InteractGate::None,
-                wf_proto::CursorMode::Relative3DCamera,
-                wf_proto::UiModalState::None,
-                None,
-                None,
-                false,
-                false,
-            );
+            return LiveMissionEval {
+                goal: Some(obj.pos),
+                phase: "Выбранная цель".to_owned(),
+                ..LiveMissionEval::default()
+            };
         }
     }
 
-    (
-        None,
-        String::new(),
-        InteractGate::None,
-        wf_proto::CursorMode::Relative3DCamera,
-        wf_proto::UiModalState::None,
-        None,
-        None,
-        false,
-        false,
-    )
+    LiveMissionEval::default()
 }
 
 fn collect_combat_candidates(objects: &[Object], cap_vel: [f32; 3], phase: &str) -> Vec<CombatCandidate> {
@@ -914,6 +949,7 @@ fn start_arbiter_thread(shared: Arc<RwLock<Shared>>) {
         let mut last_matrix_bits: Option<[u32; 16]> = None;
         let mut matrix_seq: u64 = 0;
         let mut last_tap_id: u64 = 0;
+        let mut active_tap: Option<(u16, Instant)> = None;
         let t0 = Instant::now();
 
         loop {
@@ -992,9 +1028,16 @@ fn start_arbiter_thread(shared: Arc<RwLock<Shared>>) {
             if dir.tap_id != 0 && dir.tap_id != last_tap_id {
                 last_tap_id = dir.tap_id;
                 if let Some(scan) = dir.one_shot_scan {
+                    active_tap = Some((scan, Instant::now() + Duration::from_millis(45)));
+                }
+            }
+            if let Some((scan, until)) = active_tap {
+                if Instant::now() < until {
                     if !frame.keys_down.contains(&scan) {
                         frame.keys_down.push(scan);
                     }
+                } else {
+                    active_tap = None;
                 }
             }
             *ARBITER_TEL.write().unwrap() = frame.telemetry;
@@ -1059,6 +1102,35 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) {
         let replay_tx = async_replay.sender();
         let mut active_run_id: Option<(String, String)> = None;
 
+        // Background worker for `SceneDump` (`export_snap`) & `Respawn Pit` disk persistence:
+        // guarantees 0 mesh clones and 0 `std::fs` calls inside the 20 Hz planner loop!
+        let avoid_zones_slot: Arc<ArcSlot<Vec<[f32; 3]>>> =
+            Arc::new(ArcSlot::new(cache::persistent_world_avoid_zones()));
+        let (world_io_tx, world_io_rx) = std::sync::mpsc::sync_channel::<WorldIoJob>(16);
+        {
+            let replay_tx_bg = replay_tx.clone();
+            let avoid_bg = avoid_zones_slot.clone();
+            std::thread::spawn(move || {
+                while let Ok(job) = world_io_rx.recv() {
+                    match job {
+                        WorldIoJob::ExportAndSendWorld { player, matrix, phase, tile_id, stop } => {
+                            if let Some(dump) = build_scene_dump(player, matrix, &phase, tile_id, stop, Vec::new()) {
+                                let _ = replay_tx_bg.try_send(ReplayEvent::WorldSnapshot(Box::new(dump)));
+                            }
+                            avoid_bg.store(cache::persistent_world_avoid_zones());
+                        }
+                        WorldIoJob::RecordRespawnPit { pos } => {
+                            let _ = cache::record_respawn_pit(pos);
+                            avoid_bg.store(cache::persistent_world_avoid_zones());
+                        }
+                        WorldIoJob::RefreshAvoidZones => {
+                            avoid_bg.store(cache::persistent_world_avoid_zones());
+                        }
+                    }
+                }
+            });
+        }
+
         let mut prev_pos: Option<[f32; 3]> = None;
         let mut prev_t = Instant::now();
         let mut prev_action_kind: Option<u8> = None;
@@ -1069,7 +1141,10 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) {
         let mut speed_cnt = 0u64;
         let mut max_speed = 0.0f32;
         let mut last_world_nav_ptr: usize = 0;
-        let mut prev_grineer_needle: Option<(f32, f32)> = None;
+        let mut prev_grineer_sample: Option<(f32, Instant)> = None;
+        let mut modal_interact_until: Option<Instant> = None;
+        let mut cached_topology = wf_proto::WorldTopology::Indoor;
+        let mut cached_topology_key: (usize, usize) = (0, 0);
         let mut next_tap_id: u64 = 1;
         let mut last_one_shot_key: Option<String> = None;
         let mut one_shot_cd_s: f32 = 0.0;
@@ -1272,25 +1347,35 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) {
             let tile_id = cache::locate_tile(player).map(|(t, _)| t.tile_id).unwrap_or_default();
             let vit = *LIVE_VITALS.read().unwrap();
             let frame_energy = vit.energy.unwrap_or(150.0);
-            let mut cap_snap = wf_mem::capability_reader::sense_capabilities_from_snapshot(&snap, frame_energy);
+            // Read live `PowerSuit` & vehicle capabilities sensed by `wf_mem::reader` (#64)!
+            let mut cap_snap = wf_mem::capability_reader::latest_capabilities();
+            let obj_cap = wf_mem::capability_reader::sense_capabilities_from_snapshot(&snap, frame_energy);
+            if cap_snap.frame == wf_proto::FrameKind::Generic && obj_cap.frame != wf_proto::FrameKind::Generic {
+                cap_snap.frame = obj_cap.frame;
+            }
+            if snap.in_operator {
+                cap_snap.vehicle = wf_proto::VehicleKind::Operator;
+            } else if cap_snap.vehicle == wf_proto::VehicleKind::Operator {
+                cap_snap.vehicle = obj_cap.vehicle;
+            }
+            cap_snap.carrying_item |= obj_cap.carrying_item;
+            cap_snap.nullified |= obj_cap.nullified;
+            cap_snap.frame_energy = frame_energy;
             cap_snap.operator_energy = persisted_agent.sling_energy;
             cap_snap.speed_buff_remaining_s = buff_remaining_s;
 
-            let topology = coll.as_deref().map_or(wf_proto::WorldTopology::Indoor, |g| {
-                wf_spatial::landscape::detect_world_topology_with_tiles(g, &tiles)
-            });
+            let coll_ptr = coll.as_ref().map_or(0, |a| Arc::as_ptr(a) as usize);
+            if (coll_ptr, tiles.len()) != cached_topology_key {
+                cached_topology = coll.as_deref().map_or(wf_proto::WorldTopology::Indoor, |g| {
+                    wf_spatial::landscape::detect_world_topology_with_tiles(g, &tiles)
+                });
+                cached_topology_key = (coll_ptr, tiles.len());
+                let _ = world_io_tx.try_send(WorldIoJob::RefreshAvoidZones);
+            }
+            let topology = cached_topology;
             let ee_state = crate::runtime::eelog::latest_state();
-            let (
-                goal,
-                phase_owned,
-                interact_gate,
-                dir_cursor_mode,
-                ui_modal,
-                dir_interact_stop,
-                dir_combat_stop,
-                suppress_side_combat,
-                reset_local_stop_gates,
-            ) = evaluate_live_mission(
+            let modal_latched = modal_interact_until.is_some_and(|until| now < until);
+            let eval = evaluate_live_mission(
                 &snap,
                 player,
                 &mut director,
@@ -1300,16 +1385,28 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) {
                 topology,
                 &cap_snap,
                 &ee_state,
+                modal_latched,
             );
-            let phase = phase_owned.as_str();
-            if reset_local_stop_gates {
+            let goal = eval.goal;
+            let phase = eval.phase.as_str();
+            let interact_gate = eval.interact_gate;
+            let dir_cursor_mode = eval.cursor_mode;
+            let ui_modal = eval.ui_modal;
+            let dir_interact_stop = eval.interact_stop;
+            let dir_combat_stop = eval.combat_stop;
+            let suppress_side_combat = eval.suppress_side_combat;
+            if interact_gate != InteractGate::None {
+                modal_interact_until = Some(now + Duration::from_secs(6));
+            }
+            if eval.reset_local_stop_gates {
                 planner.reset_stuck_timer();
             }
 
             if !cfg.on {
                 planner.reset_stuck_timer();
                 hack_ctrl.reset();
-                prev_grineer_needle = None;
+                prev_grineer_sample = None;
+                modal_interact_until = None;
                 if let Some((id, path_str)) = active_run_id.take() {
                     let mission = RUN_MISSION.lock().unwrap().clone();
                     let phase_refs: Vec<&str> = seen_phases.iter().map(|s| s.as_str()).collect();
@@ -1375,15 +1472,17 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) {
                 let (modal_cursor, modal_scan) = match ui_modal {
                     wf_proto::UiModalState::ConsoleHack { .. } => {
                         let hwnd = unsafe { GetForegroundWindow() };
+                        let prev_needle_dt = prev_grineer_sample
+                            .map(|(ang, ts)| (ang, now.duration_since(ts).as_secs_f32().max(0.004)));
                         let vis = crate::ui_vision::poll_modal_vision(
                             ui_modal,
                             hwnd,
-                            prev_grineer_needle,
+                            prev_needle_dt,
                             0.035,
                         );
                         let mg_obs = match vis {
                             Some(crate::ui_vision::ModalVisionResult::Grineer(g)) => {
-                                prev_grineer_needle = Some((g.needle_angle_rad, planner_t0.elapsed().as_secs_f32()));
+                                prev_grineer_sample = Some((g.needle_angle_rad, now));
                                 MinigameObservation::Grineer(g)
                             }
                             Some(crate::ui_vision::ModalVisionResult::Corpus(c)) => {
@@ -1391,6 +1490,9 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) {
                                     masks: c.masks,
                                     centers: c.centers,
                                 }
+                            }
+                            Some(crate::ui_vision::ModalVisionResult::Narmer(n)) => {
+                                MinigameObservation::Narmer(n)
                             }
                             _ => MinigameObservation::None,
                         };
@@ -1404,7 +1506,7 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) {
                         (ho.cursor_mode, ho.scan_code)
                     }
                     _ => {
-                        prev_grineer_needle = None;
+                        prev_grineer_sample = None;
                         let _ = hack_ctrl.step(
                             wf_proto::UiModalState::None,
                             cfg.director_cfg.hack_mode,
@@ -1442,7 +1544,7 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) {
                 }
                 continue;
             }
-            prev_grineer_needle = None;
+            prev_grineer_sample = None;
             let _ = hack_ctrl.step(
                 wf_proto::UiModalState::None,
                 cfg.director_cfg.hack_mode,
@@ -1481,18 +1583,36 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) {
                 let label = format!("TAS {:?}", planner.profile);
                 let path_str = replay::replays_root().join("recent").join(&id).display().to_string();
                 if replay_tx.start_run(&id, &label, "tas") {
-                    if let Some(dump) = build_scene_dump(player, matrix, phase, (!tile_id.is_empty()).then(|| tile_id.clone()), goal, Vec::new()) {
-                        let _ = replay_tx.try_send(ReplayEvent::WorldSnapshot(Box::new(dump)));
+                    if nav_ptr != 0
+                        && world_io_tx
+                            .try_send(WorldIoJob::ExportAndSendWorld {
+                                player,
+                                matrix,
+                                phase: phase.to_owned(),
+                                tile_id: (!tile_id.is_empty()).then(|| tile_id.clone()),
+                                stop: goal,
+                            })
+                            .is_ok()
+                    {
                         last_world_nav_ptr = nav_ptr;
                     }
                     TELEMETRY.write().unwrap().active_replay_id = Some(id.clone());
                     active_run_id = Some((id, path_str));
                 }
-            } else if active_run_id.is_some() && nav_ptr != 0 && nav_ptr != last_world_nav_ptr {
-                if let Some(dump) = build_scene_dump(player, matrix, phase, (!tile_id.is_empty()).then(|| tile_id.clone()), goal, Vec::new()) {
-                    let _ = replay_tx.try_send(ReplayEvent::WorldSnapshot(Box::new(dump)));
-                    last_world_nav_ptr = nav_ptr;
-                }
+            } else if active_run_id.is_some()
+                && nav_ptr != 0
+                && nav_ptr != last_world_nav_ptr
+                && world_io_tx
+                    .try_send(WorldIoJob::ExportAndSendWorld {
+                        player,
+                        matrix,
+                        phase: phase.to_owned(),
+                        tile_id: (!tile_id.is_empty()).then(|| tile_id.clone()),
+                        stop: goal,
+                    })
+                    .is_ok()
+            {
+                last_world_nav_ptr = nav_ptr;
             }
 
             buff_remaining_s = (buff_remaining_s - dt).max(0.0);
@@ -1704,7 +1824,7 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) {
                     let snapped_up = player[1] > pp[1] + 1.5;
                     if moved_back || snapped_up {
                         let pit_pos = last_drop_pos.unwrap_or(pp);
-                        let _ = cache::record_respawn_pit(pit_pos);
+                        let _ = world_io_tx.try_send(WorldIoJob::RecordRespawnPit { pos: pit_pos });
                         let r = 4.5f32;
                         let pit = wf_autopilot::RespawnPit {
                             lo: [pit_pos[0] - r, pit_pos[1] - 6.0, pit_pos[2] - r],
@@ -1723,9 +1843,9 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) {
                 }
             }
 
-            // Project persisted per-Tile Respawn Pits + current-session pits into world.pits.
+            // Project persisted per-Tile Respawn Pits (from lock-free `ArcSlot`, 0 disk I/O!) + session pits.
             let mut active_pits = session_pits.clone();
-            for c in cache::persistent_world_avoid_zones() {
+            for &c in avoid_zones_slot.load().iter() {
                 let r = 4.5f32;
                 active_pits.push(wf_autopilot::RespawnPit {
                     lo: [c[0] - r, c[1] - 6.0, c[2] - r],

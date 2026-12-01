@@ -42,7 +42,6 @@ fn usage_text() -> String {
            run --duration SEC [--parkour on|off] [--sprint on|off] [--aim on|off] [--autofire on|off] [--scenario S] [--profile NAME] [--rotations N] [--hack-mode auto|cipher|manual] [--bounty-tier 1..5] [--auto-dump on|off]\n\
            bench <MISSION> [--runs N] [--duration SEC] [--parkour on|off] [--sprint on|off] [--aim on|off] [--autofire on|off] [--profile NAME] [--rotations N] [--hack-mode auto|cipher|manual] [--bounty-tier 1..5]\n\
            compare [MISSION]                             Сравнение последнего прогона в runs.jsonl с лучшим/предыдущим\n\
-           dump [NAME] [--tile] [--pin]                  Сохранить компактный бинарный дамп (.wfscene) для wf-sim\n\
            replay list | report <ID|last> | hotspots <ID|last> | slice <ID|last> (--t A..B | --hotspot N) [--map]\n\
            replay diff <A> <B> | batch [--last N] [--mission M] [--anomaly] [--since-rev REV] | pin <ID> | unpin <ID> | open [ID]\n\
            tiles list | inspect <ID> | mark-avoid [ID] [x y z] [--radius R] | clear-avoid [ID] | stats\n\
@@ -947,26 +946,6 @@ fn run_cmd(port: u16, json_mode: bool, args: &[String]) -> Result<(), String> {
                 _ => return Err(format!("неизвестная подкоманда mission: {sub}")),
             }
         }
-        "dump" => {
-            let mut name = String::new();
-            let mut tile_only = false;
-            let mut pin = false;
-            for a in &args[1..] {
-                match a.as_str() {
-                    "--tile" => tile_only = true,
-                    "--pin" => pin = true,
-                    s if !s.starts_with("--") && name.is_empty() => name = s.to_owned(),
-                    other => return Err(format!("неизвестный флаг dump: {other}")),
-                }
-            }
-            let req = DumpRequest { name, tile_only, pin };
-            let payload = serde_json::to_string(&req).unwrap();
-            let body = check(http_call(port, "POST", "/dump", Some(&payload), 30))?;
-            if json_mode { println!("{body}"); return Ok(()); }
-            let r: DumpResponse = serde_json::from_str(&body).map_err(|e| e.to_string())?;
-            println!("Дамп сохранён: {} ({:.2} МБ, tile={:?}, nav_tris={}, coll_shapes={}, samples={})",
-                r.path, r.bytes as f64 / (1024.0 * 1024.0), r.tile_id, r.nav_tris, r.coll_shapes, r.trace_samples);
-        }
         "tiles" => {
             let sub = args.get(1).map(String::as_str).unwrap_or("list");
             match sub {
@@ -1339,7 +1318,12 @@ fn tune_presets_file() -> std::path::PathBuf {
 }
 
 fn runs_log_file() -> std::path::PathBuf {
-    missions_file().with_file_name("runs.jsonl")
+    let base = std::env::var_os("LOCALAPPDATA")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(std::env::temp_dir)
+        .join("warframe-tools");
+    let _ = std::fs::create_dir_all(&base);
+    base.join("runs.jsonl")
 }
 
 fn load_tune_presets_dyn(path: &std::path::Path) -> std::collections::BTreeMap<String, serde_json::Value> {

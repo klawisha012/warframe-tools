@@ -60,7 +60,7 @@ impl AvoidZone {
 
 /// Macro-level Tile corridor returned by [`HpaGraph::query_macro_corridor`].
 #[derive(Clone, Debug)]
-pub struct MacroCorridor {
+pub struct HpaClusterPath {
     /// Ordered sequence of cluster (Tile) indices from start to goal.
     pub clusters: Vec<usize>,
     /// Sequence of `Nav` node indices of the traversed `HpaPortal`s.
@@ -288,7 +288,7 @@ impl HpaGraph {
         start_pt: [f32; 3],
         goal_tri: u32,
         goal_pt: [f32; 3],
-    ) -> Option<MacroCorridor> {
+    ) -> Option<HpaClusterPath> {
         if (start_tri as usize) >= nav.tris.len()
             || (goal_tri as usize) >= nav.tris.len()
             || self.tri_cluster.len() != nav.tris.len()
@@ -301,7 +301,7 @@ impl HpaGraph {
         let goal_cluster = self.tri_cluster[goal_tri as usize];
 
         if start_tri == goal_tri {
-            return Some(MacroCorridor {
+            return Some(HpaClusterPath {
                 clusters: vec![start_cluster],
                 portal_nodes: Vec::new(),
                 exit_portal_y: None,
@@ -362,14 +362,14 @@ impl HpaGraph {
         };
 
         match (direct_cost, abstract_corridor) {
-            (Some(dc), Some(ac)) if dc <= ac.estimated_cost + 1e-4 => Some(MacroCorridor {
+            (Some(dc), Some(ac)) if dc <= ac.estimated_cost + 1e-4 => Some(HpaClusterPath {
                 clusters: vec![start_cluster],
                 portal_nodes: Vec::new(),
                 exit_portal_y: None,
                 estimated_cost: dc,
             }),
             (_, Some(ac)) => Some(ac),
-            (Some(dc), None) => Some(MacroCorridor {
+            (Some(dc), None) => Some(HpaClusterPath {
                 clusters: vec![start_cluster],
                 portal_nodes: Vec::new(),
                 exit_portal_y: None,
@@ -381,7 +381,7 @@ impl HpaGraph {
 
     /// Returns the union of triangles belonging to the first `max_clusters` Tiles in `corridor`,
     /// allowing Lazy Theta* to restrict local search to the active and next 1–2 Tiles.
-    pub fn corridor_tris(&self, corridor: &MacroCorridor, max_clusters: usize) -> HashSet<u32> {
+    pub fn corridor_tris(&self, corridor: &HpaClusterPath, max_clusters: usize) -> HashSet<u32> {
         let mut tris = HashSet::new();
         for &c in corridor.clusters.iter().take(max_clusters) {
             if let Some(list) = self.cluster_tris.get(c) {
@@ -608,7 +608,7 @@ impl HpaGraph {
         goal_pt: [f32; 3],
         start_portal_costs: &[(usize, f32)],
         goal_portal_costs: &HashMap<usize, f32>,
-    ) -> Option<MacroCorridor> {
+    ) -> Option<HpaClusterPath> {
         let n_p = self.portals.len();
         let goal_id = n_p;
         let use_astar = nav.tele_edges.is_empty() && !self.has_shortcut_edge;
@@ -694,7 +694,7 @@ impl HpaGraph {
 
         let portal_nodes = portal_path.iter().map(|&p| self.portals[p].nav_node).collect();
 
-        Some(MacroCorridor {
+        Some(HpaClusterPath {
             clusters,
             portal_nodes,
             exit_portal_y,

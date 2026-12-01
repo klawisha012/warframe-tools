@@ -182,13 +182,6 @@ fn route_request(method: &str, path: &str, query_str: &str, body: &str, shared: 
             let resp = build_tiles_stats();
             (200, serde_json::to_string(&resp).unwrap())
         }
-        ("POST", "/dump") => {
-            let req = serde_json::from_str::<DumpRequest>(body).unwrap_or_default();
-            match execute_dump(shared, &req) {
-                Ok(r) => (200, serde_json::to_string(&r).unwrap()),
-                Err(e) => (500, format!(r#"{{"error":"{e}"}}"#)),
-            }
-        }
         ("POST", "/ctrl") => match serde_json::from_str::<CtrlRequest>(body) {
             Ok(req) => {
                 apply_ctrl(&req);
@@ -1518,55 +1511,6 @@ fn build_tiles_stats() -> TilesListResponse {
             ..CacheStatsDto::default()
         },
     }
-}
-
-fn execute_dump(shared: &RwLock<Shared>, req: &DumpRequest) -> Result<DumpResponse, String> {
-    let snap = shared.read().unwrap().snapshot.clone().ok_or("нет активного снимка игры")?;
-    let player = LIVE_PLAYER.read().unwrap().unwrap_or(snap.player);
-    let matrix = LIVE.read().unwrap().unwrap_or(snap.matrix);
-    let tel = engine::TELEMETRY.read().unwrap().clone();
-    let nav = router::NAV.read().unwrap().clone().ok_or("нет NavMesh")?;
-    let coll = router::COLLISION.read().unwrap().clone();
-    let geom = router::GEOM.read().unwrap().clone();
-    let name = if req.name.trim().is_empty() {
-        format!("tas_dump_{}", crate::replay::now_unix_ms())
-    } else {
-        req.name.trim().to_owned()
-    };
-    let mut dump = crate::scene::SceneDump {
-        name: name.clone(),
-        ts_ms: crate::replay::now_unix_ms(),
-        player,
-        matrix,
-        phase: tel.phase.clone(),
-        tile_id: (!tel.tile_id.is_empty()).then_some(tel.tile_id.clone()),
-        route_pts: if tel.macro_route.len() >= 2 { tel.macro_route } else { tel.trajectory },
-        route_jumps: Vec::new(),
-        stop: tel.goal,
-        trace_samples: engine::TRACE_SAMPLES.lock().unwrap().clone(),
-        nav: nav.export_snap(),
-        collision: coll.as_deref().map(|g| g.export_snap()),
-        view: geom.as_deref().map(|g| g.export_snap()),
-        visual: None,
-        dynamic_obstacles: router::DYNAMIC_OBSTACLES.read().unwrap().clone(),
-        interactive_barriers: Vec::new(),
-        incident_kind: None,
-    };
-    dump.route_jumps = vec![false; dump.route_pts.len()];
-    let dir = std::env::temp_dir().join("warframe-tas-dumps");
-    let _ = std::fs::create_dir_all(&dir);
-    let path = dir.join(format!("{name}.wfscene"));
-    dump.save(&path)?;
-    let bytes = std::fs::metadata(&path).map(|m| m.len() as usize).unwrap_or(0);
-    Ok(DumpResponse {
-        ok: true,
-        path: path.display().to_string(),
-        bytes,
-        nav_tris: nav.triangles(),
-        coll_shapes: coll.as_deref().map_or(0, |g| g.shapes()),
-        trace_samples: dump.trace_samples.len(),
-        tile_id: dump.tile_id,
-    })
 }
 
 fn build_trace_events() -> Vec<TraceEvent> {

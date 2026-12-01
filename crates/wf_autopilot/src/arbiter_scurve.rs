@@ -555,7 +555,16 @@ impl PreAlignGate {
         let cz = f[0] * u[1] - f[1] * u[0];
         let err = (cx * cx + cy * cy + cz * cz).sqrt().atan2(dot);
 
-        if err <= self.pre_align_cone_rad {
+        let effective_cone = match imp {
+            DirectionalImpulse::VoidSling { .. } | DirectionalImpulse::Wormhole { .. } => {
+                self.pre_align_cone_rad.min(5.0_f32.to_radians())
+            }
+            DirectionalImpulse::BulletJump { .. } | DirectionalImpulse::Blink { .. } => {
+                self.pre_align_cone_rad
+            }
+        };
+
+        if err <= effective_cone {
             self.state = PreAlignState::Aligned;
             PreAlignDecision {
                 state: PreAlignState::Aligned,

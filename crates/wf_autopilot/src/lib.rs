@@ -257,7 +257,7 @@ impl TasPlanner {
             }
         };
         if need_rebuild {
-            let af = AirField::build_with_macro_anchor(
+            let af = AirField::build_with_taboo(
                 pos,
                 macro_anchor,
                 goal,
@@ -269,6 +269,7 @@ impl TasPlanner {
                 tiles,
                 dynamics,
                 pits,
+                Some((&self.taboo, self.elapsed_s)),
             );
             // Monotonic cost-to-go guard ONLY while genuinely airborne over an open drop gap
             // (prevents mid-air atrium jumps snapping down to a basement in `bdead49a`, without
@@ -582,7 +583,7 @@ impl TasPlanner {
         } else if perched_above_floor && (af.local_goal()[1] - state.pos[1]) <= 1.5 {
             0.30
         } else {
-            0.75
+            0.60
         };
         if self.stuck_s >= stuck_threshold_s {
             self.commitment = None;
@@ -637,7 +638,18 @@ impl TasPlanner {
                     };
                     let y = direct_yaw + off;
                     let d = [y.sin(), y.cos()];
-                    let act = if need_curb_hop && stage == 0 {
+                    let hop_clear = need_curb_hop
+                        && stage == 0
+                        && world.geom.map_or(true, |g| {
+                            let cap = wf_spatial::physx::Capsule { radius: 0.35, height: 1.25 };
+                            g.capsule_sweep(
+                                [state.pos[0], state.pos[1] + 0.40, state.pos[2]],
+                                [state.pos[0] + d[0] * 1.4, state.pos[1] + 1.15, state.pos[2] + d[1] * 1.4],
+                                cap,
+                            )
+                            .is_none()
+                        });
+                    let act = if hop_clear {
                         TasAction::DoubleJump { dir: d }
                     } else {
                         TasAction::Sprint { dir: d }

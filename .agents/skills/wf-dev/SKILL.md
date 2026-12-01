@@ -11,13 +11,13 @@ Follow this order on every debugging or tuning iteration to keep the loop **tigh
 
 1. **Verify connection and baseline:** Run `wf-dev ping` and `wf-dev state --json`. Confirm `attached=true`, check `counts` (`nav_tris`, `coll_shapes`, `exits`, `objectives`), `route` (`mode`, `generation`, `rebuild_reason`, `wall_clips`), and `tas` (`cam_vel`, `cam_accel`, `arc_ok`, `bj_reject`, `aim_reject`).
 2. **Diagnose from structured data first:**
-   - **Wall-clipping or unstable route:** Run `wf-dev route --audit` to verify `mode`, `generation`, `rebuild_reason`, `wall_clips` (target: `0`), 3D `Traversal Portal` coordinates, and `Clearance Field` margins.
-   - **3D world & dynamic obstacles:** Run `wf-dev world` to inspect live `Dynamic Obstacle` classifications (`PopUpBarrier`, `TallPillar`, `DoorLeaf`, `MovingPlatform`), `Interactive Barrier`s, per-Tile `Clearance Field` cache status (`warm`/`cold`), and `Camera Arbiter` state.
+   - **Wall-clipping or unstable route:** Run `wf-dev route --audit` to verify `mode`, `generation`, `rebuild_reason`, `wall_clips` (target: `0`), 3D `Tile Portal` coordinates, and `Wall Clearance` margins.
+   - **3D world & dynamic obstacles:** Run `wf-dev world` to inspect live `Dynamic Obstacle` classifications (`PopUpBarrier`, `TallPillar`, `DoorLeaf`, `MovingPlatform`), `Interactive Barrier`s, per-Tile `Wall Clearance` cache status (`warm`/`cold`), and `Camera Arbiter` state.
    - **Missing marker or objective:** Run `wf-dev objects --category objectives --json` to check `on_navmesh`, `reachable`, `path_cost`, and `dy`.
    - **Parkour, speed, or camera regression:** Run `wf-dev trace summary` (`bj_reject`/`aim_reject`/`actions` histograms, `cam_vel`/`cam_accel` p50/p95/max, `route_rebuilds`, `wall_clips_seen`, `door_wait_s`) alongside `wf-dev trace report` and `wf-dev trace events`.
    - **Single obstacle hypothesis:** Run `wf-dev raycast <x0> <y0> <z0> <x1> <y1> <z1> --layer collision`.
 3. **Spend vision budget on isolated spatial anomalies:** Open an image with `read_file` once JSON isolates an unexplained spatial anomaly:
-   - Run `wf-dev map --radius 35 --size 512` (renders navmesh, PhysX walls, elevation-colored route, `Traversal Portal`s, live `Dynamic Obstacle`s, `Interactive Barrier`s, taboo zones, and breadcrumbs; add `--clearance` for the `Clearance Field` heatmap).
+   - Run `wf-dev map --radius 35 --size 512` (renders navmesh, PhysX walls, elevation-colored route, `Tile Portal`s, live `Dynamic Obstacle`s, `Interactive Barrier`s, taboo zones, and breadcrumbs; add `--clearance` for the `Wall Clearance` heatmap).
    - For a recorded incident (`stuck`, `wall_hit`, `backtrack_start`, `route_lost`), run `wf-dev trace strip --event <id>` for a 2×2 JPEG contact sheet (`-1.5s / -0.5s / 0s / +0.5s`).
    - For HUD/minimap verification, run `wf-dev screenshot --crop minimap` (or `--crop full --max-w 960`).
 4. **Live-tune and compare:** Adjust live parameters with `wf-dev tune set <key=val>...`, run `wf-dev run --duration 15s` or `wf-dev bench <mission>`, and check `wf-dev compare [mission]` against the saved baseline in `runs.jsonl`.

@@ -332,7 +332,7 @@ fn nova_wormhole_and_zephyr_tailwind_geometry_gates() {
     let mut model = CapabilityModel::new();
     let keybinds = KeybindsConfig::default();
 
-    // 1. Nova Wormhole [3]: selects 25..50 m clear LOS with valid landing floor.
+    // 1. Nova Wormhole [3]: selects 18..50 m clear LOS with valid landing floor (Spec L197).
     let snap_nova = CapabilitySnapshot {
         frame: FrameKind::Nova,
         frame_energy: 100.0,
@@ -343,13 +343,13 @@ fn nova_wormhole_and_zephyr_tailwind_geometry_gates() {
     let p_nova = model.evaluate(&q_nova_ok, &keybinds, 0.05);
     assert_eq!(p_nova.family, LocomotionFamily::NovaWormhole);
     assert_eq!(p_nova.ability_cast, Some(3));
-    assert!(matches!(p_nova.action, TasAction::WormholeCast { target } if target[2] >= 25.0 && target[2] <= 50.0));
+    assert!(matches!(p_nova.action, TasAction::WormholeCast { target } if target[2] >= 18.0 && target[2] <= 50.0));
 
-    // Rejects when landing floor is missing (chasm) or LOS < 25 m.
+    // Rejects when landing floor is missing (chasm) or LOS < 18 m.
     let q_nova_pit = q_nova_ok.with_los(38.0, false);
     assert_eq!(model.evaluate(&q_nova_pit, &keybinds, 0.05).family, LocomotionFamily::UniversalParkour);
-    let q_nova_short = CapabilityQuery::new(snap_nova, WorldTopology::Indoor, 45.0, 18.0, 5.0, false)
-        .with_los(18.0, true);
+    let q_nova_short = CapabilityQuery::new(snap_nova, WorldTopology::Indoor, 45.0, 14.0, 5.0, false)
+        .with_los(14.0, true);
     assert_eq!(model.evaluate(&q_nova_short, &keybinds, 0.05).family, LocomotionFamily::UniversalParkour);
 
     // 2. Zephyr TailWind [1]: requires ceiling_clearance_m >= 4.5 m.

@@ -511,8 +511,8 @@ pub struct AirField {
 
 impl AirField {
     pub const DEFAULT_STEP: f32 = 1.5;
-    /// Maximum local box half-extent in XZ (~42 m full box) to guarantee `< 1 ms` build.
-    const MAX_SPAN_XZ: f32 = 42.0;
+    /// Maximum local box extent in XZ (`36 m` per Spec §5.3) to guarantee `< 1 ms` build.
+    const MAX_SPAN_XZ: f32 = 36.0;
     const MAX_SPAN_Y: f32 = 24.0;
 
     /// Builds a bounded 3D `AirField` around `start` and `local_goal` (or active tile)
@@ -530,7 +530,7 @@ impl AirField {
         dynamics: &[DynamicObstacle],
         pits: &[RespawnPit],
     ) -> Self {
-        Self::build_with_macro_anchor(start, start, goal, profile, geom, clearance, nav, hpa, tiles, dynamics, pits)
+        Self::build_with_taboo(start, start, goal, profile, geom, clearance, nav, hpa, tiles, dynamics, pits, None)
     }
 
     /// Variant of [`AirField::build`] allowing an explicit `macro_anchor` (e.g. last grounded position
@@ -549,6 +549,25 @@ impl AirField {
         tiles: &[TilePlacement],
         dynamics: &[DynamicObstacle],
         pits: &[RespawnPit],
+    ) -> Self {
+        Self::build_with_taboo(start, macro_anchor, goal, profile, geom, clearance, nav, hpa, tiles, dynamics, pits, None)
+    }
+
+    /// Full `AirField` builder incorporating oriented 3D `TabooMemory` penalties and pre-pit floor guards.
+    #[allow(clippy::too_many_arguments)]
+    pub fn build_with_taboo(
+        start: [f32; 3],
+        macro_anchor: [f32; 3],
+        goal: [f32; 3],
+        profile: MovementProfile,
+        geom: Option<&Geometry>,
+        clearance: Option<&WorldClearance>,
+        nav: Option<&Nav>,
+        hpa: Option<&HpaGraph>,
+        tiles: &[TilePlacement],
+        dynamics: &[DynamicObstacle],
+        pits: &[RespawnPit],
+        taboo: Option<(&wf_spatial::taboo::TabooMemory, f64)>,
     ) -> Self {
         let t0 = Instant::now();
         let (macro_t, macro_corridor) = select_macro_target_anchored(nav, hpa, geom, start, macro_anchor, goal, profile);
@@ -584,9 +603,11 @@ impl AirField {
             profile,
             geom,
             clearance,
+            nav,
             tiles,
             dynamics,
             pits,
+            taboo,
             &macro_corridor,
             false,
             t0,
@@ -602,9 +623,11 @@ impl AirField {
                 profile,
                 geom,
                 clearance,
+                nav,
                 tiles,
                 dynamics,
                 pits,
+                taboo,
                 &macro_corridor,
                 true,
                 t0,
@@ -625,9 +648,11 @@ impl AirField {
                     profile,
                     geom,
                     clearance,
+                    nav,
                     tiles,
                     dynamics,
                     pits,
+                    taboo,
                     &pts,
                     false,
                     t0,
@@ -642,9 +667,11 @@ impl AirField {
                     profile,
                     geom,
                     clearance,
+                    nav,
                     tiles,
                     dynamics,
                     pits,
+                    taboo,
                     &pts,
                     true,
                     t0,
@@ -662,9 +689,11 @@ impl AirField {
         profile: MovementProfile,
         geom: Option<&Geometry>,
         clearance: Option<&WorldClearance>,
+        nav: Option<&Nav>,
         tiles: &[TilePlacement],
         dynamics: &[DynamicObstacle],
         pits: &[RespawnPit],
+        taboo: Option<(&wf_spatial::taboo::TabooMemory, f64)>,
         corridor_pts: &[[f32; 3]],
         seed_corridor: bool,
         t0: Instant,
@@ -891,6 +920,27 @@ impl AirField {
                 if pits.iter().any(|pit| pit.contains(pv)) {
                     continue;
                 }
+                // Pre-pit floorless abyss guard at the bottom voxel slice (`niy == 0`):
+                if niy == 0 && !is_flight && geom.is_some() {
+                    let has_floor = wf_spatial::taboo::validate_landing_zone(
+                        &[pv],
+                        pv,
+                        geom,
+                        nav,
+                        &[],
+                        wf_spatial::taboo::DEFAULT_MAX_DROP_M,
+                        wf_spatial::taboo::LandingTargetKind::Standard,
+                    )
+                    .is_ok();
+                    if !has_floor {
+                        continue;
+                    }
+                }
+                let taboo_pen = if let Some((tm, now_s)) = taboo {
+                    if tm.blocks_escape(pv, pu, now_s) { 2.4 } else { 0.0 }
+                } else {
+                    0.0
+                };
 
                 let dyn_pen = dynamic_edge_penalty(pv, pu, cap, dynamics);
                 if !dyn_pen.is_finite() {
@@ -922,7 +972,7 @@ impl AirField {
                 } else {
                     0.0
                 };
-                let alt = optimistic + dyn_pen + clear_bias;
+                let alt = optimistic + dyn_pen + taboo_pen + clear_bias;
                 if alt < cost[v] {
                     cost[v] = alt;
                     heap.push(HeapItem { cost: alt, idx: v as u32 });

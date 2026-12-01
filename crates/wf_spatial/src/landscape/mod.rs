@@ -212,33 +212,33 @@ fn inv_scale_point((sc, sq): ([f32; 3], [f32; 4]), v: [f32; 3]) -> [f32; 3] {
     rot([-sq[0], -sq[1], -sq[2], sq[3]], [w[0] / sc[0], w[1] / sc[1], w[2] / sc[2]])
 }
 
-/// Inspects `physx::Geometry` shapes and bounds to classify `WorldTopology::Landscape` vs `WorldTopology::Indoor`.
+/// Inspects `physx::Geometry` shapes and bounds to classify `WorldTopology::Landscape` vs `WorldTopology::Indoor`
+/// with zero heap allocations or mesh clones.
 pub fn detect_world_topology(geom: &Geometry) -> WorldTopology {
     if geom.infos().any(|info| !info.dynamic && info.kind == Kind::HeightField) {
         return WorldTopology::Landscape;
     }
-    let snap = geom.export_snap();
     let mut lo = [f32::MAX; 3];
     let mut hi = [f32::MIN; 3];
     let mut max_single_span = 0.0f32;
     let mut max_single_minor = 0.0f32;
     let mut static_count = 0usize;
 
-    for s in &snap.shapes {
-        if s.info.dynamic || !shape_bounds_valid(s.lo, s.hi) {
+    for (info, slo, shi) in geom.shape_bounds() {
+        if info.dynamic || !shape_bounds_valid(slo, shi) {
             continue;
         }
         static_count += 1;
-        let sx = s.hi[0] - s.lo[0];
-        let sz = s.hi[2] - s.lo[2];
+        let sx = shi[0] - slo[0];
+        let sz = shi[2] - slo[2];
         let major = sx.max(sz);
         if major > max_single_span {
             max_single_span = major;
             max_single_minor = sx.min(sz);
         }
         for k in 0..3 {
-            lo[k] = lo[k].min(s.lo[k]);
-            hi[k] = hi[k].max(s.hi[k]);
+            lo[k] = lo[k].min(slo[k]);
+            hi[k] = hi[k].max(shi[k]);
         }
     }
     if static_count == 0 {

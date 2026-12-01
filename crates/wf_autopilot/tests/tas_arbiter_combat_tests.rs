@@ -64,7 +64,11 @@ fn live_handshake_prevents_same_frame_flick_cancellation() {
     let mut inp = base_tick(100, 1, 0.0, 0.0);
     inp.combat = shoot_directive(target);
     let f1 = arb.step(&inp);
-    assert!(f1.mouse_dx > 100, "expected positive flick dx, got {}", f1.mouse_dx);
+    assert!(
+        f1.mouse_dx > 0 && f1.mouse_dx <= 35,
+        "expected positive S-curve slew dx (<= 75 rad/s^2, no snap whip), got {}",
+        f1.mouse_dx
+    );
     assert!(!f1.lmb, "must NOT fire before LIVE confirms camera rotation");
     assert_eq!(f1.telemetry.camera_owner, CameraOwner::CombatFreeFrame);
     assert!(matches!(f1.telemetry.flick_state, FlickState::AimingTarget { matrix_seq: 1, .. }));
@@ -101,7 +105,11 @@ fn live_handshake_prevents_same_frame_flick_cancellation() {
     restore_tick.combat = shoot_directive(target);
     let f_restore = arb.step(&restore_tick);
     assert!(!f_restore.lmb, "must release LMB after 1 game frame of firing");
-    assert!(f_restore.mouse_dx < -100, "expected negative restore dx, got {}", f_restore.mouse_dx);
+    assert!(
+        f_restore.mouse_dx < 0 && f_restore.mouse_dx >= -35,
+        "expected negative S-curve restore dx (<= 75 rad/s^2, no snap whip), got {}",
+        f_restore.mouse_dx
+    );
     assert!(matches!(f_restore.telemetry.flick_state, FlickState::Restoring { matrix_seq: 3, .. }));
 
     // Same frame (matrix_seq = 3): must NOT re-emit restore delta.
@@ -112,21 +120,23 @@ fn live_handshake_prevents_same_frame_flick_cancellation() {
     let f_idle = arb.step(&base_tick(148, 4, 0.0, 0.0));
     assert_eq!(f_idle.telemetry.flick_state, FlickState::Idle);
 
-    // Verify 2-frame timeout abort when LIVE camera fails to converge onto target.
+    // Verify 4-frame S-curve timeout abort when LIVE camera fails to converge onto target.
     let mut arb_to = TasInputArbiter::new();
     let mut t_inp = base_tick(200, 10, 0.0, 0.0);
     t_inp.combat = shoot_directive(target);
     let _ = arb_to.step(&t_inp); // seq 10 -> AimingTarget(frames_waited=0)
-    t_inp.now_ms = 216;
-    t_inp.matrix_seq = 11; // camera still at yaw=0 (did not move!) -> corrective delta, frames_waited=1
-    let f_retry = arb_to.step(&t_inp);
-    assert!(!f_retry.lmb);
-    assert!(!f_retry.telemetry.flick_timed_out);
-    t_inp.now_ms = 232;
-    t_inp.matrix_seq = 12; // 2nd frame without convergence -> abort!
+    for (seq, ms) in [(11, 216), (12, 232), (13, 248)] {
+        t_inp.now_ms = ms;
+        t_inp.matrix_seq = seq;
+        let f_retry = arb_to.step(&t_inp);
+        assert!(!f_retry.lmb);
+        assert!(!f_retry.telemetry.flick_timed_out);
+    }
+    t_inp.now_ms = 264;
+    t_inp.matrix_seq = 14; // 4th frame without convergence -> abort!
     let f_abort = arb_to.step(&t_inp);
     assert!(!f_abort.lmb);
-    assert!(f_abort.telemetry.flick_timed_out, "must abort flick after 2 game frames without convergence");
+    assert!(f_abort.telemetry.flick_timed_out, "must abort S-curve track after 4 game frames without convergence");
     assert!(matches!(f_abort.telemetry.flick_state, FlickState::Restoring { .. }));
 }
 

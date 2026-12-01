@@ -905,7 +905,7 @@ impl MissionDirector {
                 "Ожидание маркера эвакуации".to_owned()
             },
             completed_rotations: world.completed_rotations,
-            suppress_side_combat: false,
+            suppress_side_combat: true,
             cursor_mode: CursorMode::Relative3DCamera,
             interact_gate: InteractGate::None,
             interact_stop: None,

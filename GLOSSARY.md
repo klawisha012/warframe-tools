@@ -148,18 +148,6 @@ _Avoid_: Recording, trace dump, log
 A single **Movement Core** tick record capturing player state, chosen action, **Maneuver Planner** candidate evaluations and rejection reasons, **Camera Arbiter** ownership, combat or **Interactive Barrier** context, and the active route version.
 _Avoid_: Tick log, trace sample, snapshot
 
-**Counterfactual Rollout**:
-An offline simulation of the current **Movement Core** over a **Run Replay**'s saved geometry starting from a chosen **Decision Frame**, overlaid against the recorded trajectory to compare past and current decisions.
-_Avoid_: Ghost sim, re-sim, replay sim
-
-**Mission Benchmark Rollout**:
-An end-to-end multi-phase offline simulation of a **Run Replay** (`Start` → capture location → extraction, plus recorded capture/combat overhead) that re-plans routes with the current routing algorithm to evaluate total **Gameplay time** before live testing.
-_Avoid_: Full sim, replay bench, offline run
-
-**Sim-to-Real Gate**:
-A baseline calibration check verifying that a **Mission Benchmark Rollout** on unmodified code matches the recorded **Run Replay**'s live **Gameplay time** within tolerance before offline optimization begins.
-_Avoid_: Sim check, calibration check
-
 **Stall Hotspot**:
 A continuous non-kneeling, non-cutscene interval during a run where the player makes negligible forward progress, attributed to a specific **Tile** and dominant cause.
 _Avoid_: Stuck window, slow spot, time hole
