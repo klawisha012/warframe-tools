@@ -8,6 +8,7 @@
 
 pub mod abilities;
 pub mod air_field;
+pub mod hud_waypoint;
 pub mod mpc;
 pub mod physics;
 pub mod planners;
@@ -16,6 +17,7 @@ pub mod tas_arbiter;
 pub mod tas_combat;
 
 pub use air_field::{select_macro_target, AirField, MacroTarget, RespawnPit};
+pub use hud_waypoint::{HudWaypointConfig, HudWaypointStabilizer, StabilizedWaypoint};
 pub use mpc::{plan_mpc, TasMpcConfig, TasMpcPlan};
 pub use physics::{StepResult, TasPhysics, TasWorldRef};
 pub use planners::{detect_medium, LocomotionMedium};
@@ -30,11 +32,23 @@ pub use tas_combat::{
     TargetKind, TasCombat, WeaponSlot, WeaponSpec, WeaponState,
 };
 
+use serde::{Deserialize, Serialize};
 use wf_spatial::d3;
 use wf_spatial::hpa::HpaGraph;
 use wf_spatial::navmesh::Nav;
 use wf_spatial::physx::{DynamicObstacle, Geometry, WorldClearance};
 use wf_spatial::TilePlacement;
+
+/// High-level indoor navigation mode for [`TasPlanner`] (Issue #72).
+/// `WorldTopology::Landscape` always uses `TerrainSkyRouter` + `SkyRayField` regardless of this setting.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum NavigationMode {
+    /// Legacy NavMesh + HPA* `MacroCorridorLock` routing.
+    #[default]
+    MacroCorridor,
+    /// Pure `Static World Collision` local 3D PhysX router (`~40–60 m`) + `HudWaypointStabilizer`.
+    HudWaypointLocal3D,
+}
 
 /// Active **Maneuver Commitment** state held across 20 Hz planner ticks (ADR-0016).
 #[derive(Clone, Debug)]
@@ -45,6 +59,7 @@ pub struct CommitmentState {
     pub goal_snapshot: [f32; 3],
     pub interact_stop: Option<[f32; 3]>,
     pub dynamics_sig: u64,
+    pub is_escape: bool,
     pub plan_cache: TasMpcPlan,
 }
 
@@ -77,6 +92,10 @@ pub struct TasPlanner {
     pub escape_solver: escape::EscapeSolver,
     pub cave_detector: wf_spatial::landscape::CaveTransitionDetector,
     pub capability_model: capabilities::CapabilityModel,
+    pub nav_mode: NavigationMode,
+    pub hud_waypoint: HudWaypointStabilizer,
+    pub local_3d_cfg: wf_spatial::local_3d::Local3DConfig,
+    last_local_3d_path: Option<wf_spatial::local_3d::Local3DPath>,
     air_field: Option<AirField>,
     sky_field: Option<air_field::SkyRayField>,
     landscape_router: Option<wf_spatial::landscape::TerrainSkyRouter>,
@@ -146,6 +165,10 @@ impl TasPlanner {
                 capabilities::CapabilityModel::new(),
                 abilities,
             ),
+            nav_mode: NavigationMode::MacroCorridor,
+            hud_waypoint: HudWaypointStabilizer::default(),
+            local_3d_cfg: wf_spatial::local_3d::Local3DConfig::default(),
+            last_local_3d_path: None,
             air_field: None,
             sky_field: None,
             landscape_router: None,
@@ -197,6 +220,57 @@ impl TasPlanner {
 
     pub fn last_arc_probes(&self) -> &[wf_spatial::telemetry::ArcProbe] {
         &self.last_arc_probes
+    }
+
+    /// Last pure-collision local 3D path computed in [`NavigationMode::HudWaypointLocal3D`].
+    pub fn last_local_3d_path(&self) -> Option<&wf_spatial::local_3d::Local3DPath> {
+        self.last_local_3d_path.as_ref()
+    }
+
+    /// Runs one planning step from a live optional HUD doorway waypoint (`None` during HUD dropout/flicker),
+    /// feeding [`HudWaypointStabilizer`] and the pure-collision local 3D router when in
+    /// [`NavigationMode::HudWaypointLocal3D`].
+    #[allow(clippy::too_many_arguments)]
+    pub fn plan_step_hud_dt(
+        &mut self,
+        state: &AgentState,
+        raw_hud_waypoint: Option<[f32; 3]>,
+        dt_s: f32,
+        world: &TasWorldRef<'_>,
+        tiles: &[TilePlacement],
+    ) -> TasMpcPlan {
+        let dt = dt_s.clamp(0.005, 0.25);
+        if let Some(stab) = self.hud_waypoint.update(raw_hud_waypoint, state.pos, dt) {
+            let mut plan = self.plan_step_dt_inner(state, stab.pos, dt, world, None, tiles, Some(stab));
+            if stab.holding_inertia {
+                if let Some(first) = plan.candidates.first_mut() {
+                    if first.reject_reason.is_empty() {
+                        first.reject_reason = "hud_inertia".into();
+                    }
+                }
+            }
+            plan
+        } else {
+            self.last_local_3d_path = None;
+            let local_clr = TasPhysics::sample_clearance(state.pos, world);
+            let act = TasAction::Sprint { dir: [0.0, 0.0] };
+            TasMpcPlan {
+                action: act,
+                trajectory: vec![state.pos, state.pos],
+                compute_us: 0,
+                eval_branches: 0,
+                min_clearance: local_clr,
+                mode: state.mode,
+                best_cost: 0.0,
+                candidates: vec![wf_spatial::telemetry::ManeuverCandidate {
+                    name: "Hold".into(),
+                    feasible: true,
+                    reject_reason: "hud_waypoint_expired".into(),
+                    progress_rate: 0.0,
+                    chosen: true,
+                }],
+            }
+        }
     }
 
     /// Remaining **Maneuver Commitment** time in seconds (`0.0` if uncommitted).
@@ -332,6 +406,26 @@ impl TasPlanner {
         tiles: &[TilePlacement],
     ) -> TasMpcPlan {
         let dt = dt_s.clamp(0.005, 0.25);
+        let pre_stab = if self.nav_mode == NavigationMode::HudWaypointLocal3D {
+            self.hud_waypoint.update(Some(goal), state.pos, dt)
+        } else {
+            None
+        };
+        let eff_goal = pre_stab.map_or(goal, |s| s.pos);
+        self.plan_step_dt_inner(state, eff_goal, dt, world, hpa, tiles, pre_stab)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn plan_step_dt_inner(
+        &mut self,
+        state: &AgentState,
+        goal: [f32; 3],
+        dt: f32,
+        world: &TasWorldRef<'_>,
+        hpa: Option<&HpaGraph>,
+        tiles: &[TilePlacement],
+        hud_stab: Option<StabilizedWaypoint>,
+    ) -> TasMpcPlan {
         self.elapsed_s += dt as f64;
         self.taboo.prune_expired(self.elapsed_s);
         self.last_arc_probes.clear();
@@ -459,26 +553,55 @@ impl TasPlanner {
             state.pos
         };
 
-        // Monotonic Indoor `MacroCorridorLock` (#62): lock macro portal chain across local slides.
-        // Guard against degenerate 0-portal `HpaGraph` (e.g. before `TilePlacement`s populate).
-        let hpa_eff = hpa.filter(|h| !h.portals().is_empty());
-        let mut active_portal_edge: Option<(usize, usize)> = None;
-        let locked_goal = if let (Some(nav), Some(hpa_ref)) = (world.nav, hpa_eff) {
-            let _ = self.corridor_lock.update(
-                nav,
-                hpa_ref,
-                macro_anchor,
-                goal,
-                &self.taboo,
-                self.elapsed_s,
-            );
-            active_portal_edge = self.corridor_lock.active_portal().map(|p| p.edge_id);
-            self.corridor_lock
-                .current_target()
-                .filter(|&pt| d3(state.pos, pt) <= 36.0 && d3(pt, goal) > 2.0)
-                .unwrap_or(goal)
+        // Monotonic Indoor `MacroCorridorLock` (#62) vs pure-collision `HudWaypointLocal3D` (#72).
+        let use_local_3d = self.nav_mode == NavigationMode::HudWaypointLocal3D;
+        let hpa_eff = if use_local_3d {
+            None
         } else {
-            goal
+            hpa.filter(|h| !h.portals().is_empty())
+        };
+        let nav_eff = if use_local_3d { None } else { world.nav };
+        let mut active_portal_edge: Option<(usize, usize)> = None;
+        let locked_goal = if use_local_3d {
+            if let Some(g) = world.geom {
+                let pit_aabbs: Vec<([f32; 3], [f32; 3])> =
+                    world.pits.iter().map(|p| (p.lo, p.hi)).collect();
+                self.last_local_3d_path = wf_spatial::local_3d::plan_local_3d(
+                    g,
+                    world.clearance,
+                    state.pos,
+                    goal,
+                    world.dynamics,
+                    &pit_aabbs,
+                    Some((&self.taboo, self.elapsed_s)),
+                    &self.local_3d_cfg,
+                );
+                self.last_local_3d_path
+                    .as_ref()
+                    .map_or(goal, |p| p.lookahead_target(state.pos, 10.0))
+            } else {
+                self.last_local_3d_path = None;
+                goal
+            }
+        } else {
+            self.last_local_3d_path = None;
+            if let (Some(nav), Some(hpa_ref)) = (nav_eff, hpa_eff) {
+                let _ = self.corridor_lock.update(
+                    nav,
+                    hpa_ref,
+                    macro_anchor,
+                    goal,
+                    &self.taboo,
+                    self.elapsed_s,
+                );
+                active_portal_edge = self.corridor_lock.active_portal().map(|p| p.edge_id);
+                self.corridor_lock
+                    .current_target()
+                    .filter(|&pt| d3(state.pos, pt) <= 36.0 && d3(pt, goal) > 2.0)
+                    .unwrap_or(goal)
+            } else {
+                goal
+            }
         };
 
         let _ = self.ensure_air_field_anchored(
@@ -488,7 +611,7 @@ impl TasPlanner {
             locked_goal,
             world.geom,
             world.clearance,
-            world.nav,
+            nav_eff,
             hpa_eff,
             tiles,
             world.dynamics,
@@ -516,6 +639,9 @@ impl TasPlanner {
                 self.stuck_s = 0.0;
             } else {
                 self.stuck_s += dt;
+            }
+            if hud_stab.is_some_and(|s| s.stalled) {
+                self.stuck_s = self.stuck_s.max(0.65);
             }
         }
 
@@ -692,19 +818,33 @@ impl TasPlanner {
             ) {
                 self.last_arc_probes = sol.arc_probes;
                 self.last_action = Some(sol.action);
-                // Reset `stuck_s` partially so the chosen escape maneuver executes cleanly for ~0.45 s
-                // before re-evaluating, while `TabooMemory` remembers the blocked volume for 25 s!
+                // Reset `stuck_s` partially, commit the escape maneuver for 0.36 s so the very next
+                // 20 Hz tick cannot yank the agent straight back into the obstacle, and invalidate
+                // `AirField` so the post-escape rebuild routes around the new `TabooVolume`.
                 self.stuck_s = (stuck_threshold_s - 0.42).max(0.0);
-                return TasMpcPlan {
+                let best_cost = af.cost_to_go(sol.landing_pos);
+                self.air_field = None;
+                let escape_plan = TasMpcPlan {
                     action: sol.action,
                     trajectory: sol.trajectory,
                     compute_us: 120,
                     eval_branches: sol.evaluated_count,
                     min_clearance: sol.min_clearance,
                     mode: state.mode,
-                    best_cost: af.cost_to_go(sol.landing_pos),
+                    best_cost,
                     candidates: sol.candidates,
                 };
+                self.commitment = Some(CommitmentState {
+                    action: sol.action,
+                    medium,
+                    remaining_s: 0.36,
+                    goal_snapshot: goal,
+                    interact_stop: self.mpc_cfg.interact_stop,
+                    dynamics_sig: dyn_sig,
+                    is_escape: true,
+                    plan_cache: escape_plan.clone(),
+                });
+                return escape_plan;
             }
 
             // Safe grounded fallback ONLY if all 64 capsule sweeps are boxed in (never blind vertical BJ!).
@@ -748,7 +888,7 @@ impl TasPlanner {
             c.remaining_s -= dt;
             let goal_interrupt_tol = (d3(state.pos, goal) * 0.22).clamp(3.5, 18.0);
             let interrupted = c.medium != medium
-                || local_clr < 0.25
+                || (!c.is_escape && local_clr < 0.25)
                 || c.dynamics_sig != dyn_sig
                 || d3(goal, c.goal_snapshot) > goal_interrupt_tol
                 || c.interact_stop != self.mpc_cfg.interact_stop;
@@ -774,6 +914,7 @@ impl TasPlanner {
             goal_snapshot: goal,
             interact_stop: self.mpc_cfg.interact_stop,
             dynamics_sig: dyn_sig,
+            is_escape: false,
             plan_cache: plan.clone(),
         });
         plan

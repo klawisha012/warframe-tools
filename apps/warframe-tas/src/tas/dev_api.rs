@@ -40,8 +40,14 @@ pub fn start(shared: Arc<RwLock<Shared>>) {
     cinematics::start(shared.clone());
     let port = configured_port();
     std::thread::spawn(move || {
-        let Ok(listener) = TcpListener::bind(("127.0.0.1", port)) else {
-            return;
+        let listener = loop {
+            match TcpListener::bind(("127.0.0.1", port)) {
+                Ok(l) => break l,
+                Err(e) => {
+                    eprintln!("[warframe-tas] dev_api bind 127.0.0.1:{port} failed: {e}; retrying...");
+                    std::thread::sleep(Duration::from_millis(250));
+                }
+            }
         };
         for stream in listener.incoming().flatten() {
             let shared = shared.clone();
@@ -434,6 +440,7 @@ fn build_state(shared: &RwLock<Shared>) -> StateResponse {
         },
         trace_recording: engine::TRACE_RECORDING.load(Ordering::Relaxed),
         trace_events: engine::TRACE_SAMPLES.lock().unwrap().len(),
+        hud_waypoint: wf_mem::latest_hud_waypoint_telemetry(),
     }
 }
 
@@ -457,14 +464,14 @@ fn execute_reload(req: &ReloadRequest, port: u16) -> Result<ReloadResponse, Stri
         .parent()
         .map(|p| p.to_string_lossy().replace('\'', "''"))
         .unwrap_or_default();
-    let args_ps = if port != DEFAULT_TAS_PORT {
-        format!("@('--minimized','--port','{port}')")
+    let args_clause = if port != DEFAULT_TAS_PORT {
+        format!("-ArgumentList @('--port','{port}') ")
     } else {
-        "'--minimized'".to_owned()
+        String::new()
     };
     let script = format!(
         "Wait-Process -Id {pid} -ErrorAction SilentlyContinue; Start-Sleep -Milliseconds 150; \
-         {build_step}Start-Process -FilePath '{exe_str}' -ArgumentList {args_ps} -WorkingDirectory '{exe_dir}'"
+         {build_step}Start-Process -FilePath '{exe_str}' {args_clause}-WorkingDirectory '{exe_dir}' -WindowStyle Hidden"
     );
     const CREATE_NO_WINDOW: u32 = 0x08000000;
     std::process::Command::new("powershell.exe")
@@ -474,15 +481,14 @@ fn execute_reload(req: &ReloadRequest, port: u16) -> Result<ReloadResponse, Stri
         .map_err(|e| format!("spawn reload helper: {e}"))?;
     std::thread::spawn(|| {
         std::thread::sleep(Duration::from_millis(120));
-        engine::set_enabled(false);
-        std::process::exit(0);
+        engine::request_shutdown();
     });
     Ok(ReloadResponse {
         ok: true,
         detail: if req.build {
-            "rebuilding warframe-tas and relaunching minimized".into()
+            "rebuilding warframe-tas and relaunching headless".into()
         } else {
-            "relaunching warframe-tas minimized".into()
+            "relaunching warframe-tas headless".into()
         },
     })
 }
@@ -791,6 +797,7 @@ fn build_trace_report(counters: WalkCounters) -> TraceReport {
         kneel_s,
         cutscene_s: 0.0,
         tiles,
+        hud_waypoint: wf_mem::latest_hud_waypoint_telemetry(),
     }
 }
 
@@ -863,6 +870,7 @@ fn build_trace_summary() -> TraceSummaryResponse {
         route_rebuilds,
         aiming_s,
         close_block_s,
+        hud_waypoint: wf_mem::latest_hud_waypoint_telemetry(),
         ..TraceSummaryResponse::default()
     }
 }
@@ -1057,9 +1065,15 @@ fn build_route(shared: &RwLock<Shared>, audit: bool) -> RouteResponse {
                 }
             }
         }
+        let pruned_edges = router::NAV
+            .read()
+            .unwrap()
+            .as_ref()
+            .map_or(0, |n| n.pruned_edges);
         Some(RouteAuditDto {
             checked_segments: checked,
             wall_clips,
+            pruned_edges,
             min_clearance_m: Some(tel.min_clearance),
             avg_clearance_m: Some(tel.min_clearance),
             ..RouteAuditDto::default()
@@ -1116,6 +1130,18 @@ fn build_world(shared: &RwLock<Shared>) -> WorldSnapshotResponse {
         })
         .collect();
 
+    let (surface_cached, surface_building, surface_total_raw) = crate::cache::surface_build_status();
+    let surface_tiles_total = if surface_total_raw > 0 {
+        surface_total_raw
+    } else {
+        tiles.len()
+    };
+    let (physx_surfaces, air_bridges) = router::NAV
+        .read()
+        .unwrap()
+        .as_ref()
+        .map_or((0, 0), |n| (n.physx_surfaces, n.air_bridges));
+
     WorldSnapshotResponse {
         player,
         route_mode: format!("{:?}", tel.mode),
@@ -1134,9 +1160,12 @@ fn build_world(shared: &RwLock<Shared>) -> WorldSnapshotResponse {
             critical_active: tel.camera_owner == wf_autopilot::CameraOwner::MovementImpulse,
             handoff_active: tel.camera_owner == wf_autopilot::CameraOwner::CombatFreeFrame,
         },
-        surface_tiles_total: tiles.len(),
+        surface_tiles_cached: surface_cached,
+        surface_tiles_building: surface_building,
+        surface_tiles_total,
+        physx_surfaces,
+        air_bridges,
         respawn_pits: crate::cache::active_respawn_pits_count(),
-        ..WorldSnapshotResponse::default()
     }
 }
 
@@ -1395,6 +1424,10 @@ fn build_tune_map() -> serde_json::Value {
         "auto_accept_hub_bounty": d.auto_accept_hub_bounty,
         "bounty_repeat": d.bounty_repeat,
         "auto_capabilities": cfg.auto_capabilities,
+        "nav_mode": match cfg.nav_mode {
+            wf_autopilot::NavigationMode::MacroCorridor => "macro_corridor",
+            wf_autopilot::NavigationMode::HudWaypointLocal3D => "hud_waypoint_local_3d",
+        },
     })
 }
 
@@ -1455,12 +1488,15 @@ fn apply_tune_patch(body: &str) -> Result<serde_json::Value, String> {
                 }
                 "hack_mode" => {
                     let s = v.as_str().ok_or_else(|| format!("expected string for '{k}'"))?;
-                    cfg.director_cfg.hack_mode = match s.trim().to_ascii_lowercase().as_str() {
-                        "auto" | "autocipherwithfallback" => wf_proto::HackMode::AutoCipherWithFallback,
-                        "cipher" | "cipheronly" => wf_proto::HackMode::CipherOnly,
-                        "manual" | "manualsolveronly" | "solver" => wf_proto::HackMode::ManualSolverOnly,
-                        _ => return Err(format!("неизвестный hack_mode '{s}' (ожидался auto|cipher|manual)")),
-                    };
+                    cfg.director_cfg.hack_mode = engine::parse_hack_mode(s).ok_or_else(|| {
+                        format!("неизвестный hack_mode '{s}' (ожидался auto|cipher|manual)")
+                    })?;
+                }
+                "nav_mode" => {
+                    let s = v.as_str().ok_or_else(|| format!("expected string for '{k}'"))?;
+                    cfg.nav_mode = engine::parse_nav_mode(s).ok_or_else(|| {
+                        format!("неизвестный nav_mode '{s}' (ожидался macro_corridor|hud_waypoint_local_3d)")
+                    })?;
                 }
                 "bounty_tier" => {
                     let n = v
@@ -1531,4 +1567,71 @@ fn build_trace_events() -> Vec<TraceEvent> {
             has_frames: false,
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn http_route_ping_and_tune_default_cipher_work_headless() {
+        let shared = RwLock::new(Shared {
+            snapshot: None,
+            error: String::new(),
+        });
+        let (st, body) = route_request("GET", "/ping", "", "", &shared, DEFAULT_TAS_PORT);
+        assert_eq!(st, 200);
+        let ping: PingResponse = serde_json::from_str(&body).expect("valid ping json");
+        assert!(ping.ok);
+        assert_eq!(ping.port, DEFAULT_TAS_PORT);
+
+        // Default hack_mode is CipherOnly ("cipher"), and POST /tune updates it cleanly.
+        let (st, body) = route_request("GET", "/tune", "", "", &shared, DEFAULT_TAS_PORT);
+        assert_eq!(st, 200);
+        let tune: serde_json::Value = serde_json::from_str(&body).expect("valid tune json");
+        assert_eq!(tune["hack_mode"], "cipher");
+
+        let (st, body) = route_request(
+            "POST",
+            "/tune",
+            "",
+            r#"{"hack_mode":"auto","target_rotations":3}"#,
+            &shared,
+            DEFAULT_TAS_PORT,
+        );
+        assert_eq!(st, 200);
+        let updated: serde_json::Value = serde_json::from_str(&body).expect("valid updated tune");
+        assert_eq!(updated["hack_mode"], "auto");
+        assert_eq!(updated["target_rotations"], 3);
+
+        // Restore defaults for other tests sharing global CONFIG.
+        let (st, _) = route_request(
+            "POST",
+            "/tune",
+            "",
+            r#"{"hack_mode":"cipher","target_rotations":1}"#,
+            &shared,
+            DEFAULT_TAS_PORT,
+        );
+        assert_eq!(st, 200);
+    }
+
+    #[test]
+    fn http_route_ctrl_updates_profile_and_disables_walk_headless() {
+        let shared = RwLock::new(Shared {
+            snapshot: None,
+            error: String::new(),
+        });
+        let (st, body) = route_request(
+            "POST",
+            "/ctrl",
+            "",
+            r#"{"walk":false,"profile":"UniversalParkour"}"#,
+            &shared,
+            DEFAULT_TAS_PORT,
+        );
+        assert_eq!(st, 200);
+        let state: StateResponse = serde_json::from_str(&body).expect("valid state json");
+        assert!(!state.walk.on);
+    }
 }

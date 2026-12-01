@@ -3,6 +3,7 @@
 
 pub mod indoor;
 pub mod landscape;
+pub mod local_3d;
 pub mod taboo;
 pub mod hpa;
 pub mod level_render;

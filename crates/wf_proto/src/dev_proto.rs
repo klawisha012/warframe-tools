@@ -214,6 +214,26 @@ impl Default for LoadoutPolicyDto {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HudWaypointKind {
+    Objective,
+    Extraction,
+    Doorway,
+    #[default]
+    Unknown,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct HudWaypointTelemetry {
+    pub pos: [f32; 3],
+    pub kind: HudWaypointKind,
+    pub age_ms: u64,
+    pub valid: bool,
+    pub source: String,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct StateResponse {
     pub attached: bool,
@@ -241,6 +261,8 @@ pub struct StateResponse {
     pub counts: WorldCounts,
     pub trace_recording: bool,
     pub trace_events: usize,
+    #[serde(default)]
+    pub hud_waypoint: Option<HudWaypointTelemetry>,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -552,6 +574,8 @@ pub struct TraceSummaryResponse {
     pub door_wait_s: f32,
     pub aiming_s: f32,
     pub close_block_s: f32,
+    #[serde(default)]
+    pub hud_waypoint: Option<HudWaypointTelemetry>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -586,6 +610,8 @@ pub struct TraceReport {
     pub cutscene_s: f32,
     /// Чистая скорость по тайлам в порядке прохождения.
     pub tiles: Vec<TileSpeed>,
+    #[serde(default)]
+    pub hud_waypoint: Option<HudWaypointTelemetry>,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -756,5 +782,30 @@ pub enum InputRequest {
 pub struct InputResponse {
     pub ok: bool,
     pub detail: String,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hud_waypoint_telemetry_backwards_compat_and_roundtrip() {
+        let old_report: TraceReport = serde_json::from_str("{}").unwrap();
+        assert!(old_report.hud_waypoint.is_none());
+
+        let old_summary: TraceSummaryResponse = serde_json::from_str("{}").unwrap();
+        assert!(old_summary.hud_waypoint.is_none());
+
+        let wp = HudWaypointTelemetry {
+            pos: [108.65, 1.95, 27.24],
+            kind: HudWaypointKind::Objective,
+            age_ms: 15,
+            valid: true,
+            source: "CaptureTargetObjectiveMarker".into(),
+        };
+        let encoded = serde_json::to_string(&wp).unwrap();
+        let decoded: HudWaypointTelemetry = serde_json::from_str(&encoded).unwrap();
+        assert_eq!(decoded, wp);
+    }
 }
 

@@ -1271,6 +1271,8 @@ fn tick(p: &Process, hwnd: isize, pid: u32, registry: &RwLock<Registry>) -> R<Sn
     );
     let live_markers = crate::capability_reader::sense_interactive_markers(&cap_objects, player);
     crate::capability_reader::publish_live_capabilities(live_cap, live_markers);
+    let live_hud_wp = crate::hud_waypoint::extract_hud_waypoint_from_objects(&objects, player, Instant::now());
+    crate::hud_waypoint::publish_live_hud_waypoint(live_hud_wp);
     Ok(Snapshot { pid, rect: [origin.x, origin.y, rect.right, rect.bottom], objects: Arc::new(objects),
                   catalog: frame.catalog.clone(), names: frame.names.clone(), partial: frame.partial || watch_error.is_some(),
                   hidden: unsafe { IsIconic(hwnd) != 0 }, updated: Instant::now(),
@@ -1352,7 +1354,13 @@ fn publish(shared: &RwLock<Shared>, result: R<Snapshot>) {
             s.snapshot = Some(snapshot);
             s.error.clear();
         }
-        Err(e) => { *crate::LIVE.write().unwrap() = None; *crate::LIVE_PLAYER.write().unwrap() = None; s.snapshot = None; s.error = e; }
+        Err(e) => {
+            *crate::LIVE.write().unwrap() = None;
+            *crate::LIVE_PLAYER.write().unwrap() = None;
+            crate::hud_waypoint::publish_live_hud_waypoint(None);
+            s.snapshot = None;
+            s.error = e;
+        }
     }
 }
 

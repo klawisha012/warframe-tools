@@ -2,6 +2,7 @@
 
 pub mod cache;
 pub mod capability_reader;
+pub mod hud_waypoint;
 pub mod names;
 pub mod offsets;
 pub mod presets;
@@ -19,6 +20,9 @@ pub mod nav {
     pub use wf_spatial::off_mesh::*;
 }
 
+pub use hud_waypoint::{
+    latest_hud_waypoint, latest_hud_waypoint_telemetry, HudDoorwayWaypoint, LIVE_HUD_WAYPOINT,
+};
 pub use world_shims::aim_shim as aim;
 pub use world_shims::router_shim as router;
 

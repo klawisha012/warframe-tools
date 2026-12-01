@@ -207,6 +207,20 @@ fn build_tune_set_patch(
         let val = match k {
             "target_rotations" => serde_json::Value::from(parse_rotations_arg(v)?),
             "hack_mode" => serde_json::Value::String(parse_hack_mode_arg(v)?.to_owned()),
+            "nav_mode" => {
+                let norm = match v.to_ascii_lowercase().as_str() {
+                    "macro" | "macro_corridor" | "macrocorridor" | "navmesh" => "macro_corridor",
+                    "hud" | "hud_waypoint" | "hud_waypoint_local_3d" | "hudwaypointlocal3d" | "local3d" => {
+                        "hud_waypoint_local_3d"
+                    }
+                    _ => {
+                        return Err(format!(
+                            "ожидалось macro_corridor|hud_waypoint_local_3d для nav_mode, получено '{v}'"
+                        ))
+                    }
+                };
+                serde_json::Value::String(norm.to_owned())
+            }
             "bounty_tier" => serde_json::Value::from(parse_bounty_tier_arg(v)?),
             _ if v.eq_ignore_ascii_case("true") || v.eq_ignore_ascii_case("on") => {
                 serde_json::Value::Bool(true)
@@ -294,12 +308,28 @@ fn apply_tune_kv(tp: &mut TuneParams, kv: &str) -> Result<(), String> {
     Ok(())
 }
 
+fn format_hud_waypoint(wp: &HudWaypointTelemetry) -> String {
+    let kind = match wp.kind {
+        HudWaypointKind::Objective => "objective",
+        HudWaypointKind::Extraction => "extraction",
+        HudWaypointKind::Doorway => "doorway",
+        HudWaypointKind::Unknown => "unknown",
+    };
+    format!(
+        "hud_wp: [{kind}] pos=({:.1},{:.1},{:.1}) age={}ms valid={} src={}",
+        wp.pos[0], wp.pos[1], wp.pos[2], wp.age_ms, wp.valid, wp.source
+    )
+}
+
 fn print_report(r: &TraceReport) {
     println!(
         "Отчёт ({:.1} с, {} проб, recording={}): дистанция {:.1} м · ср. {:.1} м/с (макс {:.1}) · земля {:.0}% · без маршрута {:.0}% · застревание {:.1} с · возврат {:.1} с",
         r.duration_s, r.samples, r.recording, r.distance_m, r.avg_speed, r.max_speed,
         r.grounded_pct, r.no_route_pct, r.stuck_s, r.backtrack_s
     );
+    if let Some(ref wp) = r.hud_waypoint {
+        println!("{}", format_hud_waypoint(wp));
+    }
     let c = &r.counters;
     println!(
         "Паркур: BJ={} · DJ={} · AirRoll={} · Roll={} · AirRedirect={} · Jump={} · Buff={} · Sling={} | Инциденты: wall_hits={} · stuck={} · backtracks={} · route_refreshes={}",
@@ -442,6 +472,9 @@ fn run_cmd(port: u16, json_mode: bool, args: &[String]) -> Result<(), String> {
                 s.walk.wall_ahead_air, s.walk.aligned, s.walk.cam_vel, s.walk.cam_accel, s.walk.avoid_zones.len(),
                 s.walk.tile_id, s.walk.leg_idx, s.walk.goal_angle_deg, s.walk.bj_reject, s.walk.aim_reject
             );
+            if let Some(ref wp) = s.hud_waypoint {
+                println!("{}", format_hud_waypoint(wp));
+            }
         }
         "route" => {
             let audit = args.iter().any(|a| a == "--audit");
@@ -618,6 +651,9 @@ fn run_cmd(port: u16, json_mode: bool, args: &[String]) -> Result<(), String> {
                         "Камера (Camera Arbiter): vel p50={:.2} p95={:.2} rad/s · accel p50={:.1} p95={:.1} max={:.1} rad/s²",
                         s.cam_vel_p50, s.cam_vel_p95, s.cam_accel_p50, s.cam_accel_p95, s.cam_accel_max
                     );
+                    if let Some(ref wp) = s.hud_waypoint {
+                        println!("{}", format_hud_waypoint(wp));
+                    }
                     let fmt_hist = |v: &[(String, usize)]| v.iter().take(6).map(|(k, c)| format!("{k}={c}")).collect::<Vec<_>>().join(", ");
                     if !s.bj_rejects.is_empty() { println!("  bj_reject: {}", fmt_hist(&s.bj_rejects)); }
                     if !s.aim_rejects.is_empty() { println!("  aim_reject: {}", fmt_hist(&s.aim_rejects)); }
@@ -1963,5 +1999,22 @@ mod tests {
                 "bounty_tier": 3
             })
         );
+    }
+
+    #[test]
+    fn formats_hud_waypoint_telemetry_line() {
+        let wp = HudWaypointTelemetry {
+            pos: [108.65, 1.95, 27.24],
+            kind: HudWaypointKind::Objective,
+            age_ms: 42,
+            valid: true,
+            source: "CaptureTargetObjectiveMarker".into(),
+        };
+        let line = format_hud_waypoint(&wp);
+        assert!(line.contains("[objective]"), "{line}");
+        assert!(line.contains("108.6,2.0,27.2") || line.contains("108.7,2.0,27.2"), "{line}");
+        assert!(line.contains("age=42ms"), "{line}");
+        assert!(line.contains("valid=true"), "{line}");
+        assert!(line.contains("src=CaptureTargetObjectiveMarker"), "{line}");
     }
 }

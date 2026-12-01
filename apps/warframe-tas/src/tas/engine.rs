@@ -86,6 +86,7 @@ pub struct TasConfig {
     pub director_enabled: bool,
     pub director_cfg: DirectorConfig,
     pub auto_capabilities: bool,
+    pub nav_mode: wf_autopilot::NavigationMode,
 }
 
 pub const fn default_live_mpc_cfg() -> wf_autopilot::TasMpcConfig {
@@ -98,10 +99,161 @@ pub const fn default_live_mpc_cfg() -> wf_autopilot::TasMpcConfig {
 pub const fn default_director_cfg() -> DirectorConfig {
     DirectorConfig {
         target_rotations: 1,
-        hack_mode: wf_proto::HackMode::AutoCipherWithFallback,
+        hack_mode: wf_proto::HackMode::CipherOnly,
         bounty_tier: 1,
         auto_accept_hub_bounty: true,
         bounty_repeat: true,
+    }
+}
+
+pub fn parse_hack_mode(s: &str) -> Option<wf_proto::HackMode> {
+    match s.trim().to_ascii_lowercase().as_str() {
+        "auto" | "autocipherwithfallback" => Some(wf_proto::HackMode::AutoCipherWithFallback),
+        "cipher" | "cipheronly" => Some(wf_proto::HackMode::CipherOnly),
+        "manual" | "manualsolveronly" | "solver" => Some(wf_proto::HackMode::ManualSolverOnly),
+        _ => None,
+    }
+}
+
+pub fn parse_nav_mode(s: &str) -> Option<wf_autopilot::NavigationMode> {
+    match s.trim().to_ascii_lowercase().as_str() {
+        "macro" | "macro_corridor" | "macrocorridor" | "navmesh" => {
+            Some(wf_autopilot::NavigationMode::MacroCorridor)
+        }
+        "hud" | "hud_waypoint" | "hud_waypoint_local_3d" | "hudwaypointlocal3d" | "local3d" => {
+            Some(wf_autopilot::NavigationMode::HudWaypointLocal3D)
+        }
+        _ => None,
+    }
+}
+
+pub fn parse_vk_code(name: &str) -> Option<u32> {
+    let s = name.trim().to_ascii_uppercase();
+    if let Some(rest) = s.strip_prefix('F') {
+        if let Ok(n) = rest.parse::<u32>() {
+            if (1..=12).contains(&n) {
+                return Some(0x6F + n);
+            }
+        }
+    }
+    match s.as_str() {
+        "END" => Some(0x23),
+        "HOME" => Some(0x24),
+        "INSERT" => Some(0x2D),
+        "DELETE" | "DEL" => Some(0x2E),
+        "SPACE" => Some(0x20),
+        "TAB" => Some(0x09),
+        "ESC" | "ESCAPE" => Some(0x1B),
+        _ => {
+            let b = s.as_bytes();
+            if b.len() == 1 && (b[0].is_ascii_uppercase() || b[0].is_ascii_digit()) {
+                Some(b[0] as u32)
+            } else {
+                None
+            }
+        }
+    }
+}
+
+impl TasConfig {
+    /// Applies flat `key = value` TOML overrides (comments `# ...` ignored, unknown keys skipped).
+    pub fn apply_toml_subset(&mut self, src: &str) {
+        let parse_bool = |v: &str| match v.to_ascii_lowercase().as_str() {
+            "true" | "1" | "yes" => Some(true),
+            "false" | "0" | "no" => Some(false),
+            _ => None,
+        };
+        for raw in src.lines() {
+            let line = raw.split('#').next().unwrap_or("").trim();
+            let Some((k, v)) = line.split_once('=') else { continue };
+            let val = v.trim().trim_matches('"').trim_matches('\'');
+            if val.is_empty() {
+                continue;
+            }
+            match k.trim() {
+                "toggle_autopilot" | "hotkey" => {
+                    if let Some(vk) = parse_vk_code(val) {
+                        self.hotkey = vk;
+                    }
+                }
+                "profile" => {
+                    if let Some(p) = parse_profile(val) {
+                        self.profile = p;
+                    }
+                }
+                "hack_mode" => {
+                    if let Some(hm) = parse_hack_mode(val) {
+                        self.director_cfg.hack_mode = hm;
+                    }
+                }
+                "target_rotations" => {
+                    if let Ok(n) = val.parse::<u32>() {
+                        self.director_cfg.target_rotations = n.clamp(1, 20);
+                    }
+                }
+                "bounty_tier" => {
+                    if let Ok(n) = val.parse::<u8>() {
+                        self.director_cfg.bounty_tier = n.clamp(1, 5);
+                    }
+                }
+                "auto_accept_hub_bounty" => {
+                    if let Some(b) = parse_bool(val) {
+                        self.director_cfg.auto_accept_hub_bounty = b;
+                    }
+                }
+                "bounty_repeat" | "repeat_bounties" => {
+                    if let Some(b) = parse_bool(val) {
+                        self.director_cfg.bounty_repeat = b;
+                    }
+                }
+                "combat_on" => {
+                    if let Some(b) = parse_bool(val) {
+                        self.combat_on = b;
+                    }
+                }
+                "autofire" => {
+                    if let Some(b) = parse_bool(val) {
+                        self.autofire = b;
+                    }
+                }
+                "record_replay" => {
+                    if let Some(b) = parse_bool(val) {
+                        self.record_replay = b;
+                    }
+                }
+                "director_enabled" => {
+                    if let Some(b) = parse_bool(val) {
+                        self.director_enabled = b;
+                    }
+                }
+                "auto_capabilities" => {
+                    if let Some(b) = parse_bool(val) {
+                        self.auto_capabilities = b;
+                    }
+                }
+                "nav_mode" => {
+                    if let Some(nm) = parse_nav_mode(val) {
+                        self.nav_mode = nm;
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
+/// Loads `config/keybinds.toml`, optional `config/tas.toml`, and optional `--config <path>` into `CONFIG`.
+pub fn load_config_toml(extra_path: Option<&str>) {
+    let mut cfg = CONFIG.lock().unwrap();
+    for path in ["config/keybinds.toml", "config/tas.toml"] {
+        if let Ok(src) = std::fs::read_to_string(path) {
+            cfg.apply_toml_subset(&src);
+        }
+    }
+    if let Some(path) = extra_path {
+        if let Ok(src) = std::fs::read_to_string(path) {
+            cfg.apply_toml_subset(&src);
+        }
     }
 }
 
@@ -136,6 +288,7 @@ impl Default for TasConfig {
             director_enabled: true,
             director_cfg: default_director_cfg(),
             auto_capabilities: true,
+            nav_mode: wf_autopilot::NavigationMode::MacroCorridor,
         }
     }
 }
@@ -161,6 +314,7 @@ pub static CONFIG: Mutex<TasConfig> = Mutex::new(TasConfig {
     director_enabled: true,
     director_cfg: default_director_cfg(),
     auto_capabilities: true,
+    nav_mode: wf_autopilot::NavigationMode::MacroCorridor,
 });
 
 #[derive(Clone, Debug, Default)]
@@ -308,9 +462,31 @@ static ARBITER_TEL: RwLock<ArbiterTelemetry> = RwLock::new(ArbiterTelemetry {
 static RELEASE_REQUESTED: AtomicBool = AtomicBool::new(false);
 static HOLDING_ASCEND: AtomicBool = AtomicBool::new(false);
 static PENDING_TRANSFERENCE: AtomicBool = AtomicBool::new(false);
+static SHUTDOWN: AtomicBool = AtomicBool::new(false);
 
 pub fn is_active() -> bool {
     CONFIG.lock().unwrap().on
+}
+
+pub fn toggle_active() -> bool {
+    let on = {
+        let mut g = CONFIG.lock().unwrap();
+        g.on = !g.on;
+        g.on
+    };
+    if !on {
+        release_all();
+    }
+    on
+}
+
+pub fn request_shutdown() {
+    SHUTDOWN.store(true, Ordering::Release);
+    set_enabled(false);
+}
+
+pub fn shutdown_requested() -> bool {
+    SHUTDOWN.load(Ordering::Acquire)
 }
 
 pub fn clear_trace() {
@@ -374,7 +550,6 @@ const _: () = assert!(std::mem::size_of::<WinInput>() == 40);
 #[link(name = "user32")]
 extern "system" {
     fn SendInput(n: u32, inputs: *const WinInput, size: i32) -> u32;
-    fn GetAsyncKeyState(key: i32) -> i16;
     fn GetForegroundWindow() -> isize;
     fn SetCursorPos(x: i32, y: i32) -> i32;
 }
@@ -735,10 +910,12 @@ fn evaluate_live_mission(
             wf_proto::UiModalState::None
         };
 
-        let extraction_unlocked = snap
-            .objects
-            .iter()
-            .any(|o| o.kind == "ExitMarkerInfo" || o.categories.iter().any(|c| c == "exit_pad"));
+        let extraction_unlocked = snap.objects.iter().any(|o| {
+            o.kind == "NewExtractionMarker"
+                || o.categories.iter().any(|c| c == "extraction_unlocked")
+                || (o.categories.iter().any(|c| c == "objectives")
+                    && (o.kind == "ExitMarkerInfo" || o.categories.iter().any(|c| c == "exit_pad")))
+        });
 
         let entities: Vec<SensedEntity> = snap
             .objects
@@ -777,10 +954,26 @@ fn evaluate_live_mission(
         if dec.directive.goal_pos.is_some()
             || dec.directive.atom == wf_proto::TaskAtomKind::UiModalAndMinigame
         {
+            // Only engage `[X]` `interact_gate` when actually within `interact_radius_m` and same floor;
+            // outside that radius keep `InteractGate::None` so the bot sprints/parkours at full speed
+            // to downed Capture targets / consoles instead of halting 30 m away!
+            let active_gate = match (dec.interact_gate, dec.directive.goal_pos, dec.directive.interact_radius_m) {
+                (InteractGate::None, _, _) => InteractGate::None,
+                (gate, Some(gp), Some(r)) => {
+                    let dxz_m = (player[0] - gp[0]).hypot(player[2] - gp[2]);
+                    let dy_m = (player[1] - gp[1]).abs();
+                    if dxz_m <= r && dy_m <= 2.2 {
+                        gate
+                    } else {
+                        InteractGate::None
+                    }
+                }
+                (gate, _, _) => gate,
+            };
             return LiveMissionEval {
                 goal: dec.directive.goal_pos,
                 phase: dec.directive.phase_label,
-                interact_gate: dec.interact_gate,
+                interact_gate: active_gate,
                 cursor_mode: dec.cursor_mode,
                 ui_modal: dec.directive.ui_modal,
                 interact_stop: dec.interact_stop,
@@ -810,13 +1003,18 @@ fn evaluate_live_mission(
     LiveMissionEval::default()
 }
 
-fn collect_combat_candidates(objects: &[Object], cap_vel: [f32; 3], phase: &str) -> Vec<CombatCandidate> {
+fn collect_combat_candidates(
+    objects: &[Object],
+    cap_vel: [f32; 3],
+    phase: &str,
+    suppress_side_combat: bool,
+) -> Vec<CombatCandidate> {
     let suppress_combat = matches!(
         phase,
         "Эвакуация" | "Захват: эвакуация" | "Зачистка: эвакуация" | "Захват: захватить [X]"
-    );
+    ) || phase.contains("Захват: захватить");
     let is_exterminate = phase.contains("Зачистка");
-    let is_capture_chase = phase == "Захват: цель";
+    let is_capture_chase = phase == "Захват: цель" || phase.contains("Захват: преследование");
 
     // Match the live CaptureTarget NPC near `CaptureTargetObjectiveMarker` for accurate head aiming.
     let cap_marker = (!suppress_combat)
@@ -851,8 +1049,8 @@ fn collect_combat_candidates(objects: &[Object], cap_vel: [f32; 3], phase: &str)
             }
             TargetKind::CaptureTarget
         } else if o.categories.iter().any(|c| c == "enemies") {
-            // During Capture chase, never waste camera flicks or time on non-objective trash mobs.
-            if is_capture_chase {
+            // During Capture chase or `suppress_side_combat`, never waste camera flicks on trash mobs.
+            if is_capture_chase || (suppress_side_combat && !is_exterminate) {
                 continue;
             }
             TargetKind::HostileEnemy { is_objective: is_exterminate }
@@ -938,12 +1136,26 @@ fn update_action_counters(c: &mut WalkCounters, prev: Option<u8>, act: TasAction
 
 // ── Thread startup ───────────────────────────────────────────────────────────────────────────────
 
-pub fn start(shared: Arc<RwLock<Shared>>) {
-    start_arbiter_thread(shared.clone());
-    start_planner_thread(shared);
+pub struct EngineHandles {
+    arbiter: std::thread::JoinHandle<()>,
+    planner: std::thread::JoinHandle<()>,
 }
 
-fn start_arbiter_thread(shared: Arc<RwLock<Shared>>) {
+impl EngineHandles {
+    pub fn join(self) {
+        let _ = self.planner.join();
+        let _ = self.arbiter.join();
+    }
+}
+
+pub fn start(shared: Arc<RwLock<Shared>>) -> EngineHandles {
+    SHUTDOWN.store(false, Ordering::Release);
+    let arbiter = start_arbiter_thread(shared.clone());
+    let planner = start_planner_thread(shared);
+    EngineHandles { arbiter, planner }
+}
+
+fn start_arbiter_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<()> {
     std::thread::spawn(move || {
         let mut arbiter = TasInputArbiter::new();
         let mut last_matrix_bits: Option<[u32; 16]> = None;
@@ -953,6 +1165,13 @@ fn start_arbiter_thread(shared: Arc<RwLock<Shared>>) {
         let t0 = Instant::now();
 
         loop {
+            if SHUTDOWN.load(Ordering::Acquire) {
+                arbiter.sequencer.clear();
+                arbiter.flick_state = FlickState::Idle;
+                arbiter.reset_camera_state();
+                release_all_hardware_immediate();
+                break;
+            }
             std::thread::sleep(Duration::from_millis(4));
 
             if RELEASE_REQUESTED.swap(false, Ordering::AcqRel) {
@@ -1067,10 +1286,10 @@ fn start_arbiter_thread(shared: Arc<RwLock<Shared>>) {
                 hw.apply_frame(&frame);
             }
         }
-    });
+    })
 }
 
-fn start_planner_thread(shared: Arc<RwLock<Shared>>) {
+fn start_planner_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<()> {
     std::thread::spawn(move || {
         let mut planner = TasPlanner::new(MovementProfile::OperatorParkour, TasPhysics::default());
         let mut director = MissionDirector::default();
@@ -1096,6 +1315,54 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) {
         }
         let mut requested_hpa_key: (usize, usize) = (0, 0);
         let mut applied_hpa_key: (usize, usize) = (0, 0);
+
+        // Offload corridor-first NavMesh route optimization (`Nav::optimize_path_avoiding`) off the 20 Hz loop
+        // so `TELEMETRY.macro_route` / `route --audit` always reflects the real wall-clip-free polyline (0 ms stall).
+        type MacroRouteJob = (
+            u64,
+            Arc<crate::nav::Nav>,
+            Option<Arc<wf_spatial::physx::Geometry>>,
+            Option<Arc<wf_spatial::physx::WorldClearance>>,
+            [f32; 3],
+            [f32; 3],
+        );
+        let macro_route_slot: Arc<ArcSlot<Option<(u64, Vec<[f32; 3]>)>>> =
+            Arc::new(ArcSlot::new(None));
+        let (macro_route_tx, macro_route_rx) = std::sync::mpsc::sync_channel::<MacroRouteJob>(1);
+        {
+            let mr_slot_bg = macro_route_slot.clone();
+            std::thread::spawn(move || {
+                while let Ok((seq, nav_arc, coll_arc, clr_arc, start_pt, goal_pt)) = macro_route_rx.recv() {
+                    let start_tri = nav_arc
+                        .locate_player(start_pt)
+                        .or_else(|| nav_arc.locate(start_pt));
+                    let goal_tri = nav_arc
+                        .locate_player(goal_pt)
+                        .or_else(|| nav_arc.locate(goal_pt));
+                    let Some((st, gt)) = start_tri.zip(goal_tri) else {
+                        continue;
+                    };
+                    let search = nav_arc.search(st, start_pt);
+                    let Some((_, end_node)) = nav_arc.cost(&search, gt, goal_pt) else {
+                        continue;
+                    };
+                    let raw = nav_arc.path_raw(&search, end_node, goal_pt);
+                    let (opt, _) = nav_arc.optimize_path_avoiding(
+                        &raw,
+                        coll_arc.as_deref(),
+                        clr_arc.as_deref(),
+                        &[],
+                        0.0,
+                    );
+                    if opt.pts.len() >= 2 {
+                        mr_slot_bg.store(Some((seq, opt.pts)));
+                    }
+                }
+            });
+        }
+        let mut macro_route_seq: u64 = 0;
+        let mut applied_macro_route_seq: u64 = 0;
+        let mut prev_escape_active = false;
 
         // Dedicated non-blocking SPSC/MPSC `AsyncReplayWriter` (#60): 0 filesystem I/O in control loop!
         let async_replay = AsyncReplayWriter::new(replay::replays_root());
@@ -1134,7 +1401,7 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) {
         let mut prev_pos: Option<[f32; 3]> = None;
         let mut prev_t = Instant::now();
         let mut prev_action_kind: Option<u8> = None;
-        let mut hotkey_prev = false;
+        let mut last_cfg_profile = MovementProfile::OperatorParkour;
 
         let mut run_started: Option<Instant> = None;
         let mut speed_sum = 0.0f64;
@@ -1182,26 +1449,38 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) {
         let mut last_drop_pos: Option<[f32; 3]> = None;
 
         loop {
+            if SHUTDOWN.load(Ordering::Acquire) {
+                if let Some((id, path_str)) = active_run_id.take() {
+                    let mission = RUN_MISSION.lock().unwrap().clone();
+                    let phase_refs: Vec<&str> = seen_phases.iter().map(|s| s.as_str()).collect();
+                    let avg_spd = (speed_sum / speed_cnt.max(1) as f64) as f32;
+                    let anom = replay::is_anomaly_run("shutdown", &phase_refs);
+                    let _ = replay_tx.try_send(ReplayEvent::FinishRun {
+                        stop_reason: "shutdown".to_owned(),
+                        ctx: replay::FinishContext {
+                            mission,
+                            anomaly: Some(anom),
+                            avg_speed: avg_spd,
+                            ..Default::default()
+                        },
+                    });
+                    if let Ok(mut t) = TELEMETRY.write() {
+                        t.last_replay_path = Some(path_str);
+                        t.last_replay_id = Some(id);
+                        t.active_replay_id = None;
+                    }
+                }
+                directive_slot().store(PlannerDirective::default());
+                let _ = async_replay.shutdown();
+                break;
+            }
             // 20 Hz (50 ms) Movement Core planner cadence (ADR-0016); TasInputArbiter stays at 250 Hz.
             std::thread::sleep(Duration::from_millis(50));
 
-            // Poll configured auto-run toggle hotkey.
-            let cfg = {
-                let mut g = CONFIG.lock().unwrap();
-                if g.hotkey != 0 {
-                    let down = unsafe { GetAsyncKeyState(g.hotkey as i32) } < 0;
-                    if down && !hotkey_prev {
-                        g.on = !g.on;
-                        if !g.on {
-                            RELEASE_REQUESTED.store(true, Ordering::Release);
-                        }
-                    }
-                    hotkey_prev = down;
-                }
-                g.clone()
-            };
+            let cfg = CONFIG.lock().unwrap().clone();
 
-            if planner.profile != cfg.profile {
+            if last_cfg_profile != cfg.profile {
+                last_cfg_profile = cfg.profile;
                 planner.profile = cfg.profile;
                 planner.invalidate_air_field();
                 desync_observer.reset();
@@ -1744,7 +2023,10 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) {
             planner.mpc_cfg.interact_stop = dir_interact_stop
                 .or_else(|| (interact_requested || is_capture_interact_phase).then_some(goal_pos));
             let combat_stop = dir_combat_stop.or_else(|| {
-                (phase == "Захват: цель" || phase.contains("Зачистка")).then_some(goal_pos)
+                (phase == "Захват: цель"
+                    || phase.contains("Захват: преследование")
+                    || phase.contains("Зачистка"))
+                    .then_some(goal_pos)
             });
             planner.mpc_cfg.combat_stop = combat_stop;
             let same_floor_goal = (goal_pos[1] - player[1]).abs() <= 3.5;
@@ -1933,7 +2215,15 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) {
                 }
             }
 
-            let plan = planner.plan_step_dt(&persisted_agent, goal_pos, dt, &world_ref, cached_hpa, &tiles);
+            planner.nav_mode = cfg.nav_mode;
+            let use_hud_local_3d = cfg.nav_mode == wf_autopilot::NavigationMode::HudWaypointLocal3D
+                && topology != wf_proto::WorldTopology::Landscape;
+            let plan = if use_hud_local_3d {
+                let raw_hud = wf_mem::latest_hud_waypoint().map(|w| w.pos);
+                planner.plan_step_hud_dt(&persisted_agent, raw_hud, dt, &world_ref, &tiles)
+            } else {
+                planner.plan_step_dt(&persisted_agent, goal_pos, dt, &world_ref, cached_hpa, &tiles)
+            };
 
             // Update persistent charges/cooldowns from committed action.
             if plan.action.needs_camera_impulse() {
@@ -2010,22 +2300,29 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) {
             }
 
             // Measure live camera angular velocity (rad/s) and acceleration (rad/s²) for trace telemetry.
-            let (cam_vel_now, cam_accel_now) =
-                if let Some(basis) = wf_autopilot::tas_arbiter::camera_basis_from_matrix(&matrix) {
-                    let v = if let Some(pf) = prev_cam_fwd {
-                        let dot = (pf[0] * basis.fwd3[0] + pf[1] * basis.fwd3[1] + pf[2] * basis.fwd3[2])
-                            .clamp(-1.0, 1.0);
-                        dot.acos() / dt
-                    } else {
-                        0.0
-                    };
-                    let a = ((v - prev_cam_vel) / dt).abs();
-                    prev_cam_fwd = Some(basis.fwd3);
-                    prev_cam_vel = v;
-                    (v, a)
+            // Reset finite-diff state during `[X]` interact animations (e.g. Capture kneeling) or
+            // Transference swaps so Warframe's scripted camera snap isn't attributed to Camera Arbiter.
+            let (cam_vel_now, cam_accel_now) = if effective_interact_gate != InteractGate::None
+                || persisted_agent.transference_cd_s > 0.18
+            {
+                prev_cam_fwd = None;
+                prev_cam_vel = 0.0;
+                (0.0, 0.0)
+            } else if let Some(basis) = wf_autopilot::tas_arbiter::camera_basis_from_matrix(&matrix) {
+                let v = if let Some(pf) = prev_cam_fwd {
+                    let dot = (pf[0] * basis.fwd3[0] + pf[1] * basis.fwd3[1] + pf[2] * basis.fwd3[2])
+                        .clamp(-1.0, 1.0);
+                    dot.acos() / dt
                 } else {
-                    (0.0, 0.0)
+                    0.0
                 };
+                let a = ((v - prev_cam_vel) / dt).abs();
+                prev_cam_fwd = Some(basis.fwd3);
+                prev_cam_vel = v;
+                (v, a)
+            } else {
+                (0.0, 0.0)
+            };
 
             // Corridor-stable forward camera look direction:
             // Derive from AirField gradient + local_goal instead of transient 1-tick trajectory bounces,
@@ -2079,7 +2376,7 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) {
             };
 
             // Track EMA velocity of the live CaptureTarget for projectile lead.
-            if phase == "Захват: цель" {
+            if phase == "Захват: цель" || phase.contains("Захват: преследование") {
                 if let Some(prev_cp) = prev_cap_pos {
                     let rv = [
                         (goal_pos[0] - prev_cp[0]) / dt,
@@ -2101,12 +2398,15 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) {
             }
 
             // Mid-flight integrated combat evaluation (using CURRENT mode, never horizon-end mode).
+            // `suppress_side_combat` suppresses trash mobs inside `collect_combat_candidates` while
+            // keeping primary objective targets (`CaptureTarget`) and `DestructibleGrate` active!
             let in_wukong_cloud = cfg.profile == MovementProfile::WukongCloud
                 && tracked_mode == MoveMode::Flight3D
                 && buff_remaining_s > 0.0;
             let weapon_state = map_weapon_state(*LIVE_WEAPON.read().unwrap());
-            let mut combat_dir = if cfg.combat_on && cfg.autofire && !suppress_side_combat {
-                let candidates = collect_combat_candidates(&snap.objects, cap_vel_ema, phase);
+            let mut combat_dir = if cfg.combat_on && cfg.autofire {
+                let candidates =
+                    collect_combat_candidates(&snap.objects, cap_vel_ema, phase, suppress_side_combat);
                 let combat_eval = TasCombat::new(cfg.loadout);
                 combat_eval.evaluate(&CombatEvalInput {
                     player_pos: player,
@@ -2188,7 +2488,8 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) {
             } else {
                 planner.air_field_gen()
             };
-            let goal_moved = last_route_goal.is_none_or(|g| d3(g, goal_pos) > 4.0);
+            let goal_shift_tol = (d3(player, goal_pos) * 0.20).clamp(4.0, 22.0);
+            let goal_moved = last_route_goal.is_none_or(|g| d3(g, goal_pos) > goal_shift_tol);
             let phase_changed = last_route_phase != phase;
             let route_rebuild_reason = if last_route_gen == u64::MAX {
                 Some("initial")
@@ -2200,6 +2501,7 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) {
                 Some(match planner.corridor_lock.last_rebuild_reason() {
                     Some(wf_spatial::indoor::CorridorRebuildReason::TabooEdgeBlocked) => "taboo_detour",
                     Some(wf_spatial::indoor::CorridorRebuildReason::BranchDiverged) => "branch_diverged",
+                    Some(wf_spatial::indoor::CorridorRebuildReason::GoalShifted) => "goal_changed",
                     _ if !tile_id.is_empty() && last_route_tile != tile_id => "tile_changed",
                     _ => "corridor_refresh",
                 })
@@ -2207,23 +2509,36 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) {
                 None
             };
             if let Some(reason) = route_rebuild_reason {
-                let mut pts = vec![player];
-                if let Some(cor) = planner.corridor_lock.active_corridor() {
-                    for p in cor.portals.iter().skip(planner.corridor_lock.progress_idx()) {
-                        if pts.last().is_none_or(|&prev| d3(prev, p.pos) > 1.0) {
-                            pts.push(p.pos);
+                if let Some(ref nav_arc) = nav {
+                    macro_route_seq = macro_route_seq.wrapping_add(1);
+                    let _ = macro_route_tx.try_send((
+                        macro_route_seq,
+                        nav_arc.clone(),
+                        coll.clone(),
+                        clearance.clone(),
+                        player,
+                        goal_pos,
+                    ));
+                }
+                if cached_macro_route.len() < 2 {
+                    let mut pts = vec![player];
+                    if let Some(cor) = planner.corridor_lock.active_corridor() {
+                        for p in cor.portals.iter().skip(planner.corridor_lock.progress_idx()) {
+                            if pts.last().is_none_or(|&prev| d3(prev, p.pos) > 1.0) {
+                                pts.push(p.pos);
+                            }
+                        }
+                    } else if let Some(af) = planner.air_field() {
+                        let lg = af.local_goal();
+                        if d3(player, lg) > 1.0 {
+                            pts.push(lg);
                         }
                     }
-                } else if let Some(af) = planner.air_field() {
-                    let lg = af.local_goal();
-                    if d3(player, lg) > 1.0 {
-                        pts.push(lg);
+                    if pts.last().is_none_or(|&p| d3(p, goal_pos) > 1.0) {
+                        pts.push(goal_pos);
                     }
+                    cached_macro_route = pts;
                 }
-                if pts.last().is_none_or(|&p| d3(p, goal_pos) > 1.0) {
-                    pts.push(goal_pos);
-                }
-                cached_macro_route = pts;
                 last_route_gen = corridor_gen;
                 last_route_goal = Some(goal_pos);
                 last_route_phase = phase.to_owned();
@@ -2233,6 +2548,30 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) {
                     t.route_gen = corridor_gen;
                     t.route_rebuild_reason = reason.to_owned();
                     t.counters.route_refreshes = t.counters.route_refreshes.saturating_add(1);
+                }
+            }
+            if use_hud_local_3d {
+                if let Some(local) = planner.last_local_3d_path() {
+                    if local.pts.len() >= 2 {
+                        cached_macro_route = local.pts.clone();
+                        if let Ok(mut t) = TELEMETRY.write() {
+                            t.macro_route = cached_macro_route.clone();
+                            t.route_rebuild_reason = if local.partial {
+                                "hud_local_3d_partial".into()
+                            } else {
+                                "hud_local_3d".into()
+                            };
+                        }
+                    }
+                }
+            }
+            if let Some((seq, ref pts)) = *macro_route_slot.load() {
+                if seq != applied_macro_route_seq && pts.len() >= 2 {
+                    applied_macro_route_seq = seq;
+                    cached_macro_route = pts.clone();
+                    if let Ok(mut t) = TELEMETRY.write() {
+                        t.macro_route = cached_macro_route.clone();
+                    }
                 }
             }
 
@@ -2254,10 +2593,20 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) {
                 .map(|c| c.reject_reason.clone())
                 .unwrap_or_default();
 
+            let escape_active = plan.candidates.iter().any(|c| {
+                c.chosen
+                    && (c.reject_reason == "stuck_escape"
+                        || c.reject_reason == "vertical_pit_escape"
+                        || c.name.contains('@'))
+            });
             // Update telemetry & counters.
             let keys_wasd = {
                 let mut t = TELEMETRY.write().unwrap();
                 update_action_counters(&mut t.counters, prev_action_kind, plan.action);
+                if escape_active && !prev_escape_active {
+                    t.counters.backtracks = t.counters.backtracks.saturating_add(1);
+                }
+                prev_escape_active = escape_active;
                 prev_action_kind = Some(plan.action.kind_id());
                 t.mode = plan.mode;
                 t.action_name = plan.action.short_name().to_owned();
@@ -2373,7 +2722,7 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) {
                 });
             }
         }
-    });
+    })
 }
 
 #[cfg(test)]
@@ -2630,5 +2979,84 @@ mod tests {
                 "replay {replay_id} cam_accel_max={max_cam_accel:.2} rad/s^2 exceeded SLA <= 75 rad/s^2"
             );
         }
+    }
+
+    #[test]
+    fn capture_chase_with_suppress_side_combat_still_targets_capture_npc() {
+        let mk = |kind: &str, pos: [f32; 3], cats: &[&str]| Object {
+            pos,
+            head: Some([pos[0], pos[1] + 1.5, pos[2]]),
+            kind: kind.to_owned(),
+            hierarchy: vec![kind.to_owned()],
+            categories: cats.iter().map(|s| (*s).to_owned()).collect(),
+            rarity: wf_mem::Rarity::Common,
+            projected: None,
+            distance: 10.0,
+            service: false,
+        };
+        let objs = vec![
+            mk("CaptureTargetObjectiveMarker", [10.0, 0.0, 0.0], &["objectives"]),
+            mk("CorruptedCrewman", [10.4, 0.0, 0.2], &["enemies"]),
+            mk("CorruptedLancer", [25.0, 0.0, 0.0], &["enemies"]),
+        ];
+        let cands = collect_combat_candidates(
+            &objs,
+            [2.0, 0.0, 0.0],
+            "Захват: преследование цели",
+            true,
+        );
+        assert_eq!(cands.len(), 1, "only CaptureTarget must remain, got {cands:?}");
+        assert_eq!(cands[0].kind, TargetKind::CaptureTarget);
+        assert_eq!(cands[0].vel, [2.0, 0.0, 0.0]);
+    }
+
+    #[test]
+    fn default_hack_mode_is_cipher_only() {
+        assert_eq!(default_director_cfg().hack_mode, wf_proto::HackMode::CipherOnly);
+        assert_eq!(
+            TasConfig::default().director_cfg.hack_mode,
+            wf_proto::HackMode::CipherOnly
+        );
+    }
+
+    #[test]
+    fn toml_config_overrides_keybinds_hack_mode_and_runtime_fields() {
+        let mut cfg = TasConfig::default();
+        cfg.apply_toml_subset(
+            r#"
+            # headless config
+            toggle_autopilot = "F8"
+            profile = "TitaniaFlight"
+            hack_mode = "manual"
+            target_rotations = 4
+            bounty_tier = 9
+            combat_on = false
+            autofire = false
+            record_replay = false
+            auto_accept_hub_bounty = false
+            bounty_repeat = false
+            unknown_key = "ignored"
+            "#,
+        );
+        assert_eq!(cfg.hotkey, 0x77);
+        assert_eq!(cfg.profile, MovementProfile::TitaniaFlight);
+        assert_eq!(cfg.director_cfg.hack_mode, wf_proto::HackMode::ManualSolverOnly);
+        assert_eq!(cfg.director_cfg.target_rotations, 4);
+        assert_eq!(cfg.director_cfg.bounty_tier, 5);
+        assert!(!cfg.combat_on);
+        assert!(!cfg.autofire);
+        assert!(!cfg.record_replay);
+        assert!(!cfg.director_cfg.auto_accept_hub_bounty);
+        assert!(!cfg.director_cfg.bounty_repeat);
+    }
+
+    #[test]
+    fn parse_vk_code_handles_function_keys_end_and_letters() {
+        assert_eq!(parse_vk_code("F6"), Some(0x75));
+        assert_eq!(parse_vk_code("f8"), Some(0x77));
+        assert_eq!(parse_vk_code("F12"), Some(0x7B));
+        assert_eq!(parse_vk_code("End"), Some(0x23));
+        assert_eq!(parse_vk_code("Y"), Some(0x59));
+        assert_eq!(parse_vk_code("bad_key"), None);
     }
 }
