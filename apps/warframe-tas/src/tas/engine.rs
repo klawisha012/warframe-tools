@@ -2219,8 +2219,8 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
             let use_hud_local_3d = cfg.nav_mode == wf_autopilot::NavigationMode::HudWaypointLocal3D
                 && topology != wf_proto::WorldTopology::Landscape;
             let plan = if use_hud_local_3d {
-                let raw_hud = wf_mem::latest_hud_waypoint().map(|w| w.pos);
-                planner.plan_step_hud_dt(&persisted_agent, raw_hud, dt, &world_ref, &tiles)
+                let raw_hud = wf_mem::latest_hud_waypoint().map(|w| w.pos).or(Some(goal_pos));
+                planner.plan_step_hud_with_portals(&persisted_agent, raw_hud, dt, &world_ref, cached_hpa, &tiles)
             } else {
                 planner.plan_step_dt(&persisted_agent, goal_pos, dt, &world_ref, cached_hpa, &tiles)
             };

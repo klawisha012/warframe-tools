@@ -96,6 +96,8 @@ pub struct TasPlanner {
     pub hud_waypoint: HudWaypointStabilizer,
     pub local_3d_cfg: wf_spatial::local_3d::Local3DConfig,
     last_local_3d_path: Option<wf_spatial::local_3d::Local3DPath>,
+    last_local_3d_target: Option<[f32; 3]>,
+    last_local_3d_at_s: f64,
     air_field: Option<AirField>,
     sky_field: Option<air_field::SkyRayField>,
     landscape_router: Option<wf_spatial::landscape::TerrainSkyRouter>,
@@ -169,6 +171,8 @@ impl TasPlanner {
             hud_waypoint: HudWaypointStabilizer::default(),
             local_3d_cfg: wf_spatial::local_3d::Local3DConfig::default(),
             last_local_3d_path: None,
+            last_local_3d_target: None,
+            last_local_3d_at_s: -10.0,
             air_field: None,
             sky_field: None,
             landscape_router: None,
@@ -193,6 +197,9 @@ impl TasPlanner {
     pub fn invalidate_air_field(&mut self) {
         self.air_field = None;
         self.sky_field = None;
+        self.last_local_3d_path = None;
+        self.last_local_3d_target = None;
+        self.last_local_3d_at_s = -10.0;
         self.last_action = None;
         self.commitment = None;
         self.last_grounded_pos = None;
@@ -239,9 +246,24 @@ impl TasPlanner {
         world: &TasWorldRef<'_>,
         tiles: &[TilePlacement],
     ) -> TasMpcPlan {
+        self.plan_step_hud_with_portals(state, raw_hud_waypoint, dt_s, world, None, tiles)
+    }
+
+    /// Same as [`plan_step_hud_dt`], optionally using coarse `Tile Portal` doorway hints when the
+    /// live HUD marker points to a distant multi-room objective (`> 45 m`).
+    #[allow(clippy::too_many_arguments)]
+    pub fn plan_step_hud_with_portals(
+        &mut self,
+        state: &AgentState,
+        raw_hud_waypoint: Option<[f32; 3]>,
+        dt_s: f32,
+        world: &TasWorldRef<'_>,
+        hpa: Option<&HpaGraph>,
+        tiles: &[TilePlacement],
+    ) -> TasMpcPlan {
         let dt = dt_s.clamp(0.005, 0.25);
         if let Some(stab) = self.hud_waypoint.update(raw_hud_waypoint, state.pos, dt) {
-            let mut plan = self.plan_step_dt_inner(state, stab.pos, dt, world, None, tiles, Some(stab));
+            let mut plan = self.plan_step_dt_inner(state, stab.pos, dt, world, hpa, tiles, Some(stab));
             if stab.holding_inertia {
                 if let Some(first) = plan.candidates.first_mut() {
                     if first.reject_reason.is_empty() {
@@ -563,25 +585,61 @@ impl TasPlanner {
         let nav_eff = if use_local_3d { None } else { world.nav };
         let mut active_portal_edge: Option<(usize, usize)> = None;
         let locked_goal = if use_local_3d {
+            // When the HUD marker points to a distant multi-room objective (> 45 m), resolve the
+            // next room's doorway (`Tile Portal`) as the macro compass while keeping 100% of local
+            // 3D routing & movement strictly on `Static World Collision`.
+            let local_target = if d3(state.pos, goal) > 45.0 {
+                if let (Some(nav), Some(hpa_ref)) = (world.nav, hpa.filter(|h| !h.portals().is_empty())) {
+                    let _ = self.corridor_lock.update(
+                        nav,
+                        hpa_ref,
+                        macro_anchor,
+                        goal,
+                        &self.taboo,
+                        self.elapsed_s,
+                    );
+                    active_portal_edge = self.corridor_lock.active_portal().map(|p| p.edge_id);
+                    self.corridor_lock
+                        .current_target()
+                        .filter(|&pt| d3(pt, goal) > 2.0)
+                        .unwrap_or(goal)
+                } else {
+                    goal
+                }
+            } else {
+                goal
+            };
             if let Some(g) = world.geom {
-                let pit_aabbs: Vec<([f32; 3], [f32; 3])> =
-                    world.pits.iter().map(|p| (p.lo, p.hi)).collect();
-                self.last_local_3d_path = wf_spatial::local_3d::plan_local_3d(
-                    g,
-                    world.clearance,
-                    state.pos,
-                    goal,
-                    world.dynamics,
-                    &pit_aabbs,
-                    Some((&self.taboo, self.elapsed_s)),
-                    &self.local_3d_cfg,
-                );
+                let target_shifted = self
+                    .last_local_3d_target
+                    .is_none_or(|prev| d3(prev, local_target) > 3.5);
+                let off_path = self.last_local_3d_path.as_ref().is_none_or(|p| {
+                    p.pts.iter().map(|&pt| d3(state.pos, pt)).fold(f32::MAX, f32::min) > 4.5
+                });
+                let stale = (self.elapsed_s - self.last_local_3d_at_s) >= 0.55;
+                if target_shifted || off_path || stale {
+                    let pit_aabbs: Vec<([f32; 3], [f32; 3])> =
+                        world.pits.iter().map(|p| (p.lo, p.hi)).collect();
+                    self.last_local_3d_path = wf_spatial::local_3d::plan_local_3d(
+                        g,
+                        world.clearance,
+                        state.pos,
+                        local_target,
+                        world.dynamics,
+                        &pit_aabbs,
+                        Some((&self.taboo, self.elapsed_s)),
+                        &self.local_3d_cfg,
+                    );
+                    self.last_local_3d_target = Some(local_target);
+                    self.last_local_3d_at_s = self.elapsed_s;
+                }
                 self.last_local_3d_path
                     .as_ref()
-                    .map_or(goal, |p| p.lookahead_target(state.pos, 10.0))
+                    .map_or(local_target, |p| p.lookahead_target(state.pos, 10.0))
             } else {
                 self.last_local_3d_path = None;
-                goal
+                self.last_local_3d_target = None;
+                local_target
             }
         } else {
             self.last_local_3d_path = None;
