@@ -1,1 +1,989 @@
 //! Capsule-swept `EscapeSolver` seam backed by `wf_spatial::taboo` (Ticket #62).
+
+use serde::{Deserialize, Serialize};
+use wf_spatial::d3;
+use wf_spatial::physx::{Capsule, DynamicObstacleKind};
+use wf_spatial::taboo::{
+    seg_hits_aabb, validate_landing_zone, LandingReject, LandingTargetKind, TabooMemory,
+    DEFAULT_MAX_DROP_M,
+};
+use wf_spatial::telemetry::{ArcProbe, ManeuverCandidate};
+
+use crate::physics::{TasPhysics, TasWorldRef};
+use crate::state::{AgentState, MoveMode, MovementProfile, TasAction};
+
+pub const STALL_WINDOW_S: f32 = 1.5;
+pub const STALL_MIN_NET_DISPLACEMENT_M: f32 = 1.2;
+pub const MIN_ESCAPE_CAPSULE_RADIUS_M: f32 = 0.35;
+pub const ESCAPE_AZIMUTH_COUNT: usize = 16;
+
+const LOW_BJ_PITCH_DEG: f32 = 15.0;
+const HIGH_BJ_PITCH_DEG: f32 = 42.0;
+const BACKSTEP_SLIDE_M: f32 = 1.8;
+const LATERAL_SPRINT_M: f32 = 1.6;
+const ROLL_DODGE_M: f32 = 3.0;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum EscapeManeuverKind {
+    BackstepSlide,
+    RollDodge,
+    LowBulletJump,
+    HighBulletJump,
+}
+
+impl EscapeManeuverKind {
+    pub const ALL: [Self; 4] = [
+        Self::BackstepSlide,
+        Self::RollDodge,
+        Self::LowBulletJump,
+        Self::HighBulletJump,
+    ];
+
+    pub fn label(self, use_sling: bool) -> &'static str {
+        match self {
+            Self::BackstepSlide => "BackstepSlide",
+            Self::RollDodge => "RollDodge",
+            Self::LowBulletJump => "LowBulletJump15",
+            Self::HighBulletJump if use_sling => "VoidSling42",
+            Self::HighBulletJump => "HighBulletJump42",
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct EscapeSolution {
+    pub action: TasAction,
+    pub maneuver: EscapeManeuverKind,
+    pub azimuth_idx: u8,
+    pub yaw: f32,
+    pub trajectory: Vec<[f32; 3]>,
+    pub landing_pos: [f32; 3],
+    pub min_clearance: f32,
+    pub score: f32,
+    pub evaluated_count: usize,
+    pub candidates: Vec<ManeuverCandidate>,
+    pub arc_probes: Vec<ArcProbe>,
+}
+
+#[inline]
+fn norm3_or_fwd(v: [f32; 3], fallback_goal: [f32; 3], pos: [f32; 3]) -> [f32; 3] {
+    let l = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
+    if l > 1e-4 && l.is_finite() {
+        return [v[0] / l, v[1] / l, v[2] / l];
+    }
+    let g = [fallback_goal[0] - pos[0], 0.0, fallback_goal[2] - pos[2]];
+    let gl = g[0].hypot(g[2]);
+    if gl > 1e-4 {
+        [g[0] / gl, 0.0, g[2] / gl]
+    } else {
+        [0.0, 0.0, 1.0]
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct EscapeSolver {
+    pub window_s: f32,
+    pub min_net_disp_m: f32,
+    pub min_clearance_m: f32,
+    pub allow_operator: bool,
+    pub target_kind: LandingTargetKind,
+    samples: Vec<(f32, [f32; 3], bool)>,
+    accumulated_moving_s: f32,
+    last_now_s: Option<f64>,
+}
+
+impl Default for EscapeSolver {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl EscapeSolver {
+    pub fn new() -> Self {
+        Self {
+            window_s: STALL_WINDOW_S,
+            min_net_disp_m: STALL_MIN_NET_DISPLACEMENT_M,
+            min_clearance_m: MIN_ESCAPE_CAPSULE_RADIUS_M,
+            allow_operator: true,
+            target_kind: LandingTargetKind::Standard,
+            samples: Vec::new(),
+            accumulated_moving_s: 0.0,
+            last_now_s: None,
+        }
+    }
+
+    pub fn reset(&mut self) {
+        self.samples.clear();
+        self.accumulated_moving_s = 0.0;
+        self.last_now_s = None;
+    }
+
+    /// Observes live displacement while actively moving; returns `true` when net displacement
+    /// over `window_s` (`1.5 s` default) falls below `min_net_disp_m` (`1.2 m` default).
+    pub fn observe_progress(
+        &mut self,
+        pos: [f32; 3],
+        grounded: bool,
+        moving: bool,
+        dt_s: f32,
+        now_s: f64,
+    ) -> bool {
+        if self.last_now_s.is_some_and(|prev| now_s + 1e-6 < prev) {
+            self.reset();
+        }
+        self.last_now_s = Some(now_s);
+        if !moving || dt_s <= 0.0 {
+            return false;
+        }
+
+        let dt = dt_s.clamp(0.001, 0.5);
+        if self.samples.is_empty() {
+            self.samples.push((0.0, pos, grounded));
+        }
+        self.accumulated_moving_s += dt;
+        self.samples.push((self.accumulated_moving_s, pos, grounded));
+
+        let keep_after = (self.accumulated_moving_s - self.window_s - 0.30).max(0.0);
+        if let Some(cut) = self.samples.iter().position(|&(t, _, _)| t >= keep_after) {
+            if cut > 1 {
+                self.samples.drain(0..cut - 1);
+            }
+        }
+
+        if self.accumulated_moving_s + 1e-5 < self.window_s {
+            return false;
+        }
+
+        let target_t = self.accumulated_moving_s - self.window_s;
+        let anchor = self
+            .samples
+            .iter()
+            .rev()
+            .find(|&&(t, _, _)| t <= target_t + 1e-4)
+            .or_else(|| self.samples.first())
+            .copied();
+
+        let Some((_, start_pos, _)) = anchor else {
+            return false;
+        };
+
+        let d_xz = (pos[0] - start_pos[0]).hypot(pos[2] - start_pos[2]);
+        let d_y = if grounded {
+            (pos[1] - start_pos[1]).abs()
+        } else {
+            0.0
+        };
+        if d_xz.hypot(d_y) < self.min_net_disp_m {
+            self.reset();
+            return true;
+        }
+        false
+    }
+
+    /// Evaluates 16 azimuths × 4 maneuvers using `Geometry::capsule_sweep` (`radius >= 0.35 m`),
+    /// `validate_landing_zone`, and `TabooMemory`, after recording the current stall into `taboo`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn solve(
+        &mut self,
+        state: &AgentState,
+        attempted_dir: [f32; 3],
+        goal: [f32; 3],
+        active_portal_edge: Option<(usize, usize)>,
+        profile: MovementProfile,
+        physics: &TasPhysics,
+        world: &TasWorldRef<'_>,
+        taboo: &mut TabooMemory,
+        now_s: f64,
+    ) -> Option<EscapeSolution> {
+        let fwd_dir = norm3_or_fwd(attempted_dir, goal, state.pos);
+        taboo.record_stall(state.pos, fwd_dir, active_portal_edge, now_s);
+
+        let pit_aabbs: Vec<([f32; 3], [f32; 3])> =
+            world.pits.iter().map(|p| (p.lo, p.hi)).collect();
+        let min_req = self.min_clearance_m.max(MIN_ESCAPE_CAPSULE_RADIUS_M);
+        // Add 3 cm over `min_req` to account for `capsule_sweep`'s 1.5 cm skin tolerance (`r_hit = r - 0.015`).
+        let sweep_r = (min_req + 0.03).max(0.38);
+        let use_sling = profile == MovementProfile::OperatorParkour
+            && self.allow_operator
+            && state.sling_energy >= 25.0;
+
+        let base_yaw = fwd_dir[0].atan2(fwd_dir[2]);
+        let base_goal_dist = d3(state.pos, goal);
+        let rep = taboo.repulsion_gradient(state.pos, now_s);
+
+        let mut candidates = Vec::with_capacity(ESCAPE_AZIMUTH_COUNT * 4);
+        let mut arc_probes = taboo.snapshot_arc_probes(now_s);
+        let mut best: Option<(usize, EscapeSolution)> = None;
+
+        for az_idx in 0..ESCAPE_AZIMUTH_COUNT {
+            let yaw =
+                base_yaw + (az_idx as f32) * (std::f32::consts::TAU / ESCAPE_AZIMUTH_COUNT as f32);
+            let dir = [yaw.sin(), yaw.cos()];
+
+            for kind in EscapeManeuverKind::ALL {
+                let name = format!("{}@{az_idx}", kind.label(use_sling));
+                let eval = self.evaluate_candidate(
+                    state,
+                    yaw,
+                    dir,
+                    kind,
+                    use_sling,
+                    goal,
+                    sweep_r,
+                    min_req,
+                    physics,
+                    world,
+                    &pit_aabbs,
+                    taboo,
+                    now_s,
+                );
+
+                match eval {
+                    Ok((action, traj, landing_pos, min_clr)) => {
+                        let progress_m = base_goal_dist - d3(landing_pos, goal);
+                        let mv = norm3_or_fwd(
+                            [
+                                landing_pos[0] - state.pos[0],
+                                landing_pos[1] - state.pos[1],
+                                landing_pos[2] - state.pos[2],
+                            ],
+                            goal,
+                            state.pos,
+                        );
+                        let rep_align = mv[0] * rep[0] + mv[1] * rep[1] + mv[2] * rep[2];
+                        let kind_bias = match kind {
+                            EscapeManeuverKind::BackstepSlide => 1.25,
+                            EscapeManeuverKind::RollDodge => 1.0,
+                            EscapeManeuverKind::LowBulletJump => {
+                                if goal[1] > state.pos[1] + 1.5 {
+                                    1.4
+                                } else {
+                                    0.15
+                                }
+                            }
+                            EscapeManeuverKind::HighBulletJump => {
+                                if goal[1] > state.pos[1] + 2.5 {
+                                    1.8
+                                } else {
+                                    -0.35
+                                }
+                            }
+                        };
+                        let score = progress_m * 1.15
+                            + min_clr.min(1.8) * 2.4
+                            + rep_align * 1.6
+                            + kind_bias;
+
+                        let cand_idx = candidates.len();
+                        candidates.push(ManeuverCandidate {
+                            name,
+                            feasible: true,
+                            reject_reason: String::new(),
+                            progress_rate: progress_m / 0.45,
+                            chosen: false,
+                        });
+
+                        if best.as_ref().is_none_or(|(_, b)| score > b.score) {
+                            best = Some((
+                                cand_idx,
+                                EscapeSolution {
+                                    action,
+                                    maneuver: kind,
+                                    azimuth_idx: az_idx as u8,
+                                    yaw,
+                                    trajectory: traj,
+                                    landing_pos,
+                                    min_clearance: min_clr,
+                                    score,
+                                    evaluated_count: ESCAPE_AZIMUTH_COUNT * 4,
+                                    candidates: Vec::new(),
+                                    arc_probes: Vec::new(),
+                                },
+                            ));
+                        }
+                    }
+                    Err((reason, pts, hit_pos)) => {
+                        if az_idx % 4 == 0 && matches!(kind, EscapeManeuverKind::LowBulletJump | EscapeManeuverKind::HighBulletJump) {
+                            arc_probes.push(ArcProbe {
+                                kind: "bj".to_owned(),
+                                points: pts,
+                                clear: false,
+                                hit_pos,
+                            });
+                        }
+                        candidates.push(ManeuverCandidate {
+                            name,
+                            feasible: false,
+                            reject_reason: reason.to_owned(),
+                            progress_rate: 0.0,
+                            chosen: false,
+                        });
+                    }
+                }
+            }
+        }
+
+        let (chosen_idx, mut sol) = best?;
+        if let Some(c) = candidates.get_mut(chosen_idx) {
+            c.chosen = true;
+        }
+        arc_probes.push(ArcProbe {
+            kind: match sol.maneuver {
+                EscapeManeuverKind::BackstepSlide | EscapeManeuverKind::RollDodge => "roll".to_owned(),
+                EscapeManeuverKind::LowBulletJump | EscapeManeuverKind::HighBulletJump => "bj".to_owned(),
+            },
+            points: sol.trajectory.clone(),
+            clear: true,
+            hit_pos: None,
+        });
+        sol.evaluated_count = candidates.len();
+        sol.candidates = candidates;
+        sol.arc_probes = arc_probes;
+        Some(sol)
+    }
+
+    #[allow(clippy::too_many_arguments, clippy::type_complexity)]
+    fn evaluate_candidate(
+        &self,
+        state: &AgentState,
+        yaw: f32,
+        dir: [f32; 2],
+        kind: EscapeManeuverKind,
+        use_sling: bool,
+        goal: [f32; 3],
+        sweep_r: f32,
+        min_req: f32,
+        physics: &TasPhysics,
+        world: &TasWorldRef<'_>,
+        pit_aabbs: &[([f32; 3], [f32; 3])],
+        taboo: &TabooMemory,
+        now_s: f64,
+    ) -> Result<(TasAction, Vec<[f32; 3]>, [f32; 3], f32), (&'static str, Vec<[f32; 3]>, Option<[f32; 3]>)> {
+        match kind {
+            EscapeManeuverKind::BackstepSlide => {
+                let p0 = state.pos;
+                let mut p1 = [
+                    p0[0] + dir[0] * BACKSTEP_SLIDE_M,
+                    p0[1],
+                    p0[2] + dir[1] * BACKSTEP_SLIDE_M,
+                ];
+                if let Some(hit) = sweep_escape_segment(p0, p1, sweep_r, 0.96, 0.22, true, world) {
+                    return Err(("capsule_hit", vec![p0, p1], Some(hit)));
+                }
+                let y1 = match validate_landing_zone(
+                    &[p0, p1],
+                    p1,
+                    world.geom,
+                    world.nav,
+                    pit_aabbs,
+                    DEFAULT_MAX_DROP_M,
+                    self.target_kind,
+                ) {
+                    Ok(fy) => fy,
+                    Err(LandingReject::RespawnPit) => {
+                        return Err(("respawn_pit", vec![p0, p1], Some(p1)))
+                    }
+                    Err(LandingReject::Floorless) => {
+                        return Err(("floorless", vec![p0, p1], Some(p1)))
+                    }
+                };
+                if (y1 - p0[1]).abs() <= 1.2 {
+                    p1[1] = y1;
+                }
+                if taboo.blocks_escape(p0, p1, now_s) {
+                    return Err(("taboo_zone", vec![p0, p1], Some(p1)));
+                }
+
+                // Choose lateral sprint leg (+90° vs -90° ordered by goal proximity, with straight fallback).
+                let lat_a = [dir[1], -dir[0]];
+                let lat_b = [-dir[1], dir[0]];
+                let cand_a = [
+                    p1[0] + lat_a[0] * LATERAL_SPRINT_M,
+                    p1[1],
+                    p1[2] + lat_a[1] * LATERAL_SPRINT_M,
+                ];
+                let cand_b = [
+                    p1[0] + lat_b[0] * LATERAL_SPRINT_M,
+                    p1[1],
+                    p1[2] + lat_b[1] * LATERAL_SPRINT_M,
+                ];
+                let cand_fwd = [p1[0] + dir[0] * 1.1, p1[1], p1[2] + dir[1] * 1.1];
+                let mut lat_opts = if d3(cand_a, goal) <= d3(cand_b, goal) {
+                    [cand_a, cand_b, cand_fwd]
+                } else {
+                    [cand_b, cand_a, cand_fwd]
+                };
+                let mut chosen_leg2: Option<([f32; 3], f32)> = None;
+                for p2 in &mut lat_opts {
+                    if sweep_escape_segment(p1, *p2, sweep_r, 1.18, 0.22, false, world).is_some() {
+                        continue;
+                    }
+                    if let Ok(fy2) = validate_landing_zone(
+                        &[p0, p1, *p2],
+                        *p2,
+                        world.geom,
+                        world.nav,
+                        pit_aabbs,
+                        DEFAULT_MAX_DROP_M,
+                        self.target_kind,
+                    ) {
+                        let landed = [p2[0], fy2, p2[2]];
+                        if !taboo.blocks_escape(p0, landed, now_s) {
+                            chosen_leg2 = Some((landed, fy2));
+                            break;
+                        }
+                    }
+                }
+                let Some((landed, _)) = chosen_leg2 else {
+                    return Err(("lateral_or_taboo_blocked", vec![p0, p1], Some(p1)));
+                };
+                let traj = vec![p0, p1, landed];
+                let min_clr = measure_trajectory_clearance(&traj, sweep_r, world);
+                if min_clr < min_req {
+                    return Err(("clearance_margin", traj, Some(landed)));
+                }
+                let act = if state.mode == MoveMode::Flight3D {
+                    TasAction::FlightThrust3D {
+                        dir: [dir[0], 0.0, dir[1]],
+                        boost: false,
+                    }
+                } else {
+                    TasAction::Slide { dir }
+                };
+                Ok((act, traj, landed, min_clr))
+            }
+
+            EscapeManeuverKind::RollDodge => {
+                let p0 = state.pos;
+                let mut pts = Vec::with_capacity(4);
+                pts.push(p0);
+                let mut cur = p0;
+                for step in 1..=3 {
+                    let next = [
+                        p0[0] + dir[0] * (ROLL_DODGE_M * step as f32 / 3.0),
+                        cur[1],
+                        p0[2] + dir[1] * (ROLL_DODGE_M * step as f32 / 3.0),
+                    ];
+                    if let Some(hit) =
+                        sweep_escape_segment(cur, next, sweep_r, 1.00, 0.22, step == 1, world)
+                    {
+                        pts.push(next);
+                        return Err(("capsule_hit", pts, Some(hit)));
+                    }
+                    cur = next;
+                    pts.push(cur);
+                }
+                if taboo.blocks_escape(p0, cur, now_s) {
+                    return Err(("taboo_zone", pts, Some(cur)));
+                }
+                let fy = match validate_landing_zone(
+                    &pts,
+                    cur,
+                    world.geom,
+                    world.nav,
+                    pit_aabbs,
+                    DEFAULT_MAX_DROP_M,
+                    self.target_kind,
+                ) {
+                    Ok(y) => y,
+                    Err(LandingReject::RespawnPit) => return Err(("respawn_pit", pts, Some(cur))),
+                    Err(LandingReject::Floorless) => return Err(("floorless", pts, Some(cur))),
+                };
+                let landed = [cur[0], fy, cur[2]];
+                if let Some(last) = pts.last_mut() {
+                    *last = landed;
+                }
+                let min_clr = measure_trajectory_clearance(&pts, sweep_r, world);
+                if min_clr < min_req {
+                    return Err(("clearance_margin", pts, Some(landed)));
+                }
+                let act = if state.grounded {
+                    TasAction::GroundRoll { dir }
+                } else {
+                    TasAction::AirRoll { yaw }
+                };
+                Ok((act, pts, landed, min_clr))
+            }
+
+            EscapeManeuverKind::LowBulletJump | EscapeManeuverKind::HighBulletJump => {
+                let pitch_deg = if kind == EscapeManeuverKind::LowBulletJump {
+                    LOW_BJ_PITCH_DEG
+                } else {
+                    HIGH_BJ_PITCH_DEG
+                };
+                let pitch = pitch_deg.to_radians();
+                let p0 = state.pos;
+
+                // Hard overhead overhang gate: sweep vertical launch headroom at `state.pos`
+                // (`0.25 m -> 1.10 m` foot with `1.15 m` capsule = `2.25 m` top) so low ceilings
+                // (`<= 2.2 m`, e.g. 1.8 m slab in Tile f0866f6527ca) reject ALL upward launches!
+                if let Some(g) = world.geom {
+                    let head_a = [p0[0], p0[1] + 0.25, p0[2]];
+                    let head_b = [p0[0] + dir[0] * 0.30, p0[1] + 1.10, p0[2] + dir[1] * 0.30];
+                    if let Some(t) = g.capsule_sweep(
+                        head_a,
+                        head_b,
+                        Capsule {
+                            radius: sweep_r,
+                            height: 1.15,
+                        },
+                    ) {
+                        let hit = [
+                            head_a[0] + (head_b[0] - head_a[0]) * t,
+                            head_a[1] + (head_b[1] - head_a[1]) * t + 1.15,
+                            head_a[2] + (head_b[2] - head_a[2]) * t,
+                        ];
+                        return Err(("ceiling_overhang", vec![head_a, head_b], Some(hit)));
+                    }
+                }
+
+                let is_sling = kind == EscapeManeuverKind::HighBulletJump && use_sling;
+                let mut pts = Vec::with_capacity(10);
+                let start_air = [p0[0], p0[1] + 0.25, p0[2]];
+                pts.push(start_air);
+
+                if is_sling {
+                    let cp = pitch.cos();
+                    let dir3 = [yaw.sin() * cp, pitch.sin(), yaw.cos() * cp];
+                    let sling_len = 8.4f32;
+                    let steps = 6usize;
+                    let mut cur = start_air;
+                    for s in 1..=steps {
+                        let d = sling_len * (s as f32 / steps as f32);
+                        let next = [
+                            start_air[0] + dir3[0] * d,
+                            start_air[1] + dir3[1] * d,
+                            start_air[2] + dir3[2] * d,
+                        ];
+                        if let Some(hit) =
+                            sweep_escape_segment(cur, next, sweep_r, 1.15, 0.0, s == 1, world)
+                        {
+                            pts.push(next);
+                            return Err(("capsule_hit", pts, Some(hit)));
+                        }
+                        cur = next;
+                        pts.push(cur);
+                    }
+                } else {
+                    let s_scale = physics.speed_scale;
+                    let mut vel = physics.model.bj_launch(dir, pitch);
+                    vel[0] *= s_scale;
+                    vel[2] *= s_scale;
+                    vel[1] *= s_scale.min(1.5);
+                    let sub_dt = 0.07f32;
+                    let steps = if kind == EscapeManeuverKind::LowBulletJump {
+                        8usize
+                    } else {
+                        10usize
+                    };
+                    let mut cur = start_air;
+                    for step in 0..steps {
+                        let drag = (1.0 - physics.model.air_drag * sub_dt).max(0.0);
+                        vel[0] *= drag;
+                        vel[2] *= drag;
+                        let vy0 = vel[1];
+                        let vy1 = vy0 - physics.model.gravity * sub_dt;
+                        vel[1] = vy1;
+                        let mut next = [
+                            cur[0] + vel[0] * sub_dt,
+                            cur[1] + 0.5 * (vy0 + vy1) * sub_dt,
+                            cur[2] + vel[2] * sub_dt,
+                        ];
+
+                        // Touchdown check on descending branch so landing floor doesn't self-collide.
+                        let mut landed_early = false;
+                        if step >= 3 && vy1 < 0.0 {
+                            if let Some(g) = world.geom {
+                                let top = [next[0], cur[1].max(next[1]) + 0.35, next[2]];
+                                let bot = [next[0], next[1] - 0.30, next[2]];
+                                if let Some((t, n)) = g.raycast_normal(top, bot) {
+                                    if n[1] >= 0.60 {
+                                        let fy = top[1] + (bot[1] - top[1]) * t;
+                                        if next[1] <= fy + 0.28 {
+                                            next[1] = fy + 0.28;
+                                            landed_early = true;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        if let Some(hit) =
+                            sweep_escape_segment(cur, next, sweep_r, 1.15, 0.0, step == 0, world)
+                        {
+                            pts.push(next);
+                            return Err(("capsule_hit", pts, Some(hit)));
+                        }
+                        cur = next;
+                        pts.push(cur);
+                        if landed_early {
+                            break;
+                        }
+                    }
+                }
+
+                let end_air = *pts.last().unwrap_or(&start_air);
+                if taboo.blocks_escape(p0, end_air, now_s) {
+                    return Err(("taboo_zone", pts, Some(end_air)));
+                }
+                let fy = match validate_landing_zone(
+                    &pts,
+                    end_air,
+                    world.geom,
+                    world.nav,
+                    pit_aabbs,
+                    DEFAULT_MAX_DROP_M,
+                    self.target_kind,
+                ) {
+                    Ok(y) => y,
+                    Err(LandingReject::RespawnPit) => {
+                        return Err(("respawn_pit", pts, Some(end_air)))
+                    }
+                    Err(LandingReject::Floorless) => return Err(("floorless", pts, Some(end_air))),
+                };
+                let landed = [end_air[0], fy, end_air[2]];
+                let min_clr = measure_trajectory_clearance(&pts, sweep_r, world);
+                if min_clr < min_req {
+                    return Err(("clearance_margin", pts, Some(landed)));
+                }
+                let act = if is_sling {
+                    TasAction::VoidSling {
+                        yaw,
+                        pitch,
+                        charge_s: 0.08,
+                    }
+                } else {
+                    TasAction::BulletJump { yaw, pitch }
+                };
+                Ok((act, pts, landed, min_clr))
+            }
+        }
+    }
+}
+
+fn sweep_escape_segment(
+    a: [f32; 3],
+    b: [f32; 3],
+    r_sweep: f32,
+    cap_h: f32,
+    lift: f32,
+    allow_wall_sep: bool,
+    world: &TasWorldRef<'_>,
+) -> Option<[f32; 3]> {
+    for obs in world.dynamics {
+        if !matches!(
+            obs.kind,
+            DynamicObstacleKind::PopUpBarrier
+                | DynamicObstacleKind::TallPillar
+                | DynamicObstacleKind::DoorLeaf
+        ) {
+            continue;
+        }
+        let lo = [obs.lo[0] - r_sweep, obs.lo[1] - cap_h, obs.lo[2] - r_sweep];
+        let hi = [obs.hi[0] + r_sweep, obs.hi[1], obs.hi[2] + r_sweep];
+        if seg_hits_aabb(a, b, lo, hi) {
+            let cx = 0.5 * (obs.lo[0] + obs.hi[0]);
+            let cz = 0.5 * (obs.lo[2] + obs.hi[2]);
+            let moving_out = allow_wall_sep
+                && (b[0] - cx).hypot(b[2] - cz) > (a[0] - cx).hypot(a[2] - cz) + 0.25;
+            if !moving_out {
+                return Some([
+                    0.5 * (a[0] + b[0]),
+                    0.5 * (a[1] + b[1]) + 0.6,
+                    0.5 * (a[2] + b[2]),
+                ]);
+            }
+        }
+    }
+
+    let g = world.geom?;
+    let sa = [a[0], a[1] + lift, a[2]];
+    let sb = [b[0], b[1] + lift, b[2]];
+    let cap = Capsule {
+        radius: r_sweep,
+        height: cap_h,
+    };
+    let t = g.capsule_sweep(sa, sb, cap)?;
+
+    if allow_wall_sep && t <= 1e-4 {
+        let dseg = [sb[0] - sa[0], sb[1] - sa[1], sb[2] - sa[2]];
+        let dlen = (dseg[0] * dseg[0] + dseg[1] * dseg[1] + dseg[2] * dseg[2]).sqrt();
+        if dlen > 0.15 {
+            let u = [dseg[0] / dlen, dseg[1] / dlen, dseg[2] / dlen];
+            let sep = 0.16f32.min(dlen * 0.35);
+            let nudged = [sa[0] + u[0] * sep, sa[1] + u[1] * sep, sa[2] + u[2] * sep];
+            let d0 = g.point_distance([sa[0], sa[1] + 0.50, sa[2]], 1.2);
+            let d1 = g.point_distance([nudged[0], nudged[1] + 0.50, nudged[2]], 1.2);
+            if d1 > d0 + 0.04
+                && g.capsule_sweep(
+                    sa,
+                    nudged,
+                    Capsule {
+                        radius: 0.22,
+                        height: cap_h,
+                    },
+                )
+                .is_none()
+                && g.capsule_sweep(nudged, sb, cap).is_none()
+            {
+                return None;
+            }
+        }
+    }
+
+    Some([
+        sa[0] + (sb[0] - sa[0]) * t,
+        sa[1] + (sb[1] - sa[1]) * t + 0.5 * cap_h,
+        sa[2] + (sb[2] - sa[2]) * t,
+    ])
+}
+
+fn measure_trajectory_clearance(
+    pts: &[[f32; 3]],
+    sweep_r: f32,
+    world: &TasWorldRef<'_>,
+) -> f32 {
+    let Some(g) = world.geom else {
+        return 1.5;
+    };
+    let guaranteed_floor = (sweep_r - 0.015).max(MIN_ESCAPE_CAPSULE_RADIUS_M);
+    let mut min_d = 2.0f32;
+    for p in pts.iter().skip(1) {
+        let d = g.point_distance([p[0], p[1] + 0.65, p[2]], 2.0);
+        min_d = min_d.min(d);
+    }
+    min_d.max(guaranteed_floor)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::air_field::RespawnPit;
+    use wf_spatial::physx::Geometry;
+
+    fn quad_xz(x0: f32, x1: f32, y: f32, z0: f32, z1: f32) -> [[[f32; 3]; 3]; 2] {
+        [
+            [[x0, y, z0], [x1, y, z0], [x1, y, z1]],
+            [[x0, y, z0], [x1, y, z1], [x0, y, z1]],
+        ]
+    }
+
+    fn wall_xy(x0: f32, x1: f32, y0: f32, y1: f32, z: f32) -> [[[f32; 3]; 3]; 2] {
+        [
+            [[x0, y0, z], [x1, y0, z], [x1, y1, z]],
+            [[x0, y0, z], [x1, y1, z], [x0, y1, z]],
+        ]
+    }
+
+    #[test]
+    fn triggers_when_net_displacement_under_1_2m_over_1_5s_while_moving() {
+        let mut solver = EscapeSolver::new();
+        let mut t = 0.0f64;
+
+        // Idle / non-moving frames (e.g. console interaction) never trigger stall.
+        for _ in 0..40 {
+            t += 0.05;
+            assert!(!solver.observe_progress([0.0, 0.0, 0.0], true, false, 0.05, t));
+        }
+
+        // Moving cleanly (> 1.2 m over 1.5 s) never triggers stall.
+        let mut z = 0.0f32;
+        for _ in 0..35 {
+            t += 0.05;
+            z += 0.25;
+            assert!(!solver.observe_progress([0.0, 0.0, z], true, true, 0.05, t));
+        }
+
+        // Pinned / oscillating < 1.2 m over 1.5 s (including an airborne in-place hop!) triggers stall.
+        solver.reset();
+        let mut triggered = false;
+        for step in 0..32 {
+            t += 0.05;
+            let osc_z = z + ((step as f32 * 0.5).sin() * 0.35);
+            let airborne_hop = step == 15;
+            let y = if airborne_hop { 2.4 } else { 0.0 };
+            if solver.observe_progress([0.0, y, osc_z], !airborne_hop, true, 0.05, t) {
+                triggered = true;
+                break;
+            }
+        }
+        assert!(
+            triggered,
+            "must trigger when net displacement < 1.2 m over 1.5 s while moving"
+        );
+    }
+
+    #[test]
+    fn tile_f0866f6527ca_low_overhang_rejects_all_upward_bullet_jumps_and_steps_clear() {
+        // Tile f0866f6527ca regression:
+        // - Walkable floor at y = 0.0 across x in [-8, 8], z in [-8, 8]
+        // - Solid front wall at z = +0.95 blocking +Z progress
+        // - Solid low overhang slab at y = 1.80 m above player (x in [-4, 4], z in [-1.5, 4.0])
+        // - Open corridor behind (-Z) and sideways (±X)
+        let mut tris = Vec::new();
+        tris.extend_from_slice(&quad_xz(-8.0, 8.0, 0.0, -8.0, 8.0));
+        tris.extend_from_slice(&quad_xz(-4.0, 4.0, 1.80, -1.5, 4.0));
+        tris.extend_from_slice(&wall_xy(-4.0, 4.0, 0.0, 4.0, 0.95));
+        let geom = Geometry::from_tris(tris);
+        let world = TasWorldRef {
+            geom: Some(&geom),
+            clearance: None,
+            nav: None,
+            dynamics: &[],
+            pits: &[],
+        };
+
+        let mut solver = EscapeSolver::new();
+        let mut taboo = TabooMemory::new();
+        let state = AgentState::new_grounded([0.0, 0.0, 0.0]);
+        let phys = TasPhysics::default();
+
+        let sol = solver
+            .solve(
+                &state,
+                [0.0, 0.0, 1.0],
+                [0.0, 0.0, 20.0],
+                Some((4, 5)),
+                MovementProfile::UniversalParkour,
+                &phys,
+                &world,
+                &mut taboo,
+                10.0,
+            )
+            .expect("must find a valid crouched/lateral escape under 1.8 m overhang");
+
+        // Evaluated full 16 azimuths x 4 maneuvers = 64 candidates.
+        assert_eq!(sol.evaluated_count, 64);
+        assert_eq!(sol.candidates.len(), 64);
+
+        // Hard guarantee: NEVER emits BulletJump or VoidSling under the 1.8 m overhang!
+        assert!(
+            !matches!(
+                sol.action,
+                TasAction::BulletJump { .. } | TasAction::VoidSling { .. }
+            ),
+            "must NEVER emit upward BulletJump/VoidSling into 1.8 m overhang, got {:?}",
+            sol.action
+        );
+        // Every single LowBulletJump and HighBulletJump candidate under the 1.8 m slab must be rejected!
+        for c in &sol.candidates {
+            if c.name.contains("BulletJump") || c.name.contains("VoidSling") {
+                assert!(
+                    !c.feasible,
+                    "upward jump candidate {} must be rejected under 1.8 m slab, got {:?}",
+                    c.name,
+                    c
+                );
+            }
+        }
+
+        // Selected escape clears >= 0.35 m capsule margin and steps out from the wall.
+        assert!(
+            sol.min_clearance >= MIN_ESCAPE_CAPSULE_RADIUS_M,
+            "selected escape must have >= 0.35 m clearance, got {}",
+            sol.min_clearance
+        );
+        assert!(
+            sol.landing_pos[2] < -0.5 || sol.landing_pos[0].abs() > 1.0,
+            "selected escape must step back or sideways into open corridor, got {:?}",
+            sol.landing_pos
+        );
+
+        // Stall position + direction + portal_edge recorded in TabooMemory.
+        assert_eq!(taboo.len_active(10.0), 1);
+        assert!(taboo.is_edge_taboo((4, 5), [0.0, 0.0, 0.8], [0.0, 0.0, 1.2], 10.0));
+    }
+
+    #[test]
+    fn doorway_jamb_pin_and_respawn_pit_guard_select_safe_walkable_detour() {
+        // Player pinned at [0.0, 0.0, 0.0] against left doorway jamb (wall x in [-5.0, 0.6], z = 0.32),
+        // open doorway to the right (x > 0.6), AND a RespawnPit directly behind (z in [-4.0, -0.8]).
+        let mut tris = Vec::new();
+        tris.extend_from_slice(&quad_xz(-6.0, 6.0, 0.0, -6.0, 6.0));
+        tris.extend_from_slice(&wall_xy(-5.0, 0.6, 0.0, 4.0, 0.32));
+        let geom = Geometry::from_tris(tris);
+        let pits = [RespawnPit {
+            lo: [-4.0, -2.0, -4.0],
+            hi: [4.0, 2.0, -0.8],
+        }];
+        let world = TasWorldRef {
+            geom: Some(&geom),
+            clearance: None,
+            nav: None,
+            dynamics: &[],
+            pits: &pits,
+        };
+
+        let mut solver = EscapeSolver::new();
+        let mut taboo = TabooMemory::new();
+        let state = AgentState::new_grounded([0.0, 0.0, 0.0]);
+        let phys = TasPhysics::default();
+
+        let sol = solver
+            .solve(
+                &state,
+                [0.0, 0.0, 1.0],
+                [2.5, 0.0, 10.0],
+                None,
+                MovementProfile::UniversalParkour,
+                &phys,
+                &world,
+                &mut taboo,
+                20.0,
+            )
+            .expect("must sidestep right around jamb while avoiding rear RespawnPit");
+
+        assert!(
+            !pits[0].contains(sol.landing_pos),
+            "escape must never land in RespawnPit: {:?}",
+            sol.landing_pos
+        );
+        assert!(
+            sol.landing_pos[0] > 0.8,
+            "escape must detour right (+X) toward open doorway, got {:?}",
+            sol.landing_pos
+        );
+        assert!(sol.min_clearance >= MIN_ESCAPE_CAPSULE_RADIUS_M);
+    }
+
+    #[test]
+    fn operator_profile_evaluates_void_sling_42_and_rejects_it_under_overhang() {
+        let mut tris = Vec::new();
+        tris.extend_from_slice(&quad_xz(-8.0, 8.0, 0.0, -8.0, 8.0));
+        tris.extend_from_slice(&quad_xz(-4.0, 4.0, 1.80, -2.0, 4.0));
+        tris.extend_from_slice(&wall_xy(-4.0, 4.0, 0.0, 4.0, 1.0));
+        let geom = Geometry::from_tris(tris);
+        let world = TasWorldRef {
+            geom: Some(&geom),
+            clearance: None,
+            nav: None,
+            dynamics: &[],
+            pits: &[],
+        };
+        let mut solver = EscapeSolver::new();
+        let mut taboo = TabooMemory::new();
+        let mut state = AgentState::new_grounded([0.0, 0.0, 0.0]);
+        state.sling_energy = 100.0;
+        let sol = solver
+            .solve(
+                &state,
+                [0.0, 0.0, 1.0],
+                [0.0, 0.0, 20.0],
+                None,
+                MovementProfile::OperatorParkour,
+                &TasPhysics::default(),
+                &world,
+                &mut taboo,
+                30.0,
+            )
+            .expect("operator escape under overhang");
+        assert!(
+            sol.candidates.iter().any(|c| c.name.starts_with("VoidSling42")),
+            "OperatorParkour must evaluate 42 deg VoidSling candidates"
+        );
+        assert!(
+            !matches!(sol.action, TasAction::VoidSling { .. } | TasAction::BulletJump { .. }),
+            "VoidSling42 must be rejected under 1.80 m overhang"
+        );
+    }
+}
