@@ -1180,6 +1180,10 @@ pub struct BatchReport {
     pub stop_reasons: Vec<(String, usize)>,
     #[serde(default)]
     pub root_causes: Vec<(String, usize)>,
+    #[serde(default)]
+    pub geometry_runs: usize,
+    #[serde(default)]
+    pub total_wall_clips: usize,
 }
 
 /// Strips float arguments from debug-formatted actions (`"Sprint { dir: [...] }"` -> `"Sprint"`).
@@ -1629,6 +1633,15 @@ pub fn analyze_frames_with_geometry(
 
 /// Fast frames-only replay analyzer (skips loading `world.wfs` so batch over 30 runs takes < 0.5 s).
 pub fn analyze_replay_dir(dir: &Path) -> Result<(ReplayMeta, ReplaySummaryReport), String> {
+    analyze_replay_dir_with_geometry(dir, false)
+}
+
+/// Replay analyzer that optionally loads `WFS3` scenes headlessly to populate `GeometryAuditReport`
+/// and enable `wall_clip` 3D root-cause classification.
+pub fn analyze_replay_dir_with_geometry(
+    dir: &Path,
+    include_geometry: bool,
+) -> Result<(ReplayMeta, ReplaySummaryReport), String> {
     let meta_path = dir.join("meta.json");
     let mut meta: ReplayMeta = fs::read_to_string(&meta_path)
         .ok()
@@ -1642,6 +1655,12 @@ pub fn analyze_replay_dir(dir: &Path) -> Result<(ReplayMeta, ReplaySummaryReport
         recover_unfinalized_meta(&frames, None, &mut meta);
     }
     let mut report = analyze_frames(&frames, &routes);
+    if include_geometry {
+        let geo = crate::geometry_audit::audit_replay_geometry(dir, &frames, &routes, &report.hotspots);
+        if geo.available {
+            report = analyze_frames_with_geometry(&frames, &routes, Some(&geo));
+        }
+    }
     report.incidents_count = load_incidents(dir).len();
     Ok((meta, report))
 }
@@ -1676,6 +1695,8 @@ pub fn aggregate_batch(runs: &[(ReplayMeta, ReplaySummaryReport)]) -> BatchRepor
     let mut spd_sum = 0.0f32;
     let mut total_lost_s = 0.0f32;
     let mut total_attach_gaps = 0usize;
+    let mut geometry_runs = 0usize;
+    let mut total_wall_clips = 0usize;
     let mut stop_map: HashMap<String, usize> = HashMap::new();
     let mut root_cause_map: HashMap<String, usize> = HashMap::new();
 
@@ -1700,6 +1721,12 @@ pub fn aggregate_batch(runs: &[(ReplayMeta, ReplaySummaryReport)]) -> BatchRepor
         spd_sum += rep.avg_speed;
         total_lost_s += rep.stuck_s;
         total_attach_gaps += rep.attach_gaps;
+        if let Some(ref geo) = rep.geometry {
+            if geo.available {
+                geometry_runs += 1;
+                total_wall_clips += geo.total_wall_clips;
+            }
+        }
         *stop_map.entry(meta.stop_reason.clone()).or_default() += 1;
 
         for h in &rep.hotspots {
@@ -1767,6 +1794,8 @@ pub fn aggregate_batch(runs: &[(ReplayMeta, ReplaySummaryReport)]) -> BatchRepor
         worst_sectors,
         stop_reasons,
         root_causes,
+        geometry_runs,
+        total_wall_clips,
     }
 }
 

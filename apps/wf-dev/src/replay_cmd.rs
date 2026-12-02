@@ -234,8 +234,10 @@ fn run_replay_cmd_with_writer(
             }
         }
         "report" => {
-            let target = store.resolve_target(args.get(1).map(String::as_str))?;
-            let (meta, rep) = replay::analyze_replay_dir(&target)?;
+            let no_geo = args[1..].iter().any(|a| a == "--no-geometry");
+            let target_arg = args[1..].iter().find(|a| !a.starts_with("--")).map(String::as_str);
+            let target = store.resolve_target(target_arg)?;
+            let (meta, rep) = replay::analyze_replay_dir_with_geometry(&target, !no_geo)?;
             if json_mode {
                 let _ = writeln!(
                     out,
@@ -282,6 +284,25 @@ fn run_replay_cmd_with_writer(
                 rep.hud_wp_valid_pct
                     .map_or_else(|| "-".into(), |p| format!("{p:.0}%"))
             );
+            if let Some(ref geo) = rep.geometry {
+                if geo.available {
+                    let _ = writeln!(
+                        out,
+                        "  WFS3 ({} worlds, {} rts): wall_clips={} · route_clr(clip={} tight={} min={}) · trail_clr(clip={} tight={} min={}) · dev(avg={} max={})",
+                        geo.worlds_loaded,
+                        geo.routes_audited,
+                        geo.total_wall_clips,
+                        geo.route_clearance.clip_count,
+                        geo.route_clearance.tight_count,
+                        fmt_opt_m(geo.route_clearance.min_clearance_m),
+                        geo.trail_clearance.clip_count,
+                        geo.trail_clearance.tight_count,
+                        fmt_opt_m(geo.trail_clearance.min_clearance_m),
+                        fmt_opt_m(geo.avg_path_deviation_m),
+                        fmt_opt_m(geo.max_path_deviation_m),
+                    );
+                }
+            }
             if !rep.root_causes.is_empty() {
                 let rc: Vec<String> = rep.root_causes.iter().map(|(k, v)| format!("{k}={v}")).collect();
                 let _ = writeln!(out, "  Root causes: {}", rc.join(", "));
@@ -343,8 +364,10 @@ fn run_replay_cmd_with_writer(
             }
         }
         "hotspots" => {
-            let target = store.resolve_target(args.get(1).map(String::as_str))?;
-            let (meta, rep) = replay::analyze_replay_dir(&target)?;
+            let no_geo = args[1..].iter().any(|a| a == "--no-geometry");
+            let target_arg = args[1..].iter().find(|a| !a.starts_with("--")).map(String::as_str);
+            let target = store.resolve_target(target_arg)?;
+            let (meta, rep) = replay::analyze_replay_dir_with_geometry(&target, !no_geo)?;
             if json_mode {
                 let _ = writeln!(
                     out,
@@ -582,12 +605,24 @@ fn run_replay_cmd_with_writer(
             }
         }
         "diff" => {
-            let a_path = store.resolve_target(args.get(1).map(String::as_str))?;
-            let b_path = store.resolve_target(args.get(2).map(String::as_str))?;
-            let (ma, ra) = replay::analyze_replay_dir(&a_path)?;
-            let (mb, rb) = replay::analyze_replay_dir(&b_path)?;
+            let no_geo = args[1..].iter().any(|a| a == "--no-geometry");
+            let pos_args: Vec<&str> = args[1..]
+                .iter()
+                .filter(|a| !a.starts_with("--"))
+                .map(String::as_str)
+                .collect();
+            let a_path = store.resolve_target(pos_args.first().copied())?;
+            let b_path = store.resolve_target(pos_args.get(1).copied())?;
+            let (ma, ra) = replay::analyze_replay_dir_with_geometry(&a_path, !no_geo)?;
+            let (mb, rb) = replay::analyze_replay_dir_with_geometry(&b_path, !no_geo)?;
             let clr_p5_delta = match (ra.clearance_p5, rb.clearance_p5) {
                 (Some(a), Some(b)) => Some(b - a),
+                _ => None,
+            };
+            let clips_a = ra.geometry.as_ref().filter(|g| g.available).map(|g| g.total_wall_clips);
+            let clips_b = rb.geometry.as_ref().filter(|g| g.available).map(|g| g.total_wall_clips);
+            let clips_delta = match (clips_a, clips_b) {
+                (Some(a), Some(b)) => Some(b as i64 - a as i64),
                 _ => None,
             };
             if json_mode {
@@ -603,6 +638,7 @@ fn run_replay_cmd_with_writer(
                             "net_speed": rb.net_speed - ra.net_speed,
                             "airborne_pct": rb.airborne_pct - ra.airborne_pct,
                             "clearance_p5": clr_p5_delta,
+                            "wall_clips": clips_delta,
                             "cam_accel_p95": rb.cam_accel_p95 - ra.cam_accel_p95,
                             "route_rebuilds": rb.route_rebuilds as i64 - ra.route_rebuilds as i64,
                             "incidents_count": rb.incidents_count as i64 - ra.incidents_count as i64,
@@ -635,6 +671,16 @@ fn run_replay_cmd_with_writer(
             let _ = writeln!(out, "{:<18} {:>17.1}s {:>17.1}s {:>+11.1}s", "stuck_s", ra.stuck_s, rb.stuck_s, rb.stuck_s - ra.stuck_s);
             let _ = writeln!(out, "{:<18} {:>17.1}s {:>17.1}s {:>+11.1}s", "slow_s", ra.slow_s, rb.slow_s, rb.slow_s - ra.slow_s);
             let _ = writeln!(out, "{:<18} {:>18} {:>18} {:>+12}", "wall_hits", ra.wall_hits, rb.wall_hits, rb.wall_hits as i64 - ra.wall_hits as i64);
+            if clips_a.is_some() || clips_b.is_some() {
+                let _ = writeln!(
+                    out,
+                    "{:<18} {:>18} {:>18} {:>12}",
+                    "wall_clips",
+                    clips_a.map_or_else(|| "-".into(), |v| v.to_string()),
+                    clips_b.map_or_else(|| "-".into(), |v| v.to_string()),
+                    clips_delta.map_or_else(|| "-".into(), |d| format!("{d:+}"))
+                );
+            }
             let _ = writeln!(out, "{:<18} {:>18} {:>18} {:>+12}", "hotspots", ra.hotspots.len(), rb.hotspots.len(), rb.hotspots.len() as i64 - ra.hotspots.len() as i64);
             if !ra.root_causes.is_empty() || !rb.root_causes.is_empty() {
                 let fmt_rc = |xs: &[(String, usize)]| -> String {
@@ -649,6 +695,7 @@ fn run_replay_cmd_with_writer(
             }
         }
         "batch" => {
+            let include_geo = args[1..].iter().any(|a| a == "--geometry");
             let (last_n, mission, anomaly_only, since_rev) = parse_filters(&args[1..]);
             let entries = filter_entries(
                 store.list(),
@@ -659,7 +706,7 @@ fn run_replay_cmd_with_writer(
             );
             let mut analyzed = Vec::with_capacity(entries.len());
             for e in &entries {
-                if let Ok(pair) = replay::analyze_replay_dir(&e.path) {
+                if let Ok(pair) = replay::analyze_replay_dir_with_geometry(&e.path, include_geo) {
                     analyzed.push(pair);
                 }
             }
@@ -670,14 +717,19 @@ fn run_replay_cmd_with_writer(
             }
             let _ = writeln!(
                 out,
-                "Batch по {} прогонам: completed={} anomalies={} · avg_dur={:.1}s · avg_spd={:.1} m/s · total_lost={:.1}s · attach_gaps={}",
+                "Batch по {} прогонам: completed={} anomalies={} · avg_dur={:.1}s · avg_spd={:.1} m/s · total_lost={:.1}s · attach_gaps={}{}",
                 batch.runs_analyzed,
                 batch.completed,
                 batch.anomalies,
                 batch.avg_duration_s,
                 batch.avg_speed,
                 batch.total_lost_s,
-                batch.total_attach_gaps
+                batch.total_attach_gaps,
+                if batch.geometry_runs > 0 {
+                    format!(" · wfs3_runs={} wall_clips={}", batch.geometry_runs, batch.total_wall_clips)
+                } else {
+                    String::new()
+                }
             );
             let sr: Vec<String> = batch.stop_reasons.iter().map(|(k, v)| format!("{k}={v}")).collect();
             let _ = writeln!(out, "  stop_reasons: {}", sr.join(", "));
@@ -937,6 +989,94 @@ mod tests {
 
         let batch_text = run_str(&store, &["batch"], false);
         assert!(batch_text.contains("root_causes: door_or_barrier=2"));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn replay_report_loads_wfs3_by_default_and_respects_geometry_flags() {
+        use wf_replay::geometry::Geometry;
+        use wf_replay::scene::SceneDump;
+
+        let (dir, store) = temp_store("wfs3_default");
+        let mut w = replay::ReplayWriter::create(&dir, "run_clip", "hepit", "Volt").unwrap();
+        let wall_tris = vec![
+            [[4.8, 0.0, -3.0], [4.8, 3.0, -3.0], [4.8, 3.0, 3.0]],
+            [[4.8, 0.0, -3.0], [4.8, 3.0, 3.0], [4.8, 0.0, 3.0]],
+        ];
+        let mut coll_val = serde_json::to_value(Geometry::from_tris(wall_tris).export_snap()).unwrap();
+        for s in coll_val["shapes"].as_array_mut().unwrap() {
+            s["info"]["flags"] = serde_json::json!(3);
+        }
+        let coll_snap = serde_json::from_value(coll_val).unwrap();
+        let dump = SceneDump {
+            name: "world".into(),
+            sector_id: Some("sec_0_0".into()),
+            incident_kind: None,
+            ts_ms: 1000,
+            player: [0.0, 0.0, 0.0],
+            matrix: [0.0; 16],
+            phase: "move".into(),
+            collision: Some(coll_snap),
+            view: None,
+            visual: None,
+            route_pts: vec![[0.0, 0.0, 0.0], [10.0, 0.0, 0.0]],
+            route_jumps: vec![false, false],
+            stop: Some([10.0, 0.0, 0.0]),
+            trace_samples: Vec::new(),
+            dynamic_obstacles: Vec::new(),
+            interactive_barriers: Vec::new(),
+        };
+        w.write_world(&dump).unwrap();
+        w.push_route(replay::RouteSnapshot {
+            generation: 1,
+            mode: "hud_local_3d".into(),
+            rebuild_reason: "initial".into(),
+            pts: vec![[0.0, 0.0, 0.0], [10.0, 0.0, 0.0]],
+            jumps: vec![false, false],
+            stop: Some([10.0, 0.0, 0.0]),
+            ..Default::default()
+        })
+        .unwrap();
+        for i in 0..35u32 {
+            w.push_frame(replay::DecisionFrame {
+                t_ms: i * 100,
+                ts_ms: 1000 + i as u64 * 100,
+                world_version: 0,
+                route_version: 0,
+                player: [4.2, 0.0, 0.0],
+                speed: 0.2,
+                grounded: true,
+                stuck: true,
+                action: "Sprint".into(),
+                phase: "move".into(),
+                sector_id: "sec_0_0".into(),
+                ..Default::default()
+            })
+            .unwrap();
+        }
+        w.finish("stuck_timeout").unwrap();
+
+        // Default report loads WFS3 and classifies wall_clip.
+        let rep_default = run_str(&store, &["report", "run_clip"], true);
+        let vd: serde_json::Value = serde_json::from_str(&rep_default).unwrap();
+        assert_eq!(vd["report"]["geometry"]["available"], true);
+        assert!(vd["report"]["geometry"]["total_wall_clips"].as_u64().unwrap() >= 1);
+        assert_eq!(vd["report"]["hotspots"][0]["dominant_reason"], "wall_clip");
+
+        // --no-geometry skips WFS3.
+        let rep_nogeo = run_str(&store, &["report", "run_clip", "--no-geometry"], true);
+        let vn: serde_json::Value = serde_json::from_str(&rep_nogeo).unwrap();
+        assert!(vn["report"]["geometry"].is_null());
+
+        // batch skips WFS3 by default, includes it with --geometry.
+        let b_fast: serde_json::Value =
+            serde_json::from_str(&run_str(&store, &["batch"], true)).unwrap();
+        assert_eq!(b_fast["geometry_runs"], 0);
+        let b_geo: serde_json::Value =
+            serde_json::from_str(&run_str(&store, &["batch", "--geometry"], true)).unwrap();
+        assert_eq!(b_geo["geometry_runs"], 1);
+        assert!(b_geo["total_wall_clips"].as_u64().unwrap() >= 1);
 
         let _ = std::fs::remove_dir_all(&dir);
     }

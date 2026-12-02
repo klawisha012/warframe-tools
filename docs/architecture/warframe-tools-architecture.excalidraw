@@ -18931,13 +18931,13 @@
       "updated": 1,
       "link": null,
       "locked": false,
-      "text": "crates/wf_replay/\n├── Cargo.toml                 # deps: wf_spatial, wf_proto, serde\n└── src/\n    ├── lib.rs\n    ├── scene.rs               # Чистый 3D формат WFS3 (без NavSnap)\n    ├── replay.rs              # Формат WFR1, ротация 30+20, sec_X_Z\n    └── async_writer.rs        # [mod] Фоновый SPSC воркер записи",
+      "text": "crates/wf_replay/\n├── Cargo.toml                 # deps: wf_spatial, wf_proto, serde\n└── src/\n    ├── lib.rs\n    ├── scene.rs               # Чистый 3D формат WFS3 (без NavSnap)\n    ├── replay.rs              # Формат WFR1, ротация 30+20, sec_X_Z\n    ├── geometry_audit.rs      # Headless 3D-аудит WFS3 и офлайн-рейкаст\n    ├── root_cause.rs          # 10-классовый 3D-классификатор первопричин\n    └── async_writer.rs        # [mod] Фоновый SPSC воркер записи",
       "fontSize": 13,
       "fontFamily": 3,
       "textAlign": "left",
       "verticalAlign": "top",
       "containerId": null,
-      "originalText": "crates/wf_replay/\n├── Cargo.toml                 # deps: wf_spatial, wf_proto, serde\n└── src/\n    ├── lib.rs\n    ├── scene.rs               # Чистый 3D формат WFS3 (без NavSnap)\n    ├── replay.rs              # Формат WFR1, ротация 30+20, sec_X_Z\n    └── async_writer.rs        # [mod] Фоновый SPSC воркер записи",
+      "originalText": "crates/wf_replay/\n├── Cargo.toml                 # deps: wf_spatial, wf_proto, serde\n└── src/\n    ├── lib.rs\n    ├── scene.rs               # Чистый 3D формат WFS3 (без NavSnap)\n    ├── replay.rs              # Формат WFR1, ротация 30+20, sec_X_Z\n    ├── geometry_audit.rs      # Headless 3D-аудит WFS3 и офлайн-рейкаст\n    ├── root_cause.rs          # 10-классовый 3D-классификатор первопричин\n    └── async_writer.rs        # [mod] Фоновый SPSC воркер записи",
       "lineHeight": 1.35
     },
     {
@@ -20376,13 +20376,13 @@
       "updated": 1,
       "link": null,
       "locked": false,
-      "text": "apps/wf-dev/\n├── Cargo.toml                 # wf_proto, wf_replay (без wf_spatial)\n└── src/\n    └── main.rs                # ping, state, world, route --audit,\n                               # bench, trace, tune, replay list/slice/batch",
+      "text": "apps/wf-dev/\n├── Cargo.toml                 # wf_proto, wf_replay (без wf_spatial)\n└── src/\n    ├── main.rs                # Точка входа CLI и роутер команд\n    ├── live.rs                # ping, state, world, objects, route --audit, trace, bench\n    ├── compare.rs             # runs.jsonl 3D-метрики и compare --best\n    ├── replay_cmd.rs          # replay list/report/hotspots/events/slice/diff/batch\n    └── replay_geo.rs          # replay audit и офлайн replay raycast",
       "fontSize": 13,
       "fontFamily": 3,
       "textAlign": "left",
       "verticalAlign": "top",
       "containerId": null,
-      "originalText": "apps/wf-dev/\n├── Cargo.toml                 # wf_proto, wf_replay (без wf_spatial)\n└── src/\n    └── main.rs                # ping, state, world, route --audit,\n                               # bench, trace, tune, replay list/slice/batch",
+      "originalText": "apps/wf-dev/\n├── Cargo.toml                 # wf_proto, wf_replay (без wf_spatial)\n└── src/\n    ├── main.rs                # Точка входа CLI и роутер команд\n    ├── live.rs                # ping, state, world, objects, route --audit, trace, bench\n    ├── compare.rs             # runs.jsonl 3D-метрики и compare --best\n    ├── replay_cmd.rs          # replay list/report/hotspots/events/slice/diff/batch\n    └── replay_geo.rs          # replay audit и офлайн replay raycast",
       "lineHeight": 1.35
     },
     {
