@@ -29,17 +29,17 @@ pub(crate) fn usage_text() -> String {
            objects [--filter S] [--category C] [--limit N]  Живые объекты/маркеры с координатами и достижимостью\n\
            raycast x0 y0 z0 x1 y1 z1 [--layer collision|view]  Произвольный луч PhysX\n\
            screenshot [--crop full|minimap|center|hud] [--max-w 960] [--quality 75]\n\
-           trace start [--keep] | stop | report | summary | events [--kind K] [--limit N] | samples [--event ID] [--window S] [--limit N] | strip [--event ID]\n\
+           trace start [--keep] | stop | report | summary | events [--kind K] [--limit N] | samples [--event ID] [--window S] [--limit N]\n\
            tune get | set [key=val...] [--rotations N] [--hack-mode auto|cipher|manual] [--bounty-tier 1..5] | reset | list | save <NAME> | load <NAME>\n\
-           ctrl [--walk on|off] [--parkour on|off] [--sprint on|off] [--aim on|off] [--autofire on|off] [--primary on|off] [--secondary on|off] [--melee on|off] [--radar on|off]\n\
-                [--scenario auto|capture|exterminate|off] [--profile NAME] [--rotations N] [--hack-mode auto|cipher|manual] [--bounty-tier 1..5] [--clear-visited]\n\
+           ctrl [--walk on|off] [--aim on|off] [--autofire on|off] [--primary on|off] [--secondary on|off] [--melee on|off]\n\
+                [--scenario auto|capture|exterminate|off] [--profile NAME] [--rotations N] [--hack-mode auto|cipher|manual] [--bounty-tier 1..5]\n\
            input key <K> [--hold MS] | click <nx> <ny> [--right] [--double] | move <nx> <ny> | type <TEXT>\n\
            mission list | save <NAME> <STEP...> | set [--rotations N] [--hack-mode auto|cipher|manual] [--bounty-tier 1..5]\n\
                    launch <NAME> [--wait SEC] [--rotations N] [--hack-mode auto|cipher|manual] [--bounty-tier 1..5] | abort [--timeout SEC] | restart <NAME> [--wait SEC] [--rotations N] [--hack-mode ...] [--bounty-tier ...] | wait [--timeout SEC]\n\
            run --duration SEC [--parkour on|off] [--sprint on|off] [--aim on|off] [--autofire on|off] [--scenario S] [--profile NAME] [--rotations N] [--hack-mode auto|cipher|manual] [--bounty-tier 1..5] [--auto-dump on|off]\n\
            bench <MISSION> [--runs N] [--duration SEC] [--parkour on|off] [--sprint on|off] [--aim on|off] [--autofire on|off] [--profile NAME] [--rotations N] [--hack-mode auto|cipher|manual] [--bounty-tier 1..5]\n\
-           compare [MISSION]                             Сравнение последнего прогона в runs.jsonl с лучшим/предыдущим\n\
-           replay list | report <ID|last> | hotspots <ID|last> | audit <ID|last> | raycast <ID|last> x0 y0 z0 x1 y1 z1 | slice <ID|last> (--t A..B | --hotspot N)\n\
+           compare [MISSION] [--best]                    Сравнение последнего прогона в runs.jsonl с предыдущим или лучшим (--best)\n\
+           replay list | report <ID|last> | hotspots <ID|last> | events <ID|last> | audit <ID|last> | raycast <ID|last> x0 y0 z0 x1 y1 z1 | slice <ID|last> (--t A..B | --hotspot N) [--probes] [--candidates]\n\
            replay diff <A> <B> | batch [--last N] [--mission M] [--anomaly] [--since-rev REV] | pin <ID> | unpin <ID> | open [ID]\n\
            reload [--build] [--regress] [--timeout SEC]  Пересборка, регрессия, перезапуск (--minimized) и ожидание attach\n\
            cancel                                        Экстренная остановка активного run и walk"
@@ -167,22 +167,16 @@ pub(crate) fn run_cmd(port: u16, json_mode: bool, args: &[String]) -> Result<(),
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::live::{apply_tune_kv, build_tune_set_patch};
+    use crate::compare::{append_run_log, build_compare_report, handle_compare_with_path};
+    use crate::live::{
+        build_tune_set_patch, format_objects, format_report, format_state, format_trace_samples,
+        format_world,
+    };
     use crate::replay_cmd::handle_replay_cmd_with_store;
     use std::net::TcpListener;
 
     fn vec_s(items: &[&str]) -> Vec<String> {
         items.iter().map(|s| (*s).to_owned()).collect()
-    }
-
-    #[test]
-    fn tune_kv_updates_fields_and_rejects_unknown_keys() {
-        let mut tp = TuneParams::default();
-        apply_tune_kv(&mut tp, "bj_min=9.5").unwrap();
-        apply_tune_kv(&mut tp, "backtrack_after_ms=1800").unwrap();
-        assert!((tp.bj_min - 9.5).abs() < 1e-5);
-        assert_eq!(tp.backtrack_after_ms, 1800);
-        assert!(apply_tune_kv(&mut tp, "unknown_param=1").is_err());
     }
 
     #[test]
@@ -312,6 +306,9 @@ mod tests {
             "[--map]",
             "Clearance Field",
             "--clear-avoid",
+            "--clear-visited",
+            "--radar",
+            "strip [--event",
             "по навмешу",
         ] {
             assert!(!help.contains(removed), "help must not mention '{removed}'");
@@ -321,10 +318,16 @@ mod tests {
             "world",
             "bench",
             "trace",
+            "compare [MISSION] [--best]",
             "replay list",
             "report <ID|last>",
             "hotspots <ID|last>",
+            "events <ID|last>",
+            "audit <ID|last>",
+            "raycast <ID|last>",
             "slice <ID|last>",
+            "--probes",
+            "--candidates",
             "batch",
         ] {
             assert!(help.contains(kept), "help must document '{kept}'");
@@ -345,7 +348,13 @@ mod tests {
             &["replay", "map"],
             &["replay", "map", "last", "--hotspot", "1"],
             &["replay", "slice", "last", "--map"],
+            &["trace", "strip"],
+            &["trace", "strip", "--event", "1"],
             &["ctrl", "--clear-avoid"],
+            &["ctrl", "--parkour", "on"],
+            &["ctrl", "--sprint", "on"],
+            &["ctrl", "--radar", "on"],
+            &["ctrl", "--clear-visited"],
         ] {
             assert!(
                 run_cmd(0, false, &vec_s(cmd)).is_err(),
@@ -530,5 +539,342 @@ mod tests {
                 .unwrap();
         assert_eq!(legacy_batch.worst_sectors.len(), 1);
         assert_eq!(legacy_batch.worst_sectors[0].sector_id, "sec_0_4");
+    }
+
+    #[test]
+    fn trace_start_sends_keep_query_only_when_flag_is_set() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = std::thread::spawn(move || {
+            let mut seen = Vec::new();
+            for _ in 0..2 {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut buf = [0u8; 2048];
+                let n = stream.read(&mut buf).unwrap();
+                let raw = String::from_utf8_lossy(&buf[..n]).into_owned();
+                seen.push(raw.lines().next().unwrap_or("").to_owned());
+                let body = r#"{"ok":true}"#;
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+                    body.len()
+                );
+                stream.write_all(resp.as_bytes()).unwrap();
+            }
+            seen
+        });
+
+        run_cmd(port, false, &vec_s(&["trace", "start", "--keep"])).unwrap();
+        run_cmd(port, false, &vec_s(&["trace", "start"])).unwrap();
+
+        let seen = server.join().unwrap();
+        assert_eq!(
+            seen,
+            vec![
+                "POST /trace/start?keep=1 HTTP/1.1",
+                "POST /trace/start HTTP/1.1",
+            ]
+        );
+    }
+
+    #[test]
+    fn live_formatters_render_3d_state_world_objects_report_and_samples() {
+        let state = StateResponse {
+            attached: true,
+            error: String::new(),
+            pid: 1234,
+            focused: true,
+            hidden: false,
+            rect: [0, 0, 1920, 1080],
+            player: [1.0, 2.0, 3.0],
+            speed: 16.5,
+            vy: 1.2,
+            grounded: true,
+            cam_forward: Some([0.0, 1.0]),
+            cam_right: Some([1.0, 0.0]),
+            radar_on: false,
+            aim_on: true,
+            autofire_on: true,
+            loadout: LoadoutPolicyDto::default(),
+            scenario: ScenarioInfo {
+                mode: "auto".into(),
+                active: Some("capture".into()),
+                switched_from: None,
+                phase: "chase".into(),
+            },
+            walk: WalkInfo {
+                on: true,
+                sprint: true,
+                parkour: true,
+                action: "BulletJump".into(),
+                status: "ok".into(),
+                backtracking: false,
+                deadend_attempts: 0,
+                stuck_ms: 0,
+                bj_clear: 12.0,
+                roll_clear: 6.0,
+                ceil_ok: true,
+                ceil_above: false,
+                wall_ahead_air: false,
+                close_block: false,
+                aligned: true,
+                aiming: false,
+                stop_dist: 14.3,
+                stop_dy: -2.4,
+                keys: [true, false, false, false, false],
+                bj_reject: String::new(),
+                aim_reject: String::new(),
+                sector_id: "sec_1_2".into(),
+                goal_angle_deg: 5.0,
+                leg_idx: 2,
+                arc_ok: true,
+                cam_vel: 3.2,
+                cam_accel: 24.0,
+            },
+            route: RouteSummary::default(),
+            counters: WalkCounters::default(),
+            counts: WorldCounts::default(),
+            trace_recording: true,
+            trace_events: 4,
+            hud_waypoint: None,
+            mpc_ms: 1.45,
+            eval_branches: 18,
+            topology: "IndoorCorridor".into(),
+            min_clearance: 0.85,
+            flick_state: "settled".into(),
+            active_replay_id: Some("run_2026_01".into()),
+        };
+        let state_txt = format_state(&state);
+        for expected in [
+            "stop_dist=14.3m",
+            "stop_dy=-2.4m",
+            "topology=IndoorCorridor",
+            "mpc_ms=1.45",
+            "eval_branches=18",
+            "min_clearance=0.85m",
+            "flick_state=settled",
+            "active_replay_id=run_2026_01",
+        ] {
+            assert!(state_txt.contains(expected), "state missing '{expected}':\n{state_txt}");
+        }
+
+        let world = WorldSnapshotResponse {
+            player: [1.0, 2.0, 3.0],
+            route_mode: "hud_local_3d".into(),
+            route_gen: 4,
+            dynamic_obstacles: vec![],
+            interactive_barriers: vec![],
+            ballistic: BallisticProfileDto { bj_vh: 18.0, bj_vv: 10.5, gravity: 19.6 },
+            camera: CameraArbiterDto {
+                vel_yaw: 1.25,
+                vel_pitch: -0.45,
+                critical_active: false,
+                handoff_active: true,
+            },
+            respawn_pits: 2,
+        };
+        let world_txt = format_world(&world);
+        assert!(world_txt.contains("Interactive Barriers (0):"), "{world_txt}");
+        assert!(world_txt.contains("yaw=+1.25, pitch=-0.45"), "{world_txt}");
+
+        let objects = ObjectsResponse {
+            total_matched: 1,
+            items: vec![ObjectEntry {
+                kind: "CaptureTarget".into(),
+                distance: 22.5,
+                pos: [10.4, 2.1, -33.7],
+                dy: 0.5,
+                categories: vec!["objective".into()],
+            }],
+        };
+        let obj_txt = format_objects(&objects);
+        assert!(obj_txt.contains("pos=(10.4,2.1,-33.7)"), "{obj_txt}");
+
+        let report = TraceReport {
+            hotspots: vec![Hotspot {
+                pos: [5.0, 1.0, 8.0],
+                lost_s: 3.2,
+                dominant_reason: "close_block".into(),
+                ts_start_ms: 1000,
+                ts_end_ms: 4200,
+                t_start_s: 12.5,
+                t_end_s: 15.7,
+                sector_id: "sec_3_-4".into(),
+                phase: "extract".into(),
+                top_action: "WallSlide".into(),
+                top_reject: "low_ceil".into(),
+            }],
+            ..Default::default()
+        };
+        let rep_txt = format_report(&report);
+        for expected in [
+            "t=12.5..15.7s",
+            "sector=sec_3_-4",
+            "phase=extract",
+            "act=WallSlide",
+            "rej=low_ceil",
+        ] {
+            assert!(rep_txt.contains(expected), "report missing '{expected}':\n{rep_txt}");
+        }
+
+        let samples = TraceSamplesResponse {
+            total_samples: 1,
+            center_ts_ms: Some(1500),
+            items: vec![TraceSample {
+                ts_ms: 1500,
+                t_s: 1.5,
+                player: [1.0, 2.0, 3.0],
+                speed: 9.5,
+                grounded: false,
+                has_route: true,
+                stuck: true,
+                backtracking: false,
+                close_block: false,
+                aiming: false,
+                bj_clear: 8.0,
+                roll_clear: 4.5,
+                stop_dist: 11.2,
+                keys: [true, false, false, false, true],
+                action: "AirRoll".into(),
+                phase: "chase".into(),
+                bj_reject: "none".into(),
+                aim_reject: String::new(),
+                sector_id: "sec_9_-12".into(),
+                goal_angle_deg: -12.0,
+                leg_idx: 3,
+                ceil_ok: true,
+                arc_ok: true,
+                route_mode: "hud_local_3d".into(),
+                route_gen: 7,
+                cam_vel: 4.6,
+                cam_accel: 52.0,
+                dyn_obs_near: 2,
+            }],
+        };
+        let smp_txt = format_trace_samples(&samples);
+        for expected in [
+            "stop_dist=11.2m",
+            "arc_ok=1",
+            "cam_vel=4.6",
+            "cam_accel=52",
+            "dyn_obs_near=2",
+            "stuck=1",
+            "sector=sec_9_-12",
+        ] {
+            assert!(smp_txt.contains(expected), "samples missing '{expected}':\n{smp_txt}");
+        }
+    }
+
+    #[test]
+    fn compare_and_compare_best_handle_mixed_legacy_and_3d_runs() {
+        let log_path = std::env::temp_dir().join(format!(
+            "wf-dev-compare-test-{}-{}.jsonl",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_nanos())
+        ));
+        let _ = std::fs::remove_file(&log_path);
+
+        // 1) Legacy 5-field entry (fastest completed run: 42.0s, missing 3D fields)
+        let legacy = serde_json::json!({
+            "mission": "hepit",
+            "stop_reason": "mission_complete",
+            "duration_s": 42.0,
+            "avg_speed": 15.0,
+            "wall_hits": 4,
+            "backtracks": 1,
+            "route_refreshes": 3
+        });
+        std::fs::write(&log_path, format!("{legacy}\n")).unwrap();
+
+        // 2) Previous 3D completed run (55.0s)
+        let prev_run = RunResponse {
+            stop_reason: "mission_complete".into(),
+            elapsed_s: 55.0,
+            gameplay_s: Some(50.0),
+            replay_id: Some("r_prev".into()),
+            report: TraceReport {
+                duration_s: 55.0,
+                avg_speed: 13.0,
+                net_speed: 14.2,
+                stuck_s: 3.5,
+                counters: WalkCounters { wall_hits: 6, backtracks: 2, route_refreshes: 5, ..Default::default() },
+                time_loss: TimeLossBreakdown { slow_s: 8.0, ..Default::default() },
+                hotspots: vec![Hotspot { dominant_reason: "close_block".into(), lost_s: 3.0, ..Default::default() }],
+                ..Default::default()
+            },
+        };
+        let prev_sum = TraceSummaryResponse {
+            wall_clips_seen: 4,
+            cam_accel_p95: 48.0,
+            cam_accel_max: 72.0,
+            route_rebuilds: 6,
+            hud_waypoint: Some(HudWaypointTelemetry { valid: true, ..Default::default() }),
+            ..Default::default()
+        };
+        append_run_log(&log_path, "hepit", &prev_run, Some(&prev_sum));
+
+        // 3) Current 3D completed run (48.0s)
+        let cur_run = RunResponse {
+            stop_reason: "mission_complete".into(),
+            elapsed_s: 48.0,
+            gameplay_s: Some(44.0),
+            replay_id: Some("r_cur".into()),
+            report: TraceReport {
+                duration_s: 48.0,
+                avg_speed: 14.5,
+                net_speed: 16.0,
+                stuck_s: 1.0,
+                counters: WalkCounters { wall_hits: 2, backtracks: 0, route_refreshes: 3, ..Default::default() },
+                time_loss: TimeLossBreakdown { slow_s: 4.0, ..Default::default() },
+                hotspots: vec![Hotspot { dominant_reason: "stuck".into(), lost_s: 1.0, ..Default::default() }],
+                ..Default::default()
+            },
+        };
+        let cur_sum = TraceSummaryResponse {
+            wall_clips_seen: 1,
+            cam_accel_p95: 36.0,
+            cam_accel_max: 58.0,
+            route_rebuilds: 3,
+            hud_waypoint: Some(HudWaypointTelemetry { valid: true, ..Default::default() }),
+            ..Default::default()
+        };
+        append_run_log(&log_path, "hepit", &cur_run, Some(&cur_sum));
+
+        // Default compare: compares current (48.0s) vs previous completed (55.0s)
+        let (prev_json, prev_txt) = build_compare_report(&log_path, &vec_s(&["hepit"])).unwrap();
+        assert_eq!(prev_json["mode"], "previous");
+        assert!((prev_json["delta"]["duration_s"].as_f64().unwrap() - (-7.0)).abs() < 1e-4);
+        assert!((prev_json["delta"]["net_speed"].as_f64().unwrap() - 1.8).abs() < 1e-3);
+        assert!((prev_json["delta"]["stuck_s"].as_f64().unwrap() - (-2.5)).abs() < 1e-4);
+        assert!((prev_json["delta"]["slow_s"].as_f64().unwrap() - (-4.0)).abs() < 1e-4);
+        assert_eq!(prev_json["delta"]["wall_clips"], -3);
+        assert_eq!(prev_json["delta"]["route_rebuilds"], -3);
+        assert!((prev_json["delta"]["cam_accel_p95"].as_f64().unwrap() - (-12.0)).abs() < 1e-4);
+        assert!((prev_json["delta"]["cam_accel_max"].as_f64().unwrap() - (-14.0)).abs() < 1e-4);
+        assert!(prev_json["delta"]["min_clearance_m"].is_null());
+        assert!(prev_txt.contains("previous"), "{prev_txt}");
+        assert!(prev_txt.contains("causes=stuck vs close_block"), "{prev_txt}");
+
+        // --best compare: compares current (48.0s) vs fastest completed legacy line (42.0s)
+        let (best_json, best_txt) =
+            build_compare_report(&log_path, &vec_s(&["hepit", "--best"])).unwrap();
+        assert_eq!(best_json["mode"], "best");
+        assert!((best_json["baseline"]["duration_s"].as_f64().unwrap() - 42.0).abs() < 1e-4);
+        assert!((best_json["delta"]["duration_s"].as_f64().unwrap() - 6.0).abs() < 1e-4);
+        // Legacy baseline lacks 3D fields -> null in JSON, '-' in text
+        assert!(best_json["baseline"]["net_speed"].is_null());
+        assert!(best_json["delta"]["net_speed"].is_null());
+        assert!(best_json["baseline"]["wall_clips"].is_null());
+        assert!(best_json["delta"]["wall_clips"].is_null());
+        assert!(best_json["baseline"]["top_root_causes"].is_null());
+        assert!(best_txt.contains("best"), "{best_txt}");
+        assert!(best_txt.contains("vs - (Δ=-)"), "{best_txt}");
+
+        // Ensure handle_compare_with_path succeeds in both text and JSON modes
+        handle_compare_with_path(&log_path, &vec_s(&["hepit", "--best"]), false).unwrap();
+        handle_compare_with_path(&log_path, &vec_s(&["hepit", "--best"]), true).unwrap();
+
+        let _ = std::fs::remove_file(&log_path);
     }
 }

@@ -171,108 +171,181 @@ fn send_tune_patch(
     check(http_call(port, "POST", "/tune", Some(&payload), 5))
 }
 
-#[allow(dead_code)]
-pub fn apply_tune_kv(tp: &mut TuneParams, kv: &str) -> Result<(), String> {
-    let (k, v) = kv.split_once('=').ok_or_else(|| format!("ожидалось key=val, получено '{kv}'"))?;
-    let f = || v.parse::<f32>().map_err(|_| format!("число f32 для {k}: '{v}'"));
-    let u = || v.parse::<u64>().map_err(|_| format!("число u64 для {k}: '{v}'"));
-    match k {
-        "lookahead_min" => tp.lookahead_min = f()?,
-        "lookahead_max" => tp.lookahead_max = f()?,
-        "bj_min" => tp.bj_min = f()?,
-        "bj_double" => tp.bj_double = f()?,
-        "bj_roll" => tp.bj_roll = f()?,
-        "roll_min" => tp.roll_min = f()?,
-        "bj_stop" => tp.bj_stop = f()?,
-        "roll_stop" => tp.roll_stop = f()?,
-        "look_up_flat" => tp.look_up_flat = f()?,
-        "look_up_climb" => tp.look_up_climb = f()?,
-        "bj_shoulder" => tp.bj_shoulder = f()?,
-        "ceil_min_clear" => tp.ceil_min_clear = f()?,
-        "backtrack_after_ms" => tp.backtrack_after_ms = u()?,
-        "bj_every_ms" => tp.bj_every_ms = u()?,
-        "roll_every_ms" => tp.roll_every_ms = u()?,
-        "air_roll_after_ms" => tp.air_roll_after_ms = u()?,
-        "double_after_ms" => tp.double_after_ms = u()?,
-        "wall_strafe_gain" => tp.wall_strafe_gain = f()?,
-        "muzzle_clear_m" => tp.muzzle_clear_m = f()?,
-        "route_lock_drift" => tp.route_lock_drift = f()?,
-        "route_lock_off_path" => tp.route_lock_off_path = f()?,
-        "cam_omega" => tp.cam_omega = f()?,
-        "cam_max_vel" => tp.cam_max_vel = f()?,
-        "cam_max_accel" => tp.cam_max_accel = f()?,
-        "cam_px_per_rad" => tp.cam_px_per_rad = f()?,
-        "static_off_corridor_m" => tp.static_off_corridor_m = f()?,
-        "dyn_target_drift_m" => tp.dyn_target_drift_m = f()?,
-        "dyn_replan_ms" => tp.dyn_replan_ms = u()?,
-        "arc_max_dist_m" => tp.arc_max_dist_m = f()?,
-        "air_redirect_delay_ms" => tp.air_redirect_delay_ms = u()?,
-        "door_wait_gap_m" => tp.door_wait_gap_m = f()?,
-        _ => return Err(format!("неизвестный параметр tune: '{k}'")),
-    }
-    Ok(())
-}
-
-pub fn print_report(r: &TraceReport) {
-    println!(
+pub(crate) fn format_report(r: &TraceReport) -> String {
+    let mut lines = Vec::new();
+    lines.push(format!(
         "Отчёт ({:.1} с, {} проб, recording={}): дистанция {:.1} м · ср. {:.1} м/с (макс {:.1}) · земля {:.0}% · без маршрута {:.0}% · застревание {:.1} с · возврат {:.1} с",
         r.duration_s, r.samples, r.recording, r.distance_m, r.avg_speed, r.max_speed,
         r.grounded_pct, r.no_route_pct, r.stuck_s, r.backtrack_s
-    );
+    ));
     if let Some(ref wp) = r.hud_waypoint {
-        println!("{}", format_hud_waypoint(wp));
+        lines.push(format_hud_waypoint(wp));
     }
     let c = &r.counters;
-    println!(
+    lines.push(format!(
         "Паркур: BJ={} · DJ={} · AirRoll={} · Roll={} · AirRedirect={} · Jump={} · Buff={} · Sling={} | Инциденты: wall_hits={} · stuck={} · backtracks={} · route_refreshes={}",
         c.bullet_jumps, c.double_jumps, c.air_rolls, c.ground_rolls, c.air_redirects, c.jumps, c.speed_buffs, c.void_slings,
         c.wall_hits, c.stuck_events, c.backtracks, c.route_refreshes
-    );
+    ));
     let tl = &r.time_loss;
-    println!(
+    lines.push(format!(
         "Чистая скорость: {:.1} м/с (без кнелинга [X] {:.1}с и катсцены {:.1}с)",
         r.net_speed, r.kneel_s, r.cutscene_s
-    );
+    ));
     if !r.sectors.is_empty() {
         let mut slow: Vec<&SectorSpeed> = r.sectors.iter().filter(|t| t.duration_s >= 1.0).collect();
         slow.sort_by(|a, b| a.avg_speed.total_cmp(&b.avg_speed));
         let line: Vec<String> = slow.iter().take(5)
             .map(|t| format!("{}… {:.1}с {:.1}м/с земля {:.0}%", &t.sector_id[..t.sector_id.len().min(8)], t.duration_s, t.avg_speed, t.grounded_pct))
             .collect();
-        println!("Медленные 3D-секторы: {}", line.join(" · "));
+        lines.push(format!("Медленные 3D-секторы: {}", line.join(" · ")));
     }
-    println!(
+    lines.push(format!(
         "Потери времени: slow(<4м/с)={:.1}с · close_block={:.1}с · aiming={:.1}с · backtrack={:.1}с · no_route={:.1}с · refreshes={}",
         tl.slow_s, tl.close_block_s, tl.aiming_s, tl.backtrack_s, tl.no_route_s, tl.route_refreshes
-    );
+    ));
     if !r.phases.is_empty() {
-        println!("Фазы:");
+        lines.push("Фазы:".to_owned());
         for ph in &r.phases {
-            println!(
+            lines.push(format!(
                 "  {:<24} {:5.1}с · {:6.1}м · {:4.1}м/с · wh={} bt={} st={}",
                 ph.phase, ph.duration_s, ph.distance_m, ph.avg_speed, ph.wall_hits, ph.backtracks, ph.stuck_events
-            );
+            ));
         }
     }
     if !r.hotspots.is_empty() {
-        println!("Топ дыр времени:");
+        lines.push("Топ дыр времени:".to_owned());
         for (idx, h) in r.hotspots.iter().enumerate() {
-            println!(
-                "  #{}: -{:.1}с [{}] pos=({:.1},{:.1},{:.1}) ts={}..{}",
-                idx + 1, h.lost_s, h.dominant_reason, h.pos[0], h.pos[1], h.pos[2], h.ts_start_ms, h.ts_end_ms
-            );
+            let sector = if h.sector_id.is_empty() { "-" } else { &h.sector_id };
+            let phase = if h.phase.is_empty() { "-" } else { &h.phase };
+            let act = if h.top_action.is_empty() { "-" } else { &h.top_action };
+            let rej = if h.top_reject.is_empty() { "-" } else { &h.top_reject };
+            lines.push(format!(
+                "  #{}: -{:.1}с [{}] pos=({:.1},{:.1},{:.1}) t={:.1}..{:.1}s sector={} phase={} act={} rej={}",
+                idx + 1, h.lost_s, h.dominant_reason, h.pos[0], h.pos[1], h.pos[2],
+                h.t_start_s, h.t_end_s, sector, phase, act, rej
+            ));
         }
     }
     if !r.events_by_kind.is_empty() {
         let summary: Vec<String> = r.events_by_kind.iter().map(|(k, v)| format!("{k}={v}")).collect();
-        println!("События: {}", summary.join(", "));
+        lines.push(format!("События: {}", summary.join(", ")));
     }
     for e in r.recent_events.iter().take(8) {
-        println!(
+        lines.push(format!(
             "  #{} [{}] pos=({:.1},{:.1},{:.1}) spd={:.1} act={} phase={} frames={} | {}",
             e.id, e.kind, e.player[0], e.player[1], e.player[2], e.speed, e.action, e.phase, e.has_frames, e.detail
-        );
+        ));
     }
+    lines.join("\n")
+}
+
+pub fn print_report(r: &TraceReport) {
+    println!("{}", format_report(r));
+}
+
+pub(crate) fn format_state(s: &StateResponse) -> String {
+    let topo = if s.topology.is_empty() { "-" } else { &s.topology };
+    let flick = if s.flick_state.is_empty() { "-" } else { &s.flick_state };
+    let replay = s.active_replay_id.as_deref().filter(|v| !v.is_empty()).unwrap_or("-");
+    let mut lines = vec![
+        format!(
+            "attached={} focused={} player=({:.1},{:.1},{:.1}) spd={:.1} vy={:.1} ground={} coll={} view={}",
+            s.attached, s.focused, s.player[0], s.player[1], s.player[2], s.speed, s.vy, s.grounded,
+            s.counts.coll_shapes, s.counts.view_shapes
+        ),
+        format!(
+            "scenario: mode={} active={:?} phase='{}' | objs={} enemies={} objectives={} exits={}",
+            s.scenario.mode, s.scenario.active, s.scenario.phase,
+            s.counts.objects, s.counts.enemies, s.counts.objectives, s.counts.exits
+        ),
+        format!(
+            "route: mode={} gen={} reason='{}' clips={} stops={} first={:.1}m total={:.1}m jumps={} unreachable={} label={:?}",
+            s.route.mode, s.route.generation, s.route.rebuild_reason, s.route.wall_clips,
+            s.route.stops, s.route.first_m, s.route.total_m, s.route.jumps,
+            s.route.unreachable, s.route.label
+        ),
+        format!(
+            "walk: on={} parkour={} act='{}' bt={} stuck={}ms stop_dist={:.1}m stop_dy={:+.1}m BJ={:.1}m Roll={:.1}m ceil_ok={} arc_ok={} ceil_above={} wall_air={} aligned={} cam_v={:.1} cam_a={:.0} | sector={} leg={} ang={:+.0}° bj_rej='{}' aim_rej='{}'",
+            s.walk.on, s.walk.parkour, s.walk.action, s.walk.backtracking, s.walk.stuck_ms,
+            s.walk.stop_dist, s.walk.stop_dy,
+            s.walk.bj_clear, s.walk.roll_clear, s.walk.ceil_ok, s.walk.arc_ok, s.walk.ceil_above,
+            s.walk.wall_ahead_air, s.walk.aligned, s.walk.cam_vel, s.walk.cam_accel,
+            s.walk.sector_id, s.walk.leg_idx, s.walk.goal_angle_deg, s.walk.bj_reject, s.walk.aim_reject
+        ),
+        format!(
+            "3d: topology={} mpc_ms={:.2} eval_branches={} min_clearance={:.2}m flick_state={} active_replay_id={}",
+            topo, s.mpc_ms, s.eval_branches, s.min_clearance, flick, replay
+        ),
+    ];
+    if let Some(ref wp) = s.hud_waypoint {
+        lines.push(format_hud_waypoint(wp));
+    }
+    lines.join("\n")
+}
+
+pub(crate) fn format_world(w: &WorldSnapshotResponse) -> String {
+    let mut lines = vec![
+        format!(
+            "Мир: player=({:.1},{:.1},{:.1}) route=[{} gen={}] | Ballistic vh={:.1} vv={:.1} g={:.1} | Cam vel=(yaw={:+.2}, pitch={:+.2}) rad/s crit={} handoff={} | Respawn Pits={}",
+            w.player[0], w.player[1], w.player[2], w.route_mode, w.route_gen,
+            w.ballistic.bj_vh, w.ballistic.bj_vv, w.ballistic.gravity,
+            w.camera.vel_yaw, w.camera.vel_pitch, w.camera.critical_active, w.camera.handoff_active,
+            w.respawn_pits
+        ),
+        format!("Dynamic Obstacles ({}):", w.dynamic_obstacles.len()),
+    ];
+    for o in w.dynamic_obstacles.iter().take(15) {
+        lines.push(format!(
+            "  d={:4.1}m {:14} lo=({:.1},{:.1},{:.1}) hi=({:.1},{:.1},{:.1})",
+            o.dist_m, o.kind, o.lo[0], o.lo[1], o.lo[2], o.hi[0], o.hi[1], o.hi[2]
+        ));
+    }
+    lines.push(format!("Interactive Barriers ({}):", w.interactive_barriers.len()));
+    for b in w.interactive_barriers.iter().take(10) {
+        lines.push(format!(
+            "  d={:4.1}m {:18} pos=({:.1},{:.1},{:.1})",
+            b.dist_m, b.kind, b.pos[0], b.pos[1], b.pos[2]
+        ));
+    }
+    lines.join("\n")
+}
+
+pub(crate) fn format_objects(o: &ObjectsResponse) -> String {
+    let mut lines = vec![format!("Объектов найдено: {} (показано {})", o.total_matched, o.items.len())];
+    for it in &o.items {
+        lines.push(format!(
+            "  d={:5.1}m dy={:+5.1}m pos=({:.1},{:.1},{:.1}) cats={:?} | {}",
+            it.distance, it.dy, it.pos[0], it.pos[1], it.pos[2], it.categories, it.kind
+        ));
+    }
+    lines.join("\n")
+}
+
+pub(crate) fn format_trace_samples(r: &TraceSamplesResponse) -> String {
+    let mut lines = vec![format!(
+        "Сэмплы: {} из {} (center_ts={:?})",
+        r.items.len(),
+        r.total_samples,
+        r.center_ts_ms
+    )];
+    for s in &r.items {
+        let ks: String = ['W', 'A', 'S', 'D', '^']
+            .iter()
+            .zip(s.keys)
+            .map(|(c, on)| if on { *c } else { '.' })
+            .collect();
+        let sector = if s.sector_id.is_empty() { "-" } else { &s.sector_id };
+        lines.push(format!(
+            "  {:5.2}s pos=({:6.1},{:5.1},{:6.1}) spd={:4.1} g={} stuck={} cb={} aim={} arc_ok={} stop_dist={:4.1}m bj={:4.1} rl={:4.1} ang={:+4.0}° cam_vel={:.1} cam_accel={:.0} dyn_obs_near={} leg={} [{ks}] {} | bj={} aim={} sector={} | {}",
+            s.t_s, s.player[0], s.player[1], s.player[2], s.speed,
+            s.grounded as u8, s.stuck as u8, s.close_block as u8, s.aiming as u8, s.arc_ok as u8,
+            s.stop_dist, s.bj_clear, s.roll_clear, s.goal_angle_deg,
+            s.cam_vel, s.cam_accel, s.dyn_obs_near, s.leg_idx,
+            s.action, s.bj_reject, s.aim_reject, sector, s.phase
+        ));
+    }
+    lines.join("\n")
 }
 
 pub fn handle_live_cmd(port: u16, json_mode: bool, args: &[String]) -> Result<(), String> {
@@ -287,32 +360,7 @@ pub fn handle_live_cmd(port: u16, json_mode: bool, args: &[String]) -> Result<()
             let body = check(http_call(port, "GET", "/state", None, 5))?;
             if json_mode { println!("{body}"); return Ok(()); }
             let s: StateResponse = serde_json::from_str(&body).map_err(|e| e.to_string())?;
-            println!(
-                "attached={} focused={} player=({:.1},{:.1},{:.1}) spd={:.1} vy={:.1} ground={} coll={} view={}",
-                s.attached, s.focused, s.player[0], s.player[1], s.player[2], s.speed, s.vy, s.grounded,
-                s.counts.coll_shapes, s.counts.view_shapes
-            );
-            println!(
-                "scenario: mode={} active={:?} phase='{}' | objs={} enemies={} objectives={} exits={}",
-                s.scenario.mode, s.scenario.active, s.scenario.phase,
-                s.counts.objects, s.counts.enemies, s.counts.objectives, s.counts.exits
-            );
-            println!(
-                "route: mode={} gen={} reason='{}' clips={} stops={} first={:.1}m total={:.1}m jumps={} unreachable={} label={:?}",
-                s.route.mode, s.route.generation, s.route.rebuild_reason, s.route.wall_clips,
-                s.route.stops, s.route.first_m, s.route.total_m, s.route.jumps,
-                s.route.unreachable, s.route.label
-            );
-            println!(
-                "walk: on={} parkour={} act='{}' bt={} stuck={}ms BJ={:.1}m Roll={:.1}m ceil_ok={} arc_ok={} ceil_above={} wall_air={} aligned={} cam_v={:.1} cam_a={:.0} | sector={} leg={} ang={:+.0}° bj_rej='{}' aim_rej='{}'",
-                s.walk.on, s.walk.parkour, s.walk.action, s.walk.backtracking, s.walk.stuck_ms,
-                s.walk.bj_clear, s.walk.roll_clear, s.walk.ceil_ok, s.walk.arc_ok, s.walk.ceil_above,
-                s.walk.wall_ahead_air, s.walk.aligned, s.walk.cam_vel, s.walk.cam_accel,
-                s.walk.sector_id, s.walk.leg_idx, s.walk.goal_angle_deg, s.walk.bj_reject, s.walk.aim_reject
-            );
-            if let Some(ref wp) = s.hud_waypoint {
-                println!("{}", format_hud_waypoint(wp));
-            }
+            println!("{}", format_state(&s));
         }
         "route" => {
             let audit = args.iter().any(|a| a == "--audit");
@@ -349,26 +397,7 @@ pub fn handle_live_cmd(port: u16, json_mode: bool, args: &[String]) -> Result<()
             let body = check(http_call(port, "GET", "/world", None, 5))?;
             if json_mode { println!("{body}"); return Ok(()); }
             let w: WorldSnapshotResponse = serde_json::from_str(&body).map_err(|e| e.to_string())?;
-            println!(
-                "Мир: player=({:.1},{:.1},{:.1}) route=[{} gen={}] | Ballistic vh={:.1} vv={:.1} g={:.1} | Cam vel=({:+.2},{:+.2}) crit={} handoff={} | Respawn Pits={}",
-                w.player[0], w.player[1], w.player[2], w.route_mode, w.route_gen,
-                w.ballistic.bj_vh, w.ballistic.bj_vv, w.ballistic.gravity,
-                w.camera.vel_yaw, w.camera.vel_pitch, w.camera.critical_active, w.camera.handoff_active,
-                w.respawn_pits
-            );
-            println!("Dynamic Obstacles ({}):", w.dynamic_obstacles.len());
-            for o in w.dynamic_obstacles.iter().take(15) {
-                println!(
-                    "  d={:4.1}m {:14} lo=({:.1},{:.1},{:.1}) hi=({:.1},{:.1},{:.1})",
-                    o.dist_m, o.kind, o.lo[0], o.lo[1], o.lo[2], o.hi[0], o.hi[1], o.hi[2]
-                );
-            }
-            if !w.interactive_barriers.is_empty() {
-                println!("Interactive Barriers ({}):", w.interactive_barriers.len());
-                for b in w.interactive_barriers.iter().take(10) {
-                    println!("  d={:4.1}m {:18} pos=({:.1},{:.1},{:.1})", b.dist_m, b.kind, b.pos[0], b.pos[1], b.pos[2]);
-                }
-            }
+            println!("{}", format_world(&w));
         }
         "objects" => {
             let (mut filter, mut category, mut limit) = (String::new(), String::new(), 25usize);
@@ -385,13 +414,7 @@ pub fn handle_live_cmd(port: u16, json_mode: bool, args: &[String]) -> Result<()
             let body = check(http_call(port, "GET", &path, None, 10))?;
             if json_mode { println!("{body}"); return Ok(()); }
             let o: ObjectsResponse = serde_json::from_str(&body).map_err(|e| e.to_string())?;
-            println!("Объектов найдено: {} (показано {})", o.total_matched, o.items.len());
-            for it in o.items {
-                println!(
-                    "  d={:5.1}m dy={:+5.1}m cats={:?} | {}",
-                    it.distance, it.dy, it.categories, it.kind
-                );
-            }
+            println!("{}", format_objects(&o));
         }
         "raycast" => {
             if args.len() < 7 { return Err("usage: wf-dev raycast x0 y0 z0 x1 y1 z1 [--layer collision|view]".into()); }
@@ -428,7 +451,8 @@ pub fn handle_live_cmd(port: u16, json_mode: bool, args: &[String]) -> Result<()
             match sub {
                 "start" => {
                     let keep = args.iter().any(|a| a == "--keep");
-                    let body = check(http_call(port, "POST", if keep { "/trace/start?clear=0" } else { "/trace/start?clear=1" }, None, 5))?;
+                    let path = if keep { "/trace/start?keep=1" } else { "/trace/start" };
+                    let body = check(http_call(port, "POST", path, None, 5))?;
                     println!("{body}");
                 }
                 "stop" => {
@@ -509,29 +533,7 @@ pub fn handle_live_cmd(port: u16, json_mode: bool, args: &[String]) -> Result<()
                     let body = check(http_call(port, "GET", &path, None, 5))?;
                     if json_mode { println!("{body}"); return Ok(()); }
                     let r: TraceSamplesResponse = serde_json::from_str(&body).map_err(|e| e.to_string())?;
-                    println!("Сэмплы: {} из {} (center_ts={:?})", r.items.len(), r.total_samples, r.center_ts_ms);
-                    for s in r.items {
-                        let ks: String = ['W','A','S','D','^'].iter().zip(s.keys).map(|(c, on)| if on { *c } else { '.' }).collect();
-                        println!(
-                            "  {:5.2}s pos=({:6.1},{:5.1},{:6.1}) spd={:4.1} g={} cb={} aim={} bj={:4.1} rl={:4.1} ang={:+4.0}° leg={} [{ks}] {} | bj={} aim={} sector={} | {}",
-                            s.t_s, s.player[0], s.player[1], s.player[2], s.speed,
-                            s.grounded as u8, s.close_block as u8, s.aiming as u8, s.bj_clear, s.roll_clear,
-                            s.goal_angle_deg, s.leg_idx, s.action, s.bj_reject, s.aim_reject,
-                            &s.sector_id[..s.sector_id.len().min(8)], s.phase
-                        );
-                    }
-                }
-                "strip" => {
-                    let mut eid: Option<u64> = None;
-                    let mut i = 2;
-                    while i < args.len() {
-                        if args[i] == "--event" && i + 1 < args.len() { eid = args[i + 1].parse().ok(); i += 2; } else { i += 1; }
-                    }
-                    let path = match eid { Some(id) => format!("/trace/strip?event_id={id}"), None => "/trace/strip".into() };
-                    let body = check(http_call(port, "POST", &path, None, 10))?;
-                    if json_mode { println!("{body}"); return Ok(()); }
-                    let r: StripResponse = serde_json::from_str(&body).map_err(|e| e.to_string())?;
-                    println!("{} (event #{} [{}], {} кадра, {}x{}, {} КБ)", r.path, r.event_id, r.kind, r.frames, r.width, r.height, r.bytes / 1024);
+                    println!("{}", format_trace_samples(&r));
                 }
                 _ => return Err(format!("неизвестная подкоманда trace: {sub}")),
             }
@@ -591,17 +593,13 @@ pub fn handle_live_cmd(port: u16, json_mode: bool, args: &[String]) -> Result<()
             while i < rest.len() {
                 match rest[i].as_str() {
                     "--walk" if i + 1 < rest.len() => { req.walk = Some(parse_bool(&rest[i + 1])?); i += 2; }
-                    "--parkour" if i + 1 < rest.len() => { req.parkour = Some(parse_bool(&rest[i + 1])?); i += 2; }
-                    "--sprint" if i + 1 < rest.len() => { req.sprint = Some(parse_bool(&rest[i + 1])?); i += 2; }
                     "--aim" if i + 1 < rest.len() => { req.aim = Some(parse_bool(&rest[i + 1])?); i += 2; }
                     "--autofire" if i + 1 < rest.len() => { req.autofire = Some(parse_bool(&rest[i + 1])?); i += 2; }
                     "--primary" if i + 1 < rest.len() => { req.allow_primary = Some(parse_bool(&rest[i + 1])?); i += 2; }
                     "--secondary" if i + 1 < rest.len() => { req.allow_secondary = Some(parse_bool(&rest[i + 1])?); i += 2; }
                     "--melee" if i + 1 < rest.len() => { req.allow_melee = Some(parse_bool(&rest[i + 1])?); i += 2; }
-                    "--radar" if i + 1 < rest.len() => { req.radar = Some(parse_bool(&rest[i + 1])?); i += 2; }
                     "--scenario" if i + 1 < rest.len() => { req.scenario = Some(rest[i + 1].clone()); i += 2; }
                     "--profile" if i + 1 < rest.len() => { req.profile = Some(rest[i + 1].clone()); i += 2; }
-                    "--clear-visited" => { req.clear_visited = Some(true); i += 1; }
                     other => return Err(format!("неизвестный флаг ctrl: {other}")),
                 }
             }
@@ -613,10 +611,10 @@ pub fn handle_live_cmd(port: u16, json_mode: bool, args: &[String]) -> Result<()
             if json_mode { println!("{body}"); return Ok(()); }
             let s: StateResponse = serde_json::from_str(&body).map_err(|e| e.to_string())?;
             println!(
-                "OK: walk={} parkour={} sprint={} aim={} autofire={} loadout=[P:{} S:{} M:{}] radar={} scenario={}",
-                s.walk.on, s.walk.parkour, s.walk.sprint, s.aim_on, s.autofire_on,
+                "OK: walk={} aim={} autofire={} loadout=[P:{} S:{} M:{}] scenario={}",
+                s.walk.on, s.aim_on, s.autofire_on,
                 s.loadout.primary, s.loadout.secondary, s.loadout.melee,
-                s.radar_on, s.scenario.mode
+                s.scenario.mode
             );
         }
         "run" => {
@@ -844,7 +842,7 @@ pub fn handle_live_cmd(port: u16, json_mode: bool, args: &[String]) -> Result<()
                 }
                 std::thread::sleep(Duration::from_millis(250));
             }
-            return Err(format!("оверлей не поднялся после reload за {timeout} с"));
+            return Err(format!("warframe-tas не поднялся после reload за {timeout} с"));
         }
         "bench" => {
             let (dir_flags, rest) = extract_director_flags(&args[1..])?;
@@ -920,27 +918,32 @@ pub fn handle_live_cmd(port: u16, json_mode: bool, args: &[String]) -> Result<()
                 let timeout = (req.duration_s.ceil() as u64).saturating_add(15);
                 let body = check(http_call(port, "POST", "/run", Some(&payload), timeout))?;
                 let res: RunResponse = serde_json::from_str(&body).map_err(|e| e.to_string())?;
-                append_run_log(&runs_log_file(), &name, &res);
+                let summary = http_call(port, "GET", "/trace/summary", None, 5)
+                    .ok()
+                    .and_then(|(code, sbody)| {
+                        (code == 200)
+                            .then(|| serde_json::from_str::<TraceSummaryResponse>(&sbody).ok())
+                            .flatten()
+                    });
+                append_run_log(&runs_log_file(), &name, &res, summary.as_ref());
                 if !json_mode {
                     println!("=== Bench {name} #{r_idx}/{runs}: {} ({:.1}с, {:.1}м, {:.1}м/с, wh={}, bt={}) ===",
                         res.stop_reason, run_elapsed(&res), res.report.distance_m, res.report.avg_speed,
                         res.report.counters.wall_hits, res.report.counters.backtracks);
                     if let Some(s) = res.gameplay_s { println!("Управление → эвакуация: {s:.2} с"); }
                     print_report(&res.report);
-                    if let Ok((200, sbody)) = http_call(port, "GET", "/trace/summary", None, 5) {
-                        if let Ok(sum) = serde_json::from_str::<TraceSummaryResponse>(&sbody) {
-                            let b = sum.speed_buckets_s;
-                            if b.iter().sum::<f32>() > 0.1 {
-                                println!("  speed_s: <4={:.1}s | 4..9={:.1}s | 9..15={:.1}s | 15..22={:.1}s | >=22={:.1}s", b[0], b[1], b[2], b[3], b[4]);
-                            }
-                            if !sum.slow_breakdown.is_empty() {
-                                let sb = sum.slow_breakdown.iter().take(6).map(|(k, sec)| format!("{k}={sec:.1}s")).collect::<Vec<_>>().join(", ");
-                                println!("  slow_breakdown: {sb}");
-                            }
-                            if !sum.bj_rejects.is_empty() {
-                                let br = sum.bj_rejects.iter().take(5).map(|(k, cnt)| format!("{k}={cnt}")).collect::<Vec<_>>().join(", ");
-                                println!("  bj_reject: {br}");
-                            }
+                    if let Some(sum) = summary {
+                        let b = sum.speed_buckets_s;
+                        if b.iter().sum::<f32>() > 0.1 {
+                            println!("  speed_s: <4={:.1}s | 4..9={:.1}s | 9..15={:.1}s | 15..22={:.1}s | >=22={:.1}s", b[0], b[1], b[2], b[3], b[4]);
+                        }
+                        if !sum.slow_breakdown.is_empty() {
+                            let sb = sum.slow_breakdown.iter().take(6).map(|(k, sec)| format!("{k}={sec:.1}s")).collect::<Vec<_>>().join(", ");
+                            println!("  slow_breakdown: {sb}");
+                        }
+                        if !sum.bj_rejects.is_empty() {
+                            let br = sum.bj_rejects.iter().take(5).map(|(k, cnt)| format!("{k}={cnt}")).collect::<Vec<_>>().join(", ");
+                            println!("  bj_reject: {br}");
                         }
                     }
                 }
