@@ -247,6 +247,32 @@ fn wide_doorway_and_hallway_center_route_away_from_walls() {
 }
 
 #[test]
+fn wide_low_ceiling_hallway_still_centers_route_laterally() {
+    // Wide hallway (z in [-3.0, 3.0]) with a low 2.1 m ceiling: low ceiling (<= 2.25 m)
+    // must NOT mask lateral wall distance in A* centering.
+    let mut b = LandscapeGeometryBuilder::new();
+    b.add_static_box([-2.0, -0.5, -3.5], [20.0, 0.0, 3.5]);
+    b.add_static_box([-2.0, 0.0, -3.5], [20.0, 2.5, -3.0]);
+    b.add_static_box([-2.0, 0.0, 3.0], [20.0, 2.5, 3.5]);
+    b.add_static_box([-2.0, 2.1, -3.5], [20.0, 2.5, 3.5]);
+    let geom = b.build();
+
+    let cfg = Local3DConfig::default();
+    let path = plan_local_3d(&geom, [1.0, 0.0, 2.40], [16.0, 0.0, 2.40], &[], &[], &cfg)
+        .expect("must route down low-ceiling wide hallway");
+    assert!(path.reached_goal, "low-ceiling hallway must reach goal, pts={:?}", path.pts);
+    let mid_z = z_at_x(&path.pts, 8.5).expect("hallway path must cross midpoint x=8.5");
+    assert!(
+        mid_z < 3.0 - WALL_CENTER_PENALTY_RADIUS_M,
+        "low-ceiling (2.1 m) hallway must still pull > {:.2} m away from z=3.0 wall, got mid_z={mid_z:.2}, pts={:?}",
+        WALL_CENTER_PENALTY_RADIUS_M,
+        path.pts
+    );
+    let clips = audit_corridor_clips(&geom, &path.pts, &path.jumps);
+    assert!(clips.is_empty(), "low-ceiling hallway walking clips: {:?}", clips);
+}
+
+#[test]
 fn smooth_walking_runs_does_not_cut_corners_below_smooth_clearance_min() {
     let mut b = LandscapeGeometryBuilder::new();
     // 4.5 m wide L-shaped corridor with sharp 90-degree inner corner at (x=5.2, z=4.5).

@@ -10,7 +10,7 @@ use crate::abilities::{
     clear_los_range_m, should_cancel_gauss_rush, step_archwing_6dof, step_kdrive_turn,
     AbilityBuildParams,
 };
-use crate::air_field::AirField;
+use crate::air_field::{AirField, NavigationCorridor};
 use crate::physics::{norm2, norm3, StepResult, TasPhysics, TasWorldRef};
 use crate::state::{AgentState, MoveMode, MovementProfile, TasAction};
 
@@ -214,27 +214,72 @@ fn interact_penalty(
 
 /// Maximum chest-ray lookahead (m) for suppressing high-speed impulses before a closed `DoorLeaf`.
 const CLOSED_DOOR_GUARD_DIST_M: f32 = 3.0;
+/// Lateral and vertical padding (m) around `DoorLeaf` AABBs so sloped/off-center doorways are caught.
+const CLOSED_DOOR_AABB_PAD_M: f32 = 0.20;
 
 /// True when a closed `DoorLeaf` (`hi.y - lo.y >= 1.2`) blocks a `<= 3.0 m` chest-height ray
-/// along the corridor descent direction (ADR-0021).
-fn closed_door_ahead(pos: [f32; 3], air_field: &AirField, world: &TasWorldRef<'_>) -> bool {
-    let desc = air_field.descent_dir_los(pos, world.geom);
-    let len_xz = desc[0].hypot(desc[2]);
-    if len_xz <= 1e-4 {
+/// along the 3D corridor descent direction (ADR-0021).
+fn closed_door_ahead(
+    pos: [f32; 3],
+    corridor: &NavigationCorridor,
+    world: &TasWorldRef<'_>,
+) -> bool {
+    let desc = corridor.descent_dir_los(pos, world.geom);
+    let len3 = (desc[0] * desc[0] + desc[1] * desc[1] + desc[2] * desc[2]).sqrt();
+    if len3 <= 1e-4 {
         return false;
     }
-    let dir_xz = [desc[0] / len_xz, desc[2] / len_xz];
+    let dir = [desc[0] / len3, desc[1] / len3, desc[2] / len3];
     let ray_a = [pos[0], pos[1] + 1.15, pos[2]];
     let ray_b = [
-        pos[0] + dir_xz[0] * CLOSED_DOOR_GUARD_DIST_M,
-        pos[1] + 1.15,
-        pos[2] + dir_xz[1] * CLOSED_DOOR_GUARD_DIST_M,
+        ray_a[0] + dir[0] * CLOSED_DOOR_GUARD_DIST_M,
+        ray_a[1] + dir[1] * CLOSED_DOOR_GUARD_DIST_M,
+        ray_a[2] + dir[2] * CLOSED_DOOR_GUARD_DIST_M,
     ];
     world.dynamics.iter().any(|d| {
-        d.kind == wf_spatial::physx::DynamicObstacleKind::DoorLeaf
-            && (d.hi[1] - d.lo[1]) >= 1.2
-            && crate::air_field::seg_aabb_hit(ray_a, ray_b, d.lo, d.hi).is_some()
+        if d.kind != wf_spatial::physx::DynamicObstacleKind::DoorLeaf
+            || (d.hi[1] - d.lo[1]) < 1.2
+        {
+            return false;
+        }
+        let lo = [
+            d.lo[0] - CLOSED_DOOR_AABB_PAD_M,
+            d.lo[1] - CLOSED_DOOR_AABB_PAD_M,
+            d.lo[2] - CLOSED_DOOR_AABB_PAD_M,
+        ];
+        let hi = [
+            d.hi[0] + CLOSED_DOOR_AABB_PAD_M,
+            d.hi[1] + CLOSED_DOOR_AABB_PAD_M,
+            d.hi[2] + CLOSED_DOOR_AABB_PAD_M,
+        ];
+        crate::air_field::seg_aabb_hit(ray_a, ray_b, lo, hi).is_some()
     })
+}
+
+/// Suppresses high-speed impulse maneuvers (`BulletJump`/`Roll`/`Slide`) when a closed `DoorLeaf`
+/// sits `< 3.0 m` ahead along the corridor, keeping grounded `Sprint` available to trigger opening.
+fn filter_closed_door_cands(
+    st: &AgentState,
+    corridor: &NavigationCorridor,
+    world: &TasWorldRef<'_>,
+    cands: &mut Vec<TasAction>,
+) {
+    if closed_door_ahead(st.pos, corridor, world) {
+        cands.retain(|act| {
+            !matches!(
+                act,
+                TasAction::BulletJump { .. }
+                    | TasAction::GroundRoll { .. }
+                    | TasAction::AirRoll { .. }
+                    | TasAction::GlideRoll { .. }
+                    | TasAction::Slide { .. }
+            )
+        });
+        if cands.is_empty() && st.grounded {
+            let d = corridor.descent_dir_los(st.pos, world.geom);
+            cands.push(TasAction::Sprint { dir: norm2([d[0], d[2]]) });
+        }
+    }
 }
 
 /// Detects whether Gauss `MachRush` is within the `0.25 s` / `7 m` pre-turn cancel window
@@ -474,22 +519,7 @@ pub fn plan_mpc(
             });
         }
     }
-    if closed_door_ahead(root_state.pos, air_field, world) {
-        cands.retain(|act| {
-            !matches!(
-                act,
-                TasAction::BulletJump { .. }
-                    | TasAction::GroundRoll { .. }
-                    | TasAction::AirRoll { .. }
-                    | TasAction::GlideRoll { .. }
-                    | TasAction::Slide { .. }
-            )
-        });
-        if cands.is_empty() && root_state.grounded {
-            let d = air_field.descent_dir_los(root_state.pos, world.geom);
-            cands.push(TasAction::Sprint { dir: norm2([d[0], d[2]]) });
-        }
-    }
+    filter_closed_door_cands(&root_state, air_field, world, &mut cands);
     for &act in &cands {
         eval_branches += 1;
         let mut act_dt = action_dt(act, cfg);
@@ -614,6 +644,7 @@ pub fn plan_mpc(
                 false,
                 &mut cands,
             );
+            filter_closed_door_cands(&node.state, air_field, world, &mut cands);
             for &act in &cands {
                 eval_branches += 1;
                 let mut act_dt = action_dt(act, cfg);

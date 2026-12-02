@@ -651,6 +651,8 @@ pub fn current_or_last_replay_id() -> Option<String> {
 pub static TRACE_SAMPLES: Mutex<Vec<TraceSample>> = Mutex::new(Vec::new());
 pub static TRACE_RECORDING: AtomicBool = AtomicBool::new(false);
 const MAX_TRACE_SAMPLES: usize = 36_000;
+/// Minimum plan clearance (m) below which telemetry flags `close_block`.
+const CLOSE_BLOCK_CLEARANCE_M: f32 = 0.45;
 
 /// Latest planner directive consumed lock-free by the 250 Hz `TasInputArbiter` thread.
 #[derive(Clone, Debug, Default)]
@@ -1007,7 +1009,7 @@ pub fn build_replay_records(
         dynamic_obstacles_delta: false,
         stuck: speed < 0.5 && !is_kneel,
         backtracking: false,
-        close_block: plan.min_clearance < 0.45,
+        close_block: plan.min_clearance < CLOSE_BLOCK_CLEARANCE_M,
         aiming: arbiter.camera_owner == CameraOwner::CombatFreeFrame,
         ceil_ok: true,
         arc_ok: plan.min_clearance > 0.05,
@@ -2867,7 +2869,7 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
                     has_route: !plan.trajectory.is_empty(),
                     stuck: cur_speed < 0.5 && !phase.contains("[X]"),
                     backtracking: false,
-                    close_block: plan.min_clearance < 0.45,
+                    close_block: plan.min_clearance < CLOSE_BLOCK_CLEARANCE_M,
                     aiming: arb.camera_owner == CameraOwner::CombatFreeFrame,
                     bj_clear: plan.min_clearance,
                     roll_clear: plan.min_clearance,

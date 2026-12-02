@@ -349,6 +349,27 @@ fn corridor_rebuild_reason_initial_no_geom_and_zero_extra_rebuilds_over_30m() {
     );
     assert_eq!(no_geom_planner.last_rebuild_reason(), "no_geom");
 
+    // 1b. Transitioning from `NoGeom` to `Some(geom)` for the same target must record `initial`, not `target_shifted`.
+    let mut geom_b = LandscapeGeometryBuilder::new();
+    geom_b.add_static_box([-2.0, -0.5, -3.5], [50.0, 0.0, 3.5]);
+    let transition_geom = geom_b.build();
+    let transition_world = TasWorldRef {
+        geom: Some(&transition_geom),
+        dynamics: &[],
+        pits: &[],
+    };
+    let _ = no_geom_planner.plan_step_dt(
+        &AgentState::new_grounded([0.0, 0.0, 0.0]),
+        [30.0, 0.0, 0.0],
+        0.05,
+        &transition_world,
+    );
+    assert_eq!(
+        no_geom_planner.last_rebuild_reason(),
+        "initial",
+        "first 3D corridor build after NoGeom must record `initial`, not `target_shifted`"
+    );
+
     // 2. Clean 48 m indoor corridor: traveling > 30 m along the valid corridor yields 0 extra rebuilds.
     let mut b = LandscapeGeometryBuilder::new();
     b.add_static_box([-2.0, -0.5, -3.5], [50.0, 0.0, 3.5]);
@@ -462,6 +483,33 @@ fn corridor_rebuilds_strictly_on_four_adr0021_events_with_exact_reasons() {
     let _ = partial_planner.plan_step_dt(&AgentState::new_grounded([near_x, 0.0, 0.0]), far_goal, 0.05, &world);
     assert_eq!(partial_planner.air_field_gen(), g_part + 1);
     assert_eq!(partial_planner.last_rebuild_reason(), "near_partial_end");
+
+    // 3b. Flight3D near a partial end must not hammer plan_local_3d every tick when stationary / within 4 m.
+    let mut sealed_b = LandscapeGeometryBuilder::new();
+    sealed_b.add_static_box([-2.0, -0.5, -6.0], [20.0, 0.0, 6.0]);
+    sealed_b.add_static_box([7.5, 0.0, -6.0], [8.5, 8.0, 6.0]);
+    let sealed_geom = sealed_b.build();
+    let sealed_world = TasWorldRef {
+        geom: Some(&sealed_geom),
+        dynamics: &[],
+        pits: &[],
+    };
+    let mut fly_planner = TasPlanner::new(MovementProfile::Flight3D, TasPhysics::default());
+    let mut fly_st = AgentState::new_grounded([4.0, 1.5, 0.0]);
+    fly_st.grounded = false;
+    fly_st.mode = MoveMode::Flight3D;
+    let _ = fly_planner.plan_step_dt(&fly_st, [15.0, 1.5, 0.0], 0.05, &sealed_world);
+    assert!(fly_planner.last_local_3d_path().is_some_and(|p| p.partial));
+    let g_fly = fly_planner.air_field_gen();
+    for step in 1..=4 {
+        fly_st.pos[0] = 4.0 + step as f32 * 0.25;
+        let _ = fly_planner.plan_step_dt(&fly_st, [15.0, 1.5, 0.0], 0.05, &sealed_world);
+    }
+    assert_eq!(
+        fly_planner.air_field_gen(),
+        g_fly,
+        "Flight3D within 4 m of last_build_pos near a partial end must not spin rebuilds"
+    );
 
     // 4. DynBlocked: blocking TallPillar intersecting polyline triggers `dyn_blocked` once (no thrash);
     //    DoorLeaf does not trigger useless corridor rebuilds.

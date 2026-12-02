@@ -38,7 +38,7 @@ use serde::{Deserialize, Serialize};
 use wf_spatial::d3;
 use wf_spatial::physx::{DynamicObstacle, Geometry};
 
-/// Reason why [`TasPlanner`] rebuilt the active indoor `NavigationCorridor` (`AirField`) (ADR-0021).
+/// Reason why [`TasPlanner`] rebuilt the active indoor `NavigationCorridor` (ADR-0021).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CorridorRebuildReason {
     Initial,
@@ -554,7 +554,7 @@ impl TasPlanner {
             }
         }
 
-        // Pure 3D `Static World Collision` local PhysX router (`plan_local_3d`) -> polyline `AirField`.
+        // Pure 3D `Static World Collision` local PhysX router (`plan_local_3d`) -> polyline `NavigationCorridor`.
         // Rebuilds strictly on ADR-0021 events (`Initial`, `TargetShifted`, `OffPath`,
         // `NearPartialEnd`, `DynBlocked`, `PostEscape`) or `NoGeom` fallback.
         let local_target = goal;
@@ -573,8 +573,7 @@ impl TasPlanner {
                     && p.pts.last().is_some_and(|&end| {
                         d3(state.pos, end) < 10.0
                             && d3(end, local_target) > 3.0
-                            && (state.mode == MoveMode::Flight3D
-                                || d3(self.last_build_pos, end) >= 10.0
+                            && (d3(self.last_build_pos, end) >= 10.0
                                 || d3(state.pos, self.last_build_pos) > 4.0)
                     })
             });
@@ -588,7 +587,7 @@ impl TasPlanner {
             let dyn_blocked = old_hits_dyn && dyn_sig != self.last_dynamics_sig;
             let rebuild_reason = if self.post_escape_rebuild {
                 Some(CorridorRebuildReason::PostEscape)
-            } else if self.air_field.is_none() {
+            } else if self.air_field.is_none() || self.last_local_3d_path.is_none() {
                 Some(CorridorRebuildReason::Initial)
             } else if target_shifted {
                 Some(CorridorRebuildReason::TargetShifted)
@@ -691,7 +690,7 @@ impl TasPlanner {
                                         && {
                                             let od = old_af.descent_dir_los(state.pos, world.geom);
                                             let ol = od[0].hypot(od[2]);
-                                            let new_af = AirField::from_local_3d(
+                                            let new_af = NavigationCorridor::from_local_3d(
                                                 new_p,
                                                 local_target,
                                                 self.profile,
@@ -725,12 +724,12 @@ impl TasPlanner {
                                 // triggers Operator vertical VoidSling straight up the shaft.
                                 let mut pts = p.pts.clone();
                                 pts.push(local_target);
-                                AirField::from_pts(pts, local_target, self.profile, p.compute_us)
+                                NavigationCorridor::from_pts(pts, local_target, self.profile, p.compute_us)
                             } else {
-                                AirField::from_local_3d(p, local_target, self.profile)
+                                NavigationCorridor::from_local_3d(p, local_target, self.profile)
                             }
                         }
-                        _ => AirField::from_pts(vec![state.pos, local_target], local_target, self.profile, 0),
+                        _ => NavigationCorridor::from_pts(vec![state.pos, local_target], local_target, self.profile, 0),
                     };
                     self.last_local_3d_path = path;
                     self.last_local_3d_target = Some(local_target);
@@ -752,7 +751,7 @@ impl TasPlanner {
                 || self.post_escape_rebuild
                 || d3(local_target, self.last_goal) > goal_shift_tol;
             if need_rebuild {
-                let af = AirField::from_pts(vec![state.pos, local_target], local_target, self.profile, 0);
+                let af = NavigationCorridor::from_pts(vec![state.pos, local_target], local_target, self.profile, 0);
                 self.air_field = Some(af);
                 self.air_field_gen += 1;
                 self.last_rebuild_reason = CorridorRebuildReason::NoGeom;

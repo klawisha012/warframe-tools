@@ -164,6 +164,35 @@ struct NodeInfo {
     closed: bool,
 }
 
+/// Minimum horizontal wall distance (`<= max_dist`) at torso height (`y + 1.05 m`) via 8-way
+/// horizontal raycasts so low ceilings (`<= 2.25 m`) and floors never mask lateral wall distance.
+#[inline]
+fn lateral_wall_clearance(geom: &Geometry, p: [f32; 3], max_dist: f32) -> f32 {
+    const SQRT1_2: f32 = std::f32::consts::FRAC_1_SQRT_2;
+    const RAYS: [[f32; 2]; 8] = [
+        [1.0, 0.0],
+        [-1.0, 0.0],
+        [0.0, 1.0],
+        [0.0, -1.0],
+        [SQRT1_2, SQRT1_2],
+        [SQRT1_2, -SQRT1_2],
+        [-SQRT1_2, SQRT1_2],
+        [-SQRT1_2, -SQRT1_2],
+    ];
+    let o = [p[0], p[1] + 1.05, p[2]];
+    let mut best = max_dist;
+    for [dx, dz] in RAYS {
+        let end = [o[0] + dx * best, o[1], o[2] + dz * best];
+        if let Some(t) = geom.raycast(o, end) {
+            best *= t;
+            if best <= 1e-3 {
+                return 0.0;
+            }
+        }
+    }
+    best
+}
+
 #[inline]
 fn snap_floor(geom: &Geometry, x: f32, y_top: f32, y_bot: f32, z: f32) -> Option<f32> {
     if y_top <= y_bot {
@@ -556,21 +585,18 @@ pub fn plan_local_3d(
             if geom.corridor_sweep(u_pos, v_pos, cfg.capsule_radius_m).is_some() {
                 continue;
             }
-            // Probe above WALL_CENTER_PENALTY_RADIUS_M so flat floors do not cap wall clearance.
-            let probe_h = WALL_CENTER_PENALTY_RADIUS_M + 0.05;
-            let clr_v = geom.point_distance(
-                [v_pos[0], v_pos[1] + probe_h, v_pos[2]],
-                WALL_CENTER_PENALTY_RADIUS_M,
-            );
-            let clr_mid = geom.point_distance(
-                [
+            // Horizontal-only torso clearance so low ceilings (<= 2.25 m) never mask wall distance.
+            let clr_v = lateral_wall_clearance(geom, v_pos, WALL_CENTER_PENALTY_RADIUS_M);
+            let clr = if clr_v > 1e-3 {
+                let mid = [
                     0.5 * (u_pos[0] + v_pos[0]),
-                    0.5 * (u_pos[1] + v_pos[1]) + probe_h,
+                    0.5 * (u_pos[1] + v_pos[1]),
                     0.5 * (u_pos[2] + v_pos[2]),
-                ],
-                WALL_CENTER_PENALTY_RADIUS_M,
-            );
-            let clr = clr_v.min(clr_mid);
+                ];
+                lateral_wall_clearance(geom, mid, clr_v)
+            } else {
+                0.0
+            };
             let clr_pen = if clr < WALL_CENTER_PENALTY_RADIUS_M {
                 (WALL_CENTER_PENALTY_RADIUS_M - clr) * 4.0
             } else {
@@ -639,11 +665,9 @@ pub fn plan_local_3d(
                 }
 
                 // 2a. Vertical Parkour Climb onto an upper balcony/ledge.
-                // Probe three height bands:
-                // - `1.3..4.0 m`: low ledge/railing hop (`+2.5 m` cost)
-                // - `4.0..5.0 m`: single BulletJump balcony (`+6.5..9.0 m`, prefers nearby stairs)
-                // - `5.0..max_parkour_up_m`: multi-jump / VoidSling shaft (`+45 m` penalty so real
-                //   stairs ALWAYS beat an unclimbable 7 m sheer wall, while closed shafts stay solvable!)
+                // Probe four height bands; when `mult == 1` hits a thin wall/baffle (`< cell_xz`
+                // thick, <= 5.5 m tall) that falls between lattice lines, also probe 0.30 m past
+                // the hit face so thin vaultable barriers never depend on lattice phase.
                 if can_climb_here {
                     let max_top = (u_pos[1] + cfg.max_parkour_up_m).min(ceil_y - 1.5);
                     let low_top = (u_pos[1] + 4.0).min(max_top);
@@ -678,6 +702,28 @@ pub fn plan_local_3d(
                                 };
                                 let cost = d3(u_pos, v_pos) + climb_pen;
                                 push_neighbor(v_pos, cost, true, &mut nodes, &mut open);
+                            }
+                        }
+                    }
+                    if mult == 1 && mid_top > min_bot + 0.1 {
+                        let ray_a = [u_pos[0], u_pos[1] + 1.0, u_pos[2]];
+                        let ray_b = [vx, u_pos[1] + 1.0, vz];
+                        if let Some(t) = geom.raycast(ray_a, ray_b) {
+                            let hit_dist = t * cell_xz + 0.30;
+                            if hit_dist < cell_xz - 0.15 {
+                                let bx = u_pos[0] + dx as f32 * hit_dist;
+                                let bz = u_pos[2] + dz as f32 * hit_dist;
+                                if let Some(vy) = snap_floor(geom, bx, mid_top, min_bot, bz) {
+                                    let v_pos = [bx, vy, bz];
+                                    if !seg_hits_pit(u_pos, v_pos, pit_aabbs)
+                                        && !seg_hits_blocking_dynamic(u_pos, v_pos, dynamics, cfg.capsule_radius_m)
+                                        && verify_parkour_climb(geom, u_pos, v_pos, ceil_y, cap)
+                                    {
+                                        let dy = (v_pos[1] - u_pos[1]).max(0.0);
+                                        let climb_pen = if dy > 3.5 { 4.5 + (dy - 3.5) * 1.5 } else { 2.0 };
+                                        push_neighbor(v_pos, d3(u_pos, v_pos) + climb_pen, true, &mut nodes, &mut open);
+                                    }
+                                }
                             }
                         }
                     }
