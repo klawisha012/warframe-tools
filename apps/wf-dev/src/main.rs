@@ -221,6 +221,36 @@ mod tests {
     }
 
     #[test]
+    fn tune_set_patch_parses_and_validates_locomotion_policy_keys() {
+        let patch = build_tune_set_patch(&vec_s(&[
+            "allow_operator=off",
+            "allow_archwing=true",
+            "allow_kdrive=false",
+            "frame_source=titania",
+            "allow_titania=on",
+            "allow_wukong=false",
+            "allow_nova=true",
+            "allow_volt=true",
+            "allow_gauss=off",
+            "allow_zephyr=false",
+        ]))
+        .unwrap();
+        assert_eq!(patch.get("allow_operator"), Some(&serde_json::json!(false)));
+        assert_eq!(patch.get("allow_archwing"), Some(&serde_json::json!(true)));
+        assert_eq!(patch.get("allow_kdrive"), Some(&serde_json::json!(false)));
+        assert_eq!(patch.get("frame_source"), Some(&serde_json::json!("titania")));
+        assert_eq!(patch.get("allow_titania"), Some(&serde_json::json!(true)));
+        assert_eq!(patch.get("allow_wukong"), Some(&serde_json::json!(false)));
+        assert_eq!(patch.get("allow_nova"), Some(&serde_json::json!(true)));
+        assert_eq!(patch.get("allow_volt"), Some(&serde_json::json!(true)));
+        assert_eq!(patch.get("allow_gauss"), Some(&serde_json::json!(false)));
+        assert_eq!(patch.get("allow_zephyr"), Some(&serde_json::json!(false)));
+
+        assert!(build_tune_set_patch(&vec_s(&["frame_source=excalibur"])).is_err());
+        assert!(build_tune_set_patch(&vec_s(&["allow_operator=maybe"])).is_err());
+    }
+
+    #[test]
     fn tune_and_mission_commands_forward_director_keys_over_http_tune_endpoint() {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
@@ -642,6 +672,22 @@ mod tests {
             min_clearance: 0.85,
             flick_state: "settled".into(),
             active_replay_id: Some("run_2026_01".into()),
+            locomotion: LocomotionStateDto {
+                policy: LocomotionPolicy {
+                    allow_operator: false,
+                    allow_archwing: true,
+                    allow_kdrive: false,
+                    frame_source: FrameSourceMode::Manual(FrameKind::Titania),
+                    frames: FrameAbilityToggles {
+                        zephyr: false,
+                        ..FrameAbilityToggles::default_const()
+                    },
+                },
+                detected_frame: FrameKind::Volt,
+                effective_frame: FrameKind::Titania,
+                active_vehicle: VehicleKind::None,
+                active_family: "TitaniaRazorwing".into(),
+            },
         };
         let state_txt = format_state(&state);
         for expected in [
@@ -653,6 +699,10 @@ mod tests {
             "min_clearance=0.85m",
             "flick_state=settled",
             "active_replay_id=run_2026_01",
+            "locomotion: family=TitaniaRazorwing",
+            "frame=Titania detected=Volt src=titania",
+            "op=false archwing=true kdrive=false",
+            "zephyr=false",
         ] {
             assert!(state_txt.contains(expected), "state missing '{expected}':\n{state_txt}");
         }

@@ -78,6 +78,7 @@ pub struct TasConfig {
     pub profile: MovementProfile,
     pub abilities: AbilityBuildParams,
     pub mpc_cfg: wf_autopilot::TasMpcConfig,
+    pub locomotion: wf_proto::LocomotionPolicy,
     pub combat_on: bool,
     pub autofire: bool,
     pub loadout: LoadoutPolicy,
@@ -90,7 +91,7 @@ pub struct TasConfig {
 
 pub const fn default_live_mpc_cfg() -> wf_autopilot::TasMpcConfig {
     let mut cfg = wf_autopilot::TasMpcConfig::default_const();
-    cfg.allow_operator = true;
+    cfg.allow_operator = false;
     cfg.allow_melee_slam = false;
     cfg
 }
@@ -232,10 +233,168 @@ impl TasConfig {
                         self.nav_mode = nm;
                     }
                 }
+                "allow_operator" => {
+                    if let Some(b) = parse_bool(val) {
+                        self.locomotion.allow_operator = b;
+                        self.mpc_cfg.allow_operator = b;
+                    }
+                }
+                "allow_archwing" => {
+                    if let Some(b) = parse_bool(val) {
+                        self.locomotion.allow_archwing = b;
+                    }
+                }
+                "allow_kdrive" => {
+                    if let Some(b) = parse_bool(val) {
+                        self.locomotion.allow_kdrive = b;
+                    }
+                }
+                "frame_source" => {
+                    if let Some(mode) = wf_proto::LocomotionPolicy::parse_frame_source(val) {
+                        self.locomotion.frame_source = mode;
+                    }
+                }
+                "allow_titania" => {
+                    if let Some(b) = parse_bool(val) {
+                        self.locomotion.frames.titania = b;
+                        self.mpc_cfg.allow_titania = b;
+                    }
+                }
+                "allow_wukong" => {
+                    if let Some(b) = parse_bool(val) {
+                        self.locomotion.frames.wukong = b;
+                        self.mpc_cfg.allow_wukong = b;
+                    }
+                }
+                "allow_nova" => {
+                    if let Some(b) = parse_bool(val) {
+                        self.locomotion.frames.nova = b;
+                        self.mpc_cfg.allow_nova = b;
+                    }
+                }
+                "allow_volt" => {
+                    if let Some(b) = parse_bool(val) {
+                        self.locomotion.frames.volt = b;
+                        self.mpc_cfg.allow_volt = b;
+                    }
+                }
+                "allow_gauss" => {
+                    if let Some(b) = parse_bool(val) {
+                        self.locomotion.frames.gauss = b;
+                        self.mpc_cfg.allow_gauss = b;
+                    }
+                }
+                "allow_zephyr" => {
+                    if let Some(b) = parse_bool(val) {
+                        self.locomotion.frames.zephyr = b;
+                        self.mpc_cfg.allow_zephyr = b;
+                    }
+                }
                 _ => {}
             }
         }
     }
+}
+
+static TOML_TMP_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+static TAS_TOML_OVERRIDE: Mutex<Option<std::path::PathBuf>> = Mutex::new(None);
+
+#[cfg(test)]
+pub(crate) fn set_tas_toml_path_override(path: Option<std::path::PathBuf>) {
+    *TAS_TOML_OVERRIDE.lock().unwrap_or_else(|e| e.into_inner()) = path;
+}
+
+pub fn tas_toml_path() -> std::path::PathBuf {
+    if let Some(p) = TAS_TOML_OVERRIDE
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone()
+    {
+        return p;
+    }
+    if let Some(p) = std::env::var_os("WF_TAS_CONFIG") {
+        return std::path::PathBuf::from(p);
+    }
+    #[cfg(test)]
+    {
+        return std::env::temp_dir().join(format!("warframe_tas_test_{}.toml", std::process::id()));
+    }
+    #[cfg(not(test))]
+    std::path::PathBuf::from("config/tas.toml")
+}
+
+/// Atomically writes `LocomotionPolicy` flat keys into `path` (temp file + rename),
+/// preserving all non-locomotion keys, comments, and blank lines.
+pub fn save_locomotion_to_toml(
+    path: &std::path::Path,
+    policy: &wf_proto::LocomotionPolicy,
+) -> Result<(), String> {
+    let entries: [(&str, String); 10] = [
+        ("allow_operator", policy.allow_operator.to_string()),
+        ("allow_archwing", policy.allow_archwing.to_string()),
+        ("allow_kdrive", policy.allow_kdrive.to_string()),
+        (
+            "frame_source",
+            format!(
+                "\"{}\"",
+                wf_proto::LocomotionPolicy::format_frame_source(policy.frame_source)
+            ),
+        ),
+        ("allow_titania", policy.frames.titania.to_string()),
+        ("allow_wukong", policy.frames.wukong.to_string()),
+        ("allow_nova", policy.frames.nova.to_string()),
+        ("allow_volt", policy.frames.volt.to_string()),
+        ("allow_gauss", policy.frames.gauss.to_string()),
+        ("allow_zephyr", policy.frames.zephyr.to_string()),
+    ];
+
+    let existing = std::fs::read_to_string(path).unwrap_or_default();
+    let mut written = [false; 10];
+    let mut out_lines: Vec<String> = Vec::new();
+    for raw in existing.lines() {
+        let code = raw.split('#').next().unwrap_or("").trim();
+        if let Some((k, _)) = code.split_once('=') {
+            let key = k.trim();
+            if let Some(idx) = entries.iter().position(|(ek, _)| *ek == key) {
+                if !written[idx] {
+                    out_lines.push(format!("{} = {}", entries[idx].0, entries[idx].1));
+                    written[idx] = true;
+                }
+                continue;
+            }
+        }
+        out_lines.push(raw.to_owned());
+    }
+    for (idx, (k, v)) in entries.iter().enumerate() {
+        if !written[idx] {
+            out_lines.push(format!("{k} = {v}"));
+        }
+    }
+    let mut content = out_lines.join("\n");
+    content.push('\n');
+
+    if let Some(parent) = path.parent() {
+        if !parent.as_os_str().is_empty() {
+            std::fs::create_dir_all(parent)
+                .map_err(|e| format!("create_dir_all {}: {e}", parent.display()))?;
+        }
+    }
+    let seq = TOML_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let file_name = path
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("tas.toml");
+    let tmp_path = path.with_file_name(format!("{file_name}.tmp.{}.{seq}", std::process::id()));
+    std::fs::write(&tmp_path, content)
+        .map_err(|e| format!("write {}: {e}", tmp_path.display()))?;
+    std::fs::rename(&tmp_path, path).map_err(|e| {
+        let _ = std::fs::remove_file(&tmp_path);
+        format!("rename {} -> {}: {e}", tmp_path.display(), path.display())
+    })
+}
+
+pub fn save_default_tas_toml(policy: &wf_proto::LocomotionPolicy) -> Result<(), String> {
+    save_locomotion_to_toml(&tas_toml_path(), policy)
 }
 
 /// Loads `config/keybinds.toml`, optional `config/tas.toml`, and optional `--config <path>` into `CONFIG`.
@@ -258,9 +417,10 @@ impl Default for TasConfig {
         Self {
             on: false,
             hotkey: 0x75, // F6
-            profile: MovementProfile::OperatorParkour,
+            profile: MovementProfile::UniversalParkour,
             abilities: AbilityBuildParams::default_const(),
             mpc_cfg: default_live_mpc_cfg(),
+            locomotion: wf_proto::LocomotionPolicy::default_const(),
             combat_on: true,
             autofire: true,
             loadout: LoadoutPolicy {
@@ -292,9 +452,10 @@ impl Default for TasConfig {
 pub static CONFIG: Mutex<TasConfig> = Mutex::new(TasConfig {
     on: false,
     hotkey: 0x75,
-    profile: MovementProfile::OperatorParkour,
+    profile: MovementProfile::UniversalParkour,
     abilities: AbilityBuildParams::default_const(),
     mpc_cfg: default_live_mpc_cfg(),
+    locomotion: wf_proto::LocomotionPolicy::default_const(),
     combat_on: true,
     autofire: true,
     loadout: LoadoutPolicy {
@@ -355,6 +516,10 @@ pub struct TasTelemetry {
     pub completed_rotations: u32,
     pub topology: wf_proto::WorldTopology,
     pub active_frame: wf_proto::FrameKind,
+    pub detected_frame: wf_proto::FrameKind,
+    pub effective_frame: wf_proto::FrameKind,
+    pub active_vehicle: wf_proto::VehicleKind,
+    pub active_family: String,
     pub respawn_pits: usize,
 }
 
@@ -412,6 +577,10 @@ pub static TELEMETRY: RwLock<TasTelemetry> = RwLock::new(TasTelemetry {
     completed_rotations: 0,
     topology: wf_proto::WorldTopology::Indoor,
     active_frame: wf_proto::FrameKind::Generic,
+    detected_frame: wf_proto::FrameKind::Generic,
+    effective_frame: wf_proto::FrameKind::Generic,
+    active_vehicle: wf_proto::VehicleKind::None,
+    active_family: String::new(),
     respawn_pits: 0,
 });
 
@@ -1325,7 +1494,7 @@ fn start_arbiter_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
 
 fn start_planner_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<()> {
     std::thread::spawn(move || {
-        let mut planner = TasPlanner::new(MovementProfile::OperatorParkour, TasPhysics::default());
+        let mut planner = TasPlanner::new(MovementProfile::UniversalParkour, TasPhysics::default());
         let mut director = MissionDirector::default();
         let mut hack_ctrl = HackController::new();
         let keybinds = std::fs::read_to_string("config/keybinds.toml")
@@ -1363,7 +1532,7 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
         let mut prev_pos: Option<[f32; 3]> = None;
         let mut prev_t = Instant::now();
         let mut prev_action_kind: Option<u8> = None;
-        let mut last_cfg_profile = MovementProfile::OperatorParkour;
+        let mut last_cfg_profile = MovementProfile::UniversalParkour;
 
         let mut run_started: Option<Instant> = None;
         let mut speed_sum = 0.0f64;
@@ -1458,6 +1627,7 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
                 smoothed_move_dir = None;
             }
             planner.physics.abilities = cfg.abilities;
+            planner.capability_model.set_policy(cfg.locomotion);
             // Sync live-tuned MPC hyperparameters while preserving per-tick dynamic gates.
             let prev_interact_stop = planner.mpc_cfg.interact_stop;
             let prev_combat_stop = planner.mpc_cfg.combat_stop;
@@ -1683,7 +1853,12 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
                     t.combat_snap_line = None;
                     t.completed_rotations = ee_state.completed_rotations;
                     t.topology = topology;
-                    t.active_frame = cap_snap.frame;
+                    let eff = cfg.locomotion.effective_frame(cap_snap.frame);
+                    t.active_frame = eff;
+                    t.detected_frame = cap_snap.frame;
+                    t.effective_frame = eff;
+                    t.active_vehicle = cap_snap.vehicle;
+                    t.active_family = "UniversalParkour".to_owned();
                     t.respawn_pits = 0;
                 }
                 continue;
@@ -1763,7 +1938,11 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
                     t.status = format!("UI-модал: {phase}");
                     t.completed_rotations = ee_state.completed_rotations;
                     t.topology = topology;
-                    t.active_frame = cap_snap.frame;
+                    let eff = cfg.locomotion.effective_frame(cap_snap.frame);
+                    t.active_frame = eff;
+                    t.detected_frame = cap_snap.frame;
+                    t.effective_frame = eff;
+                    t.active_vehicle = cap_snap.vehicle;
                 }
                 continue;
             }
@@ -1791,7 +1970,12 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
                     t.combat_snap_line = None;
                     t.completed_rotations = ee_state.completed_rotations;
                     t.topology = topology;
-                    t.active_frame = cap_snap.frame;
+                    let eff = cfg.locomotion.effective_frame(cap_snap.frame);
+                    t.active_frame = eff;
+                    t.detected_frame = cap_snap.frame;
+                    t.effective_frame = eff;
+                    t.active_vehicle = cap_snap.vehicle;
+                    t.active_family = "UniversalParkour".to_owned();
                     t.respawn_pits = session_pits.len();
                 }
                 continue;
@@ -2078,9 +2262,12 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
             };
             planner.calibrator.update(cur_speed, expected_speed, local_clr, since_impulse_ms, wall_contact);
 
-            // Auto-adapt locomotion profile, abilities, and Open-World vehicles via `CapabilityModel` (#65).
+            // Auto-adapt locomotion profile, abilities, and Open-World vehicles via `CapabilityModel` (#65, #92).
             let mut vehicle_scan_tap: Option<u16> = None;
+            let effective_frame = cfg.locomotion.effective_frame(cap_snap.frame);
+            let mut active_family_name = "UniversalParkour".to_owned();
             if cfg.auto_capabilities {
+                planner.capability_model.set_policy(cfg.locomotion);
                 planner.capability_model.params = cfg.abilities;
                 planner.capability_model.configure_mpc(&cap_snap, &mut planner.mpc_cfg);
                 let approaching_cave_or_interact = planner.mpc_cfg.interact_stop.is_some()
@@ -2124,9 +2311,11 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
                     approaching_cave_or_interact,
                     &keybinds,
                 );
-                if cap_snap.frame != wf_proto::FrameKind::Generic
+                active_family_name = format!("{:?}", cap_plan.family);
+                if effective_frame != wf_proto::FrameKind::Generic
                     || cap_snap.vehicle != wf_proto::VehicleKind::None
                     || topology == wf_proto::WorldTopology::Landscape
+                    || cfg.locomotion.frame_source != wf_proto::FrameSourceMode::Auto
                 {
                     planner.profile = cap_plan.profile;
                 }
@@ -2136,6 +2325,12 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
                         last_one_shot_key = Some(hk.clone());
                         one_shot_cd_s = 0.85;
                     }
+                } else if cap_plan.action == TasAction::TransferenceToggle
+                    && persisted_agent.transference_cd_s <= 0.0
+                {
+                    PENDING_TRANSFERENCE.store(true, Ordering::Release);
+                    persisted_agent.transference_cd_s = if snap.in_operator { 0.62 } else { 1.1 };
+                    persisted_agent.action_lock_s = 0.25;
                 }
             }
 
@@ -2532,7 +2727,11 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
                 t.last_bj_reject = bj_reject_now.clone();
                 t.completed_rotations = ee_state.completed_rotations;
                 t.topology = topology;
-                t.active_frame = cap_snap.frame;
+                t.active_frame = effective_frame;
+                t.detected_frame = cap_snap.frame;
+                t.effective_frame = effective_frame;
+                t.active_vehicle = cap_snap.vehicle;
+                t.active_family = active_family_name;
                 t.respawn_pits = session_pits.len();
                 t.status = format!(
                     "{:?} · {} · {:.1} м/с",
@@ -3041,5 +3240,63 @@ mod tests {
         assert_eq!(parse_vk_code("End"), Some(0x23));
         assert_eq!(parse_vk_code("Y"), Some(0x59));
         assert_eq!(parse_vk_code("bad_key"), None);
+    }
+
+    #[test]
+    fn default_tas_config_disables_operator_and_uses_universal_parkour() {
+        let cfg = TasConfig::default();
+        assert_eq!(cfg.profile, MovementProfile::UniversalParkour);
+        assert!(!cfg.locomotion.allow_operator);
+        assert!(!cfg.mpc_cfg.allow_operator);
+        assert!(!default_live_mpc_cfg().allow_operator);
+        assert!(cfg.locomotion.allow_archwing);
+        assert!(cfg.locomotion.allow_kdrive);
+        assert_eq!(cfg.locomotion.frame_source, wf_proto::FrameSourceMode::Auto);
+    }
+
+    #[test]
+    fn locomotion_toml_save_and_load_roundtrip_preserves_other_keys() {
+        let dir = std::env::temp_dir().join(format!(
+            "warframe_tas_toml_roundtrip_{}",
+            std::process::id()
+        ));
+        let path = dir.join("tas.toml");
+        let _ = std::fs::create_dir_all(&dir);
+        std::fs::write(
+            &path,
+            "# user comment\ntoggle_autopilot = \"F8\"\nhack_mode = \"manual\"\nallow_operator = true\ncombat_on = false\n",
+        )
+        .unwrap();
+
+        let mut policy = wf_proto::LocomotionPolicy::default_const();
+        policy.allow_operator = false;
+        policy.allow_archwing = false;
+        policy.allow_kdrive = true;
+        policy.frame_source = wf_proto::FrameSourceMode::Manual(wf_proto::FrameKind::Wukong);
+        policy.frames.titania = false;
+        policy.frames.zephyr = false;
+
+        save_locomotion_to_toml(&path, &policy).expect("atomic save succeeds");
+
+        let saved = std::fs::read_to_string(&path).unwrap();
+        assert!(saved.contains("# user comment"));
+        assert!(saved.contains("toggle_autopilot = \"F8\""));
+        assert!(saved.contains("hack_mode = \"manual\""));
+        assert!(saved.contains("combat_on = false"));
+
+        let mut reloaded = TasConfig::default();
+        reloaded.apply_toml_subset(&saved);
+        assert_eq!(reloaded.hotkey, 0x77);
+        assert_eq!(
+            reloaded.director_cfg.hack_mode,
+            wf_proto::HackMode::ManualSolverOnly
+        );
+        assert!(!reloaded.combat_on);
+        assert_eq!(reloaded.locomotion, policy);
+        assert!(!reloaded.mpc_cfg.allow_operator);
+        assert!(!reloaded.mpc_cfg.allow_titania);
+        assert!(!reloaded.mpc_cfg.allow_zephyr);
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
