@@ -14,6 +14,11 @@ use serde::{Deserialize, Serialize};
 use crate::physx::{Capsule, DynamicObstacle, DynamicObstacleKind, Geometry};
 use crate::{d3, dxz};
 
+/// Minimum wall clearance enforced when string-pulling (`smooth_walking_runs`) walking segments.
+pub const SMOOTH_CLEARANCE_MIN_M: f32 = 0.70;
+/// Clearance radius below which A* applies a soft wall-centering penalty while preserving tight passability.
+pub const WALL_CENTER_PENALTY_RADIUS_M: f32 = 1.10;
+
 /// Configuration for the bounded local 3D collision router.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Local3DConfig {
@@ -369,15 +374,17 @@ pub fn plan_local_3d(
     .unwrap_or(raw_eff_goal[1]);
     let eff_goal = [raw_eff_goal[0], goal_y, raw_eff_goal[2]];
 
-    // Fast direct-line check when unobstructed, flat, pit-free, and dynamic-free.
+    // Fast direct-line check when unobstructed with full smoothing clearance (`>= SMOOTH_CLEARANCE_MIN_M`).
+    // If direct line only clears the tight capsule (`0.36 m`), let A* center away from walls first
+    // and keep tight direct-line only as a fallback when A* cannot reach `eff_goal` on its lattice.
+    let smooth_r = cfg.capsule_radius_m.max(SMOOTH_CLEARANCE_MIN_M);
     let direct_dy = (eff_goal[1] - start_pos[1]).abs();
-    if d3(start_pos, eff_goal) <= max_r
+    let direct_candidate = d3(start_pos, eff_goal) <= max_r
         && direct_dy <= cfg.max_step_up_m
         && !seg_hits_pit(start_pos, eff_goal, pit_aabbs)
         && !seg_hits_blocking_dynamic(start_pos, eff_goal, dynamics, cfg.capsule_radius_m)
-        && geom.corridor_sweep(start_pos, eff_goal, cfg.capsule_radius_m).is_none()
-        && has_floor_along_walk(geom, start_pos, eff_goal, cell_xz)
-    {
+        && has_floor_along_walk(geom, start_pos, eff_goal, cell_xz);
+    if direct_candidate && geom.corridor_sweep(start_pos, eff_goal, smooth_r).is_none() {
         return Some(Local3DPath {
             pts: vec![start_pos, eff_goal],
             jumps: vec![false],
@@ -549,8 +556,26 @@ pub fn plan_local_3d(
             if geom.corridor_sweep(u_pos, v_pos, cfg.capsule_radius_m).is_some() {
                 continue;
             }
-            let clr = geom.point_distance([v_pos[0], v_pos[1] + 0.9, v_pos[2]], 1.2);
-            let clr_pen = if clr < 0.95 { (0.95 - clr) * 2.0 } else { 0.0 };
+            // Probe above WALL_CENTER_PENALTY_RADIUS_M so flat floors do not cap wall clearance.
+            let probe_h = WALL_CENTER_PENALTY_RADIUS_M + 0.05;
+            let clr_v = geom.point_distance(
+                [v_pos[0], v_pos[1] + probe_h, v_pos[2]],
+                WALL_CENTER_PENALTY_RADIUS_M,
+            );
+            let clr_mid = geom.point_distance(
+                [
+                    0.5 * (u_pos[0] + v_pos[0]),
+                    0.5 * (u_pos[1] + v_pos[1]) + probe_h,
+                    0.5 * (u_pos[2] + v_pos[2]),
+                ],
+                WALL_CENTER_PENALTY_RADIUS_M,
+            );
+            let clr = clr_v.min(clr_mid);
+            let clr_pen = if clr < WALL_CENTER_PENALTY_RADIUS_M {
+                (WALL_CENTER_PENALTY_RADIUS_M - clr) * 4.0
+            } else {
+                0.0
+            };
             let cost = d3(u_pos, v_pos) + clr_pen;
             push_neighbor(v_pos, cost, false, &mut nodes, &mut open);
         }
@@ -694,6 +719,10 @@ pub fn plan_local_3d(
             j.push(last_jump);
         }
         (p, j, true)
+    } else if direct_candidate
+        && geom.corridor_sweep(start_pos, eff_goal, cfg.capsule_radius_m).is_none()
+    {
+        (vec![start_pos, eff_goal], vec![false], true)
     } else {
         let (p, j) = reconstruct(&nodes, best_key);
         (p, j, false)
@@ -830,7 +859,7 @@ fn smooth_walking_runs(
                 {
                     continue;
                 }
-                let smooth_r = cfg.capsule_radius_m.max(0.54);
+                let smooth_r = cfg.capsule_radius_m.max(SMOOTH_CLEARANCE_MIN_M);
                 if geom.corridor_sweep(a, b, smooth_r).is_none()
                     && has_floor_along_walk(geom, a, b, cfg.cell_xz_m)
                 {
