@@ -249,14 +249,16 @@ impl TasCombat {
                 }
             }
 
-            if !los_clear(inp.sight_geom, eye, base_aim) {
+            // Multi-point LOS check (head + center-mass torso + low torso) so enemies behind low
+            // railings or with non-humanoid rigs (drones/ospreys/crawlers) are never skipped.
+            let Some(clear_aim) = select_clear_aim_point(inp.sight_geom, eye, c, base_aim) else {
                 continue;
-            }
+            };
 
             let aim_point = match (c.kind, active_spec) {
-                (TargetKind::DestructibleGrate, _) => base_aim,
-                (_, Some(spec)) => lead_aim_point(base_aim, c.vel, dist, spec.proj_speed_m_s),
-                (_, None) => base_aim,
+                (TargetKind::DestructibleGrate, _) => clear_aim,
+                (_, Some(spec)) => lead_aim_point(clear_aim, c.vel, dist, spec.proj_speed_m_s),
+                (_, None) => clear_aim,
             };
             best = Some((rank, dist, c, aim_point));
         }
@@ -347,6 +349,28 @@ fn grate_blocks_trajectory(eye: [f32; 3], grate: [f32; 3], dir: Option<[f32; 3]>
 
 fn los_clear(sight_geom: Option<&Geometry>, eye: [f32; 3], target: [f32; 3]) -> bool {
     sight_geom.map_or(true, |g| !g.blocked(eye, target))
+}
+
+fn select_clear_aim_point(
+    sight_geom: Option<&Geometry>,
+    eye: [f32; 3],
+    c: &CombatCandidate,
+    base_aim: [f32; 3],
+) -> Option<[f32; 3]> {
+    if los_clear(sight_geom, eye, base_aim) {
+        return Some(base_aim);
+    }
+    if matches!(c.kind, TargetKind::DestructibleGrate) {
+        return None;
+    }
+    let fallbacks = [
+        [c.pos[0], c.pos[1] + 0.95, c.pos[2]],
+        [c.pos[0], c.pos[1] + 1.35, c.pos[2]],
+        [c.pos[0], c.pos[1] + 0.55, c.pos[2]],
+    ];
+    fallbacks
+        .into_iter()
+        .find(|&pt| los_clear(sight_geom, eye, pt))
 }
 
 fn normalize3_or(primary: [f32; 3], fallback: [f32; 3]) -> Option<[f32; 3]> {

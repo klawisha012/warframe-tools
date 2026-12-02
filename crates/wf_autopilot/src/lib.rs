@@ -17,7 +17,9 @@ pub mod tas_arbiter;
 pub mod tas_combat;
 
 pub use air_field::{AirField, RespawnPit};
-pub use hud_waypoint::{HudWaypointConfig, HudWaypointStabilizer, StabilizedWaypoint};
+pub use hud_waypoint::{
+    HudWaypointConfig, HudWaypointStabilizer, PortalPassthrough, StabilizedWaypoint,
+};
 pub use mpc::{plan_mpc, TasMpcConfig, TasMpcPlan};
 pub use physics::{StepResult, TasPhysics, TasWorldRef};
 pub use planners::{detect_medium, LocomotionMedium};
@@ -566,10 +568,11 @@ impl TasPlanner {
             let target_shifted = self
                 .last_local_3d_target
                 .is_none_or(|prev| d3(prev, local_target) > goal_shift_tol);
+            let off_path_tol = if state.grounded { 4.2 } else { 6.5 };
             let off_path = self
                 .last_local_3d_path
                 .as_ref()
-                .is_none_or(|p| dist_to_polyline(state.pos, &p.pts) > 4.0);
+                .is_none_or(|p| dist_to_polyline(state.pos, &p.pts) > off_path_tol);
             let near_end = self.last_local_3d_path.as_ref().is_some_and(|p| {
                 p.pts.last().is_some_and(|&end| {
                     d3(state.pos, end) < 8.0
@@ -590,8 +593,9 @@ impl TasPlanner {
             let dyn_changed = dyn_sig != self.last_dynamics_sig
                 && old_hits_dyn
                 && (self.elapsed_s - self.last_local_3d_at_s) >= 0.50;
-            let stale = self.last_local_3d_path.as_ref().is_some_and(|p| p.partial)
-                && (self.elapsed_s - self.last_local_3d_at_s) >= 2.5;
+            let stale = (self.last_local_3d_path.as_ref().is_some_and(|p| p.partial)
+                && (self.elapsed_s - self.last_local_3d_at_s) >= 2.5)
+                || (self.stuck_s >= 1.5 && (self.elapsed_s - self.last_local_3d_at_s) >= 1.2);
             if self.air_field.is_none()
                 || target_shifted
                 || off_path
@@ -602,14 +606,50 @@ impl TasPlanner {
             {
                 let pit_aabbs: Vec<([f32; 3], [f32; 3])> =
                     world.pits.iter().map(|p| (p.lo, p.hi)).collect();
+                // Match `max_parkour_up_m` to the active locomotion family's real physical reach:
+                // grounded Warframe parkour (BulletJump + DoubleJump) reaches ~7.8 m in one hop, so
+                // capping at 7.8 m guarantees multi-level rooms route via real stairs or two-tier
+                // ledges instead of planning impossible +11.5 m open-air jumps!
+                let mut local_cfg = self.local_3d_cfg;
+                let can_fly_or_sling = matches!(
+                    self.profile,
+                    MovementProfile::Flight3D
+                        | MovementProfile::TitaniaFlight
+                        | MovementProfile::WukongCloud
+                        | MovementProfile::NovaPortal
+                ) || state.mode == MoveMode::Flight3D
+                    || (self.mpc_cfg.allow_operator && self.profile == MovementProfile::OperatorParkour);
+                if !can_fly_or_sling {
+                    local_cfg.max_parkour_up_m = local_cfg.max_parkour_up_m.min(7.8);
+                }
                 let mut path = wf_spatial::local_3d::plan_local_3d(
                     g,
                     state.pos,
                     local_target,
                     world.dynamics,
                     &pit_aabbs,
-                    &self.local_3d_cfg,
+                    &local_cfg,
                 );
+                // If no stairs or <= 7.8 m intermediate ledges reach an overhead goal (`dy > 6.5 m`),
+                // retry once with full wall-hop climb reach so genuine sheer shafts remain solvable.
+                if !can_fly_or_sling
+                    && local_target[1] > state.pos[1] + 6.5
+                    && path.as_ref().is_none_or(|p| p.partial)
+                {
+                    let mut sheer_cfg = self.local_3d_cfg;
+                    sheer_cfg.max_parkour_up_m = sheer_cfg.max_parkour_up_m.max(14.0);
+                    let retry = wf_spatial::local_3d::plan_local_3d(
+                        g,
+                        state.pos,
+                        local_target,
+                        world.dynamics,
+                        &pit_aabbs,
+                        &sheer_cfg,
+                    );
+                    if retry.as_ref().is_some_and(|p| !p.partial) {
+                        path = retry;
+                    }
+                }
                 // In-session RespawnPit exclusions must NEVER seal a room into a dead-end `partial`
                 // route; if pits blocked the only exit, fall back to pit-free 3D PhysX routing.
                 if !pit_aabbs.is_empty() && path.as_ref().is_none_or(|p| p.partial) {
@@ -619,36 +659,53 @@ impl TasPlanner {
                         local_target,
                         world.dynamics,
                         &[],
-                        &self.local_3d_cfg,
+                        &local_cfg,
                     );
                     if retry.as_ref().is_some_and(|p| !p.partial) {
                         path = retry;
                     }
                 }
-                // Anti-detour stability guard: when we already have a complete, unobstructed
-                // route within 5.5 m for the same target and are not stuck, never overwrite it
-                // with a `partial` path or a >=1.45x+12 m backwards detour caused by grid phase shift.
+                // Anti-detour & anti-reversal stability guard: when we already have an unobstructed
+                // route within 3.0 m for the same target and are not stuck, never overwrite it with
+                // a `partial` path, a >=1.45x+12 m backwards detour, OR a 180-deg symmetric-corridor
+                // flip-flop (`dot < -0.26`) caused by A* grid phase shift!
                 let keep_prev_short_route = !target_shifted
                     && !off_path
                     && !old_hits_dyn
                     && self.stuck_s < 1.2
                     && self.air_field.is_some()
                     && self.last_local_3d_path.as_ref().is_some_and(|old| {
-                        !old.partial
-                            && old.pts.len() >= 2
-                            && dist_to_polyline(state.pos, &old.pts) <= 2.5
+                        old.pts.len() >= 2
+                            && dist_to_polyline(state.pos, &old.pts) <= 3.0
                             && match &path {
                                 None => true,
-                                Some(new_p) if new_p.partial => true,
+                                Some(new_p) if !old.partial && new_p.partial => true,
                                 Some(new_p) => {
-                                    let old_rem = self
-                                        .air_field
-                                        .as_ref()
-                                        .map_or_else(
-                                            || polyline_length(&old.pts),
-                                            |af| af.cost_to_go(state.pos) * self.profile.air_speed_m_s().max(12.0),
-                                        );
-                                    polyline_length(&new_p.pts) > old_rem * 1.45 + 12.0
+                                    let old_af = self.air_field.as_ref().unwrap();
+                                    let old_rem = old_af.cost_to_go(state.pos)
+                                        * self.profile.air_speed_m_s().max(12.0);
+                                    let detour = !old.partial
+                                        && polyline_length(&new_p.pts) > old_rem * 1.45 + 12.0;
+                                    // Reject 180-deg heading reversal on an actively-followed route
+                                    // (even if `old.partial` due to a >88m room) unless near its end.
+                                    let reversal = old_rem > 6.0
+                                        && new_p.pts.len() >= 2
+                                        && {
+                                            let od = old_af.descent_dir(state.pos);
+                                            let ol = od[0].hypot(od[2]);
+                                            let new_af = AirField::from_local_3d(
+                                                new_p,
+                                                local_target,
+                                                self.profile,
+                                            );
+                                            let nd = new_af.descent_dir(state.pos);
+                                            let nl = nd[0].hypot(nd[2]);
+                                            ol > 0.25
+                                                && nl > 0.25
+                                                && ((od[0] * nd[0] + od[2] * nd[2]) / (ol * nl))
+                                                    < -0.26
+                                        };
+                                    detour || reversal
                                 }
                             }
                     });
@@ -1071,7 +1128,9 @@ impl TasPlanner {
                 match stage {
                     0 | 2 if state.grounded && ceil_clear_high => TasAction::BulletJump { yaw: dyaw, pitch: 0.88 },
                     0 | 2 if state.grounded && ceil_clear_low => TasAction::BulletJump { yaw: dyaw, pitch: 0.42 },
+                    0 | 2 if state.grounded && !ceil_clear_low => TasAction::Slide { dir: dir_xz },
                     1 | 3 if ceil_clear_low => TasAction::DoubleJump { dir: dir_xz },
+                    1 | 3 if state.grounded && !ceil_clear_low => TasAction::Slide { dir: dir_xz },
                     4 if state.grounded => TasAction::GroundRoll { dir: dir_xz },
                     _ => TasAction::Sprint { dir: dir_xz },
                 }

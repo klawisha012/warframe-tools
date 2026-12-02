@@ -562,9 +562,21 @@ fn categories(name: &str, h: &[String]) -> Vec<String> {
     if has("ExitMarkerInfo") { c.push("exit_pad"); }
     if name == "NewExtractionMarker" { c.push("extraction_unlocked"); }
     // Компаньоны игрока (страж, кубрау, кават, МОА), кот Калимос, мотоцикл 1999 и Орбитер наследуют LotusNpcAvatar,
-    // но врагами не являются; вражеский страж LotusRogueSentinelAvatar остаётся врагом.
-    let companion = !has("LotusRogueSentinelAvatar") && h.iter().any(|x|
-        ["Sentinel", "Kubrow", "Kavat", "Predasite", "Vulpaphyla", "MoaPet", "Kalymos"].iter().any(|k| x.contains(k)));
+    // но врагами не являются; вражеский страж LotusRogueSentinelAvatar и вражеские дроны остаются врагами.
+    let is_hostile_sentinel = has("LotusRogueSentinelAvatar")
+        || name.contains("Corrupted")
+        || name.contains("Orokin")
+        || name.contains("Grineer")
+        || name.contains("Corpus");
+    let companion = !is_hostile_sentinel
+        && (has("PetAvatar")
+            || has("LotusRoboPetAvatar")
+            || has("LotusSentinelAvatar")
+            || h.iter().any(|x| {
+                ["Kubrow", "Kavat", "Predasite", "Vulpaphyla", "MoaPet", "Kalymos"]
+                    .iter()
+                    .any(|k| x.contains(k))
+            }));
     if has("LotusNpcAvatar") && !companion && !has("BaseSyndicateAllyAvatar") && !has("MotorcycleAvatar") && !has("Orbiter") && !name.contains("Ally") {
         c.push("enemies");
     }

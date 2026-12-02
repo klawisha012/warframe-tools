@@ -54,13 +54,13 @@ const CALIB_SETTLE_MS: u64 = 48;
 const LIVE_MIN_PX_PER_RAD: f32 = 280.0;
 const LIVE_MAX_PX_PER_RAD: f32 = 600.0;
 /// Critically-damped / S-curve camera limits (`<= 75 rad/s²`, proven ringing-free under 25–40 ms transport lag).
-const IDLE_MAX_VEL_YAW: f32 = 5.8;
-const IDLE_MAX_VEL_PITCH: f32 = 4.5;
-const IDLE_MAX_ACCEL: f32 = 46.0;
-const IMPULSE_MAX_VEL: f32 = 8.2;
-const IMPULSE_MAX_ACCEL: f32 = 58.0;
-const COMBAT_TRACK_MAX_VEL: f32 = 9.5;
-const COMBAT_TRACK_MAX_ACCEL: f32 = 62.0;
+const IDLE_MAX_VEL_YAW: f32 = 7.8;
+const IDLE_MAX_VEL_PITCH: f32 = 5.2;
+const IDLE_MAX_ACCEL: f32 = 56.0;
+const IMPULSE_MAX_VEL: f32 = 11.5;
+const IMPULSE_MAX_ACCEL: f32 = 66.0;
+const COMBAT_TRACK_MAX_VEL: f32 = 9.8;
+const COMBAT_TRACK_MAX_ACCEL: f32 = 64.0;
 /// Minimum pause (ms) between consecutive Free-Frame combat flick cycles to stop camera chatter.
 const COMBAT_REFLICK_COOLDOWN_MS: u64 = 200;
 /// Semi-auto fire pulse timing (ms) for sustained mission-target engagement (`CaptureTarget` / `Grate`).
@@ -791,14 +791,16 @@ impl TasInputArbiter {
             inp.combat.action,
             CombatAction::Shoot {
                 kind: crate::tas_combat::TargetKind::CaptureTarget
-                    | crate::tas_combat::TargetKind::DestructibleGrate,
+                    | crate::tas_combat::TargetKind::DestructibleGrate
+                    | crate::tas_combat::TargetKind::HostileEnemy { is_objective: true },
                 ..
             }
         );
         let close_priority_combat = match inp.combat.action {
             CombatAction::Shoot {
                 kind: crate::tas_combat::TargetKind::CaptureTarget
-                    | crate::tas_combat::TargetKind::DestructibleGrate,
+                    | crate::tas_combat::TargetKind::DestructibleGrate
+                    | crate::tas_combat::TargetKind::HostileEnemy { is_objective: true },
                 aim_point,
                 ..
             } => {
@@ -806,7 +808,7 @@ impl TasInputArbiter {
                     + (aim_point[1] - eye[1]).powi(2)
                     + (aim_point[2] - eye[2]).powi(2))
                 .sqrt();
-                d <= 15.0
+                d <= 18.0
             }
             _ => false,
         };
@@ -861,17 +863,17 @@ impl TasInputArbiter {
             let dec = self.pre_align_gate.evaluate_matrix(dir_imp, &inp.camera_matrix);
             let is_sling = matches!(inp.action, Some(TasAction::VoidSling { .. }));
             let is_bj = matches!(inp.action, Some(TasAction::BulletJump { .. }));
-            let mut allow_fire = dec.allow_fire
+            let allow_fire = dec.allow_fire
                 || (is_sling && dec.angular_error_rad <= 0.28)
                 || (is_bj && dec.angular_error_rad <= 0.22);
-            let mut hold_crouch = !allow_fire && dec.hold_crouch;
+            // Only hold preparatory crouch right before entering the launch cone (`<= 20 deg`) so
+            // 90 deg camera turns keep full Sprint speed instead of crouching to a halt, and NEVER
+            // force-fire a BulletJump 35 deg off target into a doorway jamb.
+            let mut hold_crouch = !allow_fire && dec.hold_crouch && dec.angular_error_rad <= 0.35;
             if hold_crouch {
                 let since = *self.pre_align_crouch_since_ms.get_or_insert(inp.now_ms);
-                if inp.now_ms.saturating_sub(since) >= 160 {
+                if inp.now_ms.saturating_sub(since) >= 60 {
                     hold_crouch = false;
-                    if dec.angular_error_rad <= 0.62 {
-                        allow_fire = true;
-                    }
                 }
             } else {
                 self.pre_align_crouch_since_ms = None;
@@ -1268,7 +1270,17 @@ impl TasInputArbiter {
             TasAction::GroundRoll { .. } | TasAction::AirRoll { .. } => {
                 self.sequencer.schedule_roll_tap(now_ms, self.prev_shift_down);
             }
-            TasAction::Slide { .. } | TasAction::LandingCancel { .. } => {
+            TasAction::Slide { .. } => {
+                // Crisp 180 ms Slide burst with 340 ms cadence so holding Slide never decays into
+                // 2.8 m/s crouch-walk while still sliding cleanly under low overhangs.
+                const TAG: u8 = 4;
+                if !self.sequencer.is_combo_active(TAG, now_ms) {
+                    let hold = self.sequencer.phase_u64().max(180);
+                    self.sequencer.push_key(SCAN_CTRL, now_ms, now_ms + hold);
+                    self.sequencer.mark_combo(TAG, now_ms + hold + 160);
+                }
+            }
+            TasAction::LandingCancel { .. } => {
                 self.sequencer.schedule_tap(SCAN_CTRL, 4, now_ms, None);
             }
             TasAction::DoubleJump { .. } | TasAction::BrakeDoubleJump | TasAction::WallHop { .. } => {

@@ -38,10 +38,10 @@ pub struct Local3DConfig {
 impl Default for Local3DConfig {
     fn default() -> Self {
         Self {
-            max_radius_m: 64.0,
+            max_radius_m: 88.0,
             cell_xz_m: 1.5,
             cell_y_m: 1.0,
-            max_expansions: 3600,
+            max_expansions: 4200,
             capsule_radius_m: 0.36,
             max_step_up_m: 1.2,
             max_parkour_up_m: 18.0,
@@ -544,14 +544,58 @@ pub fn plan_local_3d(
             {
                 continue;
             }
-            // Corridor Integrity Guard on every walking edge + soft wall-clearance centering.
+            // Corridor Integrity Guard on every walking edge + soft wall-clearance centering
+            // so routes naturally run down the center of doorways instead of grazing jambs.
             if geom.corridor_sweep(u_pos, v_pos, cfg.capsule_radius_m).is_some() {
                 continue;
             }
-            let clr = geom.point_distance([v_pos[0], v_pos[1] + 0.9, v_pos[2]], 1.0);
-            let clr_pen = if clr < 0.72 { (0.72 - clr) * 2.2 } else { 0.0 };
+            let clr = geom.point_distance([v_pos[0], v_pos[1] + 0.9, v_pos[2]], 1.2);
+            let clr_pen = if clr < 0.95 { (0.95 - clr) * 2.0 } else { 0.0 };
             let cost = d3(u_pos, v_pos) + clr_pen;
             push_neighbor(v_pos, cost, false, &mut nodes, &mut open);
+        }
+
+        // 1b. Airborne-over-shaft / gap horizontal landing probe: when starting mid-air over an
+        // open shaft or chasm (e.g. top of a wind-tunnel / elevator shaft), probe 2..4 cells out
+        // (`3..6 m`) so A* can leap directly onto the surrounding upper balcony/deck instead of
+        // dropping 15 m back to the shaft floor!
+        if start_airborne && cur.key == start_key {
+            for &(dx, dz) in &DIRS8 {
+                for mult in [2i32, 3i32, 4i32] {
+                    let vx = start_pos[0] + (dx * mult) as f32 * cell_xz;
+                    let vz = start_pos[2] + (dz * mult) as f32 * cell_xz;
+                    if (vx - start_pos[0]).hypot(vz - start_pos[2]) > max_r {
+                        continue;
+                    }
+                    let Some(vy) = snap_floor(
+                        geom,
+                        vx,
+                        u_pos[1] + 4.5,
+                        u_pos[1] - 4.0,
+                        vz,
+                    ) else {
+                        continue;
+                    };
+                    let v_pos = [vx, vy, vz];
+                    if seg_hits_pit(u_pos, v_pos, pit_aabbs)
+                        || seg_hits_blocking_dynamic(u_pos, v_pos, dynamics, cfg.capsule_radius_m)
+                    {
+                        continue;
+                    }
+                    let apex_y = u_pos[1].max(vy) + 0.55;
+                    let a = [u_pos[0], u_pos[1] + 0.30, u_pos[2]];
+                    let mid = [u_pos[0], apex_y, u_pos[2]];
+                    let b = [v_pos[0], apex_y, v_pos[2]];
+                    let land = [v_pos[0], v_pos[1] + 0.30, v_pos[2]];
+                    let clear = geom.capsule_sweep(a, mid, cap).is_none()
+                        && geom.capsule_sweep(mid, b, cap).is_none()
+                        && geom.capsule_sweep(b, land, cap).is_none();
+                    if clear {
+                        let cost = d3(u_pos, v_pos) + 1.5;
+                        push_neighbor(v_pos, cost, true, &mut nodes, &mut open);
+                    }
+                }
+            }
         }
 
         // 2. Vertical Drop & Parkour/Bullet-Jump Climb neighbors (4-connected, 1–2 cells out).
@@ -578,12 +622,14 @@ pub fn plan_local_3d(
                 if can_climb_here {
                     let max_top = (u_pos[1] + cfg.max_parkour_up_m).min(ceil_y - 1.5);
                     let low_top = (u_pos[1] + 4.0).min(max_top);
-                    let mid_top = (u_pos[1] + 5.0).min(max_top);
+                    let mid_top = (u_pos[1] + 5.5).min(max_top);
+                    let high_top = (u_pos[1] + 7.8).min(max_top);
                     let min_bot = u_pos[1] + cfg.max_step_up_m + 0.1;
                     let bands = [
                         (low_top, min_bot),
                         (mid_top, low_top.max(min_bot)),
-                        (max_top, mid_top.max(min_bot)),
+                        (high_top, mid_top.max(min_bot)),
+                        (max_top, high_top.max(min_bot)),
                     ];
                     for (probe_top, probe_bot) in bands {
                         if probe_top <= probe_bot + 0.1 {
@@ -596,12 +642,14 @@ pub fn plan_local_3d(
                                 && verify_parkour_climb(geom, u_pos, v_pos, ceil_y, cap)
                             {
                                 let dy = (v_pos[1] - u_pos[1]).max(0.0);
-                                let climb_pen = if dy > 5.0 {
-                                    45.0
+                                let climb_pen = if dy > 7.8 {
+                                    65.0
+                                } else if dy > 5.5 {
+                                    14.0 + (dy - 5.5) * 4.0
                                 } else if dy > 3.5 {
-                                    6.5 + (dy - 3.5) * 1.5
+                                    4.5 + (dy - 3.5) * 1.5
                                 } else {
-                                    2.5
+                                    2.0
                                 };
                                 let cost = d3(u_pos, v_pos) + climb_pen;
                                 push_neighbor(v_pos, cost, true, &mut nodes, &mut open);
@@ -622,7 +670,14 @@ pub fn plan_local_3d(
                             && !seg_hits_blocking_dynamic(u_pos, ledge, dynamics, cfg.capsule_radius_m)
                             && verify_vertical_drop(geom, u_pos, v_pos, cfg.capsule_radius_m, cap)
                         {
-                            let cost = d3(u_pos, v_pos) + 1.5;
+                            // Strongly discourage dropping deep below an elevated goal (e.g. falling
+                            // 15 m back down a shaft when already at the upper exit level).
+                            let drop_away_pen = if v_pos[1] < eff_goal[1] - 3.0 && u_pos[1] > v_pos[1] + 4.0 {
+                                (u_pos[1] - v_pos[1]) * 3.0
+                            } else {
+                                0.0
+                            };
+                            let cost = d3(u_pos, v_pos) + 1.5 + drop_away_pen;
                             push_neighbor(v_pos, cost, true, &mut nodes, &mut open);
                         }
                     }
@@ -775,7 +830,7 @@ fn smooth_walking_runs(
                 {
                     continue;
                 }
-                let smooth_r = cfg.capsule_radius_m.max(0.46);
+                let smooth_r = cfg.capsule_radius_m.max(0.54);
                 if geom.corridor_sweep(a, b, smooth_r).is_none()
                     && has_floor_along_walk(geom, a, b, cfg.cell_xz_m)
                 {

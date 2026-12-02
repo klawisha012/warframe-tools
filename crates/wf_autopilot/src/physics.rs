@@ -38,14 +38,14 @@ pub struct TasPhysics {
 
 impl Default for TasPhysics {
     fn default() -> Self {
-        // Calibrated against 5,075 clean onset live Ukko WFS2 windows & Wave 9/11 69s/78s runs:
-        // keeps wall_hits <= 5 via controlled GroundRoll (16.4 m/s) through tight Void doorways
-        // while letting BulletJump->GlideRoll and Operator VoidSling dominate open spans.
+        // Calibrated against live Warframe parkour kinematics (measured BJ median 21.4 m/s,
+        // GroundRoll ~14.5 m/s): accurate horizontal launch range ensures MPC chains BulletJump
+        // in clear corridors while never launching blindly into walls/chasms 10 m ahead.
         let model = PhysicsModel {
             sprint_speed: 7.6,
             slide_speed: 11.4,
-            ground_roll_speed: 16.4,
-            bj_vh: 14.4,
+            ground_roll_speed: 14.5,
+            bj_vh: 19.5,
             ground_accel: 14.0,
             ..PhysicsModel::default()
         };
@@ -150,7 +150,10 @@ impl TasPhysics {
 
         // 3. Static geometry: direct 3D `Geometry::capsule_sweep`.
         if let Some(g) = world.geom {
-            let lift = if grounded_lift { 0.22 } else { 0.0 };
+            // PhysX `PxController::stepOffset` (~0.36 m) lets grounded locomotion clear normal
+            // stair risers (0.20–0.35 m) without false wall hits while still colliding with
+            // waist-high railings, curbs (>= 0.45 m), and PopUpBarriers.
+            let lift = if grounded_lift { 0.36 } else { 0.0 };
             let cap = Capsule { radius: r_eff, height: (cap_h - lift).max(r_eff * 2.0 + 0.05) };
             let sa = [a[0], a[1] + lift, a[2]];
             let sb = [b[0], b[1] + lift, b[2]];
@@ -366,6 +369,9 @@ impl TasPhysics {
                 if is_gauss_rush && st.grounded && st.frame_energy > 1.0 {
                     ground_target_speed = ab.gauss_rush_speed * s;
                     st.mode = MoveMode::SpeedSprint;
+                    // Real Gauss Mach Rush snaps to full rush velocity immediately.
+                    st.vel[0] = wish_xz[0] * ground_target_speed;
+                    st.vel[2] = wish_xz[1] * ground_target_speed;
                     if ab.gauss_hold_rush {
                         let drain = (3.0 * dt_total).min(st.frame_energy);
                         st.frame_energy = (st.frame_energy - drain).max(0.0);
@@ -383,13 +389,22 @@ impl TasPhysics {
             }
             TasAction::Slide { dir } | TasAction::LandingCancel { dir } => {
                 wish_xz = norm2(dir);
-                ground_target_speed = m.slide_speed * s * speed_mult;
                 if st.grounded {
                     st.mode = if speed_mult > 1.01 { MoveMode::SpeedSprint } else { MoveMode::ParkourGround };
-                    let h = st.speed_xz().max(m.slide_speed * s * speed_mult);
-                    st.vel[0] = wish_xz[0] * h;
-                    st.vel[2] = wish_xz[1] * h;
+                    let cur_h = st.speed_xz();
+                    // In Warframe, sliding only boosts when entered from sprinting/landing speed;
+                    // holding Slide from low speed decays to crouch-walk instead of maintaining 11.4 m/s.
+                    if matches!(action, TasAction::Slide { .. }) && cur_h < 6.0 {
+                        ground_target_speed = m.sprint_speed * 0.72 * s * speed_mult;
+                    } else {
+                        ground_target_speed = m.slide_speed * s * speed_mult;
+                        let h = cur_h.max(m.slide_speed * s * speed_mult);
+                        st.vel[0] = wish_xz[0] * h;
+                        st.vel[2] = wish_xz[1] * h;
+                    }
                     st.action_lock_s = 0.0;
+                } else {
+                    ground_target_speed = m.slide_speed * s * speed_mult;
                 }
             }
             TasAction::GroundRoll { dir } => {
@@ -481,13 +496,27 @@ impl TasPhysics {
             }
             TasAction::WallHop { normal, exit_yaw } => {
                 let d = [exit_yaw.sin(), exit_yaw.cos()];
-                // Blend slight push-off along wall normal so capsule cleanly separates from wall.
-                let push = norm2([d[0] + normal[0] * 0.35, d[1] + normal[2] * 0.35]);
-                wish_xz = push;
-                let h = st.speed_xz().max(m.wall_hop_vh * s);
-                st.vel[0] = push[0] * h;
-                st.vel[2] = push[1] * h;
-                st.vel[1] = m.wall_hop_vv;
+                let n_xz = norm2([normal[0], normal[2]]);
+                let into_wall = d[0] * n_xz[0] + d[1] * n_xz[1];
+                if into_wall < -0.15 {
+                    // Vertical wall-climb hop (goal is above/beyond the wall facing us): push
+                    // gently off the wall face while climbing vertically instead of slamming 11.5 m/s
+                    // straight into solid concrete!
+                    let tang = [d[0] - n_xz[0] * into_wall, d[1] - n_xz[1] * into_wall];
+                    let climb_push = norm2([tang[0] + n_xz[0] * 0.45, tang[1] + n_xz[1] * 0.45]);
+                    wish_xz = climb_push;
+                    st.vel[0] = climb_push[0] * 2.4;
+                    st.vel[2] = climb_push[1] * 2.4;
+                    st.vel[1] = m.wall_hop_vv.max(9.2);
+                } else {
+                    // Side-wall parkour hop: blend push-off along wall normal to clear the wall.
+                    let push = norm2([d[0] + normal[0] * 0.35, d[1] + normal[2] * 0.35]);
+                    wish_xz = push;
+                    let h = st.speed_xz().max(m.wall_hop_vh * s);
+                    st.vel[0] = push[0] * h;
+                    st.vel[2] = push[1] * h;
+                    st.vel[1] = m.wall_hop_vv;
+                }
                 st.grounded = false;
                 st.mode = MoveMode::ParkourAir;
                 // Critical Warframe mechanic: WallHop resets both DoubleJump and AirRoll charges!
@@ -774,7 +803,27 @@ impl TasPhysics {
                     st.vel[0] += (target_vx - st.vel[0]) * k;
                     st.vel[2] += (target_vz - st.vel[2]) * k;
                     st.vel[1] = 0.0;
-                    [prev[0] + st.vel[0] * sub_dt, prev[1], prev[2] + st.vel[2] * sub_dt]
+                    let nx = prev[0] + st.vel[0] * sub_dt;
+                    let nz = prev[2] + st.vel[2] * sub_dt;
+                    let step_h = (nx - prev[0]).hypot(nz - prev[2]);
+                    // PhysX-style step-up on ascending stairs/ramps (<= ~42 deg, <= 0.72 m per substep):
+                    // probe both destination center and leading capsule rim so 0.30 m risers never cause
+                    // false horizontal wall hits before the center reaches the next tread.
+                    let mut ny = prev[1];
+                    if step_h > 0.02 {
+                        let max_up = (step_h * 0.85).clamp(0.32, 0.55);
+                        if let Some(gy) = Self::find_floor_below([nx, prev[1], nz], world.geom, max_up, 0.15) {
+                            if gy > prev[1] + 0.04
+                                && gy <= prev[1] + max_up
+                                && world.geom.map_or(true, |g| {
+                                    g.raycast([prev[0], prev[1] + 0.65, prev[2]], [nx, gy + 0.65, nz]).is_none()
+                                })
+                            {
+                                ny = gy;
+                            }
+                        }
+                    }
+                    [nx, ny, nz]
                 }
             } else {
                 let drag = (1.0 - m.air_drag * sub_dt).max(0.0);
@@ -795,10 +844,25 @@ impl TasPhysics {
             };
 
             let cap = profile.capsule_for(st.grounded, st.mode, ab.titania_capsule_radius);
-            let sweep_r = if is_sling_action { r_eff.min(0.32) } else { r_eff };
-            let sweep_h = if is_sling_action { 1.05 } else { cap.height };
+            let is_crouched = st.grounded
+                && matches!(action, TasAction::Slide { .. } | TasAction::GroundRoll { .. });
+            let sweep_r = if is_sling_action {
+                r_eff.min(0.32)
+            } else if is_crouched {
+                r_eff.min(0.34)
+            } else {
+                r_eff
+            };
+            let sweep_h = if is_sling_action {
+                1.05
+            } else if is_crouched {
+                0.86
+            } else {
+                cap.height
+            };
             let ignore_dyn = profile == MovementProfile::WukongCloud && st.mode == MoveMode::Flight3D;
             let floor_lift = !is_sling_action
+                && !is_crouched
                 && (st.grounded || (sub_i == 0 && launched_from_ground && next[1] >= prev[1] - 0.05));
             let mut sweep_hit = Self::sweep_segment_ext(prev, next, sweep_r, sweep_h, floor_lift, ignore_dyn, world);
             // If brushing a wall/ledge at t=0 (starting contact) while steering AWAY into open air,
@@ -842,12 +906,17 @@ impl TasPhysics {
                     if let Some(g) = world.geom {
                         let pa = [prev[0], prev[1] + 0.8, prev[2]];
                         let pb = [next[0], next[1] + 0.8, next[2]];
-                        hit_normal = g.raycast_normal(pa, pb).map(|(_, n)| n);
+                        hit_normal = g.raycast_normal(pa, pb).map(|(_, n)| n).or_else(|| {
+                            let fa = [prev[0], prev[1] + 0.25, prev[2]];
+                            let fb = [next[0], next[1] + 0.25, next[2]];
+                            g.raycast_normal(fa, fb).map(|(_, n)| n)
+                        });
                     }
                 }
-                // Check whether a falling airborne capsule touched a walkable floor rather than a vertical wall.
+                // Check whether a falling airborne capsule touched a walkable floor/ramp rather than a vertical wall.
                 let landed_gy = if flight_target.is_none() && st.mode != MoveMode::Flight3D && !st.grounded && st.vel[1] < -0.1 {
-                    Self::find_ground(st.pos, world).filter(|&gy| (st.pos[1] - gy).abs() <= 0.45)
+                    Self::find_floor_below(st.pos, world.geom, 0.55, 0.60)
+                        .filter(|&gy| (st.pos[1] - gy).abs() <= 0.55)
                 } else {
                     None
                 };
@@ -878,18 +947,28 @@ impl TasPhysics {
                     hit_wall = true;
                 }
                 // Gently separate from vertical wall normal so the next tick is never embedded at d=0.
-                let wall_n = hit_normal.or_else(|| Self::find_wall_hop_normal(st.pos, world.geom, r_eff + 0.25));
+                let wall_n = hit_normal.or_else(|| Self::find_wall_hop_normal(st.pos, world.geom, r_eff + 0.30));
                 if let Some(n) = wall_n {
                     if n[1].abs() < 0.5 {
-                        let sep = [st.pos[0] + n[0] * 0.08, st.pos[1], st.pos[2] + n[2] * 0.08];
-                        if Self::sweep_segment(st.pos, sep, r_eff * 0.85, cap.height, floor_lift, world).is_none() {
+                        let sep = [st.pos[0] + n[0] * 0.10, st.pos[1], st.pos[2] + n[2] * 0.10];
+                        if Self::sweep_segment(st.pos, sep, r_eff * 0.80, cap.height, floor_lift, world).is_none() {
                             st.pos = sep;
                         }
                     }
                 }
                 if !st.grounded && st.mode != MoveMode::Flight3D {
                     // Slide/fall along walls instead of gluing motionless in mid-air at vy = 0.
-                    st.vel = [0.0, st.vel[1].min(-1.5), 0.0];
+                    if let Some(n) = wall_n.filter(|n| n[1].abs() < 0.5) {
+                        let n_len = n[0].hypot(n[2]).max(1e-4);
+                        let nx = n[0] / n_len;
+                        let nz = n[2] / n_len;
+                        let into = st.vel[0] * nx + st.vel[2] * nz;
+                        let tx = if into < 0.0 { st.vel[0] - into * nx } else { st.vel[0] };
+                        let tz = if into < 0.0 { st.vel[2] - into * nz } else { st.vel[2] };
+                        st.vel = [tx * 0.65, st.vel[1].min(-1.5), tz * 0.65];
+                    } else {
+                        st.vel = [0.0, st.vel[1].min(-1.5), 0.0];
+                    }
                 } else {
                     st.vel = [0.0; 3];
                 }
@@ -909,8 +988,9 @@ impl TasPhysics {
                 && sling_active.is_none()
                 && (st.grounded || st.vel[1] <= 0.0)
             {
-                if let Some(gy) = Self::find_ground(st.pos, world) {
-                    if st.pos[1] <= gy + 0.12 && st.vel[1] <= 0.0 {
+                let ground_drop = if st.grounded { 0.68 } else { 0.45 };
+                if let Some(gy) = Self::find_floor_below(st.pos, world.geom, 0.55, ground_drop) {
+                    if st.pos[1] <= gy + if st.grounded { 0.68 } else { 0.12 } && st.vel[1] <= 0.0 {
                         let hard_landing = !st.grounded && !cancel_landing && st.vel[1] < -8.5;
                         if hard_landing {
                             st.vel = [0.0; 3];

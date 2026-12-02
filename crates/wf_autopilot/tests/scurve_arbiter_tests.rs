@@ -211,7 +211,9 @@ fn pre_align_gate_blocks_bullet_jump_until_camera_within_cone() {
     let blink_dec = gate.evaluate(Some(DirectionalImpulse::blink([-1.0, 0.0, 0.0])), &unaligned_pose);
     assert!(!blink_dec.allow_fire && !blink_dec.hold_crouch && !blink_dec.hold_charge);
 
-    // End-to-end check via TasInputArbiter: unaligned BulletJump holds CTRL without SPACE until aligned.
+    // End-to-end check via TasInputArbiter:
+    // - Far off cone (90 deg): blocks SPACE without killing Sprint momentum via premature crouch.
+    // - Near cone (<= 20 deg): holds preparatory CTRL without SPACE until aligned.
     let mut tas_arb = TasInputArbiter::new();
     let mut inp = ArbiterTickInput {
         now_ms: 100,
@@ -227,12 +229,19 @@ fn pre_align_gate_blocks_bullet_jump_until_camera_within_cone() {
         combat: CombatDirective::default(),
         interact_gate: InteractGate::None,
     };
-    for i in 0..10_u64 {
+    for i in 0..5_u64 {
         inp.now_ms = 100 + i * 16;
         inp.matrix_seq = 1 + i;
         let f = tas_arb.step(&inp);
-        assert!(f.is_down(SCAN_CTRL), "TasInputArbiter must hold CTRL while pre-aligning BulletJump");
         assert!(!f.is_down(SCAN_SPACE), "TasInputArbiter must NOT fire SPACE while 90 deg off cone");
+    }
+    inp.camera_matrix = matrix_from_yaw_pitch(FRAC_PI_2 - 0.28, 0.33);
+    for i in 0..3_u64 {
+        inp.now_ms = 200 + i * 16;
+        inp.matrix_seq = 10 + i;
+        let f = tas_arb.step(&inp);
+        assert!(f.is_down(SCAN_CTRL), "TasInputArbiter must hold preparatory CTRL just outside launch cone");
+        assert!(!f.is_down(SCAN_SPACE), "TasInputArbiter must NOT fire SPACE outside pre-align cone");
     }
     // Once LIVE camera enters within <= 10 deg of launch vector, BulletJump schedules CTRL -> SPACE.
     inp.camera_matrix = matrix_from_yaw_pitch(FRAC_PI_2 - 0.05, 0.33);

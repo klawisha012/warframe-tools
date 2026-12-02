@@ -257,7 +257,7 @@ pub fn sense_capabilities_with_suit(
         not_enemy(o)
             && o.hierarchy.iter().any(|h| h == "TennoAvatar")
             && !is_operator_entity(&o.hierarchy)
-            && dist3(o.pos, player_pos) <= 0.25
+            && dist3(o.pos, player_pos) <= OPERATOR_ACTIVE_RADIUS_M
     });
     let operator_at_player = objects
         .iter()
@@ -443,6 +443,17 @@ mod tests {
         ];
         assert_eq!(
             sense_capabilities_from_objects(&tucked_objs, [0.0, 0.0, 0.0], false, 120.0).vehicle,
+            VehicleKind::None
+        );
+
+        // Moving Warframe whose catalog snapshot lags player_pos by 0.45 m while spawn/tucked
+        // CombatOperatorAvatar sits within OPERATOR_ACTIVE_RADIUS_M must still stay VehicleKind::None.
+        let moving_wf_objs = vec![
+            obj([0.45, 0.0, 0.0], &["TennoAvatar", "Avatar", "Entity"]),
+            obj([0.40, 0.0, 0.0], &["CombatOperatorAvatar", "TennoAvatar", "Entity"]),
+        ];
+        assert_eq!(
+            sense_capabilities_from_objects(&moving_wf_objs, [0.0, 0.0, 0.0], false, 120.0).vehicle,
             VehicleKind::None
         );
 

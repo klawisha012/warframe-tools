@@ -37,6 +37,36 @@ extern "system" {
 #[link(name = "kernel32")]
 extern "system" {
     fn GetCurrentProcess() -> isize;
+    fn CreateMutexW(attrs: *const std::ffi::c_void, initial_owner: i32, name: *const u16) -> isize;
+    fn GetLastError() -> u32;
+    fn CloseHandle(handle: isize) -> i32;
+}
+
+const ERROR_ALREADY_EXISTS: u32 = 183;
+
+struct InstanceLock(isize);
+
+impl InstanceLock {
+    fn acquire_named(name: &str) -> Result<Self, String> {
+        let wide: Vec<u16> = name.encode_utf16().chain(std::iter::once(0)).collect();
+        let handle = unsafe { CreateMutexW(std::ptr::null(), 0, wide.as_ptr()) };
+        if handle == 0 {
+            return Err(format!("CreateMutexW({name}) failed: {}", unsafe { GetLastError() }));
+        }
+        if unsafe { GetLastError() } == ERROR_ALREADY_EXISTS {
+            unsafe { CloseHandle(handle); }
+            return Err(format!("another warframe-tas instance already holds {name}"));
+        }
+        Ok(Self(handle))
+    }
+}
+
+impl Drop for InstanceLock {
+    fn drop(&mut self) {
+        if self.0 != 0 {
+            unsafe { CloseHandle(self.0); }
+        }
+    }
 }
 #[link(name = "user32")]
 extern "system" {
@@ -105,6 +135,13 @@ fn main() {
         error: "Подключение…".into(),
     }));
     let port = tas::configured_port();
+    let _instance_lock = match InstanceLock::acquire_named(&format!("Local\\warframe-tas-{port}")) {
+        Ok(lock) => lock,
+        Err(err) => {
+            eprintln!("[warframe-tas] {err}; exiting");
+            std::process::exit(1);
+        }
+    };
 
     reader::start(shared.clone(), pid);
     let engine_handles = tas::engine::start(shared.clone());
@@ -122,4 +159,19 @@ fn main() {
     tas::engine::release_all();
     engine_handles.join();
     eprintln!("[warframe-tas] shutdown complete");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::InstanceLock;
+
+    #[test]
+    fn instance_lock_blocks_second_holder_until_dropped() {
+        let name = format!("Local\\warframe-tas-test-{}", std::process::id());
+        let first = InstanceLock::acquire_named(&name).expect("first lock must succeed");
+        assert!(InstanceLock::acquire_named(&name).is_err(), "second lock must fail while first is held");
+        drop(first);
+        let reacquired = InstanceLock::acquire_named(&name).expect("reacquire after drop must succeed");
+        drop(reacquired);
+    }
 }

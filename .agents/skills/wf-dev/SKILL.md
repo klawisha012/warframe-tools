@@ -32,5 +32,6 @@ Analyze saved pure-3D `Run Replays` headlessly via `wf-dev` before opening the 3
 
 ## Launching Missions & Safety
 
+- Rebuild and restart the live daemon exclusively with `wf-dev reload --build` so it respawns on the user's interactive `WinSta0\Default` desktop; if `127.0.0.1:17845` is unreachable, ask the user to start `target/release/warframe-tas.exe` from their desktop rather than launching it from an isolated agent shell.
 - Launch or benchmark missions with `wf-dev mission launch <name> --wait 60` or `wf-dev bench <name> --runs 2 --duration 300`; stop immediately with `wf-dev cancel`.
 - An iteration is complete when `cargo test --workspace` passes with 0 warnings, `wf-dev route --audit` / `wf-dev replay audit` report `wall_clips=0`, and `wf-dev trace summary` / `wf-dev compare` confirm target metrics (`duration_s`, `avg_speed`, `wall_hits`, `route_rebuilds <= 25`, `cam_accel_max <= 75 rad/s²`).

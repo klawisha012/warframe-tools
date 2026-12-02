@@ -907,6 +907,7 @@ pub fn build_replay_records(
     cam_vel: f32,
     cam_accel: f32,
     macro_route: &[[f32; 3]],
+    macro_jumps: &[bool],
     rebuild_reason: &str,
     active_barrier: Option<wf_spatial::telemetry::InteractiveBarrier>,
     topology: wf_proto::WorldTopology,
@@ -915,12 +916,16 @@ pub fn build_replay_records(
     let speed = (vel[0] * vel[0] + vel[1] * vel[1] + vel[2] * vel[2]).sqrt();
     let stop_dist = stop.map_or(0.0, |g| d3(player, g));
 
-    let route_pts = if macro_route.len() >= 2 {
-        macro_route.to_vec()
+    let (route_pts, route_jumps) = if macro_route.len() >= 2 {
+        let mut j = macro_jumps.to_vec();
+        j.resize(macro_route.len().saturating_sub(1), false);
+        (macro_route.to_vec(), j)
     } else if let Some(g) = stop {
-        vec![player, g]
+        (vec![player, g], vec![false])
     } else {
-        plan.trajectory.clone()
+        let pts = plan.trajectory.clone();
+        let j = vec![false; pts.len().saturating_sub(1)];
+        (pts, j)
     };
 
     let route = RouteSnapshot {
@@ -929,7 +934,7 @@ pub fn build_replay_records(
         mode: format!("{:?}", plan.mode),
         rebuild_reason: rebuild_reason.to_owned(),
         committed_prefix_len: route_pts.len(),
-        jumps: vec![false; route_pts.len()],
+        jumps: route_jumps,
         pts: route_pts,
         stop,
     };
@@ -1496,6 +1501,7 @@ fn start_arbiter_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
 fn start_planner_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<()> {
     std::thread::spawn(move || {
         let mut planner = TasPlanner::new(MovementProfile::UniversalParkour, TasPhysics::default());
+        let mut portal_passthrough = wf_autopilot::PortalPassthrough::new();
         let mut director = MissionDirector::default();
         let mut hack_ctrl = HackController::new();
         let keybinds = std::fs::read_to_string("config/keybinds.toml")
@@ -1576,6 +1582,7 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
         let mut last_route_phase: String = String::new();
         let mut seen_phases: Vec<String> = Vec::new();
         let mut cached_macro_route: Vec<[f32; 3]> = Vec::new();
+        let mut cached_macro_jumps: Vec<bool> = Vec::new();
         let mut session_pits: Vec<wf_autopilot::RespawnPit> = Vec::new();
         let mut last_drop_pos: Option<[f32; 3]> = None;
         let mut next_tick_at = Instant::now();
@@ -1711,12 +1718,16 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
             let sight = router::GEOM.read().unwrap().clone();
             let mut dynamics = router::DYNAMIC_OBSTACLES.read().unwrap().clone();
 
-            if vel[1].abs() < 0.20 && cur_speed < 0.35 && tracked_mode != MoveMode::Flight3D {
+            if vel[1].abs() < 0.25 && tracked_mode != MoveMode::Flight3D {
                 still_ticks = still_ticks.saturating_add(1);
             } else {
                 still_ticks = 0;
             }
-            let grounded = if still_ticks >= 2 {
+            // Sustained near-zero vertical velocity (`|vy| < 0.25 m/s` for >= 6 ticks / 300 ms,
+            // or stationary for >= 2 ticks) is physically impossible in free-fall under 19.6 m/s^2
+            // gravity — treat grates, railings, elevators, and wind-cushion vents as grounded so
+            // `BulletJump` / `air_jumps` unlock instead of trapping the agent in `airborne_no_bj`.
+            let grounded = if (still_ticks >= 2 && cur_speed < 0.35) || still_ticks >= 6 {
                 true
             } else {
                 coll.as_deref().map_or(vel[1].abs() < 0.8, |g| {
@@ -1744,7 +1755,11 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
             if snap.in_operator {
                 cap_snap.vehicle = wf_proto::VehicleKind::Operator;
             } else if cap_snap.vehicle == wf_proto::VehicleKind::Operator {
-                cap_snap.vehicle = obj_cap.vehicle;
+                cap_snap.vehicle = if obj_cap.vehicle == wf_proto::VehicleKind::Operator {
+                    wf_proto::VehicleKind::None
+                } else {
+                    obj_cap.vehicle
+                };
             }
             cap_snap.carrying_item |= obj_cap.carrying_item;
             cap_snap.nullified |= obj_cap.nullified;
@@ -1796,6 +1811,7 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
 
             if !cfg.on {
                 planner.reset_stuck_timer();
+                portal_passthrough.reset();
                 hack_ctrl.reset();
                 prev_grineer_sample = None;
                 modal_interact_until = None;
@@ -2322,18 +2338,22 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
                 } else {
                     planner.profile = cfg.profile;
                 }
-                if let Some(ref hk) = cap_plan.hotkey {
+                if cap_plan.action == TasAction::TransferenceToggle {
+                    // Always route Transference [5] through debounced PENDING_TRANSFERENCE (never raw
+                    // one_shot_scan), and block entering Operator when allow_operator == false.
+                    if (snap.in_operator || cfg.locomotion.allow_operator)
+                        && persisted_agent.transference_cd_s <= 0.0
+                    {
+                        PENDING_TRANSFERENCE.store(true, Ordering::Release);
+                        persisted_agent.transference_cd_s = if snap.in_operator { 0.62 } else { 1.1 };
+                        persisted_agent.action_lock_s = 0.25;
+                    }
+                } else if let Some(ref hk) = cap_plan.hotkey {
                     if one_shot_cd_s <= 0.0 || last_one_shot_key.as_deref() != Some(hk.as_str()) {
                         vehicle_scan_tap = wf_autopilot::minigames::scancode_for_key_name(hk);
                         last_one_shot_key = Some(hk.clone());
                         one_shot_cd_s = 0.85;
                     }
-                } else if cap_plan.action == TasAction::TransferenceToggle
-                    && persisted_agent.transference_cd_s <= 0.0
-                {
-                    PENDING_TRANSFERENCE.store(true, Ordering::Release);
-                    persisted_agent.transference_cd_s = if snap.in_operator { 0.62 } else { 1.1 };
-                    persisted_agent.action_lock_s = 0.25;
                 }
             }
 
@@ -2342,21 +2362,37 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
             let plan = if use_hud_local_3d {
                 // Inside the final room (`<= 14 m` to objective/extraction pad) or kneeling `[X]`,
                 // steer directly to the exact entity `goal_pos`; across rooms, follow Warframe's
-                // live `+0x6A8` HUD doorway waypoint.
+                // live `+0x6A8` HUD doorway waypoint matching the active mission phase, projecting
+                // intermediate doorway portals cleanly past the threshold so we never orbit a door.
                 let is_extraction_phase = phase.contains("Эвакуация");
+                let is_exterminate_phase = phase.contains("Зачистка");
                 let close_interact_goal = is_capture_interact_phase
                     && d3(player, goal_pos) <= 18.0
                     && (goal_pos[1] - player[1]).abs() <= 4.0;
-                let raw_hud = if close_interact_goal || d3(player, goal_pos) <= 14.0 {
+                let close_direct_dist = if is_exterminate_phase { 22.0 } else { 14.0 };
+                let raw_hud = if close_interact_goal || d3(player, goal_pos) <= close_direct_dist {
+                    portal_passthrough.reset();
                     Some(goal_pos)
                 } else {
                     wf_mem::latest_hud_waypoint()
-                        .filter(|w| !is_extraction_phase || w.kind == wf_proto::HudWaypointKind::Extraction)
-                        .map(|w| w.pos)
-                        .or(Some(goal_pos))
+                        .filter(|w| {
+                            if is_extraction_phase {
+                                w.kind == wf_proto::HudWaypointKind::Extraction
+                            } else {
+                                w.kind != wf_proto::HudWaypointKind::Extraction
+                            }
+                        })
+                        .map(|w| {
+                            portal_passthrough.project(player, w.pos, goal_pos, dt, coll.as_deref())
+                        })
+                        .or_else(|| {
+                            portal_passthrough.reset();
+                            Some(goal_pos)
+                        })
                 };
                 planner.plan_step_hud_dt(&persisted_agent, raw_hud, dt, &world_ref)
             } else {
+                portal_passthrough.reset();
                 planner.plan_step_dt(&persisted_agent, goal_pos, dt, &world_ref)
             };
 
@@ -2399,11 +2435,13 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
                     last_upward_cmd_at = Instant::now();
                 }
                 TasAction::TransferenceToggle => {
-                    PENDING_TRANSFERENCE.store(true, Ordering::Release);
-                    // Exiting Operator takes ~300-450 ms (EE.log TransferenceInputFilter); use 0.62 s
-                    // so we never double-tap [5] back into Operator, while retrying promptly if dropped.
-                    persisted_agent.transference_cd_s = if snap.in_operator { 0.62 } else { 1.1 };
-                    persisted_agent.action_lock_s = 0.25;
+                    if snap.in_operator || cfg.locomotion.allow_operator {
+                        PENDING_TRANSFERENCE.store(true, Ordering::Release);
+                        // Exiting Operator takes ~300-450 ms (EE.log TransferenceInputFilter); use 0.62 s
+                        // so we never double-tap [5] back into Operator, while retrying promptly if dropped.
+                        persisted_agent.transference_cd_s = if snap.in_operator { 0.62 } else { 1.1 };
+                        persisted_agent.action_lock_s = 0.25;
+                    }
                 }
                 _ => {}
             }
@@ -2504,7 +2542,7 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
                 let unit = [corridor_dir[0] / raw_norm, corridor_dir[1] / raw_norm, corridor_dir[2] / raw_norm];
                 let sm = match smoothed_move_dir {
                     Some(prev) => {
-                        let a = 0.14f32;
+                        let a = 0.35f32;
                         let blend = [
                             prev[0] * (1.0 - a) + unit[0] * a,
                             prev[1] * (1.0 - a) + unit[1] * a,
@@ -2581,7 +2619,9 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
             if matches!(
                 combat_dir.action,
                 CombatAction::Shoot {
-                    kind: TargetKind::CaptureTarget | TargetKind::DestructibleGrate,
+                    kind: TargetKind::CaptureTarget
+                        | TargetKind::DestructibleGrate
+                        | TargetKind::HostileEnemy { is_objective: true },
                     ..
                 }
             ) {
@@ -2604,9 +2644,18 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
                 0
             };
 
+            let directive_action = if matches!(plan.action, TasAction::TransferenceToggle)
+                && !snap.in_operator
+                && !cfg.locomotion.allow_operator
+            {
+                None
+            } else {
+                Some(plan.action)
+            };
+
             directive_slot().store(PlannerDirective {
                 active: true,
-                action: Some(plan.action),
+                action: directive_action,
                 move_dir,
                 next_impulse_in_ms,
                 combat: combat_dir,
@@ -2653,13 +2702,16 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
                 if let Some(local) = planner.last_local_3d_path() {
                     if local.pts.len() >= 2 {
                         cached_macro_route = local.pts.clone();
+                        cached_macro_jumps = local.jumps.clone();
                     }
                 } else if let Some(af) = planner.air_field() {
                     if af.pts().len() >= 2 {
                         cached_macro_route = af.pts().to_vec();
+                        cached_macro_jumps = vec![false; cached_macro_route.len().saturating_sub(1)];
                     }
                 } else {
                     cached_macro_route = vec![player, goal_pos];
+                    cached_macro_jumps = vec![false];
                 }
                 last_route_gen = corridor_gen;
                 last_route_goal = Some(goal_pos);
@@ -2784,6 +2836,7 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
                     cam_vel_now,
                     cam_accel_now,
                     &cached_macro_route,
+                    &cached_macro_jumps,
                     route_rebuild_reason.unwrap_or(""),
                     active_barrier,
                     topology,
@@ -2912,6 +2965,7 @@ mod tests {
             3.2,
             12.5,
             &macro_pts,
+            &[false],
             "initial",
             None,
             wf_proto::WorldTopology::Landscape,

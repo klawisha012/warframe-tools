@@ -78,7 +78,7 @@ impl AbilityBuildParams {
             speed_multiplier: 1.60,
             speed_energy_cost: 25.0,
             gauss_hold_rush: true,
-            gauss_rush_speed: 26.0,
+            gauss_rush_speed: 28.5,
             gauss_energy_cost: 15.0,
             wormhole_range_m: 50.0,
             wormhole_energy_cost: 75.0,

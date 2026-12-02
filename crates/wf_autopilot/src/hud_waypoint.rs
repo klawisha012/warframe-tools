@@ -7,6 +7,7 @@
 
 use serde::{Deserialize, Serialize};
 use wf_spatial::d3;
+use wf_spatial::physx::Geometry;
 
 /// Configuration for [`HudWaypointStabilizer`].
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -214,3 +215,140 @@ fn is_reversed(origin: [f32; 3], a: [f32; 3], b: [f32; 3]) -> bool {
     let dot = (va[0] * vb[0] + va[1] * vb[1] + va[2] * vb[2]) / (la * lb);
     dot < -0.35
 }
+
+/// Projects intermediate HUD doorway portal waypoints (`d3(wp, final_goal) > 12 m`) cleanly
+/// THROUGH the doorway into the next tile (`+2.5..6.0 m` along the verified open corridor axis).
+///
+/// Prevents the agent from braking and orbiting on the doorway threshold (`d3(player, wp) < 1.35 m`),
+/// where `near_goal` would otherwise reset `stuck_s = 0` and keep the player outside Warframe's
+/// tile-portal advance trigger volume.
+#[derive(Clone, Debug, Default)]
+pub struct PortalPassthrough {
+    tracked_wp: Option<[f32; 3]>,
+    approach_dir: Option<[f32; 2]>,
+    dwell_s: f32,
+}
+
+impl PortalPassthrough {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn reset(&mut self) {
+        self.tracked_wp = None;
+        self.approach_dir = None;
+        self.dwell_s = 0.0;
+    }
+
+    pub fn project(
+        &mut self,
+        player: [f32; 3],
+        wp: [f32; 3],
+        final_goal: [f32; 3],
+        dt_s: f32,
+        geom: Option<&Geometry>,
+    ) -> [f32; 3] {
+        // Final objective / extraction pad: navigate directly to the exact point without overshoot.
+        if d3(wp, final_goal) <= 12.0 {
+            self.reset();
+            return wp;
+        }
+
+        if self.tracked_wp.is_none_or(|prev| d3(prev, wp) > 3.0) {
+            self.tracked_wp = Some(wp);
+            self.approach_dir = None;
+            self.dwell_s = 0.0;
+        }
+
+        let dx = wp[0] - player[0];
+        let dz = wp[2] - player[2];
+        let dist_xz = dx.hypot(dz);
+        if (2.5..=22.0).contains(&dist_xz) {
+            let cur_dir = [dx / dist_xz, dz / dist_xz];
+            // Lock the incoming doorway direction and NEVER flip it 180 deg after the player
+            // crosses past `wp` into the next room (otherwise crossing 2.8 m past `wp` reverses
+            // `approach_dir` and ping-pongs the player back through the doorway!).
+            let accept = match self.approach_dir {
+                None => true,
+                Some(prev) => (cur_dir[0] * prev[0] + cur_dir[1] * prev[1]) > 0.35,
+            };
+            if accept {
+                self.approach_dir = Some(cur_dir);
+            }
+        }
+
+        if dist_xz > 9.5 || (player[1] - wp[1]).abs() > 3.8 {
+            return wp;
+        }
+
+        if dist_xz <= 4.5 {
+            self.dwell_s += dt_s.clamp(0.001, 0.5);
+        }
+
+        let goal_dx = final_goal[0] - wp[0];
+        let goal_dz = final_goal[2] - wp[2];
+        let goal_len = goal_dx.hypot(goal_dz);
+        let goal_dir = if goal_len > 1e-3 {
+            [goal_dx / goal_len, goal_dz / goal_len]
+        } else {
+            [0.0, 1.0]
+        };
+        let fwd = self.approach_dir.unwrap_or(goal_dir);
+
+        let mut cands: Vec<[f32; 2]> = Vec::with_capacity(14);
+        let base_yaw = fwd[0].atan2(fwd[1]);
+        for &deg in &[0.0f32, 22.0, -22.0, 44.0, -44.0] {
+            let y = base_yaw + deg.to_radians();
+            cands.push([y.sin(), y.cos()]);
+        }
+        cands.push(goal_dir);
+        if self.dwell_s >= 1.5 {
+            for k in 0..8 {
+                let y = (k as f32) * std::f32::consts::FRAC_PI_4;
+                let d = [y.sin(), y.cos()];
+                // Exclude retreating straight back into the room we came from.
+                if d[0] * (-fwd[0]) + d[1] * (-fwd[1]) < 0.55 {
+                    cands.push(d);
+                }
+            }
+        }
+
+        let origin = [wp[0], wp[1] + 0.65, wp[2]];
+        let probe_len = 11.0f32;
+        let mut best_dir = fwd;
+        let mut best_clear = 0.0f32;
+        let mut best_score = f32::NEG_INFINITY;
+
+        for d in cands {
+            let clear = geom.map_or(probe_len, |g| {
+                let end = [origin[0] + d[0] * probe_len, origin[1], origin[2] + d[1] * probe_len];
+                g.raycast(origin, end).map_or(probe_len, |t| t * probe_len)
+            });
+            if clear < 1.8 {
+                continue;
+            }
+            let check_d = (clear - 0.5).clamp(1.5, 4.0);
+            let floor_ok = geom.map_or(true, |g| {
+                let px = wp[0] + d[0] * check_d;
+                let pz = wp[2] + d[1] * check_d;
+                g.raycast([px, wp[1] + 1.2, pz], [px, wp[1] - 4.5, pz]).is_some()
+            });
+            let align_fwd = d[0] * fwd[0] + d[1] * fwd[1];
+            let align_goal = d[0] * goal_dir[0] + d[1] * goal_dir[1];
+            let floor_bonus = if floor_ok { 2.0 } else { 0.0 };
+            let score = clear * (0.45 + 0.55 * align_fwd.max(-0.2)) + 0.35 * align_goal + floor_bonus;
+            if score > best_score {
+                best_score = score;
+                best_dir = d;
+                best_clear = clear;
+            }
+        }
+
+        if best_score == f32::NEG_INFINITY {
+            return wp;
+        }
+        let push = (best_clear - 0.6).clamp(3.5, 9.0);
+        [wp[0] + best_dir[0] * push, wp[1], wp[2] + best_dir[1] * push]
+    }
+}
+

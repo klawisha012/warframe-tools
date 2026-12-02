@@ -66,7 +66,7 @@ pub struct TasMpcConfig {
     pub allow_zephyr: bool,
 }
 
-fn default_bj_min_clear() -> f32 { 3.6 }
+fn default_bj_min_clear() -> f32 { 5.2 }
 fn default_bj_min_clr() -> f32 { 0.36 }
 fn default_commit_scale() -> f32 { 0.85 }
 fn default_allow_true() -> bool { true }
@@ -92,7 +92,7 @@ impl TasMpcConfig {
             allow_volt: true,
             allow_gauss: true,
             allow_nova: true,
-            bj_min_clear: 3.6,
+            bj_min_clear: 5.2,
             bj_min_clr: 0.36,
             commit_scale: 0.85,
             active_vehicle: VehicleKind::None,
@@ -177,8 +177,8 @@ fn terminal_buff_credit(
         v_end.min(buff_remaining_s) * (1.0 - 1.0 / mult) * 0.5
     } else if profile == MovementProfile::GaussRush && mode == MoveMode::SpeedSprint && buff_remaining_s > 0.2 {
         let mult = (ab.gauss_rush_speed / 14.0).clamp(1.0, 2.5);
-        let horizon = if ab.gauss_hold_rush { buff_remaining_s.max(1.8) } else { buff_remaining_s };
-        v_end.min(horizon) * (1.0 - 1.0 / mult) * 0.65
+        let horizon = if ab.gauss_hold_rush { buff_remaining_s.max(2.6) } else { buff_remaining_s };
+        v_end.min(horizon) * (1.0 - 1.0 / mult) * 0.85
     } else {
         0.0
     }
@@ -644,6 +644,21 @@ pub fn plan_mpc(
                 best_dir = [dx, dz];
             }
         }
+        let low_ceiling = root_state.grounded
+            && world.geom.is_some_and(|g| {
+                g.raycast(
+                    [root_state.pos[0], root_state.pos[1] + 0.35, root_state.pos[2]],
+                    [root_state.pos[0], root_state.pos[1] + 1.55, root_state.pos[2]],
+                )
+                .is_some()
+            });
+        let ground_escape_act = |d: [f32; 2]| {
+            if low_ceiling {
+                TasAction::Slide { dir: d }
+            } else {
+                TasAction::Sprint { dir: d }
+            }
+        };
         let (act, end_pt) = if best_score == f32::NEG_INFINITY {
             if let Some(vd) = best_vault_dir {
                 let vyaw = vd[0].atan2(vd[1]);
@@ -653,19 +668,19 @@ pub fn plan_mpc(
                 )
             } else if let Some(rd) = best_ray_dir {
                 (
-                    TasAction::Sprint { dir: rd },
+                    ground_escape_act(rd),
                     [root_state.pos[0] + rd[0] * 2.5, root_state.pos[1], root_state.pos[2] + rd[1] * 2.5],
                 )
             } else {
                 best_dir = max_open_dir;
                 (
-                    TasAction::Sprint { dir: best_dir },
+                    ground_escape_act(best_dir),
                     [root_state.pos[0] + best_dir[0] * 2.5, root_state.pos[1], root_state.pos[2] + best_dir[1] * 2.5],
                 )
             }
         } else {
             (
-                TasAction::Sprint { dir: best_dir },
+                ground_escape_act(best_dir),
                 [root_state.pos[0] + best_dir[0] * 2.5, root_state.pos[1], root_state.pos[2] + best_dir[1] * 2.5],
             )
         };

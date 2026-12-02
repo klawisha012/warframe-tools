@@ -586,3 +586,45 @@ fn void_sling_holds_pure_w_never_stale_sideways_or_backward_wasd() {
         f2.keys_down
     );
 }
+
+#[test]
+fn exterminate_objective_npc_uses_sustained_360_priority_tracking_and_fires() {
+    // Repro: during Capture -> Exterminate conversion (`Зачистка`), objective `LotusNpcAvatar`
+    // enemies behind or beside the player (e.g. 120 deg off camera) previously fell into the
+    // 1-frame flick path (`MAX_COMBAT_FLICK_RAD` rejection + 200 FPS flick timeout) and never
+    // got shot! With `HostileEnemy { is_objective: true }` in `is_priority_shoot`, the arbiter
+    // smoothly slews 120 deg onto the NPC and fires LMB.
+    let mut arb = TasInputArbiter::new();
+    let mut cam_yaw = 0.0f32; // facing +Z
+    let mut cam_pitch = 0.0f32;
+    let target = [6.9, 1.3, -4.0]; // ~8 m away, ~120 deg right/behind camera
+    let px_per_rad = 420.0f32;
+    let mut fired = false;
+
+    for i in 0..80u64 {
+        let now_ms = 1000 + i * 16;
+        let mut t = base_tick(now_ms, i + 1, cam_yaw, cam_pitch);
+        t.action = Some(TasAction::BulletJump { yaw: 0.0, pitch: 0.05 });
+        t.combat = CombatDirective {
+            action: CombatAction::Shoot {
+                target_id: 42,
+                kind: TargetKind::HostileEnemy { is_objective: true },
+                aim_point: target,
+                fire_mode: FireMode::Auto,
+            },
+            ..Default::default()
+        };
+        let f = arb.step(&t);
+        cam_yaw += f.mouse_dx as f32 / px_per_rad;
+        cam_pitch = (cam_pitch - f.mouse_dy as f32 / px_per_rad).clamp(-1.45, 1.45);
+        if f.lmb {
+            fired = true;
+            break;
+        }
+    }
+    assert!(
+        fired,
+        "Exterminate objective NPC 120 deg off camera must be tracked smoothly and fired upon!"
+    );
+}
+

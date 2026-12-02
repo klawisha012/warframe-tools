@@ -32,9 +32,11 @@ pub fn generate(ctx: &PlanContext<'_>, out: &mut Vec<TasAction>) {
         out.push(TasAction::AbilityCast(2));
     }
 
-    // Precision approach when nearing a downed CaptureTarget / console (`<= 10.5 m`).
-    // Never fire a flat BulletJump (`18-25 m` impulse) here — it rockets straight past `[X]`.
-    if ctx.approach_interact && (ctx.lg[1] - st.pos[1]) <= 5.5 {
+    // Precision approach when nearing a downed CaptureTarget / console (`<= 12.0 m`).
+    // Never fire high-speed impulses (BulletJump, GroundRoll, Slide) near `[X]` — they overshoot
+    // by 8–12 m when InteractGate releases movement keys and cause multi-second ping-pong loops.
+    let close_interact = ctx.dist_interact.is_some_and(|d| d <= 12.0) && (ctx.lg[1] - st.pos[1]) <= 5.5;
+    if (ctx.approach_interact || close_interact) && (ctx.lg[1] - st.pos[1]) <= 5.5 {
         let mut ap_dir = ctx.dir_xz;
         let mut ap_yaw = ctx.yaw;
         let mut railing_between = false;
@@ -42,7 +44,7 @@ pub fn generate(ctx: &PlanContext<'_>, out: &mut Vec<TasAction>) {
         if let Some(stop) = ctx.cfg.interact_stop {
             let dy_stop = stop[1] - st.pos[1];
             high_ledge = dy_stop > 1.8 && ctx.dist_interact.is_some_and(|d| d <= 8.0);
-            if ctx.dist_interact.is_some_and(|d| d <= 7.0) {
+            if ctx.dist_interact.is_some_and(|d| d <= 8.0) {
                 let knee = [st.pos[0], st.pos[1] + 0.45, st.pos[2]];
                 let stop_knee = [stop[0], stop[1] + 0.45, stop[2]];
                 let eye = [st.pos[0], st.pos[1] + 1.15, st.pos[2]];
@@ -50,13 +52,14 @@ pub fn generate(ctx: &PlanContext<'_>, out: &mut Vec<TasAction>) {
                 if ctx.world.geom.map_or(true, |g| g.raycast(eye, stop_eye).is_none()) {
                     ap_dir = norm2([stop[0] - st.pos[0], stop[2] - st.pos[2]]);
                     ap_yaw = ap_dir[0].atan2(ap_dir[1]);
-                    // Downed CaptureTarget torso sits ~0.6-0.8 m above floor, so only treat
-                    // `dy > 0.95 m` or a blocked knee raycast as an actual railing/curb hop.
-                    railing_between = ctx
-                        .world
-                        .geom
-                        .is_some_and(|g| g.raycast(knee, stop_knee).is_some())
-                        || dy_stop > 0.95;
+                    // Downed CaptureTarget torso sits ~0.6-0.8 m above floor; only hop an actual
+                    // railing/curb when still > 1.8 m away so we never leap over the target itself.
+                    railing_between = ctx.dist_interact.is_some_and(|d| d > 1.8)
+                        && (ctx
+                            .world
+                            .geom
+                            .is_some_and(|g| g.raycast(knee, stop_knee).is_some())
+                            || dy_stop > 0.95);
                 }
             }
         }
@@ -67,11 +70,12 @@ pub fn generate(ctx: &PlanContext<'_>, out: &mut Vec<TasAction>) {
             // Steep near-vertical climb BJ (`72 deg`) reaches raised balconies without a 20 m overshoot.
             out.push(TasAction::BulletJump { yaw: ap_yaw, pitch: 1.25 });
         }
-        if ctx.dist_interact.is_some_and(|d| d > 8.5) {
-            out.push(TasAction::GroundRoll { dir: ap_dir });
-        }
-        if ctx.dist_interact.is_some_and(|d| d > 6.5) {
-            out.push(TasAction::Slide { dir: ap_dir });
+        // Arriving hot (`> 5.5 m/s`) within braking distance of `[X]`: offer active counter-steer
+        // braking so momentum bleeds off before entering InteractGate instead of coasting 10 m past.
+        let spd_xz = st.speed_xz();
+        if spd_xz > 5.5 && ctx.dist_interact.is_some_and(|d| d <= 6.5) {
+            let brake_dir = [-st.vel[0] / spd_xz, -st.vel[2] / spd_xz];
+            out.push(TasAction::Sprint { dir: brake_dir });
         }
         out.push(TasAction::Sprint { dir: ap_dir });
         if ctx.is_root {
@@ -165,10 +169,16 @@ pub fn generate(ctx: &PlanContext<'_>, out: &mut Vec<TasAction>) {
         TasPhysics::bj_clear_dist(st.pos, fwd3, (ctx.cfg.bj_min_clear + 1.5).max(8.0), ctx.r_eff, ctx.world)
             >= ctx.cfg.bj_min_clear
     };
+    // Suppress flat ballistic BulletJump (`~20–25 m` carry) when approaching a same-floor `[X]`
+    // interact stop (`<= 22 m`) so we don't rocket 10 m past a downed CaptureTarget or console.
+    let interact_bj_suppress = ctx.interact_same_floor
+        && !need_high_arc
+        && ctx.dist_interact.is_some_and(|d| d <= 22.0);
     let allow_bj = confirmed_ground
         && !door_ahead_bj
         && !under_balcony_backout
         && !ballistic_overshoot
+        && !interact_bj_suppress
         && (need_high_arc
             || low_railing
             || near_dynamic
@@ -202,14 +212,19 @@ pub fn generate(ctx: &PlanContext<'_>, out: &mut Vec<TasAction>) {
             if need_high_arc || low_railing || near_dynamic {
                 out.push(TasAction::BulletJump { yaw: ctx.yaw, pitch: 0.48 });
             }
-            if low_railing {
+            if low_railing || near_dynamic {
                 out.push(TasAction::BulletJump { yaw: ctx.yaw, pitch: 0.72 });
             }
             if need_high_arc {
                 out.push(TasAction::BulletJump { yaw: ctx.yaw, pitch: 0.78 });
-                out.push(TasAction::BulletJump { yaw: ctx.yaw, pitch: 1.02 });
-                out.push(TasAction::BulletJump { yaw: ctx.yaw + 0.65, pitch: 0.96 });
-                out.push(TasAction::BulletJump { yaw: ctx.yaw - 0.65, pitch: 0.96 });
+                let steep_climb = ctx.desc[1] > 0.55
+                    || ((ctx.lg[1] - st.pos[1]) > 2.2 && d3(st.pos, ctx.lg) <= 14.0);
+                if steep_climb {
+                    out.push(TasAction::BulletJump { yaw: ctx.yaw, pitch: 1.05 });
+                    out.push(TasAction::BulletJump { yaw: ctx.yaw, pitch: 1.26 });
+                    out.push(TasAction::BulletJump { yaw: ctx.yaw + 0.65, pitch: 0.96 });
+                    out.push(TasAction::BulletJump { yaw: ctx.yaw - 0.65, pitch: 0.96 });
+                }
             }
         }
     }

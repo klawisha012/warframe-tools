@@ -223,7 +223,24 @@ impl AirField {
         } else {
             self.local_goal
         };
-        let d = [target[0] - p[0], target[1] - p[1], target[2] - p[2]];
+        let mut d = [target[0] - p[0], target[1] - p[1], target[2] - p[2]];
+        // On near-vertical climb segments (e.g. L-shaped shaft ascent), preserve horizontal heading
+        // toward the next horizontal waypoint beyond the climb lip so `dir_xz` never degenerates
+        // to `[0, 0]` (which would snap arbitrarily to world `+Z`) or pull backwards at the apex.
+        if d[0].hypot(d[2]) < 0.55 && d[1].abs() > 0.8 && self.pts.len() >= 2 {
+            let (seg, _, _, _) = self.project(p);
+            for next in &self.pts[(seg + 1)..] {
+                let hx = next[0] - p[0];
+                let hz = next[2] - p[2];
+                let hl = hx.hypot(hz);
+                if hl > 0.75 {
+                    let h_scale = (d[1].abs() * 0.45).clamp(0.45, 2.0);
+                    d[0] = (hx / hl) * h_scale;
+                    d[2] = (hz / hl) * h_scale;
+                    break;
+                }
+            }
+        }
         normalize3(d, [0.0, 0.0, 1.0])
     }
 

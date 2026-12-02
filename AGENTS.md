@@ -23,6 +23,7 @@ Detailed rule reference: `.agents/rules/graphify.md`.
 
 ## Live Testing Protocol
 
+- **Daemon lifecycle**: Rebuild and restart `warframe-tas` exclusively through `wf-dev reload --build` so the daemon stays on the user's interactive `WinSta0\Default` desktop. If port `17845` is down, ask the user to launch `target/release/warframe-tas.exe` on their desktop instead of killing or spawning it from an isolated agent shell.
 - **Run to completion with 60 s dead-end abort**: Run `wf-dev bench <mission>` with full mission completion (`duration_s = 300` default); abort early only when immobile in one spot (`< 3 m` progress) for `>= 60 s` (`stop_reason == "stuck_timeout"`).
 - **Evidence loop**: After every live run, inspect `wf-dev trace summary`, `wf-dev route --audit`, and saved `Run Replays` (`wf-dev replay hotspots` / `wf-replay`) before the next optimization.
 

@@ -49,22 +49,28 @@ pub fn generate(ctx: &PlanContext<'_>, out: &mut Vec<TasAction>) {
     } else {
         1.0
     };
+    let floor_below = TasPhysics::find_floor_below(st.pos, ctx.world.geom, 0.4, 6.5);
+    let over_chasm = floor_below.is_none() && st.vel[1] < -0.5;
+    let dist_to_floor = floor_below.map(|fy| (st.pos[1] - fy).max(0.0));
 
-    // Priority 1: Cancel Warframe's 1.5 s heavy-landing stagger on steep falls (`vy < -5.5 m/s`).
-    if st.vel[1] < -5.5 {
+    // Priority 1: Cancel Warframe's 1.5 s heavy-landing stagger when actually approaching ground
+    // at high downward speed (never waste Ctrl 18 m in the air, and never skip cancel right before touchdown!).
+    if st.vel[1] < -7.0 && (dist_to_floor.is_some_and(|h| h <= 5.5) || st.vel[1] < -11.0) {
         out.push(TasAction::LandingCancel { dir: ctx.dir_xz });
     }
 
-    // Priority 2: Wall-safe AirRoll / GlideRoll (blocked at speed when grazing a wall
-    // `local_clr < 0.30` or flying fast perpendicular to a 90° doorway).
-    let wall_safe_roll = !ctx.is_root || ctx.local_clr >= 0.30 || vel_xz_spd < 4.0;
+    // Priority 2: Wall-safe AirRoll / GlideRoll — also always enabled for chasm recovery and
+    // vertical ledge-lip vaulting so the Warframe lands ON the upper deck instead of falling back!
+    let descending_door = ctx.desc[1] < -0.22 || (ctx.lg[1] - st.pos[1]) < -2.2;
+    let climbing_ledge = ctx.desc[1] > 0.25 || (ctx.lg[1] - st.pos[1]) > 1.5;
+    let wall_safe_roll = !ctx.is_root || ctx.local_clr >= 0.30 || vel_xz_spd < 4.0 || over_chasm || climbing_ledge;
     if st.air_roll_ok
         && !ctx.skip_roll_for_op
         && wall_safe_roll
-        && (vel_xz_spd < 10.0 || vel_align >= 0.35)
+        && (vel_xz_spd < 10.0 || vel_align >= 0.35 || over_chasm || climbing_ledge)
     {
         out.push(TasAction::AirRoll { yaw: ctx.yaw });
-        if vel_xz_spd >= 3.0 && (vel_xz_spd < 8.0 || vel_align >= 0.45) {
+        if vel_xz_spd >= 3.0 && (vel_xz_spd < 8.0 || vel_align >= 0.45 || over_chasm) {
             out.push(TasAction::GlideRoll { yaw: ctx.yaw });
         }
         if ctx.is_root {
@@ -77,13 +83,10 @@ pub fn generate(ctx: &PlanContext<'_>, out: &mut Vec<TasAction>) {
         }
     }
 
-    // Priority 3: DoubleJump / BrakeDoubleJump on sharp turns, overshoots, or vertical wall climbs.
-    // Skip upward DoubleJump when already cruising fast & straight on a flat hallway (prevents
-    // lifting +3.5 m straight onto 2.4 m Void doorway lintels).
-    let descending_door = ctx.desc[1] < -0.22 || (ctx.lg[1] - st.pos[1]) < -2.2;
-    let climbing_ledge = ctx.desc[1] > 0.25 || (ctx.lg[1] - st.pos[1]) > 1.5;
-    if st.air_jumps > 0 && st.vel[1] < 5.5 && !descending_door {
-        if climbing_ledge || vel_xz_spd < 11.0 || vel_align < 0.65 || st.vel[1] < -2.5 {
+    // Priority 3: DoubleJump / BrakeDoubleJump on vertical climbs, chasm recovery, sharp turns,
+    // or low-speed air spans. Skip upward DoubleJump only when cruising fast & flat toward a doorway.
+    if st.air_jumps > 0 && (st.vel[1] < 5.5 || climbing_ledge || over_chasm) && (!descending_door || over_chasm) {
+        if climbing_ledge || over_chasm || vel_xz_spd < 13.0 || vel_align < 0.65 || st.vel[1] < -2.5 {
             out.push(TasAction::DoubleJump { dir: ctx.dir_xz });
         }
         if (ctx.is_root && vel_xz_spd > 9.5 && (vel_align < 0.50 || d3(st.pos, ctx.lg) < 7.0))
@@ -121,14 +124,13 @@ pub fn generate(ctx: &PlanContext<'_>, out: &mut Vec<TasAction>) {
     }
     if !descending_door
         && st.wall_hop_cd_s <= 0.0
-        && (vel_xz_spd < 11.0 || ctx.desc[1] > 0.22 || (ctx.lg[1] - st.pos[1]) > 2.0)
-        && (ctx.is_root || ctx.local_clr < 1.35)
+        && (vel_xz_spd < 11.0 || climbing_ledge)
+        && (ctx.is_root || ctx.local_clr < 1.35 || climbing_ledge)
     {
-        if let Some(normal) = TasPhysics::find_wall_hop_normal(st.pos, ctx.world.geom, 1.25) {
-            // Only hop off side walls (or while climbing vertically) — never kick 20 m backwards
-            // off a head-on wall whose normal opposes our desired corridor direction.
+        if let Some(normal) = TasPhysics::find_wall_hop_normal(st.pos, ctx.world.geom, 1.35) {
+            // Allow side-wall hops during cruise AND front-wall climb hops whenever climbing a ledge.
             let n_dot = normal[0] * ctx.dir_xz[0] + normal[2] * ctx.dir_xz[1];
-            if n_dot > -0.35 || ctx.desc[1] > 0.35 {
+            if n_dot > -0.35 || climbing_ledge {
                 out.push(TasAction::WallHop { normal, exit_yaw: ctx.yaw });
             }
         }

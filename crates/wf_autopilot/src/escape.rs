@@ -380,36 +380,36 @@ impl EscapeSolver {
                         });
                         let kind_bias = match kind {
                             EscapeManeuverKind::BackstepSlide => {
-                                if need_ledge_climb || low_railing_ahead { 0.0 } else { 2.8 }
+                                if need_ledge_climb || low_railing_ahead { 0.0 } else { 1.4 }
                             }
                             EscapeManeuverKind::RollDodge => {
-                                if need_ledge_climb || low_railing_ahead { 0.0 } else { 2.4 }
+                                if need_ledge_climb || low_railing_ahead { 0.0 } else { 1.2 }
                             }
                             EscapeManeuverKind::LowBulletJump => {
                                 if need_ledge_climb {
-                                    3.2
+                                    3.0
                                 } else if low_railing_ahead
                                     && az_idx.min(ESCAPE_AZIMUTH_COUNT - az_idx) <= 3
                                     && d3(landing_pos, goal) <= base_goal_dist + 3.0
                                 {
-                                    2.2
+                                    2.5
                                 } else if local_climb || ground_escape_failed {
-                                    1.6
+                                    1.8
                                 } else {
-                                    -9.5
+                                    -1.5
                                 }
                             }
                             EscapeManeuverKind::HighBulletJump => {
                                 let descending_goal = goal[1] < state.pos[1] - 2.0
                                     && air_field.is_none_or(|af| af.descent_dir(state.pos)[1] < 0.15);
                                 if need_ledge_climb || local_climb {
-                                    3.0
+                                    3.2
                                 } else if descending_goal {
-                                    -12.0
+                                    -6.0
                                 } else if ground_escape_failed {
-                                    -1.5
+                                    0.0
                                 } else {
-                                    -11.0
+                                    -3.0
                                 }
                             }
                         };
@@ -558,6 +558,87 @@ impl EscapeSolver {
                     }
                 }
 
+                // Low-overhang / tight-corner crouched Slide escape (universal across all tilesets):
+                // When standing sweeps (`h = 0.96+0.22 = 1.18 m`, `r = 0.38 m`) fail under a low
+                // overhang (`ceil ~ 1.0–1.4 m`) or tight wall corner (`static ~ 0.20 m`), probe
+                // all 16 azimuths with zero-radius waist/knee rays first (never self-intersects a
+                // side wall at 0.20 m!), then verify crouched capsule clearance after separation.
+                if state.grounded {
+                    let crouch_cap = Capsule { radius: 0.24, height: 0.76 };
+                    let mut best_crouch: Option<(u8, f32, [f32; 2], [f32; 3], f32)> = None;
+                    for az_idx in 0..ESCAPE_AZIMUTH_COUNT {
+                        let yaw = base_yaw
+                            + (az_idx as f32) * (std::f32::consts::TAU / ESCAPE_AZIMUTH_COUNT as f32);
+                        let dir = [yaw.sin(), yaw.cos()];
+                        let waist_a = [p0[0], p0[1] + 0.55, p0[2]];
+                        let waist_b = [p0[0] + dir[0] * 2.6, p0[1] + 0.55, p0[2] + dir[1] * 2.6];
+                        let knee_a = [p0[0], p0[1] + 0.28, p0[2]];
+                        let knee_b = [p0[0] + dir[0] * 2.6, p0[1] + 0.28, p0[2] + dir[1] * 2.6];
+                        let ray_clear = world.geom.map_or(2.6, |g| {
+                            let w_m = g.raycast(waist_a, waist_b).map_or(2.6, |t| t * 2.6);
+                            let k_m = g.raycast(knee_a, knee_b).map_or(2.6, |t| t * 2.6);
+                            w_m.min(k_m)
+                        });
+                        if ray_clear < 1.0 {
+                            continue;
+                        }
+                        let sep_d = 0.30f32.min(ray_clear * 0.4);
+                        let start_c = [p0[0] + dir[0] * sep_d, p0[1] + 0.14, p0[2] + dir[1] * sep_d];
+                        let end_c = [p0[0] + dir[0] * ray_clear, p0[1] + 0.14, p0[2] + dir[1] * ray_clear];
+                        let cap_span = (ray_clear - sep_d).max(0.1);
+                        let clear_m = world
+                            .geom
+                            .and_then(|g| g.capsule_sweep(start_c, end_c, crouch_cap))
+                            .map_or(ray_clear, |t| sep_d + (t * cap_span - 0.10).max(0.0));
+                        if clear_m < 0.75 {
+                            continue;
+                        }
+                        let landing = [p0[0] + dir[0] * clear_m, p0[1], p0[2] + dir[1] * clear_m];
+                        let Ok(fy) = validate_landing_zone(
+                            &[p0, landing],
+                            landing,
+                            world.geom,
+                            world.pits,
+                            DEFAULT_MAX_DROP_M,
+                            self.target_kind,
+                        ) else {
+                            continue;
+                        };
+                        let landed = [landing[0], fy, landing[2]];
+                        let prog = match (air_field, base_field_cost) {
+                            (Some(af), Some(bc)) => (bc - af.cost_to_go(landed)) * v_nom,
+                            _ => base_goal_dist - d3(landed, goal),
+                        };
+                        let score = clear_m * 1.8 + prog.clamp(-4.0, 4.0);
+                        if best_crouch.as_ref().is_none_or(|b| score > b.4) {
+                            best_crouch = Some((az_idx as u8, yaw, dir, landed, score));
+                        }
+                    }
+                    if let Some((az_idx, yaw, dir, landed, score)) = best_crouch {
+                        let traj = vec![p0, landed];
+                        candidates.push(ManeuverCandidate {
+                            name: format!("CrouchSlide@{az_idx}"),
+                            feasible: true,
+                            reject_reason: "crouch_overhang_escape".to_owned(),
+                            progress_rate: 3.5,
+                            chosen: true,
+                        });
+                        return Some(EscapeSolution {
+                            action: TasAction::Slide { dir },
+                            maneuver: EscapeManeuverKind::BackstepSlide,
+                            azimuth_idx: az_idx,
+                            yaw,
+                            trajectory: traj,
+                            landing_pos: landed,
+                            min_clearance: 0.26,
+                            score,
+                            evaluated_count: candidates.len(),
+                            candidates,
+                            arc_probes,
+                        });
+                    }
+                }
+
                 // Narrow open-top pit/trench escape (e.g. Orokin recessed trench `f88667d3f99d`):
                 // when all 64 wide-capsule horizontal/angled sweeps are boxed in by pit walls,
                 // verify straight-up headroom (`0.25 m -> +2.55 m`, radius `0.25 m`) so low ceilings
@@ -643,14 +724,19 @@ impl EscapeSolver {
         physics: &TasPhysics,
         world: &TasWorldRef<'_>,
     ) -> Result<(TasAction, Vec<[f32; 3]>, [f32; 3], f32), (&'static str, Vec<[f32; 3]>, Option<[f32; 3]>)> {
+        let eff_max_drop = if goal[1] < state.pos[1] - 4.0 {
+            (state.pos[1] - goal[1] + 4.0).clamp(DEFAULT_MAX_DROP_M, 18.0)
+        } else {
+            DEFAULT_MAX_DROP_M
+        };
         match kind {
             EscapeManeuverKind::BackstepSlide => {
                 let p0 = state.pos;
-                let mut p1 = [
-                    p0[0] + dir[0] * BACKSTEP_SLIDE_M,
-                    p0[1],
-                    p0[2] + dir[1] * BACKSTEP_SLIDE_M,
-                ];
+                let nx = p0[0] + dir[0] * BACKSTEP_SLIDE_M;
+                let nz = p0[2] + dir[1] * BACKSTEP_SLIDE_M;
+                let ny = TasPhysics::find_floor_below([nx, p0[1], nz], world.geom, 1.05, 1.25)
+                    .unwrap_or(p0[1]);
+                let mut p1 = [nx, ny, nz];
                 if let Some(hit) = sweep_escape_segment(p0, p1, sweep_r, 0.96, 0.22, true, world) {
                     return Err(("capsule_hit", vec![p0, p1], Some(hit)));
                 }
@@ -659,7 +745,7 @@ impl EscapeSolver {
                     p1,
                     world.geom,
                     world.pits,
-                    DEFAULT_MAX_DROP_M,
+                    eff_max_drop,
                     self.target_kind,
                 ) {
                     Ok(fy) => fy,
@@ -707,7 +793,7 @@ impl EscapeSolver {
                         *p2,
                         world.geom,
                         world.pits,
-                        DEFAULT_MAX_DROP_M,
+                        eff_max_drop,
                         self.target_kind,
                     ) {
                         let landed = [p2[0], fy2, p2[2]];
@@ -742,11 +828,15 @@ impl EscapeSolver {
                 pts.push(p0);
                 let mut cur = p0;
                 for step in 1..=3 {
-                    let next = [
-                        p0[0] + dir[0] * (ROLL_DODGE_M * step as f32 / 3.0),
-                        cur[1],
-                        p0[2] + dir[1] * (ROLL_DODGE_M * step as f32 / 3.0),
-                    ];
+                    let nx = p0[0] + dir[0] * (ROLL_DODGE_M * step as f32 / 3.0);
+                    let nz = p0[2] + dir[1] * (ROLL_DODGE_M * step as f32 / 3.0);
+                    let ny = if state.grounded {
+                        TasPhysics::find_floor_below([nx, cur[1], nz], world.geom, 0.85, 0.95)
+                            .unwrap_or(cur[1])
+                    } else {
+                        cur[1]
+                    };
+                    let next = [nx, ny, nz];
                     if let Some(hit) =
                         sweep_escape_segment(cur, next, sweep_r, 1.00, 0.22, step == 1, world)
                     {
@@ -761,7 +851,7 @@ impl EscapeSolver {
                     cur,
                     world.geom,
                     world.pits,
-                    DEFAULT_MAX_DROP_M,
+                    eff_max_drop,
                     self.target_kind,
                 ) {
                     Ok(y) => y,
@@ -911,7 +1001,7 @@ impl EscapeSolver {
                     end_air,
                     world.geom,
                     world.pits,
-                    DEFAULT_MAX_DROP_M,
+                    eff_max_drop,
                     self.target_kind,
                 ) {
                     Ok(y) => y,
