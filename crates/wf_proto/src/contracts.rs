@@ -72,6 +72,128 @@ pub enum VehicleKind {
     KDrive,
 }
 
+/// Source for selecting which Warframe's mobility abilities may be used.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FrameSourceMode {
+    #[default]
+    Auto,
+    Manual(FrameKind),
+    AbilitiesOff,
+}
+
+/// Per-frame ability permissions for the 6 supported mobility Warframes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(default)]
+pub struct FrameAbilityToggles {
+    pub titania: bool,
+    pub wukong: bool,
+    pub nova: bool,
+    pub volt: bool,
+    pub gauss: bool,
+    pub zephyr: bool,
+}
+
+impl FrameAbilityToggles {
+    pub const fn default_const() -> Self {
+        Self {
+            titania: true,
+            wukong: true,
+            nova: true,
+            volt: true,
+            gauss: true,
+            zephyr: true,
+        }
+    }
+}
+
+impl Default for FrameAbilityToggles {
+    fn default() -> Self {
+        Self::default_const()
+    }
+}
+
+/// User-controlled locomotion policy separating vehicle permissions from frame abilities.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(default)]
+pub struct LocomotionPolicy {
+    pub allow_operator: bool,
+    pub allow_archwing: bool,
+    pub allow_kdrive: bool,
+    pub frame_source: FrameSourceMode,
+    pub frames: FrameAbilityToggles,
+}
+
+impl Default for LocomotionPolicy {
+    fn default() -> Self {
+        Self::default_const()
+    }
+}
+
+impl LocomotionPolicy {
+    pub const fn default_const() -> Self {
+        Self {
+            allow_operator: false,
+            allow_archwing: true,
+            allow_kdrive: true,
+            frame_source: FrameSourceMode::Auto,
+            frames: FrameAbilityToggles::default_const(),
+        }
+    }
+
+    pub const fn effective_frame(&self, detected: FrameKind) -> FrameKind {
+        match self.frame_source {
+            FrameSourceMode::Auto => detected,
+            FrameSourceMode::Manual(frame) => frame,
+            FrameSourceMode::AbilitiesOff => FrameKind::Generic,
+        }
+    }
+
+    pub const fn frame_ability_enabled(&self, frame: FrameKind) -> bool {
+        if matches!(self.frame_source, FrameSourceMode::AbilitiesOff) {
+            return false;
+        }
+        match frame {
+            FrameKind::Generic => false,
+            FrameKind::Titania => self.frames.titania,
+            FrameKind::Wukong => self.frames.wukong,
+            FrameKind::Nova => self.frames.nova,
+            FrameKind::Volt => self.frames.volt,
+            FrameKind::Gauss => self.frames.gauss,
+            FrameKind::Zephyr => self.frames.zephyr,
+        }
+    }
+
+    pub fn parse_frame_source(s: &str) -> Option<FrameSourceMode> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "auto" => Some(FrameSourceMode::Auto),
+            "abilities_off" | "none" | "off" | "parkour" => Some(FrameSourceMode::AbilitiesOff),
+            "titania" => Some(FrameSourceMode::Manual(FrameKind::Titania)),
+            "wukong" => Some(FrameSourceMode::Manual(FrameKind::Wukong)),
+            "nova" => Some(FrameSourceMode::Manual(FrameKind::Nova)),
+            "volt" => Some(FrameSourceMode::Manual(FrameKind::Volt)),
+            "gauss" => Some(FrameSourceMode::Manual(FrameKind::Gauss)),
+            "zephyr" => Some(FrameSourceMode::Manual(FrameKind::Zephyr)),
+            _ => None,
+        }
+    }
+
+    pub const fn format_frame_source(mode: FrameSourceMode) -> &'static str {
+        match mode {
+            FrameSourceMode::Auto => "auto",
+            FrameSourceMode::AbilitiesOff | FrameSourceMode::Manual(FrameKind::Generic) => {
+                "abilities_off"
+            }
+            FrameSourceMode::Manual(FrameKind::Titania) => "titania",
+            FrameSourceMode::Manual(FrameKind::Wukong) => "wukong",
+            FrameSourceMode::Manual(FrameKind::Nova) => "nova",
+            FrameSourceMode::Manual(FrameKind::Volt) => "volt",
+            FrameSourceMode::Manual(FrameKind::Gauss) => "gauss",
+            FrameSourceMode::Manual(FrameKind::Zephyr) => "zephyr",
+        }
+    }
+}
+
 /// Live capability snapshot sensed from `wf_mem` and passed into `wf_autopilot`.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct CapabilitySnapshot {
@@ -258,5 +380,95 @@ mod tests {
         assert_eq!(cfg.archwing_launcher, "F8");
         assert_eq!(cfg.cipher_hotkey, "Z");
         assert_eq!(cfg.kdrive_launcher, "F10");
+    }
+
+    #[test]
+    fn locomotion_policy_defaults_disable_operator_and_enable_all_frames() {
+        let def = LocomotionPolicy::default();
+        let cdef = LocomotionPolicy::default_const();
+        assert_eq!(def, cdef);
+        assert!(!def.allow_operator);
+        assert!(def.allow_archwing);
+        assert!(def.allow_kdrive);
+        assert_eq!(def.frame_source, FrameSourceMode::Auto);
+        assert_eq!(def.frames, FrameAbilityToggles::default_const());
+        assert!(def.frames.titania);
+        assert!(def.frames.wukong);
+        assert!(def.frames.nova);
+        assert!(def.frames.volt);
+        assert!(def.frames.gauss);
+        assert!(def.frames.zephyr);
+    }
+
+    #[test]
+    fn locomotion_policy_effective_frame_and_ability_gating() {
+        let mut policy = LocomotionPolicy::default();
+        assert_eq!(policy.effective_frame(FrameKind::Titania), FrameKind::Titania);
+        assert_eq!(policy.effective_frame(FrameKind::Generic), FrameKind::Generic);
+        assert!(policy.frame_ability_enabled(FrameKind::Titania));
+        assert!(!policy.frame_ability_enabled(FrameKind::Generic));
+
+        policy.frames.titania = false;
+        assert!(!policy.frame_ability_enabled(FrameKind::Titania));
+        assert!(policy.frame_ability_enabled(FrameKind::Wukong));
+
+        policy.frame_source = FrameSourceMode::Manual(FrameKind::Volt);
+        assert_eq!(policy.effective_frame(FrameKind::Titania), FrameKind::Volt);
+        assert!(policy.frame_ability_enabled(FrameKind::Volt));
+
+        policy.frame_source = FrameSourceMode::AbilitiesOff;
+        assert_eq!(policy.effective_frame(FrameKind::Wukong), FrameKind::Generic);
+        assert!(!policy.frame_ability_enabled(FrameKind::Wukong));
+        assert!(!policy.frame_ability_enabled(FrameKind::Volt));
+    }
+
+    #[test]
+    fn locomotion_policy_frame_source_parse_and_format_roundtrip() {
+        let canonical = [
+            ("auto", FrameSourceMode::Auto),
+            ("abilities_off", FrameSourceMode::AbilitiesOff),
+            ("titania", FrameSourceMode::Manual(FrameKind::Titania)),
+            ("wukong", FrameSourceMode::Manual(FrameKind::Wukong)),
+            ("nova", FrameSourceMode::Manual(FrameKind::Nova)),
+            ("volt", FrameSourceMode::Manual(FrameKind::Volt)),
+            ("gauss", FrameSourceMode::Manual(FrameKind::Gauss)),
+            ("zephyr", FrameSourceMode::Manual(FrameKind::Zephyr)),
+        ];
+        for (label, mode) in canonical {
+            assert_eq!(LocomotionPolicy::parse_frame_source(label), Some(mode));
+            assert_eq!(LocomotionPolicy::format_frame_source(mode), label);
+        }
+        for alias in ["none", "off", "parkour", "  Abilities_Off "] {
+            assert_eq!(
+                LocomotionPolicy::parse_frame_source(alias),
+                Some(FrameSourceMode::AbilitiesOff)
+            );
+        }
+        assert_eq!(
+            LocomotionPolicy::parse_frame_source(" Titania "),
+            Some(FrameSourceMode::Manual(FrameKind::Titania))
+        );
+        assert_eq!(LocomotionPolicy::parse_frame_source("unknown"), None);
+    }
+
+    #[test]
+    fn locomotion_policy_serde_defaults_and_roundtrip() {
+        let from_empty: LocomotionPolicy = serde_json::from_str("{}").unwrap();
+        assert_eq!(from_empty, LocomotionPolicy::default());
+
+        let custom = LocomotionPolicy {
+            allow_operator: true,
+            allow_archwing: false,
+            allow_kdrive: true,
+            frame_source: FrameSourceMode::Manual(FrameKind::Nova),
+            frames: FrameAbilityToggles {
+                nova: false,
+                zephyr: false,
+                ..FrameAbilityToggles::default()
+            },
+        };
+        let encoded = serde_json::to_string(&custom).unwrap();
+        let decoded: LocomotionPolicy = serde_json::from_str(&encoded).unwrap();
+        assert_eq!(decoded, custom);
     }
 }
