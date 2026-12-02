@@ -9,4 +9,5 @@ members = [
     "apps/wf-replay",
     "apps/wf-dev",
 ]
+exclude = ["apps/wf-overlay/src-tauri"]
 resolver = "2"

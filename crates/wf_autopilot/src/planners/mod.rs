@@ -291,6 +291,8 @@ mod tests {
         let mut op_st = AgentState::new_grounded([0.0, 0.0, 0.0]);
         op_st.mode = MoveMode::OperatorSling;
         op_st.sling_energy = 80.0;
+        let mut op_cfg = TasMpcConfig::default();
+        op_cfg.allow_operator = true;
         let mut out = Vec::new();
         generate_for_medium(
             &op_st,
@@ -298,7 +300,7 @@ mod tests {
             &AbilityBuildParams::default(),
             &af,
             &world,
-            &TasMpcConfig::default(),
+            &op_cfg,
             0.35,
             true,
             &mut out,
@@ -353,6 +355,8 @@ mod tests {
         let goal = [0.0, 0.0, 30.0];
         let af = AirField::from_pts(vec![[0.0, 0.0, 0.0], goal], goal, MovementProfile::OperatorParkour, 0);
         let st = AgentState::new_grounded([0.0, 0.0, 0.0]);
+        let mut op_cfg = TasMpcConfig::default();
+        op_cfg.allow_operator = true;
         let plan = crate::mpc::plan_mpc(
             &st,
             MovementProfile::OperatorParkour,
@@ -360,7 +364,7 @@ mod tests {
             &af,
             &world,
             None,
-            &TasMpcConfig::default(),
+            &op_cfg,
         );
         assert_eq!(
             plan.action,
@@ -381,6 +385,8 @@ mod tests {
         let goal = [0.0, 0.0, 28.0];
         let af = AirField::from_pts(vec![[0.0, 0.0, 0.0], goal], goal, MovementProfile::OperatorParkour, 0);
         let st = AgentState::new_grounded([0.0, 0.0, 0.0]);
+        let mut op_cfg = TasMpcConfig::default();
+        op_cfg.allow_operator = true;
         let plan = crate::mpc::plan_mpc(
             &st,
             MovementProfile::OperatorParkour,
@@ -388,7 +394,7 @@ mod tests {
             &af,
             &world,
             None,
-            &TasMpcConfig::default(),
+            &op_cfg,
         );
         assert_eq!(
             plan.action,
@@ -405,7 +411,8 @@ mod tests {
         let geom = b.build();
         let world = TasWorldRef { geom: Some(&geom), dynamics: &[], pits: &[] };
         let ab = AbilityBuildParams::default();
-        let cfg = TasMpcConfig::default();
+        let mut cfg = TasMpcConfig::default();
+        cfg.allow_operator = true;
 
         // Verified > 10.5 m corridor while PM_DODGE (transference_cd_s = 0.45) is draining:
         // GroundRoll must be suppressed so it doesn't reset PM_DODGE to 0.88 s forever.
