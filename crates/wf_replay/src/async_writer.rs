@@ -432,12 +432,16 @@ fn worker_loop(
                 saw_incident = false;
                 match ReplayWriter::create(&store_root, &id, &label, &loadout) {
                     Ok(w) => active = Some(w),
-                    Err(e) => last_err = Some(e),
+                    Err(e) => {
+                        eprintln!("[wf-replay] StartRun '{id}' failed: {e}");
+                        last_err = Some(e);
+                    }
                 }
             }
             ReplayEvent::DecisionTick(frame) => {
                 if let Some(w) = active.as_mut() {
                     if let Err(e) = w.push_frame(frame) {
+                        eprintln!("[wf-replay] push_frame failed: {e}");
                         last_err = Some(e);
                     }
                 }
@@ -445,6 +449,7 @@ fn worker_loop(
             ReplayEvent::RouteUpdate(route) => {
                 if let Some(w) = active.as_mut() {
                     if let Err(e) = w.push_route(route) {
+                        eprintln!("[wf-replay] push_route failed: {e}");
                         last_err = Some(e);
                     }
                 }
@@ -452,6 +457,7 @@ fn worker_loop(
             ReplayEvent::WorldSnapshot(dump) => {
                 if let Some(w) = active.as_mut() {
                     if let Err(e) = w.write_world(&dump) {
+                        eprintln!("[wf-replay] write_world failed: {e}");
                         last_err = Some(e);
                     }
                 }
@@ -540,7 +546,7 @@ mod tests {
         let coll = Geometry::from_tris(vec![[[0.0, 0.0, 0.0], [10.0, 0.0, 0.0], [10.0, 0.0, 10.0]]]);
         SceneDump {
             name: name.to_owned(),
-            tile_id: Some("sec_0_0".into()),
+            sector_id: Some("sec_0_0".into()),
             incident_kind: None,
             ts_ms: 1_700_000_000_000,
             player: [1.0, 2.0, 3.0],
@@ -589,7 +595,7 @@ mod tests {
                 speed: 14.0,
                 action: "BulletJump".into(),
                 phase: "Захват".into(),
-                tile_id: "tile_01".into(),
+                sector_id: "tile_01".into(),
                 ..Default::default()
             }));
         }
@@ -734,7 +740,7 @@ mod tests {
                 player: pos,
                 speed: 15.0,
                 phase: "Захват: эвакуация".into(),
-                tile_id: sector_id_for_pos(pos),
+                sector_id: sector_id_for_pos(pos),
                 action: "BulletJump".into(),
                 ..Default::default()
             }));
@@ -762,7 +768,7 @@ mod tests {
                 speed: 0.3,
                 close_block: true,
                 phase: "Захват: эвакуация".into(),
-                tile_id: sector_id_for_pos(pos),
+                sector_id: sector_id_for_pos(pos),
                 action: "Sprint".into(),
                 bj_reject: "wall_clip".into(),
                 ..Default::default()
@@ -792,7 +798,7 @@ mod tests {
                 player: pos,
                 speed: 14.0,
                 phase: "Захват: эвакуация".into(),
-                tile_id: sector_id_for_pos(pos),
+                sector_id: sector_id_for_pos(pos),
                 action: "AirRoll".into(),
                 ..Default::default()
             }));
@@ -806,7 +812,7 @@ mod tests {
                 player: [-10.0, 0.0, 70.0],
                 speed: 0.4,
                 phase: "Захват: эвакуация".into(),
-                tile_id: String::new(), // tests automatic 3D sector fallback sec_-1_2
+                sector_id: String::new(), // tests automatic 3D sector fallback sec_-1_2
                 action: "Sprint".into(),
                 ..Default::default()
             }));
@@ -842,16 +848,16 @@ mod tests {
         // HotspotAnalyzer: verify stalls grouped by 3D spatial sector sec_X_Z.
         let report = analyze_frames(&loaded.frames, &loaded.routes);
         assert_eq!(report.hotspots.len(), 2, "expected 2 stall hotspots: {:?}", report.hotspots);
-        assert_eq!(report.hotspots[0].tile_id, "sec_-1_2");
+        assert_eq!(report.hotspots[0].sector_id, "sec_-1_2");
         assert_eq!(report.hotspots[0].dominant_reason, "oscillation");
-        assert_eq!(report.hotspots[1].tile_id, "sec_1_0");
+        assert_eq!(report.hotspots[1].sector_id, "sec_1_0");
         assert_eq!(report.hotspots[1].dominant_reason, "wall_pin");
 
         let (dir_meta, dir_rep) = analyze_replay_dir(&run_dir).expect("analyze_replay_dir");
         let batch = aggregate_batch(&[(dir_meta, dir_rep)]);
-        assert_eq!(batch.worst_tiles.len(), 2);
-        assert_eq!(batch.worst_tiles[0].tile_id, "sec_-1_2");
-        assert_eq!(batch.worst_tiles[1].tile_id, "sec_1_0");
+        assert_eq!(batch.worst_sectors.len(), 2);
+        assert_eq!(batch.worst_sectors[0].sector_id, "sec_-1_2");
+        assert_eq!(batch.worst_sectors[1].sector_id, "sec_1_0");
 
         let _ = std::fs::remove_dir_all(&root);
     }

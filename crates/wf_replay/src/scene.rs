@@ -13,8 +13,8 @@ const SCENE_MAGIC: &[u8; 4] = b"WFS3";
 #[derive(Clone, Serialize, Deserialize)]
 pub struct SceneDump {
     pub name: String,
-    #[serde(default)]
-    pub tile_id: Option<String>,
+    #[serde(default, alias = "tile_id")]
+    pub sector_id: Option<String>,
     #[serde(default)]
     pub incident_kind: Option<String>,
     pub ts_ms: u64,
@@ -40,7 +40,7 @@ pub struct SceneDump {
 struct SceneMeta<'a> {
     name: &'a str,
     #[serde(default)]
-    tile_id: Option<&'a str>,
+    sector_id: Option<&'a str>,
     #[serde(default)]
     incident_kind: Option<&'a str>,
     ts_ms: u64,
@@ -60,8 +60,8 @@ struct SceneMeta<'a> {
 #[derive(Deserialize)]
 struct SceneMetaOwned {
     name: String,
-    #[serde(default)]
-    tile_id: Option<String>,
+    #[serde(default, alias = "tile_id")]
+    sector_id: Option<String>,
     #[serde(default)]
     incident_kind: Option<String>,
     ts_ms: u64,
@@ -87,7 +87,7 @@ impl SceneDump {
         }
         let meta = SceneMeta {
             name: &self.name,
-            tile_id: self.tile_id.as_deref(),
+            sector_id: self.sector_id.as_deref(),
             incident_kind: self.incident_kind.as_deref(),
             ts_ms: self.ts_ms,
             player: self.player,
@@ -159,7 +159,7 @@ impl SceneDump {
         };
         Ok(SceneDump {
             name: meta.name,
-            tile_id: meta.tile_id,
+            sector_id: meta.sector_id,
             incident_kind: meta.incident_kind,
             ts_ms: meta.ts_ms,
             player: meta.player,
@@ -215,7 +215,7 @@ mod tests {
         };
         let dump = SceneDump {
             name: "test_sector".into(),
-            tile_id: Some("sec_0_0".into()),
+            sector_id: Some("sec_0_0".into()),
             incident_kind: Some("stuck".into()),
             ts_ms: 12345,
             player: [1.0, 0.0, 1.0],
@@ -238,7 +238,7 @@ mod tests {
         assert_eq!(&raw[0..4], b"WFS3");
         let loaded = SceneDump::load(&path).unwrap();
         assert_eq!(loaded.name, "test_sector");
-        assert_eq!(loaded.tile_id.as_deref(), Some("sec_0_0"));
+        assert_eq!(loaded.sector_id.as_deref(), Some("sec_0_0"));
         assert_eq!(loaded.incident_kind.as_deref(), Some("stuck"));
         assert_eq!(Geometry::from_snap(loaded.collision.unwrap()).shape_count(), 1);
         assert!(loaded.visual.is_some(), "visual layer must roundtrip in WFS3");

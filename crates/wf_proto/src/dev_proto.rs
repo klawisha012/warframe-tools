@@ -162,8 +162,8 @@ pub struct WalkInfo {
     pub bj_reject: String,
     #[serde(default)]
     pub aim_reject: String,
-    #[serde(default)]
-    pub tile_id: String,
+    #[serde(default, alias = "tile_id")]
+    pub sector_id: String,
     #[serde(default)]
     pub goal_angle_deg: f32,
     #[serde(default)]
@@ -256,6 +256,18 @@ pub struct StateResponse {
     pub trace_events: usize,
     #[serde(default)]
     pub hud_waypoint: Option<HudWaypointTelemetry>,
+    #[serde(default)]
+    pub mpc_ms: f32,
+    #[serde(default)]
+    pub eval_branches: usize,
+    #[serde(default)]
+    pub topology: String,
+    #[serde(default)]
+    pub min_clearance: f32,
+    #[serde(default)]
+    pub flick_state: String,
+    #[serde(default)]
+    pub active_replay_id: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -268,7 +280,7 @@ pub struct WorldCounts {
     pub view_shapes: usize,
 }
 
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct RouteWallClip {
     pub seg_idx: usize,
     pub from: [f32; 3],
@@ -451,7 +463,8 @@ pub struct Hotspot {
     pub ts_end_ms: u64,
     pub t_start_s: f32,
     pub t_end_s: f32,
-    pub tile_id: String,
+    #[serde(default, alias = "tile_id")]
+    pub sector_id: String,
     pub phase: String,
     pub top_action: String,
     pub top_reject: String,
@@ -479,8 +492,8 @@ pub struct TraceSample {
     pub bj_reject: String,
     #[serde(default)]
     pub aim_reject: String,
-    #[serde(default)]
-    pub tile_id: String,
+    #[serde(default, alias = "tile_id")]
+    pub sector_id: String,
     #[serde(default)]
     pub goal_angle_deg: f32,
     #[serde(default)]
@@ -558,16 +571,18 @@ pub struct TraceReport {
     pub net_speed: f32,
     pub kneel_s: f32,
     pub cutscene_s: f32,
-    /// Чистая скорость по тайлам в порядке прохождения.
-    pub tiles: Vec<TileSpeed>,
+    /// Чистая скорость по 3D-секторам (`sec_X_Z`) в порядке прохождения.
+    #[serde(default, alias = "tiles")]
+    pub sectors: Vec<SectorSpeed>,
     #[serde(default)]
     pub hud_waypoint: Option<HudWaypointTelemetry>,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
-pub struct TileSpeed {
-    pub tile_id: String,
+pub struct SectorSpeed {
+    #[serde(default, alias = "tile_id")]
+    pub sector_id: String,
     pub duration_s: f32,
     pub distance_m: f32,
     pub avg_speed: f32,
@@ -602,8 +617,8 @@ pub struct DumpResponse {
     pub bytes: usize,
     pub coll_shapes: usize,
     pub trace_samples: usize,
-    #[serde(default)]
-    pub tile_id: Option<String>,
+    #[serde(default, alias = "tile_id")]
+    pub sector_id: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -771,7 +786,7 @@ mod tests {
             keys: [true, false, false, false, true],
             bj_reject: String::new(),
             aim_reject: String::new(),
-            tile_id: "sec_0_0".into(),
+            sector_id: "sec_0_0".into(),
             goal_angle_deg: 0.0,
             leg_idx: 0,
             arc_ok: true,
@@ -825,6 +840,12 @@ mod tests {
             trace_recording: false,
             trace_events: 0,
             hud_waypoint: None,
+            mpc_ms: 0.0,
+            eval_branches: 0,
+            topology: "Indoor".into(),
+            min_clearance: 1.5,
+            flick_state: String::new(),
+            active_replay_id: None,
         };
         let state_val = serde_json::to_value(&state).unwrap();
         assert!(!state_val["walk"].as_object().unwrap().contains_key("avoid_zones"));

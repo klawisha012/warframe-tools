@@ -276,7 +276,7 @@ pub fn draw_inspector(
             ui.horizontal_wrapped(|ui| {
                 ui.monospace(format!("До цели: {:.1} м ({:.0}°)", f.stop_dist, f.goal_angle_deg));
                 ui.weak("·");
-                ui.monospace(format!("Тайл: {}", if f.tile_id.is_empty() { "—" } else { &f.tile_id }));
+                ui.monospace(format!("Сектор: {}", if f.sector_id.is_empty() { "—" } else { &f.sector_id }));
             });
             ui.weak(format!(
                 "Поз.: ({:.1}, {:.1}, {:.1})  |  Запас: BJ={:.1}м · Перекат={:.1}м · Сегмент #{}",

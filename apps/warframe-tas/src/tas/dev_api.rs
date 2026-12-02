@@ -405,7 +405,7 @@ fn build_state(shared: &RwLock<Shared>) -> StateResponse {
             keys: tel.keys_wasd_shift,
             bj_reject: tel.last_bj_reject.clone(),
             aim_reject: String::new(),
-            tile_id: tel.tile_id.clone(),
+            sector_id: tel.tile_id.clone(),
             goal_angle_deg: 0.0,
             leg_idx: 0,
             arc_ok: tel.min_clearance > 0.05,
@@ -438,6 +438,12 @@ fn build_state(shared: &RwLock<Shared>) -> StateResponse {
         trace_recording: engine::TRACE_RECORDING.load(Ordering::Relaxed),
         trace_events: engine::TRACE_SAMPLES.lock().unwrap().len(),
         hud_waypoint: wf_mem::latest_hud_waypoint_telemetry(),
+        mpc_ms: 0.0,
+        eval_branches: 0,
+        topology: String::new(),
+        min_clearance: tel.min_clearance,
+        flick_state: String::new(),
+        active_replay_id: None,
     }
 }
 
@@ -591,9 +597,20 @@ fn execute_run(shared: &RwLock<Shared>, req: &RunRequest) -> RunResponse {
 
     let replay_id = engine::current_or_last_replay_id();
     if let Some(ref rid) = replay_id {
+        // Wait up to 500 ms for AsyncReplayWriter::FinishRun to finalize meta.json before patching it.
+        let store = crate::replay::ReplayStore::default_store();
+        let meta_path = store.root().join(rid).join("meta.json");
+        for _ in 0..25 {
+            if let Ok(raw) = std::fs::read_to_string(&meta_path) {
+                if raw.contains("\"finalized\": true") {
+                    break;
+                }
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
         let phase_refs: Vec<&str> = report.phases.iter().map(|p| p.phase.as_str()).collect();
         let anom = crate::replay::is_anomaly_run(&stop_reason, &phase_refs);
-        let _ = crate::replay::ReplayStore::default_store().update_meta(rid, |m| {
+        if let Err(e) = store.update_meta(rid, |m| {
             m.stop_reason = stop_reason.clone();
             if let Some(ref mission) = req.mission {
                 m.mission = mission.clone();
@@ -604,7 +621,9 @@ fn execute_run(shared: &RwLock<Shared>, req: &RunRequest) -> RunResponse {
             m.avg_speed = report.avg_speed;
             m.stuck_s = report.stuck_s;
             m.wall_hits = report.counters.wall_hits as u32;
-        });
+        }) {
+            eprintln!("[warframe-tas] update_meta('{rid}') failed: {e}");
+        }
     }
     engine::set_run_mission(None);
 
@@ -690,24 +709,24 @@ fn build_trace_report(counters: WalkCounters) -> TraceReport {
                 });
             }
         }
-        if !w[1].tile_id.is_empty() {
-            if let Some(last) = tile_acc.last_mut().filter(|t| t.0 == w[1].tile_id) {
+        if !w[1].sector_id.is_empty() {
+            if let Some(last) = tile_acc.last_mut().filter(|t| t.0 == w[1].sector_id) {
                 last.1 += dt;
                 last.2 += step_d_clean;
                 last.3 += usize::from(w[1].grounded);
                 last.4 += 1;
             } else {
-                tile_acc.push((w[1].tile_id.clone(), dt, step_d_clean, usize::from(w[1].grounded), 1));
+                tile_acc.push((w[1].sector_id.clone(), dt, step_d_clean, usize::from(w[1].grounded), 1));
             }
         }
     }
     for p in &mut phase_acc {
         p.avg_speed = if p.duration_s > 0.05 { p.distance_m / p.duration_s } else { 0.0 };
     }
-    let tiles: Vec<TileSpeed> = tile_acc
+    let sectors: Vec<SectorSpeed> = tile_acc
         .into_iter()
-        .map(|(tile_id, d, m, g, n)| TileSpeed {
-            tile_id,
+        .map(|(sector_id, d, m, g, n)| SectorSpeed {
+            sector_id,
             duration_s: d,
             distance_m: m,
             avg_speed: if d > 0.05 { m / d } else { 0.0 },
@@ -728,7 +747,7 @@ fn build_trace_report(counters: WalkCounters) -> TraceReport {
             grounded: s.grounded,
             action: s.action.clone(),
             phase: s.phase.clone(),
-            tile_id: s.tile_id.clone(),
+            sector_id: s.sector_id.clone(),
             stuck: s.stuck,
             close_block: s.close_block,
             aiming: s.aiming,
@@ -751,7 +770,7 @@ fn build_trace_report(counters: WalkCounters) -> TraceReport {
             ts_end_ms: h.ts_end_ms,
             t_start_s: h.t_start_s,
             t_end_s: h.t_end_s,
-            tile_id: h.tile_id.clone(),
+            sector_id: h.sector_id.clone(),
             phase: h.phase.clone(),
             top_action: h.top_action.clone(),
             top_reject: h.top_reject.clone(),
@@ -793,7 +812,7 @@ fn build_trace_report(counters: WalkCounters) -> TraceReport {
         net_speed,
         kneel_s,
         cutscene_s: 0.0,
-        tiles,
+        sectors,
         hud_waypoint: wf_mem::latest_hud_waypoint_telemetry(),
     }
 }
@@ -1622,7 +1641,7 @@ fn build_trace_events() -> Vec<TraceEvent> {
             speed: 0.0,
             action: h.top_action,
             phase: h.phase,
-            detail: format!("lost={:.1}s tile={} reject={}", h.lost_s, h.tile_id, h.top_reject),
+            detail: format!("lost={:.1}s sector={} reject={}", h.lost_s, h.sector_id, h.top_reject),
             has_frames: false,
         })
         .collect()
@@ -1751,7 +1770,7 @@ mod tests {
         assert!(state_val["counts"].get("nav_tris").is_none());
         let state: StateResponse = serde_json::from_value(state_val).expect("valid state json");
         assert!(state.counts.coll_shapes >= 2);
-        assert_eq!(state.walk.tile_id, "sec_0_0");
+        assert_eq!(state.walk.sector_id, "sec_0_0");
 
         // GET /world
         let (st, body) = route_request("GET", "/world", "", "", &shared, DEFAULT_TAS_PORT);

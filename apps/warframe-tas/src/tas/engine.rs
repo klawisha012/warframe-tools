@@ -791,7 +791,7 @@ pub fn build_replay_records(
         keys,
         action: format!("{:?}", plan.action),
         phase: phase.to_owned(),
-        tile_id: tile_id.to_owned(),
+        sector_id: tile_id.to_owned(),
         maneuver_phase: format!("{:?}", plan.mode),
         candidates: plan.candidates.clone(),
         camera_owner: format!("{:?}", arbiter.camera_owner),
@@ -817,6 +817,10 @@ pub fn build_replay_records(
         leg_idx: 0,
         bj_reject,
         aim_reject: String::new(),
+        hud_waypoint: None,
+        mpc_ms: 0.0,
+        eval_branches: 0,
+        topology: String::new(),
     };
 
     (route, frame)
@@ -1121,7 +1125,7 @@ fn build_scene_dump(
     let dynamics = router::DYNAMIC_OBSTACLES.read().unwrap().clone();
     Some(SceneDump {
         name: "warframe-tas".to_owned(),
-        tile_id,
+        sector_id: tile_id,
         incident_kind: None,
         ts_ms: replay::now_unix_ms(),
         player,
@@ -1794,7 +1798,7 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
             if cfg.record_replay && active_run_id.is_none() {
                 let id = format!("tas_{}", replay::now_unix_ms());
                 let label = format!("TAS {:?}", planner.profile);
-                let path_str = replay::replays_root().join("recent").join(&id).display().to_string();
+                let path_str = replay::replays_root().join(&id).display().to_string();
                 if replay_tx.start_run(&id, &label, "tas") {
                     if coll_ptr != 0
                         && world_io_tx
@@ -2562,7 +2566,7 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
                     phase: phase.to_owned(),
                     bj_reject: bj_reject_now,
                     aim_reject: String::new(),
-                    tile_id,
+                    sector_id: tile_id,
                     goal_angle_deg: 0.0,
                     leg_idx: 0,
                     ceil_ok: true,
@@ -2662,7 +2666,7 @@ mod tests {
         assert_eq!(loaded.routes[0].rebuild_reason, "initial");
         assert_eq!(loaded.frames.len(), 1);
         let f = &loaded.frames[0];
-        assert_eq!(f.tile_id, "sec_0_0");
+        assert_eq!(f.sector_id, "sec_0_0");
         assert_eq!(f.action, format!("{:?}", plan.action));
         assert_eq!(f.maneuver_phase, format!("{:?}", plan.mode));
         assert_eq!(f.camera_owner, "MovementImpulse");
