@@ -141,6 +141,23 @@ pub fn build_tune_set_patch(
                 serde_json::Value::String(norm.to_owned())
             }
             "bounty_tier" => serde_json::Value::from(parse_bounty_tier_arg(v)?),
+            "frame_source" => {
+                let mode = LocomotionPolicy::parse_frame_source(v).ok_or_else(|| {
+                    format!(
+                        "ожидалось auto|abilities_off|titania|wukong|nova|volt|gauss|zephyr для frame_source, получено '{v}'"
+                    )
+                })?;
+                serde_json::Value::String(LocomotionPolicy::format_frame_source(mode).to_owned())
+            }
+            "allow_operator"
+            | "allow_archwing"
+            | "allow_kdrive"
+            | "allow_titania"
+            | "allow_wukong"
+            | "allow_nova"
+            | "allow_volt"
+            | "allow_gauss"
+            | "allow_zephyr" => serde_json::Value::Bool(parse_bool(v)?),
             _ if v.eq_ignore_ascii_case("true") || v.eq_ignore_ascii_case("on") => {
                 serde_json::Value::Bool(true)
             }
@@ -276,6 +293,23 @@ pub(crate) fn format_state(s: &StateResponse) -> String {
         format!(
             "3d: topology={} mpc_ms={:.2} eval_branches={} min_clearance={:.2}m flick_state={} active_replay_id={}",
             topo, s.mpc_ms, s.eval_branches, s.min_clearance, flick, replay
+        ),
+        format!(
+            "locomotion: family={} vehicle={:?} frame={:?} detected={:?} src={} op={} archwing={} kdrive={} frames=[titania={} wukong={} nova={} volt={} gauss={} zephyr={}]",
+            if s.locomotion.active_family.is_empty() { "-" } else { &s.locomotion.active_family },
+            s.locomotion.active_vehicle,
+            s.locomotion.effective_frame,
+            s.locomotion.detected_frame,
+            LocomotionPolicy::format_frame_source(s.locomotion.policy.frame_source),
+            s.locomotion.policy.allow_operator,
+            s.locomotion.policy.allow_archwing,
+            s.locomotion.policy.allow_kdrive,
+            s.locomotion.policy.frames.titania,
+            s.locomotion.policy.frames.wukong,
+            s.locomotion.policy.frames.nova,
+            s.locomotion.policy.frames.volt,
+            s.locomotion.policy.frames.gauss,
+            s.locomotion.policy.frames.zephyr,
         ),
     ];
     if let Some(ref wp) = s.hud_waypoint {

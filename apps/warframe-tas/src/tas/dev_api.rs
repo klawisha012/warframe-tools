@@ -104,12 +104,28 @@ fn handle_client(mut stream: TcpStream, shared: &RwLock<Shared>, port: u16) {
     let body = String::from_utf8_lossy(&buf[header_end..buf.len().min(header_end + content_len)]).into_owned();
 
     let (status, resp_body) = route_request(method, path, query_str, &body, shared, port);
-    let reason = if status == 200 { "OK" } else { "ERR" };
-    let resp = format!(
-        "HTTP/1.1 {status} {reason}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{resp_body}",
-        resp_body.len()
-    );
+    let resp = format_http_response(status, &resp_body);
     let _ = stream.write_all(resp.as_bytes());
+}
+
+fn format_http_response(status: u16, resp_body: &str) -> String {
+    let reason = match status {
+        200 => "OK",
+        204 => "No Content",
+        400 => "Bad Request",
+        404 => "Not Found",
+        _ => "ERR",
+    };
+    format!(
+        "HTTP/1.1 {status} {reason}\r\n\
+         Content-Type: application/json\r\n\
+         Access-Control-Allow-Origin: *\r\n\
+         Access-Control-Allow-Methods: GET, POST, OPTIONS\r\n\
+         Access-Control-Allow-Headers: Content-Type\r\n\
+         Content-Length: {}\r\n\
+         Connection: close\r\n\r\n{resp_body}",
+        resp_body.len()
+    )
 }
 
 fn parse_query(q: &str) -> BTreeMap<String, String> {
@@ -129,6 +145,7 @@ fn parse_query(q: &str) -> BTreeMap<String, String> {
 fn route_request(method: &str, path: &str, query_str: &str, body: &str, shared: &RwLock<Shared>, port: u16) -> (u16, String) {
     let q = parse_query(query_str);
     match (method, path) {
+        ("OPTIONS", _) => (204, String::new()),
         ("GET", "/ping") => {
             let s = shared.read().unwrap();
             let resp = PingResponse {
@@ -183,10 +200,15 @@ fn route_request(method: &str, path: &str, query_str: &str, body: &str, shared: 
             Err(e) => (400, format!(r#"{{"error":"{e}"}}"#)),
         },
         ("POST", "/tune/reset") => {
-            {
+            let policy = {
                 let mut cfg = engine::CONFIG.lock().unwrap();
                 cfg.mpc_cfg = engine::default_live_mpc_cfg();
                 cfg.abilities = wf_autopilot::abilities::AbilityBuildParams::default_const();
+                cfg.locomotion = wf_proto::LocomotionPolicy::default_const();
+                cfg.locomotion
+            };
+            if let Err(e) = engine::save_default_tas_toml(&policy) {
+                return (500, format!(r#"{{"error":"save config/tas.toml failed: {e}"}}"#));
             }
             (200, serde_json::to_string(&build_tune_map()).unwrap())
         }
@@ -489,6 +511,17 @@ fn build_state(shared: &RwLock<Shared>) -> StateResponse {
         min_clearance: tel.min_clearance,
         flick_state: format!("{:?}", tel.flick_state),
         active_replay_id: tel.active_replay_id.clone(),
+        locomotion: LocomotionStateDto {
+            policy: cfg.locomotion,
+            detected_frame: tel.detected_frame,
+            effective_frame: cfg.locomotion.effective_frame(tel.detected_frame),
+            active_vehicle: tel.active_vehicle,
+            active_family: if tel.active_family.is_empty() {
+                "UniversalParkour".to_owned()
+            } else {
+                tel.active_family.clone()
+            },
+        },
     }
 }
 
@@ -1667,6 +1700,7 @@ fn execute_launch_vision(shared: &RwLock<Shared>, body: &str) -> Result<String, 
 fn build_tune_map() -> serde_json::Value {
     let cfg = engine::CONFIG.lock().unwrap().clone();
     let m = cfg.mpc_cfg;
+    let l = cfg.locomotion;
     let a = cfg.abilities;
     let d = cfg.director_cfg;
     let hack_str = match d.hack_mode {
@@ -1685,12 +1719,16 @@ fn build_tune_map() -> serde_json::Value {
         "w_switch": m.w_switch,
         "hysteresis_bonus": m.hysteresis_bonus,
         "allow_melee_slam": m.allow_melee_slam,
-        "allow_operator": m.allow_operator,
-        "allow_titania": m.allow_titania,
-        "allow_wukong": m.allow_wukong,
-        "allow_volt": m.allow_volt,
-        "allow_gauss": m.allow_gauss,
-        "allow_nova": m.allow_nova,
+        "allow_operator": l.allow_operator,
+        "allow_archwing": l.allow_archwing,
+        "allow_kdrive": l.allow_kdrive,
+        "frame_source": wf_proto::LocomotionPolicy::format_frame_source(l.frame_source),
+        "allow_titania": l.frames.titania,
+        "allow_wukong": l.frames.wukong,
+        "allow_volt": l.frames.volt,
+        "allow_gauss": l.frames.gauss,
+        "allow_nova": l.frames.nova,
+        "allow_zephyr": l.frames.zephyr,
         "titania_energy_min": a.titania_energy_min,
         "titania_capsule_radius": a.titania_capsule_radius,
         "cloud_duration_s": a.cloud_duration_s,
@@ -1711,13 +1749,18 @@ fn build_tune_map() -> serde_json::Value {
 fn apply_tune_patch(body: &str) -> Result<serde_json::Value, String> {
     let patch: BTreeMap<String, serde_json::Value> =
         serde_json::from_str(body).map_err(|e| format!("invalid tune json: {e}"))?;
+    let mut locomotion_to_save: Option<wf_proto::LocomotionPolicy> = None;
     {
         let mut cfg = engine::CONFIG.lock().unwrap();
+        let mut locomotion_dirty = false;
         let as_f32 = |k: &str, v: &serde_json::Value| -> Result<f32, String> {
             v.as_f64().map(|x| x as f32).ok_or_else(|| format!("expected number for '{k}'"))
         };
         let as_usize = |k: &str, v: &serde_json::Value| -> Result<usize, String> {
             v.as_u64().map(|x| x as usize).ok_or_else(|| format!("expected integer for '{k}'"))
+        };
+        let as_bool = |k: &str, v: &serde_json::Value| -> Result<bool, String> {
+            v.as_bool().ok_or_else(|| format!("expected bool for '{k}'"))
         };
         for (k, v) in &patch {
             match k.as_str() {
@@ -1731,25 +1774,67 @@ fn apply_tune_patch(body: &str) -> Result<serde_json::Value, String> {
                 "w_switch" => cfg.mpc_cfg.w_switch = as_f32(k, v)?.clamp(0.0, 2.0),
                 "hysteresis_bonus" => cfg.mpc_cfg.hysteresis_bonus = as_f32(k, v)?.clamp(0.0, 1.0),
                 "allow_melee_slam" => {
-                    cfg.mpc_cfg.allow_melee_slam = v.as_bool().ok_or_else(|| format!("expected bool for '{k}'"))?;
+                    cfg.mpc_cfg.allow_melee_slam = as_bool(k, v)?;
                 }
                 "allow_operator" => {
-                    cfg.mpc_cfg.allow_operator = v.as_bool().ok_or_else(|| format!("expected bool for '{k}'"))?;
+                    let b = as_bool(k, v)?;
+                    cfg.locomotion.allow_operator = b;
+                    cfg.mpc_cfg.allow_operator = b;
+                    locomotion_dirty = true;
+                }
+                "allow_archwing" => {
+                    cfg.locomotion.allow_archwing = as_bool(k, v)?;
+                    locomotion_dirty = true;
+                }
+                "allow_kdrive" => {
+                    cfg.locomotion.allow_kdrive = as_bool(k, v)?;
+                    locomotion_dirty = true;
+                }
+                "frame_source" => {
+                    let s = v.as_str().ok_or_else(|| format!("expected string for '{k}'"))?;
+                    cfg.locomotion.frame_source = wf_proto::LocomotionPolicy::parse_frame_source(s)
+                        .ok_or_else(|| {
+                            format!(
+                                "неизвестный frame_source '{s}' (ожидался auto|abilities_off|titania|wukong|nova|volt|gauss|zephyr)"
+                            )
+                        })?;
+                    locomotion_dirty = true;
                 }
                 "allow_titania" => {
-                    cfg.mpc_cfg.allow_titania = v.as_bool().ok_or_else(|| format!("expected bool for '{k}'"))?;
+                    let b = as_bool(k, v)?;
+                    cfg.locomotion.frames.titania = b;
+                    cfg.mpc_cfg.allow_titania = b;
+                    locomotion_dirty = true;
                 }
                 "allow_wukong" => {
-                    cfg.mpc_cfg.allow_wukong = v.as_bool().ok_or_else(|| format!("expected bool for '{k}'"))?;
+                    let b = as_bool(k, v)?;
+                    cfg.locomotion.frames.wukong = b;
+                    cfg.mpc_cfg.allow_wukong = b;
+                    locomotion_dirty = true;
                 }
                 "allow_volt" => {
-                    cfg.mpc_cfg.allow_volt = v.as_bool().ok_or_else(|| format!("expected bool for '{k}'"))?;
+                    let b = as_bool(k, v)?;
+                    cfg.locomotion.frames.volt = b;
+                    cfg.mpc_cfg.allow_volt = b;
+                    locomotion_dirty = true;
                 }
                 "allow_gauss" => {
-                    cfg.mpc_cfg.allow_gauss = v.as_bool().ok_or_else(|| format!("expected bool for '{k}'"))?;
+                    let b = as_bool(k, v)?;
+                    cfg.locomotion.frames.gauss = b;
+                    cfg.mpc_cfg.allow_gauss = b;
+                    locomotion_dirty = true;
                 }
                 "allow_nova" => {
-                    cfg.mpc_cfg.allow_nova = v.as_bool().ok_or_else(|| format!("expected bool for '{k}'"))?;
+                    let b = as_bool(k, v)?;
+                    cfg.locomotion.frames.nova = b;
+                    cfg.mpc_cfg.allow_nova = b;
+                    locomotion_dirty = true;
+                }
+                "allow_zephyr" => {
+                    let b = as_bool(k, v)?;
+                    cfg.locomotion.frames.zephyr = b;
+                    cfg.mpc_cfg.allow_zephyr = b;
+                    locomotion_dirty = true;
                 }
                 "titania_energy_min" => cfg.abilities.titania_energy_min = as_f32(k, v)?.clamp(0.0, 300.0),
                 "titania_capsule_radius" => cfg.abilities.titania_capsule_radius = as_f32(k, v)?.clamp(0.15, 0.6),
@@ -1783,20 +1868,23 @@ fn apply_tune_patch(body: &str) -> Result<serde_json::Value, String> {
                     cfg.director_cfg.bounty_tier = (n as u8).clamp(1, 5);
                 }
                 "auto_accept_hub_bounty" => {
-                    cfg.director_cfg.auto_accept_hub_bounty =
-                        v.as_bool().ok_or_else(|| format!("expected bool for '{k}'"))?;
+                    cfg.director_cfg.auto_accept_hub_bounty = as_bool(k, v)?;
                 }
                 "bounty_repeat" | "repeat_bounties" => {
-                    cfg.director_cfg.bounty_repeat =
-                        v.as_bool().ok_or_else(|| format!("expected bool for '{k}'"))?;
+                    cfg.director_cfg.bounty_repeat = as_bool(k, v)?;
                 }
                 "auto_capabilities" => {
-                    cfg.auto_capabilities =
-                        v.as_bool().ok_or_else(|| format!("expected bool for '{k}'"))?;
+                    cfg.auto_capabilities = as_bool(k, v)?;
                 }
                 _ => return Err(format!("неизвестный параметр TAS tune: '{k}'")),
             }
         }
+        if locomotion_dirty {
+            locomotion_to_save = Some(cfg.locomotion);
+        }
+    }
+    if let Some(policy) = locomotion_to_save {
+        engine::save_default_tas_toml(&policy)?;
     }
     Ok(build_tune_map())
 }
@@ -2217,6 +2305,133 @@ mod tests {
         assert_eq!(world.interactive_barriers[0].kind, "DestructibleGrate");
         assert_eq!(world.interactive_barriers[0].pos, [3.0, 1.0, 4.0]);
 
+        *engine::TELEMETRY.write().unwrap() = prev_tel;
+    }
+
+    #[test]
+    fn http_cors_options_and_state_headers_are_present() {
+        let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let shared = Arc::new(RwLock::new(Shared {
+            snapshot: None,
+            error: String::new(),
+        }));
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let shared_srv = shared.clone();
+        let srv = std::thread::spawn(move || {
+            for _ in 0..2 {
+                let (stream, _) = listener.accept().unwrap();
+                handle_client(stream, &shared_srv, addr.port());
+            }
+        });
+
+        let send_raw = |req: &str| -> String {
+            let mut s = TcpStream::connect(addr).unwrap();
+            s.write_all(req.as_bytes()).unwrap();
+            let mut out = String::new();
+            s.read_to_string(&mut out).unwrap();
+            out
+        };
+
+        let opt_resp = send_raw("OPTIONS /tune HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n");
+        assert!(opt_resp.starts_with("HTTP/1.1 204 "), "got: {opt_resp}");
+        assert!(opt_resp.contains("Access-Control-Allow-Origin: *"));
+        assert!(opt_resp.contains("Access-Control-Allow-Methods: GET, POST, OPTIONS"));
+        assert!(opt_resp.contains("Access-Control-Allow-Headers: Content-Type"));
+
+        let state_resp = send_raw("GET /state HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n");
+        assert!(state_resp.starts_with("HTTP/1.1 200 "), "got: {state_resp}");
+        assert!(state_resp.contains("Access-Control-Allow-Origin: *"));
+        assert!(state_resp.contains("Access-Control-Allow-Methods: GET, POST, OPTIONS"));
+        assert!(state_resp.contains("Access-Control-Allow-Headers: Content-Type"));
+
+        srv.join().unwrap();
+    }
+
+    #[test]
+    fn http_state_tune_and_reset_update_locomotion_policy_and_persist_toml() {
+        let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let shared = RwLock::new(Shared {
+            snapshot: None,
+            error: String::new(),
+        });
+        let prev_cfg = engine::CONFIG.lock().unwrap().clone();
+        let prev_tel = engine::TELEMETRY.read().unwrap().clone();
+
+        let dir = std::env::temp_dir().join(format!("warframe_tas_dev_api_toml_{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let toml_path = dir.join("tas.toml");
+        std::fs::write(&toml_path, "hack_mode = \"manual\"\ncombat_on = false\n").unwrap();
+        engine::set_tas_toml_path_override(Some(toml_path.clone()));
+
+        {
+            let mut c = engine::CONFIG.lock().unwrap();
+            *c = engine::TasConfig::default();
+        }
+        {
+            let mut t = engine::TELEMETRY.write().unwrap();
+            t.detected_frame = wf_proto::FrameKind::Volt;
+            t.active_vehicle = wf_proto::VehicleKind::None;
+            t.active_family = "VoltSpeed".to_owned();
+        }
+
+        // Default GET /state reports allow_operator == false and detected/effective Volt.
+        let (st, body) = route_request("GET", "/state", "", "", &shared, DEFAULT_TAS_PORT);
+        assert_eq!(st, 200);
+        let state: StateResponse = serde_json::from_str(&body).expect("valid state json");
+        assert!(!state.locomotion.policy.allow_operator);
+        assert_eq!(state.locomotion.detected_frame, wf_proto::FrameKind::Volt);
+        assert_eq!(state.locomotion.effective_frame, wf_proto::FrameKind::Volt);
+        assert_eq!(state.locomotion.active_family, "VoltSpeed");
+
+        // POST /tune updates LocomotionPolicy and atomically saves tas.toml preserving other keys.
+        let (st, body) = route_request(
+            "POST",
+            "/tune",
+            "",
+            r#"{"allow_operator":true,"allow_archwing":false,"allow_kdrive":false,"frame_source":"titania","allow_zephyr":false}"#,
+            &shared,
+            DEFAULT_TAS_PORT,
+        );
+        assert_eq!(st, 200, "body={body}");
+        let tune: serde_json::Value = serde_json::from_str(&body).expect("valid tune json");
+        assert_eq!(tune["allow_operator"], true);
+        assert_eq!(tune["allow_archwing"], false);
+        assert_eq!(tune["allow_kdrive"], false);
+        assert_eq!(tune["frame_source"], "titania");
+        assert_eq!(tune["allow_zephyr"], false);
+
+        // GET /state immediately reflects Manual(Titania) override over detected Volt.
+        let (st, body) = route_request("GET", "/state", "", "", &shared, DEFAULT_TAS_PORT);
+        assert_eq!(st, 200);
+        let state: StateResponse = serde_json::from_str(&body).expect("valid state json");
+        assert!(state.locomotion.policy.allow_operator);
+        assert_eq!(state.locomotion.detected_frame, wf_proto::FrameKind::Volt);
+        assert_eq!(state.locomotion.effective_frame, wf_proto::FrameKind::Titania);
+
+        let saved = std::fs::read_to_string(&toml_path).unwrap();
+        assert!(saved.contains("hack_mode = \"manual\""));
+        assert!(saved.contains("combat_on = false"));
+        assert!(saved.contains("allow_operator = true"));
+        assert!(saved.contains("frame_source = \"titania\""));
+        assert!(saved.contains("allow_zephyr = false"));
+
+        // POST /tune/reset restores allow_operator = false and updates tas.toml.
+        let (st, body) = route_request("POST", "/tune/reset", "", "", &shared, DEFAULT_TAS_PORT);
+        assert_eq!(st, 200, "body={body}");
+        let reset_tune: serde_json::Value = serde_json::from_str(&body).expect("valid reset tune json");
+        assert_eq!(reset_tune["allow_operator"], false);
+        assert_eq!(reset_tune["allow_archwing"], true);
+        assert_eq!(reset_tune["frame_source"], "auto");
+        assert_eq!(reset_tune["allow_zephyr"], true);
+
+        let saved_after_reset = std::fs::read_to_string(&toml_path).unwrap();
+        assert!(saved_after_reset.contains("allow_operator = false"));
+        assert!(saved_after_reset.contains("frame_source = \"auto\""));
+
+        engine::set_tas_toml_path_override(None);
+        let _ = std::fs::remove_dir_all(&dir);
+        *engine::CONFIG.lock().unwrap() = prev_cfg;
         *engine::TELEMETRY.write().unwrap() = prev_tel;
     }
 }
