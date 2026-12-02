@@ -615,7 +615,15 @@ fn run_replay_cmd_with_writer(
             let b_path = store.resolve_target(pos_args.get(1).copied())?;
             let (ma, ra) = replay::analyze_replay_dir_with_geometry(&a_path, !no_geo)?;
             let (mb, rb) = replay::analyze_replay_dir_with_geometry(&b_path, !no_geo)?;
+            let clr_min_delta = match (ra.clearance_min, rb.clearance_min) {
+                (Some(a), Some(b)) => Some(b - a),
+                _ => None,
+            };
             let clr_p5_delta = match (ra.clearance_p5, rb.clearance_p5) {
+                (Some(a), Some(b)) => Some(b - a),
+                _ => None,
+            };
+            let hud_wp_delta = match (ra.hud_wp_valid_pct, rb.hud_wp_valid_pct) {
                 (Some(a), Some(b)) => Some(b - a),
                 _ => None,
             };
@@ -625,6 +633,14 @@ fn run_replay_cmd_with_writer(
                 (Some(a), Some(b)) => Some(b as i64 - a as i64),
                 _ => None,
             };
+            let mut rc_delta = serde_json::Map::new();
+            for (k, v) in &ra.root_causes {
+                rc_delta.insert(k.clone(), serde_json::json!(-(*v as i64)));
+            }
+            for (k, v) in &rb.root_causes {
+                let prev = rc_delta.get(k).and_then(|x| x.as_i64()).unwrap_or(0);
+                rc_delta.insert(k.clone(), serde_json::json!(prev + *v as i64));
+            }
             if json_mode {
                 let _ = writeln!(
                     out,
@@ -637,15 +653,19 @@ fn run_replay_cmd_with_writer(
                             "avg_speed": rb.avg_speed - ra.avg_speed,
                             "net_speed": rb.net_speed - ra.net_speed,
                             "airborne_pct": rb.airborne_pct - ra.airborne_pct,
+                            "min_clearance_m": clr_min_delta,
                             "clearance_p5": clr_p5_delta,
                             "wall_clips": clips_delta,
                             "cam_accel_p95": rb.cam_accel_p95 - ra.cam_accel_p95,
+                            "cam_accel_max": rb.cam_accel_max - ra.cam_accel_max,
+                            "hud_wp_valid_pct": hud_wp_delta,
                             "route_rebuilds": rb.route_rebuilds as i64 - ra.route_rebuilds as i64,
                             "incidents_count": rb.incidents_count as i64 - ra.incidents_count as i64,
                             "stuck_s": rb.stuck_s - ra.stuck_s,
                             "slow_s": rb.slow_s - ra.slow_s,
                             "wall_hits": rb.wall_hits as i64 - ra.wall_hits as i64,
                             "hotspots": rb.hotspots.len() as i64 - ra.hotspots.len() as i64,
+                            "root_causes": rc_delta,
                         }
                     }))
                     .unwrap()
@@ -660,12 +680,29 @@ fn run_replay_cmd_with_writer(
             let _ = writeln!(
                 out,
                 "{:<18} {:>18} {:>18} {:>12}",
+                "min_clearance_m",
+                fmt_opt_m(ra.clearance_min),
+                fmt_opt_m(rb.clearance_min),
+                clr_min_delta.map_or_else(|| "-".into(), |d| format!("{d:+.2}m"))
+            );
+            let _ = writeln!(
+                out,
+                "{:<18} {:>18} {:>18} {:>12}",
                 "clearance_p5",
                 fmt_opt_m(ra.clearance_p5),
                 fmt_opt_m(rb.clearance_p5),
                 clr_p5_delta.map_or_else(|| "-".into(), |d| format!("{d:+.2}m"))
             );
             let _ = writeln!(out, "{:<18} {:>18.1} {:>18.1} {:>+12.1}", "cam_accel_p95", ra.cam_accel_p95, rb.cam_accel_p95, rb.cam_accel_p95 - ra.cam_accel_p95);
+            let _ = writeln!(out, "{:<18} {:>18.1} {:>18.1} {:>+12.1}", "cam_accel_max", ra.cam_accel_max, rb.cam_accel_max, rb.cam_accel_max - ra.cam_accel_max);
+            let _ = writeln!(
+                out,
+                "{:<18} {:>18} {:>18} {:>12}",
+                "hud_wp_valid_pct",
+                ra.hud_wp_valid_pct.map_or_else(|| "-".into(), |v| format!("{v:.0}%")),
+                rb.hud_wp_valid_pct.map_or_else(|| "-".into(), |v| format!("{v:.0}%")),
+                hud_wp_delta.map_or_else(|| "-".into(), |d| format!("{d:+.0}%"))
+            );
             let _ = writeln!(out, "{:<18} {:>18} {:>18} {:>+12}", "route_rebuilds", ra.route_rebuilds, rb.route_rebuilds, rb.route_rebuilds as i64 - ra.route_rebuilds as i64);
             let _ = writeln!(out, "{:<18} {:>18} {:>18} {:>+12}", "incidents", ra.incidents_count, rb.incidents_count, rb.incidents_count as i64 - ra.incidents_count as i64);
             let _ = writeln!(out, "{:<18} {:>17.1}s {:>17.1}s {:>+11.1}s", "stuck_s", ra.stuck_s, rb.stuck_s, rb.stuck_s - ra.stuck_s);

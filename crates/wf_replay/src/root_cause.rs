@@ -238,10 +238,11 @@ pub fn classify_hotspot(
             && nearest_dynamic_kind
                 .as_deref()
                 .is_some_and(is_door_or_barrier_kind));
-    let hud_lost = hud_n > 0
+    let hud_lost = (hud_n > 0
         && ((hud_n - hud_valid_n) * 2 >= hud_n
             || hud_max_age_ms > 1500
-            || (no_route_n * 2 >= n && hud_valid_n < hud_n));
+            || (no_route_n * 2 >= n && hud_valid_n < hud_n)))
+        || (hud_n == 0 && no_route_n * 2 >= n && !routes.is_empty());
     let vertical_stall = (stop_dy_m.is_some_and(|dy| dy.abs() > 2.5) && horiz_disp < 3.0)
         || (max_abs_vy > 4.0 && horiz_disp < 1.5);
     let arc_bad_majority = arc_telemetry_n > 0 && arc_bad_n * 2 >= n;
