@@ -849,9 +849,9 @@ mod tests {
         let report = analyze_frames(&loaded.frames, &loaded.routes);
         assert_eq!(report.hotspots.len(), 2, "expected 2 stall hotspots: {:?}", report.hotspots);
         assert_eq!(report.hotspots[0].sector_id, "sec_-1_2");
-        assert_eq!(report.hotspots[0].dominant_reason, "oscillation");
+        assert_eq!(report.hotspots[0].dominant_reason, "unknown_stall");
         assert_eq!(report.hotspots[1].sector_id, "sec_1_0");
-        assert_eq!(report.hotspots[1].dominant_reason, "wall_pin");
+        assert_eq!(report.hotspots[1].dominant_reason, "low_clearance_reject");
 
         let (dir_meta, dir_rep) = analyze_replay_dir(&run_dir).expect("analyze_replay_dir");
         let batch = aggregate_batch(&[(dir_meta, dir_rep)]);

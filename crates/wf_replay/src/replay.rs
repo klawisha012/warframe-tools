@@ -4,7 +4,7 @@
 
 use crate::geometry::DynamicObstacle;
 use crate::scene::SceneDump;
-pub use wf_spatial::telemetry::{ArcProbe, InteractiveBarrier, ManeuverCandidate};
+pub use wf_spatial::telemetry::{ArcProbe, InteractiveBarrier, InteractiveBarrierKind, ManeuverCandidate};
 use serde::{Deserialize, Serialize};
 use std::fs::{self, File, OpenOptions};
 use std::io::{BufWriter, Read, Write};
@@ -222,7 +222,7 @@ pub struct ReplayEntry {
     pub size_bytes: u64,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TimelineEvent {
     pub frame_idx: usize,
     pub t_ms: u32,
@@ -583,6 +583,80 @@ pub fn extract_events(frames: &[DecisionFrame], routes: &[RouteSnapshot]) -> Vec
     events
 }
 
+#[derive(Deserialize)]
+struct IncidentLine {
+    #[serde(default)]
+    t_ms: u32,
+    #[serde(default)]
+    kind: String,
+    #[serde(default)]
+    detail: String,
+    #[serde(default)]
+    player: [f32; 3],
+}
+
+/// Reads structured incidents from `<run_dir>/incidents.jsonl` if present.
+pub fn load_incidents(dir: &Path) -> Vec<crate::async_writer::IncidentRecord> {
+    let path = dir.join("incidents.jsonl");
+    let Ok(raw) = fs::read_to_string(&path) else {
+        return Vec::new();
+    };
+    raw.lines()
+        .filter(|line| !line.trim().is_empty())
+        .filter_map(|line| serde_json::from_str::<IncidentLine>(line).ok())
+        .map(|rec| crate::async_writer::IncidentRecord {
+            kind: rec.kind,
+            detail: rec.detail,
+            t_ms: rec.t_ms,
+            player: rec.player,
+            scene: None,
+        })
+        .collect()
+}
+
+/// Merges derived frame/route timeline events with recorded `incidents.jsonl` records in chronological order.
+pub fn merge_timeline_and_incidents(
+    frames: &[DecisionFrame],
+    routes: &[RouteSnapshot],
+    incidents: &[crate::async_writer::IncidentRecord],
+) -> Vec<TimelineEvent> {
+    let mut events = extract_events(frames, routes);
+    for inc in incidents {
+        let frame_idx = if frames.is_empty() {
+            0
+        } else {
+            let pos = frames.partition_point(|f| f.t_ms < inc.t_ms);
+            pos.min(frames.len() - 1)
+        };
+        let kind = if inc.kind.is_empty() {
+            "incident".to_owned()
+        } else if inc.kind.starts_with("incident") {
+            inc.kind.clone()
+        } else {
+            format!("incident:{}", inc.kind)
+        };
+        let detail = if inc.detail.is_empty() {
+            format!(
+                "pos=({:.1},{:.1},{:.1})",
+                inc.player[0], inc.player[1], inc.player[2]
+            )
+        } else {
+            format!(
+                "{} @({:.1},{:.1},{:.1})",
+                inc.detail, inc.player[0], inc.player[1], inc.player[2]
+            )
+        };
+        events.push(TimelineEvent {
+            frame_idx,
+            t_ms: inc.t_ms,
+            kind,
+            detail,
+        });
+    }
+    events.sort_by_key(|e| (e.t_ms, e.frame_idx));
+    events
+}
+
 fn recover_unfinalized_meta(frames: &[DecisionFrame], world_versions: Option<u32>, meta: &mut ReplayMeta) {
     if meta.finalized {
         return;
@@ -798,7 +872,8 @@ impl ReplayStore {
             (Vec::new(), Vec::new())
         };
         recover_unfinalized_meta(&frames, Some(worlds.len() as u32), &mut meta);
-        let events = extract_events(&frames, &routes);
+        let incidents = load_incidents(path);
+        let events = merge_timeline_and_incidents(&frames, &routes, &incidents);
         Ok(LoadedReplay {
             meta,
             path: path.to_path_buf(),
@@ -1041,9 +1116,35 @@ pub struct ReplaySummaryReport {
     pub attach_gaps: usize,
     pub max_dt_ms: u32,
     pub wall_hits: u32,
+    #[serde(default)]
+    pub airborne_pct: f32,
+    #[serde(default)]
+    pub clearance_min: Option<f32>,
+    #[serde(default)]
+    pub clearance_p5: Option<f32>,
+    #[serde(default)]
+    pub clearance_p50: Option<f32>,
+    #[serde(default)]
+    pub cam_vel_p50: f32,
     pub cam_vel_p95: f32,
+    #[serde(default)]
+    pub cam_accel_p50: f32,
     pub cam_accel_p95: f32,
     pub cam_accel_max: f32,
+    #[serde(default)]
+    pub route_rebuilds: usize,
+    #[serde(default)]
+    pub rebuild_reasons: Vec<(String, usize)>,
+    #[serde(default)]
+    pub locomotion_modes: Vec<(String, usize)>,
+    #[serde(default)]
+    pub hud_wp_valid_pct: Option<f32>,
+    #[serde(default)]
+    pub incidents_count: usize,
+    #[serde(default)]
+    pub root_causes: Vec<(String, usize)>,
+    #[serde(default)]
+    pub geometry: Option<crate::geometry_audit::GeometryAuditReport>,
     pub phases: Vec<ReplayPhaseStats>,
     #[serde(default, alias = "tiles")]
     pub sectors: Vec<ReplaySectorStats>,
@@ -1077,6 +1178,8 @@ pub struct BatchReport {
     #[serde(default, alias = "worst_tiles")]
     pub worst_sectors: Vec<SectorLossRank>,
     pub stop_reasons: Vec<(String, usize)>,
+    #[serde(default)]
+    pub root_causes: Vec<(String, usize)>,
 }
 
 /// Strips float arguments from debug-formatted actions (`"Sprint { dir: [...] }"` -> `"Sprint"`).
@@ -1123,10 +1226,22 @@ pub fn sector_id_for_pos(pos: [f32; 3]) -> String {
 
 /// Canonical Stall Hotspot & telemetry analysis shared by `wf-dev replay` and live `TraceReport` (ADR-0015).
 pub fn analyze_frames(frames: &[DecisionFrame], routes: &[RouteSnapshot]) -> ReplaySummaryReport {
+    analyze_frames_with_geometry(frames, routes, None)
+}
+
+/// Canonical Stall Hotspot, 3D telemetry, and optional `WFS3` geometry root-cause analysis.
+pub fn analyze_frames_with_geometry(
+    frames: &[DecisionFrame],
+    routes: &[RouteSnapshot],
+    geo: Option<&crate::geometry_audit::GeometryAuditReport>,
+) -> ReplaySummaryReport {
     use std::collections::{BTreeMap, HashMap};
 
     if frames.is_empty() {
-        return ReplaySummaryReport::default();
+        return ReplaySummaryReport {
+            geometry: geo.cloned(),
+            ..Default::default()
+        };
     }
     let t0 = frames[0].t_ms;
     let t1 = frames[frames.len() - 1].t_ms;
@@ -1140,15 +1255,45 @@ pub fn analyze_frames(frames: &[DecisionFrame], routes: &[RouteSnapshot]) -> Rep
     let mut max_dt_ms = 0u32;
     let mut wall_hits = 0u32;
     let mut prev_wall_hit = false;
+    let mut airborne_n = 0usize;
+    let mut route_rebuilds = 0usize;
+    let mut hud_wp_total = 0usize;
+    let mut hud_wp_valid = 0usize;
 
     let mut phases: Vec<ReplayPhaseStats> = Vec::new();
     let mut tile_map: BTreeMap<String, (f32, f32)> = BTreeMap::new();
     let mut action_counts: HashMap<String, usize> = HashMap::new();
     let mut reject_counts: HashMap<String, usize> = HashMap::new();
+    let mut rebuild_reason_counts: HashMap<String, usize> = HashMap::new();
+    let mut mode_counts: HashMap<String, usize> = HashMap::new();
     let mut cam_vels: Vec<f32> = Vec::with_capacity(frames.len());
     let mut cam_accels: Vec<f32> = Vec::with_capacity(frames.len());
+    let mut clearances: Vec<f32> = Vec::new();
 
     for (i, f) in frames.iter().enumerate() {
+        if !f.grounded {
+            airborne_n += 1;
+        }
+        if f.bj_clear > 0.0 {
+            clearances.push(f.bj_clear);
+        }
+        if let Some(hw) = &f.hud_waypoint {
+            hud_wp_total += 1;
+            if hw.valid {
+                hud_wp_valid += 1;
+            }
+        }
+        let mode_label = if !f.maneuver_phase.is_empty() {
+            f.maneuver_phase.as_str()
+        } else {
+            routes
+                .get(f.route_version as usize)
+                .map(|r| r.mode.as_str())
+                .unwrap_or("")
+        };
+        if !mode_label.is_empty() {
+            *mode_counts.entry(mode_label.to_owned()).or_default() += 1;
+        }
         *action_counts.entry(normalize_action_name(&f.action)).or_default() += 1;
         if !f.bj_reject.is_empty() {
             *reject_counts.entry(f.bj_reject.clone()).or_default() += 1;
@@ -1174,6 +1319,15 @@ pub fn analyze_frames(frames: &[DecisionFrame], routes: &[RouteSnapshot]) -> Rep
             continue;
         }
         let prev = &frames[i - 1];
+        if f.route_version != prev.route_version {
+            route_rebuilds += 1;
+            let reason = routes
+                .get(f.route_version as usize)
+                .map(|r| r.rebuild_reason.as_str())
+                .filter(|s| !s.is_empty())
+                .unwrap_or("rebuilt");
+            *rebuild_reason_counts.entry(reason.to_owned()).or_default() += 1;
+        }
         let raw_dt_ms = f.t_ms.saturating_sub(prev.t_ms);
         if raw_dt_ms > max_dt_ms {
             max_dt_ms = raw_dt_ms;
@@ -1257,8 +1411,8 @@ pub fn analyze_frames(frames: &[DecisionFrame], routes: &[RouteSnapshot]) -> Rep
         raw_spans.push((s, last_true));
     }
 
-    let mut hotspots: Vec<ReplayHotspot> = Vec::new();
-    let mut tile_hotspots: HashMap<String, (f32, usize)> = HashMap::new();
+    // Filter valid stall spans and sort by lost_s descending so 1-based hotspot idx matches geo.hotspot_contexts.
+    let mut valid_spans: Vec<(usize, usize, f32)> = Vec::new();
     for (s, e) in raw_spans {
         let dur_s = frames[e].t_ms.saturating_sub(frames[s].t_ms) as f32 / 1000.0;
         if dur_s < 3.0 {
@@ -1266,11 +1420,30 @@ pub fn analyze_frames(frames: &[DecisionFrame], routes: &[RouteSnapshot]) -> Rep
         }
         let slice = &frames[s..=e];
         let mut span_dist = 0.0f32;
-        let mut has_gap = false;
-        let mut aiming_n = 0usize;
-        let mut close_blk_n = 0usize;
-        let mut barrier_n = 0usize;
-        let mut no_route_n = 0usize;
+        for k in 1..slice.len() {
+            let d = d3_pos(slice[k - 1].player, slice[k].player);
+            if d < 25.0 {
+                span_dist += d;
+            }
+        }
+        let net_disp = d3_pos(slice[0].player, slice[slice.len() - 1].player);
+        let avg_span_spd = span_dist / dur_s.max(0.1);
+        if net_disp >= 2.5 && avg_span_spd >= 3.5 {
+            continue;
+        }
+        valid_spans.push((s, e, dur_s));
+    }
+    valid_spans.sort_by(|a, b| b.2.total_cmp(&a.2));
+
+    let mut hotspots: Vec<ReplayHotspot> = Vec::with_capacity(valid_spans.len());
+    let mut tile_hotspots: HashMap<String, (f32, usize)> = HashMap::new();
+    let mut root_cause_counts: HashMap<String, usize> = HashMap::new();
+
+    for (pos_i, (s, e, dur_s)) in valid_spans.into_iter().enumerate() {
+        let idx = pos_i + 1;
+        let slice = &frames[s..=e];
+        let mut slice_max_dt_ms = 0u32;
+        let mut slice_rebuilds = 0usize;
         let mut acts: HashMap<String, usize> = HashMap::new();
         let mut rejs: HashMap<String, usize> = HashMap::new();
         let mut tile_votes: HashMap<&str, usize> = HashMap::new();
@@ -1279,25 +1452,12 @@ pub fn analyze_frames(frames: &[DecisionFrame], routes: &[RouteSnapshot]) -> Rep
         for (k, f) in slice.iter().enumerate() {
             if k > 0 {
                 let dt_ms = f.t_ms.saturating_sub(slice[k - 1].t_ms);
-                if dt_ms > 500 {
-                    has_gap = true;
+                if dt_ms > slice_max_dt_ms {
+                    slice_max_dt_ms = dt_ms;
                 }
-                let d = d3_pos(slice[k - 1].player, f.player);
-                if d < 25.0 {
-                    span_dist += d;
+                if f.route_version != slice[k - 1].route_version {
+                    slice_rebuilds += 1;
                 }
-            }
-            if f.aiming {
-                aiming_n += 1;
-            }
-            if f.close_block {
-                close_blk_n += 1;
-            }
-            if f.active_barrier.is_some() {
-                barrier_n += 1;
-            }
-            if routes.get(f.route_version as usize).is_some_and(|r| r.pts.is_empty()) {
-                no_route_n += 1;
             }
             *acts.entry(normalize_action_name(&f.action)).or_default() += 1;
             if !f.bj_reject.is_empty() {
@@ -1315,28 +1475,29 @@ pub fn analyze_frames(frames: &[DecisionFrame], routes: &[RouteSnapshot]) -> Rep
                 *phase_votes.entry(f.phase.as_str()).or_default() += 1;
             }
         }
-        let net_disp = d3_pos(slice[0].player, slice[slice.len() - 1].player);
-        let avg_span_spd = span_dist / dur_s.max(0.1);
-        if net_disp >= 2.5 && avg_span_spd >= 3.5 {
-            continue;
-        }
-        let n = slice.len().max(1);
-        let dominant_reason = if has_gap {
-            "attach_gap"
-        } else if no_route_n * 2 >= n {
-            "no_route"
-        } else if barrier_n * 4 >= n {
-            "door_wait"
-        } else if aiming_n * 5 >= n * 2 {
-            "combat_aim"
-        } else if close_blk_n * 2 >= n {
-            "wall_pin"
-        } else {
-            "oscillation"
-        }
-        .to_owned();
 
         let mid = &slice[slice.len() / 2];
+        let geo_ctx = geo.and_then(|g| {
+            g.hotspot_contexts
+                .iter()
+                .find(|c| c.hotspot_idx == idx)
+                .or_else(|| {
+                    g.hotspot_contexts
+                        .iter()
+                        .min_by(|a, b| d3_pos(a.pos, mid.player).total_cmp(&d3_pos(b.pos, mid.player)))
+                        .filter(|c| d3_pos(c.pos, mid.player) <= 5.0)
+                })
+        });
+        let root_cause = crate::root_cause::classify_hotspot(
+            slice,
+            routes,
+            geo_ctx,
+            slice_max_dt_ms,
+            slice_rebuilds,
+        );
+        let dominant_reason = root_cause.kind.as_str().to_owned();
+        *root_cause_counts.entry(dominant_reason.clone()).or_default() += 1;
+
         let sector_id = tile_votes
             .into_iter()
             .max_by_key(|&(_, v)| v)
@@ -1364,7 +1525,7 @@ pub fn analyze_frames(frames: &[DecisionFrame], routes: &[RouteSnapshot]) -> Rep
             te.1 += 1;
         }
         hotspots.push(ReplayHotspot {
-            idx: hotspots.len() + 1,
+            idx,
             t_start_s: slice[0].t_ms as f32 / 1000.0,
             t_end_s: slice[slice.len() - 1].t_ms as f32 / 1000.0,
             ts_start_ms: slice[0].ts_ms,
@@ -1376,15 +1537,11 @@ pub fn analyze_frames(frames: &[DecisionFrame], routes: &[RouteSnapshot]) -> Rep
             dominant_reason,
             top_action,
             top_reject,
-            root_cause: Default::default(),
+            root_cause,
         });
     }
-    hotspots.sort_by(|a, b| b.lost_s.total_cmp(&a.lost_s));
-    for (i, h) in hotspots.iter_mut().enumerate() {
-        h.idx = i + 1;
-    }
 
-    let stuck_s: f32 = hotspots.iter().map(|h| h.lost_s).sum();
+    let stuck_s: f32 = hotspots.iter().map(|h| h.lost_s).fold(0.0f32, |a, b| a + b);
     let mut sectors: Vec<ReplaySectorStats> = tile_map
         .into_iter()
         .map(|(sector_id, (dur, dist))| {
@@ -1406,11 +1563,31 @@ pub fn analyze_frames(frames: &[DecisionFrame], routes: &[RouteSnapshot]) -> Rep
     let mut top_rejects: Vec<(String, usize)> = reject_counts.into_iter().collect();
     top_rejects.sort_by(|a, b| b.1.cmp(&a.1));
     top_rejects.truncate(10);
+    let mut rebuild_reasons: Vec<(String, usize)> = rebuild_reason_counts.into_iter().collect();
+    rebuild_reasons.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    let mut locomotion_modes: Vec<(String, usize)> = mode_counts.into_iter().collect();
+    locomotion_modes.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    let mut root_causes: Vec<(String, usize)> = root_cause_counts.into_iter().collect();
+    root_causes.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
 
     let avg_speed = if duration_s > 0.05 { distance_m / duration_s } else { 0.0 };
     let net_dur = (duration_s - kneel_s).max(0.05);
     let net_speed = distance_m / net_dur;
     let cam_accel_max = cam_accels.iter().copied().fold(0.0f32, f32::max);
+    let cam_vel_p50 = pct_sorted(&mut cam_vels, 0.50);
+    let cam_vel_p95 = pct_sorted(&mut cam_vels, 0.95);
+    let cam_accel_p50 = pct_sorted(&mut cam_accels, 0.50);
+    let cam_accel_p95 = pct_sorted(&mut cam_accels, 0.95);
+    let (clearance_min, clearance_p5, clearance_p50) = if clearances.is_empty() {
+        (None, None, None)
+    } else {
+        let p5 = pct_sorted(&mut clearances, 0.05);
+        let p50 = pct_sorted(&mut clearances, 0.50);
+        (Some(clearances[0]), Some(p5), Some(p50))
+    };
+    let airborne_pct = (airborne_n as f32 / frames.len() as f32) * 100.0;
+    let hud_wp_valid_pct =
+        (hud_wp_total > 0).then(|| (hud_wp_valid as f32 / hud_wp_total as f32) * 100.0);
 
     ReplaySummaryReport {
         duration_s,
@@ -1426,9 +1603,22 @@ pub fn analyze_frames(frames: &[DecisionFrame], routes: &[RouteSnapshot]) -> Rep
         attach_gaps,
         max_dt_ms,
         wall_hits,
-        cam_vel_p95: pct_sorted(&mut cam_vels, 0.95),
-        cam_accel_p95: pct_sorted(&mut cam_accels, 0.95),
+        airborne_pct,
+        clearance_min,
+        clearance_p5,
+        clearance_p50,
+        cam_vel_p50,
+        cam_vel_p95,
+        cam_accel_p50,
+        cam_accel_p95,
         cam_accel_max,
+        route_rebuilds,
+        rebuild_reasons,
+        locomotion_modes,
+        hud_wp_valid_pct,
+        incidents_count: 0,
+        root_causes,
+        geometry: geo.cloned(),
         phases,
         sectors,
         hotspots,
@@ -1451,7 +1641,8 @@ pub fn analyze_replay_dir(dir: &Path) -> Result<(ReplayMeta, ReplaySummaryReport
     if !meta.finalized {
         recover_unfinalized_meta(&frames, None, &mut meta);
     }
-    let report = analyze_frames(&frames, &routes);
+    let mut report = analyze_frames(&frames, &routes);
+    report.incidents_count = load_incidents(dir).len();
     Ok((meta, report))
 }
 
@@ -1486,6 +1677,7 @@ pub fn aggregate_batch(runs: &[(ReplayMeta, ReplaySummaryReport)]) -> BatchRepor
     let mut total_lost_s = 0.0f32;
     let mut total_attach_gaps = 0usize;
     let mut stop_map: HashMap<String, usize> = HashMap::new();
+    let mut root_cause_map: HashMap<String, usize> = HashMap::new();
 
     struct TileAgg {
         lost_s: f32,
@@ -1511,6 +1703,12 @@ pub fn aggregate_batch(runs: &[(ReplayMeta, ReplaySummaryReport)]) -> BatchRepor
         *stop_map.entry(meta.stop_reason.clone()).or_default() += 1;
 
         for h in &rep.hotspots {
+            let cause_key = if h.dominant_reason.is_empty() {
+                h.root_cause.kind.as_str().to_owned()
+            } else {
+                h.dominant_reason.clone()
+            };
+            *root_cause_map.entry(cause_key).or_default() += 1;
             if h.sector_id.is_empty() {
                 continue;
             }
@@ -1554,6 +1752,8 @@ pub fn aggregate_batch(runs: &[(ReplayMeta, ReplaySummaryReport)]) -> BatchRepor
 
     let mut stop_reasons: Vec<(String, usize)> = stop_map.into_iter().collect();
     stop_reasons.sort_by(|a, b| b.1.cmp(&a.1));
+    let mut root_causes: Vec<(String, usize)> = root_cause_map.into_iter().collect();
+    root_causes.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
 
     let n = runs.len() as f32;
     BatchReport {
@@ -1566,6 +1766,7 @@ pub fn aggregate_batch(runs: &[(ReplayMeta, ReplaySummaryReport)]) -> BatchRepor
         total_attach_gaps,
         worst_sectors,
         stop_reasons,
+        root_causes,
     }
 }
 
@@ -1865,10 +2066,99 @@ mod tests {
         let rep = analyze_frames(&frames, &[]);
         assert_eq!(rep.hotspots.len(), 1, "only tile_bad should be a Stall Hotspot");
         assert_eq!(rep.hotspots[0].sector_id, "tile_bad");
-        assert_eq!(rep.hotspots[0].dominant_reason, "wall_pin");
+        assert_eq!(rep.hotspots[0].dominant_reason, "low_clearance_reject");
+        assert_eq!(
+            rep.hotspots[0].root_cause.kind,
+            crate::root_cause::RootCauseKind::LowClearanceReject
+        );
         assert_eq!(rep.hotspots[0].top_action, "Sprint");
         assert_eq!(rep.hotspots[0].top_reject, "wall_clip");
         assert!(rep.hotspots[0].lost_s >= 4.5);
+    }
+
+    #[test]
+    fn analyze_frames_with_geometry_classifies_wall_clip_and_legacy_tile_id_deserializes() {
+        let mut frames = Vec::new();
+        for i in 0..45u32 {
+            frames.push(DecisionFrame {
+                idx: i,
+                t_ms: i * 100,
+                ts_ms: 1000 + i as u64 * 100,
+                player: [12.0, 0.0, 8.0],
+                speed: 0.2,
+                grounded: i % 2 == 0,
+                bj_clear: 0.9,
+                maneuver_phase: "Parkour".into(),
+                action: "Sprint".into(),
+                sector_id: "sec_0_0".into(),
+                ..Default::default()
+            });
+        }
+        let geo = crate::geometry_audit::GeometryAuditReport {
+            available: true,
+            worlds_loaded: 1,
+            routes_audited: 1,
+            total_wall_clips: 3,
+            hotspot_contexts: vec![crate::geometry_audit::HotspotGeometryContext {
+                hotspot_idx: 1,
+                pos: [12.0, 0.0, 8.0],
+                nearest_static_m: Some(0.28),
+                wall_clips_in_window: 3,
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let rep = analyze_frames_with_geometry(&frames, &[], Some(&geo));
+        assert_eq!(rep.hotspots.len(), 1);
+        assert_eq!(rep.hotspots[0].dominant_reason, "wall_clip");
+        assert_eq!(
+            rep.hotspots[0].root_cause.kind,
+            crate::root_cause::RootCauseKind::WallClip
+        );
+        assert_eq!(rep.hotspots[0].root_cause.wall_clips, Some(3));
+        assert_eq!(rep.root_causes, vec![("wall_clip".to_owned(), 1)]);
+        assert!(rep.geometry.as_ref().is_some_and(|g| g.total_wall_clips == 3));
+        assert!(rep.airborne_pct > 40.0 && rep.airborne_pct < 60.0);
+        assert_eq!(rep.clearance_min, Some(0.9));
+
+        // Verify legacy `tile_id` JSON deserialization compatibility.
+        let legacy_frame: DecisionFrame = serde_json::from_str(
+            r#"{"t_ms":100,"player":[1.0,2.0,3.0],"tile_id":"legacy_grn_01"}"#,
+        )
+        .expect("legacy DecisionFrame with tile_id");
+        assert_eq!(legacy_frame.sector_id, "legacy_grn_01");
+        let legacy_hotspot: ReplayHotspot =
+            serde_json::from_str(r#"{"idx":1,"tile_id":"legacy_grn_01","lost_s":4.2}"#)
+                .expect("legacy ReplayHotspot with tile_id");
+        assert_eq!(legacy_hotspot.sector_id, "legacy_grn_01");
+    }
+
+    #[test]
+    fn load_incidents_and_merge_timeline_preserve_chronological_order() {
+        let dir = temp_store_dir("incidents_merge");
+        fs::write(
+            dir.join("incidents.jsonl"),
+            "{\"idx\":0,\"t_ms\":550,\"kind\":\"door_stuck\",\"detail\":\"locked\",\"player\":[1.0,2.0,3.0]}\n",
+        )
+        .unwrap();
+        let incidents = load_incidents(&dir);
+        assert_eq!(incidents.len(), 1);
+        assert_eq!(incidents[0].kind, "door_stuck");
+        assert_eq!(incidents[0].t_ms, 550);
+
+        let frames = vec![
+            DecisionFrame { t_ms: 0, route_version: 0, ..Default::default() },
+            DecisionFrame { t_ms: 500, route_version: 1, ..Default::default() },
+            DecisionFrame { t_ms: 1000, route_version: 1, stuck: true, ..Default::default() },
+        ];
+        let routes = vec![
+            RouteSnapshot::default(),
+            RouteSnapshot { rebuild_reason: "detour".into(), ..Default::default() },
+        ];
+        let merged = merge_timeline_and_incidents(&frames, &routes, &incidents);
+        let kinds: Vec<&str> = merged.iter().map(|e| e.kind.as_str()).collect();
+        assert_eq!(kinds, vec!["route_rebuild", "incident:door_stuck", "stuck"]);
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
