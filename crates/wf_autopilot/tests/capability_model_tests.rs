@@ -4,11 +4,15 @@ use wf_autopilot::abilities::{
 use wf_autopilot::capabilities::{
     CapabilityModel, CapabilityQuery, LocomotionFamily, ParkourStep, VehicleCommand,
 };
+use wf_autopilot::planners::{detect_medium, LocomotionMedium};
 use wf_autopilot::{
     plan_mpc, AgentState, AirField, MoveMode, MovementProfile, TasAction, TasMpcConfig, TasPhysics,
     TasWorldRef,
 };
-use wf_proto::{CapabilitySnapshot, FrameKind, KeybindsConfig, VehicleKind, WorldTopology};
+use wf_proto::{
+    CapabilitySnapshot, FrameAbilityToggles, FrameKind, FrameSourceMode, KeybindsConfig,
+    LocomotionPolicy, VehicleKind, WorldTopology,
+};
 use wf_spatial::physx::Geometry;
 
 fn floor_quad(x0: f32, x1: f32, z0: f32, z1: f32, y: f32) -> Vec<[[f32; 3]; 3]> {
@@ -365,7 +369,10 @@ fn nova_wormhole_and_zephyr_tailwind_geometry_gates() {
 
 #[test]
 fn operator_void_sling_engages_long_span_and_returns_to_warframe_cleanly() {
-    let mut model = CapabilityModel::new();
+    let mut model = CapabilityModel::new().with_policy(LocomotionPolicy {
+        allow_operator: true,
+        ..LocomotionPolicy::default_const()
+    });
     let keybinds = KeybindsConfig::default();
 
     // 1. Generic frame on >= 28 m span with operator_available && operator_energy >= 35 && !carrying_item.
@@ -663,4 +670,314 @@ fn instant_parkour_fallback_on_zero_energy_nullifier_and_carrying_item() {
     assert_eq!(p_carry.family, LocomotionFamily::UniversalParkour);
     assert_eq!(p_carry.vehicle_cmd, VehicleCommand::None);
     assert_eq!(p_carry.hotkey, None);
+}
+
+#[test]
+fn default_policy_blocks_operator_entry_and_exits_active_operator_with_transference_key() {
+    let mut model = CapabilityModel::new();
+    assert!(!model.policy.allow_operator, "Operator must be disabled by default in CapabilityModel");
+    let mut keybinds = KeybindsConfig::default();
+    keybinds.transference_key = "6".into();
+
+    // 1. Long span in Warframe with full operator energy -> never enters Operator when allow_operator == false.
+    let snap_wf = CapabilitySnapshot {
+        frame: FrameKind::Generic,
+        vehicle: VehicleKind::None,
+        operator_available: true,
+        operator_energy: 100.0,
+        ..CapabilitySnapshot::default()
+    };
+    let p_wf = model.select(snap_wf, WorldTopology::Indoor, 50.0, 40.0, 5.0, false, &keybinds);
+    assert_eq!(p_wf.family, LocomotionFamily::UniversalParkour);
+    assert_ne!(p_wf.action, TasAction::TransferenceToggle);
+    assert_eq!(p_wf.hotkey, None);
+
+    // 2. Already in VehicleKind::Operator while allow_operator == false -> emits TransferenceToggle with configured key.
+    let snap_op = CapabilitySnapshot {
+        vehicle: VehicleKind::Operator,
+        ..snap_wf
+    };
+    let p_exit = model.select(snap_op, WorldTopology::Indoor, 50.0, 40.0, 5.0, false, &keybinds);
+    assert_eq!(p_exit.family, LocomotionFamily::UniversalParkour);
+    assert_eq!(p_exit.action, TasAction::TransferenceToggle);
+    assert_eq!(p_exit.hotkey.as_deref(), Some("6"));
+
+    // 3. Once back in Warframe, stays in UniversalParkour with no further TransferenceToggle.
+    let p_after = model.select(snap_wf, WorldTopology::Indoor, 45.0, 35.0, 5.0, false, &keybinds);
+    assert_eq!(p_after.family, LocomotionFamily::UniversalParkour);
+    assert_ne!(p_after.action, TasAction::TransferenceToggle);
+}
+
+#[test]
+fn configure_mpc_intersects_snapshot_with_locomotion_policy() {
+    let healthy = CapabilitySnapshot {
+        frame: FrameKind::Volt,
+        vehicle: VehicleKind::None,
+        operator_available: true,
+        carrying_item: false,
+        nullified: false,
+        ..CapabilitySnapshot::default()
+    };
+
+    // 1. Default policy disables Operator while keeping all 6 frame abilities enabled.
+    let mut model = CapabilityModel::new();
+    let mut cfg = TasMpcConfig::default();
+    model.configure_mpc(&healthy, &mut cfg);
+    assert!(!cfg.allow_operator);
+    assert!(cfg.allow_titania);
+    assert!(cfg.allow_wukong);
+    assert!(cfg.allow_nova);
+    assert!(cfg.allow_volt);
+    assert!(cfg.allow_gauss);
+    assert!(cfg.allow_zephyr);
+
+    // 2. Enabling Operator and disabling individual frames is reflected via logical AND.
+    model.set_policy(LocomotionPolicy {
+        allow_operator: true,
+        frames: FrameAbilityToggles {
+            volt: false,
+            gauss: false,
+            ..FrameAbilityToggles::default_const()
+        },
+        ..LocomotionPolicy::default_const()
+    });
+    model.configure_mpc(&healthy, &mut cfg);
+    assert!(cfg.allow_operator);
+    assert!(cfg.allow_titania);
+    assert!(cfg.allow_wukong);
+    assert!(cfg.allow_nova);
+    assert!(!cfg.allow_volt);
+    assert!(!cfg.allow_gauss);
+    assert!(cfg.allow_zephyr);
+
+    // 3. Snapshot restrictions (carrying_item / !operator_available / nullified) still win.
+    let carrying = CapabilitySnapshot {
+        carrying_item: true,
+        ..healthy
+    };
+    model.configure_mpc(&carrying, &mut cfg);
+    assert!(!cfg.allow_operator);
+    assert!(!cfg.allow_titania);
+    assert!(!cfg.allow_wukong);
+    assert!(cfg.allow_nova);
+
+    let nullified = CapabilitySnapshot {
+        nullified: true,
+        ..healthy
+    };
+    model.configure_mpc(&nullified, &mut cfg);
+    assert!(!cfg.allow_operator);
+    assert!(!cfg.allow_titania);
+    assert!(!cfg.allow_wukong);
+    assert!(!cfg.allow_nova);
+    assert!(!cfg.allow_volt);
+    assert!(!cfg.allow_gauss);
+    assert!(!cfg.allow_zephyr);
+
+    // 4. AbilitiesOff disables all 6 frame flags even on a healthy snapshot.
+    model.set_policy(LocomotionPolicy {
+        allow_operator: true,
+        frame_source: FrameSourceMode::AbilitiesOff,
+        ..LocomotionPolicy::default_const()
+    });
+    model.configure_mpc(&healthy, &mut cfg);
+    assert!(cfg.allow_operator);
+    assert!(!cfg.allow_titania);
+    assert!(!cfg.allow_wukong);
+    assert!(!cfg.allow_nova);
+    assert!(!cfg.allow_volt);
+    assert!(!cfg.allow_gauss);
+    assert!(!cfg.allow_zephyr);
+}
+
+#[test]
+fn manual_frame_override_and_ability_toggles_control_frame_abilities() {
+    let keybinds = KeybindsConfig::default();
+
+    // 1. Manual(Wukong) overrides detected FrameKind::Generic and casts Cloud Walker [2].
+    let mut model = CapabilityModel::new().with_policy(LocomotionPolicy {
+        frame_source: FrameSourceMode::Manual(FrameKind::Wukong),
+        ..LocomotionPolicy::default_const()
+    });
+    let snap_generic = CapabilitySnapshot {
+        frame: FrameKind::Generic,
+        frame_energy: 100.0,
+        ..CapabilitySnapshot::default()
+    };
+    let p_wukong = model.select(snap_generic, WorldTopology::Indoor, 50.0, 35.0, 5.0, false, &keybinds);
+    assert_eq!(p_wukong.family, LocomotionFamily::WukongCloudWalker);
+    assert_eq!(p_wukong.ability_cast, Some(2));
+
+    // 2. Manual(Titania) overrides detected FrameKind::Volt and casts Razorwing [4].
+    model.set_policy(LocomotionPolicy {
+        frame_source: FrameSourceMode::Manual(FrameKind::Titania),
+        ..LocomotionPolicy::default_const()
+    });
+    let snap_volt = CapabilitySnapshot {
+        frame: FrameKind::Volt,
+        frame_energy: 100.0,
+        speed_buff_remaining_s: 0.0,
+        ..CapabilitySnapshot::default()
+    };
+    let p_titania = model.select(snap_volt, WorldTopology::Indoor, 50.0, 35.0, 5.0, false, &keybinds);
+    assert_eq!(p_titania.family, LocomotionFamily::TitaniaRazorwing);
+    assert_eq!(p_titania.ability_cast, Some(4));
+
+    // 3. AbilitiesOff suppresses all frame abilities -> UniversalParkour with 0 casts.
+    model.set_policy(LocomotionPolicy {
+        frame_source: FrameSourceMode::AbilitiesOff,
+        ..LocomotionPolicy::default_const()
+    });
+    let p_off = model.select(snap_volt, WorldTopology::Indoor, 50.0, 35.0, 5.0, false, &keybinds);
+    assert_eq!(p_off.family, LocomotionFamily::UniversalParkour);
+    assert_eq!(p_off.ability_cast, None);
+
+    // 4. Per-frame toggle disabled (frames.volt = false) in Auto mode -> UniversalParkour with 0 casts.
+    model.set_policy(LocomotionPolicy {
+        frame_source: FrameSourceMode::Auto,
+        frames: FrameAbilityToggles {
+            volt: false,
+            ..FrameAbilityToggles::default_const()
+        },
+        ..LocomotionPolicy::default_const()
+    });
+    let p_volt_off = model.select(snap_volt, WorldTopology::Indoor, 50.0, 35.0, 5.0, false, &keybinds);
+    assert_eq!(p_volt_off.family, LocomotionFamily::UniversalParkour);
+    assert_eq!(p_volt_off.ability_cast, None);
+
+    // 5. Re-enabling frames.volt via set_policy immediately restores VoltSpeed.
+    model.set_policy(LocomotionPolicy::default_const());
+    let p_volt_on = model.select(snap_volt, WorldTopology::Indoor, 50.0, 35.0, 5.0, false, &keybinds);
+    assert_eq!(p_volt_on.family, LocomotionFamily::VoltSpeed);
+    assert_eq!(p_volt_on.ability_cast, Some(2));
+}
+
+#[test]
+fn landscape_degradation_chain_and_disallowed_vehicle_dismount() {
+    let keybinds = KeybindsConfig::default();
+    let snap_wukong = CapabilitySnapshot {
+        frame: FrameKind::Wukong,
+        vehicle: VehicleKind::None,
+        archwing_gear_ready: true,
+        kdrive_gear_ready: true,
+        frame_energy: 100.0,
+        ..CapabilitySnapshot::default()
+    };
+
+    // 1. Default policy in Landscape: Archwing first.
+    let mut model = CapabilityModel::new();
+    let p_aw = model.select(snap_wukong, WorldTopology::Landscape, 150.0, 120.0, 50.0, false, &keybinds);
+    assert_eq!(p_aw.family, LocomotionFamily::Archwing);
+    assert!(matches!(p_aw.vehicle_cmd, VehicleCommand::SummonArchwing { .. }));
+
+    // 2. allow_archwing == false, allow_kdrive == true -> summons K-Drive even though archwing_gear_ready == true.
+    model.set_policy(LocomotionPolicy {
+        allow_archwing: false,
+        allow_kdrive: true,
+        ..LocomotionPolicy::default_const()
+    });
+    let p_kd = model.select(snap_wukong, WorldTopology::Landscape, 150.0, 120.0, 50.0, false, &keybinds);
+    assert_eq!(p_kd.family, LocomotionFamily::KDrive);
+    assert!(matches!(p_kd.vehicle_cmd, VehicleCommand::SummonKDrive { .. }));
+
+    // 3. Already mounted in disallowed Archwing -> emits Dismount.
+    let snap_in_aw = CapabilitySnapshot {
+        vehicle: VehicleKind::Archwing,
+        ..snap_wukong
+    };
+    let p_dismount_aw = model.select(snap_in_aw, WorldTopology::Landscape, 150.0, 120.0, 50.0, false, &keybinds);
+    assert!(matches!(p_dismount_aw.vehicle_cmd, VehicleCommand::Dismount { .. }));
+
+    // 4. Both vehicles disabled -> degrades to frame ability (WukongCloudWalker), and already-mounted K-Drive dismounts.
+    model.set_policy(LocomotionPolicy {
+        allow_archwing: false,
+        allow_kdrive: false,
+        ..LocomotionPolicy::default_const()
+    });
+    let snap_in_kd = CapabilitySnapshot {
+        vehicle: VehicleKind::KDrive,
+        ..snap_wukong
+    };
+    let p_dismount_kd = model.select(snap_in_kd, WorldTopology::Landscape, 150.0, 120.0, 50.0, false, &keybinds);
+    assert!(matches!(p_dismount_kd.vehicle_cmd, VehicleCommand::Dismount { .. }));
+
+    let p_ability = model.select(snap_wukong, WorldTopology::Landscape, 150.0, 120.0, 50.0, false, &keybinds);
+    assert_eq!(p_ability.family, LocomotionFamily::WukongCloudWalker);
+    assert_eq!(p_ability.ability_cast, Some(2));
+
+    // 5. Both vehicles + frame abilities disabled -> degrades to UniversalParkour.
+    model.set_policy(LocomotionPolicy {
+        allow_archwing: false,
+        allow_kdrive: false,
+        frame_source: FrameSourceMode::AbilitiesOff,
+        ..LocomotionPolicy::default_const()
+    });
+    let p_pk = model.select(snap_wukong, WorldTopology::Landscape, 150.0, 120.0, 50.0, false, &keybinds);
+    assert_eq!(p_pk.family, LocomotionFamily::UniversalParkour);
+    assert_eq!(p_pk.ability_cast, None);
+    assert_eq!(p_pk.vehicle_cmd, VehicleCommand::None);
+}
+
+#[test]
+fn underwater_sharkwing_and_universal_parkour_remain_available_when_all_toggles_off() {
+    let keybinds = KeybindsConfig::default();
+    let policy = LocomotionPolicy {
+        allow_operator: false,
+        allow_archwing: false,
+        allow_kdrive: false,
+        frame_source: FrameSourceMode::AbilitiesOff,
+        frames: FrameAbilityToggles {
+            titania: false,
+            wukong: false,
+            nova: false,
+            volt: false,
+            gauss: false,
+            zephyr: false,
+        },
+    };
+    let mut model = CapabilityModel::new().with_policy(policy);
+    let snap = CapabilitySnapshot {
+        frame: FrameKind::Titania,
+        frame_energy: 200.0,
+        operator_energy: 100.0,
+        ..CapabilitySnapshot::default()
+    };
+
+    // UniversalParkour always remains available.
+    let p = model.select(snap, WorldTopology::Landscape, 160.0, 120.0, 50.0, false, &keybinds);
+    assert_eq!(p.family, LocomotionFamily::UniversalParkour);
+    assert!(p.parkour_step.is_some());
+
+    // Underwater Sharkwing (LocomotionMedium::Water) remains active even with all policy toggles off.
+    let mut mpc_cfg = TasMpcConfig::default();
+    model.configure_mpc(&snap, &mut mpc_cfg);
+    let mut st = AgentState::new_grounded([0.0, 2.0, 0.0]);
+    st.in_water = true;
+    st.grounded = false;
+    assert_eq!(
+        detect_medium(&st, MovementProfile::UniversalParkour),
+        LocomotionMedium::Water
+    );
+    let af = AirField::build(
+        st.pos,
+        [0.0, 4.0, 25.0],
+        MovementProfile::UniversalParkour,
+        None,
+        &[],
+        &[],
+    );
+    let plan = plan_mpc(
+        &st,
+        MovementProfile::UniversalParkour,
+        &TasPhysics::default(),
+        &af,
+        &TasWorldRef::default(),
+        None,
+        &mpc_cfg,
+    );
+    assert!(
+        matches!(plan.action, TasAction::FlightThrust3D { .. }),
+        "underwater Sharkwing must remain available when all policy toggles are off, got {:?}",
+        plan.action
+    );
 }
