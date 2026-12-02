@@ -919,6 +919,45 @@ fn landscape_degradation_chain_and_disallowed_vehicle_dismount() {
 }
 
 #[test]
+fn titania_in_landscape_follows_archwing_then_kdrive_then_razorwing_degradation() {
+    let keybinds = KeybindsConfig::default();
+    let snap_titania = CapabilitySnapshot {
+        frame: FrameKind::Titania,
+        vehicle: VehicleKind::None,
+        archwing_gear_ready: true,
+        kdrive_gear_ready: true,
+        frame_energy: 100.0,
+        ..CapabilitySnapshot::default()
+    };
+
+    // 1. allow_archwing = true -> Archwing takes priority over Titania Razorwing in Landscape.
+    let mut model = CapabilityModel::new();
+    let p_aw = model.select(snap_titania, WorldTopology::Landscape, 150.0, 120.0, 50.0, false, &keybinds);
+    assert_eq!(p_aw.family, LocomotionFamily::Archwing);
+    assert!(matches!(p_aw.vehicle_cmd, VehicleCommand::SummonArchwing { .. }));
+
+    // 2. allow_archwing = false, allow_kdrive = true -> K-Drive takes priority over Titania Razorwing.
+    model.set_policy(LocomotionPolicy {
+        allow_archwing: false,
+        allow_kdrive: true,
+        ..LocomotionPolicy::default_const()
+    });
+    let p_kd = model.select(snap_titania, WorldTopology::Landscape, 150.0, 120.0, 50.0, false, &keybinds);
+    assert_eq!(p_kd.family, LocomotionFamily::KDrive);
+    assert!(matches!(p_kd.vehicle_cmd, VehicleCommand::SummonKDrive { .. }));
+
+    // 3. allow_archwing = false, allow_kdrive = false -> falls back to Titania Razorwing [4].
+    model.set_policy(LocomotionPolicy {
+        allow_archwing: false,
+        allow_kdrive: false,
+        ..LocomotionPolicy::default_const()
+    });
+    let p_rw = model.select(snap_titania, WorldTopology::Landscape, 150.0, 120.0, 50.0, false, &keybinds);
+    assert_eq!(p_rw.family, LocomotionFamily::TitaniaRazorwing);
+    assert_eq!(p_rw.ability_cast, Some(4));
+}
+
+#[test]
 fn underwater_sharkwing_and_universal_parkour_remain_available_when_all_toggles_off() {
     let keybinds = KeybindsConfig::default();
     let policy = LocomotionPolicy {

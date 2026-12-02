@@ -1,4 +1,4 @@
-import { Show, createSignal, onCleanup, onMount, type Component } from "solid-js";
+import { Show, batch, createSignal, onCleanup, onMount, type Component } from "solid-js";
 import { createStore, reconcile } from "solid-js/store";
 import {
   DEFAULT_DAEMON_PORT,
@@ -105,9 +105,11 @@ export const App: Component<AppProps> = (props) => {
       try {
         const next = await fetchState(port(), controller.signal);
         if (disposed) return;
-        setSnapshot(reconcile(next));
-        setConnected(true);
-        setLastError(null);
+        batch(() => {
+          setSnapshot(reconcile(next));
+          setConnected(true);
+          setLastError(null);
+        });
       } catch (err: unknown) {
         if (disposed) return;
         if (err instanceof DOMException && err.name === "AbortError") return;

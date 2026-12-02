@@ -397,13 +397,14 @@ pub fn save_default_tas_toml(policy: &wf_proto::LocomotionPolicy) -> Result<(), 
     save_locomotion_to_toml(&tas_toml_path(), policy)
 }
 
-/// Loads `config/keybinds.toml`, optional `config/tas.toml`, and optional `--config <path>` into `CONFIG`.
+/// Loads `config/keybinds.toml`, optional `tas_toml_path()`, and optional `--config <path>` into `CONFIG`.
 pub fn load_config_toml(extra_path: Option<&str>) {
     let mut cfg = CONFIG.lock().unwrap();
-    for path in ["config/keybinds.toml", "config/tas.toml"] {
-        if let Ok(src) = std::fs::read_to_string(path) {
-            cfg.apply_toml_subset(&src);
-        }
+    if let Ok(src) = std::fs::read_to_string("config/keybinds.toml") {
+        cfg.apply_toml_subset(&src);
+    }
+    if let Ok(src) = std::fs::read_to_string(tas_toml_path()) {
+        cfg.apply_toml_subset(&src);
     }
     if let Some(path) = extra_path {
         if let Ok(src) = std::fs::read_to_string(path) {
@@ -2318,6 +2319,8 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
                     || cfg.locomotion.frame_source != wf_proto::FrameSourceMode::Auto
                 {
                     planner.profile = cap_plan.profile;
+                } else {
+                    planner.profile = cfg.profile;
                 }
                 if let Some(ref hk) = cap_plan.hotkey {
                     if one_shot_cd_s <= 0.0 || last_one_shot_key.as_deref() != Some(hk.as_str()) {

@@ -537,8 +537,65 @@ impl CapabilityModel {
             VehicleKind::None => {}
         }
 
-        // 2. Titania Razorwing (`[4]`): takes priority over vehicle summons when Titania has energy,
-        //    and auto-exits before `[X]` console/capture interact or `carrying_item` ground pickup.
+        // 2. Open-World `Landscape` Vehicle Summon (`Archwing` -> `K-Drive` before frame abilities, Spec #92 Contract C).
+        let can_summon_open_world = query.topology == WorldTopology::Landscape
+            && !snap.carrying_item
+            && !query.approaching_cave_or_interact
+            && query.cave_or_interact_dist_m.map_or(true, |d| d > dismount_dist)
+            && query.ceiling_clearance_m >= 8.0;
+        if can_summon_open_world {
+            let archwing_ok = self.policy.allow_archwing && snap.archwing_gear_ready;
+            let kdrive_ok = self.policy.allow_kdrive && snap.kdrive_gear_ready;
+            if archwing_ok && query.dist_to_goal_m >= Self::ARCHWING_SUMMON_MIN_DIST_M {
+                self.razorwing_active = false;
+                let hk = keybinds.archwing_launcher.clone();
+                return LocomotionPlan {
+                    family: LocomotionFamily::Archwing,
+                    profile: MovementProfile::UniversalParkour,
+                    action: TasAction::Sprint { dir: dir_xz },
+                    ability_cast: None,
+                    non_blocking_cast: false,
+                    hold_ability: false,
+                    vehicle_cmd: VehicleCommand::SummonArchwing { hotkey: hk.clone() },
+                    hotkey: Some(hk),
+                    sprint_boost: true,
+                    archwing_blink: false,
+                    kdrive_jump: false,
+                    bypass_laser_barriers: false,
+                    pre_turn_cancelled: false,
+                    block_interact_until_grounded: false,
+                    speed_multiplier: 1.0,
+                    parkour_step: None,
+                };
+            }
+            if !archwing_ok
+                && kdrive_ok
+                && query.dist_to_goal_m >= Self::KDRIVE_SUMMON_MIN_DIST_M
+            {
+                self.razorwing_active = false;
+                let hk = keybinds.kdrive_launcher.clone();
+                return LocomotionPlan {
+                    family: LocomotionFamily::KDrive,
+                    profile: MovementProfile::UniversalParkour,
+                    action: TasAction::Sprint { dir: dir_xz },
+                    ability_cast: None,
+                    non_blocking_cast: false,
+                    hold_ability: false,
+                    vehicle_cmd: VehicleCommand::SummonKDrive { hotkey: hk.clone() },
+                    hotkey: Some(hk),
+                    sprint_boost: true,
+                    archwing_blink: false,
+                    kdrive_jump: false,
+                    bypass_laser_barriers: false,
+                    pre_turn_cancelled: false,
+                    block_interact_until_grounded: false,
+                    speed_multiplier: 1.0,
+                    parkour_step: None,
+                };
+            }
+        }
+
+        // 3. Titania Razorwing (`[4]`): auto-exits before `[X]` console/capture interact or `carrying_item` ground pickup.
         if effective_frame == FrameKind::Titania && frame_ability_ok {
             let need_ground_exit = snap.carrying_item
                 || query.approaching_cave_or_interact
@@ -615,62 +672,6 @@ impl CapabilityModel {
                 }
             }
             return self.parkour_fallback(dir_xz, yaw);
-        }
-
-        // 3. Open-World `Landscape` Vehicle Summon (`Archwing` >= 95 m, `K-Drive` fallback >= 80 m).
-        let can_summon_open_world = query.topology == WorldTopology::Landscape
-            && !snap.carrying_item
-            && !query.approaching_cave_or_interact
-            && query.cave_or_interact_dist_m.map_or(true, |d| d > dismount_dist)
-            && query.ceiling_clearance_m >= 8.0;
-        if can_summon_open_world {
-            let archwing_ok = self.policy.allow_archwing && snap.archwing_gear_ready;
-            let kdrive_ok = self.policy.allow_kdrive && snap.kdrive_gear_ready;
-            if archwing_ok && query.dist_to_goal_m >= Self::ARCHWING_SUMMON_MIN_DIST_M {
-                let hk = keybinds.archwing_launcher.clone();
-                return LocomotionPlan {
-                    family: LocomotionFamily::Archwing,
-                    profile: MovementProfile::UniversalParkour,
-                    action: TasAction::Sprint { dir: dir_xz },
-                    ability_cast: None,
-                    non_blocking_cast: false,
-                    hold_ability: false,
-                    vehicle_cmd: VehicleCommand::SummonArchwing { hotkey: hk.clone() },
-                    hotkey: Some(hk),
-                    sprint_boost: true,
-                    archwing_blink: false,
-                    kdrive_jump: false,
-                    bypass_laser_barriers: false,
-                    pre_turn_cancelled: false,
-                    block_interact_until_grounded: false,
-                    speed_multiplier: 1.0,
-                    parkour_step: None,
-                };
-            }
-            if !archwing_ok
-                && kdrive_ok
-                && query.dist_to_goal_m >= Self::KDRIVE_SUMMON_MIN_DIST_M
-            {
-                let hk = keybinds.kdrive_launcher.clone();
-                return LocomotionPlan {
-                    family: LocomotionFamily::KDrive,
-                    profile: MovementProfile::UniversalParkour,
-                    action: TasAction::Sprint { dir: dir_xz },
-                    ability_cast: None,
-                    non_blocking_cast: false,
-                    hold_ability: false,
-                    vehicle_cmd: VehicleCommand::SummonKDrive { hotkey: hk.clone() },
-                    hotkey: Some(hk),
-                    sprint_boost: true,
-                    archwing_blink: false,
-                    kdrive_jump: false,
-                    bypass_laser_barriers: false,
-                    pre_turn_cancelled: false,
-                    block_interact_until_grounded: false,
-                    speed_multiplier: 1.0,
-                    parkour_step: None,
-                };
-            }
         }
 
         // 4. Frame-specific abilities (`Wukong`, `Volt`, `Gauss`, `Nova`, `Zephyr`) & `Operator VoidSling`.
