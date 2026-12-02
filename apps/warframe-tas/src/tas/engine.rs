@@ -345,6 +345,9 @@ pub struct TasTelemetry {
     pub last_replay_id: Option<String>,
     pub cam_vel: f32,
     pub cam_accel: f32,
+    pub cam_vel_yaw: f32,
+    pub cam_vel_pitch: f32,
+    pub active_barrier: Option<wf_spatial::telemetry::InteractiveBarrier>,
     pub macro_route: Vec<[f32; 3]>,
     pub route_gen: u64,
     pub route_rebuild_reason: String,
@@ -399,6 +402,9 @@ pub static TELEMETRY: RwLock<TasTelemetry> = RwLock::new(TasTelemetry {
     last_replay_id: None,
     cam_vel: 0.0,
     cam_accel: 0.0,
+    cam_vel_yaw: 0.0,
+    cam_vel_pitch: 0.0,
+    active_barrier: None,
     macro_route: Vec::new(),
     route_gen: 0,
     route_rebuild_reason: String::new(),
@@ -708,7 +714,6 @@ fn release_all_hardware_immediate() {
 
 /// Maps a `TasMpcPlan` + `ArbiterTelemetry` into `wf-replay` (`WFS3`) `RouteSnapshot` and `DecisionFrame`.
 #[allow(clippy::too_many_arguments)]
-#[allow(clippy::too_many_arguments)]
 pub fn build_replay_records(
     t_ms: u32,
     ts_ms: u64,
@@ -732,6 +737,7 @@ pub fn build_replay_records(
     macro_route: &[[f32; 3]],
     rebuild_reason: &str,
     active_barrier: Option<wf_spatial::telemetry::InteractiveBarrier>,
+    topology: wf_proto::WorldTopology,
 ) -> (RouteSnapshot, DecisionFrame) {
     let (yaw, pitch) = replay::yaw_pitch_from_matrix(matrix);
     let speed = (vel[0] * vel[0] + vel[1] * vel[1] + vel[2] * vel[2]).sqrt();
@@ -817,10 +823,10 @@ pub fn build_replay_records(
         leg_idx: 0,
         bj_reject,
         aim_reject: String::new(),
-        hud_waypoint: None,
-        mpc_ms: 0.0,
-        eval_branches: 0,
-        topology: String::new(),
+        hud_waypoint: wf_mem::latest_hud_waypoint_telemetry(),
+        mpc_ms: plan.compute_us as f32 / 1000.0,
+        eval_branches: plan.eval_branches,
+        topology: format!("{:?}", topology),
     };
 
     (route, frame)
@@ -2212,27 +2218,38 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
             // Measure live camera angular velocity (rad/s) and acceleration (rad/s²) for trace telemetry.
             // Reset finite-diff state during `[X]` interact animations (e.g. Capture kneeling) or
             // Transference swaps so Warframe's scripted camera snap isn't attributed to Camera Arbiter.
-            let (cam_vel_now, cam_accel_now) = if effective_interact_gate != InteractGate::None
-                || persisted_agent.transference_cd_s > 0.18
-            {
-                prev_cam_fwd = None;
-                prev_cam_vel = 0.0;
-                (0.0, 0.0)
-            } else if let Some(basis) = wf_autopilot::tas_arbiter::camera_basis_from_matrix(&matrix) {
-                let v = if let Some(pf) = prev_cam_fwd {
-                    let dot = (pf[0] * basis.fwd3[0] + pf[1] * basis.fwd3[1] + pf[2] * basis.fwd3[2])
-                        .clamp(-1.0, 1.0);
-                    dot.acos() / dt
+            let (cam_vel_now, cam_accel_now, cam_vel_yaw_now, cam_vel_pitch_now) =
+                if effective_interact_gate != InteractGate::None
+                    || persisted_agent.transference_cd_s > 0.18
+                {
+                    prev_cam_fwd = None;
+                    prev_cam_vel = 0.0;
+                    (0.0, 0.0, 0.0, 0.0)
+                } else if let Some(basis) = wf_autopilot::tas_arbiter::camera_basis_from_matrix(&matrix) {
+                    let (v, vyaw, vpitch) = if let Some(pf) = prev_cam_fwd {
+                        let dot = (pf[0] * basis.fwd3[0] + pf[1] * basis.fwd3[1] + pf[2] * basis.fwd3[2])
+                            .clamp(-1.0, 1.0);
+                        let prev_pitch = pf[1].clamp(-1.0, 1.0).asin();
+                        let cur_pitch = basis.fwd3[1].clamp(-1.0, 1.0).asin();
+                        let prev_yaw = pf[0].atan2(pf[2]);
+                        let cur_yaw = basis.fwd3[0].atan2(basis.fwd3[2]);
+                        let mut dyaw = cur_yaw - prev_yaw;
+                        if dyaw > std::f32::consts::PI {
+                            dyaw -= std::f32::consts::TAU;
+                        } else if dyaw < -std::f32::consts::PI {
+                            dyaw += std::f32::consts::TAU;
+                        }
+                        (dot.acos() / dt, dyaw / dt, (cur_pitch - prev_pitch) / dt)
+                    } else {
+                        (0.0, 0.0, 0.0)
+                    };
+                    let a = ((v - prev_cam_vel) / dt).abs();
+                    prev_cam_fwd = Some(basis.fwd3);
+                    prev_cam_vel = v;
+                    (v, a, vyaw, vpitch)
                 } else {
-                    0.0
+                    (0.0, 0.0, 0.0, 0.0)
                 };
-                let a = ((v - prev_cam_vel) / dt).abs();
-                prev_cam_fwd = Some(basis.fwd3);
-                prev_cam_vel = v;
-                (v, a)
-            } else {
-                (0.0, 0.0)
-            };
 
             // Corridor-stable forward camera look direction:
             // Derive from AirField gradient + local_goal instead of transient 1-tick trajectory bounces,
@@ -2488,6 +2505,9 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
                 t.tile_id = tile_id.clone();
                 t.cam_vel = cam_vel_now;
                 t.cam_accel = cam_accel_now;
+                t.cam_vel_yaw = cam_vel_yaw_now;
+                t.cam_vel_pitch = cam_vel_pitch_now;
+                t.active_barrier = active_barrier;
                 t.last_bj_reject = bj_reject_now.clone();
                 t.completed_rotations = ee_state.completed_rotations;
                 t.topology = topology;
@@ -2504,6 +2524,17 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
 
             let t_ms = run_t0.elapsed().as_millis() as u32;
             let ts_ms = replay::now_unix_ms();
+            let dyn_obs_near = dynamics
+                .iter()
+                .filter(|d| {
+                    let mid = [
+                        (d.lo[0] + d.hi[0]) * 0.5,
+                        (d.lo[1] + d.hi[1]) * 0.5,
+                        (d.lo[2] + d.hi[2]) * 0.5,
+                    ];
+                    d3(player, mid) <= 5.0
+                })
+                .count();
 
             // Stream into WFS3 Run Replay via non-blocking `AsyncReplayWriter` (`0` FS I/O in control loop!).
             if active_run_id.is_some() {
@@ -2532,6 +2563,7 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
                     &cached_macro_route,
                     route_rebuild_reason.unwrap_or(""),
                     active_barrier,
+                    topology,
                 );
                 if route_rebuild_reason.is_some() {
                     if let Some(new_ver) = replay_tx.push_route(route_snap) {
@@ -2575,7 +2607,7 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
                     route_gen: corridor_gen,
                     cam_vel: cam_vel_now,
                     cam_accel: cam_accel_now,
-                    dyn_obs_near: 0,
+                    dyn_obs_near,
                 });
             }
         }
@@ -2629,6 +2661,13 @@ mod tests {
         let matrix = wf_autopilot::matrix_from_yaw_pitch(0.35, 0.20);
         let macro_pts = vec![[0.0, 0.0, 0.0], [20.0, 1.0, 30.0]];
         let sector = sector_id_for_pos([0.0, 0.0, 0.0]);
+        let prev_hud = wf_mem::latest_hud_waypoint();
+        *wf_mem::LIVE_HUD_WAYPOINT.write().unwrap() = Some(wf_mem::HudDoorwayWaypoint {
+            pos: [12.0, 1.5, 18.0],
+            kind: wf_proto::HudWaypointKind::Doorway,
+            updated_at: Instant::now(),
+            source: "test_hud".to_owned(),
+        });
         let (route, frame) = build_replay_records(
             120,
             1_700_000_000_120,
@@ -2652,7 +2691,9 @@ mod tests {
             &macro_pts,
             "initial",
             None,
+            wf_proto::WorldTopology::Landscape,
         );
+        *wf_mem::LIVE_HUD_WAYPOINT.write().unwrap() = prev_hud;
 
         writer.push_route(route).expect("push_route");
         writer.push_frame(frame).expect("push_frame");
@@ -2676,6 +2717,13 @@ mod tests {
         assert_eq!(f.arc_probes.len(), 1);
         assert_eq!(f.arc_probes[0].points, plan.trajectory);
         assert!(f.arc_probes[0].clear);
+        assert!((f.mpc_ms - 0.64).abs() < 1e-3);
+        assert_eq!(f.eval_branches, 128);
+        assert_eq!(f.topology, "Landscape");
+        let wp = f.hud_waypoint.as_ref().expect("hud_waypoint populated");
+        assert_eq!(wp.pos, [12.0, 1.5, 18.0]);
+        assert_eq!(wp.kind, wf_proto::HudWaypointKind::Doorway);
+        assert_eq!(wp.source, "test_hud");
 
         let _ = std::fs::remove_dir_all(&tmp);
     }

@@ -211,7 +211,9 @@ fn route_request(method: &str, path: &str, query_str: &str, body: &str, shared: 
             (200, r#"{"ok":true,"detail":"cancelled"}"#.to_owned())
         }
         ("POST", "/trace/start") => {
-            if q.get("keep").is_none() {
+            let keep = q.get("keep").is_some_and(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+                || q.get("clear").is_some_and(|v| v == "0" || v.eq_ignore_ascii_case("false"));
+            if !keep {
                 engine::clear_trace();
             }
             engine::TRACE_RECORDING.store(true, Ordering::Release);
@@ -242,13 +244,56 @@ fn route_request(method: &str, path: &str, query_str: &str, body: &str, shared: 
         }
         ("GET", "/trace/samples") => {
             let limit = q.get("limit").and_then(|v| v.parse::<usize>().ok()).unwrap_or(200);
+            let event_req = q.get("event").and_then(|v| v.parse::<u64>().ok());
+            let ts_req = q.get("ts").and_then(|v| v.parse::<u64>().ok());
+            let requested_center = if let Some(ts) = ts_req {
+                Some(ts)
+            } else if let Some(ev_id) = event_req {
+                build_trace_events().into_iter().find(|e| e.id == ev_id).map(|e| e.ts_ms)
+            } else {
+                None
+            };
+
             let samples = engine::TRACE_SAMPLES.lock().unwrap();
             let total_samples = samples.len();
-            let start = total_samples.saturating_sub(limit);
+            let (center_ts_ms, items) = if let Some(center_ts) = requested_center {
+                let window_s = q
+                    .get("window")
+                    .and_then(|v| v.trim_end_matches('s').parse::<f32>().ok())
+                    .unwrap_or(4.0)
+                    .clamp(0.1, 300.0);
+                let half_ms = ((window_s * 500.0).round() as u64).max(1);
+                let lo = center_ts.saturating_sub(half_ms);
+                let hi = center_ts.saturating_add(half_ms);
+                let mut filtered: Vec<TraceSample> = samples
+                    .iter()
+                    .filter(|s| s.ts_ms >= lo && s.ts_ms <= hi)
+                    .cloned()
+                    .collect();
+                if filtered.len() > limit {
+                    if limit == 0 {
+                        filtered.clear();
+                    } else {
+                        let center_idx = filtered
+                            .iter()
+                            .enumerate()
+                            .min_by_key(|(_, s)| s.ts_ms.abs_diff(center_ts))
+                            .map_or(0, |(i, _)| i);
+                        let start = center_idx.saturating_sub(limit / 2).min(filtered.len() - limit);
+                        filtered = filtered[start..start + limit].to_vec();
+                    }
+                }
+                (Some(center_ts), filtered)
+            } else if event_req.is_some() {
+                (None, Vec::new())
+            } else {
+                let start = total_samples.saturating_sub(limit);
+                (samples.last().map(|s| s.ts_ms), samples[start..].to_vec())
+            };
             let resp = TraceSamplesResponse {
                 total_samples,
-                center_ts_ms: samples.last().map(|s| s.ts_ms),
-                items: samples[start..].to_vec(),
+                center_ts_ms,
+                items,
             };
             (200, serde_json::to_string(&resp).unwrap())
         }
@@ -438,12 +483,12 @@ fn build_state(shared: &RwLock<Shared>) -> StateResponse {
         trace_recording: engine::TRACE_RECORDING.load(Ordering::Relaxed),
         trace_events: engine::TRACE_SAMPLES.lock().unwrap().len(),
         hud_waypoint: wf_mem::latest_hud_waypoint_telemetry(),
-        mpc_ms: 0.0,
-        eval_branches: 0,
-        topology: String::new(),
+        mpc_ms: tel.mpc_ms,
+        eval_branches: tel.eval_branches,
+        topology: format!("{:?}", tel.topology),
         min_clearance: tel.min_clearance,
-        flick_state: String::new(),
-        active_replay_id: None,
+        flick_state: format!("{:?}", tel.flick_state),
+        active_replay_id: tel.active_replay_id.clone(),
     }
 }
 
@@ -825,13 +870,36 @@ fn build_trace_summary() -> TraceSummaryResponse {
     let duration_s = samples.last().map_or(0.0, |s| s.t_s);
     let mut buckets = [0.0f32; 5];
     let mut actions_map: BTreeMap<String, usize> = BTreeMap::new();
+    let mut bj_rejects_map: BTreeMap<String, usize> = BTreeMap::new();
+    let mut aim_rejects_map: BTreeMap<String, usize> = BTreeMap::new();
+    let mut rebuild_reasons_map: BTreeMap<String, usize> = BTreeMap::new();
+    let mut slow_map: BTreeMap<String, f32> = BTreeMap::new();
     let mut speed_sum = 0.0f32;
     let mut slow_s = 0.0f32;
     let mut aiming_s = 0.0f32;
     let mut close_block_s = 0.0f32;
+    let mut door_wait_s = 0.0f32;
     let mut route_rebuilds = 0usize;
+    let mut wall_clips_seen = 0usize;
+    let mut prev_wall_clip = false;
     let mut cam_vels: Vec<f32> = Vec::with_capacity(samples.len());
     let mut cam_accels: Vec<f32> = Vec::with_capacity(samples.len());
+
+    for s in &samples {
+        if !s.bj_reject.is_empty() {
+            *bj_rejects_map.entry(s.bj_reject.clone()).or_default() += 1;
+        }
+        if !s.aim_reject.is_empty() {
+            *aim_rejects_map.entry(s.aim_reject.clone()).or_default() += 1;
+        }
+        let is_wall_clip = (s.close_block && (!s.arc_ok || s.speed < 2.0))
+            || s.bj_reject.to_ascii_lowercase().contains("wall");
+        if is_wall_clip && !prev_wall_clip {
+            wall_clips_seen += 1;
+        }
+        prev_wall_clip = is_wall_clip;
+    }
+
     for w in samples.windows(2) {
         let dt = (w[1].t_s - w[0].t_s).clamp(0.0, 0.5);
         let sp = w[1].speed;
@@ -848,8 +916,37 @@ fn build_trace_summary() -> TraceSummaryResponse {
             4
         };
         buckets[b] += dt;
+        let is_door_wait = sp < 3.0
+            && (w[1].dyn_obs_near > 0
+                || w[1].action.to_ascii_lowercase().contains("door")
+                || w[1].phase.to_ascii_lowercase().contains("door")
+                || w[1].phase.contains("двер")
+                || w[1].bj_reject.to_ascii_lowercase().contains("door"));
+        if is_door_wait {
+            door_wait_s += dt;
+        }
         if sp < 4.0 {
             slow_s += dt;
+            let reason = if is_door_wait {
+                "door_wait".to_owned()
+            } else if !w[1].has_route {
+                "no_route".to_owned()
+            } else if w[1].aiming {
+                "aiming".to_owned()
+            } else if w[1].close_block {
+                "close_block".to_owned()
+            } else if w[1].backtracking {
+                "backtrack".to_owned()
+            } else if w[1].stuck {
+                "stuck".to_owned()
+            } else if !w[1].bj_reject.is_empty() {
+                format!("bj:{}", w[1].bj_reject)
+            } else if !w[1].action.is_empty() {
+                w[1].action.clone()
+            } else {
+                "other".to_owned()
+            };
+            *slow_map.entry(reason).or_default() += dt;
         }
         if w[1].aiming {
             aiming_s += dt;
@@ -859,13 +956,33 @@ fn build_trace_summary() -> TraceSummaryResponse {
         }
         if w[1].route_gen != w[0].route_gen {
             route_rebuilds += 1;
+            let reason = if w[1].phase != w[0].phase {
+                "phase_switch".to_owned()
+            } else if !w[0].has_route && w[1].has_route {
+                "route_recovered".to_owned()
+            } else if w[1].route_mode != w[0].route_mode && !w[1].route_mode.is_empty() {
+                format!("mode:{}", w[1].route_mode)
+            } else if !w[1].route_mode.is_empty() {
+                w[1].route_mode.clone()
+            } else {
+                "route_gen_change".to_owned()
+            };
+            *rebuild_reasons_map.entry(reason).or_default() += 1;
         }
         cam_vels.push(w[1].cam_vel.abs());
         cam_accels.push(w[1].cam_accel.abs());
         *actions_map.entry(w[1].action.clone()).or_default() += 1;
     }
     let mut actions: Vec<(String, usize)> = actions_map.into_iter().collect();
-    actions.sort_by(|a, b| b.1.cmp(&a.1));
+    actions.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    let mut bj_rejects: Vec<(String, usize)> = bj_rejects_map.into_iter().collect();
+    bj_rejects.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    let mut aim_rejects: Vec<(String, usize)> = aim_rejects_map.into_iter().collect();
+    aim_rejects.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    let mut rebuild_reasons: Vec<(String, usize)> = rebuild_reasons_map.into_iter().collect();
+    rebuild_reasons.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    let mut slow_breakdown: Vec<(String, f32)> = slow_map.into_iter().collect();
+    slow_breakdown.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
     let cam_vel_p50 = pct_f32(&mut cam_vels, 0.50);
     let cam_vel_p95 = pct_f32(&mut cam_vels, 0.95);
     let cam_accel_p50 = pct_f32(&mut cam_accels, 0.50);
@@ -876,7 +993,11 @@ fn build_trace_summary() -> TraceSummaryResponse {
         duration_s,
         avg_speed: speed_sum / samples.len().max(1) as f32,
         slow_pct: if duration_s > 0.05 { 100.0 * slow_s / duration_s } else { 0.0 },
+        bj_rejects,
+        aim_rejects,
         actions,
+        rebuild_reasons,
+        slow_breakdown,
         speed_buckets_s: buckets,
         cam_vel_p50,
         cam_vel_p95,
@@ -884,10 +1005,11 @@ fn build_trace_summary() -> TraceSummaryResponse {
         cam_accel_p95,
         cam_accel_max,
         route_rebuilds,
+        wall_clips_seen,
+        door_wait_s,
         aiming_s,
         close_block_s,
         hud_waypoint: wf_mem::latest_hud_waypoint_telemetry(),
-        ..TraceSummaryResponse::default()
     }
 }
 
@@ -1188,20 +1310,52 @@ fn build_world(shared: &RwLock<Shared>) -> WorldSnapshotResponse {
         })
         .collect();
 
+    let mut interactive_barriers: Vec<InteractiveBarrierDto> = Vec::new();
+    if let Some(b) = tel.active_barrier {
+        interactive_barriers.push(InteractiveBarrierDto {
+            kind: format!("{:?}", b.kind),
+            pos: b.pos,
+            dist_m: d3(player, b.pos),
+        });
+    }
+    if let Some(ref snap) = s.snapshot {
+        for o in snap.objects.iter() {
+            let kind = if o.kind.contains("Grate") || o.kind.contains("Hatch") {
+                "DestructibleGrate".to_owned()
+            } else if o.kind.contains("LaserBarrier")
+                || o.kind.contains("SecurityDoor")
+                || o.kind.contains("ForceField")
+            {
+                o.kind.clone()
+            } else {
+                continue;
+            };
+            if interactive_barriers.iter().any(|b| d3(b.pos, o.pos) < 0.5) {
+                continue;
+            }
+            interactive_barriers.push(InteractiveBarrierDto {
+                kind,
+                pos: o.pos,
+                dist_m: d3(player, o.pos),
+            });
+        }
+    }
+    interactive_barriers.sort_by(|a, b| a.dist_m.total_cmp(&b.dist_m));
+
     WorldSnapshotResponse {
         player,
         route_mode: format!("{:?}", tel.mode),
         route_gen: tel.route_gen,
         dynamic_obstacles: dyn_dtos,
-        interactive_barriers: Vec::new(),
+        interactive_barriers,
         ballistic: BallisticProfileDto {
             bj_vh: 15.0 * tel.speed_scale,
             bj_vv: 10.5,
             gravity: 21.0,
         },
         camera: CameraArbiterDto {
-            vel_yaw: tel.cam_vel,
-            vel_pitch: tel.cam_accel,
+            vel_yaw: if tel.cam_vel_yaw != 0.0 { tel.cam_vel_yaw } else { tel.cam_vel },
+            vel_pitch: tel.cam_vel_pitch,
             critical_active: tel.camera_owner == wf_autopilot::CameraOwner::MovementImpulse,
             handoff_active: tel.camera_owner == wf_autopilot::CameraOwner::CombatFreeFrame,
         },
@@ -1651,6 +1805,41 @@ fn build_trace_events() -> Vec<TraceEvent> {
 mod tests {
     use super::*;
 
+    static TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    fn sample(ts_ms: u64, t_s: f32, speed: f32) -> TraceSample {
+        TraceSample {
+            ts_ms,
+            t_s,
+            player: [t_s * speed, 0.0, 0.0],
+            speed,
+            grounded: true,
+            has_route: true,
+            stuck: false,
+            backtracking: false,
+            close_block: false,
+            aiming: false,
+            bj_clear: 1.5,
+            roll_clear: 1.5,
+            stop_dist: 10.0,
+            keys: [true, false, false, false, false],
+            action: "Sprint".to_owned(),
+            phase: "Run".to_owned(),
+            bj_reject: String::new(),
+            aim_reject: String::new(),
+            sector_id: "sec_0_0".to_owned(),
+            goal_angle_deg: 0.0,
+            leg_idx: 0,
+            ceil_ok: true,
+            arc_ok: true,
+            route_mode: "ParkourGround".to_owned(),
+            route_gen: 1,
+            cam_vel: 0.5,
+            cam_accel: 2.0,
+            dyn_obs_near: 0,
+        }
+    }
+
     #[test]
     fn http_route_ping_and_tune_default_cipher_work_headless() {
         let shared = RwLock::new(Shared {
@@ -1715,6 +1904,7 @@ mod tests {
 
     #[test]
     fn http_removed_map_and_tiles_return_404_and_pure_3d_endpoints_succeed() {
+        let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let shared = RwLock::new(Shared {
             snapshot: None,
             error: String::new(),
@@ -1813,6 +2003,200 @@ mod tests {
         // Restore shared globals cleanly.
         *router::COLLISION.write().unwrap() = prev_coll;
         *router::DYNAMIC_OBSTACLES.write().unwrap() = prev_dyn;
+        *engine::TELEMETRY.write().unwrap() = prev_tel;
+    }
+
+    #[test]
+    fn http_trace_summary_samples_and_start_keep_work() {
+        let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let shared = RwLock::new(Shared {
+            snapshot: None,
+            error: String::new(),
+        });
+        let prev_samples = engine::TRACE_SAMPLES.lock().unwrap().clone();
+        let prev_rec = engine::TRACE_RECORDING.load(Ordering::Relaxed);
+
+        // Build synthetic trace covering bj_rejects, rebuild_reasons, slow_breakdown, wall_clips_seen,
+        // door_wait_s, and a stuck hotspot event for event-centered /trace/samples.
+        let mut s0 = sample(10_000, 0.0, 12.0);
+        s0.bj_reject = "low_ceil".to_owned();
+
+        let mut s1 = sample(10_500, 0.5, 1.5);
+        s1.close_block = true;
+        s1.arc_ok = false;
+        s1.bj_reject = "low_ceil".to_owned();
+
+        let mut s2 = sample(11_000, 1.0, 1.0);
+        s2.dyn_obs_near = 1;
+        s2.bj_reject = "narrow_gap".to_owned();
+        s2.route_gen = 2;
+        s2.phase = "Extract".to_owned();
+
+        let mut s3 = sample(11_500, 1.5, 0.2);
+        s3.stuck = true;
+        s3.player = [5.0, 0.0, 0.0];
+        s3.route_gen = 3;
+        s3.route_mode = "Flight3D".to_owned();
+        s3.phase = "Extract".to_owned();
+
+        let mut s4 = sample(12_000, 2.0, 0.2);
+        s4.stuck = true;
+        s4.player = [5.0, 0.0, 0.0];
+        s4.close_block = true;
+        s4.arc_ok = false;
+        s4.route_gen = 3;
+        s4.route_mode = "Flight3D".to_owned();
+        s4.phase = "Extract".to_owned();
+
+        let mut s5 = sample(12_500, 2.5, 0.2);
+        s5.stuck = true;
+        s5.player = [5.0, 0.0, 0.0];
+        s5.route_gen = 3;
+        s5.route_mode = "Flight3D".to_owned();
+        s5.phase = "Extract".to_owned();
+
+        let mut s5b = sample(13_000, 3.0, 0.2);
+        s5b.stuck = true;
+        s5b.player = [5.0, 0.0, 0.0];
+        s5b.route_gen = 3;
+        s5b.route_mode = "Flight3D".to_owned();
+        s5b.phase = "Extract".to_owned();
+
+        let mut s5c = sample(13_500, 3.5, 0.2);
+        s5c.stuck = true;
+        s5c.player = [5.0, 0.0, 0.0];
+        s5c.route_gen = 3;
+        s5c.route_mode = "Flight3D".to_owned();
+        s5c.phase = "Extract".to_owned();
+
+        let mut s6 = sample(18_000, 8.0, 14.0);
+        s6.player = [30.0, 0.0, 0.0];
+        s6.route_gen = 3;
+        s6.route_mode = "Flight3D".to_owned();
+        s6.phase = "Extract".to_owned();
+
+        *engine::TRACE_SAMPLES.lock().unwrap() = vec![s0, s1, s2, s3, s4, s5, s5b, s5c, s6];
+
+        // 1. GET /trace/summary
+        let (st, body) = route_request("GET", "/trace/summary", "", "", &shared, DEFAULT_TAS_PORT);
+        assert_eq!(st, 200);
+        let sum: TraceSummaryResponse = serde_json::from_str(&body).expect("valid summary json");
+        assert_eq!(sum.bj_rejects, vec![("low_ceil".to_owned(), 2), ("narrow_gap".to_owned(), 1)]);
+        assert_eq!(sum.route_rebuilds, 2);
+        assert!(sum.rebuild_reasons.contains(&("phase_switch".to_owned(), 1)));
+        assert!(sum.rebuild_reasons.contains(&("mode:Flight3D".to_owned(), 1)));
+        assert_eq!(sum.wall_clips_seen, 2);
+        assert!((sum.door_wait_s - 0.5).abs() < 1e-3, "door_wait_s={}", sum.door_wait_s);
+        assert!(sum.slow_breakdown.iter().any(|(k, sec)| k == "door_wait" && (*sec - 0.5).abs() < 1e-3));
+        assert!(sum.slow_breakdown.iter().any(|(k, sec)| k == "close_block" && *sec >= 0.99));
+        assert!(sum.slow_breakdown.iter().any(|(k, sec)| k == "stuck" && *sec >= 0.99));
+
+        // 2. GET /trace/samples with ts + window + limit
+        let (st, body) = route_request(
+            "GET",
+            "/trace/samples",
+            "ts=11500&window=2.0&limit=3",
+            "",
+            &shared,
+            DEFAULT_TAS_PORT,
+        );
+        assert_eq!(st, 200);
+        let resp: TraceSamplesResponse = serde_json::from_str(&body).expect("valid samples json");
+        assert_eq!(resp.total_samples, 9);
+        assert_eq!(resp.center_ts_ms, Some(11_500));
+        assert_eq!(resp.items.len(), 3);
+        assert!(resp.items.iter().all(|s| s.ts_ms >= 10_500 && s.ts_ms <= 12_500));
+        assert!(resp.items.iter().any(|s| s.ts_ms == 11_500));
+
+        // 3. GET /trace/samples with event=1 + window
+        let events = build_trace_events();
+        assert!(!events.is_empty(), "expected at least one hotspot event");
+        let ev1_ts = events[0].ts_ms;
+        let (st, body) = route_request(
+            "GET",
+            "/trace/samples",
+            "event=1&window=2.0&limit=50",
+            "",
+            &shared,
+            DEFAULT_TAS_PORT,
+        );
+        assert_eq!(st, 200);
+        let ev_resp: TraceSamplesResponse = serde_json::from_str(&body).expect("valid event samples json");
+        assert_eq!(ev_resp.center_ts_ms, Some(ev1_ts));
+        assert!(!ev_resp.items.is_empty());
+        assert!(ev_resp.items.iter().all(|s| s.ts_ms.abs_diff(ev1_ts) <= 1_000));
+
+        // 4. POST /trace/start keep=1 / clear=0 retains; default & keep=0 clear
+        let (st, _) = route_request("POST", "/trace/start", "keep=1", "", &shared, DEFAULT_TAS_PORT);
+        assert_eq!(st, 200);
+        assert_eq!(engine::TRACE_SAMPLES.lock().unwrap().len(), 9);
+
+        let (st, _) = route_request("POST", "/trace/start", "clear=0", "", &shared, DEFAULT_TAS_PORT);
+        assert_eq!(st, 200);
+        assert_eq!(engine::TRACE_SAMPLES.lock().unwrap().len(), 9);
+
+        let (st, _) = route_request("POST", "/trace/start", "keep=0", "", &shared, DEFAULT_TAS_PORT);
+        assert_eq!(st, 200);
+        assert!(engine::TRACE_SAMPLES.lock().unwrap().is_empty());
+
+        *engine::TRACE_SAMPLES.lock().unwrap() = prev_samples;
+        engine::TRACE_RECORDING.store(prev_rec, Ordering::Relaxed);
+    }
+
+    #[test]
+    fn http_state_and_world_report_3d_telemetry_barriers_and_pitch_velocity() {
+        let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let shared = RwLock::new(Shared {
+            snapshot: None,
+            error: String::new(),
+        });
+        let prev_tel = engine::TELEMETRY.read().unwrap().clone();
+
+        {
+            let mut t = engine::TELEMETRY.write().unwrap();
+            t.mpc_ms = 1.42;
+            t.eval_branches = 96;
+            t.topology = wf_proto::WorldTopology::Landscape;
+            t.min_clearance = 0.85;
+            t.flick_state = wf_autopilot::FlickState::Restoring {
+                move_dir: [1.0, 0.0, 0.0],
+                matrix_seq: 1,
+                frames_waited: 2,
+            };
+            t.active_replay_id = Some("run_2026_001".to_owned());
+            t.cam_vel = 4.2;
+            t.cam_accel = 29.0;
+            t.cam_vel_yaw = 1.8;
+            t.cam_vel_pitch = -0.35;
+            t.active_barrier = Some(wf_spatial::telemetry::InteractiveBarrier {
+                pos: [3.0, 1.0, 4.0],
+                kind: wf_spatial::telemetry::InteractiveBarrierKind::DestructibleGrate,
+            });
+        }
+
+        let (st, body) = route_request("GET", "/state", "", "", &shared, DEFAULT_TAS_PORT);
+        assert_eq!(st, 200);
+        let state: StateResponse = serde_json::from_str(&body).expect("valid state json");
+        assert!((state.mpc_ms - 1.42).abs() < 1e-3);
+        assert_eq!(state.eval_branches, 96);
+        assert_eq!(state.topology, "Landscape");
+        assert!((state.min_clearance - 0.85).abs() < 1e-3);
+        assert!(state.flick_state.starts_with("Restoring"), "got {}", state.flick_state);
+        assert_eq!(state.active_replay_id.as_deref(), Some("run_2026_001"));
+
+        let (st, body) = route_request("GET", "/world", "", "", &shared, DEFAULT_TAS_PORT);
+        assert_eq!(st, 200);
+        let world: WorldSnapshotResponse = serde_json::from_str(&body).expect("valid world json");
+        assert!((world.camera.vel_yaw - 1.8).abs() < 1e-3);
+        assert!(
+            (world.camera.vel_pitch - (-0.35)).abs() < 1e-3,
+            "vel_pitch must report actual pitch velocity, not cam_accel (got {})",
+            world.camera.vel_pitch
+        );
+        assert_eq!(world.interactive_barriers.len(), 1);
+        assert_eq!(world.interactive_barriers[0].kind, "DestructibleGrate");
+        assert_eq!(world.interactive_barriers[0].pos, [3.0, 1.0, 4.0]);
+
         *engine::TELEMETRY.write().unwrap() = prev_tel;
     }
 }
