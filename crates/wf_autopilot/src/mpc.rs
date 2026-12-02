@@ -218,7 +218,7 @@ const CLOSED_DOOR_GUARD_DIST_M: f32 = 3.0;
 /// True when a closed `DoorLeaf` (`hi.y - lo.y >= 1.2`) blocks a `<= 3.0 m` chest-height ray
 /// along the corridor descent direction (ADR-0021).
 fn closed_door_ahead(pos: [f32; 3], air_field: &AirField, world: &TasWorldRef<'_>) -> bool {
-    let desc = air_field.descent_dir(pos);
+    let desc = air_field.descent_dir_los(pos, world.geom);
     let len_xz = desc[0].hypot(desc[2]);
     if len_xz <= 1e-4 {
         return false;
@@ -486,7 +486,7 @@ pub fn plan_mpc(
             )
         });
         if cands.is_empty() && root_state.grounded {
-            let d = air_field.descent_dir(root_state.pos);
+            let d = air_field.descent_dir_los(root_state.pos, world.geom);
             cands.push(TasAction::Sprint { dir: norm2([d[0], d[2]]) });
         }
     }
@@ -750,7 +750,7 @@ pub fn plan_mpc(
     }
 
     let best = beam.into_iter().next().unwrap_or_else(|| {
-        let dir = air_field.descent_dir(root_state.pos);
+        let dir = air_field.descent_dir_los(root_state.pos, world.geom);
         let fallback = TasAction::Sprint { dir: norm2([dir[0], dir[2]]) };
         BeamNode {
             state: root_state,

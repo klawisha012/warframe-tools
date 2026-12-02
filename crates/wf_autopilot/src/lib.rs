@@ -16,7 +16,7 @@ pub mod state;
 pub mod tas_arbiter;
 pub mod tas_combat;
 
-pub use air_field::{AirField, RespawnPit};
+pub use air_field::{AirField, NavigationCorridor, RespawnPit};
 pub use hud_waypoint::{
     HudWaypointConfig, HudWaypointStabilizer, PortalPassthrough, StabilizedWaypoint,
 };
@@ -689,14 +689,14 @@ impl TasPlanner {
                                     let reversal = old_rem > 6.0
                                         && new_p.pts.len() >= 2
                                         && {
-                                            let od = old_af.descent_dir(state.pos);
+                                            let od = old_af.descent_dir_los(state.pos, world.geom);
                                             let ol = od[0].hypot(od[2]);
                                             let new_af = AirField::from_local_3d(
                                                 new_p,
                                                 local_target,
                                                 self.profile,
                                             );
-                                            let nd = new_af.descent_dir(state.pos);
+                                            let nd = new_af.descent_dir_los(state.pos, world.geom);
                                             let nl = nd[0].hypot(nd[2]);
                                             ol > 0.25
                                                 && nl > 0.25
@@ -771,7 +771,7 @@ impl TasPlanner {
         let can_fire_escape = state.grounded || state.speed_3d() < 2.0 || self.stuck_s >= 1.6;
         if self.stuck_s >= ESCAPE_STUCK_THRESHOLD_S && can_fire_escape {
             self.commitment = None;
-            let desc = af.descent_dir(state.pos);
+            let desc = af.descent_dir_los(state.pos, world.geom);
             let base_yaw = desc[0].atan2(desc[2]);
 
             if state.mode == MoveMode::OperatorSling && state.transference_cd_s <= 0.0 {

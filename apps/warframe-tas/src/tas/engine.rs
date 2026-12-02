@@ -884,6 +884,24 @@ fn release_all_hardware_immediate() {
 
 // ── WFS3 Run Replay frame mapping (pure & unit-tested) ───────────────────────────────────────────
 
+fn resolve_route_rebuild_reason(
+    last_route_gen: u64,
+    corridor_gen: u64,
+    last_route_phase: &str,
+    phase: &str,
+    planner_reason: &'static str,
+) -> Option<&'static str> {
+    if last_route_gen == u64::MAX {
+        Some("initial")
+    } else if last_route_phase != phase {
+        Some("phase_switch")
+    } else if corridor_gen != last_route_gen {
+        Some(planner_reason)
+    } else {
+        None
+    }
+}
+
 /// Maps a `TasMpcPlan` + `ArbiterTelemetry` into `wf-replay` (`WFS3`) `RouteSnapshot` and `DecisionFrame`.
 #[allow(clippy::too_many_arguments)]
 pub fn build_replay_records(
@@ -989,7 +1007,7 @@ pub fn build_replay_records(
         dynamic_obstacles_delta: false,
         stuck: speed < 0.5 && !is_kneel,
         backtracking: false,
-        close_block: plan.min_clearance < 0.30,
+        close_block: plan.min_clearance < 0.45,
         aiming: arbiter.camera_owner == CameraOwner::CombatFreeFrame,
         ceil_ok: true,
         arc_ok: plan.min_clearance > 0.05,
@@ -1578,7 +1596,6 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
         let planner_t0 = Instant::now();
         let mut detached_since: Option<Instant> = None;
         let mut last_route_gen: u64 = u64::MAX;
-        let mut last_route_goal: Option<[f32; 3]> = None;
         let mut last_route_phase: String = String::new();
         let mut seen_phases: Vec<String> = Vec::new();
         let mut cached_macro_route: Vec<[f32; 3]> = Vec::new();
@@ -1675,7 +1692,6 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
                         if !cfg.on {
                             seen_phases.clear();
                             last_route_gen = u64::MAX;
-                            last_route_goal = None;
                             last_route_phase.clear();
                             cached_macro_route.clear();
                             session_pits.clear();
@@ -1837,7 +1853,6 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
                 }
                 seen_phases.clear();
                 last_route_gen = u64::MAX;
-                last_route_goal = None;
                 last_route_phase.clear();
                 cached_macro_route.clear();
                 session_pits.clear();
@@ -2513,7 +2528,7 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
             // and freeze camera look during close wall-contact sidesteps (WASD already strafes/backpedals
             // in camera coordinates without spinning the camera 180° backwards!).
             let corridor_dir = if let Some(af) = planner.air_field() {
-                let d0 = af.descent_dir(player);
+                let d0 = af.descent_dir_los(player, coll.as_deref());
                 let lg = af.local_goal();
                 let to_lg = [lg[0] - player[0], lg[1] - player[1], lg[2] - player[2]];
                 let lgn = (to_lg[0] * to_lg[0] + to_lg[1] * to_lg[1] + to_lg[2] * to_lg[2]).sqrt();
@@ -2680,24 +2695,13 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
             // Single source of truth for route telemetry & replay: the exact `Local3DPath` / `AirField`
             // polyline that `TasMpc` is steering along (zero NavMesh / AirField divergence!).
             let corridor_gen = planner.air_field_gen();
-            let goal_shift_tol = (d3(player, goal_pos) * 0.20).clamp(4.0, 22.0);
-            let goal_moved = last_route_goal.is_none_or(|g| d3(g, goal_pos) > goal_shift_tol);
-            let phase_changed = last_route_phase != phase;
-            let route_rebuild_reason = if last_route_gen == u64::MAX {
-                Some("initial")
-            } else if phase_changed {
-                Some("phase_switch")
-            } else if goal_moved {
-                Some("goal_changed")
-            } else if corridor_gen != last_route_gen {
-                Some(if planner.last_local_3d_path().is_some_and(|p| p.partial) {
-                    "hud_local_3d_partial"
-                } else {
-                    "hud_local_3d"
-                })
-            } else {
-                None
-            };
+            let route_rebuild_reason = resolve_route_rebuild_reason(
+                last_route_gen,
+                corridor_gen,
+                &last_route_phase,
+                phase,
+                planner.last_rebuild_reason(),
+            );
             if let Some(reason) = route_rebuild_reason {
                 if let Some(local) = planner.last_local_3d_path() {
                     if local.pts.len() >= 2 {
@@ -2714,7 +2718,6 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
                     cached_macro_jumps = vec![false];
                 }
                 last_route_gen = corridor_gen;
-                last_route_goal = Some(goal_pos);
                 last_route_phase = phase.to_owned();
                 if let Ok(mut t) = TELEMETRY.write() {
                     t.macro_route = cached_macro_route.clone();
@@ -2864,7 +2867,7 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
                     has_route: !plan.trajectory.is_empty(),
                     stuck: cur_speed < 0.5 && !phase.contains("[X]"),
                     backtracking: false,
-                    close_block: plan.min_clearance < 0.30,
+                    close_block: plan.min_clearance < 0.45,
                     aiming: arb.camera_owner == CameraOwner::CombatFreeFrame,
                     bj_clear: plan.min_clearance,
                     roll_clear: plan.min_clearance,
@@ -3355,5 +3358,50 @@ mod tests {
         assert!(!reloaded.mpc_cfg.allow_zephyr);
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn adr0021_wiring_unifies_close_block_threshold_and_forwards_rebuild_reason() {
+        assert_eq!(
+            resolve_route_rebuild_reason(u64::MAX, 1, "", "Захват", "initial"),
+            Some("initial")
+        );
+        assert_eq!(
+            resolve_route_rebuild_reason(1, 1, "Захват", "Эвакуация", "off_path"),
+            Some("phase_switch")
+        );
+        assert_eq!(
+            resolve_route_rebuild_reason(1, 2, "Эвакуация", "Эвакуация", "target_shifted"),
+            Some("target_shifted")
+        );
+        assert_eq!(
+            resolve_route_rebuild_reason(2, 2, "Эвакуация", "Эвакуация", "target_shifted"),
+            None
+        );
+
+        let mk_plan = |min_clearance: f32| TasMpcPlan {
+            action: TasAction::Sprint { dir: [1.0, 0.0] },
+            trajectory: vec![[0.0, 0.0, 0.0], [2.0, 0.0, 0.0]],
+            compute_us: 100,
+            eval_branches: 8,
+            min_clearance,
+            mode: MoveMode::ParkourGround,
+            best_cost: 1.0,
+            candidates: Vec::new(),
+        };
+        let arb = ArbiterTelemetry::default();
+        let mat = wf_autopilot::matrix_from_yaw_pitch(0.0, 0.0);
+        let (_, tight) = build_replay_records(
+            0, 0, 0, 0, [0.0; 3], [0.0; 3], &mat, true, [false; 5], "Захват", "sec_0_0",
+            None, WeaponSlot::Primary, &mk_plan(0.44), &arb, None, Vec::new(), 0.0, 0.0,
+            &[], &[], "", None, wf_proto::WorldTopology::Indoor,
+        );
+        let (_, clear) = build_replay_records(
+            0, 0, 0, 0, [0.0; 3], [0.0; 3], &mat, true, [false; 5], "Захват", "sec_0_0",
+            None, WeaponSlot::Primary, &mk_plan(0.45), &arb, None, Vec::new(), 0.0, 0.0,
+            &[], &[], "", None, wf_proto::WorldTopology::Indoor,
+        );
+        assert!(tight.close_block, "min_clearance=0.44 must set close_block (< 0.45)");
+        assert!(!clear.close_block, "min_clearance=0.45 must not set close_block");
     }
 }

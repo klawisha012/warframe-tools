@@ -262,7 +262,10 @@ pub fn generate(ctx: &PlanContext<'_>, out: &mut Vec<TasAction>) {
     if !ctx.near_interact {
         match ctx.profile {
             MovementProfile::VoltSpeed
-                if ctx.cfg.allow_volt && st.buff_remaining_s <= 0.5 && st.frame_energy >= ctx.ab.speed_energy_cost =>
+                if ctx.is_root
+                    && ctx.cfg.allow_volt
+                    && st.buff_remaining_s <= 0.5
+                    && st.frame_energy >= ctx.ab.speed_energy_cost =>
             {
                 let clear = TasPhysics::sling_clear_dist(
                     st.pos,
