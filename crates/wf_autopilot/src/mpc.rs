@@ -86,7 +86,7 @@ impl TasMpcConfig {
             interact_stop: None,
             combat_stop: None,
             allow_melee_slam: false,
-            allow_operator: true,
+            allow_operator: false,
             allow_titania: true,
             allow_wukong: true,
             allow_volt: true,
