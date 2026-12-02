@@ -26,17 +26,17 @@ pub fn generate(ctx: &PlanContext<'_>, out: &mut Vec<TasAction>) {
         out.push(TasAction::AbilityCast(2));
     }
 
-    // Precision airborne approach when nearing a downed CaptureTarget / console (`<= 18.0 m`).
-    if ctx.approach_interact && (ctx.lg[1] - st.pos[1]) <= 2.8 {
+    // Precision airborne approach when nearing a downed CaptureTarget / console (`<= 10.5 m`).
+    if ctx.approach_interact && (ctx.lg[1] - st.pos[1]) <= 5.5 {
         let ap_dir = ctx
             .cfg
             .interact_stop
-            .filter(|_| ctx.dist_interact.is_some_and(|d| d <= 6.5))
+            .filter(|_| ctx.dist_interact.is_some_and(|d| d <= 7.0))
             .map_or(ctx.dir_xz, |stop| norm2([stop[0] - st.pos[0], stop[2] - st.pos[2]]));
-        if st.air_jumps > 0 && st.speed_xz() > 5.0 {
+        if st.air_jumps > 0 && st.speed_xz() > 4.0 {
             out.push(TasAction::BrakeDoubleJump);
         }
-        if ctx.dist_interact.is_some_and(|d| d <= 8.0) {
+        if ctx.dist_interact.is_some_and(|d| d <= 10.0) && st.vel[1] < -2.0 {
             out.push(TasAction::LandingCancel { dir: ap_dir });
         }
         out.push(TasAction::Sprint { dir: ap_dir });
@@ -56,8 +56,8 @@ pub fn generate(ctx: &PlanContext<'_>, out: &mut Vec<TasAction>) {
     }
 
     // Priority 2: Wall-safe AirRoll / GlideRoll (blocked at speed when grazing a wall
-    // `local_clr < bj_min_clr` or flying fast perpendicular to a 90° doorway).
-    let wall_safe_roll = !ctx.is_root || ctx.local_clr >= ctx.cfg.bj_min_clr || vel_xz_spd < 4.0;
+    // `local_clr < 0.30` or flying fast perpendicular to a 90° doorway).
+    let wall_safe_roll = !ctx.is_root || ctx.local_clr >= 0.30 || vel_xz_spd < 4.0;
     if st.air_roll_ok
         && !ctx.skip_roll_for_op
         && wall_safe_roll
@@ -77,17 +77,24 @@ pub fn generate(ctx: &PlanContext<'_>, out: &mut Vec<TasAction>) {
         }
     }
 
-    // Priority 3: DoubleJump / BrakeDoubleJump on sharp turns or overshoots.
+    // Priority 3: DoubleJump / BrakeDoubleJump on sharp turns, overshoots, or vertical wall climbs.
+    // Skip upward DoubleJump when already cruising fast & straight on a flat hallway (prevents
+    // lifting +3.5 m straight onto 2.4 m Void doorway lintels).
     let descending_door = ctx.desc[1] < -0.22 || (ctx.lg[1] - st.pos[1]) < -2.2;
+    let climbing_ledge = ctx.desc[1] > 0.25 || (ctx.lg[1] - st.pos[1]) > 1.5;
     if st.air_jumps > 0 && st.vel[1] < 5.5 && !descending_door {
-        out.push(TasAction::DoubleJump { dir: ctx.dir_xz });
-        if ctx.is_root && vel_xz_spd > 9.5 && (vel_align < 0.50 || d3(st.pos, ctx.lg) < 7.0) {
+        if climbing_ledge || vel_xz_spd < 11.0 || vel_align < 0.65 || st.vel[1] < -2.5 {
+            out.push(TasAction::DoubleJump { dir: ctx.dir_xz });
+        }
+        if (ctx.is_root && vel_xz_spd > 9.5 && (vel_align < 0.50 || d3(st.pos, ctx.lg) < 7.0))
+            || (climbing_ledge && st.vel[1] < 4.5)
+        {
             out.push(TasAction::BrakeDoubleJump);
         }
     }
 
     // Priority 4: High-speed aligned AimGlide across wide gaps.
-    let allow_glide = vel_xz_spd >= 13.0 && vel_align > 0.65 && ctx.desc[1] >= -0.25;
+    let allow_glide = vel_xz_spd >= 10.0 && vel_align > 0.60 && ctx.desc[1] >= -0.25;
     if allow_glide {
         out.push(TasAction::AimGlide { dir: ctx.dir_xz });
     }
@@ -112,9 +119,18 @@ pub fn generate(ctx: &PlanContext<'_>, out: &mut Vec<TasAction>) {
     if ctx.cfg.allow_melee_slam && (ctx.desc[1] < -0.35 || (!st.air_roll_ok && vel_xz_spd < 9.0)) {
         out.push(TasAction::MeleeSlam { dir: ctx.dir_xz });
     }
-    if !descending_door && st.wall_hop_cd_s <= 0.0 && (ctx.is_root || ctx.local_clr < 1.35) {
+    if !descending_door
+        && st.wall_hop_cd_s <= 0.0
+        && (vel_xz_spd < 11.0 || ctx.desc[1] > 0.22 || (ctx.lg[1] - st.pos[1]) > 2.0)
+        && (ctx.is_root || ctx.local_clr < 1.35)
+    {
         if let Some(normal) = TasPhysics::find_wall_hop_normal(st.pos, ctx.world.geom, 1.25) {
-            out.push(TasAction::WallHop { normal, exit_yaw: ctx.yaw });
+            // Only hop off side walls (or while climbing vertically) — never kick 20 m backwards
+            // off a head-on wall whose normal opposes our desired corridor direction.
+            let n_dot = normal[0] * ctx.dir_xz[0] + normal[2] * ctx.dir_xz[1];
+            if n_dot > -0.35 || ctx.desc[1] > 0.35 {
+                out.push(TasAction::WallHop { normal, exit_yaw: ctx.yaw });
+            }
         }
     }
 

@@ -30,12 +30,16 @@ pub fn generate(ctx: &PlanContext<'_>, out: &mut Vec<TasAction>) {
     let climbing_up = dy_goal > 3.2;
     let steep_drop = dy_goal < -4.0 && goal_pitch < -0.28;
 
+    let base_cost = ctx.air_field.cost_to_go(st.pos);
     let min_clear = if climbing_up {
-        7.5f32.min((goal_dist * 0.7).max(6.0))
+        5.5f32.min((goal_dist * 0.7).max(4.5))
     } else {
-        7.5f32
+        5.5f32
     };
-    let allow_flat_sling = climbing_up || goal_dist >= 7.5;
+    // Allow VoidSling along any verified 3D AirField corridor (even when `local_goal` is around a
+    // 90 deg corner), while requiring every candidate endpoint to reduce `AirField::cost_to_go` so
+    // sideways/dead-end wall slams are mathematically excluded.
+    let allow_flat_sling = climbing_up || goal_dist >= 6.5;
     let mut added_sling = false;
 
     let max_sling_pitch = if climbing_up {
@@ -61,19 +65,22 @@ pub fn generate(ctx: &PlanContext<'_>, out: &mut Vec<TasAction>) {
             let p2 = (ctx.pitch + dp).clamp(min_sling_pitch, max_sling_pitch);
             let cp = p2.cos();
             let dir3 = [y2.sin() * cp, p2.sin(), y2.cos() * cp];
-            let align_goal = dir3[0] * ctx.goal_dir_xz[0] + dir3[2] * ctx.goal_dir_xz[1];
-            if !climbing_up && align_goal < 0.65 {
-                continue;
-            }
             let clear = TasPhysics::sling_clear_dist(st.pos, dir3, 25.0, ctx.r_eff, st.grounded, ctx.world);
             if clear > min_clear {
                 let safe_dist = (clear - 1.8).min(goal_dist + 1.0).clamp(12.5, 23.5);
-                let safe_ch = (((safe_dist - 12.5) / 11.5) * 0.35).clamp(0.0, 0.35);
-                out.push(TasAction::VoidSling { yaw: y2, pitch: p2, charge_s: safe_ch });
-                if ctx.is_root && dy == 0.0 && dp == 0.0 && safe_dist > 16.5 {
-                    out.push(TasAction::VoidSling { yaw: y2, pitch: p2, charge_s: 0.0 });
+                let end_p = [
+                    st.pos[0] + dir3[0] * safe_dist.min(clear - 1.0).max(5.0),
+                    st.pos[1] + dir3[1] * safe_dist.min(clear - 1.0).max(5.0),
+                    st.pos[2] + dir3[2] * safe_dist.min(clear - 1.0).max(5.0),
+                ];
+                if climbing_up || ctx.air_field.cost_to_go(end_p) + 0.08 < base_cost {
+                    let safe_ch = (((safe_dist - 12.5) / 11.5) * 0.35).clamp(0.0, 0.35);
+                    out.push(TasAction::VoidSling { yaw: y2, pitch: p2, charge_s: safe_ch });
+                    if ctx.is_root && dy == 0.0 && dp == 0.0 && safe_dist > 16.5 {
+                        out.push(TasAction::VoidSling { yaw: y2, pitch: p2, charge_s: 0.0 });
+                    }
+                    added_sling = true;
                 }
-                added_sling = true;
             }
         }
         let goal_clear = TasPhysics::sling_clear_dist(st.pos, ctx.goal_dir, 25.0, ctx.r_eff, st.grounded, ctx.world);
@@ -81,14 +88,23 @@ pub fn generate(ctx: &PlanContext<'_>, out: &mut Vec<TasAction>) {
             let gy = ctx.goal_dir[0].atan2(ctx.goal_dir[2]);
             let gp = ctx.goal_dir[1].clamp(-0.999, 0.999).asin().clamp(min_sling_pitch, max_sling_pitch);
             let safe_dist = (goal_clear - 1.8).min(goal_dist + 1.0).clamp(12.5, 23.5);
-            let goal_charge = (((safe_dist - 12.5) / 11.5) * 0.35).clamp(0.0, 0.35);
-            out.push(TasAction::VoidSling { yaw: gy, pitch: gp, charge_s: goal_charge });
-            added_sling = true;
+            let end_p = [
+                st.pos[0] + ctx.goal_dir[0] * safe_dist.min(goal_clear - 1.0).max(5.0),
+                st.pos[1] + ctx.goal_dir[1] * safe_dist.min(goal_clear - 1.0).max(5.0),
+                st.pos[2] + ctx.goal_dir[2] * safe_dist.min(goal_clear - 1.0).max(5.0),
+            ];
+            if climbing_up || ctx.air_field.cost_to_go(end_p) + 0.08 < base_cost {
+                let goal_charge = (((safe_dist - 12.5) / 11.5) * 0.35).clamp(0.0, 0.35);
+                out.push(TasAction::VoidSling { yaw: gy, pitch: gp, charge_s: goal_charge });
+                added_sling = true;
+            }
         }
     }
 
     if !added_sling {
-        if st.sling_energy < 50.0 && st.transference_cd_s <= 0.0 {
+        // Exit back to Warframe immediately whenever no valid forward VoidSling corridor exists
+        // so the bot never lingers in slow Operator Sprint bouncing off walls.
+        if st.transference_cd_s <= 0.0 {
             out.push(TasAction::TransferenceToggle);
         }
         out.push(TasAction::Sprint { dir: ctx.dir_xz });

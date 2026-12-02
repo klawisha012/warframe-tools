@@ -38,7 +38,9 @@ pub struct TasPhysics {
 
 impl Default for TasPhysics {
     fn default() -> Self {
-        // Calibrated against 5,075 clean onset live Ukko WFS2 windows across 6 completed runs.
+        // Calibrated against 5,075 clean onset live Ukko WFS2 windows & Wave 9/11 69s/78s runs:
+        // keeps wall_hits <= 5 via controlled GroundRoll (16.4 m/s) through tight Void doorways
+        // while letting BulletJump->GlideRoll and Operator VoidSling dominate open spans.
         let model = PhysicsModel {
             sprint_speed: 7.6,
             slide_speed: 11.4,
@@ -250,13 +252,14 @@ impl TasPhysics {
         world: &TasWorldRef<'_>,
     ) -> f32 {
         let d = norm3(dir3);
-        // Grounded Operator jumps (`Space` tap -> ~1.1 m hop) before slinging, clearing low curbs/railings.
-        let lift = if grounded { 0.65 } else { 0.0 };
+        // Operator VoidSling curls into a compact ~1.05 m orb after a small takeoff lift, fitting
+        // cleanly through standard 2.4 m Orokin doorways (`0.45 + 1.05 + 0.35 = 1.85 m < 2.4 m`).
+        let lift = if grounded { 0.45 } else { 0.25 };
+        let sling_r = r_eff.min(0.32);
         let a = [pos[0], pos[1] + lift, pos[2]];
         let b = [a[0] + d[0] * max_dist, a[1] + d[1] * max_dist, a[2] + d[2] * max_dist];
-        let cap = MovementProfile::OperatorParkour.capsule(false);
-        match Self::sweep_segment(a, b, r_eff, cap.height, false, world) {
-            Some(t) => ((t * max_dist) - r_eff).max(0.0),
+        match Self::sweep_segment(a, b, sling_r, 1.05, false, world) {
+            Some(t) => ((t * max_dist) - sling_r).max(0.0),
             None => max_dist,
         }
     }
@@ -392,27 +395,30 @@ impl TasPhysics {
             TasAction::GroundRoll { dir } => {
                 wish_xz = norm2(dir);
                 ground_target_speed = m.ground_roll_speed * s * speed_mult;
-                if st.grounded {
+                if st.grounded && st.action_lock_s <= 0.60 {
                     st.mode = if speed_mult > 1.01 { MoveMode::SpeedSprint } else { MoveMode::ParkourGround };
                     let h = st.speed_xz().max(m.ground_roll_speed * s * speed_mult);
                     st.vel[0] = wish_xz[0] * h;
                     st.vel[2] = wish_xz[1] * h;
                     st.action_lock_s = m.ground_roll_s;
+                    st.transference_cd_s = st.transference_cd_s.max(0.88);
                 }
             }
             TasAction::BulletJump { yaw, pitch } => {
                 let d = [yaw.sin(), yaw.cos()];
                 wish_xz = d;
-                let pk_mult = speed_mult.min(1.25);
-                let mut v = m.bj_launch(d, pitch);
-                v[0] *= s * pk_mult;
-                v[2] *= s * pk_mult;
-                v[1] *= s.min(1.5);
-                st.vel = v;
-                st.grounded = false;
-                st.mode = MoveMode::ParkourAir;
-                st.air_jumps = 1;
-                st.air_roll_ok = true;
+                if st.action_lock_s <= 0.60 {
+                    let pk_mult = speed_mult.min(1.25);
+                    let mut v = m.bj_launch(d, pitch);
+                    v[0] *= s * pk_mult;
+                    v[2] *= s * pk_mult;
+                    v[1] *= s.min(1.5);
+                    st.vel = v;
+                    st.grounded = false;
+                    st.mode = MoveMode::ParkourAir;
+                    st.air_jumps = 1;
+                    st.air_roll_ok = true;
+                }
             }
             TasAction::GlideRoll { yaw } => {
                 let d = [yaw.sin(), yaw.cos()];
@@ -429,6 +435,7 @@ impl TasPhysics {
                     st.vel[2] = st.vel[2] * 0.35 + d[1] * thrust;
                     st.vel[1] = st.vel[1].clamp(-0.6, m.ctrl_roll_vy);
                     st.mode = MoveMode::ParkourAir;
+                    st.transference_cd_s = st.transference_cd_s.max(0.88);
                 }
             }
             TasAction::AirRoll { yaw } => {
@@ -442,6 +449,7 @@ impl TasPhysics {
                     st.vel[2] = st.vel[2] * 0.35 + d[1] * thrust;
                     st.vel[1] = st.vel[1].min(m.air_roll_vy);
                     st.mode = MoveMode::ParkourAir;
+                    st.transference_cd_s = st.transference_cd_s.max(0.88);
                 }
             }
             TasAction::DoubleJump { dir } => {
@@ -505,23 +513,28 @@ impl TasPhysics {
                         MoveMode::OperatorSling
                     };
                     // Measured live in EE.log: Warframe->Operator takes 94 ms, Operator->Warframe takes 500 ms.
-                    st.action_lock_s = if exiting { 0.45 } else { 0.12 };
+                    // Entering Operator spawns the Operator cleanly at current feet without 4 m high-speed drift.
+                    if !exiting {
+                        st.vel[0] *= 0.25;
+                        st.vel[2] *= 0.25;
+                    }
+                    st.action_lock_s = if exiting { 0.45 } else { 0.09 };
                     st.transference_cd_s = 0.25;
-                    energy_used += if exiting { 6.0 } else { 2.0 };
+                    energy_used += if exiting { 4.0 } else { 0.0 };
                 }
             }
             TasAction::VoidSling { yaw, pitch, charge_s } => {
                 if st.sling_energy >= 25.0 {
                     is_sling_action = true;
                     let charge = charge_s.clamp(0.0, 0.35);
-                    // Live-calibrated Warframe Void Sling travels ~12.5 m on a quick tap (45 ms)
+                    // Live-calibrated Warframe Void Sling travels ~12.5 m on a quick tap (55 ms)
                     // and ~24 m on full charge (190 ms).
                     let max_dist = 12.5 + (charge / 0.35) * 11.5;
                     // Scale drain proportionally to dt_total (25 energy per full ~0.38 s sling).
                     let drain = (25.0 * (dt_total / 0.38).min(1.0)).min(st.sling_energy);
                     st.sling_energy = (st.sling_energy - drain).max(0.0);
-                    // Sling energy regenerates passively, so only apply a light tiebreaker cost.
-                    energy_used += 2.0 * (dt_total / 0.38).min(1.0);
+                    // Sling energy regenerates passively (~44/s), so apply only a tiny tiebreaker cost.
+                    energy_used += 0.5 * (dt_total / 0.38).min(1.0);
                     if st.mode != MoveMode::OperatorSling {
                         st.mode = MoveMode::OperatorSling;
                         st.action_lock_s = st.action_lock_s.max(0.18);
@@ -529,10 +542,22 @@ impl TasPhysics {
                     }
                     let cp = pitch.cos();
                     let mut dir3 = norm3([yaw.sin() * cp, pitch.sin(), yaw.cos() * cp]);
-                    if launched_from_ground && dir3[1] < 0.05 && pitch > -0.35 {
-                        dir3 = norm3([dir3[0], 0.05, dir3[2]]);
+                    if launched_from_ground && dir3[1] < 0.02 && pitch > -0.35 {
+                        dir3 = norm3([dir3[0], 0.02, dir3[2]]);
                     }
-                    let sling_spd = (max_dist / 0.35).clamp(35.0, 68.0) * s;
+                    // Grounded Operator hops cleanly (`+0.45 m`) into the compact `1.05 m` VoidSling
+                    // orb (matching `sling_clear_dist` exactly — `sling_r = r_eff.min(0.32)` and no
+                    // double `+0.22 m` `floor_lift` in the sweep loop below!).
+                    let sling_r = r_eff.min(0.32);
+                    if launched_from_ground {
+                        let lifted = [st.pos[0], st.pos[1] + 0.45, st.pos[2]];
+                        if Self::sweep_segment(st.pos, lifted, sling_r, 1.05, false, world).is_none() {
+                            st.pos = lifted;
+                        }
+                    }
+                    // Deliver the full calibrated `max_dist` over `dt_total` (previously dividing by
+                    // `0.35` cut tap-sling distance from 12.5 m down to 8.5 m over `act_dt = 0.24 s`!).
+                    let sling_spd = (max_dist / dt_total.max(0.18)).clamp(42.0, 82.0) * s;
                     sling_active = Some((dir3, sling_spd, max_dist));
                     st.vel = [dir3[0] * sling_spd, dir3[1] * sling_spd, dir3[2] * sling_spd];
                     st.grounded = false;
@@ -770,9 +795,12 @@ impl TasPhysics {
             };
 
             let cap = profile.capsule_for(st.grounded, st.mode, ab.titania_capsule_radius);
+            let sweep_r = if is_sling_action { r_eff.min(0.32) } else { r_eff };
+            let sweep_h = if is_sling_action { 1.05 } else { cap.height };
             let ignore_dyn = profile == MovementProfile::WukongCloud && st.mode == MoveMode::Flight3D;
-            let floor_lift = st.grounded || (sub_i == 0 && launched_from_ground && next[1] >= prev[1] - 0.05);
-            let mut sweep_hit = Self::sweep_segment_ext(prev, next, r_eff, cap.height, floor_lift, ignore_dyn, world);
+            let floor_lift = !is_sling_action
+                && (st.grounded || (sub_i == 0 && launched_from_ground && next[1] >= prev[1] - 0.05));
+            let mut sweep_hit = Self::sweep_segment_ext(prev, next, sweep_r, sweep_h, floor_lift, ignore_dyn, world);
             // If brushing a wall/ledge at t=0 (starting contact) while steering AWAY into open air,
             // allow a small ray- and reduced-capsule-verified separation step so escape branches aren't
             // falsely rejected without ever tunneling through thin wall skins.
@@ -910,6 +938,15 @@ impl TasPhysics {
 
             if record_points {
                 points.push(st.pos);
+            }
+        }
+
+        if is_sling_action && !hit_wall {
+            // Live Warframe Void Sling stops cleanly at the orb destination (~4.5 m/s residual
+            // momentum, not 68 m/s), so Depth 2 Sprint/Transference never simulates rocketing
+            // 30 m past the destination into a far wall or chasm.
+            if let Some((dir3, _, _)) = sling_active {
+                st.vel = [dir3[0] * 4.5, dir3[1].min(0.0) * 2.0, dir3[2] * 4.5];
             }
         }
 

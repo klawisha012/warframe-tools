@@ -108,11 +108,11 @@ pub fn generate_for_medium(
     let pitch = desc[1].clamp(-0.999, 0.999).asin();
     let local_clr = TasPhysics::sample_clearance(st.pos, world);
 
-    let interact_need_climb = cfg.interact_stop.is_some_and(|stop| (stop[1] - st.pos[1]) > 3.0);
-    let interact_same_floor = cfg.interact_stop.is_some_and(|stop| (stop[1] - st.pos[1]).abs() <= 3.5);
+    let interact_need_climb = cfg.interact_stop.is_some_and(|stop| (stop[1] - st.pos[1]) > 5.5);
+    let interact_same_floor = cfg.interact_stop.is_some_and(|stop| (stop[1] - st.pos[1]).abs() <= 4.0);
     let dist_interact = cfg.interact_stop.map(|stop| d3(st.pos, stop));
     let near_interact = !interact_need_climb && dist_interact.is_some_and(|d| d <= 5.5);
-    let approach_interact = !interact_need_climb && dist_interact.is_some_and(|d| d <= 8.0);
+    let approach_interact = !interact_need_climb && dist_interact.is_some_and(|d| d <= 10.5);
     let near_combat = is_near_combat(st.pos, cfg.combat_stop, world.geom);
     let op_allowed = cfg.allow_operator && allows_operator_profile(profile);
 
@@ -124,36 +124,51 @@ pub fn generate_for_medium(
         MovementProfile::NovaPortal => true,
         _ => false,
     };
-    let op_corridor_ready = if is_root
+    let (op_corridor_ready, op_long_hall) = if is_root
         && op_allowed
         && offer_operator_base
         && !approach_interact
-        && !(interact_same_floor && dist_interact.is_some_and(|d| d <= 30.0))
+        && !(interact_same_floor && dist_interact.is_some_and(|d| d <= 20.0))
         && !near_combat
-        && local_clr >= 0.32
+        && local_clr >= 0.34
     {
         let climbing_entry = (lg[1] - st.pos[1]) > 3.2;
-        let min_energy = if climbing_entry { 52.0 } else { 54.0 };
+        let min_energy = 40.0;
         if st.sling_energy >= min_energy {
-            let desc_aligned = (dir_xz[0] * goal_dir_xz[0] + dir_xz[1] * goal_dir_xz[1]) >= 0.65;
-            let level_dir = norm3([dir_xz[0], 0.08, dir_xz[1]]);
-            let mut clear = TasPhysics::sling_clear_dist(st.pos, goal_dir, 25.0, r_eff, st.grounded, world);
-            if climbing_entry || desc_aligned {
-                clear = clear
-                    .max(TasPhysics::sling_clear_dist(st.pos, desc, 25.0, r_eff, st.grounded, world))
-                    .max(TasPhysics::sling_clear_dist(st.pos, level_dir, 25.0, r_eff, st.grounded, world));
-            }
-            let min_entry_clear = if climbing_entry { 8.0 } else { 11.0 };
-            let dist_ok = climbing_entry || d3(st.pos, lg) >= 10.5;
-            dist_ok && clear > min_entry_clear
+            let level_dir = norm3([dir_xz[0], 0.02, dir_xz[1]]);
+            let elev_dir = norm3([dir_xz[0], 0.16, dir_xz[1]]);
+            let clear = TasPhysics::sling_clear_dist(st.pos, goal_dir, 25.0, r_eff, st.grounded, world)
+                .max(TasPhysics::sling_clear_dist(st.pos, desc, 25.0, r_eff, st.grounded, world))
+                .max(TasPhysics::sling_clear_dist(st.pos, level_dir, 25.0, r_eff, st.grounded, world))
+                .max(TasPhysics::sling_clear_dist(st.pos, elev_dir, 25.0, r_eff, st.grounded, world));
+            let min_entry_clear = if climbing_entry { 6.5 } else { 7.5 };
+            let dist_ok = climbing_entry || d3(st.pos, lg) >= 8.0;
+            let ready = dist_ok && clear > min_entry_clear;
+            let long_hall = ready
+                && st.sling_energy >= 40.0
+                && (climbing_entry || (clear > 9.0 && d3(st.pos, lg) > 9.0));
+            (ready, long_hall)
         } else {
-            false
+            (false, false)
         }
     } else {
-        false
+        (false, false)
     };
     let can_enter_op_now = op_corridor_ready && st.transference_cd_s <= 0.0;
-    let skip_roll_for_op = profile == MovementProfile::OperatorParkour && op_corridor_ready;
+    // Suppress GroundRoll/AirRoll on verified long corridors (`> 9 m`) OR whenever Operator is
+    // charged (`>= 45%`), far from the waypoint (`> 10.5 m`), and actively draining `PM_DODGE`
+    // (`transference_cd_s > 0.0`) — otherwise a single corner roll resets `PM_DODGE` to `0.88 s`
+    // over and over and locks Operator out for 45–70 s across an entire Extraction!
+    let draining_pm_dodge_for_op = op_allowed
+        && offer_operator_base
+        && !approach_interact
+        && !(interact_same_floor && dist_interact.is_some_and(|d| d <= 20.0))
+        && !near_combat
+        && st.sling_energy >= 45.0
+        && st.transference_cd_s > 0.0
+        && d3(st.pos, lg) > 10.5;
+    let skip_roll_for_op =
+        profile == MovementProfile::OperatorParkour && (op_long_hall || draining_pm_dodge_for_op);
 
     let ctx = PlanContext {
         st,
@@ -196,5 +211,239 @@ pub fn generate_for_medium(
         LocomotionMedium::Air => {
             air::generate(&ctx, out);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn approach_interact_suppresses_flat_bj_and_operator_exits_when_blocked() {
+        let mut b = wf_spatial::landscape::LandscapeGeometryBuilder::new();
+        b.add_static_box([-10.0, -0.5, -10.0], [20.0, 0.0, 20.0]);
+        let geom = b.build();
+        let world = TasWorldRef { geom: Some(&geom), dynamics: &[], pits: &[] };
+        let stop = [0.0, 0.7, 10.0];
+        let af = AirField::from_pts(vec![[0.0, 0.0, 0.0], stop], stop, MovementProfile::OperatorParkour, 0);
+        let cfg = TasMpcConfig { interact_stop: Some(stop), ..TasMpcConfig::default() };
+        let st = AgentState::new_grounded([0.0, 0.0, 0.0]);
+        let mut out = Vec::new();
+        generate_for_medium(
+            &st,
+            MovementProfile::OperatorParkour,
+            &AbilityBuildParams::default(),
+            &af,
+            &world,
+            &cfg,
+            0.35,
+            true,
+            &mut out,
+        );
+        assert!(
+            !out.iter().any(|a| matches!(a, TasAction::BulletJump { .. })),
+            "must not emit flat BulletJump within 10 m of downed [X] target; got {out:?}"
+        );
+
+        // Operator boxed in front of a wall with full 100% energy must still offer TransferenceToggle.
+        let mut b2 = wf_spatial::landscape::LandscapeGeometryBuilder::new();
+        b2.add_static_box([-10.0, -0.5, -10.0], [10.0, 0.0, 10.0]);
+        b2.add_static_box([-4.0, 0.0, 2.0], [4.0, 5.0, 2.6]);
+        let geom2 = b2.build();
+        let world2 = TasWorldRef { geom: Some(&geom2), dynamics: &[], pits: &[] };
+        let goal2 = [0.0, 0.0, 12.0];
+        let af2 = AirField::from_pts(vec![[0.0, 0.0, 0.0], goal2], goal2, MovementProfile::OperatorParkour, 0);
+        let mut op_st = AgentState::new_grounded([0.0, 0.0, 0.0]);
+        op_st.mode = MoveMode::OperatorSling;
+        op_st.sling_energy = 100.0;
+        let mut out2 = Vec::new();
+        generate_for_medium(
+            &op_st,
+            MovementProfile::OperatorParkour,
+            &AbilityBuildParams::default(),
+            &af2,
+            &world2,
+            &TasMpcConfig::default(),
+            0.35,
+            true,
+            &mut out2,
+        );
+        assert!(
+            out2.contains(&TasAction::TransferenceToggle),
+            "Operator without clear sling must offer TransferenceToggle even at 100% energy; got {out2:?}"
+        );
+    }
+
+    #[test]
+    fn operator_slings_along_l_corridor_and_air_skips_head_on_wall_hop() {
+        // L-shaped hallway: straight +Z for 22 m then +X for 25 m (local_goal is >45 deg off +Z).
+        let mut b = wf_spatial::landscape::LandscapeGeometryBuilder::new();
+        b.add_static_box([-4.0, -0.5, -2.0], [30.0, 0.0, 26.0]);
+        let geom = b.build();
+        let world = TasWorldRef { geom: Some(&geom), dynamics: &[], pits: &[] };
+        let goal = [24.0, 0.0, 20.0];
+        let af = AirField::from_pts(
+            vec![[0.0, 0.0, 0.0], [0.0, 0.0, 20.0], goal],
+            goal,
+            MovementProfile::OperatorParkour,
+            0,
+        );
+        let mut op_st = AgentState::new_grounded([0.0, 0.0, 0.0]);
+        op_st.mode = MoveMode::OperatorSling;
+        op_st.sling_energy = 80.0;
+        let mut out = Vec::new();
+        generate_for_medium(
+            &op_st,
+            MovementProfile::OperatorParkour,
+            &AbilityBuildParams::default(),
+            &af,
+            &world,
+            &TasMpcConfig::default(),
+            0.35,
+            true,
+            &mut out,
+        );
+        assert!(
+            out.iter().any(|a| matches!(a, TasAction::VoidSling { .. })),
+            "Operator must emit VoidSling along straight +Z leg of L-corridor; got {out:?}"
+        );
+
+        // Head-on wall 0.8 m ahead along +Z must NOT emit backward-kicking WallHop.
+        let mut b2 = wf_spatial::landscape::LandscapeGeometryBuilder::new();
+        b2.add_static_box([-4.0, -0.5, -4.0], [4.0, 0.0, 4.0]);
+        b2.add_static_box([-4.0, 0.0, 0.7], [4.0, 4.0, 1.2]);
+        let geom2 = b2.build();
+        let world2 = TasWorldRef { geom: Some(&geom2), dynamics: &[], pits: &[] };
+        let af2 = AirField::from_pts(
+            vec![[0.0, 0.0, 0.0], [0.0, 0.0, 12.0]],
+            [0.0, 0.0, 12.0],
+            MovementProfile::OperatorParkour,
+            0,
+        );
+        let mut air_st = AgentState::new_grounded([0.0, 1.0, 0.0]);
+        air_st.grounded = false;
+        air_st.mode = MoveMode::ParkourAir;
+        let mut out2 = Vec::new();
+        generate_for_medium(
+            &air_st,
+            MovementProfile::OperatorParkour,
+            &AbilityBuildParams::default(),
+            &af2,
+            &world2,
+            &TasMpcConfig::default(),
+            0.35,
+            true,
+            &mut out2,
+        );
+        assert!(
+            !out2.iter().any(|a| matches!(a, TasAction::WallHop { .. })),
+            "air planner must suppress backward-kicking head-on WallHop; got {out2:?}"
+        );
+    }
+
+    #[test]
+    fn mpc_enters_operator_void_sling_over_low_floor_curb() {
+        // 30 m corridor with a 0.25 m floor curb 1.5 m ahead: grounded VoidSling jumps +0.50 m
+        // before dashing, so MPC must choose TransferenceToggle cleanly without false depth-1 hit_wall.
+        let mut b = wf_spatial::landscape::LandscapeGeometryBuilder::new();
+        b.add_static_box([-4.0, -0.5, -2.0], [4.0, 0.0, 34.0]);
+        b.add_static_box([-4.0, 0.0, 1.4], [4.0, 0.25, 2.2]);
+        let geom = b.build();
+        let world = TasWorldRef { geom: Some(&geom), dynamics: &[], pits: &[] };
+        let goal = [0.0, 0.0, 30.0];
+        let af = AirField::from_pts(vec![[0.0, 0.0, 0.0], goal], goal, MovementProfile::OperatorParkour, 0);
+        let st = AgentState::new_grounded([0.0, 0.0, 0.0]);
+        let plan = crate::mpc::plan_mpc(
+            &st,
+            MovementProfile::OperatorParkour,
+            &TasPhysics::default(),
+            &af,
+            &world,
+            None,
+            &TasMpcConfig::default(),
+        );
+        assert_eq!(
+            plan.action,
+            TasAction::TransferenceToggle,
+            "MPC must enter Operator for VoidSling over a 0.25 m floor seam; got {:?}",
+            plan.action
+        );
+    }
+
+    #[test]
+    fn operator_void_sling_fits_through_standard_2_4m_void_doorway() {
+        let mut b = wf_spatial::landscape::LandscapeGeometryBuilder::new();
+        b.add_static_box([-4.0, -0.5, -2.0], [4.0, 0.0, 32.0]);
+        // Standard 2.4 m tall Orokin doorway lintel at z = 6..7 m (y = 2.4..5.0 m).
+        b.add_static_box([-4.0, 2.4, 6.0], [4.0, 5.0, 7.0]);
+        let geom = b.build();
+        let world = TasWorldRef { geom: Some(&geom), dynamics: &[], pits: &[] };
+        let goal = [0.0, 0.0, 28.0];
+        let af = AirField::from_pts(vec![[0.0, 0.0, 0.0], goal], goal, MovementProfile::OperatorParkour, 0);
+        let st = AgentState::new_grounded([0.0, 0.0, 0.0]);
+        let plan = crate::mpc::plan_mpc(
+            &st,
+            MovementProfile::OperatorParkour,
+            &TasPhysics::default(),
+            &af,
+            &world,
+            None,
+            &TasMpcConfig::default(),
+        );
+        assert_eq!(
+            plan.action,
+            TasAction::TransferenceToggle,
+            "Operator VoidSling must clear a 2.4 m Void doorway lintel; got {:?}",
+            plan.action
+        );
+    }
+
+    #[test]
+    fn pm_dodge_drains_on_long_hall_while_short_room_keeps_ground_roll() {
+        let mut b = wf_spatial::landscape::LandscapeGeometryBuilder::new();
+        b.add_static_box([-4.0, -0.5, -2.0], [4.0, 0.0, 32.0]);
+        let geom = b.build();
+        let world = TasWorldRef { geom: Some(&geom), dynamics: &[], pits: &[] };
+        let ab = AbilityBuildParams::default();
+        let cfg = TasMpcConfig::default();
+
+        // Verified > 10.5 m corridor while PM_DODGE (transference_cd_s = 0.45) is draining:
+        // GroundRoll must be suppressed so it doesn't reset PM_DODGE to 0.88 s forever.
+        let long_af = AirField::from_pts(
+            vec![[0.0, 0.0, 0.0], [0.0, 0.0, 28.0]],
+            [0.0, 0.0, 28.0],
+            MovementProfile::OperatorParkour,
+            0,
+        );
+        let mut st = AgentState::new_grounded([0.0, 0.0, 0.0]);
+        st.sling_energy = 80.0;
+        st.transference_cd_s = 0.45;
+        let mut long_cands = Vec::new();
+        generate_for_medium(&st, MovementProfile::OperatorParkour, &ab, &long_af, &world, &cfg, 0.35, true, &mut long_cands);
+        assert!(
+            !long_cands.iter().any(|a| matches!(a, TasAction::GroundRoll { .. })),
+            "long corridor must let PM_DODGE drain instead of re-rolling; got {:?}",
+            long_cands
+        );
+
+        // Short 9 m room (wall at z = 9.0): GroundRoll must remain available.
+        let mut b2 = wf_spatial::landscape::LandscapeGeometryBuilder::new();
+        b2.add_static_box([-4.0, -0.5, -2.0], [4.0, 0.0, 10.0]);
+        b2.add_static_box([-4.0, 0.0, 9.0], [4.0, 4.0, 10.0]);
+        let short_geom = b2.build();
+        let short_world = TasWorldRef { geom: Some(&short_geom), dynamics: &[], pits: &[] };
+        let short_af = AirField::from_pts(
+            vec![[0.0, 0.0, 0.0], [0.0, 0.0, 8.5]],
+            [0.0, 0.0, 8.5],
+            MovementProfile::OperatorParkour,
+            0,
+        );
+        let mut short_cands = Vec::new();
+        generate_for_medium(&st, MovementProfile::OperatorParkour, &ab, &short_af, &short_world, &cfg, 0.35, true, &mut short_cands);
+        assert!(
+            short_cands.iter().any(|a| matches!(a, TasAction::GroundRoll { .. })),
+            "short < 10.5 m room must keep GroundRoll; got {:?}",
+            short_cands
+        );
     }
 }

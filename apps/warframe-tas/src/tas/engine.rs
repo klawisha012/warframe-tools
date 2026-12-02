@@ -90,7 +90,7 @@ pub struct TasConfig {
 
 pub const fn default_live_mpc_cfg() -> wf_autopilot::TasMpcConfig {
     let mut cfg = wf_autopilot::TasMpcConfig::default_const();
-    cfg.allow_operator = false;
+    cfg.allow_operator = true;
     cfg.allow_melee_slam = false;
     cfg
 }
@@ -425,7 +425,7 @@ pub fn sector_id_for_pos(pos: [f32; 3]) -> String {
 }
 
 /// Detects an unexpected fade-to-black respawn-pit teleport and records a deduplicated
-/// in-session RAM `RespawnPit` AABB (`r = 4.5 m`, `y ∈ [-6, +2]`). Returns `true` when
+/// in-session RAM `RespawnPit` AABB (`r = 2.8 m`, `y ∈ [-6.0, +0.8]`). Returns `true` when
 /// a pit reset is detected so the caller can invalidate the active `AirField`.
 pub fn track_session_respawn_pit(
     session_pits: &mut Vec<wf_autopilot::RespawnPit>,
@@ -439,25 +439,27 @@ pub fn track_session_respawn_pit(
     let Some(pp) = prev_player else {
         return false;
     };
-    if d3(pp, player) < 6.0 || in_operator || prev_in_operator {
+    // Require a genuine teleport discontinuity (`>= 9.0 m`) that moves BOTH back from the goal
+    // AND upward out of a pit (`+2.5 m`) — never normal upward BulletJumps or Void wind-tunnels!
+    if d3(pp, player) < 9.0 || in_operator || prev_in_operator {
         return false;
     }
     let moved_back = d3(player, goal_pos) > d3(pp, goal_pos) - 1.0;
-    let snapped_up = player[1] > pp[1] + 1.5;
-    if !moved_back && !snapped_up {
+    let snapped_up = player[1] > pp[1] + 2.5;
+    if !moved_back || !snapped_up {
         return false;
     }
     let pit_pos = last_drop_pos.unwrap_or(pp);
     let dup = session_pits.iter().any(|p| {
         let cx = (p.lo[0] + p.hi[0]) * 0.5;
         let cz = (p.lo[2] + p.hi[2]) * 0.5;
-        (cx - pit_pos[0]).hypot(cz - pit_pos[2]) < 3.0
+        (cx - pit_pos[0]).hypot(cz - pit_pos[2]) < 3.5
     });
     if !dup {
-        let r = 4.5f32;
+        let r = 2.8f32;
         session_pits.push(wf_autopilot::RespawnPit {
             lo: [pit_pos[0] - r, pit_pos[1] - 6.0, pit_pos[2] - r],
-            hi: [pit_pos[0] + r, pit_pos[1] + 2.0, pit_pos[2] + r],
+            hi: [pit_pos[0] + r, pit_pos[1] + 0.8, pit_pos[2] + r],
         });
     }
     true
@@ -1916,10 +1918,11 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
             }
             since_sling_s = (since_sling_s + dt).min(10.0);
             // The instant Warframe confirms an avatar swap (Warframe <-> Operator), clear any
-            // latched `[5]` pulse and enforce a short 250 ms settle guard so we NEVER bounce back.
+            // latched `[5]` pulse and drop the retry timeout down to a 250 ms settle guard so we
+            // NEVER bounce back AND never stay trapped in slow Operator walk for 0.65 s after 1 sling.
             if snap.in_operator != prev_in_operator {
                 PENDING_TRANSFERENCE.store(false, Ordering::Release);
-                persisted_agent.transference_cd_s = persisted_agent.transference_cd_s.max(0.25);
+                persisted_agent.transference_cd_s = 0.25;
                 prev_in_operator = snap.in_operator;
             }
             let holding_space = HOLDING_ASCEND.load(Ordering::Relaxed);
@@ -1930,7 +1933,7 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
                 if op_elapsed_s > 0.15 && cur_speed >= 30.0 {
                     if !op_in_burst {
                         op_in_burst = true;
-                        persisted_agent.sling_energy = (persisted_agent.sling_energy - 24.0).max(0.0);
+                        persisted_agent.sling_energy = (persisted_agent.sling_energy - 16.0).max(0.0);
                     }
                     since_sling_s = 0.0;
                     op_dry_sling_s = 0.0;
@@ -1949,9 +1952,9 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
                     }
                 }
                 // Live 0-energy / tight-room exit detector: if Operator fails to produce a real sling
-                // while requesting VoidSling (with camera aligned and NOT charging Space) for 0.45 s,
-                // or walks without slinging for 0.90 s, drop energy to 0 to switch back to Warframe!
-                if !holding_space && (op_dry_sling_s >= 0.45 || op_no_burst_s >= 0.90) {
+                // while requesting VoidSling (with camera aligned and NOT charging Space) for 0.65 s,
+                // or walks without slinging for 1.05 s, drop energy to 0 to switch back to Warframe!
+                if !holding_space && (op_dry_sling_s >= 0.65 || op_no_burst_s >= 1.05) {
                     persisted_agent.sling_energy = 0.0;
                 }
             } else {
@@ -1959,8 +1962,8 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
                 op_no_burst_s = 0.0;
                 op_elapsed_s = 0.0;
                 op_in_burst = false;
-                // Realistic Warframe Operator energy regen (~30/s base) so we never enter dry!
-                persisted_agent.sling_energy = (persisted_agent.sling_energy + 30.0 * dt).min(100.0);
+                // Realistic Warframe Operator energy regen (~44/s) so Operator chains cleanly between rooms!
+                persisted_agent.sling_energy = (persisted_agent.sling_energy + 44.0 * dt).min(100.0);
             }
 
             let is_capture_interact_phase = phase.contains("[X]");
@@ -1982,7 +1985,7 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
             let combat_or_interact_exit = interact_requested
                 || (is_capture_interact_phase && same_floor_goal && d3(player, goal_pos) <= 12.5)
                 || near_combat_live;
-            if mid_sling_flight && !combat_or_interact_exit && persisted_agent.sling_energy < 25.0 {
+            if mid_sling_flight && !combat_or_interact_exit {
                 persisted_agent.transference_cd_s = persisted_agent.transference_cd_s.max(0.06);
             }
             let urgent_exit_op = snap.in_operator
@@ -2039,8 +2042,12 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
             }
 
             // Detect Warframe fade-to-black Respawn Pit teleports (RAM-only for current run).
-            if !grounded || vel[1] < -2.0 {
+            // Only track `last_drop_pos` while genuinely falling (`vy < -4.0 m/s`), never while
+            // riding upward wind-tunnels or normal BulletJumps, and clear once back on solid ground.
+            if !grounded && vel[1] < -4.0 {
                 last_drop_pos = Some(player);
+            } else if grounded {
+                last_drop_pos = None;
             }
             if track_session_respawn_pit(
                 &mut session_pits,
@@ -2135,7 +2142,21 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
             planner.nav_mode = wf_autopilot::NavigationMode::HudWaypointLocal3D;
             let use_hud_local_3d = topology != wf_proto::WorldTopology::Landscape;
             let plan = if use_hud_local_3d {
-                let raw_hud = wf_mem::latest_hud_waypoint().map(|w| w.pos).or(Some(goal_pos));
+                // Inside the final room (`<= 14 m` to objective/extraction pad) or kneeling `[X]`,
+                // steer directly to the exact entity `goal_pos`; across rooms, follow Warframe's
+                // live `+0x6A8` HUD doorway waypoint.
+                let is_extraction_phase = phase.contains("Эвакуация");
+                let close_interact_goal = is_capture_interact_phase
+                    && d3(player, goal_pos) <= 18.0
+                    && (goal_pos[1] - player[1]).abs() <= 4.0;
+                let raw_hud = if close_interact_goal || d3(player, goal_pos) <= 14.0 {
+                    Some(goal_pos)
+                } else {
+                    wf_mem::latest_hud_waypoint()
+                        .filter(|w| !is_extraction_phase || w.kind == wf_proto::HudWaypointKind::Extraction)
+                        .map(|w| w.pos)
+                        .or(Some(goal_pos))
+                };
                 planner.plan_step_hud_dt(&persisted_agent, raw_hud, dt, &world_ref)
             } else {
                 planner.plan_step_dt(&persisted_agent, goal_pos, dt, &world_ref)
@@ -2148,7 +2169,7 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
             match plan.action {
                 TasAction::BulletJump { .. } => {
                     last_upward_cmd_at = Instant::now();
-                    persisted_agent.transference_cd_s = persisted_agent.transference_cd_s.max(0.22);
+                    persisted_agent.transference_cd_s = persisted_agent.transference_cd_s.max(0.14);
                 }
                 TasAction::DoubleJump { .. } | TasAction::BrakeDoubleJump => {
                     last_upward_cmd_at = Instant::now();
@@ -2157,10 +2178,10 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
                 TasAction::AirRoll { .. } | TasAction::GlideRoll { .. } => {
                     persisted_agent.air_roll_ok = false;
                     // EE.log verified: Warframe DoDodgeRoll sets PM_DODGE=true for ~0.88 s, blocking [5].
-                    persisted_agent.transference_cd_s = persisted_agent.transference_cd_s.max(0.95);
+                    persisted_agent.transference_cd_s = persisted_agent.transference_cd_s.max(0.88);
                 }
                 TasAction::GroundRoll { .. } => {
-                    persisted_agent.transference_cd_s = persisted_agent.transference_cd_s.max(0.95);
+                    persisted_agent.transference_cd_s = persisted_agent.transference_cd_s.max(0.88);
                 }
                 TasAction::WallHop { .. } => {
                     last_upward_cmd_at = Instant::now();
@@ -2765,6 +2786,19 @@ mod tests {
         ));
         assert!(pits.is_empty());
 
+        // Upward BulletJump / wind-tunnel jump (>= 6 m, moving forward or upward without pit fall)
+        // must NEVER be misclassified as a RespawnPit that seals the room!
+        assert!(!track_session_respawn_pit(
+            &mut pits,
+            Some([10.0, -4.0, 0.0]),
+            [15.0, 2.0, 0.0],
+            goal,
+            None,
+            false,
+            false,
+        ));
+        assert!(pits.is_empty());
+
         // Warframe fade-to-black respawn teleport backward & upward records a pit at `last_drop_pos`.
         assert!(track_session_respawn_pit(
             &mut pits,
@@ -2776,8 +2810,8 @@ mod tests {
             false,
         ));
         assert_eq!(pits.len(), 1);
-        assert!((pits[0].lo[0] - 8.5).abs() < 1e-4);
-        assert!((pits[0].hi[0] - 17.5).abs() < 1e-4);
+        assert!((pits[0].lo[0] - 10.2).abs() < 1e-4);
+        assert!((pits[0].hi[0] - 15.8).abs() < 1e-4);
 
         // Second pit reset within 3 m XZ deduplicates instead of growing `session_pits`.
         assert!(track_session_respawn_pit(

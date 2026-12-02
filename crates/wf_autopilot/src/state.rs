@@ -35,7 +35,7 @@ impl MovementProfile {
     pub fn air_speed_m_s(self) -> f32 {
         match self {
             Self::UniversalParkour => 18.0,
-            Self::OperatorParkour => 28.0,
+            Self::OperatorParkour => 20.0,
             Self::Flight3D | Self::TitaniaFlight | Self::WukongCloud => 34.0,
             Self::VoltSpeed | Self::GaussRush => 24.0,
             Self::NovaPortal => 22.0,

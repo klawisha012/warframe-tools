@@ -1568,6 +1568,7 @@ fn execute_launch_vision(shared: &RwLock<Shared>, body: &str) -> Result<String, 
     cinematics::arm(pid);
     let mut trace = Vec::new();
     let mut esc_sent = false;
+    let mut just_clicked_planet = false;
     let click = |nx: f32, ny: f32| -> Result<InputResponse, String> {
         execute_input(shared, &InputRequest::Click { nx, ny, right: false, double: false })
     };
@@ -1577,7 +1578,16 @@ fn execute_launch_vision(shared: &RwLock<Shared>, body: &str) -> Result<String, 
 
         // 1. Target node is visible on screen -> click its diamond/label and confirm if a popup opens.
         if let Some(node_box) = crate::ui_vision::find_ui_label(&boxes, &[&node_label]) {
-            let click_x = (node_box.min_x - 0.012).clamp(0.02, 0.98);
+            // When OCR captures the leading node diamond glyph (e.g. "• UKKO" or "OUKKO"),
+            // `min_x` is already on the diamond; otherwise step slightly left of the text label.
+            let trimmed = node_box.text.trim();
+            let has_prefix_glyph = trimmed.chars().next().is_some_and(|c| !c.is_alphanumeric())
+                || trimmed.chars().count() > node_label.trim().chars().count();
+            let click_x = if has_prefix_glyph {
+                (node_box.min_x + 0.007).clamp(0.02, 0.98)
+            } else {
+                (node_box.min_x - 0.005).clamp(0.02, 0.98)
+            };
             let click_y = node_box.center[1].clamp(0.02, 0.98);
             click(click_x, click_y)?;
             trace.push(format!("step{step}:click_node('{}'@{:.3},{:.3})", node_box.text, click_x, click_y));
@@ -1610,15 +1620,24 @@ fn execute_launch_vision(shared: &RwLock<Shared>, body: &str) -> Result<String, 
         }
 
         // 3. Zoomed into a different planet -> click "УМЕНЬШИТЬ МАСШТАБ" / "ZOOM OUT".
+        // Skip zooming right back out on the very next scan after `click_planet` so node labels
+        // finish fading in first.
         if let Some(zoom_out) = crate::ui_vision::find_ui_label(
             &boxes,
             &["уменьшить масштаб", "zoom out"],
         ) {
+            if just_clicked_planet {
+                just_clicked_planet = false;
+                trace.push(format!("step{step}:wait_planet_nodes"));
+                std::thread::sleep(Duration::from_millis(1200));
+                continue;
+            }
             click(zoom_out.center[0], zoom_out.center[1])?;
             trace.push(format!("step{step}:zoom_out({:.3},{:.3})", zoom_out.center[0], zoom_out.center[1]));
             std::thread::sleep(Duration::from_millis(1400));
             continue;
         }
+        just_clicked_planet = false;
 
         // 4. Solar System view -> click target planet if known.
         if let Some(ref p_aliases) = planet_aliases {
@@ -1626,7 +1645,8 @@ fn execute_launch_vision(shared: &RwLock<Shared>, body: &str) -> Result<String, 
             if let Some(p_box) = crate::ui_vision::find_ui_label(&boxes, &p_refs) {
                 click(p_box.center[0], p_box.center[1])?;
                 trace.push(format!("step{step}:click_planet('{}'@{:.3},{:.3})", p_box.text, p_box.center[0], p_box.center[1]));
-                std::thread::sleep(Duration::from_millis(1800));
+                just_clicked_planet = true;
+                std::thread::sleep(Duration::from_millis(2200));
                 continue;
             }
         }

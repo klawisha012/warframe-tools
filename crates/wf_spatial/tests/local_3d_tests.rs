@@ -127,3 +127,27 @@ fn sealed_room_returns_best_progress_partial_path() {
     let clips = audit_corridor_clips(&geom, &path.pts, &path.jumps);
     assert!(clips.is_empty(), "partial path must still pass Corridor Integrity Guard: {:?}", clips);
 }
+
+#[test]
+fn two_band_climb_finds_mezzanine_under_high_rafter_with_clear_apex() {
+    let mut b = LandscapeGeometryBuilder::new();
+    // Ground floor: x in [-2, 16], z in [-5, 5], top at y = 0.0
+    b.add_static_box([-2.0, -0.5, -5.0], [16.0, 0.0, 5.0]);
+    // Mezzanine balcony at y = 4.0 with thick vertical front face (0.0..4.0) so diagonal is blocked
+    b.add_static_box([6.0, 0.0, -4.0], [15.0, 4.0, 4.0]);
+    // High decorative Orokin rafter/roof slab at y = 11.5 directly above the mezzanine
+    b.add_static_box([5.5, 11.0, -5.0], [15.5, 11.5, 5.0]);
+    let geom = b.build();
+
+    let cfg = Local3DConfig::default();
+    let climb = plan_local_3d(&geom, [2.0, 0.0, 0.0], [11.0, 4.0, 0.0], &[], &[], &cfg)
+        .expect("must find mezzanine climb even with high rafter overhead");
+    assert!(climb.reached_goal, "expected to reach mezzanine under rafter, pts={:?}", climb.pts);
+    assert!(
+        climb.pts.iter().any(|p| p[1] > 4.05 && p[0] < 6.0),
+        "must emit vertical climb apex before crossing solid front lip, pts={:?}",
+        climb.pts
+    );
+    let clips = audit_corridor_clips(&geom, &climb.pts, &climb.jumps);
+    assert!(clips.is_empty(), "mezzanine climb walking clips: {:?}", clips);
+}

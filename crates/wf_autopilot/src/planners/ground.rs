@@ -32,13 +32,17 @@ pub fn generate(ctx: &PlanContext<'_>, out: &mut Vec<TasAction>) {
         out.push(TasAction::AbilityCast(2));
     }
 
-    // Precision approach when nearing a downed CaptureTarget / console (`<= 8.0 m`).
-    if ctx.approach_interact && (ctx.lg[1] - st.pos[1]) <= 2.8 {
+    // Precision approach when nearing a downed CaptureTarget / console (`<= 10.5 m`).
+    // Never fire a flat BulletJump (`18-25 m` impulse) here — it rockets straight past `[X]`.
+    if ctx.approach_interact && (ctx.lg[1] - st.pos[1]) <= 5.5 {
         let mut ap_dir = ctx.dir_xz;
         let mut ap_yaw = ctx.yaw;
         let mut railing_between = false;
+        let mut high_ledge = false;
         if let Some(stop) = ctx.cfg.interact_stop {
-            if ctx.dist_interact.is_some_and(|d| d <= 6.5) {
+            let dy_stop = stop[1] - st.pos[1];
+            high_ledge = dy_stop > 1.8 && ctx.dist_interact.is_some_and(|d| d <= 8.0);
+            if ctx.dist_interact.is_some_and(|d| d <= 7.0) {
                 let knee = [st.pos[0], st.pos[1] + 0.45, st.pos[2]];
                 let stop_knee = [stop[0], stop[1] + 0.45, stop[2]];
                 let eye = [st.pos[0], st.pos[1] + 1.15, st.pos[2]];
@@ -46,19 +50,27 @@ pub fn generate(ctx: &PlanContext<'_>, out: &mut Vec<TasAction>) {
                 if ctx.world.geom.map_or(true, |g| g.raycast(eye, stop_eye).is_none()) {
                     ap_dir = norm2([stop[0] - st.pos[0], stop[2] - st.pos[2]]);
                     ap_yaw = ap_dir[0].atan2(ap_dir[1]);
+                    // Downed CaptureTarget torso sits ~0.6-0.8 m above floor, so only treat
+                    // `dy > 0.95 m` or a blocked knee raycast as an actual railing/curb hop.
                     railing_between = ctx
                         .world
                         .geom
                         .is_some_and(|g| g.raycast(knee, stop_knee).is_some())
-                        || (stop[1] - st.pos[1]) > 0.45;
+                        || dy_stop > 0.95;
                 }
             }
         }
         if railing_between {
             out.push(TasAction::DoubleJump { dir: ap_dir });
-            out.push(TasAction::BulletJump { yaw: ap_yaw, pitch: 0.35 });
         }
-        if ctx.dist_interact.is_some_and(|d| d > 4.5) {
+        if high_ledge {
+            // Steep near-vertical climb BJ (`72 deg`) reaches raised balconies without a 20 m overshoot.
+            out.push(TasAction::BulletJump { yaw: ap_yaw, pitch: 1.25 });
+        }
+        if ctx.dist_interact.is_some_and(|d| d > 8.5) {
+            out.push(TasAction::GroundRoll { dir: ap_dir });
+        }
+        if ctx.dist_interact.is_some_and(|d| d > 6.5) {
             out.push(TasAction::Slide { dir: ap_dir });
         }
         out.push(TasAction::Sprint { dir: ap_dir });
@@ -71,7 +83,11 @@ pub fn generate(ctx: &PlanContext<'_>, out: &mut Vec<TasAction>) {
         return;
     }
 
-    let need_high_arc = (ctx.lg[1] - st.pos[1]) > 2.5 || (ctx.desc[1] > 0.40 && (ctx.lg[1] - st.pos[1]) > 1.2);
+    // Only fire steep high-arc BulletJumps when the *local* corridor climbs (`desc[1] > 0.24`)
+    // or a raised goal is right ahead (`<= 14 m`); never launch 45 deg into a doorway header on a
+    // flat hallway just because the distant `local_goal` 50 m away sits on an upper deck.
+    let need_high_arc = ctx.desc[1] > 0.24
+        || ((ctx.lg[1] - st.pos[1]) > 2.5 && d3(st.pos, ctx.lg) <= 14.0);
     let g_spd = st.speed_xz();
     let g_align = if g_spd > 1.0 {
         (st.vel[0] * ctx.dir_xz[0] + st.vel[2] * ctx.dir_xz[1]) / g_spd
@@ -105,10 +121,43 @@ pub fn generate(ctx: &PlanContext<'_>, out: &mut Vec<TasAction>) {
 
     // Stability Gate for flat BulletJump (ADR-0016):
     // Require 1-tick grounded confirmation at 20 Hz (>= 50 ms on ground), >= bj_min_clr clearance,
-    // < 45° turn (cos >= 0.707) when moving fast, and >= bj_min_clear clear corridor ahead using
-    // Warframe's actual airborne capsule height.
+    // no closed sliding `DoorLeaf` directly ahead within 4.2 m (prevents door-lintel slams),
+    // and >= bj_min_clear clear corridor ahead using Warframe's actual airborne capsule height.
     let confirmed_ground = !ctx.is_root || st.grounded_ticks >= 1;
-    let sharp_turn = g_spd > 5.0 && g_align < 0.707;
+    let sharp_turn = g_spd > 11.0 && g_align < 0.35;
+    // Suppress flat ballistic BulletJump (`~14-20 m` straight carry) ONLY when flying 14 m straight
+    // ahead would actually overshoot a turn (`cost_to_go(14 m) > cost_to_go(7 m) + 0.05`). Applied
+    // across all MPC depths so `Sprint(D0) -> BulletJump(D1)` cannot cheat past `GroundRoll`/`Slide`.
+    let ballistic_overshoot = !need_high_arc
+        && !low_railing
+        && !near_dynamic
+        && d3(st.pos, ctx.lg) >= 14.0
+        && {
+            let p_mid = [st.pos[0] + ctx.dir_xz[0] * 7.0, st.pos[1], st.pos[2] + ctx.dir_xz[1] * 7.0];
+            let p_far = [st.pos[0] + ctx.dir_xz[0] * 14.0, st.pos[1], st.pos[2] + ctx.dir_xz[1] * 14.0];
+            ctx.air_field.cost_to_go(p_far) > ctx.air_field.cost_to_go(p_mid) + 0.05
+        };
+    // When stepping back out from under a nearby raised/lowered balcony (`<= 18 m`), never fire
+    // a 30 m flat BulletJump 180 deg backwards down the hallway; step/roll cleanly out instead.
+    let under_balcony_backout = ctx.is_root
+        && !need_high_arc
+        && d3(st.pos, ctx.lg) <= 18.0
+        && (ctx.lg[1] - st.pos[1]).abs() > 2.5
+        && (ctx.dir_xz[0] * ctx.goal_dir_xz[0] + ctx.dir_xz[1] * ctx.goal_dir_xz[1]) < -0.50;
+    let door_ahead_bj = ctx.is_root && !need_high_arc && {
+        let ray_a = [st.pos[0], st.pos[1] + 0.90, st.pos[2]];
+        let ray_b = [st.pos[0] + ctx.dir_xz[0] * 2.8, st.pos[1] + 0.90, st.pos[2] + ctx.dir_xz[1] * 2.8];
+        ctx.world.dynamics.iter().any(|d| {
+            if d.kind != wf_spatial::physx::DynamicObstacleKind::DoorLeaf
+                || (d.hi[1] - d.lo[1]) < 1.2
+            {
+                return false;
+            }
+            let lo = [d.lo[0] - 0.15, d.lo[1] - 0.15, d.lo[2] - 0.15];
+            let hi = [d.hi[0] + 0.15, d.hi[1] + 0.15, d.hi[2] + 0.15];
+            crate::air_field::seg_aabb_hit(ray_a, ray_b, lo, hi).is_some()
+        })
+    };
     let bj_forward_clear = if need_high_arc || low_railing || near_dynamic || !ctx.is_root {
         true
     } else {
@@ -117,6 +166,9 @@ pub fn generate(ctx: &PlanContext<'_>, out: &mut Vec<TasAction>) {
             >= ctx.cfg.bj_min_clear
     };
     let allow_bj = confirmed_ground
+        && !door_ahead_bj
+        && !under_balcony_backout
+        && !ballistic_overshoot
         && (need_high_arc
             || low_railing
             || near_dynamic
@@ -163,7 +215,7 @@ pub fn generate(ctx: &PlanContext<'_>, out: &mut Vec<TasAction>) {
     }
 
     if ctx.is_root {
-        if !ctx.skip_roll_for_op && g_spd >= 1.0 && g_align >= 0.60 {
+        if !ctx.skip_roll_for_op && (g_spd < 1.0 || g_align >= 0.45) {
             out.push(TasAction::GroundRoll { dir: ctx.dir_xz });
             for &dy in &[-0.55f32, 0.55] {
                 let y2 = ctx.yaw + dy;

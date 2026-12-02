@@ -66,8 +66,8 @@ pub struct TasMpcConfig {
     pub allow_zephyr: bool,
 }
 
-fn default_bj_min_clear() -> f32 { 5.0 }
-fn default_bj_min_clr() -> f32 { 0.38 }
+fn default_bj_min_clear() -> f32 { 3.6 }
+fn default_bj_min_clr() -> f32 { 0.36 }
 fn default_commit_scale() -> f32 { 0.85 }
 fn default_allow_true() -> bool { true }
 
@@ -78,11 +78,11 @@ impl TasMpcConfig {
             step_dt: 0.45,
             beam_width: 12,
             tau_lag_s: 0.028,
-            r_comfort: 0.68,
-            w_clear: 0.45,
+            r_comfort: 0.52,
+            w_clear: 0.28,
             w_energy: 0.012,
-            w_switch: 0.14,
-            hysteresis_bonus: 0.05,
+            w_switch: 0.055,
+            hysteresis_bonus: 0.025,
             interact_stop: None,
             combat_stop: None,
             allow_melee_slam: false,
@@ -92,8 +92,8 @@ impl TasMpcConfig {
             allow_volt: true,
             allow_gauss: true,
             allow_nova: true,
-            bj_min_clear: 5.0,
-            bj_min_clr: 0.38,
+            bj_min_clear: 3.6,
+            bj_min_clr: 0.36,
             commit_scale: 0.85,
             active_vehicle: VehicleKind::None,
             archwing_blink_ready: false,
@@ -156,7 +156,7 @@ fn mode_family(m: MoveMode) -> u8 {
 #[inline]
 fn action_dt(act: TasAction, cfg: &TasMpcConfig) -> f32 {
     match act {
-        TasAction::TransferenceToggle => 0.28,
+        TasAction::TransferenceToggle => 0.22,
         TasAction::VoidSling { charge_s, .. } => (0.24 + charge_s.clamp(0.0, 0.35) * 0.50).clamp(0.24, 0.42),
         TasAction::AbilityCast(_) => 0.15,
         TasAction::WormholeCast { .. } => 0.25,
@@ -554,9 +554,10 @@ pub fn plan_mpc(
     }
     let r_eff = active_r_eff;
 
-    // Starting-contact corner escape: ONLY when genuinely pinned at low speed (`< 4 m/s`)
-    // and the best candidate collided with < 0.18 m horizontal progress (even if DoubleJump jumped vertically).
-    let wedged_in_contact = root_state.speed_3d() < 4.0
+    // Starting-contact corner escape: ONLY when genuinely pinned at low live speed (`< 3.5 m/s`,
+    // never from `propagate_lag`'s `vel *= 0.2` damping inside non-solid trigger volumes!) and
+    // the best candidate collided with < 0.18 m horizontal progress.
+    let wedged_in_contact = state.speed_3d() < 3.5
         && beam.first().map_or(true, |n| {
             n.wall_hits > 0
                 && (n.state.pos[0] - root_state.pos[0]).hypot(n.state.pos[2] - root_state.pos[2]) < 0.18
@@ -936,12 +937,12 @@ pub fn is_near_combat(
 ) -> bool {
     let Some(stop) = combat_stop else { return false };
     let dist = d3(pos, stop);
-    if dist > 22.0 {
+    if dist > 18.0 {
         return false;
     }
     let dy = (stop[1] - pos[1]).abs();
     let same_floor = dy <= 3.5;
-    if dist <= 12.0 && same_floor {
+    if dist <= 10.0 && same_floor {
         return true;
     }
     if dy > 8.0 {

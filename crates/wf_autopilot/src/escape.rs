@@ -158,6 +158,9 @@ pub struct EscapeSolver {
     samples: Vec<(f32, [f32; 3], bool)>,
     accumulated_moving_s: f32,
     last_now_s: Option<f64>,
+    /// Recent failed `(azimuth_idx, maneuver)` picks from the current `stuck_anchor` so consecutive
+    /// escape attempts rotate directions/maneuvers instead of repeating a blocked jump forever.
+    failed_picks: Vec<(u8, EscapeManeuverKind)>,
 }
 
 impl Default for EscapeSolver {
@@ -177,6 +180,7 @@ impl EscapeSolver {
             samples: Vec::new(),
             accumulated_moving_s: 0.0,
             last_now_s: None,
+            failed_picks: Vec::new(),
         }
     }
 
@@ -184,6 +188,22 @@ impl EscapeSolver {
         self.samples.clear();
         self.accumulated_moving_s = 0.0;
         self.last_now_s = None;
+        self.failed_picks.clear();
+    }
+
+    pub fn record_failed_escape(&mut self, azimuth_idx: u8, maneuver: EscapeManeuverKind) {
+        if self.failed_picks.len() >= 8 {
+            self.failed_picks.remove(0);
+        }
+        self.failed_picks.push((azimuth_idx, maneuver));
+    }
+
+    pub fn reset_retry_memory(&mut self) {
+        self.failed_picks.clear();
+    }
+
+    pub fn failed_attempts(&self) -> usize {
+        self.failed_picks.len()
     }
 
     /// Observes live displacement while actively moving; returns `true` when net displacement
@@ -260,6 +280,23 @@ impl EscapeSolver {
         physics: &TasPhysics,
         world: &TasWorldRef<'_>,
     ) -> Option<EscapeSolution> {
+        self.solve_with_field(state, attempted_dir, goal, None, profile, physics, world)
+    }
+
+    /// Corridor-aware variant of [`Self::solve`]: when `air_field` is provided, scores escape
+    /// candidates by actual 3D polyline `AirField::cost_to_go` reduction instead of straight-line
+    /// Euclidean distance through walls (prevents dead-end alcove oscillation).
+    #[allow(clippy::too_many_arguments)]
+    pub fn solve_with_field(
+        &mut self,
+        state: &AgentState,
+        attempted_dir: [f32; 3],
+        goal: [f32; 3],
+        air_field: Option<&crate::air_field::AirField>,
+        profile: MovementProfile,
+        physics: &TasPhysics,
+        world: &TasWorldRef<'_>,
+    ) -> Option<EscapeSolution> {
         let fwd_dir = norm3_or_fwd(attempted_dir, goal, state.pos);
 
         let min_req = self.min_clearance_m.max(MIN_ESCAPE_CAPSULE_RADIUS_M);
@@ -271,6 +308,8 @@ impl EscapeSolver {
 
         let base_yaw = fwd_dir[0].atan2(fwd_dir[2]);
         let base_goal_dist = d3(state.pos, goal);
+        let base_field_cost = air_field.map(|af| af.cost_to_go(state.pos));
+        let v_nom = profile.air_speed_m_s().max(10.0);
 
         let mut candidates = Vec::with_capacity(ESCAPE_AZIMUTH_COUNT * 4);
         let mut arc_probes = Vec::new();
@@ -290,6 +329,7 @@ impl EscapeSolver {
                     kind,
                     use_sling,
                     goal,
+                    air_field,
                     sweep_r,
                     min_req,
                     physics,
@@ -298,7 +338,10 @@ impl EscapeSolver {
 
                 match eval {
                     Ok((action, traj, landing_pos, min_clr)) => {
-                        let progress_m = base_goal_dist - d3(landing_pos, goal);
+                        let progress_m = match (air_field, base_field_cost) {
+                            (Some(af), Some(base_c)) => (base_c - af.cost_to_go(landing_pos)) * v_nom,
+                            _ => base_goal_dist - d3(landing_pos, goal),
+                        };
                         let mv = norm3_or_fwd(
                             [
                                 landing_pos[0] - state.pos[0],
@@ -308,38 +351,108 @@ impl EscapeSolver {
                             goal,
                             state.pos,
                         );
-                        // Prefer detours stepping away from the blocked forward heading on ties.
-                        let away_align = -(mv[0] * fwd_dir[0] + mv[1] * fwd_dir[1] + mv[2] * fwd_dir[2]);
-                        let need_ledge_climb = goal[1] > state.pos[1] + 0.7
+                        // Prefer detours stepping away from a blocked straight-ahead heading only
+                        // when we lack positive corridor progress along the verified 3D AirField.
+                        let away_align = if air_field.is_some() && progress_m > 0.25 {
+                            0.0
+                        } else {
+                            -(mv[0] * fwd_dir[0] + mv[1] * fwd_dir[1] + mv[2] * fwd_dir[2])
+                        };
+                        let local_climb = air_field.map_or(
+                            goal[1] > state.pos[1] + 1.0,
+                            |af| {
+                                af.descent_dir(state.pos)[1] > 0.22
+                                    || (goal[1] > state.pos[1] + 1.2 && base_goal_dist <= 8.0)
+                            },
+                        );
+                        let need_ledge_climb = local_climb
                             && (goal[0] - state.pos[0]).hypot(goal[2] - state.pos[2]) <= 12.0;
+                        let low_railing_ahead = state.grounded
+                            && world.geom.is_some_and(|g| {
+                                let knee = [state.pos[0], state.pos[1] + 0.45, state.pos[2]];
+                                let chest = [state.pos[0], state.pos[1] + 1.35, state.pos[2]];
+                                let k_end = [knee[0] + dir[0] * 1.8, knee[1], knee[2] + dir[1] * 1.8];
+                                let c_end = [chest[0] + dir[0] * 2.2, chest[1], chest[2] + dir[1] * 2.2];
+                                g.raycast(knee, k_end).is_some() && g.raycast(chest, c_end).is_none()
+                            });
+                        let ground_escape_failed = self.failed_picks.iter().any(|&(_, k)| {
+                            matches!(k, EscapeManeuverKind::BackstepSlide | EscapeManeuverKind::RollDodge)
+                        });
                         let kind_bias = match kind {
                             EscapeManeuverKind::BackstepSlide => {
-                                if need_ledge_climb { 0.0 } else { 1.25 }
+                                if need_ledge_climb || low_railing_ahead { 0.0 } else { 2.8 }
                             }
                             EscapeManeuverKind::RollDodge => {
-                                if need_ledge_climb { 0.0 } else { 1.0 }
+                                if need_ledge_climb || low_railing_ahead { 0.0 } else { 2.4 }
                             }
                             EscapeManeuverKind::LowBulletJump => {
                                 if need_ledge_climb {
                                     3.2
-                                } else if goal[1] > state.pos[1] + 0.8 {
+                                } else if low_railing_ahead
+                                    && az_idx.min(ESCAPE_AZIMUTH_COUNT - az_idx) <= 3
+                                    && d3(landing_pos, goal) <= base_goal_dist + 3.0
+                                {
+                                    2.2
+                                } else if local_climb || ground_escape_failed {
                                     1.6
                                 } else {
-                                    0.15
+                                    -9.5
                                 }
                             }
                             EscapeManeuverKind::HighBulletJump => {
-                                if need_ledge_climb || goal[1] > state.pos[1] + 1.2 {
+                                let descending_goal = goal[1] < state.pos[1] - 2.0
+                                    && air_field.is_none_or(|af| af.descent_dir(state.pos)[1] < 0.15);
+                                if need_ledge_climb || local_climb {
                                     3.0
+                                } else if descending_goal {
+                                    -12.0
+                                } else if ground_escape_failed {
+                                    -1.5
                                 } else {
-                                    -0.35
+                                    -11.0
                                 }
                             }
                         };
-                        let score = progress_m * 1.15
+                        let mut retry_pen = 0.0f32;
+                        for &(f_az, f_kind) in &self.failed_picks {
+                            let az_diff = {
+                                let d = (az_idx as i32 - f_az as i32).abs();
+                                d.min(ESCAPE_AZIMUTH_COUNT as i32 - d)
+                            };
+                            if az_diff == 0 && f_kind == kind {
+                                retry_pen += 28.0;
+                            } else if az_diff <= 1 {
+                                retry_pen += 7.0;
+                            }
+                        }
+                        let ground_retry_bonus = if !self.failed_picks.is_empty()
+                            && matches!(kind, EscapeManeuverKind::BackstepSlide | EscapeManeuverKind::RollDodge)
+                            && self.failed_picks.iter().any(|&(_, k)| {
+                                matches!(k, EscapeManeuverKind::HighBulletJump | EscapeManeuverKind::LowBulletJump)
+                            })
+                        {
+                            3.5
+                        } else {
+                            0.0
+                        };
+                        // Prevent wild 15-20 m sideways/backwards BulletJumps from drowning out
+                        // clean 2-3.5 m BackstepSlide/RollDodge unsticks via polyline projection spikes.
+                        let az_off = az_idx.min(ESCAPE_AZIMUTH_COUNT - az_idx);
+                        let sideways_bj_pen = if az_off >= 3
+                            && !need_ledge_climb
+                            && matches!(kind, EscapeManeuverKind::LowBulletJump | EscapeManeuverKind::HighBulletJump)
+                        {
+                            4.0
+                        } else {
+                            0.0
+                        };
+                        let score = progress_m.clamp(-8.0, 8.0) * 1.15
                             + min_clr.min(1.8) * 2.4
                             + away_align * 0.65
-                            + kind_bias;
+                            + kind_bias
+                            + ground_retry_bonus
+                            - sideways_bj_pen
+                            - retry_pen;
 
                         let cand_idx = candidates.len();
                         candidates.push(ManeuverCandidate {
@@ -393,11 +506,62 @@ impl EscapeSolver {
         let (chosen_idx, mut sol) = match best {
             Some(pair) => pair,
             None => {
+                let p0 = state.pos;
+                // Airborne over a vertical shaft / wind tunnel near the upper deck (`goal` is at
+                // or below our height and forward chest raycast toward `goal` is clear): exit
+                // horizontally toward `goal` instead of jumping 68° straight up into the ceiling!
+                let to_g = [goal[0] - p0[0], goal[2] - p0[2]];
+                let g_xz = to_g[0].hypot(to_g[1]);
+                if !state.grounded && g_xz > 1.0 && goal[1] <= p0[1] + 2.5 {
+                    let g_dir = [to_g[0] / g_xz, to_g[1] / g_xz];
+                    let g_yaw = g_dir[0].atan2(g_dir[1]);
+                    let probe_d = g_xz.min(4.5);
+                    let chest_clear = world.geom.map_or(true, |g| {
+                        g.raycast(
+                            [p0[0], p0[1] + 0.75, p0[2]],
+                            [p0[0] + g_dir[0] * probe_d, p0[1] + 0.75, p0[2] + g_dir[1] * probe_d],
+                        )
+                        .is_none()
+                    });
+                    if chest_clear {
+                        let act = if state.air_roll_ok {
+                            TasAction::AirRoll { yaw: g_yaw }
+                        } else {
+                            TasAction::BulletJump { yaw: g_yaw, pitch: 20.0f32.to_radians() }
+                        };
+                        let landing_pos = [
+                            p0[0] + g_dir[0] * probe_d,
+                            p0[1],
+                            p0[2] + g_dir[1] * probe_d,
+                        ];
+                        let traj = vec![p0, landing_pos];
+                        candidates.push(ManeuverCandidate {
+                            name: "ShaftLipExit".to_owned(),
+                            feasible: true,
+                            reject_reason: "shaft_lip_exit".to_owned(),
+                            progress_rate: 4.0,
+                            chosen: true,
+                        });
+                        return Some(EscapeSolution {
+                            action: act,
+                            maneuver: EscapeManeuverKind::RollDodge,
+                            azimuth_idx: 0,
+                            yaw: g_yaw,
+                            trajectory: traj,
+                            landing_pos,
+                            min_clearance: 0.45,
+                            score: 1.0,
+                            evaluated_count: candidates.len(),
+                            candidates,
+                            arc_probes,
+                        });
+                    }
+                }
+
                 // Narrow open-top pit/trench escape (e.g. Orokin recessed trench `f88667d3f99d`):
                 // when all 64 wide-capsule horizontal/angled sweeps are boxed in by pit walls,
                 // verify straight-up headroom (`0.25 m -> +2.55 m`, radius `0.25 m`) so low ceilings
                 // still reject, then launch a steep 68° BulletJump out of the trench.
-                let p0 = state.pos;
                 let top_clear = world.geom.is_some_and(|g| {
                     g.capsule_sweep(
                         [p0[0], p0[1] + 0.25, p0[2]],
@@ -473,6 +637,7 @@ impl EscapeSolver {
         kind: EscapeManeuverKind,
         use_sling: bool,
         goal: [f32; 3],
+        air_field: Option<&crate::air_field::AirField>,
         sweep_r: f32,
         min_req: f32,
         physics: &TasPhysics,
@@ -523,7 +688,11 @@ impl EscapeSolver {
                     p1[2] + lat_b[1] * LATERAL_SPRINT_M,
                 ];
                 let cand_fwd = [p1[0] + dir[0] * 1.1, p1[1], p1[2] + dir[1] * 1.1];
-                let mut lat_opts = if d3(cand_a, goal) <= d3(cand_b, goal) {
+                let prefer_a = match air_field {
+                    Some(af) => af.cost_to_go(cand_a) <= af.cost_to_go(cand_b),
+                    None => d3(cand_a, goal) <= d3(cand_b, goal),
+                };
+                let mut lat_opts = if prefer_a {
                     [cand_a, cand_b, cand_fwd]
                 } else {
                     [cand_b, cand_a, cand_fwd]
@@ -616,6 +785,10 @@ impl EscapeSolver {
             }
 
             EscapeManeuverKind::LowBulletJump | EscapeManeuverKind::HighBulletJump => {
+                // Warframe ignores ground BulletJump mid-air; only allow VoidSling when airborne.
+                if !state.grounded && !use_sling {
+                    return Err(("airborne_no_bj", vec![state.pos], None));
+                }
                 let pitch_deg = if kind == EscapeManeuverKind::LowBulletJump {
                     LOW_BJ_PITCH_DEG
                 } else {
@@ -1208,6 +1381,76 @@ mod tests {
                 LandingTargetKind::ElevatorShaft,
             ),
             Err(LandingReject::RespawnPit)
+        );
+    }
+
+    #[test]
+    fn solve_with_field_escapes_dead_end_alcove_along_corridor_not_through_wall() {
+        // U-shaped dead-end locker alcove: open floor x in [-16, 2], z in [-14, 4]; solid EAST wall
+        // at x = 2 and solid SOUTH wall at z = -2 separating player at (0, 0, 0) from Euclidean
+        // goal at (12, 0, -10). Only WEST (-X) exits the alcove along AirField.
+        let mut b = wf_spatial::landscape::LandscapeGeometryBuilder::new();
+        b.add_static_box([-16.0, -0.5, -14.0], [16.0, 0.0, 4.0]);
+        b.add_static_box([1.8, 0.0, -4.0], [2.4, 4.0, 4.0]);
+        b.add_static_box([-8.0, 0.0, -2.4], [2.4, 4.0, -1.8]);
+        let geom = b.build();
+        let world = TasWorldRef {
+            geom: Some(&geom),
+            dynamics: &[],
+            pits: &[],
+        };
+        let goal = [12.0, 0.0, -10.0];
+        let af = crate::air_field::AirField::from_pts(
+            vec![[0.0, 0.0, 0.0], [-10.0, 0.0, 0.0], [-10.0, 0.0, -10.0], goal],
+            goal,
+            MovementProfile::UniversalParkour,
+            0,
+        );
+        let mut solver = EscapeSolver::new();
+        let st = AgentState::new_grounded([0.0, 0.0, 0.0]);
+        let sol = solver
+            .solve_with_field(
+                &st,
+                [-1.0, 0.0, 0.0],
+                goal,
+                Some(&af),
+                MovementProfile::UniversalParkour,
+                &TasPhysics::default(),
+                &world,
+            )
+            .expect("must find corridor escape out of alcove");
+        assert!(
+            sol.landing_pos[0] < -0.5,
+            "must escape WEST along AirField corridor, not EAST into wall; landed at {:?}",
+            sol.landing_pos
+        );
+    }
+
+    #[test]
+    fn escape_solver_rotates_away_from_repeated_failed_maneuver() {
+        let mut b = wf_spatial::landscape::LandscapeGeometryBuilder::new();
+        b.add_static_box([-16.0, -0.5, -16.0], [16.0, 0.0, 16.0]);
+        let geom = b.build();
+        let world = TasWorldRef {
+            geom: Some(&geom),
+            dynamics: &[],
+            pits: &[],
+        };
+        let goal = [12.0, 0.0, 0.0];
+        let mut solver = EscapeSolver::new();
+        let st = AgentState::new_grounded([0.0, 0.0, 0.0]);
+        let first = solver
+            .solve(&st, [1.0, 0.0, 0.0], goal, MovementProfile::UniversalParkour, &TasPhysics::default(), &world)
+            .expect("first escape");
+        solver.record_failed_escape(first.azimuth_idx, first.maneuver);
+        let second = solver
+            .solve(&st, [1.0, 0.0, 0.0], goal, MovementProfile::UniversalParkour, &TasPhysics::default(), &world)
+            .expect("second escape");
+        assert!(
+            (second.azimuth_idx, second.maneuver) != (first.azimuth_idx, first.maneuver),
+            "retry must rotate away from failed ({}, {:?}), got same",
+            first.azimuth_idx,
+            first.maneuver
         );
     }
 }

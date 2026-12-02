@@ -568,7 +568,7 @@ impl PreAlignGate {
 
         let effective_cone = match imp {
             DirectionalImpulse::VoidSling { .. } | DirectionalImpulse::Wormhole { .. } => {
-                self.pre_align_cone_rad.min(5.0_f32.to_radians())
+                self.pre_align_cone_rad.min(9.0_f32.to_radians())
             }
             DirectionalImpulse::BulletJump { .. } | DirectionalImpulse::Blink { .. } => {
                 self.pre_align_cone_rad

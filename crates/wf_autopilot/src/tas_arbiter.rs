@@ -54,18 +54,18 @@ const CALIB_SETTLE_MS: u64 = 48;
 const LIVE_MIN_PX_PER_RAD: f32 = 280.0;
 const LIVE_MAX_PX_PER_RAD: f32 = 600.0;
 /// Critically-damped / S-curve camera limits (`<= 75 rad/s²`, proven ringing-free under 25–40 ms transport lag).
-const IDLE_MAX_VEL_YAW: f32 = 5.5;
+const IDLE_MAX_VEL_YAW: f32 = 5.8;
 const IDLE_MAX_VEL_PITCH: f32 = 4.5;
-const IDLE_MAX_ACCEL: f32 = 45.0;
-const IMPULSE_MAX_VEL: f32 = 7.0;
-const IMPULSE_MAX_ACCEL: f32 = 52.0;
-const COMBAT_TRACK_MAX_VEL: f32 = 8.0;
-const COMBAT_TRACK_MAX_ACCEL: f32 = 58.0;
+const IDLE_MAX_ACCEL: f32 = 46.0;
+const IMPULSE_MAX_VEL: f32 = 8.2;
+const IMPULSE_MAX_ACCEL: f32 = 58.0;
+const COMBAT_TRACK_MAX_VEL: f32 = 9.5;
+const COMBAT_TRACK_MAX_ACCEL: f32 = 62.0;
 /// Minimum pause (ms) between consecutive Free-Frame combat flick cycles to stop camera chatter.
 const COMBAT_REFLICK_COOLDOWN_MS: u64 = 200;
 /// Semi-auto fire pulse timing (ms) for sustained mission-target engagement (`CaptureTarget` / `Grate`).
-const SEMI_FIRE_HOLD_MS: u64 = 48;
-const SEMI_FIRE_CYCLE_MS: u64 = 135;
+const SEMI_FIRE_HOLD_MS: u64 = 38;
+const SEMI_FIRE_CYCLE_MS: u64 = 95;
 /// Tight `Flight3D` turn threshold (`25°`) that claims MovementImpulse camera ownership.
 const FLIGHT_TIGHT_TURN_RAD: f32 = 25.0 * std::f32::consts::PI / 180.0;
 /// Revive hold duration for downed state (`hp <= 0`).
@@ -859,11 +859,15 @@ impl TasInputArbiter {
                 inp.action.and_then(|a| DirectionalImpulse::from_tas_action(a, inp.player_pos))
             };
             let dec = self.pre_align_gate.evaluate_matrix(dir_imp, &inp.camera_matrix);
-            let mut allow_fire = dec.allow_fire;
-            let mut hold_crouch = dec.hold_crouch;
+            let is_sling = matches!(inp.action, Some(TasAction::VoidSling { .. }));
+            let is_bj = matches!(inp.action, Some(TasAction::BulletJump { .. }));
+            let mut allow_fire = dec.allow_fire
+                || (is_sling && dec.angular_error_rad <= 0.28)
+                || (is_bj && dec.angular_error_rad <= 0.22);
+            let mut hold_crouch = !allow_fire && dec.hold_crouch;
             if hold_crouch {
                 let since = *self.pre_align_crouch_since_ms.get_or_insert(inp.now_ms);
-                if inp.now_ms.saturating_sub(since) >= 220 {
+                if inp.now_ms.saturating_sub(since) >= 160 {
                     hold_crouch = false;
                     if dec.angular_error_rad <= 0.62 {
                         allow_fire = true;
@@ -872,7 +876,9 @@ impl TasInputArbiter {
             } else {
                 self.pre_align_crouch_since_ms = None;
             }
-            (allow_fire, hold_crouch, dec.hold_charge && !inp.grounded)
+            // Never hold Space (`pre_align_charge`) while unaligned for VoidSling: premature Space
+            // starts charging an orb in the wrong direction and locks out `schedule_void_sling`.
+            (allow_fire, hold_crouch, false)
         };
 
         // 3. Schedule movement keyboard combos and non-weapon drop-back / reload / swap.
@@ -967,7 +973,7 @@ impl TasInputArbiter {
                                 0.018,
                             );
                         }
-                        let fire_cone = if dist < 8.0 { 0.14 } else if dist < 16.0 { 0.09 } else { 0.055 };
+                        let fire_cone = if dist < 8.0 { 0.15 } else if dist < 16.0 { 0.10 } else { 0.065 };
                         if ang_err <= fire_cone {
                             frame.lmb = match fire_mode {
                                 FireMode::Auto => true,
@@ -1178,35 +1184,47 @@ impl TasInputArbiter {
         // 5. Ground/air WASD basis rotation using actual current LIVE camera forward/right.
         let roll_combo_active = self.sequencer.is_combo_active(2, inp.now_ms)
             || self.sequencer.is_combo_active(3, inp.now_ms);
+        let sling_combo_active = self.sequencer.is_combo_active(8, inp.now_ms);
         if let Some(b) = basis {
             let pause_for_vertical_sling = !impulse_aligned
                 && held_sling_dir.is_none()
+                && !sling_combo_active
                 && matches!(inp.action, Some(TasAction::VoidSling { pitch, .. }) if pitch > 0.40);
-            let desired_xz = if pause_for_vertical_sling {
-                None
-            } else {
-                action_ground_dir_xz(inp.action, inp.move_dir)
-            };
-            if let Some(dir_xz) = desired_xz {
-                let [w, a, s, d] = compute_ground_wasd(dir_xz, b.fwd_xz, b.right_xz);
-                if w { frame.keys_down.push(SCAN_W); }
-                if a { frame.keys_down.push(SCAN_A); }
-                if s { frame.keys_down.push(SCAN_S); }
-                if d { frame.keys_down.push(SCAN_D); }
-                // Keep Shift held continuously across Sprint/BulletJump/DoubleJump/AimGlide/Transference
-                // so short (<200 ms) Shift drops NEVER trigger Warframe's accidental `DoDodgeRoll`
-                // (`PM_DODGE=true` for 0.90 s, which blocks `[5]` Transference!).
-                let want_sprint = !matches!(
-                    inp.action,
-                    Some(
-                        TasAction::GroundRoll { .. }
-                            | TasAction::AirRoll { .. }
-                            | TasAction::GlideRoll { .. }
-                            | TasAction::FlightThrust3D { boost: false, .. }
-                    )
-                );
-                if !roll_combo_active && want_sprint {
+            if sling_combo_active {
+                // Warframe's directional Void Sling steers by held WASD relative to camera; while
+                // a VoidSling Space combo is in flight, hold pure W (never A/S/D) so the orb
+                // always launches straight along the camera crosshair.
+                frame.keys_down.push(SCAN_W);
+                if !roll_combo_active {
                     frame.keys_down.push(SCAN_SHIFT);
+                }
+            } else {
+                let desired_xz = if pause_for_vertical_sling {
+                    None
+                } else {
+                    action_ground_dir_xz(inp.action, inp.move_dir)
+                };
+                if let Some(dir_xz) = desired_xz {
+                    let [w, a, s, d] = compute_ground_wasd(dir_xz, b.fwd_xz, b.right_xz);
+                    if w { frame.keys_down.push(SCAN_W); }
+                    if a { frame.keys_down.push(SCAN_A); }
+                    if s { frame.keys_down.push(SCAN_S); }
+                    if d { frame.keys_down.push(SCAN_D); }
+                    // Keep Shift held continuously across Sprint/BulletJump/DoubleJump/AimGlide/Transference
+                    // so short (<200 ms) Shift drops NEVER trigger Warframe's accidental `DoDodgeRoll`
+                    // (`PM_DODGE=true` for 0.90 s, which blocks `[5]` Transference!).
+                    let want_sprint = !matches!(
+                        inp.action,
+                        Some(
+                            TasAction::GroundRoll { .. }
+                                | TasAction::AirRoll { .. }
+                                | TasAction::GlideRoll { .. }
+                                | TasAction::FlightThrust3D { boost: false, .. }
+                        )
+                    );
+                    if !roll_combo_active && want_sprint {
+                        frame.keys_down.push(SCAN_SHIFT);
+                    }
                 }
             }
             if matches!(inp.action, Some(TasAction::AimGlide { .. })) {
@@ -1423,9 +1441,13 @@ fn action_ground_dir_xz(action: Option<TasAction>, fallback_move_dir: [f32; 3]) 
             | TasAction::AimGlide { dir }
             | TasAction::MeleeSlam { dir },
         ) => Some(dir),
-        Some(TasAction::GlideRoll { yaw } | TasAction::AirRoll { yaw } | TasAction::WallHop { exit_yaw: yaw, .. }) => {
-            Some([yaw.sin(), yaw.cos()])
-        }
+        Some(
+            TasAction::GlideRoll { yaw }
+            | TasAction::AirRoll { yaw }
+            | TasAction::WallHop { exit_yaw: yaw, .. }
+            | TasAction::BulletJump { yaw, .. }
+            | TasAction::VoidSling { yaw, .. },
+        ) => Some([yaw.sin(), yaw.cos()]),
         Some(TasAction::FlightThrust3D { dir, .. }) => Some([dir[0], dir[2]]),
         Some(TasAction::BrakeDoubleJump) => None,
         _ => {

@@ -9,6 +9,10 @@ use wf_proto::{HudWaypointKind, HudWaypointTelemetry};
 pub const ACTIVE_FLAG: u32 = 0x80000;
 pub const FLAGS_OFFSET: u64 = 0x24;
 pub const POS_OFFSET: u64 = 0x70;
+/// Live HUD doorway waypoint `[f32; 3]` computed by Warframe's internal tile-portal router.
+pub const MARKER_DOORWAY_POS_OFFSET: u64 = 0x6A8;
+/// Remaining routed path distance (`f32 >= 0.0` when active on HUD; `-1.0` when inactive).
+pub const MARKER_PATH_DIST_OFFSET: u64 = 0x6B4;
 pub const MARKER_EFFECT_OFFSET: u64 = 0x7D0;
 pub const MAX_HUD_WAYPOINT_COORD: f32 = 10_000.0;
 const MIN_ORIGIN_NORM_SQ: f32 = 1e-6;
@@ -131,6 +135,23 @@ fn read_vec3(mem: &dyn Memory, addr: u64) -> Option<[f32; 3]> {
     ])
 }
 
+/// Read-only read of `MarkerInfo + 0x6A8` live HUD doorway position & `+ 0x6B4` path distance.
+/// Inactive markers have `+0x6B4 == -1.0` and `+0x6A8 == [0, 0, 0]`.
+pub fn read_marker_doorway_pos(mem: &dyn Memory, marker_addr: u64) -> Option<([f32; 3], f32)> {
+    let mut buf = [0u8; 16];
+    if !mem.read(marker_addr.checked_add(MARKER_DOORWAY_POS_OFFSET)?, &mut buf) {
+        return None;
+    }
+    let pos = [
+        f32::from_le_bytes(buf[0..4].try_into().unwrap()),
+        f32::from_le_bytes(buf[4..8].try_into().unwrap()),
+        f32::from_le_bytes(buf[8..12].try_into().unwrap()),
+    ];
+    let path_dist = f32::from_le_bytes(buf[12..16].try_into().unwrap());
+    (path_dist.is_finite() && path_dist >= 0.0 && is_valid_waypoint_pos(pos))
+        .then_some((pos, path_dist))
+}
+
 /// Read-only deref of `MarkerInfo + 0x7D0` handle -> linked HUD effect `+ 0x70` world position.
 pub fn read_linked_effect_pos(mem: &dyn Memory, marker_addr: u64) -> Option<[f32; 3]> {
     let handle = read_u64(mem, marker_addr.checked_add(MARKER_EFFECT_OFFSET)?)?;
@@ -174,7 +195,7 @@ pub fn extract_hud_waypoint_with_mem(
     now: Instant,
 ) -> Option<HudDoorwayWaypoint> {
     let mut extraction_unlocked = false;
-    let mut resolved: Vec<(u8, f32, HudDoorwayWaypoint)> = Vec::new();
+    let mut resolved: Vec<(u8, u8, f32, HudDoorwayWaypoint)> = Vec::new();
 
     for c in candidates {
         let Some(kind) = classify_waypoint_kind(c.hierarchy) else {
@@ -183,26 +204,50 @@ pub fn extract_hud_waypoint_with_mem(
         let active = read_u32(mem, c.address.wrapping_add(FLAGS_OFFSET))
             .is_some_and(|flags| flags & ACTIVE_FLAG != 0);
         let type_name = c.hierarchy.first().map(String::as_str).unwrap_or("Unknown");
-        if type_name == "NewExtractionMarker" && active {
+        let is_marker_info = c.hierarchy.iter().any(|h| h == "MarkerInfo");
+        // Non-`MarkerInfo` HUD particle/bloom effects (`NewExtractionMarker`,
+        // `NewExtractionMarkerBloom`, `NewAttackMarker`, `NewObjectiveMarker`) float ~1 m from the
+        // player's own head; use `NewExtractionMarker` strictly to latch `extraction_unlocked` and
+        // never emit any non-`MarkerInfo` effect as a navigation waypoint!
+        if !is_marker_info {
+            if type_name == "NewExtractionMarker" && active {
+                extraction_unlocked = true;
+            }
+            continue;
+        }
+        let doorway_pos = read_marker_doorway_pos(mem, c.address).map(|(p, _)| p);
+        // Dormant room consoles (`TacticalHackMarkerInfo`) stay spawned with `ACTIVE_FLAG != 0`
+        // across Orokin Void / ship tiles even when there is no lockdown (`+0x6B4 == -1.0`).
+        // Only emit hack markers when Warframe's HUD is actually routing to them (`+0x6A8` active).
+        if contains_ci(type_name, "HackMarker") && doorway_pos.is_none() {
+            continue;
+        }
+        let is_exit_pad = type_name == "ExitMarkerInfo";
+        if is_exit_pad && doorway_pos.is_some() {
             extraction_unlocked = true;
         }
-        let is_marker_info = c.hierarchy.iter().any(|h| h == "MarkerInfo");
-        let effect_pos = if is_marker_info {
+        let effect_pos = if doorway_pos.is_none() {
             read_linked_effect_pos(mem, c.address)
         } else {
             None
         };
-        let (pos, source) = match effect_pos {
-            Some(p) => (p, format!("{type_name}+0x7D0")),
-            None => (c.pos, type_name.to_owned()),
+        let (pos, source) = if let Some(p) = doorway_pos {
+            (p, format!("{type_name}+0x6A8"))
+        } else if let Some(p) = effect_pos {
+            (p, format!("{type_name}+0x7D0"))
+        } else {
+            (c.pos, type_name.to_owned())
         };
         if !is_valid_waypoint_pos(pos) {
             continue;
         }
-        let is_exit_pad = type_name == "ExitMarkerInfo";
-        if active || is_exit_pad {
+        if active || doorway_pos.is_some() || is_exit_pad {
+            // Prefer markers with a live routed `+0x6A8` doorway waypoint (`0`) over raw
+            // static marker positions (`1`).
+            let source_tier = if doorway_pos.is_some() { 0 } else { 1 };
             resolved.push((
                 priority_rank(kind),
+                source_tier,
                 dist_sq(pos, player_pos),
                 HudDoorwayWaypoint {
                     pos,
@@ -215,13 +260,17 @@ pub fn extract_hud_waypoint_with_mem(
     }
 
     // Drop ExitMarkerInfo unless extraction is actually unlocked.
-    resolved.retain(|(_, _, wp)| {
+    resolved.retain(|(_, _, _, wp)| {
         wp.kind != HudWaypointKind::Extraction
             || extraction_unlocked
             || !wp.source.starts_with("ExitMarkerInfo")
     });
-    resolved.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.total_cmp(&b.1)));
-    resolved.into_iter().next().map(|(_, _, wp)| wp)
+    resolved.sort_by(|a, b| {
+        a.0.cmp(&b.0)
+            .then_with(|| a.1.cmp(&b.1))
+            .then_with(|| a.2.total_cmp(&b.2))
+    });
+    resolved.into_iter().next().map(|(_, _, _, wp)| wp)
 }
 
 /// Extracts the highest-priority active HUD waypoint from already-filtered `Snapshot::objects`.
@@ -440,5 +489,79 @@ mod tests {
             source: "bad".into(),
         }));
         assert!(latest_hud_waypoint().is_none());
+    }
+
+    #[test]
+    fn marker_doorway_0x6a8_persists_extraction_and_ignores_new_extraction_head_pos() {
+        let mut mem = FakeMem::default();
+        let exit_addr = 0x6000_0000u64;
+        let splash_addr = 0x6000_1000u64;
+        mem.put_u32(exit_addr + FLAGS_OFFSET, 0x0002_0000);
+        mem.put_vec3(exit_addr + MARKER_DOORWAY_POS_OFFSET, [8.15, 5.0, -30.7]);
+        mem.put_bytes(exit_addr + MARKER_PATH_DIST_OFFSET, &394.0f32.to_le_bytes());
+        mem.put_u32(splash_addr + FLAGS_OFFSET, ACTIVE_FLAG);
+
+        let h_exit = hier(&["ExitMarkerInfo", "MarkerInfo", "Entity"]);
+        let h_splash = hier(&["NewExtractionMarker", "ParticleSys", "Entity"]);
+        let h_bloom = hier(&["NewExtractionMarkerBloom", "ParticleSys", "Entity"]);
+        let h_attack = hier(&["NewAttackMarker", "ParticleSys", "Entity"]);
+
+        // Even while player-head effects sit 1 m from the player, ExitMarkerInfo+0x6A8 wins.
+        let cands = [
+            RawMarkerCandidate { address: exit_addr, hierarchy: &h_exit, pos: [-77.25, 5.0, 112.25] },
+            RawMarkerCandidate { address: splash_addr, hierarchy: &h_splash, pos: [-19.8, 3.9, -26.0] },
+            RawMarkerCandidate { address: splash_addr, hierarchy: &h_bloom, pos: [-20.0, 4.1, -25.1] },
+            RawMarkerCandidate { address: splash_addr, hierarchy: &h_attack, pos: [-20.1, 4.0, -25.2] },
+        ];
+        let wp = extract_hud_waypoint_with_mem(&mem, &cands, [-20.2, 3.0, -25.2], Instant::now()).unwrap();
+        assert_eq!(wp.kind, HudWaypointKind::Extraction);
+        assert_eq!(wp.pos, [8.15, 5.0, -30.7]);
+        assert_eq!(wp.source, "ExitMarkerInfo+0x6A8");
+
+        // Non-MarkerInfo blooms alone must never produce a waypoint.
+        assert!(extract_hud_waypoint_with_mem(&mem, &cands[1..], [-20.2, 3.0, -25.2], Instant::now()).is_none());
+
+        // After NewExtractionMarker despawns, ExitMarkerInfo+0x6A8 still keeps extraction unlocked!
+        let wp2 = extract_hud_waypoint_with_mem(&mem, &cands[..1], [-20.2, 3.0, -25.2], Instant::now()).unwrap();
+        assert_eq!(wp2.pos, [8.15, 5.0, -30.7]);
+        assert_eq!(wp2.source, "ExitMarkerInfo+0x6A8");
+    }
+
+    #[test]
+    fn dormant_tactical_hack_marker_never_hijacks_capture_or_extraction() {
+        let mut mem = FakeMem::default();
+        let hack_addr = 0x7000_0000u64;
+        let cap_addr = 0x7000_1000u64;
+        // Dormant TacticalHackMarkerInfo: ACTIVE_FLAG set, +0x6B4 = -1.0 (not routed on HUD).
+        mem.put_u32(hack_addr + FLAGS_OFFSET, ACTIVE_FLAG);
+        mem.put_vec3(hack_addr + MARKER_DOORWAY_POS_OFFSET, [0.0, 0.0, 0.0]);
+        mem.put_bytes(hack_addr + MARKER_PATH_DIST_OFFSET, &(-1.0f32).to_le_bytes());
+
+        // Real CaptureTargetObjectiveMarker: +0x6A8 routed doorway 40 m away.
+        mem.put_u32(cap_addr + FLAGS_OFFSET, ACTIVE_FLAG);
+        mem.put_vec3(cap_addr + MARKER_DOORWAY_POS_OFFSET, [40.0, 0.0, 0.0]);
+        mem.put_bytes(cap_addr + MARKER_PATH_DIST_OFFSET, &120.0f32.to_le_bytes());
+
+        let h_hack = hier(&["TacticalHackMarkerInfo", "ObjectiveMarkerInfo", "MarkerInfo", "Entity"]);
+        let h_cap = hier(&["CaptureTargetObjectiveMarker", "ObjectiveMarkerInfo", "MarkerInfo", "Entity"]);
+
+        // Dormant TacticalHackMarkerInfo alone must NOT be emitted.
+        let hack_only = [RawMarkerCandidate { address: hack_addr, hierarchy: &h_hack, pos: [4.0, 0.0, 0.0] }];
+        assert!(extract_hud_waypoint_with_mem(&mem, &hack_only, [0.0, 0.0, 0.0], Instant::now()).is_none());
+
+        // With CaptureTargetObjectiveMarker+0x6A8 present, real Capture doorway wins even when farther.
+        let both = [
+            RawMarkerCandidate { address: hack_addr, hierarchy: &h_hack, pos: [4.0, 0.0, 0.0] },
+            RawMarkerCandidate { address: cap_addr, hierarchy: &h_cap, pos: [120.0, 0.0, 0.0] },
+        ];
+        let wp = extract_hud_waypoint_with_mem(&mem, &both, [0.0, 0.0, 0.0], Instant::now()).unwrap();
+        assert_eq!(wp.source, "CaptureTargetObjectiveMarker+0x6A8");
+        assert_eq!(wp.pos, [40.0, 0.0, 0.0]);
+
+        // Active Lockdown TacticalHackMarkerInfo WITH live +0x6A8 (+0x6B4 >= 0.0) IS emitted.
+        mem.put_vec3(hack_addr + MARKER_DOORWAY_POS_OFFSET, [4.0, 0.0, 0.0]);
+        mem.put_bytes(hack_addr + MARKER_PATH_DIST_OFFSET, &15.0f32.to_le_bytes());
+        let wp_lockdown = extract_hud_waypoint_with_mem(&mem, &hack_only, [0.0, 0.0, 0.0], Instant::now()).unwrap();
+        assert_eq!(wp_lockdown.source, "TacticalHackMarkerInfo+0x6A8");
     }
 }

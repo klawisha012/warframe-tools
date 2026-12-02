@@ -38,14 +38,14 @@ pub struct Local3DConfig {
 impl Default for Local3DConfig {
     fn default() -> Self {
         Self {
-            max_radius_m: 50.0,
+            max_radius_m: 64.0,
             cell_xz_m: 1.5,
             cell_y_m: 1.0,
-            max_expansions: 2400,
+            max_expansions: 3600,
             capsule_radius_m: 0.36,
             max_step_up_m: 1.2,
-            max_parkour_up_m: 7.5,
-            max_drop_m: 12.0,
+            max_parkour_up_m: 18.0,
+            max_drop_m: 16.0,
         }
     }
 }
@@ -341,9 +341,10 @@ pub fn plan_local_3d(
         height: 1.33,
     };
 
-    // Snap start onto floor if slightly above one; otherwise keep start Y.
-    let start_y = snap_floor(geom, start[0], start[1] + 0.6, start[1] - 2.5, start[2]).unwrap_or(start[1]);
-    let start_pos = [start[0], start_y, start[2]];
+    // Snap start onto floor if slightly above one; otherwise keep start Y (airborne over shaft/gap).
+    let start_floor_y = snap_floor(geom, start[0], start[1] + 0.6, start[1] - 2.5, start[2]);
+    let start_airborne = start_floor_y.is_none();
+    let start_pos = [start[0], start_floor_y.unwrap_or(start[1]), start[2]];
 
     // Clamp goal to local search sphere if outside `max_radius_m`.
     let horiz_dist = dxz(start_pos, goal);
@@ -515,7 +516,10 @@ pub fn plan_local_3d(
             });
         };
 
-        // 1. 8-connected walking / stair neighbors.
+        // 1. 8-connected walking / stair neighbors (when `start` is airborne over a shaft/gap,
+        // allow stepping onto an adjacent upper deck up to 3.5 m below `start_pos.y`).
+        let step_down_max = if start_airborne && cur.key == start_key { 3.5 } else { 2.2 };
+        let step_dy_tol = if start_airborne && cur.key == start_key { 3.5 } else { cfg.max_step_up_m + 0.8 };
         for &(dx, dz) in &DIRS8 {
             let vx = start_pos[0] + (cur.key.0 + dx) as f32 * cell_xz;
             let vz = start_pos[2] + (cur.key.2 + dz) as f32 * cell_xz;
@@ -526,12 +530,12 @@ pub fn plan_local_3d(
                 geom,
                 vx,
                 u_pos[1] + cfg.max_step_up_m + 0.35,
-                u_pos[1] - 2.2,
+                u_pos[1] - step_down_max,
                 vz,
             ) else {
                 continue;
             };
-            if (vy - u_pos[1]).abs() > cfg.max_step_up_m + 0.8 {
+            if (vy - u_pos[1]).abs() > step_dy_tol {
                 continue;
             }
             let v_pos = [vx, vy, vz];
@@ -540,11 +544,13 @@ pub fn plan_local_3d(
             {
                 continue;
             }
-            // Corridor Integrity Guard on every walking edge.
+            // Corridor Integrity Guard on every walking edge + soft wall-clearance centering.
             if geom.corridor_sweep(u_pos, v_pos, cfg.capsule_radius_m).is_some() {
                 continue;
             }
-            let cost = d3(u_pos, v_pos);
+            let clr = geom.point_distance([v_pos[0], v_pos[1] + 0.9, v_pos[2]], 1.0);
+            let clr_pen = if clr < 0.72 { (0.72 - clr) * 2.2 } else { 0.0 };
+            let cost = d3(u_pos, v_pos) + clr_pen;
             push_neighbor(v_pos, cost, false, &mut nodes, &mut open);
         }
 
@@ -556,7 +562,7 @@ pub fn plan_local_3d(
         let can_climb_here = ceil_y - u_pos[1] >= cfg.max_step_up_m + 2.0;
 
         for &(dx, dz) in &DIRS4 {
-            for mult in [1i32, 2i32] {
+            for mult in [1i32, 2i32, 3i32] {
                 let vx = start_pos[0] + (cur.key.0 + dx * mult) as f32 * cell_xz;
                 let vz = start_pos[2] + (cur.key.2 + dz * mult) as f32 * cell_xz;
                 if (vx - start_pos[0]).hypot(vz - start_pos[2]) > max_r {
@@ -564,34 +570,61 @@ pub fn plan_local_3d(
                 }
 
                 // 2a. Vertical Parkour Climb onto an upper balcony/ledge.
+                // Probe three height bands:
+                // - `1.3..4.0 m`: low ledge/railing hop (`+2.5 m` cost)
+                // - `4.0..5.0 m`: single BulletJump balcony (`+6.5..9.0 m`, prefers nearby stairs)
+                // - `5.0..max_parkour_up_m`: multi-jump / VoidSling shaft (`+45 m` penalty so real
+                //   stairs ALWAYS beat an unclimbable 7 m sheer wall, while closed shafts stay solvable!)
                 if can_climb_here {
-                    let probe_top = (u_pos[1] + cfg.max_parkour_up_m).min(ceil_y - 1.5);
-                    let probe_bot = u_pos[1] + cfg.max_step_up_m + 0.1;
-                    if let Some(vy) = snap_floor(geom, vx, probe_top, probe_bot, vz) {
-                        let v_pos = [vx, vy, vz];
-                        if !seg_hits_pit(u_pos, v_pos, pit_aabbs)
-                            && !seg_hits_blocking_dynamic(u_pos, v_pos, dynamics, cfg.capsule_radius_m)
-                            && verify_parkour_climb(geom, u_pos, v_pos, ceil_y, cap)
-                        {
-                            let cost = d3(u_pos, v_pos) + 2.5;
-                            push_neighbor(v_pos, cost, true, &mut nodes, &mut open);
+                    let max_top = (u_pos[1] + cfg.max_parkour_up_m).min(ceil_y - 1.5);
+                    let low_top = (u_pos[1] + 4.0).min(max_top);
+                    let mid_top = (u_pos[1] + 5.0).min(max_top);
+                    let min_bot = u_pos[1] + cfg.max_step_up_m + 0.1;
+                    let bands = [
+                        (low_top, min_bot),
+                        (mid_top, low_top.max(min_bot)),
+                        (max_top, mid_top.max(min_bot)),
+                    ];
+                    for (probe_top, probe_bot) in bands {
+                        if probe_top <= probe_bot + 0.1 {
+                            continue;
+                        }
+                        if let Some(vy) = snap_floor(geom, vx, probe_top, probe_bot, vz) {
+                            let v_pos = [vx, vy, vz];
+                            if !seg_hits_pit(u_pos, v_pos, pit_aabbs)
+                                && !seg_hits_blocking_dynamic(u_pos, v_pos, dynamics, cfg.capsule_radius_m)
+                                && verify_parkour_climb(geom, u_pos, v_pos, ceil_y, cap)
+                            {
+                                let dy = (v_pos[1] - u_pos[1]).max(0.0);
+                                let climb_pen = if dy > 5.0 {
+                                    45.0
+                                } else if dy > 3.5 {
+                                    6.5 + (dy - 3.5) * 1.5
+                                } else {
+                                    2.5
+                                };
+                                let cost = d3(u_pos, v_pos) + climb_pen;
+                                push_neighbor(v_pos, cost, true, &mut nodes, &mut open);
+                            }
                         }
                     }
                 }
 
-                // 2b. Vertical Drop onto a lower floor.
-                let drop_top = u_pos[1] - 1.4;
-                let drop_bot = u_pos[1] - cfg.max_drop_m;
-                if let Some(vy) = snap_floor(geom, vx, drop_top, drop_bot, vz) {
-                    let v_pos = [vx, vy, vz];
-                    let ledge = [vx, u_pos[1], vz];
-                    if !seg_hits_pit(u_pos, ledge, pit_aabbs)
-                        && !seg_hits_pit(ledge, v_pos, pit_aabbs)
-                        && !seg_hits_blocking_dynamic(u_pos, ledge, dynamics, cfg.capsule_radius_m)
-                        && verify_vertical_drop(geom, u_pos, v_pos, cfg.capsule_radius_m, cap)
-                    {
-                        let cost = d3(u_pos, v_pos) + 1.5;
-                        push_neighbor(v_pos, cost, true, &mut nodes, &mut open);
+                // 2b. Vertical Drop onto a lower floor (1–2 cells out so drops stay near ledges).
+                if mult <= 2 {
+                    let drop_top = u_pos[1] - 1.4;
+                    let drop_bot = u_pos[1] - cfg.max_drop_m;
+                    if let Some(vy) = snap_floor(geom, vx, drop_top, drop_bot, vz) {
+                        let v_pos = [vx, vy, vz];
+                        let ledge = [vx, u_pos[1], vz];
+                        if !seg_hits_pit(u_pos, ledge, pit_aabbs)
+                            && !seg_hits_pit(ledge, v_pos, pit_aabbs)
+                            && !seg_hits_blocking_dynamic(u_pos, ledge, dynamics, cfg.capsule_radius_m)
+                            && verify_vertical_drop(geom, u_pos, v_pos, cfg.capsule_radius_m, cap)
+                        {
+                            let cost = d3(u_pos, v_pos) + 1.5;
+                            push_neighbor(v_pos, cost, true, &mut nodes, &mut open);
+                        }
                     }
                 }
             }
@@ -690,7 +723,34 @@ fn smooth_walking_runs(
     let mut i = 0usize;
     while i < jumps.len() {
         if jumps[i] {
-            out_pts.push(pts[i + 1]);
+            let a = pts[i];
+            let b = pts[i + 1];
+            // Emit the verified horizontal ledge waypoint on steep vertical drops so the polyline
+            // steps off the balcony cleanly instead of slicing diagonally through the floor lip.
+            if b[1] < a[1] - cfg.max_step_up_m
+                && dxz(a, b) > 0.25
+                && geom.corridor_sweep(a, b, cfg.capsule_radius_m).is_some()
+            {
+                out_pts.push([b[0], a[1], b[2]]);
+                out_jumps.push(false);
+            } else if b[1] > a[1] + cfg.max_step_up_m
+                && dxz(a, b) > 0.25
+                && geom.corridor_sweep(a, b, cfg.capsule_radius_m).is_some()
+            {
+                // Mirror the verified L-shaped climb from `verify_parkour_climb`: rise above the
+                // balcony lip before translating horizontally so `AirField` steers up, not into
+                // the underside of the slab.
+                let ceil_start = a[1] + 0.5;
+                let ceil_top = a[1] + cfg.max_parkour_up_m + 3.0;
+                let ceil_y = geom
+                    .raycast([a[0], ceil_start, a[2]], [a[0], ceil_top, a[2]])
+                    .map(|t| ceil_start + (ceil_top - ceil_start) * t)
+                    .unwrap_or(ceil_top);
+                let apex_y = (b[1] + 0.35).min(ceil_y - 1.25).max(b[1] + 0.10);
+                out_pts.push([a[0], apex_y, a[2]]);
+                out_jumps.push(true);
+            }
+            out_pts.push(b);
             out_jumps.push(true);
             i += 1;
             continue;
@@ -715,7 +775,8 @@ fn smooth_walking_runs(
                 {
                     continue;
                 }
-                if geom.corridor_sweep(a, b, cfg.capsule_radius_m).is_none()
+                let smooth_r = cfg.capsule_radius_m.max(0.46);
+                if geom.corridor_sweep(a, b, smooth_r).is_none()
                     && has_floor_along_walk(geom, a, b, cfg.cell_xz_m)
                 {
                     next = cand;

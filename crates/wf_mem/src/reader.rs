@@ -1086,8 +1086,15 @@ fn tick(p: &Process, hwnd: isize, pid: u32, registry: &RwLock<Registry>) -> R<Sn
         let head = enemy.then(|| p.pos(e.address + HEAD_OFFSET).ok()).flatten()
             .filter(|h| finite(h) && (0.3..4.0).contains(&(h[1] - pos[1])) && (h[0] - pos[0]).hypot(h[2] - pos[2]) < 1.5);
         let distance = (0..3).map(|i| (pos[i] - player[i]).powi(2)).sum::<f32>().sqrt();
+        let mut cats = e.info.categories.clone();
+        if cats.iter().any(|c| c == "exit_pad")
+            && crate::hud_waypoint::read_marker_doorway_pos(p, e.address).is_some()
+            && !cats.iter().any(|c| c == "extraction_unlocked")
+        {
+            cats.push("extraction_unlocked".to_owned());
+        }
         Some(Object { pos, kind: e.info.names[0].clone(), hierarchy: e.info.names.clone(),
-                      categories: e.info.categories.clone(), projected: project(&matrix, &pos),
+                      categories: cats, projected: project(&matrix, &pos),
                       distance, rarity: rarity(&e.info.names[0]), head, service: e.info.service })
     }).collect();
     let cap_objects: Vec<Object> = frame.objects.par_iter()
@@ -1125,7 +1132,19 @@ fn tick(p: &Process, hwnd: isize, pid: u32, registry: &RwLock<Registry>) -> R<Sn
     );
     let live_markers = crate::capability_reader::sense_interactive_markers(&cap_objects, player);
     crate::capability_reader::publish_live_capabilities(live_cap, live_markers);
-    let live_hud_wp = crate::hud_waypoint::extract_hud_waypoint_from_objects(&objects, player, Instant::now());
+    let marker_cands: Vec<crate::hud_waypoint::RawMarkerCandidate<'_>> = frame.objects.iter()
+        .filter(|e| crate::hud_waypoint::classify_waypoint_kind(&e.info.names).is_some())
+        .filter_map(|e| {
+            if p.q(e.handle).ok()? != e.address { return None; }
+            let pos = p.pos(e.address + 0x70).ok().filter(|v| finite(v)).unwrap_or([0.0; 3]);
+            Some(crate::hud_waypoint::RawMarkerCandidate {
+                address: e.address,
+                hierarchy: &e.info.names,
+                pos,
+            })
+        })
+        .collect();
+    let live_hud_wp = crate::hud_waypoint::extract_hud_waypoint_with_mem(p, &marker_cands, player, Instant::now());
     crate::hud_waypoint::publish_live_hud_waypoint(live_hud_wp);
     Ok(Snapshot { pid, rect: [origin.x, origin.y, rect.right, rect.bottom], objects: Arc::new(objects),
                   catalog: frame.catalog.clone(), names: frame.names.clone(), partial: frame.partial || watch_error.is_some(),

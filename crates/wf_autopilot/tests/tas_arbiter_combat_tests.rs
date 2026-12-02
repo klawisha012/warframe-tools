@@ -551,3 +551,38 @@ fn revive_and_capture_interact_gates() {
     assert!(f_wf.is_down(SCAN_X), "must tap [X] once grounded in Warframe");
     assert!(!f_wf.is_down(SCAN_W));
 }
+
+#[test]
+fn void_sling_holds_pure_w_never_stale_sideways_or_backward_wasd() {
+    let mut arb = TasInputArbiter::new();
+    // Camera faces +Z (yaw = 0.0) and VoidSling aims +Z (yaw = 0.0), while stale `move_dir`
+    // points backwards (-Z) or sideways (-X). Directional VoidSling must NEVER hold S/A/D.
+    let mut t1 = base_tick(1000, 1, 0.0, 0.0);
+    t1.in_operator = true;
+    t1.grounded = false;
+    t1.move_dir = [0.0, 0.0, -1.0];
+    t1.action = Some(TasAction::VoidSling { yaw: 0.0, pitch: 0.0, charge_s: 0.25 });
+    let f1 = arb.step(&t1);
+    assert!(f1.is_down(SCAN_SPACE), "aligned VoidSling must schedule Space charge");
+    assert!(f1.is_down(SCAN_W), "VoidSling must hold W forward");
+    assert!(
+        !f1.is_down(SCAN_S) && !f1.is_down(SCAN_A) && !f1.is_down(SCAN_D),
+        "VoidSling must never hold S/A/D from stale move_dir; got {:?}",
+        f1.keys_down
+    );
+
+    // Next tick mid-charge: even if MPC briefly emits Sprint sideways, active VoidSling combo
+    // (TAG 8) keeps pure W so Space release launches straight along the crosshair.
+    let mut t2 = base_tick(1050, 2, 0.0, 0.0);
+    t2.in_operator = true;
+    t2.grounded = false;
+    t2.move_dir = [-1.0, 0.0, 0.0];
+    t2.action = Some(TasAction::Sprint { dir: [-1.0, 0.0] });
+    let f2 = arb.step(&t2);
+    assert!(f2.is_down(SCAN_W));
+    assert!(
+        !f2.is_down(SCAN_A) && !f2.is_down(SCAN_S) && !f2.is_down(SCAN_D),
+        "active VoidSling combo must hold pure W; got {:?}",
+        f2.keys_down
+    );
+}
