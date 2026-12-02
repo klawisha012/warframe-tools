@@ -1,4 +1,4 @@
-//! Layer 1: Polyline 3D cost-to-go (`AirField` backed directly by `Local3DPath`)
+//! Layer 1: Polyline 3D cost-to-go (`NavigationCorridor` backed directly by `Local3DPath`)
 //! and open-world [`SkyRayField`].
 
 use std::time::Instant;
@@ -46,13 +46,13 @@ fn segment_travel_time_s(a: [f32; 3], b: [f32; 3], profile: MovementProfile) -> 
     dist / v_nom + climb_extra
 }
 
-/// Polyline 3D cost-to-go & steering field backed directly by [`Local3DPath`].
+/// Polyline 3D cost-to-go & steering corridor backed directly by [`Local3DPath`].
 ///
-/// Eliminates any mismatch between the planned 3D route and MPC steering: `descent_dir`
-/// follows the exact capsule-verified `Local3DPath` polyline and `cost_to_go` measures
-/// remaining travel time along that polyline plus lateral off-corridor penalty.
+/// Eliminates any mismatch between the planned 3D route and MPC steering: `descent_dir_los`
+/// follows the exact capsule-verified `Local3DPath` polyline with LOS-bounded lookahead and
+/// `cost_to_go` measures remaining travel time along that polyline plus lateral off-corridor penalty.
 #[derive(Clone, Debug)]
-pub struct AirField {
+pub struct NavigationCorridor {
     pts: Vec<[f32; 3]>,
     cum_cost_s: Vec<f32>,
     local_goal: [f32; 3],
@@ -61,7 +61,13 @@ pub struct AirField {
     build_us: u64,
 }
 
-impl AirField {
+/// Backward-compatible alias for [`NavigationCorridor`].
+pub type AirField = NavigationCorridor;
+
+impl NavigationCorridor {
+    pub const LOS_LOOKAHEAD_MAX_M: f32 = 6.0;
+    pub const LOS_SWEEP_RADIUS_M: f32 = 0.50;
+
     /// Constructs a polyline guidance field directly from a [`Local3DPath`].
     pub fn from_local_3d(path: &Local3DPath, goal: [f32; 3], profile: MovementProfile) -> Self {
         Self::from_pts(path.pts.clone(), goal, profile, path.compute_us)
@@ -195,49 +201,141 @@ impl AirField {
         rem_along + lat_s + climb_off
     }
 
-    pub fn descent_dir(&self, p: [f32; 3]) -> [f32; 3] {
-        let target = if self.pts.len() >= 2 {
-            let (seg, t, proj, _) = self.project(p);
-            let mut rem = 5.5f32;
-            let mut cur = proj;
-            let mut out = *self.pts.last().unwrap();
-            for i in seg..self.pts.len() - 1 {
-                let next = self.pts[i + 1];
-                let seg_len = d3(cur, next);
-                if seg_len >= rem && seg_len > 1e-4 {
-                    let k = rem / seg_len;
-                    out = [
+    fn lookahead_point(&self, seg: usize, proj: [f32; 3], dist_m: f32) -> [f32; 3] {
+        let mut rem = dist_m;
+        let mut cur = proj;
+        for i in seg..self.pts.len() - 1 {
+            let next = self.pts[i + 1];
+            let seg_len = d3(cur, next);
+            if seg_len >= rem && seg_len > 1e-4 {
+                let k = rem / seg_len;
+                return [
+                    cur[0] + (next[0] - cur[0]) * k,
+                    cur[1] + (next[1] - cur[1]) * k,
+                    cur[2] + (next[2] - cur[2]) * k,
+                ];
+            }
+            rem -= seg_len;
+            cur = next;
+        }
+        *self.pts.last().unwrap()
+    }
+
+    /// Nearest forward corner waypoint (clamped to `LOS_LOOKAHEAD_MAX_M` along its leg) when
+    /// `p` itself is within `LOS_SWEEP_RADIUS_M` of a wall or narrow doorframe.
+    fn fallback_corner_target(&self, seg: usize, proj: [f32; 3]) -> [f32; 3] {
+        let mut cur = proj;
+        for i in seg..self.pts.len() - 1 {
+            let next = self.pts[i + 1];
+            let seg_len = d3(cur, next);
+            if seg_len > 0.25 {
+                if seg_len > Self::LOS_LOOKAHEAD_MAX_M {
+                    let k = Self::LOS_LOOKAHEAD_MAX_M / seg_len;
+                    return [
                         cur[0] + (next[0] - cur[0]) * k,
                         cur[1] + (next[1] - cur[1]) * k,
                         cur[2] + (next[2] - cur[2]) * k,
                     ];
-                    break;
                 }
-                rem -= seg_len;
-                cur = next;
-                if i == seg && t >= 0.999 {
-                    continue;
-                }
+                return next;
             }
-            out
+            cur = next;
+        }
+        *self.pts.last().unwrap()
+    }
+
+    pub fn descent_dir(&self, p: [f32; 3]) -> [f32; 3] {
+        self.descent_dir_los(p, None)
+    }
+
+    pub fn descent_dir_los(&self, p: [f32; 3], geom: Option<&Geometry>) -> [f32; 3] {
+        let (seg_opt, target) = if self.pts.len() >= 2 {
+            let (seg, _t, proj, _) = self.project(p);
+            let target = if let Some(g) = geom {
+                // Sample forward along the polyline up to `LOS_LOOKAHEAD_MAX_M`, including every
+                // polyline vertex (corners) and the clamped lookahead endpoint.
+                let mut cands = [[0.0f32; 3]; 64];
+                let mut n_cands = 0usize;
+                let mut push_cand = |pt: [f32; 3]| {
+                    if n_cands < cands.len() {
+                        cands[n_cands] = pt;
+                        n_cands += 1;
+                    } else {
+                        cands[cands.len() - 1] = pt;
+                    }
+                };
+                const SAMPLE_STEP_M: f32 = 0.5;
+                let mut rem = Self::LOS_LOOKAHEAD_MAX_M;
+                let mut cur = proj;
+                for i in seg..self.pts.len() - 1 {
+                    let next = self.pts[i + 1];
+                    let seg_len = d3(cur, next);
+                    if seg_len <= 1e-4 {
+                        cur = next;
+                        continue;
+                    }
+                    let take = seg_len.min(rem);
+                    let mut s = SAMPLE_STEP_M;
+                    while s + 1e-3 < take {
+                        let k = s / seg_len;
+                        push_cand([
+                            cur[0] + (next[0] - cur[0]) * k,
+                            cur[1] + (next[1] - cur[1]) * k,
+                            cur[2] + (next[2] - cur[2]) * k,
+                        ]);
+                        s += SAMPLE_STEP_M;
+                    }
+                    if take < seg_len {
+                        let k = take / seg_len;
+                        push_cand([
+                            cur[0] + (next[0] - cur[0]) * k,
+                            cur[1] + (next[1] - cur[1]) * k,
+                            cur[2] + (next[2] - cur[2]) * k,
+                        ]);
+                        break;
+                    }
+                    push_cand(next);
+                    rem -= seg_len;
+                    cur = next;
+                    if rem <= 1e-4 {
+                        break;
+                    }
+                }
+
+                // Check furthest-first (1 sweep on clear hallways) for a collision-free corridor.
+                let mut chosen = None;
+                for &cand in cands[..n_cands].iter().rev() {
+                    if d3(p, cand) > 1e-3
+                        && g.corridor_sweep(p, cand, Self::LOS_SWEEP_RADIUS_M).is_none()
+                    {
+                        chosen = Some(cand);
+                        break;
+                    }
+                }
+                chosen.unwrap_or_else(|| self.fallback_corner_target(seg, proj))
+            } else {
+                self.lookahead_point(seg, proj, Self::LOS_LOOKAHEAD_MAX_M)
+            };
+            (Some(seg), target)
         } else {
-            self.local_goal
+            (None, self.local_goal)
         };
         let mut d = [target[0] - p[0], target[1] - p[1], target[2] - p[2]];
         // On near-vertical climb segments (e.g. L-shaped shaft ascent), preserve horizontal heading
         // toward the next horizontal waypoint beyond the climb lip so `dir_xz` never degenerates
         // to `[0, 0]` (which would snap arbitrarily to world `+Z`) or pull backwards at the apex.
-        if d[0].hypot(d[2]) < 0.55 && d[1].abs() > 0.8 && self.pts.len() >= 2 {
-            let (seg, _, _, _) = self.project(p);
-            for next in &self.pts[(seg + 1)..] {
-                let hx = next[0] - p[0];
-                let hz = next[2] - p[2];
-                let hl = hx.hypot(hz);
-                if hl > 0.75 {
-                    let h_scale = (d[1].abs() * 0.45).clamp(0.45, 2.0);
-                    d[0] = (hx / hl) * h_scale;
-                    d[2] = (hz / hl) * h_scale;
-                    break;
+        if d[0].hypot(d[2]) < 0.55 && d[1].abs() > 0.8 {
+            if let Some(seg) = seg_opt {
+                for next in &self.pts[(seg + 1)..] {
+                    let hx = next[0] - p[0];
+                    let hz = next[2] - p[2];
+                    let hl = hx.hypot(hz);
+                    if hl > 0.75 {
+                        let h_scale = (d[1].abs() * 0.45).clamp(0.45, 2.0);
+                        d[0] = (hx / hl) * h_scale;
+                        d[2] = (hz / hl) * h_scale;
+                        break;
+                    }
                 }
             }
         }
@@ -681,10 +779,10 @@ impl SkyRayField {
     }
 }
 
-/// Unified local guidance pairing indoor polyline [`AirField`] with open-landscape [`SkyRayField`].
+/// Unified local guidance pairing indoor polyline [`NavigationCorridor`] with open-landscape [`SkyRayField`].
 #[derive(Clone, Debug)]
 pub enum LandscapeGuidance {
-    Indoor(AirField),
+    Indoor(NavigationCorridor),
     OpenSky(SkyRayField),
 }
 

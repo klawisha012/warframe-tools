@@ -99,7 +99,7 @@ pub fn generate_for_medium(
     is_root: bool,
     out: &mut Vec<TasAction>,
 ) {
-    let desc = air_field.descent_dir(st.pos);
+    let desc = air_field.descent_dir_los(st.pos, world.geom);
     let lg = air_field.local_goal();
     let goal_dir = norm3([lg[0] - st.pos[0], lg[1] - st.pos[1], lg[2] - st.pos[2]]);
     let goal_dir_xz = norm2([lg[0] - st.pos[0], lg[2] - st.pos[2]]);
