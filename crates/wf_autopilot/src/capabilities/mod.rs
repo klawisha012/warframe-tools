@@ -7,7 +7,9 @@
 //! Nullifier bubbles forbid a specialized mode.
 
 use serde::{Deserialize, Serialize};
-use wf_proto::{CapabilitySnapshot, FrameKind, KeybindsConfig, VehicleKind, WorldTopology};
+use wf_proto::{
+    CapabilitySnapshot, FrameKind, KeybindsConfig, LocomotionPolicy, VehicleKind, WorldTopology,
+};
 use wf_spatial::d3;
 
 use crate::abilities::{clear_los_range_m, should_cancel_gauss_rush, AbilityBuildParams};
@@ -258,6 +260,8 @@ pub struct LocomotionPlan {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct CapabilityModel {
     pub params: AbilityBuildParams,
+    #[serde(default)]
+    pub policy: LocomotionPolicy,
     razorwing_active: bool,
     cloud_remaining_s: f32,
     mach_rush_active: bool,
@@ -289,6 +293,7 @@ impl CapabilityModel {
     pub const fn new() -> Self {
         Self {
             params: AbilityBuildParams::default_const(),
+            policy: LocomotionPolicy::default_const(),
             razorwing_active: false,
             cloud_remaining_s: 0.0,
             mach_rush_active: false,
@@ -300,6 +305,15 @@ impl CapabilityModel {
     pub const fn with_params(mut self, params: AbilityBuildParams) -> Self {
         self.params = params;
         self
+    }
+
+    pub const fn with_policy(mut self, policy: LocomotionPolicy) -> Self {
+        self.policy = policy;
+        self
+    }
+
+    pub fn set_policy(&mut self, policy: LocomotionPolicy) {
+        self.policy = policy;
     }
 
     /// Convenience 7-argument selector matching the canonical `(CapabilitySnapshot, WorldTopology, ...)` contract.
@@ -325,19 +339,31 @@ impl CapabilityModel {
         self.evaluate(&q, keybinds, 0.05)
     }
 
-    /// Synchronizes `TasMpcConfig` vehicle/ability flags with the latest [`CapabilitySnapshot`].
+    /// Synchronizes `TasMpcConfig` vehicle/ability flags with the intersection of the live
+    /// [`CapabilitySnapshot`] and [`LocomotionPolicy`].
     pub fn configure_mpc(&self, snapshot: &CapabilitySnapshot, mpc_cfg: &mut TasMpcConfig) {
         mpc_cfg.active_vehicle = snapshot.vehicle;
-        mpc_cfg.archwing_blink_ready =
-            snapshot.vehicle == VehicleKind::Archwing && self.archwing_blink_cd_s <= 0.0;
-        mpc_cfg.allow_operator =
-            !snapshot.nullified && snapshot.operator_available && !snapshot.carrying_item;
-        mpc_cfg.allow_titania = !snapshot.nullified && !snapshot.carrying_item;
-        mpc_cfg.allow_wukong = !snapshot.nullified && !snapshot.carrying_item;
-        mpc_cfg.allow_volt = !snapshot.nullified;
-        mpc_cfg.allow_gauss = !snapshot.nullified;
-        mpc_cfg.allow_nova = !snapshot.nullified;
-        mpc_cfg.allow_zephyr = !snapshot.nullified;
+        mpc_cfg.archwing_blink_ready = snapshot.vehicle == VehicleKind::Archwing
+            && self.policy.allow_archwing
+            && self.archwing_blink_cd_s <= 0.0;
+        mpc_cfg.allow_operator = !snapshot.nullified
+            && snapshot.operator_available
+            && !snapshot.carrying_item
+            && self.policy.allow_operator;
+        mpc_cfg.allow_titania = !snapshot.nullified
+            && !snapshot.carrying_item
+            && self.policy.frame_ability_enabled(FrameKind::Titania);
+        mpc_cfg.allow_wukong = !snapshot.nullified
+            && !snapshot.carrying_item
+            && self.policy.frame_ability_enabled(FrameKind::Wukong);
+        mpc_cfg.allow_volt =
+            !snapshot.nullified && self.policy.frame_ability_enabled(FrameKind::Volt);
+        mpc_cfg.allow_gauss =
+            !snapshot.nullified && self.policy.frame_ability_enabled(FrameKind::Gauss);
+        mpc_cfg.allow_nova =
+            !snapshot.nullified && self.policy.frame_ability_enabled(FrameKind::Nova);
+        mpc_cfg.allow_zephyr =
+            !snapshot.nullified && self.policy.frame_ability_enabled(FrameKind::Zephyr);
     }
 
     /// Evaluates one planner tick (`dt_s`) and synthesizes a complete [`LocomotionPlan`].
@@ -352,19 +378,30 @@ impl CapabilityModel {
         self.archwing_blink_cd_s = (self.archwing_blink_cd_s - dt).max(0.0);
 
         let snap = &query.snapshot;
+        let effective_frame = self.policy.effective_frame(snap.frame);
+        let frame_ability_ok = self.policy.frame_ability_enabled(effective_frame);
         let dir3 = norm3(query.move_dir);
         let dir_xz = norm2([dir3[0], dir3[2]]);
         let yaw = dir_xz[0].atan2(dir_xz[1]);
         let pitch = dir3[1].clamp(-0.999, 0.999).asin();
 
-        // Reset incompatible frame states if Warframe switched or entered a Nullifier bubble.
-        if snap.frame != FrameKind::Titania || snap.nullified {
+        // Reset incompatible frame states if effective Warframe switched, ability disabled, or entered a Nullifier bubble.
+        if effective_frame != FrameKind::Titania
+            || !self.policy.frame_ability_enabled(FrameKind::Titania)
+            || snap.nullified
+        {
             self.razorwing_active = false;
         }
-        if snap.frame != FrameKind::Wukong || snap.nullified {
+        if effective_frame != FrameKind::Wukong
+            || !self.policy.frame_ability_enabled(FrameKind::Wukong)
+            || snap.nullified
+        {
             self.cloud_remaining_s = 0.0;
         }
-        if snap.frame != FrameKind::Gauss || snap.nullified {
+        if effective_frame != FrameKind::Gauss
+            || !self.policy.frame_ability_enabled(FrameKind::Gauss)
+            || snap.nullified
+        {
             self.mach_rush_active = false;
         }
 
@@ -383,7 +420,7 @@ impl CapabilityModel {
         // 1. Active Open-World Vehicles (`Archwing` / `KDrive`).
         match snap.vehicle {
             VehicleKind::Archwing => {
-                if in_vehicle_dismount_zone {
+                if in_vehicle_dismount_zone || !self.policy.allow_archwing {
                     self.archwing_blink_cd_s = 0.0;
                     return Self::vehicle_dismount_plan(dir_xz);
                 }
@@ -417,7 +454,7 @@ impl CapabilityModel {
                 };
             }
             VehicleKind::KDrive => {
-                if in_vehicle_dismount_zone {
+                if in_vehicle_dismount_zone || !self.policy.allow_kdrive {
                     return Self::vehicle_dismount_plan(dir_xz);
                 }
                 let jump = query.small_obstacle_ahead;
@@ -446,7 +483,8 @@ impl CapabilityModel {
                 };
             }
             VehicleKind::Operator => {
-                let must_exit_op = !snap.operator_available
+                let must_exit_op = !self.policy.allow_operator
+                    || !snap.operator_available
                     || snap.carrying_item
                     || snap.operator_energy < Self::OPERATOR_MIN_ENERGY
                     || query.approaching_cave_or_interact
@@ -501,7 +539,7 @@ impl CapabilityModel {
 
         // 2. Titania Razorwing (`[4]`): takes priority over vehicle summons when Titania has energy,
         //    and auto-exits before `[X]` console/capture interact or `carrying_item` ground pickup.
-        if snap.frame == FrameKind::Titania {
+        if effective_frame == FrameKind::Titania && frame_ability_ok {
             let need_ground_exit = snap.carrying_item
                 || query.approaching_cave_or_interact
                 || query.cave_or_interact_dist_m.is_some_and(|d| d <= 6.5);
@@ -586,7 +624,9 @@ impl CapabilityModel {
             && query.cave_or_interact_dist_m.map_or(true, |d| d > dismount_dist)
             && query.ceiling_clearance_m >= 8.0;
         if can_summon_open_world {
-            if snap.archwing_gear_ready && query.dist_to_goal_m >= Self::ARCHWING_SUMMON_MIN_DIST_M {
+            let archwing_ok = self.policy.allow_archwing && snap.archwing_gear_ready;
+            let kdrive_ok = self.policy.allow_kdrive && snap.kdrive_gear_ready;
+            if archwing_ok && query.dist_to_goal_m >= Self::ARCHWING_SUMMON_MIN_DIST_M {
                 let hk = keybinds.archwing_launcher.clone();
                 return LocomotionPlan {
                     family: LocomotionFamily::Archwing,
@@ -607,8 +647,8 @@ impl CapabilityModel {
                     parkour_step: None,
                 };
             }
-            if !snap.archwing_gear_ready
-                && snap.kdrive_gear_ready
+            if !archwing_ok
+                && kdrive_ok
                 && query.dist_to_goal_m >= Self::KDRIVE_SUMMON_MIN_DIST_M
             {
                 let hk = keybinds.kdrive_launcher.clone();
@@ -634,7 +674,11 @@ impl CapabilityModel {
         }
 
         // 4. Frame-specific abilities (`Wukong`, `Volt`, `Gauss`, `Nova`, `Zephyr`) & `Operator VoidSling`.
-        match snap.frame {
+        match if frame_ability_ok {
+            effective_frame
+        } else {
+            FrameKind::Generic
+        } {
             FrameKind::Wukong => {
                 if snap.carrying_item || query.approaching_cave_or_interact {
                     self.cloud_remaining_s = 0.0;
@@ -868,7 +912,8 @@ impl CapabilityModel {
                 self.parkour_fallback(dir_xz, yaw)
             }
             FrameKind::Generic => {
-                if snap.operator_available
+                if self.policy.allow_operator
+                    && snap.operator_available
                     && !snap.carrying_item
                     && !query.approaching_cave_or_interact
                     && snap.operator_energy >= Self::OPERATOR_MIN_ENERGY

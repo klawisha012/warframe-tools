@@ -362,7 +362,7 @@ fn operator_void_sling_beats_parkour_on_vertical_shaft_and_returns_on_low_energy
     );
 
     let phys = TasPhysics::default();
-    let cfg = TasMpcConfig { tau_lag_s: 0.0, ..Default::default() };
+    let cfg = TasMpcConfig { tau_lag_s: 0.0, allow_operator: true, ..Default::default() };
     let st_frame = AgentState::new_grounded(start);
     let plan0 = plan_mpc(&st_frame, MovementProfile::OperatorParkour, &phys, &af_op, &world, None, &cfg);
     assert_eq!(
@@ -445,6 +445,7 @@ fn operator_returns_to_warframe_near_interact_stop() {
     let phys = TasPhysics::default();
     let cfg = TasMpcConfig {
         tau_lag_s: 0.0,
+        allow_operator: true,
         interact_stop: Some(stop),
         ..Default::default()
     };
@@ -771,6 +772,7 @@ fn flat_void_sling_clamps_lintel_and_pit_pitch() {
     use wf_autopilot::TasPlanner;
 
     let mut planner = TasPlanner::new(MovementProfile::OperatorParkour, TasPhysics::default());
+    planner.mpc_cfg.allow_operator = true;
     let world = TasWorldRef::default();
     let mut st = AgentState::new_grounded([0.0, 7.3, 0.0]);
     st.mode = MoveMode::OperatorSling;
@@ -793,6 +795,7 @@ fn phantom_depth_operator_never_causes_slow_ground_sprint() {
     use wf_autopilot::TasPlanner;
 
     let mut planner = TasPlanner::new(MovementProfile::OperatorParkour, TasPhysics::default());
+    planner.mpc_cfg.allow_operator = true;
     let world = TasWorldRef::default();
     let mut st = AgentState::new_grounded([0.0, 0.0, 0.0]);
     // Operator entry is on cooldown at depth 0 (e.g. just finished GroundRoll -> 0.95 s lock),
@@ -837,4 +840,43 @@ fn door_leaves_and_pillars_respect_dynamic_edge_penalties() {
     };
     let pil_pen = dynamic_edge_penalty([0.0, 1.0, 3.5], [0.0, 1.0, 6.5], cap, &[pillar]);
     assert!(pil_pen.is_finite() && pil_pen >= 1.0, "solid pillar must stay strongly avoided yet finite, got {pil_pen}");
+}
+
+#[test]
+fn mpc_default_disables_operator() {
+    assert!(
+        !TasMpcConfig::default_const().allow_operator,
+        "TasMpcConfig::default_const().allow_operator must be false by default"
+    );
+    assert!(!TasMpcConfig::default().allow_operator);
+
+    let tris = floor_quad(-8.0, 8.0, -2.0, 36.0, 0.0);
+    let geom = Geometry::from_tris(tris);
+    let world = TasWorldRef { geom: Some(&geom), ..Default::default() };
+    let start = [0.0, 0.0, 0.0];
+    let goal = [0.0, 0.0, 32.0];
+    let af = AirField::build(
+        start,
+        goal,
+        MovementProfile::OperatorParkour,
+        Some(&geom),
+        &[],
+        &[],
+    );
+    let mut st = AgentState::new_grounded(start);
+    st.sling_energy = 100.0;
+    let plan = plan_mpc(
+        &st,
+        MovementProfile::OperatorParkour,
+        &TasPhysics::default(),
+        &af,
+        &world,
+        None,
+        &TasMpcConfig::default(),
+    );
+    assert!(
+        !matches!(plan.action, TasAction::TransferenceToggle | TasAction::VoidSling { .. }),
+        "default TasMpcConfig must never enter Operator even on OperatorParkour, got {:?}",
+        plan.action
+    );
 }
