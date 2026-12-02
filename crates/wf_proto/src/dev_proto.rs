@@ -3,6 +3,8 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::contracts::{FrameKind, LocomotionPolicy, VehicleKind};
+
 pub const DEFAULT_PORT: u16 = 47291;
 
 /// Параметры паркура, `Camera Arbiter`, стабильности маршрута и баллистики, изменяемые на лету.
@@ -227,6 +229,16 @@ pub struct HudWaypointTelemetry {
     pub source: String,
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct LocomotionStateDto {
+    pub policy: LocomotionPolicy,
+    pub detected_frame: FrameKind,
+    pub effective_frame: FrameKind,
+    pub active_vehicle: VehicleKind,
+    pub active_family: String,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct StateResponse {
     pub attached: bool,
@@ -268,6 +280,8 @@ pub struct StateResponse {
     pub flick_state: String,
     #[serde(default)]
     pub active_replay_id: Option<String>,
+    #[serde(default)]
+    pub locomotion: LocomotionStateDto,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -846,6 +860,7 @@ mod tests {
             min_clearance: 1.5,
             flick_state: String::new(),
             active_replay_id: None,
+            locomotion: LocomotionStateDto::default(),
         };
         let state_val = serde_json::to_value(&state).unwrap();
         assert!(!state_val["walk"].as_object().unwrap().contains_key("avoid_zones"));
@@ -880,6 +895,107 @@ mod tests {
         let tune_map = tune_val.as_object().unwrap();
         assert!(!tune_map.contains_key("avoid_radius"));
         assert!(!tune_map.contains_key("avoid_penalty"));
+    }
+
+    #[test]
+    fn state_response_locomotion_backwards_compat_and_roundtrip() {
+        let mut legacy = serde_json::to_value(StateResponse {
+            attached: true,
+            error: String::new(),
+            pid: 42,
+            focused: true,
+            hidden: false,
+            rect: [0, 0, 1920, 1080],
+            player: [0.0; 3],
+            speed: 0.0,
+            vy: 0.0,
+            grounded: true,
+            cam_forward: None,
+            cam_right: None,
+            radar_on: false,
+            aim_on: false,
+            autofire_on: false,
+            loadout: LoadoutPolicyDto::default(),
+            scenario: ScenarioInfo {
+                mode: "MissionDirector".into(),
+                active: None,
+                switched_from: None,
+                phase: String::new(),
+            },
+            walk: WalkInfo {
+                on: false,
+                sprint: true,
+                parkour: true,
+                action: String::new(),
+                status: String::new(),
+                backtracking: false,
+                deadend_attempts: 0,
+                stuck_ms: 0,
+                bj_clear: 0.0,
+                roll_clear: 0.0,
+                ceil_ok: true,
+                ceil_above: false,
+                wall_ahead_air: false,
+                close_block: false,
+                aligned: false,
+                aiming: false,
+                stop_dist: 0.0,
+                stop_dy: 0.0,
+                keys: [false; 5],
+                bj_reject: String::new(),
+                aim_reject: String::new(),
+                sector_id: String::new(),
+                goal_angle_deg: 0.0,
+                leg_idx: 0,
+                arc_ok: false,
+                cam_vel: 0.0,
+                cam_accel: 0.0,
+            },
+            route: RouteSummary::default(),
+            counters: WalkCounters::default(),
+            counts: WorldCounts::default(),
+            trace_recording: false,
+            trace_events: 0,
+            hud_waypoint: None,
+            mpc_ms: 0.0,
+            eval_branches: 0,
+            topology: "Indoor".into(),
+            min_clearance: 0.0,
+            flick_state: String::new(),
+            active_replay_id: None,
+            locomotion: LocomotionStateDto {
+                policy: LocomotionPolicy {
+                    allow_operator: true,
+                    allow_archwing: false,
+                    allow_kdrive: true,
+                    frame_source: crate::contracts::FrameSourceMode::Manual(FrameKind::Wukong),
+                    frames: crate::contracts::FrameAbilityToggles {
+                        volt: false,
+                        ..crate::contracts::FrameAbilityToggles::default()
+                    },
+                },
+                detected_frame: FrameKind::Titania,
+                effective_frame: FrameKind::Wukong,
+                active_vehicle: VehicleKind::Archwing,
+                active_family: "WukongCloud".into(),
+            },
+        })
+        .unwrap();
+
+        let roundtrip: StateResponse = serde_json::from_value(legacy.clone()).unwrap();
+        assert_eq!(roundtrip.locomotion.detected_frame, FrameKind::Titania);
+        assert_eq!(roundtrip.locomotion.effective_frame, FrameKind::Wukong);
+        assert_eq!(roundtrip.locomotion.active_vehicle, VehicleKind::Archwing);
+        assert_eq!(roundtrip.locomotion.active_family, "WukongCloud");
+        assert!(roundtrip.locomotion.policy.allow_operator);
+        assert!(!roundtrip.locomotion.policy.allow_archwing);
+        assert!(!roundtrip.locomotion.policy.frames.volt);
+
+        // Old StateResponse payloads without `locomotion` must deserialize cleanly.
+        legacy.as_object_mut().unwrap().remove("locomotion");
+        let decoded_legacy: StateResponse = serde_json::from_value(legacy).unwrap();
+        assert_eq!(decoded_legacy.locomotion, LocomotionStateDto::default());
+        assert!(!decoded_legacy.locomotion.policy.allow_operator);
     }
 }
 
