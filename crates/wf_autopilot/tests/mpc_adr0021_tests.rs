@@ -1,0 +1,317 @@
+use wf_autopilot::{
+    plan_mpc, AgentState, AirField, MoveMode, MovementProfile, TasAction, TasMpcConfig,
+    TasPhysics, TasWorldRef,
+};
+use wf_spatial::landscape::LandscapeGeometryBuilder;
+use wf_spatial::physx::{DynamicObstacle, DynamicObstacleKind};
+
+#[test]
+fn mpc_default_config_uses_adr0021_short_horizon_and_beam_width() {
+    let const_cfg = TasMpcConfig::default_const();
+    assert_eq!(const_cfg.depth, 2, "ADR-0021 mandates short-horizon depth = 2");
+    assert_eq!(const_cfg.beam_width, 8, "ADR-0021 mandates beam_width = 8");
+
+    let def_cfg = TasMpcConfig::default();
+    assert_eq!(def_cfg.depth, 2);
+    assert_eq!(def_cfg.beam_width, 8);
+}
+
+#[test]
+fn plan_mpc_strictly_prefers_collision_free_branch_over_faster_wall_hit() {
+    // Switchback corridor separated by a thin solid wall at x in [2.1, 2.3].
+    // Moving +X hits the wall at x ~ 1.7 and projects onto the return leg (x = 3.2),
+    // yielding a raw score ~13 s (< clean +Z branch ~20 s even with +12 wall penalty).
+    // ADR-0021 requires strictly preferring wall_hits == 0 whenever any clean branch exists.
+    let mut b = LandscapeGeometryBuilder::new();
+    b.add_static_box([-6.0, -0.5, -6.0], [10.0, 0.0, 160.0]);
+    b.add_static_box([2.1, 0.0, -6.0], [2.3, 4.0, 148.0]);
+    let geom = b.build();
+
+    let world = TasWorldRef {
+        geom: Some(&geom),
+        dynamics: &[],
+        pits: &[],
+    };
+    let af = AirField::from_pts(
+        vec![
+            [0.0, 0.0, 0.0],
+            [0.0, 0.0, 150.0],
+            [3.2, 0.0, 150.0],
+            [3.2, 0.0, 0.0],
+        ],
+        [3.2, 0.0, 0.0],
+        MovementProfile::UniversalParkour,
+        0,
+    );
+    let mut st = AgentState::new_grounded([0.0, 0.0, 0.0]);
+    st.grounded_ticks = 2;
+    let phys = TasPhysics::default();
+    let cfg = TasMpcConfig {
+        tau_lag_s: 0.0,
+        ..TasMpcConfig::default_const()
+    };
+
+    let plan = plan_mpc(
+        &st,
+        MovementProfile::UniversalParkour,
+        &phys,
+        &af,
+        &world,
+        None,
+        &cfg,
+    );
+
+    assert!(
+        plan.candidates.first().is_some_and(|c| c.feasible),
+        "chosen candidate must be collision-free (wall_hits == 0), got action={:?} candidates={:?}",
+        plan.action,
+        plan.candidates
+    );
+    assert!(
+        plan.candidates.iter().all(|c| c.feasible),
+        "all wall_hits > 0 branches must be pruned when clean branches exist, got {:?}",
+        plan.candidates
+    );
+    let end = *plan.trajectory.last().expect("trajectory must be non-empty");
+    assert!(
+        end[2] > 1.0 && end[0] < 1.5,
+        "collision-free branch must advance along +Z leg without slamming +X wall, end={end:?}, action={:?}",
+        plan.action
+    );
+}
+
+#[test]
+fn plan_mpc_removes_wedged_in_contact_escape_fallback() {
+    // Tight 1.0 m x 1.0 m enclosure so every candidate collides at low speed.
+    let mut b = LandscapeGeometryBuilder::new();
+    b.add_static_box([-2.0, -0.5, -2.0], [2.0, 0.0, 2.0]);
+    b.add_static_box([0.45, 0.0, -2.0], [1.0, 4.0, 2.0]);
+    b.add_static_box([-1.0, 0.0, -2.0], [-0.45, 4.0, 2.0]);
+    b.add_static_box([-2.0, 0.0, 0.45], [2.0, 4.0, 1.0]);
+    b.add_static_box([-2.0, 0.0, -1.0], [2.0, 4.0, -0.45]);
+    let geom = b.build();
+
+    let world = TasWorldRef {
+        geom: Some(&geom),
+        dynamics: &[],
+        pits: &[],
+    };
+    let af = AirField::from_pts(
+        vec![[0.0, 0.0, 0.0], [0.0, 0.0, 10.0]],
+        [0.0, 0.0, 10.0],
+        MovementProfile::UniversalParkour,
+        0,
+    );
+    let st = AgentState::new_grounded([0.0, 0.0, 0.0]);
+    let phys = TasPhysics::default();
+    let cfg = TasMpcConfig {
+        tau_lag_s: 0.0,
+        ..TasMpcConfig::default_const()
+    };
+
+    let plan = plan_mpc(
+        &st,
+        MovementProfile::UniversalParkour,
+        &phys,
+        &af,
+        &world,
+        None,
+        &cfg,
+    );
+
+    assert!(
+        !plan
+            .candidates
+            .iter()
+            .any(|c| c.reject_reason == "escape_fallback"),
+        "8-ray wedged_in_contact fallback must be removed, got candidates={:?}",
+        plan.candidates
+    );
+    assert!(
+        !matches!(plan.action, TasAction::MeleeSlam { .. }),
+        "unexpected action {:?}",
+        plan.action
+    );
+}
+
+#[test]
+fn plan_mpc_selects_sprint_before_closed_door_leaf_within_3m() {
+    let mut b = LandscapeGeometryBuilder::new();
+    b.add_static_box([-8.0, -0.5, -2.0], [8.0, 0.0, 36.0]);
+    let geom = b.build();
+
+    let af = AirField::from_pts(
+        vec![[0.0, 0.0, 0.0], [0.0, 0.0, 30.0]],
+        [0.0, 0.0, 30.0],
+        MovementProfile::UniversalParkour,
+        0,
+    );
+    let mut st = AgentState::new_grounded([0.0, 0.0, 0.0]);
+    st.grounded_ticks = 2;
+    let phys = TasPhysics::default();
+    let cfg = TasMpcConfig {
+        tau_lag_s: 0.0,
+        ..TasMpcConfig::default_const()
+    };
+
+    // Baseline: closed DoorLeaf > 3.0 m away (4.2 m) does not block high-speed impulses.
+    let far_door = DynamicObstacle {
+        lo: [-2.0, 0.0, 4.2],
+        hi: [2.0, 2.6, 4.5],
+        kind: DynamicObstacleKind::DoorLeaf,
+        pose: None,
+        shape: None,
+    };
+    let world_far = TasWorldRef {
+        geom: Some(&geom),
+        dynamics: &[far_door],
+        pits: &[],
+    };
+    let far_plan = plan_mpc(
+        &st,
+        MovementProfile::UniversalParkour,
+        &phys,
+        &af,
+        &world_far,
+        None,
+        &cfg,
+    );
+    assert!(
+        matches!(
+            far_plan.action,
+            TasAction::BulletJump { .. } | TasAction::GroundRoll { .. } | TasAction::Slide { .. }
+        ),
+        "door > 3.0 m away must allow high-speed impulse, got {:?}",
+        far_plan.action
+    );
+
+    // Closed DoorLeaf < 3.0 m ahead (height 2.6 >= 1.2) -> filter BJ/Roll/Slide, select Sprint.
+    let close_door = DynamicObstacle {
+        lo: [-2.0, 0.0, 2.2],
+        hi: [2.0, 2.6, 2.5],
+        kind: DynamicObstacleKind::DoorLeaf,
+        pose: None,
+        shape: None,
+    };
+    let world_close = TasWorldRef {
+        geom: Some(&geom),
+        dynamics: &[close_door],
+        pits: &[],
+    };
+    let close_plan = plan_mpc(
+        &st,
+        MovementProfile::UniversalParkour,
+        &phys,
+        &af,
+        &world_close,
+        None,
+        &cfg,
+    );
+    assert!(
+        matches!(close_plan.action, TasAction::Sprint { .. }),
+        "closed DoorLeaf < 3.0 m ahead must select Sprint, got {:?} (candidates={:?})",
+        close_plan.action,
+        close_plan.candidates
+    );
+    assert!(
+        !close_plan.candidates.iter().any(|c| matches!(
+            c.name.as_str(),
+            "BulletJump" | "GroundRoll" | "AirRoll" | "GlideRoll" | "Slide"
+        )),
+        "high-speed impulse maneuvers must be filtered out before closed door, got {:?}",
+        close_plan.candidates
+    );
+
+    // Short DoorLeaf (hi.y - lo.y < 1.2) is not a closed full-height door -> impulses allowed.
+    let short_door = DynamicObstacle {
+        lo: [-2.0, 0.0, 2.2],
+        hi: [2.0, 0.8, 2.5],
+        kind: DynamicObstacleKind::DoorLeaf,
+        pose: None,
+        shape: None,
+    };
+    let world_short = TasWorldRef {
+        geom: Some(&geom),
+        dynamics: &[short_door],
+        pits: &[],
+    };
+    let short_plan = plan_mpc(
+        &st,
+        MovementProfile::UniversalParkour,
+        &phys,
+        &af,
+        &world_short,
+        None,
+        &cfg,
+    );
+    assert!(
+        matches!(
+            short_plan.action,
+            TasAction::BulletJump { .. } | TasAction::GroundRoll { .. } | TasAction::Slide { .. }
+        ),
+        "DoorLeaf with height < 1.2 m must not suppress impulses, got {:?}",
+        short_plan.action
+    );
+}
+
+#[test]
+fn plan_mpc_filters_air_rolls_before_closed_door_leaf_within_3m() {
+    let mut b = LandscapeGeometryBuilder::new();
+    b.add_static_box([-8.0, -0.5, -2.0], [8.0, 0.0, 36.0]);
+    let geom = b.build();
+
+    let af = AirField::from_pts(
+        vec![[0.0, 0.0, 0.0], [0.0, 0.0, 30.0]],
+        [0.0, 0.0, 30.0],
+        MovementProfile::UniversalParkour,
+        0,
+    );
+    let close_door = DynamicObstacle {
+        lo: [-2.0, 0.0, 2.0],
+        hi: [2.0, 2.6, 2.3],
+        kind: DynamicObstacleKind::DoorLeaf,
+        pose: None,
+        shape: None,
+    };
+    let world = TasWorldRef {
+        geom: Some(&geom),
+        dynamics: &[close_door],
+        pits: &[],
+    };
+    let st = AgentState {
+        pos: [0.0, 0.6, 0.0],
+        vel: [0.0, 0.5, 6.0],
+        mode: MoveMode::ParkourAir,
+        grounded: false,
+        air_roll_ok: true,
+        air_jumps: 1,
+        ..AgentState::default()
+    };
+    let phys = TasPhysics::default();
+    let cfg = TasMpcConfig {
+        tau_lag_s: 0.0,
+        ..TasMpcConfig::default_const()
+    };
+
+    let plan = plan_mpc(
+        &st,
+        MovementProfile::UniversalParkour,
+        &phys,
+        &af,
+        &world,
+        None,
+        &cfg,
+    );
+    assert!(
+        !matches!(
+            plan.action,
+            TasAction::BulletJump { .. }
+                | TasAction::GroundRoll { .. }
+                | TasAction::AirRoll { .. }
+                | TasAction::GlideRoll { .. }
+                | TasAction::Slide { .. }
+        ),
+        "airborne closed DoorLeaf < 3.0 m guard must filter AirRoll/GlideRoll, got {:?}",
+        plan.action
+    );
+}
