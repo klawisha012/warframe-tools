@@ -5350,13 +5350,13 @@
       "updated": 1,
       "link": null,
       "locked": false,
-      "text": "Navigation Corridor (LOS lookahead) /\nSkyRay + collision-free MPC (d=2, b=8)",
+      "text": "Navigation Corridor (LOS lookahead) /\nSkyRay + Tapered MPC (d=2..3, 8->5) + LUT",
       "fontSize": 13,
       "fontFamily": 1,
       "textAlign": "center",
       "verticalAlign": "top",
       "containerId": null,
-      "originalText": "Navigation Corridor (LOS lookahead) /\nSkyRay + collision-free MPC (d=2, b=8)",
+      "originalText": "Navigation Corridor (LOS lookahead) /\nSkyRay + Tapered MPC (d=2..3, 8->5) + LUT",
       "lineHeight": 1.25
     },
     {
@@ -13611,13 +13611,13 @@
       "updated": 1,
       "link": null,
       "locked": false,
-      "text": "1. Пространственное ядро\nwf_spatial (ADR-0018/0021)",
+      "text": "1. Пространственное ядро\nwf_spatial (ADR-0018/0021/0023)",
       "fontSize": 14,
       "fontFamily": 1,
       "textAlign": "left",
       "verticalAlign": "top",
       "containerId": null,
-      "originalText": "1. Пространственное ядро\nwf_spatial (ADR-0018/0021)",
+      "originalText": "1. Пространственное ядро\nwf_spatial (ADR-0018/0021/0023)",
       "lineHeight": 1.25
     },
     {
