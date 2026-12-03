@@ -15,6 +15,7 @@ pub use wf_replay::{replay, scene};
 
 pub mod runtime;
 pub mod tas;
+pub mod ui;
 pub mod ui_vision;
 
 pub mod walk {
