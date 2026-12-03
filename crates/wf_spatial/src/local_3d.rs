@@ -167,7 +167,6 @@ struct NodeInfo {
 /// Minimum horizontal wall distance (`<= max_dist`) at torso height (`y + 1.05 m`) via 8-way
 /// horizontal raycasts so low ceilings (`<= 2.25 m`) and floors never mask lateral wall distance.
 #[inline]
-#[inline]
 fn lateral_wall_clearance(geom: &Geometry, p: [f32; 3], max_dist: f32) -> f32 {
     const RAYS: [[f32; 2]; 4] = [[1.0, 0.0], [-1.0, 0.0], [0.0, 1.0], [0.0, -1.0]];
     let o = [p[0], p[1] + 1.05, p[2]];
