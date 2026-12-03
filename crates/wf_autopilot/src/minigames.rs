@@ -5,6 +5,7 @@
 
 use std::f32::consts::{PI, TAU};
 
+use serde::{Deserialize, Serialize};
 use wf_proto::{CursorMode, HackFaction, HackMode, KeybindsConfig, UiModalState};
 
 /// Maximum wait time (`s`) after emitting `[Y]` cipher before falling back to `MinigameSolver`.
@@ -827,5 +828,436 @@ impl HackController {
                 using_manual_solver: true,
             },
         }
+    }
+}
+
+// ── ConsoleSolverWorker & ConsoleHackingWorker (ADR-0022) ────────────────────────────────────────
+
+/// Local POD mirror of `wf_proto::workers::WorkerId` (collapses during Integration Wiring).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum WorkerId {
+    Parkour,
+    Operator,
+    Titania,
+    Wukong,
+    Archwing,
+    KDrive,
+    Sharkwing,
+    Volt,
+    Gauss,
+    Nova,
+    Zephyr,
+    ConsoleCipher,
+    ConsoleGrineer,
+    ConsoleCorpus,
+    ConsoleNarmer,
+    ModalStarChart,
+    ModalVariantPicker,
+    ModalEndlessVote,
+    ModalHubBounty,
+    ModalCinematicSkip,
+    ModalRevive,
+    WorldBarrier,
+}
+
+/// Unified console modal observation passed to [`ConsoleSolverWorker`] and [`ConsoleHackingWorker`].
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ModalObservation {
+    pub modal: UiModalState,
+    pub mode: HackMode,
+    pub cipher_hotkey: String,
+    pub minigame: MinigameObservation,
+    /// Explicit solver-failure or lease-timeout signal triggering `Auto -> Cipher` fallback.
+    pub solver_failed: bool,
+}
+
+/// Deterministic console-hacking worker contract (ADR-0022).
+pub trait ConsoleSolverWorker: Send + Sync {
+    fn id(&self) -> WorkerId;
+    fn step(&mut self, obs: &ModalObservation, now_s: f64) -> HackOutput;
+}
+
+/// Default manual-solver timeout (`s`) before `ConsoleHackingWorker` triggers `Auto -> Cipher` fallback.
+pub const CONSOLE_SOLVER_TIMEOUT_S: f64 = 12.0;
+
+#[inline]
+fn idle_active_output(using_manual_solver: bool, cursor_mode: CursorMode) -> HackOutput {
+    HackOutput {
+        active: true,
+        key_tap: None,
+        scan_code: None,
+        cursor_mode,
+        clear_barrier_wait: false,
+        using_manual_solver,
+    }
+}
+
+#[inline]
+fn resolved_cipher_hotkey(obs: &ModalObservation) -> &str {
+    let trimmed = obs.cipher_hotkey.trim();
+    if trimmed.is_empty() {
+        "Y"
+    } else {
+        trimmed
+    }
+}
+
+/// Emits the configured cipher hotkey (`[Y]` by default) once per console session.
+#[derive(Clone, Debug, Default)]
+pub struct CipherSolverWorker {
+    started_s: Option<f64>,
+    cipher_sent: bool,
+    cancel_sent: bool,
+}
+
+impl CipherSolverWorker {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn reset(&mut self) {
+        *self = Self::default();
+    }
+
+    pub fn elapsed_s(&self, now_s: f64) -> f64 {
+        self.started_s.map_or(0.0, |t0| (now_s - t0).max(0.0))
+    }
+}
+
+impl ConsoleSolverWorker for CipherSolverWorker {
+    fn id(&self) -> WorkerId {
+        WorkerId::ConsoleCipher
+    }
+
+    fn step(&mut self, obs: &ModalObservation, now_s: f64) -> HackOutput {
+        let UiModalState::ConsoleHack {
+            faction,
+            ciphers_blocked,
+        } = obs.modal
+        else {
+            let was_active = self.started_s.is_some();
+            self.reset();
+            return HackOutput::inactive(was_active);
+        };
+
+        let t0 = *self.started_s.get_or_insert(now_s);
+        let effectively_blocked = ciphers_blocked || faction == HackFaction::Narmer;
+        let timed_out = (now_s - t0) > f64::from(CIPHER_FALLBACK_TIMEOUT_S);
+
+        if effectively_blocked || (obs.mode == HackMode::CipherOnly && timed_out) {
+            if !self.cancel_sent {
+                self.cancel_sent = true;
+                return HackOutput::key("Esc", false);
+            }
+            return idle_active_output(false, CursorMode::Relative3DCamera);
+        }
+
+        if !self.cipher_sent {
+            self.cipher_sent = true;
+            return HackOutput::key(resolved_cipher_hotkey(obs), false);
+        }
+        idle_active_output(false, CursorMode::Relative3DCamera)
+    }
+}
+
+/// Deterministic Grineer/Orokin rotor timing worker wrapping [`solve_grineer_step`].
+#[derive(Clone, Debug, Default)]
+pub struct GrineerSolverWorker {
+    cooldown_until_s: f64,
+    last_toggled_mask: u16,
+}
+
+impl GrineerSolverWorker {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn reset(&mut self) {
+        *self = Self::default();
+    }
+}
+
+impl ConsoleSolverWorker for GrineerSolverWorker {
+    fn id(&self) -> WorkerId {
+        WorkerId::ConsoleGrineer
+    }
+
+    fn step(&mut self, obs: &ModalObservation, now_s: f64) -> HackOutput {
+        let MinigameObservation::Grineer(ref g_obs) = obs.minigame else {
+            return idle_active_output(true, CursorMode::Relative3DCamera);
+        };
+        let toggled_mask = g_obs
+            .pins
+            .iter()
+            .take(16)
+            .enumerate()
+            .fold(0u16, |acc, (i, p)| acc | (u16::from(p.toggled) << i));
+        if toggled_mask != self.last_toggled_mask {
+            self.cooldown_until_s = 0.0;
+            self.last_toggled_mask = toggled_mask;
+        }
+        if now_s < self.cooldown_until_s {
+            return idle_active_output(true, CursorMode::Relative3DCamera);
+        }
+        if solve_grineer_step(g_obs).press_space {
+            self.cooldown_until_s = now_s + 0.075;
+            return HackOutput::key("Space", true);
+        }
+        idle_active_output(true, CursorMode::Relative3DCamera)
+    }
+}
+
+/// Deterministic Corpus 7-hex DFS worker wrapping [`solve_corpus_step`].
+#[derive(Clone, Debug, Default)]
+pub struct CorpusSolverWorker {
+    cooldown_until_s: f64,
+    last_masks: [u8; 7],
+    last_cursor_hover: Option<[f32; 2]>,
+    last_unsolvable: bool,
+}
+
+impl CorpusSolverWorker {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn reset(&mut self) {
+        *self = Self::default();
+    }
+
+    pub fn last_unsolvable(&self) -> bool {
+        self.last_unsolvable
+    }
+}
+
+impl ConsoleSolverWorker for CorpusSolverWorker {
+    fn id(&self) -> WorkerId {
+        WorkerId::ConsoleCorpus
+    }
+
+    fn step(&mut self, obs: &ModalObservation, now_s: f64) -> HackOutput {
+        let MinigameObservation::Corpus { masks, centers } = obs.minigame else {
+            self.last_unsolvable = false;
+            return idle_active_output(true, CursorMode::Relative3DCamera);
+        };
+        if masks != self.last_masks {
+            self.cooldown_until_s = 0.0;
+            self.last_masks = masks;
+        }
+        if now_s < self.cooldown_until_s {
+            let cursor_mode = match self.last_cursor_hover {
+                Some([norm_x, norm_y]) => CursorMode::AbsoluteUiCursor {
+                    norm_x,
+                    norm_y,
+                    click_left: false,
+                    click_right: false,
+                },
+                None => CursorMode::Relative3DCamera,
+            };
+            return idle_active_output(true, cursor_mode);
+        }
+        if let Some(cmd) = solve_corpus_step(&masks, &centers) {
+            self.last_unsolvable = false;
+            if let CursorMode::AbsoluteUiCursor { norm_x, norm_y, .. } = cmd {
+                self.last_cursor_hover = Some([norm_x, norm_y]);
+            }
+            self.cooldown_until_s = now_s + 0.055;
+            return idle_active_output(true, cmd);
+        }
+        self.last_unsolvable = !is_corpus_solved(&masks);
+        idle_active_output(true, CursorMode::Relative3DCamera)
+    }
+}
+
+/// Deterministic Narmer mirror-cursor worker wrapping [`solve_narmer_step`].
+#[derive(Clone, Debug, Default)]
+pub struct NarmerSolverWorker {
+    cooldown_until_s: f64,
+    last_connected_mask: u16,
+}
+
+impl NarmerSolverWorker {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn reset(&mut self) {
+        *self = Self::default();
+    }
+}
+
+impl ConsoleSolverWorker for NarmerSolverWorker {
+    fn id(&self) -> WorkerId {
+        WorkerId::ConsoleNarmer
+    }
+
+    fn step(&mut self, obs: &ModalObservation, now_s: f64) -> HackOutput {
+        let MinigameObservation::Narmer(ref n_obs) = obs.minigame else {
+            return idle_active_output(true, CursorMode::Relative3DCamera);
+        };
+        let conn_mask = n_obs
+            .nodes
+            .iter()
+            .take(16)
+            .enumerate()
+            .fold(0u16, |acc, (i, n)| acc | (u16::from(n.connected) << i));
+        if conn_mask != self.last_connected_mask {
+            self.cooldown_until_s = 0.0;
+            self.last_connected_mask = conn_mask;
+        }
+        let mut cursor_mode = solve_narmer_step(n_obs).unwrap_or(CursorMode::Relative3DCamera);
+        if now_s < self.cooldown_until_s {
+            if let CursorMode::AbsoluteUiCursor { click_left, .. } = &mut cursor_mode {
+                *click_left = false;
+            }
+        } else if matches!(
+            cursor_mode,
+            CursorMode::AbsoluteUiCursor {
+                click_left: true,
+                ..
+            }
+        ) {
+            self.cooldown_until_s = now_s + 0.060;
+        }
+        idle_active_output(true, cursor_mode)
+    }
+}
+
+/// Faction-routing console dispatcher with `Auto -> Cipher` fallback on solver failure or timeout.
+#[derive(Clone, Debug)]
+pub struct ConsoleHackingWorker {
+    cipher: CipherSolverWorker,
+    grineer: GrineerSolverWorker,
+    corpus: CorpusSolverWorker,
+    narmer: NarmerSolverWorker,
+    in_console_hack: bool,
+    hack_started_s: Option<f64>,
+    active_worker: Option<WorkerId>,
+    cipher_fallback_to_manual: bool,
+    solver_fallback_to_cipher: bool,
+    cancel_sent: bool,
+    solver_timeout_s: f64,
+}
+
+impl Default for ConsoleHackingWorker {
+    fn default() -> Self {
+        Self {
+            cipher: CipherSolverWorker::new(),
+            grineer: GrineerSolverWorker::new(),
+            corpus: CorpusSolverWorker::new(),
+            narmer: NarmerSolverWorker::new(),
+            in_console_hack: false,
+            hack_started_s: None,
+            active_worker: None,
+            cipher_fallback_to_manual: false,
+            solver_fallback_to_cipher: false,
+            cancel_sent: false,
+            solver_timeout_s: CONSOLE_SOLVER_TIMEOUT_S,
+        }
+    }
+}
+
+impl ConsoleHackingWorker {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn reset(&mut self) {
+        let timeout = self.solver_timeout_s;
+        *self = Self::default();
+        self.solver_timeout_s = timeout;
+    }
+
+    pub fn active_worker(&self) -> Option<WorkerId> {
+        self.active_worker
+    }
+
+    pub fn step(&mut self, obs: &ModalObservation, now_s: f64) -> HackOutput {
+        let UiModalState::ConsoleHack {
+            faction,
+            ciphers_blocked,
+        } = obs.modal
+        else {
+            let just_exited = self.in_console_hack;
+            if just_exited {
+                self.reset();
+            }
+            return HackOutput::inactive(just_exited);
+        };
+
+        self.in_console_hack = true;
+        let t0 = *self.hack_started_s.get_or_insert(now_s);
+        let effectively_blocked = ciphers_blocked || faction == HackFaction::Narmer;
+        let solver_timed_out = (now_s - t0) >= self.solver_timeout_s;
+
+        if obs.mode == HackMode::CipherOnly {
+            self.active_worker = Some(self.cipher.id());
+            return self.cipher.step(obs, now_s);
+        }
+
+        // Solver failure or lease timeout: fall back `Auto -> Cipher` when allowed, else bail with `Esc`.
+        if obs.solver_failed || solver_timed_out || self.solver_fallback_to_cipher {
+            if !effectively_blocked {
+                if !self.solver_fallback_to_cipher {
+                    self.solver_fallback_to_cipher = true;
+                    self.cipher.reset();
+                }
+                self.active_worker = Some(self.cipher.id());
+                return self.cipher.step(obs, now_s);
+            }
+            if !self.cancel_sent {
+                self.cancel_sent = true;
+                return HackOutput::key("Esc", false);
+            }
+            return idle_active_output(false, CursorMode::Relative3DCamera);
+        }
+
+        // `AutoCipherWithFallback`: try Cipher first when allowed, then fall back to faction manual solver.
+        if obs.mode == HackMode::AutoCipherWithFallback && !self.cipher_fallback_to_manual {
+            if effectively_blocked {
+                self.cipher_fallback_to_manual = true;
+            } else {
+                self.active_worker = Some(self.cipher.id());
+                let out = self.cipher.step(obs, now_s);
+                if self.cipher.elapsed_s(now_s) <= f64::from(CIPHER_FALLBACK_TIMEOUT_S) {
+                    return out;
+                }
+                self.cipher_fallback_to_manual = true;
+            }
+        }
+
+        // Dispatch to faction manual solver.
+        let out = match faction {
+            HackFaction::Grineer => {
+                self.active_worker = Some(self.grineer.id());
+                self.grineer.step(obs, now_s)
+            }
+            HackFaction::Corpus => {
+                self.active_worker = Some(self.corpus.id());
+                let res = self.corpus.step(obs, now_s);
+                if self.corpus.last_unsolvable() && !effectively_blocked {
+                    self.solver_fallback_to_cipher = true;
+                    self.cipher.reset();
+                    self.active_worker = Some(self.cipher.id());
+                    return self.cipher.step(obs, now_s);
+                }
+                res
+            }
+            HackFaction::Narmer => {
+                self.active_worker = Some(self.narmer.id());
+                self.narmer.step(obs, now_s)
+            }
+            HackFaction::Unknown => {
+                if !effectively_blocked {
+                    self.solver_fallback_to_cipher = true;
+                    self.cipher.reset();
+                    self.active_worker = Some(self.cipher.id());
+                    return self.cipher.step(obs, now_s);
+                }
+                self.active_worker = None;
+                idle_active_output(true, CursorMode::Relative3DCamera)
+            }
+        };
+        out
     }
 }
