@@ -697,4 +697,28 @@ fn nearby_elevator_door_control_console_triggers_interact_with_cooldown() {
     let d_elev = dir.evaluate(&elev_hud_wp, &cfg);
     assert_eq!(d_elev.directive.atom, TaskAtomKind::EmergencyUnblock);
     assert_eq!(d_elev.interact_gate, InteractGate::ConsoleOrElevator);
+
+    // Repro of live stall `tas_1796286029451` (235 s stuck outside closed Void elevator door):
+    // HUD Waypoint sits inside the elevator shaft `(70.9, 3.7, 11.55)` while the outer call
+    // `ReplicatedHitSwitch` (`door_control`) sits outside the closed door `(65.0, 2.1, 9.2)`
+    // (`6.55 m` from `hud_waypoint`, `<= 1.5 m` from the player, directly ahead toward the shaft).
+    let outer_elev_call = DirectorObservation {
+        level_id: 103,
+        now_s: 65.0,
+        player_pos: [64.04, 2.10, 8.89],
+        extraction_unlocked: true,
+        hud_waypoint: Some([70.90, 3.70, 11.55]),
+        entities: vec![
+            ent("ReplicatedHitSwitch", [65.0, 2.10, 9.20], &["door_control"]),
+            ent("ExitMarkerInfo", [200.0, -5.0, 11.55], &["exit_pad", "objectives"]),
+        ],
+        ..DirectorObservation::default()
+    };
+    let d_outer = dir.evaluate(&outer_elev_call, &cfg);
+    assert_eq!(
+        d_outer.directive.atom,
+        TaskAtomKind::EmergencyUnblock,
+        "outer elevator call switch 6.55 m from shaft hud_waypoint must trigger EmergencyUnblock"
+    );
+    assert_eq!(d_outer.interact_gate, InteractGate::ConsoleOrElevator);
 }

@@ -1141,6 +1141,15 @@ fn is_nearby_console_control(world: &DirectorObservation, e: &SensedEntity) -> b
             if d3(wp, e.pos) <= 5.5 {
                 return true;
             }
+            // Outer elevator call switch outside a closed shaft door (repro `tas_1796286029451`):
+            // `hud_waypoint` sits inside the elevator shaft (`<= 10.5 m` from the switch and
+            // `<= 14 m` from the player on the same elevator floor), while side-corridor laser
+            // traps / alarm panels sit far from `hud_waypoint` (`> 10.5 m`).
+            let player_to_wp_xz = (world.player_pos[0] - wp[0]).hypot(world.player_pos[2] - wp[2]);
+            let wp_dy = (wp[1] - world.player_pos[1]).abs();
+            if d3(wp, e.pos) <= 10.5 && dxz <= 10.0 && player_to_wp_xz <= 14.0 && wp_dy <= 4.5 {
+                return true;
+            }
         }
     }
     false
