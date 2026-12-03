@@ -1092,6 +1092,7 @@ fn collect_combat_candidates(
     interact_gate: InteractGate,
 ) -> Vec<CombatCandidate> {
     let suppress_combat = atom == wf_proto::TaskAtomKind::Extract
+        || atom == wf_proto::TaskAtomKind::InteractObjective
         || interact_gate == InteractGate::CaptureTarget;
     let is_exterminate = flags.objective_exterminate;
     let is_capture_chase =
@@ -3390,6 +3391,40 @@ mod tests {
         assert_eq!(cands.len(), 1, "only CaptureTarget must remain, got {cands:?}");
         assert_eq!(cands[0].kind, TargetKind::CaptureTarget);
         assert_eq!(cands[0].vel, [2.0, 0.0, 0.0]);
+    }
+
+    #[test]
+    fn downed_capture_target_during_interact_objective_suppresses_combat() {
+        let mk = |kind: &str, pos: [f32; 3], cats: &[&str]| Object {
+            pos,
+            head: Some([pos[0], pos[1] + 1.5, pos[2]]),
+            kind: kind.to_owned(),
+            hierarchy: vec![kind.to_owned()],
+            categories: cats.iter().map(|s| (*s).to_owned()).collect(),
+            rarity: wf_mem::Rarity::Common,
+            projected: None,
+            distance: 5.8,
+            service: false,
+        };
+        let objs = vec![
+            mk("CaptureTargetObjectiveNoKillMarker", [67.1, -0.3, -121.7], &["objectives"]),
+            mk("CorpusCaptureTargetAvatar", [66.9, -0.4, -121.8], &["enemies"]),
+            mk("OrokinVentGrate", [65.0, -2.0, -122.0], &[]),
+        ];
+        // Even when > 2.3 m away (`InteractGate::None`), InteractObjective must never shoot an
+        // already-downed CaptureTarget (repro `tas_1796320384431`).
+        let cands = collect_combat_candidates(
+            &objs,
+            [0.0; 3],
+            wf_proto::TaskAtomKind::InteractObjective,
+            &TypedMissionFlags {
+                suppress_side_combat: true,
+                ..TypedMissionFlags::default()
+            },
+            InteractGate::None,
+        );
+        assert_eq!(cands.len(), 1, "only DestructibleGrate may be targeted during InteractObjective");
+        assert_eq!(cands[0].kind, TargetKind::DestructibleGrate);
     }
 
     #[test]
