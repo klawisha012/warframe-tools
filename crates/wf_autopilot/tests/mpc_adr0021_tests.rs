@@ -611,3 +611,61 @@ fn plan_mpc_reports_depth0_live_clearance_not_depth1_horizon_clearance() {
         tight_plan.min_clearance
     );
 }
+
+#[test]
+fn vertical_climb_to_upper_balcony_prefers_bullet_jump_even_with_ground_door_leaf() {
+    // Repro `tas_1796320798629` (`sec_2_-3`): player on lower floor (`y=0.0`), exit balcony at
+    // `y=4.2` (`dy=+4.2 m`) with a ground-level `DoorLeaf` `< 3 m` ahead. Climbing vertically
+    // must NOT be choked into flat `Sprint` by `filter_closed_door_cands` or `lower_score`.
+    let mut b = LandscapeGeometryBuilder::new();
+    b.add_static_box([-10.0, -0.5, -4.0], [10.0, 0.0, 14.0]); // lower floor
+    b.add_static_box([-10.0, 3.7, 6.0], [10.0, 4.2, 18.0]); // upper balcony at y=4.2
+    let geom = b.build();
+
+    let corridor = NavigationCorridor::from_pts(
+        vec![[0.0, 0.0, 0.0], [0.0, 4.2, 5.5], [0.0, 4.2, 14.0]],
+        [0.0, 4.2, 14.0],
+        MovementProfile::UniversalParkour,
+        0,
+    );
+    let ground_door = DynamicObstacle {
+        lo: [-2.0, 0.0, 2.2],
+        hi: [2.0, 2.6, 2.5],
+        kind: DynamicObstacleKind::DoorLeaf,
+        pose: None,
+        shape: None,
+    };
+    let world = TasWorldRef {
+        geom: Some(&geom),
+        dynamics: &[ground_door],
+        pits: &[],
+    };
+    let st = AgentState {
+        pos: [0.0, 0.0, 0.0],
+        vel: [0.0, 0.0, 2.0],
+        mode: MoveMode::ParkourGround,
+        grounded: true,
+        air_roll_ok: true,
+        air_jumps: 1,
+        ..AgentState::default()
+    };
+    let phys = TasPhysics::default();
+    let cfg = TasMpcConfig {
+        tau_lag_s: 0.0,
+        ..Default::default()
+    };
+    let plan = plan_mpc(
+        &st,
+        MovementProfile::UniversalParkour,
+        &phys,
+        &corridor,
+        &world,
+        None,
+        &cfg,
+    );
+    assert!(
+        matches!(plan.action, TasAction::BulletJump { pitch, .. } if pitch > 0.25),
+        "climbing +4.2 m to upper balcony must pick upward BulletJump, got {:?}",
+        plan.action
+    );
+}

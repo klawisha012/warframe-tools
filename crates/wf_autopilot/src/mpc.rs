@@ -313,13 +313,19 @@ fn closed_door_ahead(
 }
 
 /// Suppresses high-speed impulse maneuvers (`BulletJump`/`Roll`/`Slide`) when a closed `DoorLeaf`
-/// sits `< 3.0 m` ahead along the corridor, keeping grounded `Sprint` available to trigger opening.
+/// sits `< 3.0 m` ahead along the corridor on the same floor or walkable ramp, keeping grounded
+/// `Sprint` available to trigger opening. Skips suppression on steep vertical climbs (`d.y > 0.55`,
+/// `> 33°`) toward an upper balcony so ground-level doors never choke upward `BulletJump`.
 fn filter_closed_door_cands(
     st: &AgentState,
     corridor: &NavigationCorridor,
     world: &TasWorldRef<'_>,
     cands: &mut Vec<TasAction>,
 ) {
+    let d_cor = corridor.descent_dir_los(st.pos, world.geom);
+    if d_cor[1] > 0.55 {
+        return;
+    }
     if closed_door_ahead(st.pos, corridor, world) {
         cands.retain(|act| {
             !matches!(
@@ -641,6 +647,12 @@ pub fn plan_mpc(
         } else {
             res.energy_used
         };
+        let climb_dy = local_goal[1] - root_state.pos[1];
+        let climb_credit = if climb_dy > 2.2 && res.state.pos[1] > root_state.pos[1] + 0.6 {
+            ((res.state.pos[1] - root_state.pos[1]).min(climb_dy) * 0.09).clamp(0.0, 0.35)
+        } else {
+            0.0
+        };
         let score = act_dt
             + v_end
             + eff_w_clear * clear_pen
@@ -653,6 +665,7 @@ pub fn plan_mpc(
             + gauss_turn_pen
             + (wall_hits as f32) * 12.0
             - buff_credit
+            - climb_credit
             - hyst;
         let mut actions = [act; 4];
         actions[0] = act;

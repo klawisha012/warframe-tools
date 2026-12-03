@@ -1198,6 +1198,40 @@ fn build_scene_dump(
     })
 }
 
+fn apply_guard_action_policy(
+    action: TasAction,
+    move_dir: [f32; 3],
+    guard_release_all: bool,
+    guard_sprint_only: bool,
+    in_operator: bool,
+    allow_operator: bool,
+) -> Option<TasAction> {
+    if guard_release_all
+        || (matches!(action, TasAction::TransferenceToggle) && !in_operator && !allow_operator)
+    {
+        return None;
+    }
+    if guard_sprint_only
+        && matches!(
+            action,
+            TasAction::BulletJump { .. }
+                | TasAction::GroundRoll { .. }
+                | TasAction::AirRoll { .. }
+                | TasAction::GlideRoll { .. }
+                | TasAction::Slide { .. }
+        )
+    {
+        let len = move_dir[0].hypot(move_dir[2]);
+        let dir = if len > 1e-4 {
+            [move_dir[0] / len, move_dir[2] / len]
+        } else {
+            [0.0, 1.0]
+        };
+        return Some(TasAction::Sprint { dir });
+    }
+    Some(action)
+}
+
 fn update_action_counters(c: &mut WalkCounters, prev: Option<u8>, act: TasAction) {
     let k = act.kind_id();
     if prev == Some(k) {
@@ -2675,15 +2709,20 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
             let mut guard_release_all = false;
             let mut guard_suppress_abilities = false;
             let mut guard_clear_hold = false;
+            let mut guard_sprint_only = false;
             match &guard_verdict {
                 GuardVerdict::Allow => {}
-                GuardVerdict::Constrain { allow_abilities, .. } => {
+                GuardVerdict::Constrain { allow_abilities, sprint_only, .. } => {
                     if !allow_abilities {
                         guard_suppress_abilities = true;
+                    }
+                    if *sprint_only {
+                        guard_sprint_only = true;
                     }
                 }
                 GuardVerdict::Deny { .. } => {
                     guard_suppress_abilities = true;
+                    guard_sprint_only = true;
                 }
                 GuardVerdict::Override { action, .. } => match action {
                     GuardOverrideAction::ReleaseAll => {
@@ -2769,15 +2808,14 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
                 .map(|mut l| l.current_owner())
                 .unwrap_or(InputLeaseOwner::None);
 
-            let directive_action = if guard_release_all
-                || (matches!(plan.action, TasAction::TransferenceToggle)
-                    && !snap.in_operator
-                    && !cfg.locomotion.allow_operator)
-            {
-                None
-            } else {
-                Some(plan.action)
-            };
+            let directive_action = apply_guard_action_policy(
+                plan.action,
+                move_dir,
+                guard_release_all,
+                guard_sprint_only,
+                snap.in_operator,
+                cfg.locomotion.allow_operator,
+            );
 
             let one_shot_scan = if guard_release_all || guard_suppress_abilities {
                 None
@@ -3425,6 +3463,26 @@ mod tests {
         );
         assert_eq!(cands.len(), 1, "only DestructibleGrate may be targeted during InteractObjective");
         assert_eq!(cands[0].kind, TargetKind::DestructibleGrate);
+    }
+
+    #[test]
+    fn guard_deny_or_sprint_only_downgrades_ballistic_impulse_to_sprint() {
+        let bj = TasAction::BulletJump { yaw: 0.0, pitch: 0.72 };
+        let downgraded = apply_guard_action_policy(bj, [0.6, 0.0, 0.8], false, true, false, false);
+        assert!(
+            matches!(downgraded, Some(TasAction::Sprint { dir }) if (dir[0] - 0.6).abs() < 1e-3 && (dir[1] - 0.8).abs() < 1e-3),
+            "GuardVerdict::Deny / sprint_only must downgrade BulletJump to Sprint, got {downgraded:?}"
+        );
+        // Normal Allow keeps BulletJump untouched.
+        assert_eq!(
+            apply_guard_action_policy(bj, [0.6, 0.0, 0.8], false, false, false, false),
+            Some(bj)
+        );
+        // ReleaseAll always returns None.
+        assert_eq!(
+            apply_guard_action_policy(bj, [0.6, 0.0, 0.8], true, true, false, false),
+            None
+        );
     }
 
     #[test]
