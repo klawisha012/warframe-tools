@@ -2,10 +2,12 @@
 
 use wf_autopilot::director::{
     bounty_tier_slot_norm, CarryItemKind, CursorMode, DirectorConfig, DirectorObservation,
-    HackFaction, HackMode, MissionDirector, ModalAction, SensedEntity, TaskAtomKind, UiModalState,
-    WorldTopology, BOUNTY_CONFIRM_NORM, VOTE_BATTLE_NORM, VOTE_EXTRACT_NORM,
+    HackFaction, HackMode, MissionDirector, ModalAction, SensedEntity, TaskAtomKind,
+    TypedMissionFlags, UiModalState, WorldBarrierWorker, WorldTopology, BOUNTY_CONFIRM_NORM,
+    VOTE_BATTLE_NORM, VOTE_EXTRACT_NORM,
 };
 use wf_autopilot::{InteractGate, MovementProfile, TasPhysics, TasPlanner, TasWorldRef, AgentState};
+use wf_spatial::telemetry::InteractiveBarrierKind;
 
 fn ent(kind: &str, pos: [f32; 3], cats: &[&str]) -> SensedEntity {
     SensedEntity::with_tags(kind, pos, &[kind], cats)
@@ -781,4 +783,188 @@ fn blocking_orokin_pressure_plate_routes_walk_over_and_cools_down_while_ignoring
     let mut past_gate = before_gate.clone();
     past_gate.player_pos = [81.2, -2.85, 88.0];
     assert_eq!(fresh_dir.evaluate(&past_gate, &cfg).directive.atom, TaskAtomKind::Extract);
+}
+
+#[test]
+fn typed_mission_flags_cover_exterminate_hold_zone_and_all_four_interactive_barriers() {
+    let mut dir = MissionDirector::new();
+    let cfg = DirectorConfig::default();
+
+    // 1. ConsoleX barrier (lockdown console)
+    let obs_console = DirectorObservation {
+        level_id: 301,
+        extraction_unlocked: true,
+        entities: vec![
+            ent("PanicButtonMarkerInfo", [10.0, 0.0, 0.0], &["lockdown"]),
+            ent("ExitMarkerInfo", [120.0, 0.0, 0.0], &["exit_pad"]),
+        ],
+        ..DirectorObservation::default()
+    };
+    let d_console = dir.evaluate(&obs_console, &cfg);
+    assert!(d_console.flags.suppress_side_combat);
+    assert!(!d_console.flags.objective_exterminate);
+    assert!(!d_console.flags.hold_zone_exempt_stuck);
+    let b_console = d_console.flags.active_barrier.expect("ConsoleX barrier");
+    assert_eq!(b_console.kind, InteractiveBarrierKind::ConsoleX);
+    assert_eq!(b_console.pos, [10.0, 0.0, 0.0]);
+
+    // 2. PressurePlate barrier
+    let obs_plate = DirectorObservation {
+        level_id: 302,
+        player_pos: [0.0, 0.0, 0.0],
+        extraction_unlocked: true,
+        hud_waypoint: Some([50.0, 0.0, 0.0]),
+        entities: vec![
+            ent("FloorTriggerSpawner", [4.0, 0.0, 0.0], &["floor_switch"]),
+            ent("DynamicNavmeshBridge", [9.0, 0.0, 0.0], &["navmesh_bridge"]),
+            ent("ExitMarkerInfo", [50.0, 0.0, 0.0], &["exit_pad"]),
+        ],
+        ..DirectorObservation::default()
+    };
+    let d_plate = dir.evaluate(&obs_plate, &cfg);
+    let b_plate = d_plate.flags.active_barrier.expect("PressurePlate barrier");
+    assert_eq!(b_plate.kind, InteractiveBarrierKind::PressurePlate);
+    assert_eq!(b_plate.pos, [4.0, 0.0, 0.0]);
+
+    // 3. DestructibleGrate barrier (reported in TypedMissionFlags while Extract stays active)
+    let obs_grate = DirectorObservation {
+        level_id: 303,
+        player_pos: [0.0, 0.0, 0.0],
+        extraction_unlocked: true,
+        entities: vec![
+            ent("VentGrate", [3.5, 0.5, 0.0], &["destructible_grate"]),
+            ent("ExitMarkerInfo", [90.0, 0.0, 0.0], &["exit_pad"]),
+        ],
+        ..DirectorObservation::default()
+    };
+    let d_grate = dir.evaluate(&obs_grate, &cfg);
+    assert_eq!(d_grate.directive.atom, TaskAtomKind::Extract);
+    let b_grate = d_grate.flags.active_barrier.expect("DestructibleGrate barrier");
+    assert_eq!(b_grate.kind, InteractiveBarrierKind::DestructibleGrate);
+    assert_eq!(b_grate.pos, [3.5, 0.5, 0.0]);
+
+    // 4. ForceHazard barrier (updraft / wind tunnel)
+    let obs_hazard = DirectorObservation {
+        level_id: 304,
+        player_pos: [0.0, 0.0, 0.0],
+        extraction_unlocked: true,
+        entities: vec![
+            ent("VoidAirStream", [5.0, 1.0, 0.0], &["force_hazard"]),
+            ent("ExitMarkerInfo", [90.0, 0.0, 0.0], &["exit_pad"]),
+        ],
+        ..DirectorObservation::default()
+    };
+    let d_hazard = dir.evaluate(&obs_hazard, &cfg);
+    assert_eq!(d_hazard.directive.atom, TaskAtomKind::Extract);
+    let b_hazard = d_hazard.flags.active_barrier.expect("ForceHazard barrier");
+    assert_eq!(b_hazard.kind, InteractiveBarrierKind::ForceHazard);
+    assert_eq!(b_hazard.pos, [5.0, 1.0, 0.0]);
+
+    // 5. Exterminate sets `objective_exterminate = true`, while Capture Chase sets it `false`.
+    let obs_ext = DirectorObservation {
+        level_id: 305,
+        entities: vec![
+            ent("EnemyZoneMarkerInfo", [60.0, 0.0, 0.0], &["objectives"]),
+            ent("RifleLancerAvatar", [18.0, 0.0, 0.0], &["enemies"]),
+        ],
+        ..DirectorObservation::default()
+    };
+    let d_ext = dir.evaluate(&obs_ext, &cfg);
+    assert_eq!(
+        d_ext.flags,
+        TypedMissionFlags {
+            suppress_side_combat: false,
+            objective_exterminate: true,
+            hold_zone_exempt_stuck: false,
+            active_barrier: None,
+        }
+    );
+
+    let obs_cap = DirectorObservation {
+        level_id: 306,
+        entities: vec![ent("CaptureTargetObjectiveMarker", [25.0, 0.0, 0.0], &["objectives"])],
+        ..DirectorObservation::default()
+    };
+    let d_cap = dir.evaluate(&obs_cap, &cfg);
+    assert!(d_cap.flags.suppress_side_combat);
+    assert!(!d_cap.flags.objective_exterminate);
+
+    // 6. HoldOrClearZone sets `hold_zone_exempt_stuck = true`.
+    let obs_hold = DirectorObservation {
+        level_id: 307,
+        entities: vec![ent("DefenseCryopod", [5.0, 0.0, 0.0], &["defense_pod"])],
+        ..DirectorObservation::default()
+    };
+    let d_hold = dir.evaluate(&obs_hold, &cfg);
+    assert!(d_hold.flags.hold_zone_exempt_stuck);
+    assert!(!d_hold.flags.objective_exterminate);
+}
+
+#[test]
+fn world_barrier_worker_tracks_cooldowns_force_hazards_and_respawn_pits() {
+    let mut worker = WorldBarrierWorker::new();
+
+    // 1. Updraft ForceHazard within 12 m is reported; > 12 m is ignored.
+    let mut obs = DirectorObservation {
+        now_s: 1.0,
+        player_pos: [0.0, 0.0, 0.0],
+        entities: vec![ent("UpdraftVent", [8.0, 2.0, 0.0], &["updraft"])],
+        ..DirectorObservation::default()
+    };
+    let ev = worker.evaluate(&obs);
+    assert!(ev.blocking.is_none());
+    assert_eq!(ev.active_barrier.map(|b| b.kind), Some(InteractiveBarrierKind::ForceHazard));
+
+    obs.entities[0].pos = [25.0, 0.0, 0.0];
+    assert!(worker.evaluate(&obs).active_barrier.is_none());
+
+    // 2. RespawnPit detection: teleport >= 9 m backward & +2.5 m upward records deduplicated pit.
+    let goal = [100.0, 0.0, 0.0];
+    let fell_pos = [30.0, -8.0, 5.0];
+    let respawned_pos = [20.0, 0.0, 5.0]; // moved back from goal (+10 m dist) and +8 m upward
+    assert!(worker.track_respawn_pit(
+        Some(fell_pos),
+        respawned_pos,
+        goal,
+        None,
+        false,
+        false,
+    ));
+    assert_eq!(worker.session_pits().len(), 1);
+    assert!(worker.session_pits()[0].contains(fell_pos));
+
+    // Duplicate pit within 3.5 m XZ is deduplicated.
+    assert!(worker.track_respawn_pit(
+        Some([31.0, -7.5, 5.5]),
+        respawned_pos,
+        goal,
+        None,
+        false,
+        false,
+    ));
+    assert_eq!(worker.session_pits().len(), 1);
+
+    // Operator transference or normal upward jump toward goal must NOT record a pit.
+    assert!(!worker.track_respawn_pit(
+        Some(fell_pos),
+        respawned_pos,
+        goal,
+        None,
+        true,
+        false,
+    ));
+    assert!(!worker.track_respawn_pit(
+        Some([20.0, 0.0, 0.0]),
+        [35.0, 4.0, 0.0],
+        goal,
+        None,
+        false,
+        false,
+    ));
+
+    // Resetting mission cooldowns preserves in-session RespawnPit memory; clear_session_pits clears it.
+    worker.reset_cooldowns();
+    assert_eq!(worker.session_pits().len(), 1);
+    worker.clear_session_pits();
+    assert!(worker.session_pits().is_empty());
 }

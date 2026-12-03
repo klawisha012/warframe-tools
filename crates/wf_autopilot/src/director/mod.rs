@@ -1,11 +1,18 @@
 //! Universal 8-atom `MissionDirector`, endless rotation rules & Hub NPC Bounty FSM (Ticket #67).
 
+pub mod barriers;
+pub mod entity_predicates;
+
 use serde::{Deserialize, Serialize};
 use wf_spatial::d3;
+use wf_spatial::telemetry::InteractiveBarrier;
 
+pub use barriers::{BarrierAction, BarrierEvaluation, WorldBarrierWorker};
 pub use wf_proto::{
     CursorMode, HackFaction, HackMode, TaskAtomKind, TaskDirective, UiModalState, WorldTopology,
 };
+
+use entity_predicates::*;
 
 use crate::{InteractGate, TasPlanner};
 
@@ -112,18 +119,18 @@ impl SensedEntity {
     }
 
     #[inline]
-    fn has_cat(&self, cat: &str) -> bool {
+    pub(crate) fn has_cat(&self, cat: &str) -> bool {
         self.categories.iter().any(|c| c.eq_ignore_ascii_case(cat))
     }
 
     #[inline]
-    fn has_type(&self, needle: &str) -> bool {
+    pub(crate) fn has_type(&self, needle: &str) -> bool {
         self.kind.eq_ignore_ascii_case(needle)
             || self.hierarchy.iter().any(|h| h.eq_ignore_ascii_case(needle))
     }
 
     #[inline]
-    fn contains_ci(&self, sub: &str) -> bool {
+    pub(crate) fn contains_ci(&self, sub: &str) -> bool {
         let needle = sub.to_ascii_lowercase();
         self.kind.to_ascii_lowercase().contains(&needle)
             || self
@@ -204,6 +211,28 @@ impl Default for DirectorObservation {
     }
 }
 
+/// Typed mission-state flags replacing string matching on `phase_label` (ADR-0022).
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize)]
+pub struct TypedMissionFlags {
+    pub suppress_side_combat: bool,
+    pub objective_exterminate: bool,
+    pub hold_zone_exempt_stuck: bool,
+    pub active_barrier: Option<InteractiveBarrier>,
+}
+
+impl PartialEq for TypedMissionFlags {
+    fn eq(&self, other: &Self) -> bool {
+        self.suppress_side_combat == other.suppress_side_combat
+            && self.objective_exterminate == other.objective_exterminate
+            && self.hold_zone_exempt_stuck == other.hold_zone_exempt_stuck
+            && match (self.active_barrier, other.active_barrier) {
+                (Some(a), Some(b)) => a.pos == b.pos && a.kind == b.kind,
+                (None, None) => true,
+                _ => false,
+            }
+    }
+}
+
 /// Full per-tick decision emitted by [`MissionDirector`].
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct DirectorDecision {
@@ -217,6 +246,9 @@ pub struct DirectorDecision {
     pub reset_local_stop_gates: bool,
     /// Invariant across mid-mission shifts: in-session `RespawnPit` entries are preserved.
     pub preserve_session_pits: bool,
+    /// Typed mission flags replacing string matching on `directive.phase_label`.
+    #[serde(default)]
+    pub flags: TypedMissionFlags,
 }
 
 /// Deterministic 8-Atom Universal Mission Director (`P0..P7`).
@@ -237,9 +269,7 @@ pub struct MissionDirector {
     bounty_board_selected_tier: Option<u8>,
     last_bounty_stage: u8,
     bounty_finished_cycle: bool,
-    elevator_press_started: Option<([f32; 3], f64)>,
-    elevator_cooldowns: Vec<([f32; 3], f64)>,
-    plate_cooldowns: Vec<([f32; 3], f64)>,
+    barriers: WorldBarrierWorker,
 }
 
 impl MissionDirector {
@@ -262,9 +292,15 @@ impl MissionDirector {
         self.bounty_board_selected_tier = None;
         self.last_bounty_stage = 0;
         self.bounty_finished_cycle = false;
-        self.elevator_press_started = None;
-        self.elevator_cooldowns.clear();
-        self.plate_cooldowns.clear();
+        self.barriers.reset_cooldowns();
+    }
+
+    pub fn barriers(&self) -> &WorldBarrierWorker {
+        &self.barriers
+    }
+
+    pub fn barriers_mut(&mut self) -> &mut WorldBarrierWorker {
+        &mut self.barriers
     }
 
     pub fn objective_shifts(&self) -> u64 {
@@ -368,10 +404,16 @@ impl MissionDirector {
 
         let endless_quota_met = world.completed_rotations >= target_rotations;
 
+        let barrier_eval = if matches!(world.ui_modal, UiModalState::None) {
+            self.barriers.evaluate(world)
+        } else {
+            BarrierEvaluation::default()
+        };
+
         // ── P0..P7 Priority Cascade ──────────────────────────────────────────────────────────────
         let raw = self
             .eval_p0_ui_modal(world, cfg, target_rotations, configured_tier)
-            .or_else(|| self.eval_p1_emergency_unblock(world))
+            .or_else(|| Self::eval_p1_from_barrier(barrier_eval.blocking, world.completed_rotations))
             .or_else(|| self.eval_p2_carry_to_socket(world, endless_quota_met))
             .or_else(|| self.eval_p3_interact_objective(world))
             .or_else(|| self.eval_p4_chase_kill(world, has_exterminate_zone))
@@ -387,6 +429,7 @@ impl MissionDirector {
             configured_tier,
             level_changed,
             mid_mission_shift,
+            barrier_eval.active_barrier,
         )
     }
 
@@ -433,6 +476,7 @@ impl MissionDirector {
                     phase_label: label,
                     completed_rotations: done,
                     suppress_side_combat: true,
+                    objective_exterminate: false,
                     cursor_mode: CursorMode::AbsoluteUiCursor {
                         norm_x: coords[0],
                         norm_y: coords[1],
@@ -477,6 +521,7 @@ impl MissionDirector {
                     phase_label: label,
                     completed_rotations: world.completed_rotations,
                     suppress_side_combat: true,
+                    objective_exterminate: false,
                     cursor_mode: CursorMode::AbsoluteUiCursor {
                         norm_x: coords[0],
                         norm_y: coords[1],
@@ -527,6 +572,7 @@ impl MissionDirector {
                     phase_label: label,
                     completed_rotations: world.completed_rotations,
                     suppress_side_combat: true,
+                    objective_exterminate: false,
                     cursor_mode: CursorMode::AbsoluteUiCursor {
                         norm_x: coords[0],
                         norm_y: coords[1],
@@ -542,105 +588,25 @@ impl MissionDirector {
         }
     }
 
-    fn eval_p1_emergency_unblock(&mut self, world: &DirectorObservation) -> Option<RawAtom> {
-        self.elevator_cooldowns.retain(|&(_, until)| until > world.now_s);
-        self.plate_cooldowns.retain(|&(_, until)| until > world.now_s);
-        if let Some(lockdown) = nearest(world, is_lockdown_console) {
-            return Some(interact_atom(
-                TaskAtomKind::EmergencyUnblock,
-                lockdown.pos,
-                2.4,
-                "Блокировка: взлом тревоги [X]",
-                world.completed_rotations,
-                true,
-                InteractGate::ConsoleOrElevator,
-            ));
-        }
-        let elev = nearest(world, |e| {
-            let explicit = is_elevator_panel(e);
-            let nearby_ctrl = is_nearby_console_control(world, e);
-            (explicit || nearby_ctrl)
-                && !self
-                    .elevator_cooldowns
-                    .iter()
-                    .any(|&(p, until)| {
-                        until > world.now_s && (p[0] - e.pos[0]).hypot(p[2] - e.pos[2]) <= 3.5
-                    })
-        });
-        if let Some(elev) = elev {
-            // Once the player reaches a `door_control` / elevator panel and holds `[X]` for >= 0.7 s,
-            // put that elevator shaft (XZ <= 3.5 m, ignoring vertical cabin travel) on a 12 s cooldown
-            // so the bot rides the elevator cleanly and exits at the top instead of re-pressing it.
-            let near_press = (world.player_pos[0] - elev.pos[0]).hypot(world.player_pos[2] - elev.pos[2]) <= 2.4
-                && (world.player_pos[1] - elev.pos[1]).abs() <= 2.2;
-            if near_press {
-                match self.elevator_press_started {
-                    Some((p, t0)) if (p[0] - elev.pos[0]).hypot(p[2] - elev.pos[2]) <= 3.5 => {
-                        if world.now_s - t0 >= 0.7 {
-                            self.elevator_cooldowns.push((elev.pos, world.now_s + 12.0));
-                            self.elevator_press_started = None;
-                            return None;
-                        }
-                    }
-                    _ => {
-                        self.elevator_press_started = Some((elev.pos, world.now_s));
-                    }
-                }
-            } else {
-                self.elevator_press_started = None;
-            }
-            return Some(interact_atom(
-                TaskAtomKind::EmergencyUnblock,
-                elev.pos,
-                2.4,
-                "Лифт / консоль: кнопка [X]",
-                world.completed_rotations,
-                true,
-                InteractGate::ConsoleOrElevator,
-            ));
-        }
-        self.elevator_press_started = None;
-        if let Some(fdoor) = nearest(world, is_friendship_door) {
-            return Some(interact_atom(
-                TaskAtomKind::EmergencyUnblock,
-                fdoor.pos,
-                2.4,
-                "Парная дверь: консоль [X]",
-                world.completed_rotations,
-                true,
-                InteractGate::ConsoleOrElevator,
-            ));
-        }
-        // Pass-through floor pressure plates (`FloorTriggerSpawner` / `FloorSquareTriggerSpawner`)
-        // paired with a forward `DynamicNavmeshBridge` gate: walk over the plate (no `[X]` press),
-        // then put it on a 20 s cooldown so the bot sprints straight through the opening gate.
-        if let Some(plate) = nearest(world, |e| {
-            is_blocking_pressure_plate(world, e)
-                && !self.plate_cooldowns.iter().any(|&(p, until)| {
-                    until > world.now_s && (p[0] - e.pos[0]).hypot(p[2] - e.pos[2]) <= 3.0
-                })
-        }) {
-            let dxz = (world.player_pos[0] - plate.pos[0]).hypot(world.player_pos[2] - plate.pos[2]);
-            let dy = (world.player_pos[1] - plate.pos[1]).abs();
-            if dxz <= 1.35 && dy <= 1.8 {
-                self.plate_cooldowns.push((plate.pos, world.now_s + 20.0));
-                return None;
-            }
-            return Some(RawAtom {
-                atom: TaskAtomKind::EmergencyUnblock,
-                goal_pos: Some(plate.pos),
-                interact_radius_m: None,
-                phase_label: "Нажимная плита: открыть проход".to_owned(),
-                completed_rotations: world.completed_rotations,
-                suppress_side_combat: true,
-                cursor_mode: CursorMode::Relative3DCamera,
-                interact_gate: InteractGate::None,
-                interact_stop: None,
-                combat_stop: None,
-                modal_action: ModalAction::None,
-            });
-        }
-        None
+    fn eval_p1_from_barrier(
+        blocking: Option<BarrierAction>,
+        completed_rotations: u32,
+    ) -> Option<RawAtom> {
+        let action = blocking?;
+        Some(RawAtom {
+            atom: TaskAtomKind::EmergencyUnblock,
+            goal_pos: Some(action.pos),
+            interact_radius_m: action.interact_radius_m,
+            phase_label: action.phase_label.to_owned(),
+            completed_rotations,
+            suppress_side_combat: true,
+            objective_exterminate: false,
+            cursor_mode: CursorMode::Relative3DCamera,
+            interact_gate: action.interact_gate,
+            interact_stop: action.interact_stop,
+            combat_stop: None,
+            modal_action: ModalAction::None,
+        })
     }
 
     fn eval_p2_carry_to_socket(
@@ -796,20 +762,24 @@ impl MissionDirector {
             has_exterminate_zone || (self.exterminate_latched && !self.extraction_latched);
         if kill_phase_active {
             if let Some(enemy) = nearest(world, is_live_enemy) {
-                return Some(chase_atom(
+                let mut atom = chase_atom(
                     enemy.pos,
                     "Зачистка: ближайший враг",
                     world.completed_rotations,
                     false,
-                ));
+                );
+                atom.objective_exterminate = true;
+                return Some(atom);
             }
             if let Some(zone) = nearest(world, is_exterminate_zone_or_attack) {
-                return Some(chase_atom(
+                let mut atom = chase_atom(
                     zone.pos,
                     "Зачистка: маркер зоны врагов",
                     world.completed_rotations,
                     false,
-                ));
+                );
+                atom.objective_exterminate = true;
+                return Some(atom);
             }
         }
 
@@ -890,6 +860,7 @@ impl MissionDirector {
                         phase_label: "Хаб: переход в шлюз открытого мира".to_owned(),
                         completed_rotations: world.completed_rotations,
                         suppress_side_combat: true,
+                        objective_exterminate: false,
                         cursor_mode: CursorMode::Relative3DCamera,
                         interact_gate: InteractGate::None,
                         interact_stop: None,
@@ -922,6 +893,7 @@ impl MissionDirector {
                 phase_label: format!("Заказ: поиск этапа {stg}/{stages_total}"),
                 completed_rotations: world.completed_rotations,
                 suppress_side_combat: false,
+                objective_exterminate: false,
                 cursor_mode: CursorMode::Relative3DCamera,
                 interact_gate: InteractGate::None,
                 interact_stop: None,
@@ -954,6 +926,7 @@ impl MissionDirector {
                     phase_label: "Открытый мир: возврат в шлюз хаба за заказом".to_owned(),
                     completed_rotations: world.completed_rotations,
                     suppress_side_combat: false,
+                    objective_exterminate: false,
                     cursor_mode: CursorMode::Relative3DCamera,
                     interact_gate: InteractGate::None,
                     interact_stop: None,
@@ -979,6 +952,7 @@ impl MissionDirector {
             },
             completed_rotations: world.completed_rotations,
             suppress_side_combat: true,
+            objective_exterminate: false,
             cursor_mode: CursorMode::Relative3DCamera,
             interact_gate: InteractGate::None,
             interact_stop: None,
@@ -997,6 +971,7 @@ impl MissionDirector {
         configured_tier: u8,
         level_changed: bool,
         mid_mission_shift: bool,
+        active_barrier: Option<InteractiveBarrier>,
     ) -> DirectorDecision {
         let atom_changed = self.last_atom.is_some_and(|prev| prev != raw.atom);
         let gate_changed = self.last_atom.is_some() && self.last_interact_gate != raw.interact_gate;
@@ -1014,6 +989,13 @@ impl MissionDirector {
         self.last_atom = Some(raw.atom);
         self.last_interact_gate = raw.interact_gate;
         self.last_interact_stop = raw.interact_stop;
+
+        let flags = TypedMissionFlags {
+            suppress_side_combat: raw.suppress_side_combat,
+            objective_exterminate: raw.objective_exterminate,
+            hold_zone_exempt_stuck: raw.atom == TaskAtomKind::HoldOrClearZone,
+            active_barrier,
+        };
 
         DirectorDecision {
             directive: TaskDirective {
@@ -1035,6 +1017,7 @@ impl MissionDirector {
             modal_action: raw.modal_action,
             reset_local_stop_gates,
             preserve_session_pits: true,
+            flags,
         }
     }
 }
@@ -1046,6 +1029,7 @@ struct RawAtom {
     phase_label: String,
     completed_rotations: u32,
     suppress_side_combat: bool,
+    objective_exterminate: bool,
     cursor_mode: CursorMode,
     interact_gate: InteractGate,
     interact_stop: Option<[f32; 3]>,
@@ -1069,6 +1053,7 @@ fn interact_atom(
         phase_label: label.into(),
         completed_rotations,
         suppress_side_combat,
+        objective_exterminate: false,
         cursor_mode: CursorMode::Relative3DCamera,
         interact_gate: gate,
         interact_stop: Some(pos),
@@ -1090,6 +1075,7 @@ fn chase_atom(
         phase_label: label.into(),
         completed_rotations,
         suppress_side_combat,
+        objective_exterminate: false,
         cursor_mode: CursorMode::Relative3DCamera,
         interact_gate: InteractGate::None,
         interact_stop: None,
@@ -1106,6 +1092,7 @@ fn hold_atom(pos: [f32; 3], label: impl Into<String>, completed_rotations: u32) 
         phase_label: label.into(),
         completed_rotations,
         suppress_side_combat: false,
+        objective_exterminate: false,
         cursor_mode: CursorMode::Relative3DCamera,
         interact_gate: InteractGate::None,
         interact_stop: None,
@@ -1114,7 +1101,7 @@ fn hold_atom(pos: [f32; 3], label: impl Into<String>, completed_rotations: u32) 
     }
 }
 
-fn nearest<F>(world: &DirectorObservation, pred: F) -> Option<&SensedEntity>
+pub(super) fn nearest<F>(world: &DirectorObservation, pred: F) -> Option<&SensedEntity>
 where
     F: Fn(&SensedEntity) -> bool,
 {
@@ -1123,286 +1110,4 @@ where
         .iter()
         .filter(|e| pred(e))
         .min_by(|a, b| d3(world.player_pos, a.pos).total_cmp(&d3(world.player_pos, b.pos)))
-}
-
-// ── Entity & Marker Predicates Across All Warframe Mission Types ─────────────────────────────────
-
-fn is_exit_entity(e: &SensedEntity) -> bool {
-    e.has_cat("exit_pad") || e.has_type("ExitMarkerInfo")
-}
-
-fn is_extraction_unlock_entity(e: &SensedEntity) -> bool {
-    e.has_cat("extraction_unlocked")
-        || e.has_type("NewExtractionMarker")
-        || (e.has_cat("objectives") && is_exit_entity(e))
-}
-
-fn is_lockdown_console(e: &SensedEntity) -> bool {
-    e.has_cat("lockdown")
-        || e.has_cat("alarm_console")
-        || e.has_type("PanicButtonMarkerInfo")
-        || e.has_type("SecurityHackMarkerInfo")
-}
-
-fn is_elevator_panel(e: &SensedEntity) -> bool {
-    e.has_cat("elevator")
-        || e.has_type("ElevatorUpMarkerInfo")
-        || e.has_type("ElevatorDownMarkerInfo")
-        || e.contains_ci("ElevatorCall")
-        || e.contains_ci("ElevatorSwitch")
-}
-
-/// Matches explicit Warframe elevator control panels (`ElevatorButton`/`ElevatorPanel`/`ElevatorControl`)
-/// on the same floor, OR a `door_control` switch (`ReplicatedHitSwitch`) when the active HUD Waypoint
-/// itself points directly into the elevator cabin (`<= 5.5 m` from the switch). Generic side-corridor
-/// Void laser traps / alarm panels are never within `5.5 m` of the HUD Waypoint and never hijack routing.
-fn is_nearby_console_control(world: &DirectorObservation, e: &SensedEntity) -> bool {
-    let dxz = (world.player_pos[0] - e.pos[0]).hypot(world.player_pos[2] - e.pos[2]);
-    let dy = (world.player_pos[1] - e.pos[1]).abs();
-    if dy > 2.5 {
-        return false;
-    }
-    let is_elevator_ctrl = e.contains_ci("ElevatorButton")
-        || e.contains_ci("ElevatorPanel")
-        || e.contains_ci("ElevatorControl");
-    if is_elevator_ctrl {
-        return dxz <= 10.0;
-    }
-    if e.has_cat("door_control") && dxz <= 14.0 {
-        if let Some(wp) = world.hud_waypoint {
-            if d3(wp, e.pos) <= 5.5 {
-                return true;
-            }
-            // Outer elevator call switch outside a closed shaft door (repro `tas_1796286029451`):
-            // `hud_waypoint` sits inside the elevator shaft (`<= 10.5 m` from the switch and
-            // `<= 14 m` from the player on the same elevator floor), while side-corridor laser
-            // traps / alarm panels sit far from `hud_waypoint` (`> 10.5 m`).
-            let player_to_wp_xz = (world.player_pos[0] - wp[0]).hypot(world.player_pos[2] - wp[2]);
-            let wp_dy = (wp[1] - world.player_pos[1]).abs();
-            if d3(wp, e.pos) <= 10.5 && dxz <= 10.0 && player_to_wp_xz <= 14.0 && wp_dy <= 4.5 {
-                return true;
-            }
-        }
-    }
-    false
-}
-
-fn is_friendship_door(e: &SensedEntity) -> bool {
-    e.has_cat("friendship_door")
-        || e.has_type("FriendshipDoorMarkerInfo")
-        || e.contains_ci("FriendshipDoor")
-        || e.contains_ci("CoopDoor")
-}
-
-/// Matches a pass-through floor pressure plate (`FloorTriggerSpawner` / `FloorSquareTriggerSpawner`)
-/// on the player's floor (`<= 12 m` XZ) that is paired with a `DynamicNavmeshBridge` (`<= 9.5 m`)
-/// still ahead of the player toward `hud_waypoint`. Optional side-corridor trap plates without a
-/// paired `DynamicNavmeshBridge` (or behind an already-passed gate) are ignored.
-fn is_blocking_pressure_plate(world: &DirectorObservation, e: &SensedEntity) -> bool {
-    let is_plate = e.has_cat("floor_switch")
-        || e.has_type("FloorTriggerSpawner")
-        || e.has_type("FloorSquareTriggerSpawner");
-    if !is_plate {
-        return false;
-    }
-    let dxz = (world.player_pos[0] - e.pos[0]).hypot(world.player_pos[2] - e.pos[2]);
-    let dy = (world.player_pos[1] - e.pos[1]).abs();
-    if dxz > 12.0 || dy > 2.5 {
-        return false;
-    }
-    world.entities.iter().any(|b| {
-        let is_bridge = b.has_cat("navmesh_bridge") || b.has_type("DynamicNavmeshBridge");
-        if !is_bridge || d3(e.pos, b.pos) > 9.5 {
-            return false;
-        }
-        match world.hud_waypoint {
-            Some(wp) => {
-                let d_bridge = d3(b.pos, wp);
-                let d_player = d3(world.player_pos, wp);
-                let d_plate = d3(e.pos, wp);
-                d_bridge <= d_player + 2.5 && d_bridge <= d_plate + 2.0
-            }
-            None => true,
-        }
-    })
-}
-
-fn is_pickup_for_item(e: &SensedEntity, item: CarryItemKind) -> bool {
-    match item {
-        CarryItemKind::DataMass => {
-            e.contains_ci("DataMass")
-                && !e.contains_ci("Socket")
-                && !e.contains_ci("Console")
-        }
-        CarryItemKind::PowerCell => {
-            e.contains_ci("PowerCell") || e.contains_ci("EnergyCellPickup")
-        }
-        CarryItemKind::VoidKey => {
-            e.contains_ci("VoidKey") || e.contains_ci("ConduitKey") || e.contains_ci("VitoplastPickup")
-        }
-        CarryItemKind::CoolantCanister => {
-            e.contains_ci("CoolantCanister") || e.contains_ci("FuelCell") || e.contains_ci("CoolantCell")
-        }
-        CarryItemKind::Amphora => e.contains_ci("Amphora"),
-    }
-}
-
-fn is_socket_for_item(e: &SensedEntity, item: Option<CarryItemKind>) -> bool {
-    if e.has_cat("carry_socket") {
-        return true;
-    }
-    match item {
-        Some(CarryItemKind::DataMass) => {
-            e.contains_ci("MobileDefenseConsole")
-                || e.contains_ci("DeceptionCore")
-                || e.contains_ci("DataMassSocket")
-                || e.contains_ci("TerminalSocket")
-        }
-        Some(CarryItemKind::PowerCell) => {
-            e.has_cat("excavator_needs_power")
-                || e.contains_ci("ExcavatorNeedsPower")
-                || e.contains_ci("PowerSocket")
-        }
-        Some(CarryItemKind::VoidKey) => {
-            e.contains_ci("DisruptionConduit")
-                || e.contains_ci("ArtifactConduit")
-                || e.contains_ci("ConduitSocket")
-                || e.contains_ci("VitoplastRupture")
-        }
-        Some(CarryItemKind::CoolantCanister) => {
-            e.contains_ci("SabotageSocket")
-                || e.contains_ci("CoolantSocket")
-                || e.contains_ci("FuelPort")
-                || e.contains_ci("ReactorPort")
-        }
-        Some(CarryItemKind::Amphora) => {
-            e.contains_ci("AlchemyCrucible") || e.contains_ci("CrucibleSocket")
-        }
-        None => false,
-    }
-}
-
-fn is_capture_downed(e: &SensedEntity) -> bool {
-    e.has_cat("capture_downed")
-        || e.has_type("CaptureTargetObjectiveNoKillMarker")
-        || e.contains_ci("CaptureTargetDowned")
-}
-
-fn is_capture_live(e: &SensedEntity) -> bool {
-    !is_capture_downed(e) && e.contains_ci("CaptureTarget")
-}
-
-fn is_life_support_capsule(e: &SensedEntity) -> bool {
-    e.has_cat("life_support")
-        || e.contains_ci("LifeSupportCapsule")
-        || e.contains_ci("LifeSupportTower")
-        || e.contains_ci("SurvivalLifeSupportMarker")
-}
-
-fn is_objective_console(e: &SensedEntity) -> bool {
-    e.has_cat("rescue_console")
-        || e.has_cat("spy_console")
-        || e.has_cat("interact_objective")
-        || e.contains_ci("RescuePrisonConsole")
-        || e.contains_ci("PrisonDoorConsole")
-        || e.contains_ci("RescueMarkerInfo")
-        || e.contains_ci("SpyVaultConsole")
-        || e.contains_ci("DataVaultConsole")
-        || e.contains_ci("SpyMarkerInfo")
-        || e.contains_ci("SabotageConsole")
-        || e.contains_ci("ReactorConsole")
-        || e.contains_ci("ExolizerPurge")
-}
-
-fn is_demolisher(e: &SensedEntity) -> bool {
-    e.has_cat("demolisher") || e.contains_ci("Demolisher") || e.contains_ci("Demolyst")
-}
-
-fn is_boss_target(e: &SensedEntity) -> bool {
-    e.has_cat("boss")
-        || e.has_cat("assassination_target")
-        || e.contains_ci("AssassinationBoss")
-        || e.contains_ci("BossMarkerInfo")
-        || e.contains_ci("AssassinateTarget")
-}
-
-fn is_destructible_objective(e: &SensedEntity) -> bool {
-    e.has_cat("destroy_objective")
-        || e.contains_ci("ReactorCoreTarget")
-        || e.contains_ci("SabotageCoreTarget")
-        || e.contains_ci("InfestedHive")
-}
-
-fn is_exterminate_zone_or_attack(e: &SensedEntity) -> bool {
-    !is_capture_live(e)
-        && !is_capture_downed(e)
-        && (e.has_type("EnemyZoneMarkerInfo")
-            || e.has_type("AttackMarkerInfo")
-            || e.has_cat("kill_objective"))
-}
-
-fn is_live_enemy(e: &SensedEntity) -> bool {
-    e.has_cat("enemies")
-}
-
-fn is_non_endless_hold_zone(e: &SensedEntity) -> bool {
-    e.has_cat("mobile_defense_active")
-        || e.has_cat("bounty_hold_zone")
-        || e.contains_ci("MobileDefenseActive")
-        || e.contains_ci("TerminalDefendMarker")
-        || e.contains_ci("BountyDefendZone")
-        || e.contains_ci("AreaControlMarker")
-        || e.contains_ci("DefendReactorMarker")
-}
-
-fn is_uncaptured_interception_tower(e: &SensedEntity) -> bool {
-    e.contains_ci("UncapturedTower") || e.contains_ci("EnemyTowerMarker")
-}
-
-fn is_endless_hold_zone(e: &SensedEntity) -> bool {
-    e.has_cat("defense_pod")
-        || e.has_cat("interception_tower")
-        || e.has_cat("excavation_drill")
-        || e.has_cat("survival_zone")
-        || e.has_cat("endless_hold_zone")
-        || e.contains_ci("DefenseCryopod")
-        || e.contains_ci("CryopodMarkerInfo")
-        || e.contains_ci("InterceptionTower")
-        || e.contains_ci("TerritoryTower")
-        || e.contains_ci("ExcavationDrill")
-        || e.contains_ci("ExcavatorSite")
-        || e.contains_ci("SurvivalZone")
-        || e.contains_ci("ExolizerZone")
-        || e.contains_ci("ActiveConduitZone")
-        || e.contains_ci("VoidFloodZone")
-}
-
-fn is_bounty_npc(e: &SensedEntity) -> bool {
-    e.has_cat("hub_bounty_npc")
-        || e.has_cat("field_bounty_npc")
-        || e.has_cat("bounty_npc")
-        || e.contains_ci("BountyNpc")
-        || e.contains_ci("ConversationAction")
-        || e.contains_ci("Konzu")
-        || e.contains_ci("Eudico")
-        || e.contains_ci("MotherBounty")
-}
-
-fn is_hub_gate(e: &SensedEntity) -> bool {
-    e.has_cat("hub_gate")
-        || e.contains_ci("CetusGate")
-        || e.contains_ci("FortunaElevatorGate")
-        || e.contains_ci("NecraliskGate")
-        || e.contains_ci("LandscapeGate")
-        || e.contains_ci("HubGate")
-}
-
-fn is_bounty_explore_marker(e: &SensedEntity) -> bool {
-    e.has_cat("bounty_search")
-        || e.has_cat("bounty_stage")
-        || e.contains_ci("BountySearchArea")
-        || e.contains_ci("SupplyCacheMarker")
-        || e.contains_ci("CacheRadiusMarker")
-        || e.contains_ci("DroneEscortMarker")
-        || e.contains_ci("BountyStageMarker")
 }
