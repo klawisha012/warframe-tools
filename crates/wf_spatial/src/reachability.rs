@@ -4,6 +4,8 @@
 //! with `0.5 m` step, integrating `PhysicsModel` trajectories for parkour combos plus analytical
 //! `VoidSling` and `Flight3D` when enabled by `ReachabilityCapabilities`.
 
+use std::sync::OnceLock;
+
 use crate::physics::PhysicsModel;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -379,5 +381,21 @@ impl ReachabilityTable {
 
     pub fn ground_speed_eff(&self) -> f32 {
         self.ground_spd
+    }
+
+    /// Canonical cached default table calibrated to live Warframe parkour kinematics (`bj_vh = 21.0`).
+    pub fn default_calibrated() -> &'static Self {
+        static DEFAULT: OnceLock<ReachabilityTable> = OnceLock::new();
+        DEFAULT.get_or_init(|| {
+            let model = PhysicsModel {
+                sprint_speed: 7.6,
+                slide_speed: 11.4,
+                ground_roll_speed: 14.5,
+                bj_vh: 21.0,
+                ground_accel: 14.0,
+                ..PhysicsModel::default()
+            };
+            Self::build(&model, ReachabilityCapabilities::default())
+        })
     }
 }

@@ -728,9 +728,10 @@ pub fn plan_mpc_with_reachability(
         && world.geom.is_some()
         && TasPhysics::find_floor_below(root_state.pos, world.geom, 0.4, 6.5).is_none();
     let root_desc = air_field.descent_dir_los(root_state.pos, world.geom);
-    // Expand to `adaptive_depth_max` on grounded climbs (`BJ -> DJ -> AirRoll` = 3 steps),
+    let root_jump_seg = air_field.is_jump_segment(root_state.pos);
+    // Expand to `adaptive_depth_max` on grounded climbs/jump segments (`BJ -> DJ -> AirRoll` = 3 steps),
     // airborne chasm crossings, or setup actions; airborne climbs only have 2 air impulses left.
-    let adaptive_trigger = (root_state.grounded && (root_climb_dy > 1.5 || root_desc[1] > 0.24))
+    let adaptive_trigger = (root_state.grounded && (root_climb_dy > 1.5 || root_desc[1] > 0.24 || root_jump_seg))
         || root_over_chasm
         || !preserved.is_empty();
     let eff_depth = if adaptive_trigger {
@@ -872,7 +873,7 @@ pub fn plan_mpc_with_reachability(
                 });
             }
         }
-        if next_beam.is_empty() {
+        if budget_exceeded || next_beam.is_empty() {
             break;
         }
         // Never trade a collision-free depth-d beam for a depth-(d+1) beam where every continuation hits a wall.
@@ -888,9 +889,6 @@ pub fn plan_mpc_with_reachability(
         };
         trim_beam(&mut next_beam, keep_k);
         std::mem::swap(&mut beam, &mut next_beam);
-        if budget_exceeded {
-            break;
-        }
     }
 
     let root_v = cost_to_go(root_state.pos);

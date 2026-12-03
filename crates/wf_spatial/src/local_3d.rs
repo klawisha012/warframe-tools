@@ -7,14 +7,12 @@
 
 use std::cmp::Ordering;
 use std::collections::{BinaryHeap, HashMap};
-use std::sync::OnceLock;
 use std::time::Instant;
 
 use serde::{Deserialize, Serialize};
 
-use crate::physics::PhysicsModel;
 use crate::physx::{Capsule, DynamicObstacle, DynamicObstacleKind, Geometry};
-use crate::reachability::{ReachCombo, ReachabilityCapabilities, ReachabilityTable};
+use crate::reachability::{ReachCombo, ReachabilityTable};
 use crate::{d3, dxz};
 
 /// Minimum wall clearance enforced when string-pulling (`smooth_walking_runs`) walking segments.
@@ -350,18 +348,6 @@ fn seg_hits_blocking_dynamic(
     false
 }
 
-fn default_reachability_table() -> &'static ReachabilityTable {
-    static TABLE: OnceLock<ReachabilityTable> = OnceLock::new();
-    TABLE.get_or_init(|| {
-        let model = PhysicsModel {
-            bj_vh: 21.0,
-            sprint_speed: 7.6,
-            ..PhysicsModel::default()
-        };
-        ReachabilityTable::build(&model, ReachabilityCapabilities::default())
-    })
-}
-
 #[inline]
 fn combo_risk_margin_s(combo: ReachCombo) -> f32 {
     match combo {
@@ -456,7 +442,7 @@ pub fn plan_local_3d(
         dynamics,
         pit_aabbs,
         cfg,
-        default_reachability_table(),
+        ReachabilityTable::default_calibrated(),
     )
 }
 
@@ -965,106 +951,111 @@ pub fn plan_local_3d_with_reachability(
                         }
                     }
                 }
+            }
+        }
 
-                // 2c. Vault / Gap-Leap edges (`3–12 m` along `DIRS8`) when walking in this
-                // direction is blocked by a `<= 4.5 m` barrier/partition or chasm.
-                if !walked_dirs8[dir_idx] {
-                    let ceil_cap = ceil_y - cap.height - 0.05;
-                    let dir_len = (dx as f32).hypot(dz as f32).max(1.0);
-                    let (ux, uz) = (dx as f32 / dir_len, dz as f32 / dir_len);
-                    for mult in 2i32..=8 {
-                        let vx = start_pos[0] + (cur.key.0 + dx * mult) as f32 * cell_xz;
-                        let vz = start_pos[2] + (cur.key.2 + dz * mult) as f32 * cell_xz;
-                        if (vx - start_pos[0]).hypot(vz - start_pos[2]) > max_r {
-                            break;
-                        }
-                        let horiz = dxz(u_pos, [vx, u_pos[1], vz]);
-                        if horiz < 2.8 {
-                            continue;
-                        }
-                        if horiz > 12.5 {
-                            break;
-                        }
-                        let Some(vy) = snap_floor(geom, vx, u_pos[1] + 2.0, u_pos[1] - 4.0, vz)
+        // 2c. Vault / Gap-Leap edges (`3–12 m` along `DIRS8`) when walking in this
+        // direction is blocked by a `<= 4.5 m` barrier/partition or chasm (allowed under lower ceilings too).
+        if ceil_y - u_pos[1] >= cap.height + 0.30 {
+            let ceil_cap = ceil_y - cap.height - 0.05;
+            for (dir_idx, &(dx, dz)) in DIRS8.iter().enumerate() {
+                if walked_dirs8[dir_idx] {
+                    continue;
+                }
+                let dir_len = (dx as f32).hypot(dz as f32).max(1.0);
+                let (ux, uz) = (dx as f32 / dir_len, dz as f32 / dir_len);
+                for mult in 2i32..=8 {
+                    let vx = start_pos[0] + (cur.key.0 + dx * mult) as f32 * cell_xz;
+                    let vz = start_pos[2] + (cur.key.2 + dz * mult) as f32 * cell_xz;
+                    if (vx - start_pos[0]).hypot(vz - start_pos[2]) > max_r {
+                        break;
+                    }
+                    let horiz = dxz(u_pos, [vx, u_pos[1], vz]);
+                    if horiz < 2.8 {
+                        continue;
+                    }
+                    if horiz > 12.5 {
+                        break;
+                    }
+                    let Some(vy) = snap_floor(geom, vx, u_pos[1] + 2.0, u_pos[1] - 4.0, vz)
+                    else {
+                        continue;
+                    };
+                    let v_pos = [vx, vy, vz];
+                    let dy = vy - u_pos[1];
+                    let Some(land_entry) = reach.lookup(dy, horiz) else {
+                        continue;
+                    };
+                    if seg_hits_pit(u_pos, v_pos, pit_aabbs)
+                        || seg_hits_blocking_dynamic(u_pos, v_pos, dynamics, cfg.capsule_radius_m)
+                    {
+                        continue;
+                    }
+                    // Measure barrier height along the waist ray; clear ray implies a chasm/gap.
+                    let base_y = u_pos[1].max(vy);
+                    let waist_a = [u_pos[0], u_pos[1] + 0.90, u_pos[2]];
+                    let waist_b = [v_pos[0], v_pos[1] + 0.90, v_pos[2]];
+                    let apex_y = if let Some(t_hit) = geom.raycast(waist_a, waist_b) {
+                        let hx = waist_a[0] + (waist_b[0] - waist_a[0]) * t_hit + ux * 0.25;
+                        let hz = waist_a[2] + (waist_b[2] - waist_a[2]) * t_hit + uz * 0.25;
+                        let probe_top = base_y + 4.8;
+                        let probe_bot = base_y + 0.4;
+                        let Some(td) =
+                            geom.raycast([hx, probe_top, hz], [hx, probe_bot, hz])
                         else {
                             continue;
                         };
-                        let v_pos = [vx, vy, vz];
-                        let dy = vy - u_pos[1];
-                        let Some(land_entry) = reach.lookup(dy, horiz) else {
-                            continue;
-                        };
-                        if seg_hits_pit(u_pos, v_pos, pit_aabbs)
-                            || seg_hits_blocking_dynamic(u_pos, v_pos, dynamics, cfg.capsule_radius_m)
-                        {
+                        if td <= 1e-4 {
+                            // Solid barrier taller than 4.5 m (sealed wall) — cannot vault.
+                            break;
+                        }
+                        let bar_top = probe_top + (probe_bot - probe_top) * td;
+                        if bar_top > base_y + 4.5 {
+                            break;
+                        }
+                        let a = (bar_top + 0.45).min(ceil_cap);
+                        if a < bar_top + 0.10 {
                             continue;
                         }
-                        // Measure barrier height along the waist ray; clear ray implies a chasm/gap.
-                        let base_y = u_pos[1].max(vy);
-                        let waist_a = [u_pos[0], u_pos[1] + 0.90, u_pos[2]];
-                        let waist_b = [v_pos[0], v_pos[1] + 0.90, v_pos[2]];
-                        let apex_y = if let Some(t_hit) = geom.raycast(waist_a, waist_b) {
-                            let hx = waist_a[0] + (waist_b[0] - waist_a[0]) * t_hit + ux * 0.25;
-                            let hz = waist_a[2] + (waist_b[2] - waist_a[2]) * t_hit + uz * 0.25;
-                            let probe_top = base_y + 4.8;
-                            let probe_bot = base_y + 0.4;
-                            let Some(td) =
-                                geom.raycast([hx, probe_top, hz], [hx, probe_bot, hz])
-                            else {
-                                continue;
-                            };
-                            if td <= 1e-4 {
-                                // Solid barrier taller than 4.5 m (sealed wall) — cannot vault.
-                                break;
-                            }
-                            let bar_top = probe_top + (probe_bot - probe_top) * td;
-                            if bar_top > base_y + 4.5 {
-                                break;
-                            }
-                            let a = (bar_top + 0.45).min(ceil_cap);
-                            if a < bar_top + 0.10 {
-                                continue;
-                            }
-                            a
-                        } else {
-                            let a = (base_y + 0.55).min(ceil_cap);
-                            if a < base_y + 0.10 {
-                                continue;
-                            }
-                            a
-                        };
+                        a
+                    } else {
+                        let a = (base_y + 0.55).min(ceil_cap);
+                        if a < base_y + 0.10 {
+                            continue;
+                        }
+                        a
+                    };
 
-                        let h_up = (apex_y - u_pos[1]).max(0.0);
-                        if h_up > max_climb_up {
+                    let h_up = (apex_y - u_pos[1]).max(0.0);
+                    if h_up > max_climb_up {
+                        continue;
+                    }
+                    let combo = if h_up > 1.0 {
+                        let Some(apex_entry) = reach.lookup(h_up, horiz * 0.5) else {
                             continue;
-                        }
-                        let combo = if h_up > 1.0 {
-                            let Some(apex_entry) = reach.lookup(h_up, horiz * 0.5) else {
-                                continue;
-                            };
-                            if (apex_entry.combo as u8) > (land_entry.combo as u8) {
-                                apex_entry.combo
-                            } else {
-                                land_entry.combo
-                            }
+                        };
+                        if (apex_entry.combo as u8) > (land_entry.combo as u8) {
+                            apex_entry.combo
                         } else {
                             land_entry.combo
-                        };
-                        let h_down = (apex_y - vy).max(0.0);
-                        let t_ballistic =
-                            (2.0 * h_up / 19.6).sqrt() + (2.0 * h_down / 19.6).sqrt();
-                        let cost = land_entry.min_time_s.max(t_ballistic)
-                            + combo_risk_margin_s(combo);
-                        if nodes
-                            .get(&key_for(v_pos))
-                            .is_some_and(|n| n.closed || cur.g + cost >= n.g - 1e-4)
-                        {
-                            break;
                         }
-                        if verify_parkour_arch(geom, u_pos, v_pos, apex_y, cap) {
-                            push_neighbor(v_pos, cost, true, &mut nodes, &mut open);
-                            break;
-                        }
+                    } else {
+                        land_entry.combo
+                    };
+                    let h_down = (apex_y - vy).max(0.0);
+                    let t_ballistic =
+                        (2.0 * h_up / 19.6).sqrt() + (2.0 * h_down / 19.6).sqrt();
+                    let cost = land_entry.min_time_s.max(t_ballistic)
+                        + combo_risk_margin_s(combo);
+                    if nodes
+                        .get(&key_for(v_pos))
+                        .is_some_and(|n| n.closed || cur.g + cost >= n.g - 1e-4)
+                    {
+                        continue;
+                    }
+                    if verify_parkour_arch(geom, u_pos, v_pos, apex_y, cap) {
+                        push_neighbor(v_pos, cost, true, &mut nodes, &mut open);
+                        break;
                     }
                 }
             }

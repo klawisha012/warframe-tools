@@ -54,6 +54,7 @@ fn segment_travel_time_s(a: [f32; 3], b: [f32; 3], profile: MovementProfile) -> 
 #[derive(Clone, Debug)]
 pub struct NavigationCorridor {
     pts: Vec<[f32; 3]>,
+    jumps: Vec<bool>,
     cum_cost_s: Vec<f32>,
     local_goal: [f32; 3],
     goal: [f32; 3],
@@ -70,7 +71,41 @@ impl NavigationCorridor {
 
     /// Constructs a polyline guidance field directly from a [`Local3DPath`].
     pub fn from_local_3d(path: &Local3DPath, goal: [f32; 3], profile: MovementProfile) -> Self {
-        Self::from_pts(path.pts.clone(), goal, profile, path.compute_us)
+        let mut c = Self::from_pts(path.pts.clone(), goal, profile, path.compute_us);
+        c.jumps = path.jumps.clone();
+        c
+    }
+
+    /// True when the nearest or immediate next segment of the corridor is a vertical/vault jump edge.
+    pub fn is_jump_segment(&self, pos: [f32; 3]) -> bool {
+        if self.jumps.is_empty() || self.pts.len() < 2 {
+            return false;
+        }
+        let mut best_seg = 0usize;
+        let mut best_d2 = f32::INFINITY;
+        for i in 0..self.pts.len() - 1 {
+            let a = self.pts[i];
+            let b = self.pts[i + 1];
+            let ab = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
+            let l2 = ab[0] * ab[0] + ab[1] * ab[1] + ab[2] * ab[2];
+            let t = if l2 > 1e-6 {
+                (((pos[0] - a[0]) * ab[0] + (pos[1] - a[1]) * ab[1] + (pos[2] - a[2]) * ab[2]) / l2)
+                    .clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            let proj = [a[0] + ab[0] * t, a[1] + ab[1] * t, a[2] + ab[2] * t];
+            let dx = pos[0] - proj[0];
+            let dy = pos[1] - proj[1];
+            let dz = pos[2] - proj[2];
+            let d2 = dx * dx + dy * dy + dz * dz;
+            if d2 < best_d2 {
+                best_d2 = d2;
+                best_seg = i;
+            }
+        }
+        self.jumps.get(best_seg).copied().unwrap_or(false)
+            || self.jumps.get(best_seg + 1).copied().unwrap_or(false)
     }
 
     /// Constructs a polyline guidance field from an explicit 3D waypoint sequence.
@@ -93,6 +128,7 @@ impl NavigationCorridor {
         }
         Self {
             pts,
+            jumps: Vec::new(),
             cum_cost_s,
             local_goal,
             goal,
