@@ -16,8 +16,10 @@ pub struct HudWaypointConfig {
     pub dropout_hold_s: f32,
     /// Distance jump (meters) treated as a potential glitch when far from the current waypoint.
     pub glitch_jump_m: f32,
-    /// Consecutive consistent ticks required to accept a sudden jump or back-flip.
+    /// Consecutive consistent ticks required to accept a sudden forward jump.
     pub confirm_ticks: u8,
+    /// Consecutive consistent ticks required to accept a backward flip (`0.5 s` @ 20 Hz).
+    pub back_flip_confirm_ticks: u8,
     /// Spatial clustering radius (meters) for confirming a candidate jump across ticks.
     pub confirm_radius_m: f32,
     /// Proximity to the current waypoint where a forward doorway transition is accepted immediately.
@@ -34,6 +36,7 @@ impl Default for HudWaypointConfig {
             dropout_hold_s: 2.5,
             glitch_jump_m: 12.0,
             confirm_ticks: 3,
+            back_flip_confirm_ticks: 10,
             confirm_radius_m: 3.5,
             arrival_radius_m: 3.0,
             stall_progress_m: 1.5,
@@ -141,7 +144,11 @@ impl HudWaypointStabilizer {
                     let is_big_jump = far_from_held && jump_dist > self.cfg.glitch_jump_m;
 
                     if is_big_jump || is_back_flip {
-                        let req = self.cfg.confirm_ticks.max(1);
+                        let req = if is_back_flip {
+                            self.cfg.back_flip_confirm_ticks.max(1)
+                        } else {
+                            self.cfg.confirm_ticks.max(1)
+                        };
                         let count = match self.pending {
                             Some((p_pos, c)) if d3(wp, p_pos) <= self.cfg.confirm_radius_m => {
                                 c.saturating_add(1)
@@ -269,7 +276,7 @@ impl PortalPassthrough {
         let dx = wp[0] - player[0];
         let dz = wp[2] - player[2];
         let dist_xz = dx.hypot(dz);
-        if self.approach_dir.is_none() && (2.5..=26.0).contains(&dist_xz) {
+        if self.approach_dir.is_none() && dist_xz >= 2.5 {
             self.approach_dir = Some([dx / dist_xz, dz / dist_xz]);
         }
 
@@ -284,10 +291,6 @@ impl PortalPassthrough {
             if let Some(cached) = self.projected_pos {
                 return cached;
             }
-        }
-
-        if dist_xz > 24.0 || (player[1] - wp[1]).abs() > 5.0 {
-            return wp;
         }
 
         let goal_dx = final_goal[0] - wp[0];
@@ -378,6 +381,44 @@ mod tests {
         assert!(p0[2] > wp[2] + 3.0, "must project past doorway threshold: {p0:?}");
         assert_eq!(p0, p1, "cached projection must not jitter on approach");
         assert_eq!(p0, p2, "cached projection must stay stable until dwell or wp change");
+    }
+
+    #[test]
+    fn back_flip_requires_ten_ticks_while_forward_jump_confirms_in_three() {
+        let mut stab = HudWaypointStabilizer::default();
+        let player = [0.0, 0.0, 0.0];
+        let wp_fwd = [0.0, 0.0, 45.0];
+        let wp_back = [0.0, 0.0, -7.0];
+
+        let init = stab.update(Some(wp_fwd), player, 0.05).unwrap();
+        assert_eq!(init.pos, wp_fwd);
+
+        // 9 consecutive back-flip ticks must all be rejected (holding forward waypoint).
+        for tick in 1..=9 {
+            let out = stab.update(Some(wp_back), player, 0.05).unwrap();
+            assert!(
+                out.rejected_glitch,
+                "back-flip tick {tick}/10 must still be rejected"
+            );
+            assert_eq!(
+                out.pos, wp_fwd,
+                "back-flip tick {tick}/10 must hold forward waypoint"
+            );
+        }
+        // 10th consecutive back-flip tick confirms the reversal.
+        let confirm = stab.update(Some(wp_back), player, 0.05).unwrap();
+        assert!(!confirm.rejected_glitch, "10th back-flip tick must confirm");
+        assert_eq!(confirm.pos, wp_back);
+
+        // Forward jump (> glitch_jump_m, not reversed) still confirms quickly in 3 ticks.
+        let mut fwd_stab = HudWaypointStabilizer::default();
+        let _ = fwd_stab.update(Some([0.0, 0.0, 20.0]), player, 0.05).unwrap();
+        let wp_next = [0.0, 0.0, 60.0];
+        assert!(fwd_stab.update(Some(wp_next), player, 0.05).unwrap().rejected_glitch);
+        assert!(fwd_stab.update(Some(wp_next), player, 0.05).unwrap().rejected_glitch);
+        let fwd_confirm = fwd_stab.update(Some(wp_next), player, 0.05).unwrap();
+        assert!(!fwd_confirm.rejected_glitch, "forward jump must confirm on 3rd tick");
+        assert_eq!(fwd_confirm.pos, wp_next);
     }
 }
 

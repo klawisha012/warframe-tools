@@ -139,23 +139,37 @@ pub struct TasPlanner {
     stuck_s: f32,
 }
 
-fn dist_to_polyline(p: [f32; 3], pts: &[[f32; 3]]) -> f32 {
+fn polyline_xz_dy(p: [f32; 3], pts: &[[f32; 3]]) -> (f32, f32) {
     if pts.len() < 2 {
-        return pts.first().map_or(f32::MAX, |&q| d3(p, q));
+        return pts.first().map_or((f32::MAX, f32::MAX), |&q| {
+            ((p[0] - q[0]).hypot(p[2] - q[2]), (p[1] - q[1]).abs())
+        });
     }
-    pts.windows(2)
-        .map(|w| {
-            let (a, b) = (w[0], w[1]);
-            let ab = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
-            let len2 = ab[0] * ab[0] + ab[1] * ab[1] + ab[2] * ab[2];
-            if len2 <= 1e-6 {
-                return d3(p, a);
-            }
+    let mut best_d3 = f32::MAX;
+    let mut best = (f32::MAX, f32::MAX);
+    for w in pts.windows(2) {
+        let (a, b) = (w[0], w[1]);
+        let ab = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
+        let len2 = ab[0] * ab[0] + ab[1] * ab[1] + ab[2] * ab[2];
+        let q = if len2 <= 1e-6 {
+            a
+        } else {
             let ap = [p[0] - a[0], p[1] - a[1], p[2] - a[2]];
             let t = ((ap[0] * ab[0] + ap[1] * ab[1] + ap[2] * ab[2]) / len2).clamp(0.0, 1.0);
-            d3(p, [a[0] + ab[0] * t, a[1] + ab[1] * t, a[2] + ab[2] * t])
-        })
-        .fold(f32::MAX, f32::min)
+            [a[0] + ab[0] * t, a[1] + ab[1] * t, a[2] + ab[2] * t]
+        };
+        let d = d3(p, q);
+        if d < best_d3 {
+            best_d3 = d;
+            best = ((p[0] - q[0]).hypot(p[2] - q[2]), (p[1] - q[1]).abs());
+        }
+    }
+    best
+}
+
+fn dist_to_polyline(p: [f32; 3], pts: &[[f32; 3]]) -> f32 {
+    let (dxz, dy) = polyline_xz_dy(p, pts);
+    if dxz == f32::MAX { f32::MAX } else { dxz.hypot(dy) }
 }
 
 fn polyline_length(pts: &[[f32; 3]]) -> f32 {
@@ -563,10 +577,15 @@ impl TasPlanner {
             let target_shifted = self
                 .last_local_3d_target
                 .is_none_or(|prev| d3(prev, local_target) > goal_shift_tol);
-            let off_path_tol = if state.grounded { 5.5 } else { 8.0 };
+            let off_path_xz_tol = if state.grounded { 6.5 } else { 10.5 };
+            const OFF_PATH_Y_TOL: f32 = 9.0;
+            let is_off_path = |pts: &[[f32; 3]]| {
+                let (dxz, dy) = polyline_xz_dy(state.pos, pts);
+                dxz > off_path_xz_tol || dy > OFF_PATH_Y_TOL
+            };
             let off_path = self.last_local_3d_path.as_ref().map_or_else(
-                || self.air_field.as_ref().is_none_or(|af| dist_to_polyline(state.pos, af.pts()) > off_path_tol),
-                |p| dist_to_polyline(state.pos, &p.pts) > off_path_tol,
+                || self.air_field.as_ref().is_none_or(|af| is_off_path(af.pts())),
+                |p| is_off_path(&p.pts),
             );
             let near_partial_end = self.last_local_3d_path.as_ref().is_some_and(|p| {
                 p.partial
@@ -1151,6 +1170,98 @@ mod tests {
         assert_eq!(ow_planner.active_topology(), wf_proto::WorldTopology::Landscape);
         assert!(ow_planner.sky_field().is_some(), "Open-World must steer via SkyRayField without indoor voxel grid");
         assert!(matches!(sky_plan.action, TasAction::FlightThrust3D { .. }));
+    }
+
+    #[test]
+    fn portal_passthrough_does_not_trigger_target_shifted_rebuild_at_24m() {
+        let mut lb = wf_spatial::landscape::LandscapeGeometryBuilder::new();
+        lb.add_static_box([-10.0, -0.5, -10.0], [10.0, 0.0, 90.0]);
+        let geom = lb.build();
+        let world = TasWorldRef { geom: Some(&geom), dynamics: &[], pits: &[] };
+
+        let mut planner = TasPlanner::new(MovementProfile::UniversalParkour, TasPhysics::default());
+        let mut pp = PortalPassthrough::new();
+        let wp = [0.0, 0.0, 40.0];
+        let final_goal = [0.0, 0.0, 120.0];
+
+        let mut st = AgentState::new_grounded([0.0, 0.0, 0.0]);
+        let eff0 = pp.project(st.pos, wp, final_goal, 0.05, Some(&geom));
+        assert!(eff0[2] > wp[2] + 3.0, "must project doorway immediately on first sight: {eff0:?}");
+        let _ = planner.plan_step_hud_dt(&st, Some(eff0), 0.05, &world);
+        let gen0 = planner.air_field_gen();
+        assert_eq!(planner.last_rebuild_reason(), "initial");
+
+        // Approach across 24 m threshold (`30 m -> 23 m -> 15 m -> 5 m`): zero TargetShifted rebuilds.
+        for &z in &[10.0f32, 17.0, 25.0, 35.0] {
+            st.pos = [0.0, 0.0, z];
+            let eff = pp.project(st.pos, wp, final_goal, 0.05, Some(&geom));
+            assert_eq!(eff, eff0, "projected doorway target must not step at z={z}");
+            let _ = planner.plan_step_hud_dt(&st, Some(eff), 0.05, &world);
+            assert_eq!(
+                planner.air_field_gen(),
+                gen0,
+                "crossing 24 m doorway distance must not trigger {} rebuild at z={z}",
+                planner.last_rebuild_reason()
+            );
+        }
+    }
+
+    #[test]
+    fn off_path_decouples_horizontal_and_vertical_tolerance() {
+        let mut lb = wf_spatial::landscape::LandscapeGeometryBuilder::new();
+        lb.add_static_box([-5.0, -0.5, -18.0], [40.0, 0.0, 18.0]);
+        let geom = lb.build();
+        let world = TasWorldRef { geom: Some(&geom), dynamics: &[], pits: &[] };
+        let goal = [30.0, 0.0, 0.0];
+
+        // 1. Airborne 5 m vertical arc + 7 m XZ deviation (3D = 8.6 m > old 8.0 m) must NOT trigger OffPath.
+        let mut planner = TasPlanner::new(MovementProfile::UniversalParkour, TasPhysics::default());
+        let grounded_start = AgentState::new_grounded([0.0, 0.0, 0.0]);
+        let _ = planner.plan_step_dt(&grounded_start, goal, 0.05, &world);
+        let gen0 = planner.air_field_gen();
+
+        let mut air = AgentState::new_grounded([12.0, 5.0, 7.0]);
+        air.grounded = false;
+        air.mode = MoveMode::ParkourAir;
+        let _ = planner.plan_step_dt(&air, goal, 0.05, &world);
+        assert_eq!(
+            planner.air_field_gen(),
+            gen0,
+            "airborne 5 m Y + 7 m XZ arc must not trigger OffPath (got {})",
+            planner.last_rebuild_reason()
+        );
+
+        // 2. Airborne > 10.5 m XZ MUST trigger OffPath.
+        air.pos = [12.0, 5.0, 11.0];
+        let _ = planner.plan_step_dt(&air, goal, 0.05, &world);
+        assert!(planner.air_field_gen() > gen0, "airborne XZ=11.0 m > 10.5 m must trigger OffPath");
+        assert_eq!(planner.last_rebuild_reason(), "off_path");
+
+        // 3. Airborne |dy| > 9.0 m MUST trigger OffPath even at XZ = 0.
+        let mut planner_y = TasPlanner::new(MovementProfile::UniversalParkour, TasPhysics::default());
+        let _ = planner_y.plan_step_dt(&grounded_start, goal, 0.05, &world);
+        let gen_y0 = planner_y.air_field_gen();
+        air.pos = [12.0, 9.5, 0.0];
+        let _ = planner_y.plan_step_dt(&air, goal, 0.05, &world);
+        assert!(planner_y.air_field_gen() > gen_y0, "airborne |dy|=9.5 m > 9.0 m must trigger OffPath");
+        assert_eq!(planner_y.last_rebuild_reason(), "off_path");
+
+        // 4. Grounded XZ = 6.0 m (<= 6.5 m) must NOT trigger OffPath, while XZ = 7.0 m (> 6.5 m) MUST.
+        let mut planner_g = TasPlanner::new(MovementProfile::UniversalParkour, TasPhysics::default());
+        let _ = planner_g.plan_step_dt(&grounded_start, goal, 0.05, &world);
+        let gen_g0 = planner_g.air_field_gen();
+        let g_ok = AgentState::new_grounded([12.0, 0.0, 6.0]);
+        let _ = planner_g.plan_step_dt(&g_ok, goal, 0.05, &world);
+        assert_eq!(
+            planner_g.air_field_gen(),
+            gen_g0,
+            "grounded XZ=6.0 m <= 6.5 m must not trigger OffPath (got {})",
+            planner_g.last_rebuild_reason()
+        );
+        let g_far = AgentState::new_grounded([12.0, 0.0, 7.0]);
+        let _ = planner_g.plan_step_dt(&g_far, goal, 0.05, &world);
+        assert!(planner_g.air_field_gen() > gen_g0, "grounded XZ=7.0 m > 6.5 m must trigger OffPath");
+        assert_eq!(planner_g.last_rebuild_reason(), "off_path");
     }
 }
 
