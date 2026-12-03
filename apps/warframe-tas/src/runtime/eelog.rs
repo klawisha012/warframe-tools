@@ -1,5 +1,7 @@
 use crate::runtime::arc_slot::ArcSlot;
-use crate::tas::dev_api::{key_to_scancode, send_scan};
+use crate::runtime::input_lease::{
+    global_input_lease, key_to_scancode, InputBackend, InputLeaseManager, InputLeaseOwner,
+};
 use crate::Shared;
 use std::fs::File;
 use std::io::{BufRead, BufReader, Seek, SeekFrom};
@@ -376,6 +378,34 @@ impl EeLogParser {
     }
 }
 
+const CINEMATIC_SKIP_TTL: Duration = Duration::from_millis(500);
+
+fn dispatch_cinematic_skip_key<B: InputBackend, F: FnOnce(Duration)>(
+    lease: &Mutex<InputLeaseManager<B>>,
+    key: &str,
+    sleep_fn: F,
+) -> bool {
+    let Some(scan) = key_to_scancode(key) else {
+        return false;
+    };
+    {
+        let mut mgr = lease.lock().unwrap();
+        if !mgr.acquire(InputLeaseOwner::CinematicSkip, CINEMATIC_SKIP_TTL) {
+            return false;
+        }
+        if !mgr.send_key(InputLeaseOwner::CinematicSkip, scan, true) {
+            return false;
+        }
+    }
+    sleep_fn(Duration::from_millis(90));
+    {
+        let mut mgr = lease.lock().unwrap();
+        let _ = mgr.send_key(InputLeaseOwner::CinematicSkip, scan, false);
+        mgr.release(InputLeaseOwner::CinematicSkip);
+    }
+    true
+}
+
 pub fn start(shared: Arc<RwLock<Shared>>) {
     std::thread::spawn(move || {
         let Some(local) = std::env::var_os("LOCALAPPDATA") else {
@@ -413,12 +443,13 @@ pub fn start(shared: Arc<RwLock<Shared>>) {
                                 shared.read().unwrap().snapshot.as_ref().map(|s| s.pid);
                             let pid = current_pid.or(armed.map(|(_, pid)| pid));
                             if armed.is_some() || crate::walk::active() {
-                                if let Some(scan) = key_to_scancode(key)
-                                    .filter(|_| pid.is_some_and(crate::aim::game_focused))
+                                if pid.is_some_and(crate::aim::game_focused)
+                                    && dispatch_cinematic_skip_key(
+                                        global_input_lease(),
+                                        key,
+                                        std::thread::sleep,
+                                    )
                                 {
-                                    send_scan(scan, true);
-                                    std::thread::sleep(Duration::from_millis(90));
-                                    send_scan(scan, false);
                                     parser.mark_skip_sent();
                                     state_slot().store(parser.state().clone());
                                 }
@@ -614,5 +645,44 @@ mod tests {
         // Once cinematic stops, pending skip clears immediately.
         p.observe("17863.000 Sys [Info]: Cinematic /Layer0/Prefab5/OrokinLotusCinematic0 Stop(stopFromSkipped=1)");
         assert_eq!(p.state().pending_skip_key, None);
+    }
+
+    #[derive(Default)]
+    struct RecordingBackend {
+        keys: Vec<(u16, bool)>,
+    }
+
+    impl InputBackend for RecordingBackend {
+        fn send_key(&mut self, scan: u16, down: bool) {
+            self.keys.push((scan, down));
+        }
+        fn send_mouse_move_rel(&mut self, _: i32, _: i32) {}
+        fn send_mouse_btn(&mut self, _: bool, _: bool) {}
+        fn set_cursor_pos(&mut self, _: i32, _: i32) {}
+        fn send_unicode_char(&mut self, _: u16) {}
+    }
+
+    #[test]
+    fn cinematic_skip_routes_through_input_lease_and_respects_priority() {
+        let lease = Mutex::new(InputLeaseManager::with_backend(RecordingBackend::default()));
+
+        assert!(dispatch_cinematic_skip_key(&lease, "space", |_| {}));
+        {
+            let mgr = lease.lock().unwrap();
+            assert_eq!(mgr.owner(), InputLeaseOwner::None);
+            assert_eq!(mgr.backend().keys, vec![(0x39, true), (0x39, false)]);
+        }
+
+        // Higher-priority owner blocks cinematic skip without emitting keys.
+        {
+            let mut mgr = lease.lock().unwrap();
+            assert!(mgr.acquire(InputLeaseOwner::UiModalOrConsole, Duration::from_secs(5)));
+        }
+        assert!(!dispatch_cinematic_skip_key(&lease, "enter", |_| {}));
+        {
+            let mgr = lease.lock().unwrap();
+            assert_eq!(mgr.owner(), InputLeaseOwner::UiModalOrConsole);
+            assert_eq!(mgr.backend().keys, vec![(0x39, true), (0x39, false)]);
+        }
     }
 }

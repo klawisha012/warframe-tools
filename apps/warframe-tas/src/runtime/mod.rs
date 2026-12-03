@@ -2,6 +2,7 @@
 
 pub mod arc_slot;
 pub mod eelog;
+pub mod input_lease;
 
 pub use arc_slot::ArcSlot;
 pub use eelog::{

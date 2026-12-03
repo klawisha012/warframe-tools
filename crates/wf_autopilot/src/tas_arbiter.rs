@@ -639,6 +639,8 @@ pub struct TasInputArbiter {
     pub scurve: SCurveCameraArbiter,
     pub pre_align_gate: PreAlignGate,
     pub transition_gate: TransitionGate,
+    /// Optional continuously held ability scan code (e.g., Gauss Mach Rush `[1]`).
+    pub hold_ability_scan: Option<u16>,
     /// `matrix_seq` and timestamp on which the last non-zero mouse delta was emitted; enforces
     /// at most ONE mouse send per observed `LIVE` game frame AND `>= MIN_MOUSE_SEND_INTERVAL_MS`
     /// so 144–240 FPS frames never stack deltas inside the mouse transport pipeline.
@@ -671,6 +673,7 @@ impl TasInputArbiter {
         self.scurve.reset_3d_state();
         self.pre_align_gate = PreAlignGate::default();
         self.transition_gate.reset();
+        self.hold_ability_scan = None;
         self.last_slew_ms = None;
         self.last_mouse_seq = None;
         self.last_mouse_ms = None;
@@ -679,6 +682,58 @@ impl TasInputArbiter {
         self.pending_base_basis = None;
         self.active_sling_aim = None;
         self.pre_align_crouch_since_ms = None;
+    }
+
+    /// Executes one tick of [`TransitionGate`] against live [`wf_proto::FastPose`] confirmation,
+    /// injecting the transition key into `frame` when pressing and suppressing conflicting
+    /// keys while the transition key is actively held.
+    pub fn apply_transition_gate(
+        &mut self,
+        request: Option<TransitionKind>,
+        pose: &wf_proto::FastPose,
+        external_confirmed: bool,
+        now_ms: u64,
+        frame: &mut TasInputFrame,
+    ) -> TransitionStepOutput {
+        let out = self
+            .transition_gate
+            .step(request, pose, external_confirmed, now_ms);
+        if let Some(scan) = out.key_down {
+            if let Some(held) = self.hold_ability_scan {
+                if held != scan {
+                    frame.keys_down.retain(|&k| k != held);
+                }
+            }
+            if scan == SCAN_5 {
+                frame.keys_down.retain(|&k| !matches!(k, SCAN_CTRL | SCAN_SPACE));
+                frame.rmb = false;
+            }
+            if !frame.keys_down.contains(&scan) {
+                frame.keys_down.push(scan);
+                frame.keys_down.sort_unstable();
+            }
+        }
+        out
+    }
+
+    /// Steps [`TasInputArbiter::step`] and applies [`TasInputArbiter::apply_transition_gate`]
+    /// in a single tick.
+    pub fn step_with_transition(
+        &mut self,
+        inp: &ArbiterTickInput,
+        transition: Option<TransitionKind>,
+        pose: &wf_proto::FastPose,
+        external_confirmed: bool,
+    ) -> (TasInputFrame, TransitionStepOutput) {
+        let mut frame = self.step(inp);
+        let out = self.apply_transition_gate(
+            transition,
+            pose,
+            external_confirmed,
+            inp.now_ms,
+            &mut frame,
+        );
+        (frame, out)
     }
 
     /// Steps the multiplexer with explicit [`wf_proto::CursorMode`] (`Relative3DCamera` vs `AbsoluteUiCursor`).
@@ -694,6 +749,7 @@ impl TasInputArbiter {
             wf_proto::CursorMode::AbsoluteUiCursor { .. } => {
                 self.last_slew_ms = Some(inp.now_ms);
                 self.sequencer.clear();
+                self.hold_ability_scan = None;
                 self.flick_state = FlickState::Idle;
                 let ui = self.scurve.step_cursor_mode(cursor_mode, 0.0, 0.0, dt);
                 let mut frame = TasInputFrame {
@@ -1262,6 +1318,14 @@ impl TasInputArbiter {
 
         // 6. Sample active key-sequencer phases into `frame`.
         self.sequencer.sample(inp.now_ms, &mut frame.keys_down, &mut frame.rmb);
+        if let Some(scan) = self.hold_ability_scan {
+            if !frame.is_down(SCAN_5)
+                && !self.sequencer.has_pending_transference(inp.now_ms)
+                && !in_tf_settle
+            {
+                frame.keys_down.push(scan);
+            }
+        }
         if frame.is_down(SCAN_5) || self.sequencer.has_pending_transference(inp.now_ms) {
             // Keep `[5]` Transference clean of Ctrl/Space/RMB (do NOT drop continuous Shift, which
             // would look like a <200 ms Shift tap -> DoDodgeRoll -> PM_DODGE!).
@@ -1503,4 +1567,97 @@ fn calm_move_dir(v: [f32; 3]) -> Option<[f32; 3]> {
     let pitch = (v[1] / h).atan().clamp(-MOVE_IDLE_MAX_PITCH_RAD, MOVE_IDLE_MAX_PITCH_RAD);
     let (sp, cp) = pitch.sin_cos();
     Some([(v[0] / h) * cp, sp, (v[2] / h) * cp])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use wf_proto::FastPose;
+
+    fn base_tick(now_ms: u64, matrix_seq: u64) -> ArbiterTickInput {
+        ArbiterTickInput {
+            now_ms,
+            matrix_seq,
+            camera_matrix: matrix_from_yaw_pitch(0.0, 0.0),
+            player_pos: [0.0, 0.0, 0.0],
+            grounded: true,
+            in_operator: false,
+            hp: 300.0,
+            action: Some(TasAction::Sprint { dir: [0.0, 1.0] }),
+            move_dir: [0.0, 0.0, 1.0],
+            next_impulse_in_ms: 200.0,
+            combat: CombatDirective::default(),
+            interact_gate: InteractGate::None,
+        }
+    }
+
+    #[test]
+    fn hold_ability_scan_keeps_gauss_mach_rush_held_and_releases_on_clear_or_gate() {
+        let mut arb = TasInputArbiter::new();
+        arb.hold_ability_scan = Some(SCAN_1);
+
+        let f1 = arb.step(&base_tick(100, 1));
+        assert!(f1.is_down(SCAN_1), "Gauss [1] must be held on tick 1");
+
+        let f2 = arb.step(&base_tick(116, 2));
+        assert!(f2.is_down(SCAN_1), "Gauss [1] must stay held across ticks");
+
+        // Interact gate suppresses held ability key.
+        let mut gate_inp = base_tick(132, 3);
+        gate_inp.interact_gate = InteractGate::ReviveDowned;
+        let f_gate = arb.step(&gate_inp);
+        assert!(!f_gate.is_down(SCAN_1), "InteractGate must suppress held ability");
+
+        // Clearing hold_ability_scan releases [1] immediately.
+        arb.hold_ability_scan = None;
+        let f_rel = arb.step(&base_tick(148, 4));
+        assert!(!f_rel.is_down(SCAN_1), "Clearing hold_ability_scan must release [1]");
+    }
+
+    #[test]
+    fn step_with_transition_presses_confirms_and_suppresses_conflicting_keys() {
+        let mut arb = TasInputArbiter::new();
+        arb.hold_ability_scan = Some(SCAN_1);
+
+        let mut pose = FastPose::default();
+        pose.in_operator = false;
+
+        // Tick 1: PressingKey emits [5] and suppresses conflicting held ability / Ctrl / Space / RMB.
+        let mut inp1 = base_tick(100, 1);
+        inp1.action = Some(TasAction::AimGlide { dir: [0.0, 1.0] });
+        let (f1, t1) = arb.step_with_transition(
+            &inp1,
+            Some(TransitionKind::Transference { target_in_operator: true }),
+            &pose,
+            false,
+        );
+        assert_eq!(t1.status, TransitionStatus::PressingKey);
+        assert_eq!(t1.key_down, Some(SCAN_5));
+        assert!(f1.is_down(SCAN_5));
+        assert!(!f1.is_down(SCAN_1));
+        assert!(!f1.rmb);
+
+        // Tick 2 (after tap_hold_ms=60, before retry_timeout_ms=750): AwaitingConfirmation, no [5] spam.
+        let (f2, t2) = arb.step_with_transition(
+            &base_tick(180, 2),
+            Some(TransitionKind::Transference { target_in_operator: true }),
+            &pose,
+            false,
+        );
+        assert_eq!(t2.status, TransitionStatus::AwaitingConfirmation);
+        assert_eq!(t2.key_down, None);
+        assert!(!f2.is_down(SCAN_5));
+
+        // Tick 3: LIVE pose confirms Operator -> Confirmed, no extra [5].
+        pose.in_operator = true;
+        let (f3, t3) = arb.step_with_transition(
+            &base_tick(220, 3),
+            Some(TransitionKind::Transference { target_in_operator: true }),
+            &pose,
+            false,
+        );
+        assert_eq!(t3.status, TransitionStatus::Confirmed);
+        assert_eq!(t3.key_down, None);
+        assert!(!f3.is_down(SCAN_5));
+    }
 }
