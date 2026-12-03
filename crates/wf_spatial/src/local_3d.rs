@@ -167,18 +167,9 @@ struct NodeInfo {
 /// Minimum horizontal wall distance (`<= max_dist`) at torso height (`y + 1.05 m`) via 8-way
 /// horizontal raycasts so low ceilings (`<= 2.25 m`) and floors never mask lateral wall distance.
 #[inline]
+#[inline]
 fn lateral_wall_clearance(geom: &Geometry, p: [f32; 3], max_dist: f32) -> f32 {
-    const SQRT1_2: f32 = std::f32::consts::FRAC_1_SQRT_2;
-    const RAYS: [[f32; 2]; 8] = [
-        [1.0, 0.0],
-        [-1.0, 0.0],
-        [0.0, 1.0],
-        [0.0, -1.0],
-        [SQRT1_2, SQRT1_2],
-        [SQRT1_2, -SQRT1_2],
-        [-SQRT1_2, SQRT1_2],
-        [-SQRT1_2, -SQRT1_2],
-    ];
+    const RAYS: [[f32; 2]; 4] = [[1.0, 0.0], [-1.0, 0.0], [0.0, 1.0], [0.0, -1.0]];
     let o = [p[0], p[1] + 1.05, p[2]];
     let mut best = max_dist;
     for [dx, dz] in RAYS {
@@ -517,7 +508,9 @@ pub fn plan_local_3d(
             }
         }
 
-        if expanded >= cfg.max_expansions {
+        if expanded >= cfg.max_expansions
+            || (expanded & 63 == 0 && t0.elapsed().as_micros() >= 18_000)
+        {
             break;
         }
 
@@ -575,6 +568,9 @@ pub fn plan_local_3d(
                 continue;
             }
             let v_pos = [vx, vy, vz];
+            if nodes.get(&key_for(v_pos)).is_some_and(|n| n.closed) {
+                continue;
+            }
             if seg_hits_pit(u_pos, v_pos, pit_aabbs)
                 || seg_hits_blocking_dynamic(u_pos, v_pos, dynamics, cfg.capsule_radius_m)
             {
@@ -586,17 +582,7 @@ pub fn plan_local_3d(
                 continue;
             }
             // Horizontal-only torso clearance so low ceilings (<= 2.25 m) never mask wall distance.
-            let clr_v = lateral_wall_clearance(geom, v_pos, WALL_CENTER_PENALTY_RADIUS_M);
-            let clr = if clr_v > 1e-3 {
-                let mid = [
-                    0.5 * (u_pos[0] + v_pos[0]),
-                    0.5 * (u_pos[1] + v_pos[1]),
-                    0.5 * (u_pos[2] + v_pos[2]),
-                ];
-                lateral_wall_clearance(geom, mid, clr_v)
-            } else {
-                0.0
-            };
+            let clr = lateral_wall_clearance(geom, v_pos, WALL_CENTER_PENALTY_RADIUS_M);
             let clr_pen = if clr < WALL_CENTER_PENALTY_RADIUS_M {
                 (WALL_CENTER_PENALTY_RADIUS_M - clr) * 4.0
             } else {

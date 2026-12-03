@@ -10653,7 +10653,7 @@
       "file_type": "code",
       "norm_label": "heuristic()",
       "source_file": "crates/wf_spatial/src/local_3d.rs",
-      "source_location": "L310"
+      "source_location": "L301"
     },
     {
       "id": "atomicu32",
@@ -20916,7 +20916,7 @@
       "file_type": "code",
       "norm_label": "audit_corridor_clips()",
       "source_file": "crates/wf_spatial/src/local_3d.rs",
-      "source_location": "L257"
+      "source_location": "L248"
     },
     {
       "id": "crates_wf_spatial_src_local_3d_has_floor_along_walk",
@@ -20927,7 +20927,7 @@
       "file_type": "code",
       "norm_label": "has_floor_along_walk()",
       "source_file": "crates/wf_spatial/src/local_3d.rs",
-      "source_location": "L821"
+      "source_location": "L807"
     },
     {
       "id": "crates_wf_spatial_src_local_3d_lateral_wall_clearance",
@@ -20938,7 +20938,7 @@
       "file_type": "code",
       "norm_label": "lateral_wall_clearance()",
       "source_file": "crates/wf_spatial/src/local_3d.rs",
-      "source_location": "L170"
+      "source_location": "L171"
     },
     {
       "id": "crates_wf_spatial_src_local_3d_local3dconfig",
@@ -21048,7 +21048,7 @@
       "file_type": "code",
       "norm_label": "plan_local_3d()",
       "source_file": "crates/wf_spatial/src/local_3d.rs",
-      "source_location": "L357"
+      "source_location": "L348"
     },
     {
       "id": "crates_wf_spatial_src_local_3d_point_in_aabb",
@@ -21059,7 +21059,7 @@
       "file_type": "code",
       "norm_label": "point_in_aabb()",
       "source_file": "crates/wf_spatial/src/local_3d.rs",
-      "source_location": "L216"
+      "source_location": "L207"
     },
     {
       "id": "crates_wf_spatial_src_local_3d_reconstruct",
@@ -21070,7 +21070,7 @@
       "file_type": "code",
       "norm_label": "reconstruct()",
       "source_file": "crates/wf_spatial/src/local_3d.rs",
-      "source_location": "L803"
+      "source_location": "L789"
     },
     {
       "id": "crates_wf_spatial_src_local_3d_rs_default",
@@ -21191,7 +21191,7 @@
       "file_type": "code",
       "norm_label": "seg_hits_aabb()",
       "source_file": "crates/wf_spatial/src/local_3d.rs",
-      "source_location": "L226"
+      "source_location": "L217"
     },
     {
       "id": "crates_wf_spatial_src_local_3d_seg_hits_blocking_dynamic",
@@ -21202,7 +21202,7 @@
       "file_type": "code",
       "norm_label": "seg_hits_blocking_dynamic()",
       "source_file": "crates/wf_spatial/src/local_3d.rs",
-      "source_location": "L286"
+      "source_location": "L277"
     },
     {
       "id": "crates_wf_spatial_src_local_3d_seg_hits_pit",
@@ -21213,7 +21213,7 @@
       "file_type": "code",
       "norm_label": "seg_hits_pit()",
       "source_file": "crates/wf_spatial/src/local_3d.rs",
-      "source_location": "L281"
+      "source_location": "L272"
     },
     {
       "id": "crates_wf_spatial_src_local_3d_smooth_walking_runs",
@@ -21224,7 +21224,7 @@
       "file_type": "code",
       "norm_label": "smooth_walking_runs()",
       "source_file": "crates/wf_spatial/src/local_3d.rs",
-      "source_location": "L838"
+      "source_location": "L824"
     },
     {
       "id": "crates_wf_spatial_src_local_3d_snap_floor",
@@ -21235,7 +21235,7 @@
       "file_type": "code",
       "norm_label": "snap_floor()",
       "source_file": "crates/wf_spatial/src/local_3d.rs",
-      "source_location": "L197"
+      "source_location": "L188"
     },
     {
       "id": "crates_wf_spatial_src_local_3d_verify_parkour_climb",
@@ -21246,7 +21246,7 @@
       "file_type": "code",
       "norm_label": "verify_parkour_climb()",
       "source_file": "crates/wf_spatial/src/local_3d.rs",
-      "source_location": "L317"
+      "source_location": "L308"
     },
     {
       "id": "crates_wf_spatial_src_local_3d_verify_vertical_drop",
@@ -21257,7 +21257,7 @@
       "file_type": "code",
       "norm_label": "verify_vertical_drop()",
       "source_file": "crates/wf_spatial/src/local_3d.rs",
-      "source_location": "L335"
+      "source_location": "L326"
     },
     {
       "id": "crates_wf_spatial_tests_local_3d_tests",
@@ -47669,7 +47669,7 @@
       "confidence_score": 1.0,
       "context": "call",
       "source_file": "crates/wf_spatial/src/local_3d.rs",
-      "source_location": "L379",
+      "source_location": "L370",
       "weight": 1.0
     },
     {
@@ -47681,7 +47681,7 @@
       "confidence_score": 1.0,
       "context": "call",
       "source_file": "crates/wf_spatial/src/local_3d.rs",
-      "source_location": "L413",
+      "source_location": "L404",
       "weight": 1.0
     },
     {
@@ -47693,7 +47693,7 @@
       "confidence_score": 1.0,
       "context": "call",
       "source_file": "crates/wf_spatial/src/local_3d.rs",
-      "source_location": "L414",
+      "source_location": "L405",
       "weight": 1.0
     },
     {
@@ -47705,7 +47705,7 @@
       "confidence_score": 1.0,
       "context": "call",
       "source_file": "crates/wf_spatial/src/local_3d.rs",
-      "source_location": "L415",
+      "source_location": "L406",
       "weight": 1.0
     },
     {
@@ -47717,7 +47717,7 @@
       "confidence_score": 1.0,
       "context": "call",
       "source_file": "crates/wf_spatial/src/local_3d.rs",
-      "source_location": "L448",
+      "source_location": "L439",
       "weight": 1.0
     },
     {
@@ -47729,7 +47729,7 @@
       "confidence_score": 1.0,
       "context": "call",
       "source_file": "crates/wf_spatial/src/local_3d.rs",
-      "source_location": "L508",
+      "source_location": "L499",
       "weight": 1.0
     },
     {
@@ -47741,7 +47741,7 @@
       "confidence_score": 1.0,
       "context": "call",
       "source_file": "crates/wf_spatial/src/local_3d.rs",
-      "source_location": "L513",
+      "source_location": "L504",
       "weight": 1.0
     },
     {
@@ -47753,7 +47753,7 @@
       "confidence_score": 1.0,
       "context": "call",
       "source_file": "crates/wf_spatial/src/local_3d.rs",
-      "source_location": "L589",
+      "source_location": "L585",
       "weight": 1.0
     },
     {
@@ -47765,7 +47765,7 @@
       "confidence_score": 1.0,
       "context": "call",
       "source_file": "crates/wf_spatial/src/local_3d.rs",
-      "source_location": "L762",
+      "source_location": "L748",
       "weight": 1.0
     },
     {
@@ -47777,7 +47777,7 @@
       "confidence_score": 1.0,
       "context": "call",
       "source_file": "crates/wf_spatial/src/local_3d.rs",
-      "source_location": "L790",
+      "source_location": "L776",
       "weight": 1.0
     },
     {
@@ -47789,7 +47789,7 @@
       "confidence_score": 1.0,
       "context": "call",
       "source_file": "crates/wf_spatial/src/local_3d.rs",
-      "source_location": "L227",
+      "source_location": "L218",
       "weight": 1.0
     },
     {
@@ -47801,7 +47801,7 @@
       "confidence_score": 1.0,
       "context": "call",
       "source_file": "crates/wf_spatial/src/local_3d.rs",
-      "source_location": "L302",
+      "source_location": "L293",
       "weight": 1.0
     },
     {
@@ -47813,7 +47813,7 @@
       "confidence_score": 1.0,
       "context": "call",
       "source_file": "crates/wf_spatial/src/local_3d.rs",
-      "source_location": "L282",
+      "source_location": "L273",
       "weight": 1.0
     },
     {
@@ -47825,7 +47825,7 @@
       "confidence_score": 1.0,
       "context": "call",
       "source_file": "crates/wf_spatial/src/local_3d.rs",
-      "source_location": "L903",
+      "source_location": "L889",
       "weight": 1.0
     },
     {
@@ -47837,7 +47837,7 @@
       "confidence_score": 1.0,
       "context": "call",
       "source_file": "crates/wf_spatial/src/local_3d.rs",
-      "source_location": "L904",
+      "source_location": "L890",
       "weight": 1.0
     },
     {
@@ -47849,7 +47849,7 @@
       "confidence_score": 1.0,
       "context": "call",
       "source_file": "crates/wf_spatial/src/local_3d.rs",
-      "source_location": "L910",
+      "source_location": "L896",
       "weight": 1.0
     },
     {
@@ -62969,7 +62969,7 @@
       "confidence_score": 1.0,
       "context": "generic_arg",
       "source_file": "crates/wf_spatial/src/local_3d.rs",
-      "source_location": "L357",
+      "source_location": "L348",
       "weight": 1.0
     },
     {
@@ -62981,7 +62981,7 @@
       "confidence_score": 1.0,
       "context": "generic_arg",
       "source_file": "crates/wf_spatial/src/local_3d.rs",
-      "source_location": "L803",
+      "source_location": "L789",
       "weight": 1.0
     },
     {
@@ -75077,7 +75077,7 @@
       "confidence_score": 1.0,
       "context": "parameter_type",
       "source_file": "crates/wf_spatial/src/local_3d.rs",
-      "source_location": "L257",
+      "source_location": "L248",
       "weight": 1.0
     },
     {
@@ -75089,7 +75089,7 @@
       "confidence_score": 1.0,
       "context": "parameter_type",
       "source_file": "crates/wf_spatial/src/local_3d.rs",
-      "source_location": "L821",
+      "source_location": "L807",
       "weight": 1.0
     },
     {
@@ -75101,7 +75101,7 @@
       "confidence_score": 1.0,
       "context": "parameter_type",
       "source_file": "crates/wf_spatial/src/local_3d.rs",
-      "source_location": "L170",
+      "source_location": "L171",
       "weight": 1.0
     },
     {
@@ -75149,7 +75149,7 @@
       "confidence_score": 1.0,
       "context": "parameter_type",
       "source_file": "crates/wf_spatial/src/local_3d.rs",
-      "source_location": "L357",
+      "source_location": "L348",
       "weight": 1.0
     },
     {
@@ -75161,7 +75161,7 @@
       "confidence_score": 1.0,
       "context": "parameter_type",
       "source_file": "crates/wf_spatial/src/local_3d.rs",
-      "source_location": "L357",
+      "source_location": "L348",
       "weight": 1.0
     },
     {
@@ -75173,7 +75173,7 @@
       "confidence_score": 1.0,
       "context": "parameter_type",
       "source_file": "crates/wf_spatial/src/local_3d.rs",
-      "source_location": "L357",
+      "source_location": "L348",
       "weight": 1.0
     },
     {
@@ -75185,7 +75185,7 @@
       "confidence_score": 1.0,
       "context": "parameter_type",
       "source_file": "crates/wf_spatial/src/local_3d.rs",
-      "source_location": "L803",
+      "source_location": "L789",
       "weight": 1.0
     },
     {
@@ -75197,7 +75197,7 @@
       "confidence_score": 1.0,
       "context": "parameter_type",
       "source_file": "crates/wf_spatial/src/local_3d.rs",
-      "source_location": "L803",
+      "source_location": "L789",
       "weight": 1.0
     },
     {
@@ -75209,7 +75209,7 @@
       "confidence_score": 1.0,
       "context": "parameter_type",
       "source_file": "crates/wf_spatial/src/local_3d.rs",
-      "source_location": "L286",
+      "source_location": "L277",
       "weight": 1.0
     },
     {
@@ -75221,7 +75221,7 @@
       "confidence_score": 1.0,
       "context": "parameter_type",
       "source_file": "crates/wf_spatial/src/local_3d.rs",
-      "source_location": "L838",
+      "source_location": "L824",
       "weight": 1.0
     },
     {
@@ -75233,7 +75233,7 @@
       "confidence_score": 1.0,
       "context": "parameter_type",
       "source_file": "crates/wf_spatial/src/local_3d.rs",
-      "source_location": "L838",
+      "source_location": "L824",
       "weight": 1.0
     },
     {
@@ -75245,7 +75245,7 @@
       "confidence_score": 1.0,
       "context": "parameter_type",
       "source_file": "crates/wf_spatial/src/local_3d.rs",
-      "source_location": "L838",
+      "source_location": "L824",
       "weight": 1.0
     },
     {
@@ -75257,7 +75257,7 @@
       "confidence_score": 1.0,
       "context": "parameter_type",
       "source_file": "crates/wf_spatial/src/local_3d.rs",
-      "source_location": "L838",
+      "source_location": "L824",
       "weight": 1.0
     },
     {
@@ -75269,7 +75269,7 @@
       "confidence_score": 1.0,
       "context": "parameter_type",
       "source_file": "crates/wf_spatial/src/local_3d.rs",
-      "source_location": "L197",
+      "source_location": "L188",
       "weight": 1.0
     },
     {
@@ -75281,7 +75281,7 @@
       "confidence_score": 1.0,
       "context": "parameter_type",
       "source_file": "crates/wf_spatial/src/local_3d.rs",
-      "source_location": "L317",
+      "source_location": "L308",
       "weight": 1.0
     },
     {
@@ -75293,7 +75293,7 @@
       "confidence_score": 1.0,
       "context": "parameter_type",
       "source_file": "crates/wf_spatial/src/local_3d.rs",
-      "source_location": "L317",
+      "source_location": "L308",
       "weight": 1.0
     },
     {
@@ -75305,7 +75305,7 @@
       "confidence_score": 1.0,
       "context": "parameter_type",
       "source_file": "crates/wf_spatial/src/local_3d.rs",
-      "source_location": "L335",
+      "source_location": "L326",
       "weight": 1.0
     },
     {
@@ -75317,7 +75317,7 @@
       "confidence_score": 1.0,
       "context": "parameter_type",
       "source_file": "crates/wf_spatial/src/local_3d.rs",
-      "source_location": "L335",
+      "source_location": "L326",
       "weight": 1.0
     },
     {
@@ -82757,7 +82757,7 @@
       "confidence_score": 1.0,
       "context": "return_type",
       "source_file": "crates/wf_spatial/src/local_3d.rs",
-      "source_location": "L257",
+      "source_location": "L248",
       "weight": 1.0
     },
     {
@@ -82805,7 +82805,7 @@
       "confidence_score": 1.0,
       "context": "return_type",
       "source_file": "crates/wf_spatial/src/local_3d.rs",
-      "source_location": "L357",
+      "source_location": "L348",
       "weight": 1.0
     },
     {
@@ -82817,7 +82817,7 @@
       "confidence_score": 1.0,
       "context": "return_type",
       "source_file": "crates/wf_spatial/src/local_3d.rs",
-      "source_location": "L803",
+      "source_location": "L789",
       "weight": 1.0
     },
     {
@@ -82829,7 +82829,7 @@
       "confidence_score": 1.0,
       "context": "return_type",
       "source_file": "crates/wf_spatial/src/local_3d.rs",
-      "source_location": "L197",
+      "source_location": "L188",
       "weight": 1.0
     },
     {
@@ -96826,7 +96826,7 @@
       "confidence": "EXTRACTED",
       "confidence_score": 1.0,
       "source_file": "crates/wf_spatial/src/local_3d.rs",
-      "source_location": "L170",
+      "source_location": "L171",
       "weight": 1.0
     },
     {
@@ -96837,7 +96837,7 @@
       "confidence": "EXTRACTED",
       "confidence_score": 1.0,
       "source_file": "crates/wf_spatial/src/local_3d.rs",
-      "source_location": "L197",
+      "source_location": "L188",
       "weight": 1.0
     },
     {
@@ -96848,7 +96848,7 @@
       "confidence": "EXTRACTED",
       "confidence_score": 1.0,
       "source_file": "crates/wf_spatial/src/local_3d.rs",
-      "source_location": "L216",
+      "source_location": "L207",
       "weight": 1.0
     },
     {
@@ -96859,7 +96859,7 @@
       "confidence": "EXTRACTED",
       "confidence_score": 1.0,
       "source_file": "crates/wf_spatial/src/local_3d.rs",
-      "source_location": "L226",
+      "source_location": "L217",
       "weight": 1.0
     },
     {
@@ -96881,7 +96881,7 @@
       "confidence": "EXTRACTED",
       "confidence_score": 1.0,
       "source_file": "crates/wf_spatial/src/local_3d.rs",
-      "source_location": "L257",
+      "source_location": "L248",
       "weight": 1.0
     },
     {
@@ -96892,7 +96892,7 @@
       "confidence": "EXTRACTED",
       "confidence_score": 1.0,
       "source_file": "crates/wf_spatial/src/local_3d.rs",
-      "source_location": "L281",
+      "source_location": "L272",
       "weight": 1.0
     },
     {
@@ -96903,7 +96903,7 @@
       "confidence": "EXTRACTED",
       "confidence_score": 1.0,
       "source_file": "crates/wf_spatial/src/local_3d.rs",
-      "source_location": "L286",
+      "source_location": "L277",
       "weight": 1.0
     },
     {
@@ -96914,7 +96914,7 @@
       "confidence": "EXTRACTED",
       "confidence_score": 1.0,
       "source_file": "crates/wf_spatial/src/local_3d.rs",
-      "source_location": "L310",
+      "source_location": "L301",
       "weight": 1.0
     },
     {
@@ -96925,7 +96925,7 @@
       "confidence": "EXTRACTED",
       "confidence_score": 1.0,
       "source_file": "crates/wf_spatial/src/local_3d.rs",
-      "source_location": "L317",
+      "source_location": "L308",
       "weight": 1.0
     },
     {
@@ -96936,7 +96936,7 @@
       "confidence": "EXTRACTED",
       "confidence_score": 1.0,
       "source_file": "crates/wf_spatial/src/local_3d.rs",
-      "source_location": "L335",
+      "source_location": "L326",
       "weight": 1.0
     },
     {
@@ -96947,7 +96947,7 @@
       "confidence": "EXTRACTED",
       "confidence_score": 1.0,
       "source_file": "crates/wf_spatial/src/local_3d.rs",
-      "source_location": "L357",
+      "source_location": "L348",
       "weight": 1.0
     },
     {
@@ -96969,7 +96969,7 @@
       "confidence": "EXTRACTED",
       "confidence_score": 1.0,
       "source_file": "crates/wf_spatial/src/local_3d.rs",
-      "source_location": "L803",
+      "source_location": "L789",
       "weight": 1.0
     },
     {
@@ -96980,7 +96980,7 @@
       "confidence": "EXTRACTED",
       "confidence_score": 1.0,
       "source_file": "crates/wf_spatial/src/local_3d.rs",
-      "source_location": "L821",
+      "source_location": "L807",
       "weight": 1.0
     },
     {
@@ -96991,7 +96991,7 @@
       "confidence": "EXTRACTED",
       "confidence_score": 1.0,
       "source_file": "crates/wf_spatial/src/local_3d.rs",
-      "source_location": "L838",
+      "source_location": "L824",
       "weight": 1.0
     },
     {
@@ -109057,7 +109057,7 @@
       "confidence_score": 0.85,
       "context": "call",
       "source_file": "crates/wf_spatial/src/local_3d.rs",
-      "source_location": "L268",
+      "source_location": "L259",
       "weight": 1.0
     },
     {
@@ -109069,7 +109069,7 @@
       "confidence_score": 0.85,
       "context": "call",
       "source_file": "crates/wf_spatial/src/local_3d.rs",
-      "source_location": "L822",
+      "source_location": "L808",
       "weight": 1.0
     },
     {
@@ -109081,7 +109081,7 @@
       "confidence_score": 0.85,
       "context": "call",
       "source_file": "crates/wf_spatial/src/local_3d.rs",
-      "source_location": "L312",
+      "source_location": "L303",
       "weight": 1.0
     },
     {
@@ -109105,7 +109105,7 @@
       "confidence_score": 0.85,
       "context": "call",
       "source_file": "crates/wf_spatial/src/local_3d.rs",
-      "source_location": "L384",
+      "source_location": "L375",
       "weight": 1.0
     },
     {
@@ -109117,7 +109117,7 @@
       "confidence_score": 0.85,
       "context": "call",
       "source_file": "crates/wf_spatial/src/local_3d.rs",
-      "source_location": "L411",
+      "source_location": "L402",
       "weight": 1.0
     },
     {
@@ -109129,7 +109129,7 @@
       "confidence_score": 0.85,
       "context": "call",
       "source_file": "crates/wf_spatial/src/local_3d.rs",
-      "source_location": "L861",
+      "source_location": "L847",
       "weight": 1.0
     },
     {
@@ -109444,5 +109444,5 @@
     }
   ],
   "hyperedges": [],
-  "built_at_commit": "f2d9068124bdaa152b1c091828ae44526fd84761"
+  "built_at_commit": "a671ce2bb40d80a4eb3363a831ac8d4cf0a1a71a"
 }

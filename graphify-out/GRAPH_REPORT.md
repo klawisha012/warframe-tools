@@ -1,7 +1,7 @@
 # Graph Report - warframe-tools  (2026-12-03)
 
 ## Corpus Check
-- 111 files · ~222,536 words
+- 111 files · ~222,502 words
 - Verdict: corpus is large enough that graph structure adds value.
 
 ## Summary
@@ -10,7 +10,7 @@
 - Token cost: 0 input · 0 output
 
 ## Graph Freshness
-- Built from commit: `f2d90681`
+- Built from commit: `a671ce2b`
 - Run `git rev-parse HEAD` and compare to check if the graph is stale.
 - Run `graphify update .` after code changes (no API cost).
 
