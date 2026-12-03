@@ -11,8 +11,12 @@ pub mod ground;
 pub mod operator;
 pub mod water_flight;
 
+use std::sync::OnceLock;
+
 use serde::{Deserialize, Serialize};
 use wf_spatial::d3;
+use wf_spatial::physics::PhysicsModel;
+use wf_spatial::reachability::{ReachabilityCapabilities, ReachabilityTable};
 
 use crate::abilities::AbilityBuildParams;
 use crate::air_field::AirField;
@@ -84,6 +88,22 @@ pub struct PlanContext<'a> {
     pub op_allowed: bool,
     pub skip_roll_for_op: bool,
     pub can_enter_op_now: bool,
+    pub reachability: &'a ReachabilityTable,
+}
+
+pub fn default_parkour_reachability() -> &'static ReachabilityTable {
+    static DEFAULT: OnceLock<ReachabilityTable> = OnceLock::new();
+    DEFAULT.get_or_init(|| {
+        let model = PhysicsModel {
+            sprint_speed: 7.6,
+            slide_speed: 11.4,
+            ground_roll_speed: 14.5,
+            bj_vh: 21.0,
+            ground_accel: 14.0,
+            ..PhysicsModel::default()
+        };
+        ReachabilityTable::build(&model, ReachabilityCapabilities::default())
+    })
 }
 
 /// Builds `PlanContext` and dispatches to the dedicated planner for the current **Locomotion Medium**.
@@ -187,6 +207,7 @@ pub fn generate_for_medium(
         op_allowed,
         skip_roll_for_op,
         can_enter_op_now,
+        reachability: default_parkour_reachability(),
     };
 
     let medium = detect_medium(st, profile);
