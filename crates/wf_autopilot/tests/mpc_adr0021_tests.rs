@@ -571,3 +571,374 @@ fn extraction_curb_with_back_wall_high_speed_scale_must_not_retreat_or_reject_es
     }
 }
 
+#[test]
+fn mpc_default_config_sets_adr0023_adaptive_tapered_beam_defaults() {
+    let const_cfg = TasMpcConfig::default_const();
+    assert_eq!(const_cfg.adaptive_depth_max, 3);
+    assert_eq!(const_cfg.tapered_beam_d2, 5);
+    assert_eq!(const_cfg.soft_budget_us, 1600);
+
+    let def_cfg = TasMpcConfig::default();
+    assert_eq!(def_cfg.adaptive_depth_max, 3);
+    assert_eq!(def_cfg.tapered_beam_d2, 5);
+    assert_eq!(def_cfg.soft_budget_us, 1600);
+}
+
+#[test]
+fn adaptive_tapered_beam_stays_at_depth_2_on_flat_hallway() {
+    let mut b = LandscapeGeometryBuilder::new();
+    b.add_static_box([-6.0, -0.5, -2.0], [6.0, 0.0, 36.0]);
+    let geom = b.build();
+    let world = TasWorldRef {
+        geom: Some(&geom),
+        dynamics: &[],
+        pits: &[],
+    };
+    let corridor = NavigationCorridor::from_pts(
+        vec![[0.0, 0.0, 0.0], [0.0, 0.0, 30.0]],
+        [0.0, 0.0, 30.0],
+        MovementProfile::UniversalParkour,
+        0,
+    );
+    let mut st = AgentState::new_grounded([0.0, 0.0, 0.0]);
+    st.grounded_ticks = 2;
+    let phys = TasPhysics::default();
+
+    let cfg_adaptive = TasMpcConfig {
+        tau_lag_s: 0.0,
+        soft_budget_us: 100_000,
+        ..TasMpcConfig::default_const()
+    };
+    let cfg_fixed_d2 = TasMpcConfig {
+        adaptive_depth_max: 2,
+        ..cfg_adaptive
+    };
+    let cfg_forced_d3 = TasMpcConfig {
+        depth: 3,
+        adaptive_depth_max: 3,
+        ..cfg_adaptive
+    };
+
+    let plan_adaptive = plan_mpc(
+        &st,
+        MovementProfile::UniversalParkour,
+        &phys,
+        &corridor,
+        &world,
+        None,
+        &cfg_adaptive,
+    );
+    let plan_d2 = plan_mpc(
+        &st,
+        MovementProfile::UniversalParkour,
+        &phys,
+        &corridor,
+        &world,
+        None,
+        &cfg_fixed_d2,
+    );
+    let plan_d3 = plan_mpc(
+        &st,
+        MovementProfile::UniversalParkour,
+        &phys,
+        &corridor,
+        &world,
+        None,
+        &cfg_forced_d3,
+    );
+
+    assert_eq!(
+        plan_adaptive.eval_branches, plan_d2.eval_branches,
+        "flat hallway must stay at depth = 2 without expanding d = 2 (adaptive={}, d2={})",
+        plan_adaptive.eval_branches, plan_d2.eval_branches
+    );
+    assert!(
+        plan_adaptive.eval_branches < plan_d3.eval_branches,
+        "depth = 2 flat hallway must evaluate strictly fewer branches than forced depth = 3 ({} vs {})",
+        plan_adaptive.eval_branches,
+        plan_d3.eval_branches
+    );
+}
+
+#[test]
+fn adaptive_tapered_beam_expands_to_depth_3_on_elevated_balcony_with_railing() {
+    // Lower floor y = 0, upper balcony at y = 5.8 m starting at z = 5.0 with a 1.2 m railing (y = 5.8..7.0).
+    let mut b = LandscapeGeometryBuilder::new();
+    b.add_static_box([-10.0, -0.5, -4.0], [10.0, 0.0, 14.0]);
+    b.add_static_box([-10.0, 5.3, 5.0], [10.0, 5.8, 18.0]);
+    b.add_static_box([-10.0, 5.8, 5.0], [10.0, 7.0, 5.2]);
+    let geom = b.build();
+    let world = TasWorldRef {
+        geom: Some(&geom),
+        dynamics: &[],
+        pits: &[],
+    };
+    let corridor = NavigationCorridor::from_pts(
+        vec![[0.0, 0.0, 0.0], [0.0, 5.8, 6.2], [0.0, 5.8, 14.0]],
+        [0.0, 5.8, 14.0],
+        MovementProfile::UniversalParkour,
+        0,
+    );
+    let st = AgentState {
+        pos: [0.0, 0.0, 0.0],
+        vel: [0.0, 0.0, 2.0],
+        mode: MoveMode::ParkourGround,
+        grounded: true,
+        grounded_ticks: 2,
+        air_roll_ok: true,
+        air_jumps: 1,
+        ..AgentState::default()
+    };
+    let phys = TasPhysics::default();
+
+    let cfg_adaptive = TasMpcConfig {
+        tau_lag_s: 0.0,
+        soft_budget_us: 100_000,
+        ..TasMpcConfig::default_const()
+    };
+    let cfg_d2 = TasMpcConfig {
+        adaptive_depth_max: 2,
+        ..cfg_adaptive
+    };
+    let cfg_untapered_d3 = TasMpcConfig {
+        tapered_beam_d2: 8,
+        ..cfg_adaptive
+    };
+
+    let plan_adaptive = plan_mpc(
+        &st,
+        MovementProfile::UniversalParkour,
+        &phys,
+        &corridor,
+        &world,
+        None,
+        &cfg_adaptive,
+    );
+    let plan_d2 = plan_mpc(
+        &st,
+        MovementProfile::UniversalParkour,
+        &phys,
+        &corridor,
+        &world,
+        None,
+        &cfg_d2,
+    );
+    let plan_untapered = plan_mpc(
+        &st,
+        MovementProfile::UniversalParkour,
+        &phys,
+        &corridor,
+        &world,
+        None,
+        &cfg_untapered_d3,
+    );
+
+    assert!(
+        plan_adaptive.eval_branches > plan_d2.eval_branches,
+        "5.8 m balcony climb must trigger adaptive depth = 3 expansion (adaptive={}, d2={})",
+        plan_adaptive.eval_branches,
+        plan_d2.eval_branches
+    );
+    assert!(
+        plan_adaptive.eval_branches < plan_untapered.eval_branches,
+        "8 -> 5 beam tapering before d = 2 must evaluate fewer branches than untapered 8 -> 8 (tapered={}, untapered={})",
+        plan_adaptive.eval_branches,
+        plan_untapered.eval_branches
+    );
+    assert!(
+        plan_adaptive.candidates.first().is_some_and(|c| c.feasible),
+        "chosen climb plan must be collision-free, got {:?}",
+        plan_adaptive.candidates
+    );
+    assert!(
+        matches!(plan_adaptive.action, TasAction::BulletJump { pitch, .. } if pitch > 0.25),
+        "5.8 m balcony with 1.2 m railing must initiate an upward BulletJump climb, got {:?}",
+        plan_adaptive.action
+    );
+}
+
+#[test]
+fn adaptive_tapered_beam_soft_budget_zero_only_aborts_d2_and_preserves_depth_2() {
+    let mut b = LandscapeGeometryBuilder::new();
+    b.add_static_box([-10.0, -0.5, -4.0], [10.0, 0.0, 14.0]);
+    b.add_static_box([-10.0, 5.3, 5.0], [10.0, 5.8, 18.0]);
+    b.add_static_box([-10.0, 5.8, 5.0], [10.0, 7.0, 5.2]);
+    let geom = b.build();
+    let world = TasWorldRef {
+        geom: Some(&geom),
+        dynamics: &[],
+        pits: &[],
+    };
+    let corridor = NavigationCorridor::from_pts(
+        vec![[0.0, 0.0, 0.0], [0.0, 5.8, 6.2], [0.0, 5.8, 14.0]],
+        [0.0, 5.8, 14.0],
+        MovementProfile::UniversalParkour,
+        0,
+    );
+    let st = AgentState {
+        pos: [0.0, 0.0, 0.0],
+        vel: [0.0, 0.0, 2.0],
+        mode: MoveMode::ParkourGround,
+        grounded: true,
+        grounded_ticks: 2,
+        air_roll_ok: true,
+        air_jumps: 1,
+        ..AgentState::default()
+    };
+    let phys = TasPhysics::default();
+
+    let cfg_budget_zero = TasMpcConfig {
+        tau_lag_s: 0.0,
+        soft_budget_us: 0,
+        ..TasMpcConfig::default_const()
+    };
+    let cfg_d2 = TasMpcConfig {
+        adaptive_depth_max: 2,
+        soft_budget_us: 100_000,
+        ..cfg_budget_zero
+    };
+
+    let plan_zero = plan_mpc(
+        &st,
+        MovementProfile::UniversalParkour,
+        &phys,
+        &corridor,
+        &world,
+        None,
+        &cfg_budget_zero,
+    );
+    let plan_d2 = plan_mpc(
+        &st,
+        MovementProfile::UniversalParkour,
+        &phys,
+        &corridor,
+        &world,
+        None,
+        &cfg_d2,
+    );
+
+    assert_eq!(
+        plan_zero.eval_branches, plan_d2.eval_branches,
+        "soft_budget_us = 0 must finish d = 0 and d = 1 completely and abort only d = 2 (zero={}, d2={})",
+        plan_zero.eval_branches, plan_d2.eval_branches
+    );
+    assert_eq!(
+        plan_zero.action, plan_d2.action,
+        "soft_budget_us = 0 must preserve the exact depth = 2 winning action"
+    );
+    assert!(
+        plan_zero.candidates.first().is_some_and(|c| c.feasible),
+        "soft_budget_us = 0 fallback plan must remain feasible, got {:?}",
+        plan_zero.candidates
+    );
+}
+
+#[test]
+fn adaptive_tapered_beam_triggers_on_chasm_and_setup_actions() {
+    // 1. Airborne over a chasm (no floor within 6.5 m below root_state.pos) on a flat trajectory.
+    let mut b_chasm = LandscapeGeometryBuilder::new();
+    b_chasm.add_static_box([-6.0, 3.5, -10.0], [6.0, 4.0, -4.0]);
+    b_chasm.add_static_box([-6.0, 3.5, 10.0], [6.0, 4.0, 20.0]);
+    let geom_chasm = b_chasm.build();
+    let world_chasm = TasWorldRef {
+        geom: Some(&geom_chasm),
+        dynamics: &[],
+        pits: &[],
+    };
+    let corr_chasm = NavigationCorridor::from_pts(
+        vec![[0.0, 4.0, 0.0], [0.0, 4.0, 15.0]],
+        [0.0, 4.0, 15.0],
+        MovementProfile::UniversalParkour,
+        0,
+    );
+    let st_chasm = AgentState {
+        pos: [0.0, 4.0, 0.0],
+        vel: [0.0, 0.0, 10.0],
+        mode: MoveMode::ParkourAir,
+        grounded: false,
+        air_roll_ok: true,
+        air_jumps: 1,
+        ..AgentState::default()
+    };
+    let phys = TasPhysics::default();
+    let cfg_adaptive = TasMpcConfig {
+        tau_lag_s: 0.0,
+        soft_budget_us: 100_000,
+        ..TasMpcConfig::default_const()
+    };
+    let cfg_d2 = TasMpcConfig {
+        adaptive_depth_max: 2,
+        ..cfg_adaptive
+    };
+
+    let chasm_adaptive = plan_mpc(
+        &st_chasm,
+        MovementProfile::UniversalParkour,
+        &phys,
+        &corr_chasm,
+        &world_chasm,
+        None,
+        &cfg_adaptive,
+    );
+    let chasm_d2 = plan_mpc(
+        &st_chasm,
+        MovementProfile::UniversalParkour,
+        &phys,
+        &corr_chasm,
+        &world_chasm,
+        None,
+        &cfg_d2,
+    );
+    assert!(
+        chasm_adaptive.eval_branches > chasm_d2.eval_branches,
+        "airborne chasm crossing must trigger adaptive depth = 3 (adaptive={}, d2={})",
+        chasm_adaptive.eval_branches,
+        chasm_d2.eval_branches
+    );
+
+    // 2. Preserved setup action (WukongCloud AbilityCast(2)) on a flat hallway triggers depth = 3.
+    let mut b_flat = LandscapeGeometryBuilder::new();
+    b_flat.add_static_box([-6.0, -0.5, -2.0], [6.0, 0.0, 36.0]);
+    let geom_flat = b_flat.build();
+    let world_flat = TasWorldRef {
+        geom: Some(&geom_flat),
+        dynamics: &[],
+        pits: &[],
+    };
+    let corr_flat = NavigationCorridor::from_pts(
+        vec![[0.0, 0.0, 0.0], [0.0, 0.0, 30.0]],
+        [0.0, 0.0, 30.0],
+        MovementProfile::WukongCloud,
+        0,
+    );
+    let mut st_wukong = AgentState::new_grounded([0.0, 0.0, 0.0]);
+    st_wukong.grounded_ticks = 2;
+    st_wukong.frame_energy = 100.0;
+
+    let setup_adaptive = plan_mpc(
+        &st_wukong,
+        MovementProfile::WukongCloud,
+        &phys,
+        &corr_flat,
+        &world_flat,
+        None,
+        &cfg_adaptive,
+    );
+    let setup_d2 = plan_mpc(
+        &st_wukong,
+        MovementProfile::WukongCloud,
+        &phys,
+        &corr_flat,
+        &world_flat,
+        None,
+        &cfg_d2,
+    );
+    assert!(
+        setup_adaptive.eval_branches > setup_d2.eval_branches,
+        "preserved setup action (AbilityCast) must trigger adaptive depth = 3 (adaptive={}, d2={})",
+        setup_adaptive.eval_branches,
+        setup_d2.eval_branches
+    );
+}
+
+

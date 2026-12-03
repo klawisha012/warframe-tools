@@ -64,12 +64,24 @@ pub struct TasMpcConfig {
     /// Toggle for `Zephyr` `TailWind` (`[1]`) open-air dash (#65).
     #[serde(default = "default_allow_true")]
     pub allow_zephyr: bool,
+    /// Maximum search depth under Adaptive Tapered Beam expansion (ADR-0023, default `3`).
+    #[serde(default = "default_adaptive_depth_max")]
+    pub adaptive_depth_max: usize,
+    /// Tapered beam width retained before expanding depth `d >= 2` (ADR-0023, default `5`).
+    #[serde(default = "default_tapered_beam_d2")]
+    pub tapered_beam_d2: usize,
+    /// Soft time guard in microseconds for `d >= 2` expansion only (ADR-0023, default `1600`).
+    #[serde(default = "default_soft_budget_us")]
+    pub soft_budget_us: u64,
 }
 
 fn default_bj_min_clear() -> f32 { 5.2 }
 fn default_bj_min_clr() -> f32 { 0.36 }
 fn default_commit_scale() -> f32 { 0.85 }
 fn default_allow_true() -> bool { true }
+fn default_adaptive_depth_max() -> usize { 3 }
+fn default_tapered_beam_d2() -> usize { 5 }
+fn default_soft_budget_us() -> u64 { 1600 }
 
 impl TasMpcConfig {
     pub const fn default_const() -> Self {
@@ -98,6 +110,9 @@ impl TasMpcConfig {
             active_vehicle: VehicleKind::None,
             archwing_blink_ready: false,
             allow_zephyr: true,
+            adaptive_depth_max: 3,
+            tapered_beam_d2: 5,
+            soft_budget_us: 1600,
         }
     }
 }
@@ -671,7 +686,7 @@ pub fn plan_mpc(
         });
     }
     // Keep clean setup actions (AbilityCast / TransferenceToggle) alive past depth 0
-    // so depth 1..depth evaluates their multi-step speed/flight payoff.
+    // so depth 1..eff_depth evaluates their multi-step speed/flight payoff.
     let preserved: Vec<BeamNode> = beam
         .iter()
         .filter(|n| {
@@ -683,8 +698,23 @@ pub fn plan_mpc(
         })
         .cloned()
         .collect();
+    let root_climb_dy = local_goal[1] - root_state.pos[1];
+    let root_over_chasm = !root_state.grounded
+        && world.geom.is_some()
+        && TasPhysics::find_floor_below(root_state.pos, world.geom, 0.4, 6.5).is_none();
+    let root_desc = air_field.descent_dir_los(root_state.pos, world.geom);
+    // Expand to `adaptive_depth_max` on grounded climbs (`BJ -> DJ -> AirRoll` = 3 steps),
+    // airborne chasm crossings, or setup actions; airborne climbs only have 2 air impulses left.
+    let adaptive_trigger = (root_state.grounded && (root_climb_dy > 1.5 || root_desc[1] > 0.24))
+        || root_over_chasm
+        || !preserved.is_empty();
+    let eff_depth = if adaptive_trigger {
+        cfg.adaptive_depth_max.clamp(depth, 4)
+    } else {
+        depth
+    };
     trim_beam(&mut beam, cfg.beam_width);
-    if depth > 1 {
+    if eff_depth > 1 {
         for p in preserved {
             if !beam.iter().any(|n| n.first_action.kind_id() == p.first_action.kind_id()) {
                 beam.push(p);
@@ -692,10 +722,15 @@ pub fn plan_mpc(
         }
     }
 
-    // Depths 1..depth.
-    for d in 1..depth {
+    // Depths 1..eff_depth (tapered to `tapered_beam_d2` before `d >= 2`, guarded by `soft_budget_us`).
+    for d in 1..eff_depth {
         next_beam.clear();
+        let mut budget_exceeded = false;
         for node in &beam {
+            if d >= 2 && t0.elapsed().as_micros() as u64 >= cfg.soft_budget_us {
+                budget_exceeded = true;
+                break;
+            }
             // Do not waste budget expanding dead wall-hit branches if clean branches exist.
             if node.wall_hits > 0 && beam[0].wall_hits == 0 {
                 continue;
@@ -820,8 +855,16 @@ pub fn plan_mpc(
         {
             break;
         }
-        trim_beam(&mut next_beam, cfg.beam_width);
+        let keep_k = if d + 1 >= 2 && d + 1 < eff_depth {
+            cfg.tapered_beam_d2.max(1)
+        } else {
+            cfg.beam_width
+        };
+        trim_beam(&mut next_beam, keep_k);
         std::mem::swap(&mut beam, &mut next_beam);
+        if budget_exceeded {
+            break;
+        }
     }
 
     let root_v = cost_to_go(root_state.pos);
