@@ -7,11 +7,14 @@
 
 use std::cmp::Ordering;
 use std::collections::{BinaryHeap, HashMap};
+use std::sync::OnceLock;
 use std::time::Instant;
 
 use serde::{Deserialize, Serialize};
 
+use crate::physics::PhysicsModel;
 use crate::physx::{Capsule, DynamicObstacle, DynamicObstacleKind, Geometry};
+use crate::reachability::{ReachCombo, ReachabilityCapabilities, ReachabilityTable};
 use crate::{d3, dxz};
 
 /// Minimum wall clearance enforced when string-pulling (`smooth_walking_runs`) walking segments.
@@ -347,30 +350,74 @@ fn seg_hits_blocking_dynamic(
     false
 }
 
-#[inline]
-fn heuristic(a: [f32; 3], b: [f32; 3]) -> f32 {
-    // Slightly favor vertical alignment while remaining admissible-ish for fast 3D A*.
-    let h_xz = dxz(a, b);
-    let dy = (b[1] - a[1]).abs();
-    (h_xz * h_xz + dy * dy).sqrt() + dy * 0.25
+fn default_reachability_table() -> &'static ReachabilityTable {
+    static TABLE: OnceLock<ReachabilityTable> = OnceLock::new();
+    TABLE.get_or_init(|| {
+        let model = PhysicsModel {
+            bj_vh: 21.0,
+            sprint_speed: 7.6,
+            ..PhysicsModel::default()
+        };
+        ReachabilityTable::build(&model, ReachabilityCapabilities::default())
+    })
 }
 
+#[inline]
+fn combo_risk_margin_s(combo: ReachCombo) -> f32 {
+    match combo {
+        ReachCombo::BulletJump | ReachCombo::BjAirRoll => 0.15,
+        ReachCombo::BjDoubleJump | ReachCombo::BjDoubleJumpAirRoll => 0.30,
+        ReachCombo::VoidSling | ReachCombo::Flight3D => 0.10,
+        ReachCombo::None => 0.30,
+    }
+}
+
+#[inline]
+fn heuristic_s(a: [f32; 3], b: [f32; 3], v_fast: f32) -> f32 {
+    // Admissible-ish time-to-goal in seconds while slightly favoring vertical alignment.
+    let h_xz = dxz(a, b);
+    let dy = (b[1] - a[1]).abs();
+    ((h_xz * h_xz + dy * dy).sqrt() + dy * 0.25) / v_fast
+}
+
+/// 3-segment capsule-clear arch: lift at `from` to `apex_y`, cross horizontally to `to`, descend to `to`.
+fn verify_parkour_arch(
+    geom: &Geometry,
+    from: [f32; 3],
+    to: [f32; 3],
+    apex_y: f32,
+    cap: Capsule,
+) -> bool {
+    let lift_a = [from[0], from[1] + 0.35, from[2]];
+    let lift_b = [from[0], apex_y, from[2]];
+    let across_b = [to[0], apex_y, to[2]];
+    let land_b = [to[0], to[1] + 0.35, to[2]];
+    geom.capsule_sweep(lift_a, lift_b, cap).is_none()
+        && geom.capsule_sweep(lift_b, across_b, cap).is_none()
+        && geom.capsule_sweep(across_b, land_b, cap).is_none()
+}
+
+/// Two-tier railing clearance: Tier 1 tries `to.y + 0.45 m`; if blocked (e.g. `1.0–1.2 m` Void
+/// railing), Tier 2 tries `to.y + 1.45 m` bounded by ceiling and `from.y + max_apex_m`.
+/// Returns `Some(used_tier2)` on success.
 fn verify_parkour_climb(
     geom: &Geometry,
     from: [f32; 3],
     to: [f32; 3],
     ceil_y: f32,
+    max_apex_m: f32,
     cap: Capsule,
-) -> bool {
-    let apex_y = (to[1] + 0.45).min(ceil_y - cap.height - 0.05);
-    if apex_y < to[1] + 0.10 {
-        return false;
+) -> Option<bool> {
+    let ceil_cap = ceil_y - cap.height - 0.05;
+    let apex1 = (to[1] + 0.45).min(ceil_cap);
+    if apex1 >= to[1] + 0.10 && verify_parkour_arch(geom, from, to, apex1, cap) {
+        return Some(false);
     }
-    let lift_a = [from[0], from[1] + 0.35, from[2]];
-    let lift_b = [from[0], apex_y, from[2]];
-    let land_b = [to[0], to[1] + 0.35, to[2]];
-    geom.capsule_sweep(lift_a, lift_b, cap).is_none()
-        && geom.capsule_sweep(lift_b, land_b, cap).is_none()
+    let apex2 = (to[1] + 1.45).min(ceil_cap).min(from[1] + max_apex_m);
+    if apex2 > apex1 + 0.15 && verify_parkour_arch(geom, from, to, apex2, cap) {
+        return Some(true);
+    }
+    None
 }
 
 fn verify_vertical_drop(
@@ -392,9 +439,8 @@ fn verify_vertical_drop(
 /// Plans a collision-free local 3D corridor from `start` toward `goal` using ONLY
 /// `Static World Collision` (`geom`), `DynamicObstacle`s, and in-session `RespawnPit` AABBs.
 ///
-/// Guarantees every walking (`!jump`) segment passes `geom.corridor_sweep(a, b, cfg.capsule_radius_m)`.
-/// If `goal` is outside `cfg.max_radius_m` or behind a sealed barrier, returns the best-progress
-/// partial path with `reached_goal = false, partial = true`.
+/// Delegates to [`plan_local_3d_with_reachability`] with the default calibrated `PhysicsModel`
+/// (`bj_vh = 21.0, sprint_speed = 7.6`) and [`ReachabilityCapabilities::default`].
 pub fn plan_local_3d(
     geom: &Geometry,
     start: [f32; 3],
@@ -402,6 +448,33 @@ pub fn plan_local_3d(
     dynamics: &[DynamicObstacle],
     pit_aabbs: &[([f32; 3], [f32; 3])],
     cfg: &Local3DConfig,
+) -> Option<Local3DPath> {
+    plan_local_3d_with_reachability(
+        geom,
+        start,
+        goal,
+        dynamics,
+        pit_aabbs,
+        cfg,
+        default_reachability_table(),
+    )
+}
+
+/// Plans a time-weighted, collision-free local 3D corridor using `reach` (`Kinodynamic
+/// Reachability Table`, ADR-0023) to price parkour climbs, two-tier railing vaults, and
+/// Vault / Gap-Leap shortcuts in seconds against walking/stair traversal.
+///
+/// Guarantees every walking (`!jump`) segment passes `geom.corridor_sweep(a, b, cfg.capsule_radius_m)`.
+/// If `goal` is outside `cfg.max_radius_m` or behind a sealed barrier, returns the best-progress
+/// partial path with `reached_goal = false, partial = true`.
+pub fn plan_local_3d_with_reachability(
+    geom: &Geometry,
+    start: [f32; 3],
+    goal: [f32; 3],
+    dynamics: &[DynamicObstacle],
+    pit_aabbs: &[([f32; 3], [f32; 3])],
+    cfg: &Local3DConfig,
+    reach: &ReachabilityTable,
 ) -> Option<Local3DPath> {
     let t0 = Instant::now();
     if !start.iter().all(|v| v.is_finite()) || !goal.iter().all(|v| v.is_finite()) {
@@ -411,6 +484,9 @@ pub fn plan_local_3d(
     let cell_xz = cfg.cell_xz_m.max(0.5);
     let cell_y = cfg.cell_y_m.max(0.4);
     let max_r = cfg.max_radius_m.clamp(10.0, 120.0);
+    let v_ground_eff = reach.ground_speed_eff().max(4.0);
+    let v_fast = v_ground_eff.max(18.0);
+    let max_climb_up = reach.max_climb_y().min(cfg.max_parkour_up_m);
     let cap = Capsule {
         radius: cfg.capsule_radius_m,
         height: 1.33,
@@ -512,7 +588,7 @@ pub fn plan_local_3d(
     let mut open = BinaryHeap::with_capacity(256);
     let mut clr_cache: HashMap<Key, f32> = HashMap::with_capacity(512);
     const H_WEIGHT: f32 = 1.18;
-    let h0 = heuristic(start_pos, eff_goal);
+    let h0 = heuristic_s(start_pos, eff_goal, v_fast);
     open.push(OpenItem {
         f: h0 * H_WEIGHT,
         g: 0.0,
@@ -549,7 +625,7 @@ pub fn plan_local_3d(
         };
         expanded += 1;
 
-        let h_u = heuristic(u_pos, eff_goal);
+        let h_u = heuristic_s(u_pos, eff_goal, v_fast);
         if h_u < best_h {
             best_h = h_u;
             best_key = cur.key;
@@ -573,14 +649,22 @@ pub fn plan_local_3d(
             {
                 goal_link = Some((cur.key, false));
                 break;
-            } else if dy > cfg.max_step_up_m && dy <= cfg.max_parkour_up_m {
-                let ceil_top = u_pos[1] + cfg.max_parkour_up_m + 1.8;
-                let ceil_y = geom
-                    .raycast([u_pos[0], u_pos[1] + 0.4, u_pos[2]], [u_pos[0], ceil_top, u_pos[2]])
-                    .map_or(ceil_top, |t| (u_pos[1] + 0.4) + (ceil_top - (u_pos[1] + 0.4)) * t);
-                if verify_parkour_climb(geom, u_pos, eff_goal, ceil_y, cap) {
-                    goal_link = Some((cur.key, true));
-                    break;
+            } else if dy > cfg.max_step_up_m && dy <= max_climb_up {
+                let horiz = dxz(u_pos, eff_goal);
+                if let Some(entry) = reach.lookup(dy, horiz) {
+                    let ceil_top = u_pos[1] + max_climb_up + 1.8;
+                    let ceil_y = geom
+                        .raycast([u_pos[0], u_pos[1] + 0.4, u_pos[2]], [u_pos[0], ceil_top, u_pos[2]])
+                        .map_or(ceil_top, |t| (u_pos[1] + 0.4) + (ceil_top - (u_pos[1] + 0.4)) * t);
+                    let max_apex_m = reach
+                        .lookup(dy + 1.45, horiz)
+                        .map_or(entry.apex_y_m, |e| e.apex_y_m.max(dy + 1.45))
+                        .min(max_climb_up);
+                    if verify_parkour_climb(geom, u_pos, eff_goal, ceil_y, max_apex_m, cap).is_some()
+                    {
+                        goal_link = Some((cur.key, true));
+                        break;
+                    }
                 }
             } else if dy < -cfg.max_step_up_m && -dy <= cfg.max_drop_m {
                 if verify_vertical_drop(geom, u_pos, eff_goal, cfg.capsule_radius_m, cap) {
@@ -621,17 +705,16 @@ pub fn plan_local_3d(
                 );
             }
             open.push(OpenItem {
-                f: new_g + heuristic(v_pos, eff_goal) * H_WEIGHT,
+                f: new_g + heuristic_s(v_pos, eff_goal, v_fast) * H_WEIGHT,
                 g: new_g,
                 key: v_key,
             });
         };
 
-        // 1. 8-connected walking / stair neighbors (when `start` is airborne over a shaft/gap,
-        // allow stepping onto an adjacent upper deck up to 3.5 m below `start_pos.y`).
+        // 1. 8-connected walking / stair neighbors (priced in seconds).
         let step_down_max = if start_airborne && cur.key == start_key { 3.5 } else { 2.2 };
         let step_dy_tol = if start_airborne && cur.key == start_key { 3.5 } else { cfg.max_step_up_m + 0.8 };
-        let mut walked_dirs4 = [false; 4];
+        let mut walked_dirs8 = [false; 8];
         for (dir_idx, &(dx, dz)) in DIRS8.iter().enumerate() {
             let vx = start_pos[0] + (cur.key.0 + dx) as f32 * cell_xz;
             let vz = start_pos[2] + (cur.key.2 + dz) as f32 * cell_xz;
@@ -652,14 +735,19 @@ pub fn plan_local_3d(
             }
             let v_pos = [vx, vy, vz];
             let v_key = key_for(v_pos);
-            let min_edge_cost = d3(u_pos, v_pos);
+            let dist_3d = d3(u_pos, v_pos);
+            let dy_step = vy - u_pos[1];
+            let stair_slope_factor = if dy_step > 0.15 {
+                1.0 + 0.35 * (dy_step / dist_3d.max(0.1)).min(1.0)
+            } else {
+                1.0
+            };
+            let min_edge_cost = dist_3d / v_ground_eff * stair_slope_factor;
             if nodes
                 .get(&v_key)
                 .is_some_and(|n| n.closed || cur.g + min_edge_cost >= n.g - 1e-4)
             {
-                if dir_idx < 4 {
-                    walked_dirs4[dir_idx] = true;
-                }
+                walked_dirs8[dir_idx] = true;
                 continue;
             }
             if seg_hits_pit(u_pos, v_pos, pit_aabbs)
@@ -679,19 +767,17 @@ pub fn plan_local_3d(
             {
                 continue;
             }
-            if dir_idx < 4 {
-                walked_dirs4[dir_idx] = true;
-            }
+            walked_dirs8[dir_idx] = true;
             // Horizontal-only torso clearance (cached per grid key) so low ceilings never mask wall distance.
             let clr = *clr_cache
                 .entry(v_key)
                 .or_insert_with(|| lateral_wall_clearance(geom, v_pos, WALL_CENTER_PENALTY_RADIUS_M));
-            let clr_pen = if clr < WALL_CENTER_PENALTY_RADIUS_M {
-                (WALL_CENTER_PENALTY_RADIUS_M - clr) * 4.0
+            let clr_pen_s = if clr < WALL_CENTER_PENALTY_RADIUS_M {
+                (WALL_CENTER_PENALTY_RADIUS_M - clr) * 4.0 / v_ground_eff
             } else {
                 0.0
             };
-            let cost = min_edge_cost + clr_pen;
+            let cost = min_edge_cost + clr_pen_s;
             push_neighbor(v_pos, cost, false, &mut nodes, &mut open);
         }
 
@@ -731,97 +817,148 @@ pub fn plan_local_3d(
                         && geom.capsule_sweep(mid, b, cap).is_none()
                         && geom.capsule_sweep(b, land, cap).is_none();
                     if clear {
-                        let cost = d3(u_pos, v_pos) + 1.5;
+                        let cost = d3(u_pos, v_pos) / v_ground_eff + 0.20;
                         push_neighbor(v_pos, cost, true, &mut nodes, &mut open);
                     }
                 }
             }
         }
 
-        // 2. Vertical Drop & Parkour/Bullet-Jump Climb neighbors (4-connected, 1–2 cells out).
-        let ceil_top = u_pos[1] + cfg.max_parkour_up_m + 1.8;
+        // 2. Parkour/Bullet-Jump Climbs (`DIRS8`, 1.5–6.0 m), Vault / Gap-Leap edges (`DIRS8`,
+        // 3–12 m over <= 4.5 m barriers or chasms), and Vertical Drops (`DIRS4`, 1–2 cells).
+        let ceil_top = u_pos[1] + max_climb_up + 1.8;
         let ceil_y = geom
             .raycast([u_pos[0], u_pos[1] + 0.4, u_pos[2]], [u_pos[0], ceil_top, u_pos[2]])
             .map_or(ceil_top, |t| (u_pos[1] + 0.4) + (ceil_top - (u_pos[1] + 0.4)) * t);
         let can_climb_here = ceil_y - u_pos[1] >= cfg.max_step_up_m + 2.0;
 
-        for (dir_idx, &(dx, dz)) in DIRS4.iter().enumerate() {
-            let max_mult = if walked_dirs4[dir_idx] && u_pos[1] >= eff_goal[1] - 1.5 { 2 } else { 3 };
-            for mult in 1i32..=max_mult {
-                let vx = start_pos[0] + (cur.key.0 + dx * mult) as f32 * cell_xz;
-                let vz = start_pos[2] + (cur.key.2 + dz * mult) as f32 * cell_xz;
-                if (vx - start_pos[0]).hypot(vz - start_pos[2]) > max_r {
-                    continue;
-                }
+        if can_climb_here {
+            let max_top = (u_pos[1] + max_climb_up).min(ceil_y - 1.5);
+            let low_top = (u_pos[1] + 4.0).min(max_top);
+            let mid_top = (u_pos[1] + 5.5).min(max_top);
+            let high_top = (u_pos[1] + 7.8).min(max_top);
+            let min_bot = u_pos[1] + cfg.max_step_up_m + 0.1;
+            let bands = [
+                (low_top, min_bot),
+                (mid_top, low_top.max(min_bot)),
+                (high_top, mid_top.max(min_bot)),
+                (max_top, high_top.max(min_bot)),
+            ];
 
-                // 2a. Vertical Parkour Climb onto an upper balcony/ledge.
-                // Probe four height bands; when `mult == 1` hits a thin wall/baffle (`< cell_xz`
-                // thick, <= 5.5 m tall) that falls between lattice lines, also probe 0.30 m past
-                // the hit face so thin vaultable barriers never depend on lattice phase.
-                if can_climb_here {
-                    let max_top = (u_pos[1] + cfg.max_parkour_up_m).min(ceil_y - 1.5);
-                    let low_top = (u_pos[1] + 4.0).min(max_top);
-                    let mid_top = (u_pos[1] + 5.5).min(max_top);
-                    let high_top = (u_pos[1] + 7.8).min(max_top);
-                    let min_bot = u_pos[1] + cfg.max_step_up_m + 0.1;
-                    let bands = [
-                        (low_top, min_bot),
-                        (mid_top, low_top.max(min_bot)),
-                        (high_top, mid_top.max(min_bot)),
-                        (max_top, high_top.max(min_bot)),
-                    ];
+            for (dir_idx, &(dx, dz)) in DIRS8.iter().enumerate() {
+                let max_mult = if walked_dirs8[dir_idx] && u_pos[1] >= eff_goal[1] - 1.5 {
+                    2
+                } else {
+                    4
+                };
+                for mult in 1i32..=max_mult {
+                    let vx = start_pos[0] + (cur.key.0 + dx * mult) as f32 * cell_xz;
+                    let vz = start_pos[2] + (cur.key.2 + dz * mult) as f32 * cell_xz;
+                    if (vx - start_pos[0]).hypot(vz - start_pos[2]) > max_r {
+                        continue;
+                    }
+
+                    // 2a. Vertical Parkour Climb onto an upper balcony/ledge (two-tier railing clearance).
                     for (probe_top, probe_bot) in bands {
                         if probe_top <= probe_bot + 0.1 {
                             continue;
                         }
-                        if let Some(vy) = snap_floor(geom, vx, probe_top, probe_bot, vz) {
-                            let v_pos = [vx, vy, vz];
-                            let dy = (v_pos[1] - u_pos[1]).max(0.0);
-                            let climb_pen = if dy > 7.8 {
-                                65.0
-                            } else if dy > 5.5 {
-                                14.0 + (dy - 5.5) * 4.0
-                            } else if dy > 3.5 {
-                                4.5 + (dy - 3.5) * 1.5
-                            } else {
-                                2.0
-                            };
-                            let cost = d3(u_pos, v_pos) + climb_pen;
-                            if nodes
-                                .get(&key_for(v_pos))
-                                .is_some_and(|n| n.closed || cur.g + cost >= n.g - 1e-4)
-                            {
-                                continue;
-                            }
-                            if !seg_hits_pit(u_pos, v_pos, pit_aabbs)
-                                && !seg_hits_blocking_dynamic(u_pos, v_pos, dynamics, cfg.capsule_radius_m)
-                                && verify_parkour_climb(geom, u_pos, v_pos, ceil_y, cap)
-                            {
-                                push_neighbor(v_pos, cost, true, &mut nodes, &mut open);
-                            }
+                        let Some(vy) = snap_floor(geom, vx, probe_top, probe_bot, vz) else {
+                            continue;
+                        };
+                        let v_pos = [vx, vy, vz];
+                        let dy = v_pos[1] - u_pos[1];
+                        let horiz = dxz(u_pos, v_pos);
+                        let Some(entry) = reach.lookup(dy, horiz) else {
+                            continue;
+                        };
+                        let min_cost = entry.min_time_s + combo_risk_margin_s(entry.combo);
+                        if nodes
+                            .get(&key_for(v_pos))
+                            .is_some_and(|n| n.closed || cur.g + min_cost >= n.g - 1e-4)
+                        {
+                            continue;
                         }
+                        if seg_hits_pit(u_pos, v_pos, pit_aabbs)
+                            || seg_hits_blocking_dynamic(u_pos, v_pos, dynamics, cfg.capsule_radius_m)
+                        {
+                            continue;
+                        }
+                        let tier2_entry = reach.lookup(dy + 1.45, horiz);
+                        let max_apex_m = tier2_entry
+                            .map_or(entry.apex_y_m, |e| e.apex_y_m.max(dy + 1.45))
+                            .min(max_climb_up);
+                        let Some(used_tier2) =
+                            verify_parkour_climb(geom, u_pos, v_pos, ceil_y, max_apex_m, cap)
+                        else {
+                            continue;
+                        };
+                        let chosen = if used_tier2 {
+                            tier2_entry.unwrap_or(entry)
+                        } else {
+                            entry
+                        };
+                        let cost = chosen.min_time_s + combo_risk_margin_s(chosen.combo);
+                        push_neighbor(v_pos, cost, true, &mut nodes, &mut open);
                     }
-                    if mult == 1 && !walked_dirs4[dir_idx] && mid_top > min_bot + 0.1 {
+
+                    // Thin-wall/baffle probe when `mult == 1` hits a barrier between lattice lines.
+                    if mult == 1 && !walked_dirs8[dir_idx] && mid_top > min_bot + 0.1 {
                         let ray_a = [u_pos[0], u_pos[1] + 1.0, u_pos[2]];
                         let ray_b = [vx, u_pos[1] + 1.0, vz];
                         if let Some(t) = geom.raycast(ray_a, ray_b) {
-                            let hit_dist = t * cell_xz + 0.30;
-                            if hit_dist < cell_xz - 0.15 {
-                                let bx = u_pos[0] + dx as f32 * hit_dist;
-                                let bz = u_pos[2] + dz as f32 * hit_dist;
+                            let step_len = (dx as f32).hypot(dz as f32) * cell_xz;
+                            let hit_dist = t * step_len + 0.30;
+                            if hit_dist < step_len - 0.15 {
+                                let dir_norm = (dx as f32).hypot(dz as f32).max(1.0);
+                                let bx = u_pos[0] + (dx as f32 / dir_norm) * hit_dist;
+                                let bz = u_pos[2] + (dz as f32 / dir_norm) * hit_dist;
                                 if let Some(vy) = snap_floor(geom, bx, mid_top, min_bot, bz) {
                                     let v_pos = [bx, vy, bz];
-                                    let dy = (v_pos[1] - u_pos[1]).max(0.0);
-                                    let climb_pen = if dy > 3.5 { 4.5 + (dy - 3.5) * 1.5 } else { 2.0 };
-                                    let cost = d3(u_pos, v_pos) + climb_pen;
-                                    if !nodes
-                                        .get(&key_for(v_pos))
-                                        .is_some_and(|n| n.closed || cur.g + cost >= n.g - 1e-4)
-                                        && !seg_hits_pit(u_pos, v_pos, pit_aabbs)
-                                        && !seg_hits_blocking_dynamic(u_pos, v_pos, dynamics, cfg.capsule_radius_m)
-                                        && verify_parkour_climb(geom, u_pos, v_pos, ceil_y, cap)
-                                    {
-                                        push_neighbor(v_pos, cost, true, &mut nodes, &mut open);
+                                    let dy = v_pos[1] - u_pos[1];
+                                    let horiz = dxz(u_pos, v_pos);
+                                    if let Some(entry) = reach.lookup(dy, horiz) {
+                                        let min_cost =
+                                            entry.min_time_s + combo_risk_margin_s(entry.combo);
+                                        if !nodes
+                                            .get(&key_for(v_pos))
+                                            .is_some_and(|n| n.closed || cur.g + min_cost >= n.g - 1e-4)
+                                            && !seg_hits_pit(u_pos, v_pos, pit_aabbs)
+                                            && !seg_hits_blocking_dynamic(
+                                                u_pos,
+                                                v_pos,
+                                                dynamics,
+                                                cfg.capsule_radius_m,
+                                            )
+                                        {
+                                            let tier2_entry = reach.lookup(dy + 1.45, horiz);
+                                            let max_apex_m = tier2_entry
+                                                .map_or(entry.apex_y_m, |e| e.apex_y_m.max(dy + 1.45))
+                                                .min(max_climb_up);
+                                            if let Some(used_tier2) = verify_parkour_climb(
+                                                geom,
+                                                u_pos,
+                                                v_pos,
+                                                ceil_y,
+                                                max_apex_m,
+                                                cap,
+                                            ) {
+                                                let chosen = if used_tier2 {
+                                                    tier2_entry.unwrap_or(entry)
+                                                } else {
+                                                    entry
+                                                };
+                                                let cost = chosen.min_time_s
+                                                    + combo_risk_margin_s(chosen.combo);
+                                                push_neighbor(
+                                                    v_pos,
+                                                    cost,
+                                                    true,
+                                                    &mut nodes,
+                                                    &mut open,
+                                                );
+                                            }
+                                        }
                                     }
                                 }
                             }
@@ -829,34 +966,147 @@ pub fn plan_local_3d(
                     }
                 }
 
-                // 2b. Vertical Drop onto a lower floor (1–2 cells out so drops stay near ledges).
-                if mult <= 2 {
-                    let drop_top = u_pos[1] - 1.4;
-                    let drop_bot = u_pos[1] - cfg.max_drop_m;
-                    if let Some(vy) = snap_floor(geom, vx, drop_top, drop_bot, vz) {
-                        let v_pos = [vx, vy, vz];
-                        // Strongly discourage dropping deep below an elevated goal (e.g. falling
-                        // 15 m back down a shaft when already at the upper exit level).
-                        let drop_away_pen = if v_pos[1] < eff_goal[1] - 3.0 && u_pos[1] > v_pos[1] + 4.0 {
-                            (u_pos[1] - v_pos[1]) * 3.0
-                        } else {
-                            0.0
+                // 2c. Vault / Gap-Leap edges (`3–12 m` along `DIRS8`) when walking in this
+                // direction is blocked by a `<= 4.5 m` barrier/partition or chasm.
+                if !walked_dirs8[dir_idx] {
+                    let ceil_cap = ceil_y - cap.height - 0.05;
+                    let dir_len = (dx as f32).hypot(dz as f32).max(1.0);
+                    let (ux, uz) = (dx as f32 / dir_len, dz as f32 / dir_len);
+                    for mult in 2i32..=8 {
+                        let vx = start_pos[0] + (cur.key.0 + dx * mult) as f32 * cell_xz;
+                        let vz = start_pos[2] + (cur.key.2 + dz * mult) as f32 * cell_xz;
+                        if (vx - start_pos[0]).hypot(vz - start_pos[2]) > max_r {
+                            break;
+                        }
+                        let horiz = dxz(u_pos, [vx, u_pos[1], vz]);
+                        if horiz < 2.8 {
+                            continue;
+                        }
+                        if horiz > 12.5 {
+                            break;
+                        }
+                        let Some(vy) = snap_floor(geom, vx, u_pos[1] + 2.0, u_pos[1] - 4.0, vz)
+                        else {
+                            continue;
                         };
-                        let cost = d3(u_pos, v_pos) + 1.5 + drop_away_pen;
+                        let v_pos = [vx, vy, vz];
+                        let dy = vy - u_pos[1];
+                        let Some(land_entry) = reach.lookup(dy, horiz) else {
+                            continue;
+                        };
+                        if seg_hits_pit(u_pos, v_pos, pit_aabbs)
+                            || seg_hits_blocking_dynamic(u_pos, v_pos, dynamics, cfg.capsule_radius_m)
+                        {
+                            continue;
+                        }
+                        // Measure barrier height along the waist ray; clear ray implies a chasm/gap.
+                        let base_y = u_pos[1].max(vy);
+                        let waist_a = [u_pos[0], u_pos[1] + 0.90, u_pos[2]];
+                        let waist_b = [v_pos[0], v_pos[1] + 0.90, v_pos[2]];
+                        let apex_y = if let Some(t_hit) = geom.raycast(waist_a, waist_b) {
+                            let hx = waist_a[0] + (waist_b[0] - waist_a[0]) * t_hit + ux * 0.25;
+                            let hz = waist_a[2] + (waist_b[2] - waist_a[2]) * t_hit + uz * 0.25;
+                            let probe_top = base_y + 4.8;
+                            let probe_bot = base_y + 0.4;
+                            let Some(td) =
+                                geom.raycast([hx, probe_top, hz], [hx, probe_bot, hz])
+                            else {
+                                continue;
+                            };
+                            if td <= 1e-4 {
+                                // Solid barrier taller than 4.5 m (sealed wall) — cannot vault.
+                                break;
+                            }
+                            let bar_top = probe_top + (probe_bot - probe_top) * td;
+                            if bar_top > base_y + 4.5 {
+                                break;
+                            }
+                            let a = (bar_top + 0.45).min(ceil_cap);
+                            if a < bar_top + 0.10 {
+                                continue;
+                            }
+                            a
+                        } else {
+                            let a = (base_y + 0.55).min(ceil_cap);
+                            if a < base_y + 0.10 {
+                                continue;
+                            }
+                            a
+                        };
+
+                        let h_up = (apex_y - u_pos[1]).max(0.0);
+                        if h_up > max_climb_up {
+                            continue;
+                        }
+                        let combo = if h_up > 1.0 {
+                            let Some(apex_entry) = reach.lookup(h_up, horiz * 0.5) else {
+                                continue;
+                            };
+                            if (apex_entry.combo as u8) > (land_entry.combo as u8) {
+                                apex_entry.combo
+                            } else {
+                                land_entry.combo
+                            }
+                        } else {
+                            land_entry.combo
+                        };
+                        let h_down = (apex_y - vy).max(0.0);
+                        let t_ballistic =
+                            (2.0 * h_up / 19.6).sqrt() + (2.0 * h_down / 19.6).sqrt();
+                        let cost = land_entry.min_time_s.max(t_ballistic)
+                            + combo_risk_margin_s(combo);
                         if nodes
                             .get(&key_for(v_pos))
                             .is_some_and(|n| n.closed || cur.g + cost >= n.g - 1e-4)
                         {
-                            continue;
+                            break;
                         }
-                        let ledge = [vx, u_pos[1], vz];
-                        if !seg_hits_pit(u_pos, ledge, pit_aabbs)
-                            && !seg_hits_pit(ledge, v_pos, pit_aabbs)
-                            && !seg_hits_blocking_dynamic(u_pos, ledge, dynamics, cfg.capsule_radius_m)
-                            && verify_vertical_drop(geom, u_pos, v_pos, cfg.capsule_radius_m, cap)
-                        {
+                        if verify_parkour_arch(geom, u_pos, v_pos, apex_y, cap) {
                             push_neighbor(v_pos, cost, true, &mut nodes, &mut open);
+                            break;
                         }
+                    }
+                }
+            }
+        }
+
+        // 2b. Vertical Drop onto a lower floor (4-connected, 1–2 cells out so drops stay near ledges).
+        for &(dx, dz) in &DIRS4 {
+            for mult in 1i32..=2 {
+                let vx = start_pos[0] + (cur.key.0 + dx * mult) as f32 * cell_xz;
+                let vz = start_pos[2] + (cur.key.2 + dz * mult) as f32 * cell_xz;
+                if (vx - start_pos[0]).hypot(vz - start_pos[2]) > max_r {
+                    continue;
+                }
+                let drop_top = u_pos[1] - 1.4;
+                let drop_bot = u_pos[1] - cfg.max_drop_m;
+                if let Some(vy) = snap_floor(geom, vx, drop_top, drop_bot, vz) {
+                    let v_pos = [vx, vy, vz];
+                    let drop_h = (u_pos[1] - v_pos[1]).max(0.0);
+                    // Strongly discourage dropping deep below an elevated goal (e.g. falling
+                    // 15 m back down a shaft when already at the upper exit level).
+                    let drop_away_pen_s = if v_pos[1] < eff_goal[1] - 3.0 && drop_h > 4.0 {
+                        drop_h * 3.0 / v_ground_eff
+                    } else {
+                        0.0
+                    };
+                    let cost = dxz(u_pos, v_pos) / v_ground_eff
+                        + (2.0 * drop_h / 19.6).sqrt()
+                        + 0.15
+                        + drop_away_pen_s;
+                    if nodes
+                        .get(&key_for(v_pos))
+                        .is_some_and(|n| n.closed || cur.g + cost >= n.g - 1e-4)
+                    {
+                        continue;
+                    }
+                    let ledge = [vx, u_pos[1], vz];
+                    if !seg_hits_pit(u_pos, ledge, pit_aabbs)
+                        && !seg_hits_pit(ledge, v_pos, pit_aabbs)
+                        && !seg_hits_blocking_dynamic(u_pos, ledge, dynamics, cfg.capsule_radius_m)
+                        && verify_vertical_drop(geom, u_pos, v_pos, cfg.capsule_radius_m, cap)
+                    {
+                        push_neighbor(v_pos, cost, true, &mut nodes, &mut open);
                     }
                 }
             }
@@ -891,7 +1141,13 @@ pub fn plan_local_3d(
                         && geom.corridor_sweep(v_pos, v_pos, cfg.capsule_radius_m).is_none()
                         && clear_link
                     {
-                        push_neighbor(v_pos, d3(u_pos, v_pos) + 1.5, true, &mut nodes, &mut open);
+                        push_neighbor(
+                            v_pos,
+                            d3(u_pos, v_pos) / v_ground_eff + 0.20,
+                            true,
+                            &mut nodes,
+                            &mut open,
+                        );
                     }
                 }
                 if !open.is_empty() {
@@ -1020,7 +1276,15 @@ fn smooth_walking_runs(
                     .raycast([a[0], ceil_start, a[2]], [a[0], ceil_top, a[2]])
                     .map(|t| ceil_start + (ceil_top - ceil_start) * t)
                     .unwrap_or(ceil_top);
-                let apex_y = (b[1] + 0.35).min(ceil_y - 1.25).max(b[1] + 0.10);
+                let tier1_y = (b[1] + 0.45).min(ceil_y - 1.38);
+                let apex_y = if geom
+                    .raycast([a[0], tier1_y + 0.20, a[2]], [b[0], tier1_y + 0.20, b[2]])
+                    .is_some()
+                {
+                    (b[1] + 1.45).min(ceil_y - 1.38).max(b[1] + 0.10)
+                } else {
+                    tier1_y.max(b[1] + 0.10)
+                };
                 out_pts.push([a[0], apex_y, a[2]]);
                 out_jumps.push(true);
             }
