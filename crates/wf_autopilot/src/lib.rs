@@ -1589,6 +1589,7 @@ pub mod arbiter_scurve;
 pub mod capabilities;
 pub mod director;
 pub mod escape;
+pub mod locomotion;
 pub mod minigames;
 
 /// Unified control directive emitted by the 20 Hz brain for the 250 Hz hardware executor (#59).
