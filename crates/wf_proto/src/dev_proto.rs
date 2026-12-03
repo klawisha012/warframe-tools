@@ -42,7 +42,6 @@ pub struct TuneParams {
     pub dyn_replan_ms: u64,
     pub arc_max_dist_m: f32,
     pub air_redirect_delay_ms: u64,
-    pub door_wait_gap_m: f32,
 }
 
 impl Default for TuneParams {
@@ -78,7 +77,6 @@ impl Default for TuneParams {
             dyn_replan_ms: 900,
             arc_max_dist_m: 4.0,
             air_redirect_delay_ms: 280,
-            door_wait_gap_m: 2.05,
         }
     }
 }
@@ -556,7 +554,6 @@ pub struct TraceSummaryResponse {
     pub cam_accel_max: f32,
     pub route_rebuilds: usize,
     pub wall_clips_seen: usize,
-    pub door_wait_s: f32,
     pub aiming_s: f32,
     pub close_block_s: f32,
     #[serde(default)]

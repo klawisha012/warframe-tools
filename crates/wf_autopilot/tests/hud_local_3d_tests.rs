@@ -587,9 +587,9 @@ fn escape_solver_waits_for_1s_ignores_early_triggers_and_forces_post_escape_rebu
     let st = AgentState::new_grounded([0.0, 3.0, 0.0]);
     let goal = [10.0, 3.0, 0.0];
 
-    // Tick 0 sets stuck_anchor (stuck_s = 0.0); closed DoorLeaf within 3.5 m raises threshold
-    // to 1.5 s, so ticks 1..=29 reach stuck_s = 1.45 s (< 1.5 s) without firing EscapeSolver.
-    for tick in 0..30 {
+    // Tick 0 sets stuck_anchor (stuck_s = 0.0); ticks 1..=19 reach stuck_s = 0.95 s (< 1.0 s)
+    // without firing EscapeSolver.
+    for tick in 0..20 {
         let plan = planner.plan_step_hud_dt(&st, Some(goal), 0.05, &world);
         assert_ne!(
             plan.candidates.first().map(|c| c.reject_reason.as_str()),
@@ -599,19 +599,19 @@ fn escape_solver_waits_for_1s_ignores_early_triggers_and_forces_post_escape_rebu
         assert_eq!(
             planner.commitment_remaining_s(),
             0.0,
-            "EscapeSolver must NOT fire before 1.5 s near closed DoorLeaf (tick {tick})"
+            "EscapeSolver must NOT fire before 1.0 s (tick {tick})"
         );
         assert!(
             planner.last_arc_probes().is_empty(),
-            "EscapeSolver must NOT emit probes before 1.5 s near closed DoorLeaf (tick {tick})"
+            "EscapeSolver must NOT emit probes before 1.0 s (tick {tick})"
         );
     }
 
-    // Tick 30 reaches stuck_s = 1.50 s -> EscapeSolver MUST fire now!
+    // Tick 20 reaches stuck_s = 1.00 s -> EscapeSolver MUST fire now!
     let first_escape = planner.plan_step_hud_dt(&st, Some(goal), 0.05, &world);
     assert!(
         planner.commitment_remaining_s() > 0.0 && !planner.last_arc_probes().is_empty(),
-        "EscapeSolver must fire at stuck_s >= 1.5 s near closed DoorLeaf"
+        "EscapeSolver must fire at stuck_s >= 1.0 s"
     );
     let first_chosen = first_escape
         .candidates

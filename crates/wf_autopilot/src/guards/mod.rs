@@ -6,7 +6,7 @@ pub mod safety;
 
 use crate::air_field::RespawnPit;
 use crate::guards::navigation::{
-    BallisticArcGuard, ClosedDoorGuard, PreAlignGuard, RespawnPitGuard, StuckGuard,
+    BallisticArcGuard, PreAlignGuard, RespawnPitGuard, StuckGuard,
 };
 use crate::guards::safety::{
     AttachGuard, CinematicGuard, DesyncGuard, DownedGuard, FocusGuard, NullifierGuard,
@@ -25,7 +25,6 @@ pub struct GuardContext {
     pub mode_desynced: bool,
     pub arc_blocked: bool,
     pub landing_has_support: bool,
-    pub closed_door_within_m: Option<f32>,
     pub proposed_landing: Option<[f32; 3]>,
     pub respawn_pits: Vec<RespawnPit>,
     pub requires_pre_align: bool,
@@ -46,7 +45,6 @@ impl Default for GuardContext {
             mode_desynced: false,
             arc_blocked: false,
             landing_has_support: true,
-            closed_door_within_m: None,
             proposed_landing: None,
             respawn_pits: Vec::new(),
             requires_pre_align: false,
@@ -95,7 +93,6 @@ impl GuardOrchestrator {
         orch.register(Box::new(BallisticArcGuard));
         orch.register(Box::new(RespawnPitGuard));
         orch.register(Box::new(PreAlignGuard::default()));
-        orch.register(Box::new(ClosedDoorGuard::default()));
         orch.register(Box::new(StuckGuard::default()));
         orch
     }

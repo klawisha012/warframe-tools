@@ -2677,18 +2677,6 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
                 mode_desynced: desync != DesyncCorrection::None,
                 arc_blocked: plan.min_clearance <= 0.05,
                 landing_has_support: plan.min_clearance > 0.05,
-                closed_door_within_m: dynamics
-                    .iter()
-                    .filter(|d| d.kind == wf_spatial::physx::DynamicObstacleKind::DoorLeaf)
-                    .map(|d| {
-                        let mid = [
-                            0.5 * (d.lo[0] + d.hi[0]),
-                            0.5 * (d.lo[1] + d.hi[1]),
-                            0.5 * (d.lo[2] + d.hi[2]),
-                        ];
-                        d3(player, mid)
-                    })
-                    .min_by(|a, b| a.total_cmp(b)),
                 proposed_landing: plan.trajectory.last().copied(),
                 respawn_pits: director.barriers().session_pits().to_vec(),
                 requires_pre_align: plan.action.needs_camera_impulse(),

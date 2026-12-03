@@ -1,5 +1,5 @@
 use wf_autopilot::guards::navigation::{
-    BallisticArcGuard, ClosedDoorGuard, PreAlignGuard, RespawnPitGuard, StuckGuard,
+    BallisticArcGuard, PreAlignGuard, RespawnPitGuard, StuckGuard,
 };
 use wf_autopilot::guards::safety::{
     AttachGuard, CinematicGuard, DesyncGuard, DownedGuard, FocusGuard, NullifierGuard,
@@ -114,10 +114,19 @@ fn transition_tier_preempts_action_navigation_tier() {
 
 #[test]
 fn constraints_across_tiers_merge_strictest_flags() {
-    let orch = GuardOrchestrator::with_default_guards();
+    let mut orch = GuardOrchestrator::with_default_guards();
+    orch.register(Box::new(StubGuard {
+        name: "sprint_only_stub",
+        tier: GuardTier::ActionNavigation,
+        verdict: GuardVerdict::Constrain {
+            guard: "sprint_only_stub".into(),
+            allow_abilities: true,
+            sprint_only: true,
+            reason: "synthetic sprint constraint".into(),
+        },
+    }));
     let ctx = GuardContext {
         in_nullifier_bubble: true,
-        closed_door_within_m: Some(2.0),
         ..GuardContext::default()
     };
 
@@ -316,34 +325,6 @@ fn ballistic_arc_guard_denies_blocked_arc_or_missing_landing_support() {
 }
 
 #[test]
-fn closed_door_guard_constrains_to_sprint_only_within_threshold() {
-    let g = ClosedDoorGuard::default();
-    assert_eq!(g.name(), "closed_door");
-    assert_eq!(g.tier(), GuardTier::ActionNavigation);
-    assert_eq!(g.evaluate(&GuardContext::default()), GuardVerdict::Allow);
-
-    let far_ctx = GuardContext {
-        closed_door_within_m: Some(5.0),
-        ..GuardContext::default()
-    };
-    assert_eq!(g.evaluate(&far_ctx), GuardVerdict::Allow);
-
-    let near_ctx = GuardContext {
-        closed_door_within_m: Some(2.5),
-        ..GuardContext::default()
-    };
-    assert_eq!(
-        g.evaluate(&near_ctx),
-        GuardVerdict::Constrain {
-            guard: "closed_door".into(),
-            allow_abilities: false,
-            sprint_only: true,
-            reason: "closed door ahead".into(),
-        }
-    );
-}
-
-#[test]
 fn respawn_pit_guard_denies_landing_inside_known_pit() {
     let g = RespawnPitGuard;
     assert_eq!(g.name(), "respawn_pit");
@@ -414,7 +395,7 @@ fn pre_align_guard_denies_when_directional_launch_exceeds_cone() {
 }
 
 #[test]
-fn stuck_guard_triggers_escape_and_respects_exemptions_and_closed_door_threshold() {
+fn stuck_guard_triggers_escape_and_respects_exemptions() {
     let g = StuckGuard::default();
     assert_eq!(g.name(), "stuck");
     assert_eq!(g.tier(), GuardTier::ActionNavigation);
@@ -427,28 +408,6 @@ fn stuck_guard_triggers_escape_and_respects_exemptions_and_closed_door_threshold
     };
     assert_eq!(
         g.evaluate(&stuck_ctx),
-        GuardVerdict::Override {
-            guard: "stuck".into(),
-            action: GuardOverrideAction::TriggerEscape,
-            reason: "stuck threshold exceeded".into(),
-        }
-    );
-
-    // Closed door nearby raises threshold to 1.5 s.
-    let door_waiting_ctx = GuardContext {
-        stuck_duration_s: 1.10,
-        closed_door_within_m: Some(2.0),
-        ..GuardContext::default()
-    };
-    assert_eq!(g.evaluate(&door_waiting_ctx), GuardVerdict::Allow);
-
-    let door_stuck_ctx = GuardContext {
-        stuck_duration_s: 1.60,
-        closed_door_within_m: Some(2.0),
-        ..GuardContext::default()
-    };
-    assert_eq!(
-        g.evaluate(&door_stuck_ctx),
         GuardVerdict::Override {
             guard: "stuck".into(),
             action: GuardOverrideAction::TriggerEscape,

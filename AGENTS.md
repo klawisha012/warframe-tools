@@ -34,6 +34,7 @@ Before concluding any task that creates, edits, or deletes tracked files:
 - **`GLOSSARY.md` invalidation** (enforced by `.agents/hooks.json` → `.agents/hooks/docs_guard.py`): When a change introduces, renames, redefines, or retires a domain concept, subsystem term, or algorithm name, update `GLOSSARY.md` in the same task so terminology stays synchronized with the codebase.
 - `graphify-out/graph.json` and `graphify-out/manifest.json` reflect the final workspace state (`graphify update .` clean, zero drift).
 - New exclusions belong in `.graphifyignore`.
+- **Commit on task completion**: After verification passes, stage only the files changed for the task (leaving unrelated dirty files untouched) and create a conventional commit before concluding.
 
 ## Agent skills
 

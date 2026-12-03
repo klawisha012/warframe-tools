@@ -239,19 +239,6 @@ fn polyline_hits_blocking_dynamic(
     false
 }
 
-fn has_closed_door_within(dynamics: &[DynamicObstacle], pos: [f32; 3], max_dist_m: f32) -> bool {
-    let chest = [pos[0], pos[1] + 0.9, pos[2]];
-    dynamics.iter().any(|d| {
-        if !crate::mpc::is_closed_door(d) {
-            return false;
-        }
-        let cx = chest[0].clamp(d.lo[0], d.hi[0]);
-        let cy = chest[1].clamp(d.lo[1], d.hi[1]);
-        let cz = chest[2].clamp(d.lo[2], d.hi[2]);
-        d3(chest, [cx, cy, cz]) <= max_dist_m
-    })
-}
-
 fn dynamics_signature(dynamics: &[DynamicObstacle], pos: [f32; 3]) -> u64 {
     // Only hash nearby `TallPillar` obstacles (the only dynamic kind consumed by `plan_local_3d`),
     // using coarse 4 m quantization on the player query origin so normal running/jumping never
@@ -383,6 +370,12 @@ impl TasPlanner {
         world: &TasWorldRef<'_>,
     ) -> TasMpcPlan {
         let dt = dt_s.clamp(0.005, 0.25);
+        // Exact `[X]` interact targets (downed CaptureTarget / console) bypass doorway back-flip
+        // hysteresis so the corridor snaps immediately instead of holding a pre-kill waypoint.
+        if let (Some(_), Some(wp)) = (self.mpc_cfg.interact_stop, raw_hud_waypoint) {
+            self.hud_waypoint.reset();
+            return self.plan_step_dt_inner(state, wp, dt, world);
+        }
         if let Some(stab) = self.hud_waypoint.update(raw_hud_waypoint, state.pos, dt) {
             let mut plan = self.plan_step_dt_inner(state, stab.pos, dt, world);
             if stab.holding_inertia {
@@ -654,7 +647,11 @@ impl TasPlanner {
             if self.target_shifted_cooldown_s > 0.0 {
                 self.target_shifted_cooldown_s = (self.target_shifted_cooldown_s - dt).max(0.0);
             }
-            let goal_shift_tol = (d3(state.pos, local_target) * 0.42).clamp(10.0, 32.0);
+            let goal_shift_tol = if self.mpc_cfg.interact_stop.is_some() {
+                (d3(state.pos, local_target) * 0.25).clamp(2.0, 12.0)
+            } else {
+                (d3(state.pos, local_target) * 0.42).clamp(10.0, 32.0)
+            };
             let target_shifted = self.target_shifted_cooldown_s <= 0.0
                 && self.last_local_3d_target.is_none_or(|prev| {
                     if d3(prev, local_target) <= goal_shift_tol {
@@ -907,18 +904,12 @@ impl TasPlanner {
         let af = self.air_field.as_ref().unwrap();
 
         // Single flat late `EscapeSolver` (ADR-0021): fires only after `stuck_s >= 1.0 s`
-        // (`1.5 s` while a closed `DoorLeaf` sits within `3.5 m`) and `escape_cooldown_s <= 0.0`,
-        // preserves `failed_picks` rotation, and forces a `PostEscape` corridor rebuild on completion.
+        // and `escape_cooldown_s <= 0.0`, preserves `failed_picks` rotation, and forces a
+        // `PostEscape` corridor rebuild on completion.
         const ESCAPE_STUCK_THRESHOLD_S: f32 = 1.0;
-        const DOOR_WAIT_STUCK_THRESHOLD_S: f32 = 1.5;
-        let escape_stuck_threshold_s = if has_closed_door_within(world.dynamics, state.pos, 3.5) {
-            DOOR_WAIT_STUCK_THRESHOLD_S
-        } else {
-            ESCAPE_STUCK_THRESHOLD_S
-        };
         let can_fire_escape = state.grounded || state.speed_3d() < 2.0 || self.stuck_s >= 1.6;
         if self.escape_cooldown_s <= 1e-4
-            && self.stuck_s + 1e-4 >= escape_stuck_threshold_s
+            && self.stuck_s + 1e-4 >= ESCAPE_STUCK_THRESHOLD_S
             && can_fire_escape
         {
             self.commitment = None;
@@ -1484,61 +1475,6 @@ mod tests {
             "escape commitment must exit early once d_xz >= 1.8 m"
         );
         assert_eq!(planner_b.last_rebuild_reason(), "post_escape");
-    }
-
-    #[test]
-    fn closed_door_leaf_within_3_5m_raises_escape_stuck_threshold_to_1_5s() {
-        let mut lb = wf_spatial::landscape::LandscapeGeometryBuilder::new();
-        lb.add_static_box([-15.0, -0.5, -15.0], [15.0, 0.0, 15.0]);
-        let geom = lb.build();
-        let st = AgentState::new_grounded([0.0, 0.0, 0.0]);
-        let goal = [20.0, 0.0, 0.0];
-
-        // 1. Closed DoorLeaf at 3.2 m (<= 3.5 m): must delay Escape Trigger until 1.5 s.
-        let near_door = [DynamicObstacle {
-            lo: [3.2, 0.0, -1.5],
-            hi: [3.5, 2.8, 1.5],
-            kind: DynamicObstacleKind::DoorLeaf,
-            pose: None,
-            shape: None,
-        }];
-        let near_world = TasWorldRef { geom: Some(&geom), dynamics: &near_door, pits: &[] };
-        let mut planner = TasPlanner::new(MovementProfile::UniversalParkour, TasPhysics::default());
-        // Tick 0 sets anchor; ticks 1..=29 accumulate stuck_s = 1.45 s (< 1.5 s).
-        for tick in 0..30 {
-            let _ = planner.plan_step_dt(&st, goal, 0.05, &near_world);
-            assert_eq!(
-                planner.commitment_remaining_s(),
-                0.0,
-                "closed DoorLeaf within 3.5 m must suppress Escape Trigger at tick {tick} (stuck_s < 1.5 s)"
-            );
-        }
-        // Tick 30 reaches stuck_s = 1.50 s -> EscapeSolver fires.
-        let _ = planner.plan_step_dt(&st, goal, 0.05, &near_world);
-        assert!(
-            planner.commitment_remaining_s() > 0.0,
-            "EscapeSolver must fire at stuck_s >= 1.5 s even near closed DoorLeaf"
-        );
-
-        // 2. Closed DoorLeaf at 4.2 m (> 3.5 m): keeps standard 1.0 s threshold.
-        let far_door = [DynamicObstacle {
-            lo: [4.2, 0.0, -1.5],
-            hi: [4.5, 2.8, 1.5],
-            kind: DynamicObstacleKind::DoorLeaf,
-            pose: None,
-            shape: None,
-        }];
-        let far_world = TasWorldRef { geom: Some(&geom), dynamics: &far_door, pits: &[] };
-        let mut far_planner = TasPlanner::new(MovementProfile::UniversalParkour, TasPhysics::default());
-        for _ in 0..20 {
-            let _ = far_planner.plan_step_dt(&st, goal, 0.05, &far_world);
-            assert_eq!(far_planner.commitment_remaining_s(), 0.0);
-        }
-        let _ = far_planner.plan_step_dt(&st, goal, 0.05, &far_world);
-        assert!(
-            far_planner.commitment_remaining_s() > 0.0,
-            "DoorLeaf > 3.5 m away must keep 1.0 s threshold"
-        );
     }
 
     #[test]

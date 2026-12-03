@@ -931,7 +931,6 @@ fn build_trace_summary() -> TraceSummaryResponse {
     let mut slow_s = 0.0f32;
     let mut aiming_s = 0.0f32;
     let mut close_block_s = 0.0f32;
-    let mut door_wait_s = 0.0f32;
     let mut route_rebuilds = 0usize;
     let mut wall_clips_seen = 0usize;
     let mut prev_wall_clip = false;
@@ -970,19 +969,9 @@ fn build_trace_summary() -> TraceSummaryResponse {
             4
         };
         buckets[b] += dt;
-        let is_door_wait = sp < 3.0
-            && (w[1].dyn_obs_near > 0
-                || w[1].action.to_ascii_lowercase().contains("door")
-                || w[1].phase.to_ascii_lowercase().contains("door")
-                || w[1].bj_reject.to_ascii_lowercase().contains("door"));
-        if is_door_wait {
-            door_wait_s += dt;
-        }
         if sp < 4.0 {
             slow_s += dt;
-            let reason = if is_door_wait {
-                "door_wait".to_owned()
-            } else if !w[1].has_route {
+            let reason = if !w[1].has_route {
                 "no_route".to_owned()
             } else if w[1].aiming {
                 "aiming".to_owned()
@@ -1059,7 +1048,6 @@ fn build_trace_summary() -> TraceSummaryResponse {
         cam_accel_max,
         route_rebuilds,
         wall_clips_seen,
-        door_wait_s,
         aiming_s,
         close_block_s,
         hud_waypoint: wf_mem::latest_hud_waypoint_telemetry(),
@@ -1968,7 +1956,7 @@ mod tests {
         let prev_rec = engine::TRACE_RECORDING.load(Ordering::Relaxed);
 
         // Build synthetic trace covering bj_rejects, rebuild_reasons, slow_breakdown, wall_clips_seen,
-        // door_wait_s, and a stuck hotspot event for event-centered /trace/samples.
+        // and a stuck hotspot event for event-centered /trace/samples.
         let mut s0 = sample(10_000, 0.0, 12.0);
         s0.bj_reject = "low_ceil".to_owned();
 
@@ -2037,8 +2025,7 @@ mod tests {
         assert!(sum.rebuild_reasons.contains(&("phase_switch".to_owned(), 1)));
         assert!(sum.rebuild_reasons.contains(&("mode:Flight3D".to_owned(), 1)));
         assert_eq!(sum.wall_clips_seen, 2);
-        assert!((sum.door_wait_s - 0.5).abs() < 1e-3, "door_wait_s={}", sum.door_wait_s);
-        assert!(sum.slow_breakdown.iter().any(|(k, sec)| k == "door_wait" && (*sec - 0.5).abs() < 1e-3));
+        assert!(sum.slow_breakdown.iter().any(|(k, sec)| k == "bj:narrow_gap" && (*sec - 0.5).abs() < 1e-3));
         assert!(sum.slow_breakdown.iter().any(|(k, sec)| k == "close_block" && *sec >= 0.99));
         assert!(sum.slow_breakdown.iter().any(|(k, sec)| k == "stuck" && *sec >= 0.99));
 

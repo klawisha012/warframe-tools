@@ -506,8 +506,8 @@ pub fn handle_live_cmd(port: u16, json_mode: bool, args: &[String]) -> Result<()
                     if json_mode { println!("{body}"); return Ok(()); }
                     let s: TraceSummaryResponse = serde_json::from_str(&body).map_err(|e| e.to_string())?;
                     println!(
-                        "Сводка трассы ({} проб, {:.1} с): ср. {:.1} м/с · slow={:.1}% · door_wait={:.1}с · aiming={:.1}с · close_block={:.1}с · rebuilds={} · wall_clips={}",
-                        s.samples, s.duration_s, s.avg_speed, s.slow_pct, s.door_wait_s, s.aiming_s, s.close_block_s, s.route_rebuilds, s.wall_clips_seen
+                        "Сводка трассы ({} проб, {:.1} с): ср. {:.1} м/с · slow={:.1}% · aiming={:.1}с · close_block={:.1}с · rebuilds={} · wall_clips={}",
+                        s.samples, s.duration_s, s.avg_speed, s.slow_pct, s.aiming_s, s.close_block_s, s.route_rebuilds, s.wall_clips_seen
                     );
                     println!(
                         "Камера (Camera Arbiter): vel p50={:.2} p95={:.2} rad/s · accel p50={:.1} p95={:.1} max={:.1} rad/s²",

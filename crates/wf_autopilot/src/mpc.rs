@@ -215,10 +215,6 @@ fn interact_penalty(
     }
 }
 
-/// Maximum chest-ray lookahead (m) for suppressing high-speed impulses before a closed `DoorLeaf`.
-const CLOSED_DOOR_GUARD_DIST_M: f32 = 3.0;
-/// Lateral and vertical padding (m) around `DoorLeaf` AABBs so sloped/off-center doorways are caught.
-const CLOSED_DOOR_AABB_PAD_M: f32 = 0.20;
 /// Maximum waist-ray lookahead (m) for penalizing grounded moves before a `PopUpBarrier`.
 const POPUP_BARRIER_VAULT_DIST_M: f32 = 2.5;
 /// Lateral padding (m) around `PopUpBarrier` AABBs (matches Warframe capsule radius).
@@ -226,12 +222,6 @@ const POPUP_BARRIER_AABB_PAD_M: f32 = 0.35;
 /// Score penalty applied to grounded `Sprint`/`GroundRoll`/`Slide` when a `PopUpBarrier`
 /// sits within `2.5 m` ahead along the corridor so `TasMpc` proactively vaults over it.
 const POPUP_BARRIER_GROUND_PEN: f32 = 2.5;
-
-/// True when `d` is a full-height closed `DoorLeaf` (`hi.y - lo.y >= 1.2 m`).
-#[inline]
-pub(crate) fn is_closed_door(d: &wf_spatial::physx::DynamicObstacle) -> bool {
-    d.kind == wf_spatial::physx::DynamicObstacleKind::DoorLeaf && (d.hi[1] - d.lo[1]) >= 1.2
-}
 
 /// True when any dynamic obstacle matching `pred` (padded by `pad_xz` / `pad_y`) intersects
 /// a ray of length `dist_m` starting at `pos + (0, ray_y_offset, 0)` along the 3D corridor descent.
@@ -291,57 +281,6 @@ fn is_grounded_barrier_move(act: TasAction) -> bool {
         act,
         TasAction::Sprint { .. } | TasAction::GroundRoll { .. } | TasAction::Slide { .. }
     )
-}
-
-/// True when a closed `DoorLeaf` (`hi.y - lo.y >= 1.2`) blocks a `<= 3.0 m` chest-height ray
-/// along the 3D corridor descent direction (ADR-0021).
-fn closed_door_ahead(
-    pos: [f32; 3],
-    corridor: &NavigationCorridor,
-    world: &TasWorldRef<'_>,
-) -> bool {
-    dynamic_obstacle_ahead(
-        pos,
-        corridor,
-        world,
-        1.15,
-        CLOSED_DOOR_GUARD_DIST_M,
-        CLOSED_DOOR_AABB_PAD_M,
-        CLOSED_DOOR_AABB_PAD_M,
-        is_closed_door,
-    )
-}
-
-/// Suppresses high-speed impulse maneuvers (`BulletJump`/`Roll`/`Slide`) when a closed `DoorLeaf`
-/// sits `< 3.0 m` ahead along the corridor on the same floor or walkable ramp, keeping grounded
-/// `Sprint` available to trigger opening. Skips suppression on steep vertical climbs (`d.y > 0.55`,
-/// `> 33°`) toward an upper balcony so ground-level doors never choke upward `BulletJump`.
-fn filter_closed_door_cands(
-    st: &AgentState,
-    corridor: &NavigationCorridor,
-    world: &TasWorldRef<'_>,
-    cands: &mut Vec<TasAction>,
-) {
-    let d_cor = corridor.descent_dir_los(st.pos, world.geom);
-    if d_cor[1] > 0.55 {
-        return;
-    }
-    if closed_door_ahead(st.pos, corridor, world) {
-        cands.retain(|act| {
-            !matches!(
-                act,
-                TasAction::BulletJump { .. }
-                    | TasAction::GroundRoll { .. }
-                    | TasAction::AirRoll { .. }
-                    | TasAction::GlideRoll { .. }
-                    | TasAction::Slide { .. }
-            )
-        });
-        if cands.is_empty() && st.grounded {
-            let d = corridor.descent_dir_los(st.pos, world.geom);
-            cands.push(TasAction::Sprint { dir: norm2([d[0], d[2]]) });
-        }
-    }
 }
 
 /// Detects whether Gauss `MachRush` is within the `0.25 s` / `7 m` pre-turn cancel window
@@ -534,6 +473,26 @@ pub fn plan_mpc(
     // 1. Forward-propagate state by transport lag `tau_lag_s`.
     let root_state = physics.propagate_lag(state, cfg.tau_lag_s, r_eff, world);
     let local_goal = air_field.local_goal();
+    // When within 8 m on the same floor with clear eye-level LOS to `[X]` interact_stop, score
+    // directly against `interact_stop` so a stale pre-kill corridor never pulls Sprint into orbiting.
+    let direct_interact_target = cfg.interact_stop.filter(|&stop| {
+        d3(root_state.pos, stop) <= 8.0
+            && (stop[1] - root_state.pos[1]).abs() <= 2.2
+            && world.geom.map_or(true, |g| {
+                let eye = [root_state.pos[0], root_state.pos[1] + 1.15, root_state.pos[2]];
+                let stop_eye = [stop[0], stop[1] + 1.15, stop[2]];
+                g.raycast(eye, stop_eye).is_none()
+            })
+    });
+    let eval_goal = direct_interact_target.unwrap_or(local_goal);
+    let v_nom_direct = profile.air_speed_m_s().max(1.0);
+    let cost_to_go = |p: [f32; 3]| -> f32 {
+        if let Some(stop) = direct_interact_target {
+            d3(p, stop) / v_nom_direct
+        } else {
+            air_field.cost_to_go(p)
+        }
+    };
     let popup_barrier_root = root_state.grounded && popup_barrier_ahead(root_state.pos, air_field, world);
     let gauss_cancel_root = profile == MovementProfile::GaussRush
         && gauss_needs_pre_turn_cancel(&root_state, local_goal, air_field, world, &physics.abilities);
@@ -585,10 +544,14 @@ pub fn plan_mpc(
             });
         }
     }
-    filter_closed_door_cands(&root_state, air_field, world, &mut cands);
     for &act in &cands {
         eval_branches += 1;
         let mut act_dt = action_dt(act, cfg);
+        if let Some(stop) = direct_interact_target {
+            if matches!(act, TasAction::Sprint { .. }) {
+                act_dt = (d3(root_state.pos, stop) / 8.5).clamp(0.10, act_dt);
+            }
+        }
         if matches!(act, TasAction::FlightThrust3D { .. }) {
             act_dt = act_dt.min(0.42);
             let dist_g = d3(root_state.pos, local_goal);
@@ -633,7 +596,7 @@ pub fn plan_mpc(
         };
         let hyst = if action_matches_prev(act, prev_action) { cfg.hysteresis_bonus } else { 0.0 };
         let wall_hits = u32::from(res.hit_wall);
-        let v_end = air_field.cost_to_go(res.state.pos);
+        let v_end = cost_to_go(res.state.pos);
         let buff_credit = if gauss_cancel_root {
             0.0
         } else {
@@ -717,7 +680,8 @@ pub fn plan_mpc(
             }
             // Absorbing terminal state: once a branch reaches local_goal, carry it forward without
             // forcing extra steps that overshoot the goal and inflate t_elapsed.
-            if d3(node.state.pos, local_goal) <= 2.5 {
+            let terminal_r = if direct_interact_target.is_some() { 1.5 } else { 2.5 };
+            if d3(node.state.pos, eval_goal) <= terminal_r {
                 next_beam.push(node.clone());
                 continue;
             }
@@ -733,11 +697,15 @@ pub fn plan_mpc(
                 false,
                 &mut cands,
             );
-            filter_closed_door_cands(&node.state, air_field, world, &mut cands);
             let popup_barrier_node = node.state.grounded && popup_barrier_ahead(node.state.pos, air_field, world);
             for &act in &cands {
                 eval_branches += 1;
                 let mut act_dt = action_dt(act, cfg);
+                if let Some(stop) = direct_interact_target {
+                    if matches!(act, TasAction::Sprint { .. }) {
+                        act_dt = (d3(node.state.pos, stop) / 8.5).clamp(0.10, act_dt);
+                    }
+                }
                 if matches!(act, TasAction::FlightThrust3D { .. }) {
                     act_dt = act_dt.min(0.42);
                     let dist_g = d3(node.state.pos, local_goal);
@@ -798,7 +766,7 @@ pub fn plan_mpc(
                 } else {
                     0.0
                 };
-                let v_end = air_field.cost_to_go(res.state.pos);
+                let v_end = cost_to_go(res.state.pos);
                 let buff_credit = if gauss_cancel_node {
                     0.0
                 } else {
@@ -849,7 +817,7 @@ pub fn plan_mpc(
         std::mem::swap(&mut beam, &mut next_beam);
     }
 
-    let root_v = air_field.cost_to_go(root_state.pos);
+    let root_v = cost_to_go(root_state.pos);
     let mut top_candidates: Vec<wf_spatial::telemetry::ManeuverCandidate> = Vec::with_capacity(5);
     let mut seen_kinds: Vec<u8> = Vec::with_capacity(5);
     for (idx, node) in beam.iter().enumerate() {
@@ -871,7 +839,7 @@ pub fn plan_mpc(
         } else {
             "lower_score".to_owned()
         };
-        let progress = (root_v - air_field.cost_to_go(node.state.pos)) / node.t_elapsed.max(0.1);
+        let progress = (root_v - cost_to_go(node.state.pos)) / node.t_elapsed.max(0.1);
         top_candidates.push(wf_spatial::telemetry::ManeuverCandidate {
             name: node.first_action.short_name().to_owned(),
             feasible,
