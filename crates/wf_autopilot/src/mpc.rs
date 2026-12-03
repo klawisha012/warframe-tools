@@ -224,11 +224,23 @@ const POPUP_BARRIER_AABB_PAD_M: f32 = 0.35;
 /// sits within `2.5 m` ahead along the corridor so `TasMpc` proactively vaults over it.
 const POPUP_BARRIER_GROUND_PEN: f32 = 2.5;
 
-/// True when a `PopUpBarrier` blocks a `<= 2.5 m` waist-height ray along the 3D corridor descent.
-fn popup_barrier_ahead(
+/// True when `d` is a full-height closed `DoorLeaf` (`hi.y - lo.y >= 1.2 m`).
+#[inline]
+pub(crate) fn is_closed_door(d: &wf_spatial::physx::DynamicObstacle) -> bool {
+    d.kind == wf_spatial::physx::DynamicObstacleKind::DoorLeaf && (d.hi[1] - d.lo[1]) >= 1.2
+}
+
+/// True when any dynamic obstacle matching `pred` (padded by `pad_xz` / `pad_y`) intersects
+/// a ray of length `dist_m` starting at `pos + (0, ray_y_offset, 0)` along the 3D corridor descent.
+fn dynamic_obstacle_ahead(
     pos: [f32; 3],
     corridor: &NavigationCorridor,
     world: &TasWorldRef<'_>,
+    ray_y_offset: f32,
+    dist_m: f32,
+    pad_xz: f32,
+    pad_y: f32,
+    pred: impl Fn(&wf_spatial::physx::DynamicObstacle) -> bool,
 ) -> bool {
     let desc = corridor.descent_dir_los(pos, world.geom);
     let len3 = (desc[0] * desc[0] + desc[1] * desc[1] + desc[2] * desc[2]).sqrt();
@@ -236,28 +248,38 @@ fn popup_barrier_ahead(
         return false;
     }
     let dir = [desc[0] / len3, desc[1] / len3, desc[2] / len3];
-    let ray_a = [pos[0], pos[1] + 0.75, pos[2]];
+    let ray_a = [pos[0], pos[1] + ray_y_offset, pos[2]];
     let ray_b = [
-        ray_a[0] + dir[0] * POPUP_BARRIER_VAULT_DIST_M,
-        ray_a[1] + dir[1] * POPUP_BARRIER_VAULT_DIST_M,
-        ray_a[2] + dir[2] * POPUP_BARRIER_VAULT_DIST_M,
+        ray_a[0] + dir[0] * dist_m,
+        ray_a[1] + dir[1] * dist_m,
+        ray_a[2] + dir[2] * dist_m,
     ];
     world.dynamics.iter().any(|d| {
-        if d.kind != wf_spatial::physx::DynamicObstacleKind::PopUpBarrier {
+        if !pred(d) {
             return false;
         }
-        let lo = [
-            d.lo[0] - POPUP_BARRIER_AABB_PAD_M,
-            d.lo[1] - 0.15,
-            d.lo[2] - POPUP_BARRIER_AABB_PAD_M,
-        ];
-        let hi = [
-            d.hi[0] + POPUP_BARRIER_AABB_PAD_M,
-            d.hi[1] + 0.15,
-            d.hi[2] + POPUP_BARRIER_AABB_PAD_M,
-        ];
+        let lo = [d.lo[0] - pad_xz, d.lo[1] - pad_y, d.lo[2] - pad_xz];
+        let hi = [d.hi[0] + pad_xz, d.hi[1] + pad_y, d.hi[2] + pad_xz];
         crate::air_field::seg_aabb_hit(ray_a, ray_b, lo, hi).is_some()
     })
+}
+
+/// True when a `PopUpBarrier` blocks a `<= 2.5 m` waist-height ray along the 3D corridor descent.
+fn popup_barrier_ahead(
+    pos: [f32; 3],
+    corridor: &NavigationCorridor,
+    world: &TasWorldRef<'_>,
+) -> bool {
+    dynamic_obstacle_ahead(
+        pos,
+        corridor,
+        world,
+        0.75,
+        POPUP_BARRIER_VAULT_DIST_M,
+        POPUP_BARRIER_AABB_PAD_M,
+        0.15,
+        |d| d.kind == wf_spatial::physx::DynamicObstacleKind::PopUpBarrier,
+    )
 }
 
 #[inline]
@@ -275,36 +297,16 @@ fn closed_door_ahead(
     corridor: &NavigationCorridor,
     world: &TasWorldRef<'_>,
 ) -> bool {
-    let desc = corridor.descent_dir_los(pos, world.geom);
-    let len3 = (desc[0] * desc[0] + desc[1] * desc[1] + desc[2] * desc[2]).sqrt();
-    if len3 <= 1e-4 {
-        return false;
-    }
-    let dir = [desc[0] / len3, desc[1] / len3, desc[2] / len3];
-    let ray_a = [pos[0], pos[1] + 1.15, pos[2]];
-    let ray_b = [
-        ray_a[0] + dir[0] * CLOSED_DOOR_GUARD_DIST_M,
-        ray_a[1] + dir[1] * CLOSED_DOOR_GUARD_DIST_M,
-        ray_a[2] + dir[2] * CLOSED_DOOR_GUARD_DIST_M,
-    ];
-    world.dynamics.iter().any(|d| {
-        if d.kind != wf_spatial::physx::DynamicObstacleKind::DoorLeaf
-            || (d.hi[1] - d.lo[1]) < 1.2
-        {
-            return false;
-        }
-        let lo = [
-            d.lo[0] - CLOSED_DOOR_AABB_PAD_M,
-            d.lo[1] - CLOSED_DOOR_AABB_PAD_M,
-            d.lo[2] - CLOSED_DOOR_AABB_PAD_M,
-        ];
-        let hi = [
-            d.hi[0] + CLOSED_DOOR_AABB_PAD_M,
-            d.hi[1] + CLOSED_DOOR_AABB_PAD_M,
-            d.hi[2] + CLOSED_DOOR_AABB_PAD_M,
-        ];
-        crate::air_field::seg_aabb_hit(ray_a, ray_b, lo, hi).is_some()
-    })
+    dynamic_obstacle_ahead(
+        pos,
+        corridor,
+        world,
+        1.15,
+        CLOSED_DOOR_GUARD_DIST_M,
+        CLOSED_DOOR_AABB_PAD_M,
+        CLOSED_DOOR_AABB_PAD_M,
+        is_closed_door,
+    )
 }
 
 /// Suppresses high-speed impulse maneuvers (`BulletJump`/`Roll`/`Slide`) when a closed `DoorLeaf`

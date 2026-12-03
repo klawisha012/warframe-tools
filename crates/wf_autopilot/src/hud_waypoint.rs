@@ -273,6 +273,11 @@ impl PortalPassthrough {
             self.dwell_s = 0.0;
         }
 
+        // Do not project across different vertical floors (elevators, shafts, multi-tier rooms).
+        if (player[1] - wp[1]).abs() > 5.0 {
+            return wp;
+        }
+
         let dx = wp[0] - player[0];
         let dz = wp[2] - player[2];
         let dist_xz = dx.hypot(dz);
@@ -381,6 +386,28 @@ mod tests {
         assert!(p0[2] > wp[2] + 3.0, "must project past doorway threshold: {p0:?}");
         assert_eq!(p0, p1, "cached projection must not jitter on approach");
         assert_eq!(p0, p2, "cached projection must stay stable until dwell or wp change");
+    }
+
+    #[test]
+    fn portal_passthrough_does_not_project_across_vertical_floors() {
+        let mut pp = PortalPassthrough::new();
+        let wp = [0.0, 10.0, 20.0];
+        let goal = [0.0, 10.0, 80.0];
+
+        // Doorway > 5.0 m above player: must not project across floors.
+        let p_below = pp.project([0.0, 4.0, 10.0], wp, goal, 0.05, None);
+        assert_eq!(p_below, wp, "doorway > 5.0 m above player must not be projected");
+
+        // Doorway > 5.0 m below player: must not project across floors.
+        let p_above = pp.project([0.0, 16.0, 10.0], wp, goal, 0.05, None);
+        assert_eq!(p_above, wp, "doorway > 5.0 m below player must not be projected");
+
+        // Once on the same floor (|dy| <= 5.0 m), doorway projects immediately regardless of horizontal distance.
+        let p_same = pp.project([0.0, 9.5, -15.0], wp, goal, 0.05, None);
+        assert!(
+            p_same[2] > wp[2] + 3.0,
+            "same-floor doorway must project past threshold even from > 24 m away: {p_same:?}"
+        );
     }
 
     #[test]
