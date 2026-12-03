@@ -18,7 +18,10 @@ use std::time::{Duration, Instant};
 use wf_spatial::d3;
 
 use crate::dev_proto::*;
+use crate::runtime::input_lease::{global_input_lease, key_to_scancode, InputLeaseOwner};
 use crate::tas::engine;
+use crate::ui::capture::capture_screen_region;
+use crate::ui::launcher_worker::{LauncherInput, StarChartLauncherWorker};
 use crate::{aim, router, Shared, LIVE, LIVE_PLAYER};
 
 pub const DEFAULT_TAS_PORT: u16 = 17845;
@@ -522,6 +525,10 @@ fn build_state(shared: &RwLock<Shared>) -> StateResponse {
                 tel.active_family.clone()
             },
         },
+        active_worker: tel.active_worker,
+        input_lease: global_input_lease().lock().unwrap().current_owner(),
+        guard_verdict: tel.guard_verdict.clone(),
+        transition_state: tel.transition_state,
     }
 }
 
@@ -646,11 +653,7 @@ fn execute_run(shared: &RwLock<Shared>, req: &RunRequest) -> RunResponse {
             room_anchor_pos = cur_pos;
             room_anchor_at = Instant::now();
         } else if room_anchor_at.elapsed() >= Duration::from_secs(60) {
-            let phase_now = engine::TELEMETRY.read().unwrap().phase.clone();
-            let is_hold_phase = phase_now.contains("Удержание")
-                || phase_now.contains("Оборона")
-                || phase_now.contains("Перехват")
-                || phase_now.contains("Выживание");
+            let is_hold_phase = engine::TELEMETRY.read().unwrap().hold_zone_exempt_stuck;
             if !is_hold_phase {
                 break "stuck_timeout".to_owned();
             }
@@ -971,7 +974,6 @@ fn build_trace_summary() -> TraceSummaryResponse {
             && (w[1].dyn_obs_near > 0
                 || w[1].action.to_ascii_lowercase().contains("door")
                 || w[1].phase.to_ascii_lowercase().contains("door")
-                || w[1].phase.contains("двер")
                 || w[1].bj_reject.to_ascii_lowercase().contains("door"));
         if is_door_wait {
             door_wait_s += dt;
@@ -1064,140 +1066,70 @@ fn build_trace_summary() -> TraceSummaryResponse {
     }
 }
 
-// ── Minimal Win32 /input execution (for `wf-dev bench` mission launch/abort) ─────────────────────
+// ── Leased /input execution (ADR-0022: InputLeaseOwner::DevApiOrLauncher) ────────────────────────
 
-#[repr(C)]
-#[derive(Clone, Copy)]
-struct MouseIn {
-    dx: i32,
-    dy: i32,
-    data: u32,
-    flags: u32,
-    time: u32,
-    _pad: u32,
-    extra: usize,
-}
-#[repr(C)]
-#[derive(Clone, Copy)]
-struct KeyIn {
-    vk: u16,
-    scan: u16,
-    flags: u32,
-    time: u32,
-    _pad: u32,
-    extra: usize,
-    _tail: u64,
-}
-#[repr(C)]
-union RawInData {
-    mouse: MouseIn,
-    kb: KeyIn,
-}
-#[repr(C)]
-struct RawIn {
-    kind: u32,
-    _pad: u32,
-    data: RawInData,
-}
-
-#[link(name = "user32")]
-extern "system" {
-    fn SendInput(n: u32, inputs: *const RawIn, size: i32) -> u32;
-    fn SetCursorPos(x: i32, y: i32) -> i32;
-}
-
-pub(crate) fn send_scan(scan: u16, down: bool) {
-    let inp = RawIn {
-        kind: 1,
-        _pad: 0,
-        data: RawInData {
-            kb: KeyIn {
-                vk: 0,
-                scan,
-                flags: 0x0008 | if down { 0 } else { 0x0002 },
-                time: 0,
-                _pad: 0,
-                extra: 0,
-                _tail: 0,
-            },
-        },
-    };
-    unsafe { SendInput(1, &inp, std::mem::size_of::<RawIn>() as i32); }
-}
-
-fn send_mouse_btn(flags: u32) {
-    let inp = RawIn {
-        kind: 0,
-        _pad: 0,
-        data: RawInData {
-            mouse: MouseIn { dx: 0, dy: 0, data: 0, flags, time: 0, _pad: 0, extra: 0 },
-        },
-    };
-    unsafe { SendInput(1, &inp, std::mem::size_of::<RawIn>() as i32); }
-}
-
-fn send_unicode_char(ch: u16) {
-    for flags in [0x0004u32, 0x0004 | 0x0002] {
-        let inp = RawIn {
-            kind: 1,
-            _pad: 0,
-            data: RawInData {
-                kb: KeyIn { vk: 0, scan: ch, flags, time: 0, _pad: 0, extra: 0, _tail: 0 },
-            },
-        };
-        unsafe { SendInput(1, &inp, std::mem::size_of::<RawIn>() as i32); }
+struct LeaseGuard(InputLeaseOwner);
+impl Drop for LeaseGuard {
+    fn drop(&mut self) {
+        if let Ok(mut lease) = global_input_lease().lock() {
+            lease.release(self.0);
+        }
     }
 }
 
-pub(crate) fn key_to_scancode(k: &str) -> Option<u16> {
-    Some(match k.to_ascii_lowercase().as_str() {
-        "esc" | "escape" => 0x01,
-        "1" => 0x02, "2" => 0x03, "3" => 0x04, "4" => 0x05, "5" => 0x06,
-        "tab" => 0x0F,
-        "q" => 0x10, "w" => 0x11, "e" => 0x12, "r" => 0x13, "t" => 0x14, "y" => 0x15,
-        "enter" | "return" => 0x1C, "ctrl" | "lctrl" => 0x1D,
-        "a" => 0x1E, "s" => 0x1F, "d" => 0x20, "f" => 0x21, "g" => 0x22,
-        "shift" | "lshift" => 0x2A,
-        "z" => 0x2C, "x" => 0x2D, "c" => 0x2E, "v" => 0x2F,
-        "space" => 0x39,
-        "f1" => 0x3B, "f2" => 0x3C, "f3" => 0x3D, "f4" => 0x3E,
-        "f5" => 0x3F, "f6" => 0x40, "f7" => 0x41, "f8" => 0x42,
-        _ => return None,
-    })
+fn execute_input(shared: &RwLock<Shared>, req: &InputRequest) -> Result<InputResponse, String> {
+    let acquired = global_input_lease()
+        .lock()
+        .unwrap()
+        .acquire(InputLeaseOwner::DevApiOrLauncher, Duration::from_secs(5));
+    if !acquired {
+        return Err("input lease занят более приоритетным владельцем".into());
+    }
+    let _guard = LeaseGuard(InputLeaseOwner::DevApiOrLauncher);
+    execute_input_leased(shared, req)
 }
 
-fn execute_input(shared: &RwLock<Shared>, req: &InputRequest) -> Result<InputResponse, String> {
+fn execute_input_leased(shared: &RwLock<Shared>, req: &InputRequest) -> Result<InputResponse, String> {
     let snap = shared.read().unwrap().snapshot.clone().ok_or("нет активного снимка игры")?;
     if snap.hidden || !aim::game_focused(snap.pid) {
         return Err("окно Warframe не в фокусе — ввод заблокирован".into());
     }
     let [ox, oy, w, h] = snap.rect;
+    let owner = InputLeaseOwner::DevApiOrLauncher;
     match req {
         InputRequest::Key { key, hold_ms } => {
             let scan = key_to_scancode(key).ok_or_else(|| format!("неизвестная клавиша: '{key}'"))?;
             let hold = (*hold_ms).clamp(35, 3000);
-            send_scan(scan, true);
+            if !global_input_lease().lock().unwrap().send_key(owner, scan, true) {
+                return Err("input lease потерян при нажатии клавиши".into());
+            }
             std::thread::sleep(Duration::from_millis(hold));
-            send_scan(scan, false);
+            let _ = global_input_lease().lock().unwrap().send_key(owner, scan, false);
             Ok(InputResponse { ok: true, detail: format!("key {key} ({hold}ms)") })
         }
         InputRequest::Move { nx, ny } => {
             let x = ox + (nx.clamp(0.0, 1.0) * w as f32).round() as i32;
             let y = oy + (ny.clamp(0.0, 1.0) * h as f32).round() as i32;
-            unsafe { SetCursorPos(x, y); }
+            if !global_input_lease().lock().unwrap().set_cursor_pos(owner, x, y) {
+                return Err("input lease потерян при перемещении курсора".into());
+            }
             Ok(InputResponse { ok: true, detail: format!("move ({x},{y})") })
         }
         InputRequest::Click { nx, ny, right, double } => {
             let x = ox + (nx.clamp(0.0, 1.0) * w as f32).round() as i32;
             let y = oy + (ny.clamp(0.0, 1.0) * h as f32).round() as i32;
-            unsafe { SetCursorPos(x, y); }
+            if !global_input_lease().lock().unwrap().set_cursor_pos(owner, x, y) {
+                return Err("input lease потерян перед кликом".into());
+            }
             std::thread::sleep(Duration::from_millis(80));
-            let (down, up) = if *right { (0x0008, 0x0010) } else { (0x0002, 0x0004) };
+            let left = !*right;
             let clicks = if *double { 2 } else { 1 };
             for c in 0..clicks {
-                send_mouse_btn(down);
+                if !global_input_lease().lock().unwrap().send_mouse_btn(owner, left, true) {
+                    return Err("input lease потерян при клике".into());
+                }
                 std::thread::sleep(Duration::from_millis(45));
-                send_mouse_btn(up);
+                let _ = global_input_lease().lock().unwrap().send_mouse_btn(owner, left, false);
                 if c + 1 < clicks {
                     std::thread::sleep(Duration::from_millis(80));
                 }
@@ -1206,7 +1138,9 @@ fn execute_input(shared: &RwLock<Shared>, req: &InputRequest) -> Result<InputRes
         }
         InputRequest::Type { text } => {
             for ch in text.encode_utf16() {
-                send_unicode_char(ch);
+                if !global_input_lease().lock().unwrap().send_unicode_char(owner, ch) {
+                    return Err("input lease потерян при вводе текста".into());
+                }
                 std::thread::sleep(Duration::from_millis(15));
             }
             Ok(InputResponse { ok: true, detail: format!("typed {} chars", text.chars().count()) })
@@ -1526,63 +1460,6 @@ fn execute_screenshot(shared: &RwLock<Shared>, q: &BTreeMap<String, String>) -> 
     })
 }
 
-fn capture_screen_region(x: i32, y: i32, w: u32, h: u32) -> Result<image::RgbImage, String> {
-    #[repr(C)]
-    struct BitmapInfoHeader {
-        bi_size: u32, bi_width: i32, bi_height: i32, bi_planes: u16, bi_bit_count: u16,
-        bi_compression: u32, bi_size_image: u32, bi_x_pels: i32, bi_y_pels: i32,
-        bi_clr_used: u32, bi_clr_important: u32,
-    }
-    #[link(name = "user32")]
-    extern "system" {
-        fn GetDC(hwnd: isize) -> isize;
-        fn ReleaseDC(hwnd: isize, hdc: isize) -> i32;
-    }
-    #[link(name = "gdi32")]
-    extern "system" {
-        fn CreateCompatibleDC(hdc: isize) -> isize;
-        fn CreateCompatibleBitmap(hdc: isize, cx: i32, cy: i32) -> isize;
-        fn SelectObject(hdc: isize, h: isize) -> isize;
-        fn BitBlt(dst: isize, x: i32, y: i32, cx: i32, cy: i32, src: isize, sx: i32, sy: i32, rop: u32) -> i32;
-        fn GetDIBits(hdc: isize, hbm: isize, start: u32, lines: u32, bits: *mut u8, bmi: *mut BitmapInfoHeader, usage: u32) -> i32;
-        fn DeleteObject(h: isize) -> i32;
-        fn DeleteDC(hdc: isize) -> i32;
-    }
-    unsafe {
-        let hdc = GetDC(0);
-        if hdc == 0 { return Err("GetDC failed".into()); }
-        let mem = CreateCompatibleDC(hdc);
-        let bmp = CreateCompatibleBitmap(hdc, w as i32, h as i32);
-        let old = SelectObject(mem, bmp);
-        let ok = BitBlt(mem, 0, 0, w as i32, h as i32, hdc, x, y, 0x00CC0020);
-        let mut hdr = BitmapInfoHeader {
-            bi_size: std::mem::size_of::<BitmapInfoHeader>() as u32,
-            bi_width: w as i32,
-            bi_height: -(h as i32),
-            bi_planes: 1,
-            bi_bit_count: 32,
-            bi_compression: 0,
-            bi_size_image: 0, bi_x_pels: 0, bi_y_pels: 0, bi_clr_used: 0, bi_clr_important: 0,
-        };
-        let mut bgra = vec![0u8; (w as usize) * (h as usize) * 4];
-        if ok != 0 {
-            GetDIBits(mem, bmp, 0, h, bgra.as_mut_ptr(), &mut hdr, 0);
-        }
-        SelectObject(mem, old);
-        DeleteObject(bmp);
-        DeleteDC(mem);
-        ReleaseDC(0, hdc);
-        if ok == 0 { return Err("BitBlt failed".into()); }
-        let mut rgb = Vec::with_capacity((w as usize) * (h as usize) * 3);
-        for px in bgra.chunks_exact(4) {
-            rgb.push(px[2]);
-            rgb.push(px[1]);
-            rgb.push(px[0]);
-        }
-        image::RgbImage::from_raw(w, h, rgb).ok_or_else(|| "RgbImage::from_raw failed".into())
-    }
-}
-
 fn execute_ui_ocr(shared: &RwLock<Shared>) -> Result<Vec<crate::ui_vision::OcrTextBox>, String> {
     let snap = shared.read().unwrap().snapshot.clone().ok_or("нет активного снимка игры")?;
     if snap.hidden {
@@ -1596,116 +1473,6 @@ fn execute_ui_ocr(shared: &RwLock<Shared>) -> Result<Vec<crate::ui_vision::OcrTe
     let out_path = std::env::temp_dir().join("warframe-tas-ocr.png");
     img.save(&out_path).map_err(|e| format!("save ocr png: {e}"))?;
     crate::ui_vision::ocr_scan_image_path(&out_path, &["en-US", "ru-RU"])
-}
-
-#[derive(Debug, PartialEq)]
-enum PostNodeClick {
-    Confirm([f32; 2], String),
-    PickVariant([f32; 2], String),
-    RetryNode,
-    Launched,
-}
-
-const SPECIAL_VARIANT_MARKERS: &[&str] = &[
-    "разрыв бездны",
-    "разрыв",
-    "void fissure",
-    "fissure",
-    "кошмар",
-    "nightmare",
-    "кува",
-    "kuva",
-    "вторжение",
-    "invasion",
-    "вылазка",
-    "sortie",
-    "синдикат",
-    "syndicate",
-    "тревога",
-    "alert",
-    "арбитраж",
-    "arbitration",
-    "архонт",
-    "archon",
-];
-
-const NORMAL_MISSION_LABELS: &[&str] = &[
-    "захват",
-    "capture",
-    "обычная миссия",
-    "normal",
-    "зачистка",
-    "exterminate",
-    "спасение",
-    "rescue",
-    "саботаж",
-    "sabotage",
-    "оборона",
-    "defense",
-    "выживание",
-    "survival",
-    "перехват",
-    "interception",
-    "шпионаж",
-    "spy",
-    "мобильная оборона",
-    "mobile defense",
-    "убийство",
-    "assassination",
-    "раскопки",
-    "excavation",
-    "сбой",
-    "disruption",
-    "угон",
-    "hijack",
-];
-
-fn classify_post_node_click(
-    post_boxes: &[crate::ui_vision::OcrTextBox],
-    node_label: &str,
-) -> PostNodeClick {
-    if let Some(confirm) = crate::ui_vision::find_ui_label(
-        post_boxes,
-        &["начать таймер", "start timer", "принять", "accept", "начать миссию", "play now"],
-    ) {
-        return PostNodeClick::Confirm(confirm.center, confirm.text);
-    }
-    // Void Fissure / Nightmare / Kuva / Alert / Sortie on the target node opens a mission-type
-    // picker (e.g. "РАЗРЫВ: АКСИ: ЗАХВАТ" above "ЗАХВАТ"). Filter out boxes containing any
-    // special-variant marker so we select the plain standard mission row rather than the fissure row.
-    let has_special_variant =
-        crate::ui_vision::find_ui_label(post_boxes, SPECIAL_VARIANT_MARKERS).is_some();
-    if has_special_variant {
-        let normal_only: Vec<crate::ui_vision::OcrTextBox> = post_boxes
-            .iter()
-            .filter(|b| {
-                crate::ui_vision::find_ui_label(std::slice::from_ref(*b), SPECIAL_VARIANT_MARKERS)
-                    .is_none()
-            })
-            .cloned()
-            .collect();
-        if let Some(normal) = crate::ui_vision::find_ui_label(&normal_only, NORMAL_MISSION_LABELS) {
-            return PostNodeClick::PickVariant(normal.center, normal.text);
-        }
-    }
-    // If both the target node label and Star Chart "ZOOM OUT" remain visible with no countdown,
-    // the first click only registered `MapRedux::NodeRollOver` — retry clicking the node.
-    let still_node = crate::ui_vision::find_ui_label(post_boxes, &[node_label]).is_some();
-    let still_chart = crate::ui_vision::find_ui_label(
-        post_boxes,
-        &["уменьшить масштаб", "zoom out"],
-    )
-    .is_some();
-    let countdown_visible = crate::ui_vision::find_ui_label(
-        post_boxes,
-        &["отмена", "cancel", "ожидание", "starting", "выбор миссии"],
-    )
-    .is_some();
-    if still_node && still_chart && !countdown_visible {
-        PostNodeClick::RetryNode
-    } else {
-        PostNodeClick::Launched
-    }
 }
 
 fn execute_launch_vision(shared: &RwLock<Shared>, body: &str) -> Result<String, String> {
@@ -1725,168 +1492,52 @@ fn execute_launch_vision(shared: &RwLock<Shared>, body: &str) -> Result<String, 
         .as_ref()
         .map(|s| s.pid)
         .ok_or("нет активного снимка игры")?;
-    let (planet_aliases, node_label) = crate::ui_vision::resolve_mission_planet(mission);
     cinematics::arm(pid);
-    let mut trace = Vec::new();
-    let mut esc_sent = false;
-    let mut just_clicked_planet = false;
-    let mut node_click_attempts = 0u8;
-    let click = |nx: f32, ny: f32| -> Result<InputResponse, String> {
-        execute_input(shared, &InputRequest::Click { nx, ny, right: false, double: false })
-    };
-    let dclick = |nx: f32, ny: f32| -> Result<InputResponse, String> {
-        execute_input(shared, &InputRequest::Click { nx, ny, right: false, double: true })
-    };
 
-    for step in 0..7 {
-        let boxes = execute_ui_ocr(shared)?;
-
-        // 0. If a mission-variant picker or confirmation button is already open on screen, click it directly.
-        match classify_post_node_click(&boxes, &node_label) {
-            PostNodeClick::Confirm(c, txt) => {
-                click(c[0], c[1])?;
-                trace.push(format!("step{step}:confirm('{}'@{:.3},{:.3})", txt, c[0], c[1]));
-                return Ok(trace.join(" -> "));
-            }
-            PostNodeClick::PickVariant(c, txt) => {
-                click(c[0], c[1])?;
-                trace.push(format!("step{step}:pick_variant('{}'@{:.3},{:.3})", txt, c[0], c[1]));
-                std::thread::sleep(Duration::from_millis(750));
-                if let Ok(post2) = execute_ui_ocr(shared) {
-                    if let PostNodeClick::Confirm(c2, txt2) =
-                        classify_post_node_click(&post2, &node_label)
-                    {
-                        click(c2[0], c2[1])?;
-                        trace.push(format!("confirm('{}'@{:.3},{:.3})", txt2, c2[0], c2[1]));
-                    }
-                }
-                return Ok(trace.join(" -> "));
-            }
-            PostNodeClick::RetryNode | PostNodeClick::Launched => {}
-        }
-
-        // 1. Target node is visible on screen -> click its diamond/label and verify it actually started.
-        if let Some(node_box) = crate::ui_vision::find_ui_label(&boxes, &[&node_label]) {
-            let trimmed = node_box.text.trim();
-            let has_prefix_glyph = trimmed.chars().next().is_some_and(|c| !c.is_alphanumeric())
-                || trimmed.chars().count() > node_label.trim().chars().count();
-            let (click_x, click_y) = if node_click_attempts == 0 {
-                let cx = if has_prefix_glyph {
-                    (node_box.min_x + 0.007).clamp(0.02, 0.98)
-                } else {
-                    (node_box.min_x - 0.005).clamp(0.02, 0.98)
-                };
-                (cx, node_box.center[1].clamp(0.02, 0.98))
-            } else {
-                // Retry right on the label center with double-click in case first click only hovered.
-                (node_box.center[0].clamp(0.02, 0.98), node_box.center[1].clamp(0.02, 0.98))
-            };
-            // Pre-hover so `MapRedux::NodeRollOver` registers cleanly before mouse button down.
-            let _ = execute_input(shared, &InputRequest::Move { nx: click_x, ny: click_y });
-            std::thread::sleep(Duration::from_millis(100));
-            if node_click_attempts == 0 {
-                click(click_x, click_y)?;
-            } else {
-                dclick(click_x, click_y)?;
-            }
-            node_click_attempts = node_click_attempts.saturating_add(1);
-            trace.push(format!("step{step}:click_node('{}'@{:.3},{:.3})", node_box.text, click_x, click_y));
-            std::thread::sleep(Duration::from_millis(900));
-
-            if let Ok(post_boxes) = execute_ui_ocr(shared) {
-                match classify_post_node_click(&post_boxes, &node_label) {
-                    PostNodeClick::Confirm(c, txt) => {
-                        click(c[0], c[1])?;
-                        trace.push(format!("confirm('{}'@{:.3},{:.3})", txt, c[0], c[1]));
-                        return Ok(trace.join(" -> "));
-                    }
-                    PostNodeClick::PickVariant(c, txt) => {
-                        click(c[0], c[1])?;
-                        trace.push(format!("pick_variant('{}'@{:.3},{:.3})", txt, c[0], c[1]));
-                        std::thread::sleep(Duration::from_millis(750));
-                        if let Ok(post2) = execute_ui_ocr(shared) {
-                            if let PostNodeClick::Confirm(c2, txt2) = classify_post_node_click(&post2, &node_label) {
-                                click(c2[0], c2[1])?;
-                                trace.push(format!("confirm('{}'@{:.3},{:.3})", txt2, c2[0], c2[1]));
-                            }
-                        }
-                        return Ok(trace.join(" -> "));
-                    }
-                    PostNodeClick::RetryNode if node_click_attempts < 3 => {
-                        trace.push(format!("step{step}:still_on_chart_retry"));
-                        continue;
-                    }
-                    PostNodeClick::RetryNode => {
-                        return Err(format!(
-                            "узел '{node_label}' остался на звёздной карте после {node_click_attempts} кликов: {}",
-                            trace.join(" -> ")
-                        ));
-                    }
-                    PostNodeClick::Launched => {
-                        return Ok(trace.join(" -> "));
-                    }
-                }
-            }
-            return Ok(trace.join(" -> "));
-        }
-
-        // 2. Orbiter Pause Menu is open -> click "ЗВЁЗДНАЯ КАРТА" / "NAVIGATION" (upper-left menu band only,
-        // ignoring the in-world "[X] НАВИГАЦИЯ" interact prompt near the bottom center).
-        if let Some(nav_btn) = crate::ui_vision::find_ui_label(
-            &boxes,
-            &["звездная карта", "навигация", "navigation", "star chart"],
-        )
-        .filter(|b| b.center[0] < 0.35 && b.center[1] < 0.55)
-        {
-            click(nav_btn.center[0], nav_btn.center[1])?;
-            trace.push(format!("step{step}:open_star_chart({:.3},{:.3})", nav_btn.center[0], nav_btn.center[1]));
-            std::thread::sleep(Duration::from_millis(2200));
-            continue;
-        }
-
-        // 3. Zoomed into a different planet -> click "УМЕНЬШИТЬ МАСШТАБ" / "ZOOM OUT".
-        // Skip zooming right back out on the very next scan after `click_planet` so node labels
-        // finish fading in first.
-        if let Some(zoom_out) = crate::ui_vision::find_ui_label(
-            &boxes,
-            &["уменьшить масштаб", "zoom out"],
-        ) {
-            if just_clicked_planet {
-                just_clicked_planet = false;
-                trace.push(format!("step{step}:wait_planet_nodes"));
-                std::thread::sleep(Duration::from_millis(1200));
-                continue;
-            }
-            click(zoom_out.center[0], zoom_out.center[1])?;
-            trace.push(format!("step{step}:zoom_out({:.3},{:.3})", zoom_out.center[0], zoom_out.center[1]));
-            std::thread::sleep(Duration::from_millis(1400));
-            continue;
-        }
-        just_clicked_planet = false;
-
-        // 4. Solar System view -> click target planet if known.
-        if let Some(ref p_aliases) = planet_aliases {
-            let p_refs: Vec<&str> = p_aliases.iter().map(String::as_str).collect();
-            if let Some(p_box) = crate::ui_vision::find_ui_label(&boxes, &p_refs) {
-                click(p_box.center[0], p_box.center[1])?;
-                trace.push(format!("step{step}:click_planet('{}'@{:.3},{:.3})", p_box.text, p_box.center[0], p_box.center[1]));
-                just_clicked_planet = true;
-                std::thread::sleep(Duration::from_millis(2200));
-                continue;
-            }
-        }
-
-        // 5. Otherwise open Pause Menu via Esc once (or retry if still in Orbiter).
-        execute_input(shared, &InputRequest::Key { key: "esc".into(), hold_ms: 60 })?;
-        trace.push(format!("step{step}:key_esc"));
-        esc_sent = true;
-        std::thread::sleep(Duration::from_millis(750));
+    let acquired = global_input_lease()
+        .lock()
+        .unwrap()
+        .acquire(InputLeaseOwner::DevApiOrLauncher, Duration::from_secs(30));
+    if !acquired {
+        return Err("input lease занят более приоритетным владельцем".into());
     }
+    let _guard = LeaseGuard(InputLeaseOwner::DevApiOrLauncher);
 
-    Err(format!(
-        "ui_vision не нашёл узел '{node_label}' (planet={planet_aliases:?}, esc_sent={esc_sent}): {}",
-        trace.join(" -> ")
-    ))
+    StarChartLauncherWorker::launch_with(
+        mission,
+        || execute_ui_ocr(shared),
+        |cmd| {
+            // Renew lease TTL on each launcher step so multi-step Star Chart runs never expire.
+            let _ = global_input_lease()
+                .lock()
+                .unwrap()
+                .acquire(InputLeaseOwner::DevApiOrLauncher, Duration::from_secs(15));
+            match cmd {
+                LauncherInput::Move { nx, ny } => {
+                    execute_input_leased(shared, &InputRequest::Move { nx, ny }).map(|_| ())
+                }
+                LauncherInput::Click { nx, ny, double } => execute_input_leased(
+                    shared,
+                    &InputRequest::Click {
+                        nx,
+                        ny,
+                        right: false,
+                        double,
+                    },
+                )
+                .map(|_| ()),
+                LauncherInput::Key { key, hold_ms } => execute_input_leased(
+                    shared,
+                    &InputRequest::Key {
+                        key: key.to_owned(),
+                        hold_ms: hold_ms as u64,
+                    },
+                )
+                .map(|_| ()),
+            }
+        },
+        std::thread::sleep,
+    )
 }
 
 fn build_tune_map() -> serde_json::Value {
@@ -2629,6 +2280,7 @@ mod tests {
 
     #[test]
     fn classify_post_node_click_retries_rollover_and_picks_mission_variant() {
+        use crate::ui::launcher_worker::{classify_post_node_click, PostNodeClick};
         let bx = |text: &str, cx: f32, cy: f32| crate::ui_vision::OcrTextBox {
             text: text.to_owned(),
             min_x: cx - 0.03,

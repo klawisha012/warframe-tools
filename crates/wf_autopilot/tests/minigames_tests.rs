@@ -4,8 +4,10 @@ use std::time::Instant;
 use wf_autopilot::minigames::{
     default_corpus_hex_centers, is_corpus_solved, narmer_mirror_coords, rotate_hex_mask_cw,
     scancode_for_key_name, solve_corpus_board, solve_grineer_step, solve_narmer_step,
-    GrineerObservation, GrineerPin, HackController, MinigameObservation, NarmerNode,
-    NarmerObservation, CIPHER_FALLBACK_TIMEOUT_S, GRINEER_HIT_TOLERANCE_RAD,
+    CipherSolverWorker, ConsoleHackingWorker, ConsoleSolverWorker, CorpusSolverWorker,
+    GrineerObservation, GrineerPin, GrineerSolverWorker, HackController, MinigameObservation,
+    ModalObservation, NarmerNode, NarmerObservation, NarmerSolverWorker, WorkerId,
+    CIPHER_FALLBACK_TIMEOUT_S, GRINEER_HIT_TOLERANCE_RAD,
 };
 use wf_proto::{CursorMode, HackFaction, HackMode, KeybindsConfig, UiModalState};
 
@@ -529,4 +531,188 @@ fn hack_controller_policies_cipher_fallback_narmer_manual_and_exit_restore() {
     );
     assert!(out_manual.using_manual_solver);
     assert_eq!(out_manual.key_tap.as_deref(), Some("Space"));
+}
+
+#[test]
+fn console_solver_workers_expose_expected_ids_and_solve_each_faction() {
+    let mut cipher = CipherSolverWorker::new();
+    let mut grineer = GrineerSolverWorker::new();
+    let mut corpus = CorpusSolverWorker::new();
+    let mut narmer = NarmerSolverWorker::new();
+
+    assert_eq!(cipher.id(), WorkerId::ConsoleCipher);
+    assert_eq!(grineer.id(), WorkerId::ConsoleGrineer);
+    assert_eq!(corpus.id(), WorkerId::ConsoleCorpus);
+    assert_eq!(narmer.id(), WorkerId::ConsoleNarmer);
+
+    // Cipher worker emits configured hotkey once.
+    let obs_cipher = ModalObservation {
+        modal: UiModalState::ConsoleHack {
+            faction: HackFaction::Corpus,
+            ciphers_blocked: false,
+        },
+        mode: HackMode::CipherOnly,
+        cipher_hotkey: "Y".into(),
+        minigame: MinigameObservation::None,
+        solver_failed: false,
+    };
+    let c0 = cipher.step(&obs_cipher, 1.0);
+    assert_eq!(c0.key_tap.as_deref(), Some("Y"));
+    assert_eq!(cipher.step(&obs_cipher, 1.05).key_tap, None);
+
+    // Grineer worker emits Space on pin crossing.
+    let obs_grineer = ModalObservation {
+        modal: UiModalState::ConsoleHack {
+            faction: HackFaction::Grineer,
+            ciphers_blocked: false,
+        },
+        mode: HackMode::ManualSolverOnly,
+        cipher_hotkey: "Y".into(),
+        minigame: MinigameObservation::Grineer(GrineerObservation {
+            needle_angle_rad: 0.0,
+            angular_vel_rad_s: 3.0,
+            pins: vec![GrineerPin { angle_rad: 0.06, toggled: false }],
+            latency_comp_s: 0.02,
+        }),
+        solver_failed: false,
+    };
+    let g0 = grineer.step(&obs_grineer, 1.0);
+    assert!(g0.using_manual_solver);
+    assert_eq!(g0.key_tap.as_deref(), Some("Space"));
+
+    // Corpus worker emits CCW right-click on 5-CW-step tile.
+    let centers = default_corpus_hex_centers(16.0 / 9.0);
+    let mut board = [0u8; 7];
+    board[0] = 1 << 0;
+    board[1] = rotate_hex_mask_cw(1 << 3, 1);
+    let obs_corpus = ModalObservation {
+        modal: UiModalState::ConsoleHack {
+            faction: HackFaction::Corpus,
+            ciphers_blocked: false,
+        },
+        mode: HackMode::ManualSolverOnly,
+        cipher_hotkey: "Y".into(),
+        minigame: MinigameObservation::Corpus { masks: board, centers },
+        solver_failed: false,
+    };
+    let co0 = corpus.step(&obs_corpus, 1.0);
+    assert!(co0.using_manual_solver);
+    assert!(matches!(
+        co0.cursor_mode,
+        CursorMode::AbsoluteUiCursor { click_right: true, .. }
+    ));
+
+    // Narmer worker reflects coordinates.
+    let obs_narmer = ModalObservation {
+        modal: UiModalState::ConsoleHack {
+            faction: HackFaction::Narmer,
+            ciphers_blocked: false,
+        },
+        mode: HackMode::ManualSolverOnly,
+        cipher_hotkey: "Y".into(),
+        minigame: MinigameObservation::Narmer(NarmerObservation {
+            cursor_norm: None,
+            mirrored: true,
+            nodes: vec![NarmerNode { norm_x: 0.25, norm_y: 0.35, connected: false }],
+            align_tol: 0.025,
+        }),
+        solver_failed: false,
+    };
+    let n0 = narmer.step(&obs_narmer, 1.0);
+    assert!(n0.using_manual_solver);
+    assert_eq!(
+        n0.cursor_mode,
+        CursorMode::AbsoluteUiCursor {
+            norm_x: 0.75,
+            norm_y: 0.65,
+            click_left: true,
+            click_right: false,
+        }
+    );
+}
+
+#[test]
+fn console_hacking_worker_routes_by_faction_and_falls_back_auto_to_cipher_on_solver_failure() {
+    let mut dispatcher = ConsoleHackingWorker::new();
+    let centers = default_corpus_hex_centers(16.0 / 9.0);
+
+    // 1. Routes Grineer -> ConsoleGrineer in ManualSolverOnly mode.
+    let obs_grineer = ModalObservation {
+        modal: UiModalState::ConsoleHack {
+            faction: HackFaction::Grineer,
+            ciphers_blocked: false,
+        },
+        mode: HackMode::ManualSolverOnly,
+        cipher_hotkey: "Y".into(),
+        minigame: MinigameObservation::Grineer(GrineerObservation {
+            needle_angle_rad: 0.0,
+            angular_vel_rad_s: 3.0,
+            pins: vec![GrineerPin { angle_rad: 0.06, toggled: false }],
+            latency_comp_s: 0.02,
+        }),
+        solver_failed: false,
+    };
+    let out_g = dispatcher.step(&obs_grineer, 1.0);
+    assert_eq!(dispatcher.active_worker(), Some(WorkerId::ConsoleGrineer));
+    assert_eq!(out_g.key_tap.as_deref(), Some("Space"));
+
+    // 2. Solver failure (Auto -> Cipher fallback): switches to ConsoleCipher and emits "Y"!
+    let mut obs_failed = obs_grineer.clone();
+    obs_failed.solver_failed = true;
+    let out_fb = dispatcher.step(&obs_failed, 1.1);
+    assert_eq!(dispatcher.active_worker(), Some(WorkerId::ConsoleCipher));
+    assert_eq!(out_fb.key_tap.as_deref(), Some("Y"));
+    assert!(!out_fb.using_manual_solver);
+
+    // Exiting modal restores Relative3DCamera and clears active_worker + barrier wait.
+    let obs_exit = ModalObservation::default();
+    let out_exit = dispatcher.step(&obs_exit, 1.2);
+    assert_eq!(dispatcher.active_worker(), None);
+    assert!(out_exit.clear_barrier_wait);
+    assert_eq!(out_exit.cursor_mode, CursorMode::Relative3DCamera);
+
+    // 3. Unsolvable Corpus board triggers automatic Auto -> Cipher fallback ("Y").
+    let unsolvable_board = [0x3F, 0x3F, 0x3F, 0x3F, 0x3F, 0x3F, 0x3F];
+    let obs_unsolvable = ModalObservation {
+        modal: UiModalState::ConsoleHack {
+            faction: HackFaction::Corpus,
+            ciphers_blocked: false,
+        },
+        mode: HackMode::ManualSolverOnly,
+        cipher_hotkey: "Y".into(),
+        minigame: MinigameObservation::Corpus {
+            masks: unsolvable_board,
+            centers,
+        },
+        solver_failed: false,
+    };
+    let out_unsolvable = dispatcher.step(&obs_unsolvable, 2.0);
+    assert_eq!(dispatcher.active_worker(), Some(WorkerId::ConsoleCipher));
+    assert_eq!(out_unsolvable.key_tap.as_deref(), Some("Y"));
+
+    // 4. Narmer / ciphers_blocked NEVER press "Y"; routes to ConsoleNarmer and bails with "Esc" on failure.
+    dispatcher.reset();
+    let mut obs_narmer = ModalObservation {
+        modal: UiModalState::ConsoleHack {
+            faction: HackFaction::Narmer,
+            ciphers_blocked: false,
+        },
+        mode: HackMode::AutoCipherWithFallback,
+        cipher_hotkey: "Y".into(),
+        minigame: MinigameObservation::Narmer(NarmerObservation {
+            cursor_norm: None,
+            mirrored: true,
+            nodes: vec![NarmerNode { norm_x: 0.20, norm_y: 0.30, connected: false }],
+            align_tol: 0.025,
+        }),
+        solver_failed: false,
+    };
+    let out_n = dispatcher.step(&obs_narmer, 3.0);
+    assert_eq!(dispatcher.active_worker(), Some(WorkerId::ConsoleNarmer));
+    assert_eq!(out_n.key_tap, None);
+    assert!(out_n.using_manual_solver);
+
+    obs_narmer.solver_failed = true;
+    let out_n_fail = dispatcher.step(&obs_narmer, 3.2);
+    assert_eq!(out_n_fail.key_tap.as_deref(), Some("Esc"));
 }
