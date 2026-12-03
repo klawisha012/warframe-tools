@@ -442,7 +442,7 @@ fn plan_mpc_penalizes_grounded_sprint_and_roll_before_popup_barrier_within_2_5m(
     // Corridor where a short grounded step stops just before the PopUpBarrier at z = 2.1..2.5
     // while the goal is right behind it at z = 3.8 m. Without the proactive PopUpBarrier
     // penalty, grounded Sprint/GroundRoll wins over vaulting because BulletJump overshoots.
-    let af = NavigationCorridor::from_pts(
+    let corridor = NavigationCorridor::from_pts(
         vec![[0.0, 0.0, 0.0], [0.0, 0.0, 3.8]],
         [0.0, 0.0, 3.8],
         MovementProfile::UniversalParkour,
@@ -475,7 +475,7 @@ fn plan_mpc_penalizes_grounded_sprint_and_roll_before_popup_barrier_within_2_5m(
         &st,
         MovementProfile::UniversalParkour,
         &phys,
-        &af,
+        &corridor,
         &world_near,
         Some(TasAction::Sprint { dir: [0.0, 1.0] }),
         &cfg,
@@ -506,7 +506,7 @@ fn plan_mpc_penalizes_grounded_sprint_and_roll_before_popup_barrier_within_2_5m(
         &st_unconfirmed,
         MovementProfile::UniversalParkour,
         &phys,
-        &af,
+        &corridor,
         &world_near,
         Some(TasAction::Sprint { dir: [0.0, 1.0] }),
         &cfg,
@@ -515,7 +515,7 @@ fn plan_mpc_penalizes_grounded_sprint_and_roll_before_popup_barrier_within_2_5m(
         &st_unconfirmed,
         MovementProfile::UniversalParkour,
         &phys,
-        &af,
+        &corridor,
         &world_far,
         Some(TasAction::Sprint { dir: [0.0, 1.0] }),
         &cfg,
@@ -543,7 +543,7 @@ fn plan_mpc_reports_depth0_live_clearance_not_depth1_horizon_clearance() {
         dynamics: &[],
         pits: &[],
     };
-    let af = NavigationCorridor::from_pts(
+    let corridor = NavigationCorridor::from_pts(
         vec![[0.0, 0.0, 0.0], [0.0, 0.0, 20.0]],
         [0.0, 0.0, 20.0],
         MovementProfile::UniversalParkour,
@@ -573,7 +573,7 @@ fn plan_mpc_reports_depth0_live_clearance_not_depth1_horizon_clearance() {
         &airborne_open,
         MovementProfile::UniversalParkour,
         &phys,
-        &af,
+        &corridor,
         &world,
         None,
         &cfg,
@@ -599,7 +599,7 @@ fn plan_mpc_reports_depth0_live_clearance_not_depth1_horizon_clearance() {
         &in_chute,
         MovementProfile::UniversalParkour,
         &phys,
-        &af,
+        &corridor,
         &world,
         None,
         &cfg,

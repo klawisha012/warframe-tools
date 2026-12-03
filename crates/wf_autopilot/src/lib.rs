@@ -209,9 +209,7 @@ fn polyline_hits_blocking_dynamic(
 fn has_closed_door_within(dynamics: &[DynamicObstacle], pos: [f32; 3], max_dist_m: f32) -> bool {
     let chest = [pos[0], pos[1] + 0.9, pos[2]];
     dynamics.iter().any(|d| {
-        if d.kind != wf_spatial::physx::DynamicObstacleKind::DoorLeaf
-            || (d.hi[1] - d.lo[1]) < 1.2
-        {
+        if !crate::mpc::is_closed_door(d) {
             return false;
         }
         let cx = chest[0].clamp(d.lo[0], d.hi[0]);
