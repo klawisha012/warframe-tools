@@ -633,3 +633,44 @@ fn passive_exit_pad_never_preempts_capture_target() {
     assert_eq!(d3.directive.atom, TaskAtomKind::Extract);
     assert_eq!(d3.directive.goal_pos, Some([200.0, 0.0, 0.0]));
 }
+
+#[test]
+fn nearby_elevator_door_control_console_triggers_interact_with_cooldown() {
+    let mut dir = MissionDirector::new();
+    let cfg = DirectorConfig::default();
+
+    // Distant elevator ContextAction (`door_control` from wf_mem::reader) at 45 m must NOT hijack Extract.
+    let far_obs = DirectorObservation {
+        level_id: 101,
+        now_s: 10.0,
+        player_pos: [0.0, 0.0, 0.0],
+        extraction_unlocked: true,
+        entities: vec![
+            ent("OrokinElevatorButton", [45.0, 0.0, 0.0], &["door_control"]),
+            ent("ExitMarkerInfo", [180.0, 15.0, 0.0], &["exit_pad", "objectives"]),
+        ],
+        ..DirectorObservation::default()
+    };
+    assert_eq!(dir.evaluate(&far_obs, &cfg).directive.atom, TaskAtomKind::Extract);
+
+    // Nearby elevator button (6 m away, same floor) MUST trigger P1 EmergencyUnblock + ConsoleOrElevator.
+    let mut near_obs = far_obs.clone();
+    near_obs.now_s = 12.0;
+    near_obs.entities[0] = ent("OrokinElevatorButton", [6.0, 0.0, 0.0], &["door_control"]);
+    let d_near = dir.evaluate(&near_obs, &cfg);
+    assert_eq!(d_near.directive.atom, TaskAtomKind::EmergencyUnblock);
+    assert_eq!(d_near.directive.goal_pos, Some([6.0, 0.0, 0.0]));
+    assert_eq!(d_near.interact_gate, InteractGate::ConsoleOrElevator);
+
+    // Arriving at the console (`<= 2.4 m`) latches interact; after a short hold (>1.2s) cooldown
+    // releases back to Extract so the bot rides the elevator instead of looping on the button.
+    near_obs.player_pos = [5.2, 0.0, 0.0];
+    near_obs.now_s = 13.0;
+    let d_press = dir.evaluate(&near_obs, &cfg);
+    assert_eq!(d_press.directive.atom, TaskAtomKind::EmergencyUnblock);
+    assert_eq!(d_press.interact_gate, InteractGate::ConsoleOrElevator);
+
+    near_obs.now_s = 14.8;
+    let d_cool = dir.evaluate(&near_obs, &cfg);
+    assert_eq!(d_cool.directive.atom, TaskAtomKind::Extract);
+}

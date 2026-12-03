@@ -1173,15 +1173,15 @@ fn execute_input(shared: &RwLock<Shared>, req: &InputRequest) -> Result<InputRes
             let x = ox + (nx.clamp(0.0, 1.0) * w as f32).round() as i32;
             let y = oy + (ny.clamp(0.0, 1.0) * h as f32).round() as i32;
             unsafe { SetCursorPos(x, y); }
-            std::thread::sleep(Duration::from_millis(40));
+            std::thread::sleep(Duration::from_millis(80));
             let (down, up) = if *right { (0x0008, 0x0010) } else { (0x0002, 0x0004) };
             let clicks = if *double { 2 } else { 1 };
             for c in 0..clicks {
                 send_mouse_btn(down);
-                std::thread::sleep(Duration::from_millis(40));
+                std::thread::sleep(Duration::from_millis(45));
                 send_mouse_btn(up);
                 if c + 1 < clicks {
-                    std::thread::sleep(Duration::from_millis(70));
+                    std::thread::sleep(Duration::from_millis(80));
                 }
             }
             Ok(InputResponse { ok: true, detail: format!("click ({x},{y})") })
@@ -1580,6 +1580,91 @@ fn execute_ui_ocr(shared: &RwLock<Shared>) -> Result<Vec<crate::ui_vision::OcrTe
     crate::ui_vision::ocr_scan_image_path(&out_path, &["en-US", "ru-RU"])
 }
 
+#[derive(Debug, PartialEq)]
+enum PostNodeClick {
+    Confirm([f32; 2], String),
+    PickVariant([f32; 2], String),
+    RetryNode,
+    Launched,
+}
+
+fn classify_post_node_click(
+    post_boxes: &[crate::ui_vision::OcrTextBox],
+    node_label: &str,
+) -> PostNodeClick {
+    if let Some(confirm) = crate::ui_vision::find_ui_label(
+        post_boxes,
+        &["начать таймер", "start timer", "принять", "accept", "начать миссию", "play now"],
+    ) {
+        return PostNodeClick::Confirm(confirm.center, confirm.text);
+    }
+    // Void Fissure / Nightmare / Alert / Sortie on the target node opens a mission-type picker;
+    // select the standard mission row before checking for confirmation.
+    let has_special_variant = crate::ui_vision::find_ui_label(
+        post_boxes,
+        &[
+            "разрыв бездны",
+            "void fissure",
+            "кошмар",
+            "nightmare",
+            "вторжение",
+            "invasion",
+            "вылазка",
+            "sortie",
+            "синдикат",
+            "syndicate",
+            "тревога",
+            "alert",
+        ],
+    )
+    .is_some();
+    if has_special_variant {
+        if let Some(normal) = crate::ui_vision::find_ui_label(
+            post_boxes,
+            &[
+                "захват",
+                "capture",
+                "обычная миссия",
+                "normal",
+                "зачистка",
+                "exterminate",
+                "спасение",
+                "rescue",
+                "саботаж",
+                "sabotage",
+                "оборона",
+                "defense",
+                "выживание",
+                "survival",
+                "перехват",
+                "interception",
+                "шпионаж",
+                "spy",
+            ],
+        ) {
+            return PostNodeClick::PickVariant(normal.center, normal.text);
+        }
+    }
+    // If both the target node label and Star Chart "ZOOM OUT" remain visible with no countdown,
+    // the first click only registered `MapRedux::NodeRollOver` — retry clicking the node.
+    let still_node = crate::ui_vision::find_ui_label(post_boxes, &[node_label]).is_some();
+    let still_chart = crate::ui_vision::find_ui_label(
+        post_boxes,
+        &["уменьшить масштаб", "zoom out"],
+    )
+    .is_some();
+    let countdown_visible = crate::ui_vision::find_ui_label(
+        post_boxes,
+        &["отмена", "cancel", "ожидание", "starting", "выбор миссии"],
+    )
+    .is_some();
+    if still_node && still_chart && !countdown_visible {
+        PostNodeClick::RetryNode
+    } else {
+        PostNodeClick::Launched
+    }
+}
+
 fn execute_launch_vision(shared: &RwLock<Shared>, body: &str) -> Result<String, String> {
     let val: serde_json::Value =
         serde_json::from_str(body).map_err(|e| format!("invalid launch_vision json: {e}"))?;
@@ -1602,37 +1687,77 @@ fn execute_launch_vision(shared: &RwLock<Shared>, body: &str) -> Result<String, 
     let mut trace = Vec::new();
     let mut esc_sent = false;
     let mut just_clicked_planet = false;
+    let mut node_click_attempts = 0u8;
     let click = |nx: f32, ny: f32| -> Result<InputResponse, String> {
         execute_input(shared, &InputRequest::Click { nx, ny, right: false, double: false })
+    };
+    let dclick = |nx: f32, ny: f32| -> Result<InputResponse, String> {
+        execute_input(shared, &InputRequest::Click { nx, ny, right: false, double: true })
     };
 
     for step in 0..7 {
         let boxes = execute_ui_ocr(shared)?;
 
-        // 1. Target node is visible on screen -> click its diamond/label and confirm if a popup opens.
+        // 1. Target node is visible on screen -> click its diamond/label and verify it actually started.
         if let Some(node_box) = crate::ui_vision::find_ui_label(&boxes, &[&node_label]) {
-            // When OCR captures the leading node diamond glyph (e.g. "• UKKO" or "OUKKO"),
-            // `min_x` is already on the diamond; otherwise step slightly left of the text label.
             let trimmed = node_box.text.trim();
             let has_prefix_glyph = trimmed.chars().next().is_some_and(|c| !c.is_alphanumeric())
                 || trimmed.chars().count() > node_label.trim().chars().count();
-            let click_x = if has_prefix_glyph {
-                (node_box.min_x + 0.007).clamp(0.02, 0.98)
+            let (click_x, click_y) = if node_click_attempts == 0 {
+                let cx = if has_prefix_glyph {
+                    (node_box.min_x + 0.007).clamp(0.02, 0.98)
+                } else {
+                    (node_box.min_x - 0.005).clamp(0.02, 0.98)
+                };
+                (cx, node_box.center[1].clamp(0.02, 0.98))
             } else {
-                (node_box.min_x - 0.005).clamp(0.02, 0.98)
+                // Retry right on the label center with double-click in case first click only hovered.
+                (node_box.center[0].clamp(0.02, 0.98), node_box.center[1].clamp(0.02, 0.98))
             };
-            let click_y = node_box.center[1].clamp(0.02, 0.98);
-            click(click_x, click_y)?;
+            // Pre-hover so `MapRedux::NodeRollOver` registers cleanly before mouse button down.
+            let _ = execute_input(shared, &InputRequest::Move { nx: click_x, ny: click_y });
+            std::thread::sleep(Duration::from_millis(100));
+            if node_click_attempts == 0 {
+                click(click_x, click_y)?;
+            } else {
+                dclick(click_x, click_y)?;
+            }
+            node_click_attempts = node_click_attempts.saturating_add(1);
             trace.push(format!("step{step}:click_node('{}'@{:.3},{:.3})", node_box.text, click_x, click_y));
             std::thread::sleep(Duration::from_millis(900));
 
             if let Ok(post_boxes) = execute_ui_ocr(shared) {
-                if let Some(confirm) = crate::ui_vision::find_ui_label(
-                    &post_boxes,
-                    &["начать таймер", "start timer", "принять", "accept", "начать миссию", "play now"],
-                ) {
-                    click(confirm.center[0], confirm.center[1])?;
-                    trace.push(format!("confirm('{}'@{:.3},{:.3})", confirm.text, confirm.center[0], confirm.center[1]));
+                match classify_post_node_click(&post_boxes, &node_label) {
+                    PostNodeClick::Confirm(c, txt) => {
+                        click(c[0], c[1])?;
+                        trace.push(format!("confirm('{}'@{:.3},{:.3})", txt, c[0], c[1]));
+                        return Ok(trace.join(" -> "));
+                    }
+                    PostNodeClick::PickVariant(c, txt) => {
+                        click(c[0], c[1])?;
+                        trace.push(format!("pick_variant('{}'@{:.3},{:.3})", txt, c[0], c[1]));
+                        std::thread::sleep(Duration::from_millis(750));
+                        if let Ok(post2) = execute_ui_ocr(shared) {
+                            if let PostNodeClick::Confirm(c2, txt2) = classify_post_node_click(&post2, &node_label) {
+                                click(c2[0], c2[1])?;
+                                trace.push(format!("confirm('{}'@{:.3},{:.3})", txt2, c2[0], c2[1]));
+                            }
+                        }
+                        return Ok(trace.join(" -> "));
+                    }
+                    PostNodeClick::RetryNode if node_click_attempts < 3 => {
+                        trace.push(format!("step{step}:still_on_chart_retry"));
+                        continue;
+                    }
+                    PostNodeClick::RetryNode => {
+                        return Err(format!(
+                            "узел '{node_label}' остался на звёздной карте после {node_click_attempts} кликов: {}",
+                            trace.join(" -> ")
+                        ));
+                    }
+                    PostNodeClick::Launched => {
+                        return Ok(trace.join(" -> "));
+                    }
                 }
             }
             return Ok(trace.join(" -> "));
@@ -2433,5 +2558,44 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         *engine::CONFIG.lock().unwrap() = prev_cfg;
         *engine::TELEMETRY.write().unwrap() = prev_tel;
+    }
+
+    #[test]
+    fn classify_post_node_click_retries_rollover_and_picks_mission_variant() {
+        let bx = |text: &str, cx: f32, cy: f32| crate::ui_vision::OcrTextBox {
+            text: text.to_owned(),
+            min_x: cx - 0.03,
+            min_y: cy - 0.01,
+            max_x: cx + 0.03,
+            max_y: cy + 0.01,
+            center: [cx, cy],
+        };
+
+        // 1. Hover-only (`NodeRollOver`): node + ZOOM OUT still visible -> RetryNode (never false Ok).
+        let rollover_only = vec![bx("d UKKO", 0.36, 0.71), bx("УМЕНЬШИТЬ МАСШТАБ", 0.90, 0.95)];
+        assert_eq!(classify_post_node_click(&rollover_only, "ukko"), PostNodeClick::RetryNode);
+
+        // 2. Active Void Fissure opens variant picker -> picks standard Capture row.
+        let fissure_popup = vec![
+            bx("d UKKO", 0.36, 0.71),
+            bx("ЗАХВАТ", 0.50, 0.45),
+            bx("РАЗРЫВ БЕЗДНЫ", 0.50, 0.55),
+            bx("УМЕНЬШИТЬ МАСШТАБ", 0.90, 0.95),
+        ];
+        assert!(matches!(
+            classify_post_node_click(&fissure_popup, "ukko"),
+            PostNodeClick::PickVariant(c, _) if (c[1] - 0.45).abs() < 1e-3
+        ));
+
+        // 3. Confirmation prompt -> Confirm.
+        let confirm_popup = vec![bx("НАЧАТЬ ТАЙМЕР", 0.25, 0.12), bx("d UKKO", 0.36, 0.71)];
+        assert!(matches!(
+            classify_post_node_click(&confirm_popup, "ukko"),
+            PostNodeClick::Confirm(c, _) if (c[0] - 0.25).abs() < 1e-3
+        ));
+
+        // 4. Countdown started / loading -> Launched.
+        let countdown = vec![bx("ОТМЕНА", 0.20, 0.12), bx("d UKKO", 0.36, 0.71)];
+        assert_eq!(classify_post_node_click(&countdown, "ukko"), PostNodeClick::Launched);
     }
 }

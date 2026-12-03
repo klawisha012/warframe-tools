@@ -234,6 +234,8 @@ pub struct MissionDirector {
     bounty_board_selected_tier: Option<u8>,
     last_bounty_stage: u8,
     bounty_finished_cycle: bool,
+    elevator_press_started: Option<([f32; 3], f64)>,
+    elevator_cooldowns: Vec<([f32; 3], f64)>,
 }
 
 impl MissionDirector {
@@ -256,6 +258,8 @@ impl MissionDirector {
         self.bounty_board_selected_tier = None;
         self.last_bounty_stage = 0;
         self.bounty_finished_cycle = false;
+        self.elevator_press_started = None;
+        self.elevator_cooldowns.clear();
     }
 
     pub fn objective_shifts(&self) -> u64 {
@@ -533,7 +537,8 @@ impl MissionDirector {
         }
     }
 
-    fn eval_p1_emergency_unblock(&self, world: &DirectorObservation) -> Option<RawAtom> {
+    fn eval_p1_emergency_unblock(&mut self, world: &DirectorObservation) -> Option<RawAtom> {
+        self.elevator_cooldowns.retain(|&(_, until)| until > world.now_s);
         if let Some(lockdown) = nearest(world, is_lockdown_console) {
             return Some(interact_atom(
                 TaskAtomKind::EmergencyUnblock,
@@ -545,17 +550,47 @@ impl MissionDirector {
                 InteractGate::ConsoleOrElevator,
             ));
         }
-        if let Some(elev) = nearest(world, is_elevator_panel) {
+        let elev = nearest(world, |e| {
+            let explicit = is_elevator_panel(e);
+            let nearby_ctrl = is_nearby_console_control(world, e);
+            (explicit || nearby_ctrl)
+                && !self
+                    .elevator_cooldowns
+                    .iter()
+                    .any(|&(p, until)| until > world.now_s && d3(p, e.pos) <= 2.5)
+        });
+        if let Some(elev) = elev {
+            // Once the player reaches a `door_control` / elevator panel and holds `[X]` for >= 1.2 s,
+            // put that panel on an 8 s cooldown so the bot rides the elevator instead of looping on it.
+            let near_press = (world.player_pos[0] - elev.pos[0]).hypot(world.player_pos[2] - elev.pos[2]) <= 2.4
+                && (world.player_pos[1] - elev.pos[1]).abs() <= 2.2;
+            if near_press {
+                match self.elevator_press_started {
+                    Some((p, t0)) if d3(p, elev.pos) <= 2.5 => {
+                        if world.now_s - t0 >= 1.2 {
+                            self.elevator_cooldowns.push((elev.pos, world.now_s + 8.0));
+                            self.elevator_press_started = None;
+                            return None;
+                        }
+                    }
+                    _ => {
+                        self.elevator_press_started = Some((elev.pos, world.now_s));
+                    }
+                }
+            } else {
+                self.elevator_press_started = None;
+            }
             return Some(interact_atom(
                 TaskAtomKind::EmergencyUnblock,
                 elev.pos,
                 2.4,
-                "Лифт: вызов / кнопка [X]",
+                "Лифт / консоль: кнопка [X]",
                 world.completed_rotations,
                 true,
                 InteractGate::ConsoleOrElevator,
             ));
         }
+        self.elevator_press_started = None;
         if let Some(fdoor) = nearest(world, is_friendship_door) {
             return Some(interact_atom(
                 TaskAtomKind::EmergencyUnblock,
@@ -1077,6 +1112,24 @@ fn is_elevator_panel(e: &SensedEntity) -> bool {
         || e.has_type("ElevatorDownMarkerInfo")
         || e.contains_ci("ElevatorCall")
         || e.contains_ci("ElevatorSwitch")
+}
+
+/// Matches real Warframe `ContextAction` elevator buttons and door consoles (`door_control` from
+/// `wf_mem::reader`) ONLY when close to the player on the same floor so distant side-room panels
+/// never hijack the active objective or extraction path.
+fn is_nearby_console_control(world: &DirectorObservation, e: &SensedEntity) -> bool {
+    let is_ctrl = e.has_cat("door_control")
+        || e.contains_ci("ElevatorButton")
+        || e.contains_ci("ElevatorPanel")
+        || e.contains_ci("ElevatorControl")
+        || e.contains_ci("DoorSwitch")
+        || e.contains_ci("ControlPanel");
+    if !is_ctrl {
+        return false;
+    }
+    let dxz = (world.player_pos[0] - e.pos[0]).hypot(world.player_pos[2] - e.pos[2]);
+    let dy = (world.player_pos[1] - e.pos[1]).abs();
+    dxz <= 10.0 && dy <= 2.5
 }
 
 fn is_friendship_door(e: &SensedEntity) -> bool {

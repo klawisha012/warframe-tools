@@ -2387,7 +2387,10 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
                     && d3(player, goal_pos) <= 18.0
                     && (goal_pos[1] - player[1]).abs() <= 4.0;
                 let close_direct_dist = if is_exterminate_phase { 22.0 } else { 14.0 };
-                let raw_hud = if close_interact_goal || d3(player, goal_pos) <= close_direct_dist {
+                let raw_hud = if dir_interact_stop.is_some()
+                    || close_interact_goal
+                    || d3(player, goal_pos) <= close_direct_dist
+                {
                     portal_passthrough.reset();
                     Some(goal_pos)
                 } else {
