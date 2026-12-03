@@ -397,6 +397,17 @@ pub fn draw_inspector(
             if f.active_barrier.is_some() {
                 ui.weak(format!("Барьер: {barrier_str}"));
             }
+            if !f.dynamic_targets.is_empty() {
+                ui.add_space(3.0);
+                ui.monospace(format!("Динамические цели: {}", f.dynamic_targets.len()));
+                for t in f.dynamic_targets.iter().take(8) {
+                    let dx = t.pos[0] - f.player[0];
+                    let dy = t.pos[1] - f.player[1];
+                    let dz = t.pos[2] - f.player[2];
+                    let dist = (dx * dx + dy * dy + dz * dz).sqrt();
+                    ui.weak(format!("· [{:?}] {} — {:.1} м", t.kind, t.name, dist));
+                }
+            }
         });
     });
 }

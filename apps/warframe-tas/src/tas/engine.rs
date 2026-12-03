@@ -845,6 +845,8 @@ pub fn build_replay_records(
         arc_probes,
         dynamic_obstacles: dynamics,
         dynamic_obstacles_delta: false,
+        dynamic_targets: Vec::new(),
+        dynamic_targets_delta: false,
         stuck: speed < 0.5 && !is_kneel,
         backtracking: false,
         close_block: plan.min_clearance < CLOSE_BLOCK_CLEARANCE_M,
@@ -1150,6 +1152,60 @@ fn collect_combat_candidates(
         });
     }
     out
+}
+
+/// Собирает живые динамические цели кадра (`LotusNpcAvatar`, враги, цели захвата, маркеры, решётки) для `wf-replay`.
+fn collect_dynamic_targets(objects: &[Object], player: [f32; 3]) -> Vec<replay::DynamicTarget> {
+    use replay::{DynamicTarget, DynamicTargetKind};
+
+    let cap_marker = objects.iter().find(|o| o.kind == "CaptureTargetObjectiveMarker");
+    let matched_cap_idx = cap_marker.and_then(|cm| {
+        objects
+            .iter()
+            .enumerate()
+            .filter(|(_, o)| o.categories.iter().any(|c| c == "enemies"))
+            .filter(|(_, o)| d3(o.pos, cm.pos) < 4.5)
+            .min_by(|(_, a), (_, b)| d3(a.pos, cm.pos).total_cmp(&d3(b.pos, cm.pos)))
+            .map(|(idx, _)| idx)
+    });
+
+    let mut items: Vec<(f32, DynamicTarget)> = Vec::new();
+    for (idx, o) in objects.iter().enumerate() {
+        let is_lotus_npc = o.hierarchy.iter().any(|h| h == "LotusNpcAvatar");
+        let is_companion = o.hierarchy.iter().any(|h| {
+            matches!(
+                h.as_str(),
+                "PetAvatar" | "LotusSentinelAvatar" | "LotusRoboPetAvatar" | "MotorcycleAvatar" | "Orbiter"
+            )
+        });
+        let kind = if matched_cap_idx == Some(idx)
+            || o.kind.contains("CaptureTarget")
+            || o.hierarchy.iter().any(|h| h.contains("CaptureTarget"))
+        {
+            DynamicTargetKind::CaptureTarget
+        } else if o.categories.iter().any(|c| c == "enemies") {
+            DynamicTargetKind::Enemy
+        } else if is_lotus_npc && !is_companion {
+            DynamicTargetKind::Npc
+        } else if o.categories.iter().any(|c| c == "objectives") && o.kind != "ExitMarkerInfo" {
+            DynamicTargetKind::Objective
+        } else if o.kind.contains("Grate") || o.kind.contains("Hatch") {
+            DynamicTargetKind::Destructible
+        } else {
+            continue;
+        };
+        items.push((
+            d3(player, o.pos),
+            DynamicTarget {
+                pos: o.pos,
+                head: o.head,
+                kind,
+                name: o.kind.clone(),
+            },
+        ));
+    }
+    items.sort_by(|a, b| a.0.total_cmp(&b.0));
+    items.into_iter().take(64).map(|(_, t)| t).collect()
 }
 
 fn map_weapon_state(w: vitals::WeaponState) -> WeaponState {
@@ -3005,6 +3061,7 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
                     topology,
                     effective_interact_gate,
                 );
+                dec_frame.dynamic_targets = collect_dynamic_targets(&snap.objects, player);
                 dec_frame.active_worker = active_worker_id;
                 dec_frame.input_lease = lease_owner_now;
                 dec_frame.guard_verdict = guard_verdict_str;

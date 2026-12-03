@@ -4,8 +4,8 @@
 
 use crate::geometry::DynamicObstacleKind;
 use crate::replay::{
-    dynamic_obstacles_fingerprint, nearest_point_on_route, ArcProbe, DecisionFrame, InspectedShape,
-    LayerVisibility, ReplaySession, RouteSnapshot, SharedLayers,
+    dynamic_obstacles_fingerprint, nearest_point_on_route, ArcProbe, DecisionFrame, DynamicTarget,
+    DynamicTargetKind, InspectedShape, LayerVisibility, ReplaySession, RouteSnapshot, SharedLayers,
 };
 use crate::scene::SceneDump;
 use eframe::egui::{self, Align2, Color32, FontId, Key, PointerButton, Pos2, Rect, Sense, Stroke, StrokeKind, Vec2};
@@ -1042,6 +1042,110 @@ fn append_inspected_highlight(
     append_cross(lines, inspected.world_pos, 0.35, hi_col);
 }
 
+fn dynamic_target_color(kind: DynamicTargetKind) -> [f32; 4] {
+    match kind {
+        DynamicTargetKind::CaptureTarget => [1.0, 0.25, 0.90, 0.96],
+        DynamicTargetKind::Enemy => [0.98, 0.28, 0.24, 0.92],
+        DynamicTargetKind::Npc => [0.25, 0.88, 0.96, 0.92],
+        DynamicTargetKind::Objective => [1.0, 0.85, 0.18, 0.96],
+        DynamicTargetKind::Destructible => [1.0, 0.58, 0.16, 0.92],
+    }
+}
+
+pub fn append_dynamic_targets(tris: &mut Vec<f32>, lines: &mut Vec<f32>, frame: &DecisionFrame) {
+    for t in &frame.dynamic_targets {
+        let col = dynamic_target_color(t.kind);
+        match t.kind {
+            DynamicTargetKind::CaptureTarget => {
+                append_capsule_wireframe(lines, t.pos, 0.45, 1.90, col);
+                append_octahedron(tris, lines, [t.pos[0], t.pos[1] + 2.35, t.pos[2]], 0.35, col);
+                push_line(lines, t.pos, [t.pos[0], t.pos[1] + 3.2, t.pos[2]], col);
+                if let Some(h) = t.head {
+                    append_cross(lines, h, 0.22, [1.0, 0.92, 0.30, 1.0]);
+                }
+            }
+            DynamicTargetKind::Enemy | DynamicTargetKind::Npc => {
+                append_capsule_wireframe(lines, t.pos, 0.35, 1.75, col);
+                let head = t.head.unwrap_or([t.pos[0], t.pos[1] + 1.5, t.pos[2]]);
+                append_octahedron(tris, lines, head, 0.16, col);
+            }
+            DynamicTargetKind::Objective => {
+                append_octahedron(tris, lines, [t.pos[0], t.pos[1] + 0.85, t.pos[2]], 0.45, col);
+                push_line(lines, t.pos, [t.pos[0], t.pos[1] + 2.4, t.pos[2]], col);
+            }
+            DynamicTargetKind::Destructible => {
+                append_octahedron(tris, lines, [t.pos[0], t.pos[1] + 0.45, t.pos[2]], 0.35, col);
+            }
+        }
+    }
+    if let Some(ct) = frame.combat_target {
+        let col = [1.0, 0.35, 0.95, 0.95];
+        append_octahedron(tris, lines, ct, 0.28, col);
+        append_cross(lines, ct, 0.42, col);
+        push_line(lines, frame_eye(frame), ct, [1.0, 0.35, 0.95, 0.55]);
+    }
+}
+
+fn project_to_screen(mvp: &[f32; 16], rect: Rect, p: [f32; 3]) -> Option<Pos2> {
+    let x = mvp[0] * p[0] + mvp[4] * p[1] + mvp[8] * p[2] + mvp[12];
+    let y = mvp[1] * p[0] + mvp[5] * p[1] + mvp[9] * p[2] + mvp[13];
+    let z = mvp[2] * p[0] + mvp[6] * p[1] + mvp[10] * p[2] + mvp[14];
+    let w = mvp[3] * p[0] + mvp[7] * p[1] + mvp[11] * p[2] + mvp[15];
+    if !w.is_finite() || w <= 0.1 {
+        return None;
+    }
+    let ndc_x = x / w;
+    let ndc_y = y / w;
+    let ndc_z = z / w;
+    if !(-1.02..=1.02).contains(&ndc_x) || !(-1.02..=1.02).contains(&ndc_y) || !(-1.0..=1.0).contains(&ndc_z) {
+        return None;
+    }
+    Some(Pos2::new(
+        rect.left() + (ndc_x * 0.5 + 0.5) * rect.width(),
+        rect.top() + (0.5 - ndc_y * 0.5) * rect.height(),
+    ))
+}
+
+fn draw_dynamic_target_labels(
+    painter: &egui::Painter,
+    rect: Rect,
+    mvp: &[f32; 16],
+    frame: &DecisionFrame,
+) {
+    let font = FontId::monospace(10.5);
+    let bg = Color32::from_rgba_unmultiplied(12, 16, 24, 185);
+    let mut drawn = 0usize;
+    for t in &frame.dynamic_targets {
+        if drawn >= 24 {
+            break;
+        }
+        let d = sub3(t.pos, frame.player);
+        let dist = dot3(d, d).sqrt();
+        let always_show = matches!(t.kind, DynamicTargetKind::CaptureTarget | DynamicTargetKind::Objective);
+        if !always_show && dist > 40.0 {
+            continue;
+        }
+        let label_y = match t.kind {
+            DynamicTargetKind::CaptureTarget => t.pos[1] + 2.85,
+            DynamicTargetKind::Enemy | DynamicTargetKind::Npc => t.pos[1] + 2.0,
+            DynamicTargetKind::Objective => t.pos[1] + 1.5,
+            DynamicTargetKind::Destructible => t.pos[1] + 1.0,
+        };
+        let Some(sp) = project_to_screen(mvp, rect, [t.pos[0], label_y, t.pos[2]]) else {
+            continue;
+        };
+        let c = dynamic_target_color(t.kind);
+        let fg = Color32::from_rgb((c[0] * 255.0) as u8, (c[1] * 255.0) as u8, (c[2] * 255.0) as u8);
+        let text = format!("{} {:.0}м", t.name, dist);
+        let galley = painter.layout_no_wrap(text, font.clone(), fg);
+        let pad = Vec2::new(4.0, 1.5);
+        let box_rect = Rect::from_center_size(sp, galley.size() + pad * 2.0);
+        painter.rect_filled(box_rect, 3.0, bg);
+        painter.galley(box_rect.min + pad, galley, fg);
+        drawn += 1;
+    }
+}
+
 pub fn append_interactive_barriers(
     tris: &mut Vec<f32>,
     lines: &mut Vec<f32>,
@@ -1585,6 +1689,9 @@ pub fn draw_3d_viewport(
         let wb = world.map_or(&[][..], |w| w.interactive_barriers.as_slice());
         append_interactive_barriers(&mut tris_alpha, &mut lines, wb, frame.active_barrier);
     }
+    if layers.dynamic_targets {
+        append_dynamic_targets(&mut tris_alpha, &mut lines, frame);
+    }
     if layers.arc_probes {
         append_arc_probes(&mut tris_alpha, &mut lines, &frame.arc_probes);
     }
@@ -1622,6 +1729,9 @@ pub fn draw_3d_viewport(
         Stroke::new(1.0_f32, Color32::from_rgb(38, 46, 62)),
         StrokeKind::Inside,
     );
+    if layers.dynamic_targets {
+        draw_dynamic_target_labels(&painter, rect, &mvp, frame);
+    }
     draw_3d_hud_overlay(&painter, rect, state.camera_mode, frame, deviation.map(|(_, d)| d));
 }
 
@@ -2213,5 +2323,32 @@ mod tests {
             "FreeFly camera passed through wall: next={next:?}"
         );
         assert!(next[0] > 0.5, "FreeFly camera should slide along wall: next={next:?}");
+    }
+
+    #[test]
+    fn append_dynamic_targets_emits_geometry_for_npcs_and_combat_target() {
+        let frame = DecisionFrame {
+            player: [0.0, 0.0, 0.0],
+            combat_target: Some([5.0, 1.5, 5.0]),
+            dynamic_targets: vec![
+                DynamicTarget {
+                    pos: [5.0, 0.0, 5.0],
+                    head: Some([5.0, 1.5, 5.0]),
+                    kind: DynamicTargetKind::CaptureTarget,
+                    name: "LotusNpcAvatar".into(),
+                },
+                DynamicTarget {
+                    pos: [8.0, 0.0, 2.0],
+                    head: None,
+                    kind: DynamicTargetKind::Enemy,
+                    name: "GrineerLancerAvatar".into(),
+                },
+            ],
+            ..Default::default()
+        };
+        let (mut tris, mut lines) = (Vec::new(), Vec::new());
+        append_dynamic_targets(&mut tris, &mut lines, &frame);
+        assert!(!tris.is_empty());
+        assert!(!lines.is_empty());
     }
 }

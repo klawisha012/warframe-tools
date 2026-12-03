@@ -178,6 +178,7 @@ impl ReplayApp {
                 ui.toggle_value(&mut self.layers.trail, "След");
                 ui.toggle_value(&mut self.layers.deviation, "Отклонение");
                 ui.toggle_value(&mut self.layers.arc_probes, "Дуги");
+                ui.toggle_value(&mut self.layers.dynamic_targets, "Цели / NPC");
                 ui.separator();
                 ui.weak("Геометрия:");
                 ui.toggle_value(&mut self.layer_vis.static_collision, "Static Collision");

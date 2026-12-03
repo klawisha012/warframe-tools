@@ -165,7 +165,10 @@ _Avoid_: backtrack, backtracks
 Самодостаточный чистый 3D-архив одного забега, включающий снимок 3D-геометрии мира, историю маршрутов с причинами перестроения, журнал инцидентов и поток **Decision Frame**.
 
 **Decision Frame**:
-Снимок одного тика **Movement Core** с позой, **3D Spatial Sector**, состоянием **HUD Waypoint Pipeline**, активным **Domain Worker**, владельцем **Input Lease**, вердиктом **Guard Orchestrator**, состоянием **Transition Gate**, выбранным манёвром, причинами отказов кандидатов, владельцем **Camera Arbiter** и активным **Interactive Barrier**.
+Снимок одного тика **Movement Core** с позой, **3D Spatial Sector**, состоянием **HUD Waypoint Pipeline**, активным **Domain Worker**, владельцем **Input Lease**, вердиктом **Guard Orchestrator**, состоянием **Transition Gate**, выбранным манёвром, причинами отказов кандидатов, владельцем **Camera Arbiter**, активным **Interactive Barrier** и списком **Dynamic Target**.
+
+**Dynamic Target**:
+Живая динамическая цель кадра (`LotusNpcAvatar`, враг, цель захвата, активный маркер цели или разрушаемая решётка), записываемая с дельта-кодированием в поток **Decision Frame** и отображаемая в 3D-вьюпорте `wf-replay`.
 
 **Stall Hotspot**:
 Непрерывный интервал забега без продвижения вперёд, сгруппированный по **3D Spatial Sector** и классифицированный по первопричине.

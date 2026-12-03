@@ -20209,13 +20209,13 @@
       "updated": 1,
       "link": null,
       "locked": false,
-      "text": "apps/wf-replay/\n├── Cargo.toml                 # wf_replay, wf_spatial, eframe, glow\n└── src/\n    ├── main.rs                # 3D-вьюпорт + Инспектор + таймлайн\n    ├── replay_3d.rs           # OpenGL 3D сцена, камеры, Clipping, пикинг\n    └── replay_inspector.rs    # Покадровый разбор MPC, коллайдеров\n                               # и шкалы отклонения",
+      "text": "apps/wf-replay/\n├── Cargo.toml                 # wf_replay, wf_spatial, eframe, glow\n└── src/\n    ├── main.rs                # 3D-вьюпорт + Инспектор + таймлайн\n    ├── replay_3d.rs           # OpenGL 3D сцена, камеры, Clipping, пикинг, NPC/цели\n    └── replay_inspector.rs    # Покадровый разбор MPC, коллайдеров\n                               # и шкалы отклонения",
       "fontSize": 13,
       "fontFamily": 3,
       "textAlign": "left",
       "verticalAlign": "top",
       "containerId": null,
-      "originalText": "apps/wf-replay/\n├── Cargo.toml                 # wf_replay, wf_spatial, eframe, glow\n└── src/\n    ├── main.rs                # 3D-вьюпорт + Инспектор + таймлайн\n    ├── replay_3d.rs           # OpenGL 3D сцена, камеры, Clipping, пикинг\n    └── replay_inspector.rs    # Покадровый разбор MPC, коллайдеров\n                               # и шкалы отклонения",
+      "originalText": "apps/wf-replay/\n├── Cargo.toml                 # wf_replay, wf_spatial, eframe, glow\n└── src/\n    ├── main.rs                # 3D-вьюпорт + Инспектор + таймлайн\n    ├── replay_3d.rs           # OpenGL 3D сцена, камеры, Clipping, пикинг, NPC/цели\n    └── replay_inspector.rs    # Покадровый разбор MPC, коллайдеров\n                               # и шкалы отклонения",
       "lineHeight": 1.35
     },
     {

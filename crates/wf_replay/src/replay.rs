@@ -79,6 +79,28 @@ pub struct InspectedShape {
     pub world_pos: [f32; 3],
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DynamicTargetKind {
+    CaptureTarget,
+    Enemy,
+    #[default]
+    Npc,
+    Objective,
+    Destructible,
+}
+
+/// Динамическая цель в кадре `wf-replay` (`LotusNpcAvatar`, враги, цель захвата, активные маркеры).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct DynamicTarget {
+    pub pos: [f32; 3],
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub head: Option<[f32; 3]>,
+    pub kind: DynamicTargetKind,
+    pub name: String,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct RouteSnapshot {
@@ -127,6 +149,11 @@ pub struct DecisionFrame {
     /// True, если `dynamic_obstacles` на этом кадре изменились (дельта-кодирование потока).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub dynamic_obstacles_delta: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub dynamic_targets: Vec<DynamicTarget>,
+    /// True, если `dynamic_targets` на этом кадре изменились (дельта-кодирование потока).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub dynamic_targets_delta: bool,
     pub stuck: bool,
     pub backtracking: bool,
     pub close_block: bool,
@@ -285,6 +312,21 @@ fn dyn_obs_fingerprint(obs: &[DynamicObstacle]) -> Vec<([i32; 3], [i32; 3], u8)>
         .collect()
 }
 
+fn dyn_targets_fingerprint(targets: &[DynamicTarget]) -> u64 {
+    use std::collections::hash_map::DefaultHasher;
+    use std::hash::{Hash, Hasher};
+    let mut h = DefaultHasher::new();
+    targets.len().hash(&mut h);
+    for t in targets {
+        for v in t.pos {
+            ((v * 20.0).round() as i32).hash(&mut h);
+        }
+        t.kind.hash(&mut h);
+        t.name.hash(&mut h);
+    }
+    h.finish()
+}
+
 pub fn replays_root() -> PathBuf {
     let base = std::env::var_os("LOCALAPPDATA")
         .map(PathBuf::from)
@@ -311,6 +353,7 @@ pub struct ReplayWriter {
     next_frame_idx: u32,
     last_t_ms: u32,
     last_dyn_fp: Option<Vec<([i32; 3], [i32; 3], u8)>>,
+    last_targets_fp: Option<u64>,
 }
 
 impl ReplayWriter {
@@ -352,6 +395,7 @@ impl ReplayWriter {
             next_frame_idx: 0,
             last_t_ms: 0,
             last_dyn_fp: None,
+            last_targets_fp: None,
         })
     }
 
@@ -402,6 +446,15 @@ impl ReplayWriter {
         } else {
             self.last_dyn_fp = Some(fp);
             frame.dynamic_obstacles_delta = true;
+        }
+        // Дельта-кодирование динамических целей (NPC, враги, активные маркеры).
+        let tfp = dyn_targets_fingerprint(&frame.dynamic_targets);
+        if self.last_targets_fp == Some(tfp) {
+            frame.dynamic_targets.clear();
+            frame.dynamic_targets_delta = false;
+        } else {
+            self.last_targets_fp = Some(tfp);
+            frame.dynamic_targets_delta = true;
         }
         self.append_record(&StreamRecord::Frame(frame))?;
         Ok(idx)
@@ -490,6 +543,7 @@ fn read_frames_stream(path: &Path) -> Result<(Vec<DecisionFrame>, Vec<RouteSnaps
     let mut routes = Vec::new();
     let mut stream_route_at_frame: Vec<u32> = Vec::new();
     let mut active_dyn: Vec<DynamicObstacle> = Vec::new();
+    let mut active_targets: Vec<DynamicTarget> = Vec::new();
     while off + 4 <= bytes.len() {
         let len = u32::from_le_bytes(bytes[off..off + 4].try_into().unwrap()) as usize;
         off += 4;
@@ -507,6 +561,11 @@ fn read_frames_stream(path: &Path) -> Result<(Vec<DecisionFrame>, Vec<RouteSnaps
                     active_dyn = fr.dynamic_obstacles.clone();
                 } else if !active_dyn.is_empty() {
                     fr.dynamic_obstacles = active_dyn.clone();
+                }
+                if fr.dynamic_targets_delta || !fr.dynamic_targets.is_empty() {
+                    active_targets = fr.dynamic_targets.clone();
+                } else if !active_targets.is_empty() {
+                    fr.dynamic_targets = active_targets.clone();
                 }
                 stream_route_at_frame.push(routes.len().saturating_sub(1) as u32);
                 frames.push(fr);
@@ -900,6 +959,7 @@ pub struct SharedLayers {
     pub trail: bool,
     pub deviation: bool,
     pub dynamic_obstacles: bool,
+    pub dynamic_targets: bool,
     pub interactive_barriers: bool,
     pub arc_probes: bool,
 }
@@ -911,6 +971,7 @@ impl Default for SharedLayers {
             trail: true,
             deviation: true,
             dynamic_obstacles: true,
+            dynamic_targets: true,
             interactive_barriers: true,
             arc_probes: true,
         }
@@ -2275,5 +2336,29 @@ mod tests {
         assert_eq!(frames[1].guard_verdict.as_deref(), Some("Deny(LowCeilingGuard)"));
         assert_eq!(frames[1].transition_state, TransitionPhase::Confirmed);
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn dynamic_targets_delta_roundtrip_and_clear() {
+        let root = temp_store_dir("dyn_targets_delta");
+        let npc = DynamicTarget {
+            pos: [10.0, 1.0, 20.0],
+            head: Some([10.0, 2.5, 20.0]),
+            kind: DynamicTargetKind::CaptureTarget,
+            name: "CorpusCaptureTargetAvatar".into(),
+        };
+        let mut w = ReplayWriter::create(&root, "run_targets", "test", "tas").unwrap();
+        w.push_frame(DecisionFrame { t_ms: 0, dynamic_targets: vec![npc.clone()], ..Default::default() }).unwrap();
+        w.push_frame(DecisionFrame { t_ms: 50, dynamic_targets: vec![npc.clone()], ..Default::default() }).unwrap();
+        w.push_frame(DecisionFrame { t_ms: 100, dynamic_targets: vec![], ..Default::default() }).unwrap();
+        let dir = w.dir().to_path_buf();
+        w.finish("done").unwrap();
+
+        let (frames, _) = read_frames_stream(&dir.join("frames.bin")).unwrap();
+        assert_eq!(frames.len(), 3);
+        assert_eq!(frames[0].dynamic_targets, vec![npc.clone()]);
+        assert_eq!(frames[1].dynamic_targets, vec![npc]);
+        assert!(frames[2].dynamic_targets.is_empty());
+        let _ = fs::remove_dir_all(&root);
     }
 }
