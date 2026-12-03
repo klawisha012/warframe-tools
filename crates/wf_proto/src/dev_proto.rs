@@ -253,6 +253,8 @@ pub struct StateResponse {
     pub cam_right: Option<[f32; 2]>,
     pub radar_on: bool,
     pub aim_on: bool,
+    #[serde(default = "default_true")]
+    pub auto_aim_on: bool,
     #[serde(default)]
     pub autofire_on: bool,
     #[serde(default)]
@@ -411,6 +413,8 @@ pub struct CtrlRequest {
     pub parkour: Option<bool>,
     pub sprint: Option<bool>,
     pub aim: Option<bool>,
+    #[serde(default)]
+    pub auto_aim: Option<bool>,
     pub autofire: Option<bool>,
     #[serde(default)]
     pub allow_primary: Option<bool>,
@@ -659,6 +663,8 @@ pub struct RunRequest {
     pub parkour: Option<bool>,
     pub sprint: Option<bool>,
     pub aim: Option<bool>,
+    #[serde(default)]
+    pub auto_aim: Option<bool>,
     pub autofire: Option<bool>,
     #[serde(default)]
     pub allow_primary: Option<bool>,
@@ -830,6 +836,7 @@ mod tests {
             cam_right: Some([0.0, 1.0]),
             radar_on: true,
             aim_on: false,
+            auto_aim_on: true,
             autofire_on: false,
             loadout: LoadoutPolicyDto::default(),
             scenario: ScenarioInfo {
@@ -923,6 +930,7 @@ mod tests {
             cam_right: None,
             radar_on: false,
             aim_on: false,
+            auto_aim_on: true,
             autofire_on: false,
             loadout: LoadoutPolicyDto::default(),
             scenario: ScenarioInfo {

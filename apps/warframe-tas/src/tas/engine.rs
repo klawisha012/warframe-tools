@@ -86,6 +86,7 @@ pub struct TasConfig {
     pub mpc_cfg: wf_autopilot::TasMpcConfig,
     pub locomotion: wf_proto::LocomotionPolicy,
     pub combat_on: bool,
+    pub auto_aim: bool,
     pub autofire: bool,
     pub loadout: LoadoutPolicy,
     pub record_replay: bool,
@@ -212,6 +213,11 @@ impl TasConfig {
                 "combat_on" => {
                     if let Some(b) = parse_bool(val) {
                         self.combat_on = b;
+                    }
+                }
+                "auto_aim" => {
+                    if let Some(b) = parse_bool(val) {
+                        self.auto_aim = b;
                     }
                 }
                 "autofire" => {
@@ -429,6 +435,7 @@ impl Default for TasConfig {
             mpc_cfg: default_live_mpc_cfg(),
             locomotion: wf_proto::LocomotionPolicy::default_const(),
             combat_on: true,
+            auto_aim: true,
             autofire: true,
             loadout: LoadoutPolicy {
                 allow_primary: true,
@@ -464,6 +471,7 @@ pub static CONFIG: Mutex<TasConfig> = Mutex::new(TasConfig {
     mpc_cfg: default_live_mpc_cfg(),
     locomotion: wf_proto::LocomotionPolicy::default_const(),
     combat_on: true,
+    auto_aim: true,
     autofire: true,
     loadout: LoadoutPolicy {
         allow_primary: true,
@@ -637,6 +645,8 @@ struct PlannerDirective {
     move_dir: [f32; 3],
     next_impulse_in_ms: f32,
     combat: CombatDirective,
+    allow_combat_aim: bool,
+    allow_combat_fire: bool,
     interact_gate: InteractGate,
     cursor_mode: wf_proto::CursorMode,
     one_shot_scan: Option<u16>,
@@ -1445,6 +1455,17 @@ fn start_arbiter_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
             };
 
             let (mut frame, ui_step) = arbiter.step_cursor_mode(&tick_in, dir.cursor_mode);
+            if dir.cursor_mode == wf_proto::CursorMode::Relative3DCamera
+                && frame.telemetry.camera_owner == CameraOwner::CombatFreeFrame
+            {
+                if !dir.allow_combat_aim {
+                    frame.mouse_dx = 0;
+                    frame.mouse_dy = 0;
+                }
+                if !dir.allow_combat_fire {
+                    frame.lmb = false;
+                }
+            }
             if dir.tap_id != 0 && dir.tap_id != last_tap_id {
                 last_tap_id = dir.tap_id;
                 if let Some(scan) = dir.one_shot_scan {
@@ -2005,6 +2026,8 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
                     move_dir: [0.0; 3],
                     next_impulse_in_ms: 1000.0,
                     combat: CombatDirective::default(),
+                    allow_combat_aim: false,
+                    allow_combat_fire: false,
                     interact_gate: InteractGate::None,
                     cursor_mode: modal_cursor,
                     one_shot_scan: modal_scan,
@@ -2669,7 +2692,7 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
                 && tracked_mode == MoveMode::Flight3D
                 && buff_remaining_s > 0.0;
             let weapon_state = map_weapon_state(*LIVE_WEAPON.read().unwrap());
-            let mut combat_dir = if cfg.combat_on && cfg.autofire {
+            let mut combat_dir = if cfg.combat_on && (cfg.auto_aim || cfg.autofire) {
                 let candidates = collect_combat_candidates(
                     &snap.objects,
                     cap_vel_ema,
@@ -2678,7 +2701,7 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
                     effective_interact_gate,
                 );
                 let combat_eval = TasCombat::new(cfg.loadout);
-                combat_eval.evaluate(&CombatEvalInput {
+                let mut evaluated = combat_eval.evaluate(&CombatEvalInput {
                     player_pos: player,
                     player_vel: vel,
                     move_dir,
@@ -2688,7 +2711,11 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
                     weapon: weapon_state,
                     candidates: &candidates,
                     allow_idle_reload: !plan.action.needs_camera_impulse(),
-                })
+                });
+                if !cfg.autofire && matches!(evaluated.action, CombatAction::Melee { .. }) {
+                    evaluated.action = CombatAction::None;
+                }
+                evaluated
             } else {
                 CombatDirective::default()
             };
@@ -2880,6 +2907,8 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
                 move_dir,
                 next_impulse_in_ms,
                 combat: combat_dir,
+                allow_combat_aim: cfg.auto_aim,
+                allow_combat_fire: cfg.autofire,
                 interact_gate: effective_interact_gate,
                 cursor_mode: wf_proto::CursorMode::Relative3DCamera,
                 one_shot_scan,
