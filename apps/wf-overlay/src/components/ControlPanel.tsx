@@ -132,7 +132,7 @@ export const ControlPanel: Component<ControlPanelProps> = (props) => {
         classList={{ "wf-btn-accent": props.snapshot.aimOn }}
       >
         <CrosshairIcon />
-        Бой
+        Автобой
       </button>
 
       <button

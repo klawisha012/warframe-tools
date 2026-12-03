@@ -61,6 +61,7 @@ export function normalizeStateResponse(raw: Partial<StateResponse>): OverlaySnap
     grounded: raw.grounded ?? defaults.grounded,
     walkOn: Boolean(raw.walk?.on),
     aimOn: Boolean(raw.aim_on),
+    autoAimOn: raw.auto_aim_on ?? true,
     autofireOn: Boolean(raw.autofire_on),
     directorEnabled,
     loadout: {
