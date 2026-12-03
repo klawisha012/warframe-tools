@@ -486,3 +486,88 @@ fn plan_mpc_approaches_downed_interact_stop_directly_without_orbiting() {
         }
     }
 }
+
+#[test]
+fn extraction_curb_with_back_wall_high_speed_scale_must_not_retreat_or_reject_escape() {
+    // Minimal extraction room geometry matching `tas_1796328098534` hotspot #2:
+    // - Flat floor y=0 from z=-8..12.6, extraction pad at z=11.0
+    // - Low 0.25 m step/curb at z=2.6..3.0 (blocks ground capsule sweep, clear above y=0.30)
+    // - Back wall of extraction bay at z=12.6 (1.6 m behind extraction pad)
+    let mut b = LandscapeGeometryBuilder::new();
+    b.add_static_box([-10.0, -0.5, -8.0], [10.0, 0.0, 12.6]);
+    b.add_static_box([-10.0, 0.0, 2.6], [10.0, 0.25, 3.0]);
+    b.add_static_box([-10.0, 0.0, 12.6], [10.0, 6.0, 13.6]);
+    // Side walls of extraction alcove (width 8 m)
+    b.add_static_box([-5.0, 0.0, -8.0], [-4.0, 6.0, 13.6]);
+    b.add_static_box([4.0, 0.0, -8.0], [5.0, 6.0, 13.6]);
+    let geom = b.build();
+
+    let world = TasWorldRef {
+        geom: Some(&geom),
+        dynamics: &[],
+        pits: &[],
+    };
+    let goal = [0.0, 0.0, 11.0];
+    let corridor = NavigationCorridor::from_pts(
+        vec![[0.0, 0.0, 0.0], goal],
+        goal,
+        MovementProfile::UniversalParkour,
+        0,
+    );
+    for &sc in &[1.4f32, 1.8, 2.2] {
+        let mut phys = TasPhysics::default();
+        phys.speed_scale = sc;
+        let st = AgentState::new_grounded([0.0, 0.0, 0.0]);
+        let cfg = TasMpcConfig {
+            allow_operator: false,
+            ..TasMpcConfig::default_const()
+        };
+
+        let plan = plan_mpc(
+            &st,
+            MovementProfile::UniversalParkour,
+            &phys,
+            &corridor,
+            &world,
+            None,
+            &cfg,
+        );
+        let mut esc = wf_autopilot::escape::EscapeSolver::new();
+        esc.allow_operator = false;
+        let sol = esc.solve_with_field(
+            &st,
+            [0.0, 0.0, 1.0],
+            goal,
+            Some(&corridor),
+            MovementProfile::UniversalParkour,
+            &phys,
+            &world,
+        );
+        let bj_ok = sol.as_ref().map_or(0, |s| {
+            s.candidates
+                .iter()
+                .filter(|c| c.feasible && c.name.contains("BulletJump"))
+                .count()
+        });
+        let forward_ok = match plan.action {
+            TasAction::BulletJump { yaw, .. } => yaw.cos() > 0.5,
+            TasAction::DoubleJump { dir }
+            | TasAction::GroundRoll { dir }
+            | TasAction::Slide { dir }
+            | TasAction::Sprint { dir } => dir[1] > 0.5,
+            _ => false,
+        };
+        assert!(
+            forward_ok,
+            "[sc={sc}] MPC must advance toward extraction (+Z) over 0.25m curb, not retreat/strafe! got {:?} cands={:?}",
+            plan.action,
+            plan.candidates
+        );
+        assert!(
+            bj_ok > 0,
+            "[sc={sc}] EscapeSolver must find at least one feasible BulletJump reaching extraction pad before back wall, got bj_ok={bj_ok} sol={:?}",
+            sol.as_ref().map(|s| (s.action, s.maneuver, s.azimuth_idx))
+        );
+    }
+}
+

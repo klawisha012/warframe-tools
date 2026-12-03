@@ -737,7 +737,7 @@ impl EscapeSolver {
                 let ny = TasPhysics::find_floor_below([nx, p0[1], nz], world.geom, 1.05, 1.25)
                     .unwrap_or(p0[1]);
                 let mut p1 = [nx, ny, nz];
-                if let Some(hit) = sweep_escape_segment(p0, p1, sweep_r, 0.96, 0.22, true, world) {
+                if let Some(hit) = sweep_escape_segment(p0, p1, sweep_r, 1.05, 0.30, true, world) {
                     return Err(("capsule_hit", vec![p0, p1], Some(hit)));
                 }
                 let y1 = match validate_landing_zone(
@@ -838,7 +838,7 @@ impl EscapeSolver {
                     };
                     let next = [nx, ny, nz];
                     if let Some(hit) =
-                        sweep_escape_segment(cur, next, sweep_r, 1.00, 0.22, step == 1, world)
+                        sweep_escape_segment(cur, next, sweep_r, 1.05, 0.30, step == 1, world)
                     {
                         pts.push(next);
                         return Err(("capsule_hit", pts, Some(hit)));
@@ -978,6 +978,26 @@ impl EscapeSolver {
                                         }
                                     }
                                 }
+                            }
+                        }
+
+                        // Stop cleanly if the arc reaches the goal pad (e.g. extraction bay)
+                        // before overshooting into a solid back wall behind the goal.
+                        let seg_dx = next[0] - cur[0];
+                        let seg_dz = next[2] - cur[2];
+                        let seg_l2 = seg_dx * seg_dx + seg_dz * seg_dz;
+                        if seg_l2 > 1e-4 {
+                            let proj = (((goal[0] - cur[0]) * seg_dx + (goal[2] - cur[2]) * seg_dz)
+                                / seg_l2)
+                                .clamp(0.0, 1.0);
+                            let qx = cur[0] + seg_dx * proj;
+                            let qy = cur[1] + (next[1] - cur[1]) * proj;
+                            let qz = cur[2] + seg_dz * proj;
+                            if (qx - goal[0]).hypot(qz - goal[2]) <= 2.2
+                                && (qy - goal[1]).abs() <= 2.8
+                            {
+                                next = [qx, qy, qz];
+                                landed_early = true;
                             }
                         }
 

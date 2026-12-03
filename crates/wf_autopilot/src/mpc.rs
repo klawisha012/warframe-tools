@@ -164,6 +164,43 @@ fn action_dt(act: TasAction, cfg: &TasMpcConfig) -> f32 {
     }
 }
 
+/// Clamps `act_dt` near `eval_goal` so high-`speed_scale` sprints/slides stop at extraction/interact
+/// goals instead of overshooting into a dead-end back wall on depth 0/1.
+#[inline]
+fn clamped_action_dt(
+    act: TasAction,
+    pos: [f32; 3],
+    eval_goal: [f32; 3],
+    local_goal: [f32; 3],
+    direct_interact_target: Option<[f32; 3]>,
+    physics: &TasPhysics,
+    cfg: &TasMpcConfig,
+) -> f32 {
+    let mut act_dt = action_dt(act, cfg);
+    if matches!(act, TasAction::Sprint { .. } | TasAction::Slide { .. }) {
+        let target = direct_interact_target.unwrap_or(eval_goal);
+        let eff_spd = if direct_interact_target.is_some() {
+            8.5
+        } else {
+            (physics.model.sprint_speed * physics.speed_scale).max(8.5)
+        };
+        let dist_g = d3(pos, target);
+        if dist_g < eff_spd * act_dt {
+            act_dt = (dist_g / eff_spd).clamp(0.10, act_dt);
+        }
+    } else if matches!(act, TasAction::FlightThrust3D { .. }) {
+        act_dt = act_dt.min(0.42);
+        let dist_g = d3(pos, local_goal);
+        if cfg.active_vehicle == VehicleKind::Archwing && dist_g < 26.0 {
+            act_dt = (dist_g / physics.abilities.archwing_afterburner_speed.max(34.0))
+                .clamp(0.08, act_dt);
+        } else if dist_g < 14.0 {
+            act_dt = (dist_g / 28.0).clamp(0.12, act_dt);
+        }
+    }
+    act_dt
+}
+
 #[inline]
 fn terminal_buff_credit(
     profile: MovementProfile,
@@ -546,22 +583,7 @@ pub fn plan_mpc(
     }
     for &act in &cands {
         eval_branches += 1;
-        let mut act_dt = action_dt(act, cfg);
-        if let Some(stop) = direct_interact_target {
-            if matches!(act, TasAction::Sprint { .. }) {
-                act_dt = (d3(root_state.pos, stop) / 8.5).clamp(0.10, act_dt);
-            }
-        }
-        if matches!(act, TasAction::FlightThrust3D { .. }) {
-            act_dt = act_dt.min(0.42);
-            let dist_g = d3(root_state.pos, local_goal);
-            if cfg.active_vehicle == VehicleKind::Archwing && dist_g < 26.0 {
-                act_dt = (dist_g / physics.abilities.archwing_afterburner_speed.max(34.0))
-                    .clamp(0.08, act_dt);
-            } else if dist_g < 14.0 {
-                act_dt = (dist_g / 28.0).clamp(0.12, act_dt);
-            }
-        }
+        let act_dt = clamped_action_dt(act, root_state.pos, eval_goal, local_goal, direct_interact_target, physics, cfg);
         let (res, veh_pen) = step_mpc_branch(
             physics,
             &root_state,
@@ -700,22 +722,7 @@ pub fn plan_mpc(
             let popup_barrier_node = node.state.grounded && popup_barrier_ahead(node.state.pos, air_field, world);
             for &act in &cands {
                 eval_branches += 1;
-                let mut act_dt = action_dt(act, cfg);
-                if let Some(stop) = direct_interact_target {
-                    if matches!(act, TasAction::Sprint { .. }) {
-                        act_dt = (d3(node.state.pos, stop) / 8.5).clamp(0.10, act_dt);
-                    }
-                }
-                if matches!(act, TasAction::FlightThrust3D { .. }) {
-                    act_dt = act_dt.min(0.42);
-                    let dist_g = d3(node.state.pos, local_goal);
-                    if cfg.active_vehicle == VehicleKind::Archwing && dist_g < 26.0 {
-                        act_dt = (dist_g / physics.abilities.archwing_afterburner_speed.max(34.0))
-                            .clamp(0.08, act_dt);
-                    } else if dist_g < 14.0 {
-                        act_dt = (dist_g / 28.0).clamp(0.12, act_dt);
-                    }
-                }
+                let act_dt = clamped_action_dt(act, node.state.pos, eval_goal, local_goal, direct_interact_target, physics, cfg);
                 let (res, veh_pen) = step_mpc_branch(
                     physics,
                     &node.state,
@@ -877,13 +884,7 @@ pub fn plan_mpc(
     let mut cur = root_state;
     traj.push(cur.pos);
     for i in 0..best.depth {
-        let mut act_dt = action_dt(best.actions[i], cfg);
-        if matches!(best.actions[i], TasAction::FlightThrust3D { .. }) {
-            let dist_g = d3(cur.pos, local_goal);
-            if dist_g < 14.0 {
-                act_dt = (dist_g / 28.0).clamp(0.12, act_dt);
-            }
-        }
+        let act_dt = clamped_action_dt(best.actions[i], cur.pos, eval_goal, local_goal, direct_interact_target, physics, cfg);
         let res = physics.step_action(&cur, best.actions[i], act_dt, r_eff, profile, world, true);
         if res.points.len() > 1 {
             traj.extend_from_slice(&res.points[1..]);

@@ -91,7 +91,7 @@ impl TasPhysics {
         grounded_lift: bool,
         world: &TasWorldRef<'_>,
     ) -> Option<f32> {
-        Self::sweep_segment_ext(a, b, r_eff, cap_h, grounded_lift, false, world)
+        Self::sweep_segment_ext(a, b, r_eff, cap_h, if grounded_lift { 0.36 } else { 0.0 }, false, world)
     }
 
     /// Extended segment sweep with optional `ignore_dynamic_barriers` (for Wukong Cloud Walker ghost flight).
@@ -100,7 +100,7 @@ impl TasPhysics {
         b: [f32; 3],
         r_eff: f32,
         cap_h: f32,
-        grounded_lift: bool,
+        lift: f32,
         ignore_dynamic_barriers: bool,
         world: &TasWorldRef<'_>,
     ) -> Option<f32> {
@@ -150,10 +150,6 @@ impl TasPhysics {
 
         // 3. Static geometry: direct 3D `Geometry::capsule_sweep`.
         if let Some(g) = world.geom {
-            // PhysX `PxController::stepOffset` (~0.36 m) lets grounded locomotion clear normal
-            // stair risers (0.20–0.35 m) without false wall hits while still colliding with
-            // waist-high railings, curbs (>= 0.45 m), and PopUpBarriers.
-            let lift = if grounded_lift { 0.36 } else { 0.0 };
             let cap = Capsule { radius: r_eff, height: (cap_h - lift).max(r_eff * 2.0 + 0.05) };
             let sa = [a[0], a[1] + lift, a[2]];
             let sb = [b[0], b[1] + lift, b[2]];
@@ -850,21 +846,29 @@ impl TasPhysics {
             let sweep_r = if is_sling_action {
                 r_eff.min(0.32)
             } else if is_crouched {
-                r_eff.min(0.34)
+                r_eff.min(0.32)
             } else {
                 r_eff
             };
             let sweep_h = if is_sling_action {
                 1.05
             } else if is_crouched {
-                0.86
+                0.96
             } else {
                 cap.height
             };
             let ignore_dyn = profile == MovementProfile::WukongCloud && st.mode == MoveMode::Flight3D;
-            let floor_lift = !is_sling_action
-                && !is_crouched
-                && (st.grounded || (sub_i == 0 && launched_from_ground && next[1] >= prev[1] - 0.05));
+            // PhysX `PxController::stepOffset`: standing clears 0.36 m risers; crouched Slide/GroundRoll
+            // clears 0.28 m extraction curbs/steps while keeping total capsule top <= 0.97 m for low overhangs.
+            let floor_lift = if is_sling_action {
+                0.0
+            } else if is_crouched {
+                0.28
+            } else if st.grounded || (sub_i == 0 && launched_from_ground && next[1] >= prev[1] - 0.05) {
+                0.36
+            } else {
+                0.0
+            };
             let mut sweep_hit = Self::sweep_segment_ext(prev, next, sweep_r, sweep_h, floor_lift, ignore_dyn, world);
             // If brushing a wall/ledge at t=0 (starting contact) while steering AWAY into open air,
             // allow a small ray- and reduced-capsule-verified separation step so escape branches aren't
@@ -952,7 +956,7 @@ impl TasPhysics {
                 if let Some(n) = wall_n {
                     if n[1].abs() < 0.5 {
                         let sep = [st.pos[0] + n[0] * 0.10, st.pos[1], st.pos[2] + n[2] * 0.10];
-                        if Self::sweep_segment(st.pos, sep, r_eff * 0.80, cap.height, floor_lift, world).is_none() {
+                        if Self::sweep_segment_ext(st.pos, sep, r_eff * 0.80, cap.height, floor_lift, false, world).is_none() {
                             st.pos = sep;
                         }
                     }
