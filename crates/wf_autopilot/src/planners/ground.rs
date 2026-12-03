@@ -197,20 +197,49 @@ pub fn generate(ctx: &PlanContext<'_>, out: &mut Vec<TasAction>) {
             || (ctx.local_clr >= ctx.cfg.bj_min_clr && !sharp_turn && bj_forward_clear));
 
     if allow_bj {
-        let base_p = if need_high_arc {
-            ctx.pitch.clamp(0.24, 0.78)
+        if need_high_arc && has_climb_headroom {
+            let lg_dy = ctx.lg[1] - st.pos[1];
+            let desc_xz = ctx.desc[0].hypot(ctx.desc[2]);
+            let (target_dy, target_dxz) = if lg_dy > 0.5 {
+                let lg_dxz = wf_spatial::dxz(st.pos, ctx.lg);
+                let dxz = if ctx.desc[1] > 0.24 {
+                    // Use the steeper of local corridor tangent and direct-to-goal run so a far
+                    // upper-deck `local_goal` does not flatten the shaft climb pitch.
+                    lg_dxz.min(lg_dy * (desc_xz / ctx.desc[1]))
+                } else {
+                    lg_dxz
+                };
+                (lg_dy, dxz)
+            } else {
+                // Local climb over a partition toward a same-level goal: project 4 m along `ctx.desc`.
+                let lookahead = 4.0;
+                ((ctx.desc[1] * lookahead).max(0.5), (desc_xz * lookahead).max(1.0))
+            };
+            let opt_pitch = ctx
+                .reachability
+                .best_pitch_for(target_dy, target_dxz, 1.2)
+                .or_else(|| ctx.reachability.best_pitch_for(target_dy, target_dxz, 0.45))
+                .unwrap_or_else(|| ctx.pitch.clamp(0.24, 1.48))
+                .clamp(0.24, 1.48);
+            out.push(TasAction::BulletJump {
+                yaw: ctx.yaw,
+                pitch: opt_pitch,
+            });
+            out.push(TasAction::BulletJump {
+                yaw: ctx.yaw,
+                pitch: (opt_pitch + 0.15).min(1.48),
+            });
         } else {
-            ctx.pitch.clamp(0.0, 0.04)
-        };
-        out.push(TasAction::BulletJump {
-            yaw: ctx.yaw,
-            pitch: if need_high_arc { base_p.max(0.24) } else { base_p },
-        });
-        out.push(TasAction::BulletJump {
-            yaw: ctx.yaw,
-            pitch: (base_p + if need_high_arc { 0.12 } else { 0.03 })
-                .min(if need_high_arc { 0.88 } else { 0.06 }),
-        });
+            let base_p = ctx.pitch.clamp(0.0, 0.04);
+            out.push(TasAction::BulletJump {
+                yaw: ctx.yaw,
+                pitch: base_p,
+            });
+            out.push(TasAction::BulletJump {
+                yaw: ctx.yaw,
+                pitch: (base_p + 0.03).min(0.06),
+            });
+        }
         if ctx.is_root {
             out.push(TasAction::BulletJump { yaw: ctx.yaw, pitch: 0.0 });
             if !need_high_arc && (ctx.lg[1] - st.pos[1]).abs() <= 2.2 {
@@ -219,13 +248,13 @@ pub fn generate(ctx: &PlanContext<'_>, out: &mut Vec<TasAction>) {
                     out.push(TasAction::BulletJump { yaw: goal_yaw, pitch: 0.02 });
                 }
             }
-            if need_high_arc || low_railing || near_dynamic {
+            if (need_high_arc && has_climb_headroom) || low_railing || near_dynamic {
                 out.push(TasAction::BulletJump { yaw: ctx.yaw, pitch: 0.48 });
             }
             if low_railing || near_dynamic {
                 out.push(TasAction::BulletJump { yaw: ctx.yaw, pitch: 0.72 });
             }
-            if need_high_arc {
+            if need_high_arc && has_climb_headroom {
                 out.push(TasAction::BulletJump { yaw: ctx.yaw, pitch: 0.78 });
                 let steep_climb = ctx.desc[1] > 0.55
                     || ((ctx.lg[1] - st.pos[1]) > 2.2 && d3(st.pos, ctx.lg) <= 14.0);
