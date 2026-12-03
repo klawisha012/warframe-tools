@@ -282,6 +282,14 @@ pub struct StateResponse {
     pub active_replay_id: Option<String>,
     #[serde(default)]
     pub locomotion: LocomotionStateDto,
+    #[serde(default)]
+    pub active_worker: Option<crate::workers::WorkerId>,
+    #[serde(default)]
+    pub input_lease: crate::workers::InputLeaseOwner,
+    #[serde(default)]
+    pub guard_verdict: Option<String>,
+    #[serde(default)]
+    pub transition_state: crate::workers::TransitionPhase,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -861,6 +869,10 @@ mod tests {
             flick_state: String::new(),
             active_replay_id: None,
             locomotion: LocomotionStateDto::default(),
+            active_worker: None,
+            input_lease: crate::workers::InputLeaseOwner::None,
+            guard_verdict: None,
+            transition_state: crate::workers::TransitionPhase::Idle,
         };
         let state_val = serde_json::to_value(&state).unwrap();
         assert!(!state_val["walk"].as_object().unwrap().contains_key("avoid_zones"));
@@ -979,6 +991,10 @@ mod tests {
                 active_vehicle: VehicleKind::Archwing,
                 active_family: "WukongCloud".into(),
             },
+            active_worker: None,
+            input_lease: crate::workers::InputLeaseOwner::None,
+            guard_verdict: None,
+            transition_state: crate::workers::TransitionPhase::Idle,
         })
         .unwrap();
 
@@ -996,6 +1012,78 @@ mod tests {
         let decoded_legacy: StateResponse = serde_json::from_value(legacy).unwrap();
         assert_eq!(decoded_legacy.locomotion, LocomotionStateDto::default());
         assert!(!decoded_legacy.locomotion.policy.allow_operator);
+    }
+
+    #[test]
+    fn state_response_worker_guard_telemetry_backwards_compat_and_roundtrip() {
+        let mut payload: serde_json::Value = serde_json::from_str(
+            r#"{
+                "attached": true,
+                "error": "",
+                "pid": 42,
+                "focused": true,
+                "hidden": false,
+                "rect": [0, 0, 1920, 1080],
+                "player": [1.0, 2.0, 3.0],
+                "speed": 10.0,
+                "vy": 0.0,
+                "grounded": true,
+                "cam_forward": null,
+                "cam_right": null,
+                "radar_on": false,
+                "aim_on": false,
+                "scenario": { "mode": "MissionDirector", "active": null, "switched_from": null, "phase": "" },
+                "walk": {
+                    "on": false, "sprint": true, "parkour": true, "action": "", "status": "",
+                    "backtracking": false, "deadend_attempts": 0, "stuck_ms": 0,
+                    "bj_clear": 0.0, "roll_clear": 0.0, "ceil_ok": true, "ceil_above": false,
+                    "wall_ahead_air": false, "close_block": false, "aligned": false, "aiming": false,
+                    "stop_dist": 0.0, "stop_dy": 0.0, "keys": [false, false, false, false, false],
+                    "bj_reject": "", "aim_reject": "", "sector_id": "", "goal_angle_deg": 0.0,
+                    "leg_idx": 0, "arc_ok": false, "cam_vel": 0.0, "cam_accel": 0.0
+                },
+                "route": {
+                    "stops": 0, "total_dist": 0.0, "current_stop": 0, "current_stop_dist": 0.0,
+                    "first_leg_pts": 0, "world_version": 0, "route_version": 0,
+                    "generation": 0, "mode": "", "rebuild_reason": "", "committed_prefix_len": 0
+                },
+                "counters": {
+                    "steps": 0, "bj": 0, "rolls": 0, "jumps": 0, "double_jumps": 0,
+                    "aim_glides": 0, "wall_hops": 0, "strafes": 0, "deadend_backs": 0
+                },
+                "counts": {
+                    "objects": 0, "enemies": 0, "objectives": 0, "exits": 0,
+                    "coll_shapes": 0, "view_shapes": 0
+                },
+                "trace_recording": false,
+                "trace_events": 0
+            }"#,
+        )
+        .expect("parse legacy StateResponse fixture");
+
+        // Legacy payload without worker/guard/lease/transition fields must deserialize to defaults.
+        let legacy_decoded: StateResponse =
+            serde_json::from_value(payload.clone()).expect("legacy StateResponse");
+        assert_eq!(legacy_decoded.active_worker, None);
+        assert_eq!(legacy_decoded.input_lease, crate::workers::InputLeaseOwner::None);
+        assert_eq!(legacy_decoded.guard_verdict, None);
+        assert_eq!(legacy_decoded.transition_state, crate::workers::TransitionPhase::Idle);
+
+        // Populated fields must roundtrip cleanly.
+        let obj = payload.as_object_mut().unwrap();
+        obj.insert("active_worker".into(), serde_json::json!("Gauss"));
+        obj.insert("input_lease".into(), serde_json::json!("Gameplay"));
+        obj.insert("guard_verdict".into(), serde_json::json!("Constrain(LowCeilingGuard)"));
+        obj.insert("transition_state".into(), serde_json::json!("WaitingConfirm"));
+
+        let populated: StateResponse =
+            serde_json::from_value(payload).expect("populated StateResponse");
+        let rt: StateResponse =
+            serde_json::from_str(&serde_json::to_string(&populated).unwrap()).unwrap();
+        assert_eq!(rt.active_worker, Some(crate::workers::WorkerId::Gauss));
+        assert_eq!(rt.input_lease, crate::workers::InputLeaseOwner::Gameplay);
+        assert_eq!(rt.guard_verdict.as_deref(), Some("Constrain(LowCeilingGuard)"));
+        assert_eq!(rt.transition_state, crate::workers::TransitionPhase::WaitingConfirm);
     }
 }
 
