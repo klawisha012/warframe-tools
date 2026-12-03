@@ -8,6 +8,7 @@
 
 pub mod abilities;
 pub mod air_field;
+pub mod guards;
 pub mod hud_waypoint;
 pub mod mpc;
 pub mod physics;
