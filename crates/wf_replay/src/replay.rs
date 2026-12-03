@@ -148,6 +148,14 @@ pub struct DecisionFrame {
     pub eval_branches: usize,
     #[serde(default)]
     pub topology: String,
+    #[serde(default)]
+    pub active_worker: Option<wf_proto::workers::WorkerId>,
+    #[serde(default)]
+    pub input_lease: wf_proto::workers::InputLeaseOwner,
+    #[serde(default)]
+    pub guard_verdict: Option<String>,
+    #[serde(default)]
+    pub transition_state: wf_proto::workers::TransitionPhase,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -2216,6 +2224,56 @@ mod tests {
             frames.iter().map(|f| f.route_version).collect::<Vec<_>>(),
             vec![0, 1, 2, 3]
         );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn decision_frame_worker_guard_telemetry_legacy_and_wfr1_roundtrip() {
+        use wf_proto::workers::{InputLeaseOwner, TransitionPhase, WorkerId};
+
+        let legacy: DecisionFrame = serde_json::from_str(
+            r#"{"idx":7,"t_ms":250,"player":[1.0,2.0,3.0],"action":"Sprint"}"#,
+        )
+        .expect("legacy DecisionFrame JSON");
+        assert_eq!(legacy.active_worker, None);
+        assert_eq!(legacy.input_lease, InputLeaseOwner::None);
+        assert_eq!(legacy.guard_verdict, None);
+        assert_eq!(legacy.transition_state, TransitionPhase::Idle);
+
+        let dir = temp_store_dir("wfr1_worker_guard");
+        let frames_path = dir.join("frames.bin");
+        let mut bytes = Vec::from(&FRAMES_MAGIC[..]);
+        let legacy_rec = br#"{"Frame":{"idx":0,"t_ms":100,"player":[0.0,0.0,0.0],"action":"Sprint"}}"#;
+        bytes.extend_from_slice(&(legacy_rec.len() as u32).to_le_bytes());
+        bytes.extend_from_slice(legacy_rec);
+
+        let populated = DecisionFrame {
+            idx: 1,
+            t_ms: 200,
+            player: [5.0, 1.0, 2.0],
+            action: "TitaniaFlight".into(),
+            active_worker: Some(WorkerId::Titania),
+            input_lease: InputLeaseOwner::UiModalOrConsole,
+            guard_verdict: Some("Deny(LowCeilingGuard)".into()),
+            transition_state: TransitionPhase::Confirmed,
+            ..Default::default()
+        };
+        let pop_rec = serde_json::to_vec(&StreamRecord::Frame(populated)).unwrap();
+        bytes.extend_from_slice(&(pop_rec.len() as u32).to_le_bytes());
+        bytes.extend_from_slice(&pop_rec);
+        fs::write(&frames_path, bytes).unwrap();
+
+        let (frames, _routes) = read_frames_stream(&frames_path).expect("read WFR1");
+        assert_eq!(frames.len(), 2);
+        assert_eq!(frames[0].active_worker, None);
+        assert_eq!(frames[0].input_lease, InputLeaseOwner::None);
+        assert_eq!(frames[0].guard_verdict, None);
+        assert_eq!(frames[0].transition_state, TransitionPhase::Idle);
+
+        assert_eq!(frames[1].active_worker, Some(WorkerId::Titania));
+        assert_eq!(frames[1].input_lease, InputLeaseOwner::UiModalOrConsole);
+        assert_eq!(frames[1].guard_verdict.as_deref(), Some("Deny(LowCeilingGuard)"));
+        assert_eq!(frames[1].transition_state, TransitionPhase::Confirmed);
         let _ = fs::remove_dir_all(&dir);
     }
 }

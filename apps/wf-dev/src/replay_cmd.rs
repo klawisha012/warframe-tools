@@ -501,6 +501,10 @@ fn run_replay_cmd_with_writer(
                         "keys": f.keys,
                         "hud_waypoint": f.hud_waypoint,
                         "bj_reject": f.bj_reject,
+                        "active_worker": f.active_worker,
+                        "input_lease": f.input_lease,
+                        "guard_verdict": f.guard_verdict,
+                        "transition_state": f.transition_state,
                     });
                     if include_candidates {
                         obj["candidates"] =
@@ -544,9 +548,24 @@ fn run_replay_cmd_with_writer(
                     || "-".into(),
                     |w| format!("{}:{}ms", if w.valid { "ok" } else { "inv" }, w.age_ms),
                 );
+                let mut orch_suffix = String::new();
+                if let Some(worker) = f.active_worker {
+                    orch_suffix.push_str(&format!(" worker={worker:?}"));
+                }
+                if f.input_lease != wf_proto::workers::InputLeaseOwner::None {
+                    orch_suffix.push_str(&format!(" lease={:?}", f.input_lease));
+                }
+                if let Some(ref guard) = f.guard_verdict {
+                    if !guard.is_empty() {
+                        orch_suffix.push_str(&format!(" guard={guard}"));
+                    }
+                }
+                if f.transition_state != wf_proto::workers::TransitionPhase::Idle {
+                    orch_suffix.push_str(&format!(" trans={:?}", f.transition_state));
+                }
                 let _ = writeln!(
                     out,
-                    "  {:5.2}s pos=({:6.1},{:5.1},{:6.1}) spd={:4.1} vy={:+4.1} g={} stop={:4.1} clr={:4.2} arc={} blk={} dyn={} bar={} keys={} mode={} act={:<12} cam={}/{} hwp={} rej={}",
+                    "  {:5.2}s pos=({:6.1},{:5.1},{:6.1}) spd={:4.1} vy={:+4.1} g={} stop={:4.1} clr={:4.2} arc={} blk={} dyn={} bar={} keys={} mode={} act={:<12} cam={}/{} hwp={} rej={}{}",
                     f.t_ms as f32 / 1000.0,
                     f.player[0],
                     f.player[1],
@@ -566,7 +585,8 @@ fn run_replay_cmd_with_writer(
                     if f.camera_owner.is_empty() { "-" } else { &f.camera_owner },
                     if f.camera_reason.is_empty() { "-" } else { &f.camera_reason },
                     hwp,
-                    if f.bj_reject.is_empty() { "-" } else { &f.bj_reject }
+                    if f.bj_reject.is_empty() { "-" } else { &f.bj_reject },
+                    orch_suffix
                 );
                 if include_candidates && !f.candidates.is_empty() {
                     let cs: Vec<String> = f
@@ -1115,6 +1135,65 @@ mod tests {
             serde_json::from_str(&run_str(&store, &["batch", "--geometry"], true)).unwrap();
         assert_eq!(b_geo["geometry_runs"], 1);
         assert!(b_geo["total_wall_clips"].as_u64().unwrap() >= 1);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn replay_slice_renders_non_empty_worker_guard_lease_and_transition_fields() {
+        use wf_proto::workers::{InputLeaseOwner, TransitionPhase, WorkerId};
+
+        let (dir, store) = temp_store("slice_workers");
+        let mut w = replay::ReplayWriter::create(&dir, "run_w", "ukko", "Gauss").unwrap();
+        w.push_frame(replay::DecisionFrame {
+            t_ms: 0,
+            ts_ms: 1000,
+            player: [0.0, 0.0, 0.0],
+            action: "Sprint".into(),
+            ..Default::default()
+        })
+        .unwrap();
+        w.push_frame(replay::DecisionFrame {
+            t_ms: 500,
+            ts_ms: 1500,
+            player: [5.0, 0.0, 0.0],
+            action: "MachRush".into(),
+            active_worker: Some(WorkerId::Gauss),
+            input_lease: InputLeaseOwner::Gameplay,
+            guard_verdict: Some("Constrain(LowCeilingGuard)".into()),
+            transition_state: TransitionPhase::WaitingConfirm,
+            ..Default::default()
+        })
+        .unwrap();
+        w.finish("ok").unwrap();
+
+        let text = run_str(&store, &["slice", "run_w", "--t", "0..1", "--stride", "1"], false);
+        let lines: Vec<&str> = text.lines().collect();
+        let line0 = lines.iter().find(|l| l.contains("0.00s")).expect("frame 0 line");
+        assert!(!line0.contains("worker="), "default frame should omit worker: {line0}");
+        assert!(!line0.contains("lease="), "default frame should omit lease: {line0}");
+        assert!(!line0.contains("guard="), "default frame should omit guard: {line0}");
+        assert!(!line0.contains("trans="), "default frame should omit trans: {line0}");
+
+        let line1 = lines.iter().find(|l| l.contains("0.50s")).expect("frame 1 line");
+        assert!(line1.contains("worker=Gauss"), "expected worker=Gauss in: {line1}");
+        assert!(line1.contains("lease=Gameplay"), "expected lease=Gameplay in: {line1}");
+        assert!(
+            line1.contains("guard=Constrain(LowCeilingGuard)"),
+            "expected guard verdict in: {line1}"
+        );
+        assert!(
+            line1.contains("trans=WaitingConfirm"),
+            "expected trans=WaitingConfirm in: {line1}"
+        );
+
+        let json_out = run_str(&store, &["slice", "run_w", "--t", "0..1", "--stride", "1"], true);
+        let v: serde_json::Value = serde_json::from_str(&json_out).unwrap();
+        let f1 = &v["frames"][1];
+        assert_eq!(f1["active_worker"], "Gauss");
+        assert_eq!(f1["input_lease"], "Gameplay");
+        assert_eq!(f1["guard_verdict"], "Constrain(LowCeilingGuard)");
+        assert_eq!(f1["transition_state"], "WaitingConfirm");
 
         let _ = std::fs::remove_dir_all(&dir);
     }
