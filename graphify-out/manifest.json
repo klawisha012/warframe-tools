@@ -132,9 +132,9 @@
     "semantic_hash": ""
   },
   "crates/wf_autopilot/src/air_field.rs": {
-    "mtime": 1796253473.1259193,
-    "seen": 1796253526.372614,
-    "ast_hash": "a70dd9e752e841cd0eea77f00320e266",
+    "mtime": 1796256900.8975804,
+    "seen": 1796256920.125991,
+    "ast_hash": "e5232f82236a6162da261e7598e29052",
     "semantic_hash": ""
   },
   "crates/wf_autopilot/src/arbiter_scurve.rs": {
@@ -162,9 +162,9 @@
     "semantic_hash": ""
   },
   "crates/wf_autopilot/src/lib.rs": {
-    "mtime": 1796255127.382388,
-    "seen": 1796255146.8402002,
-    "ast_hash": "c010870f795d087ffdfb719f0963a8cd",
+    "mtime": 1796256922.5299168,
+    "seen": 1796256928.960052,
+    "ast_hash": "29ff5193a5457634192a549134bee6df",
     "semantic_hash": ""
   },
   "crates/wf_autopilot/src/minigames.rs": {
@@ -186,15 +186,15 @@
     "semantic_hash": ""
   },
   "crates/wf_autopilot/src/planners/air.rs": {
-    "mtime": 1796254169.8230112,
-    "seen": 1796254189.2295306,
-    "ast_hash": "63cb2a876e05ea2611f35575d48fd784",
+    "mtime": 1796256942.2757726,
+    "seen": 1796256961.2061222,
+    "ast_hash": "6498458687bf4ffe7c9895a795f62632",
     "semantic_hash": ""
   },
   "crates/wf_autopilot/src/planners/ground.rs": {
-    "mtime": 1796254149.1120367,
-    "seen": 1796254189.2295306,
-    "ast_hash": "0393b15040bba42d53ff58302768c745",
+    "mtime": 1796256857.5901895,
+    "seen": 1796256897.6997135,
+    "ast_hash": "b391a8b972ad5259810f577454aaa23f",
     "semantic_hash": ""
   },
   "crates/wf_autopilot/src/planners/mod.rs": {
@@ -492,9 +492,9 @@
     "semantic_hash": ""
   },
   "crates/wf_autopilot/src/hud_waypoint.rs": {
-    "mtime": 1796241448.646149,
-    "seen": 1796241454.9212108,
-    "ast_hash": "3afcc7d02ca0adfaff257a9abf72c3fb",
+    "mtime": 1796256963.0486536,
+    "seen": 1796256982.1153903,
+    "ast_hash": "7e692568dcd5b9f8d32a8052089269af",
     "semantic_hash": ""
   },
   "ARCHITECTURE.md": {

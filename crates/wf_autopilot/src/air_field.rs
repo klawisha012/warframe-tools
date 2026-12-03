@@ -192,7 +192,8 @@ impl NavigationCorridor {
         // Horizontal lateral penalty keeps trajectories centered on the corridor without
         // penalizing upward BulletJump / Flight3D arcs above a flat floor polyline.
         let d_lat_xz = (p[0] - proj[0]).hypot(p[2] - proj[2]);
-        let lat_s = (d_lat_xz / v_nom) * 1.15;
+        let excess_lat = (d_lat_xz - 1.5).max(0.0);
+        let lat_s = (d_lat_xz * 1.15 + excess_lat * 1.50) / v_nom;
         let climb_off = if proj[1] - p[1] > 0.5 && !self.profile.can_climb_free() {
             (proj[1] - p[1]) / 10.0
         } else {

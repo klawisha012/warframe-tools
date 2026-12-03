@@ -226,6 +226,8 @@ fn is_reversed(origin: [f32; 3], a: [f32; 3], b: [f32; 3]) -> bool {
 pub struct PortalPassthrough {
     tracked_wp: Option<[f32; 3]>,
     approach_dir: Option<[f32; 2]>,
+    projected_pos: Option<[f32; 3]>,
+    dwell_reprojected: bool,
     dwell_s: f32,
 }
 
@@ -237,6 +239,8 @@ impl PortalPassthrough {
     pub fn reset(&mut self) {
         self.tracked_wp = None;
         self.approach_dir = None;
+        self.projected_pos = None;
+        self.dwell_reprojected = false;
         self.dwell_s = 0.0;
     }
 
@@ -257,32 +261,33 @@ impl PortalPassthrough {
         if self.tracked_wp.is_none_or(|prev| d3(prev, wp) > 3.0) {
             self.tracked_wp = Some(wp);
             self.approach_dir = None;
+            self.projected_pos = None;
+            self.dwell_reprojected = false;
             self.dwell_s = 0.0;
         }
 
         let dx = wp[0] - player[0];
         let dz = wp[2] - player[2];
         let dist_xz = dx.hypot(dz);
-        if (2.5..=22.0).contains(&dist_xz) {
-            let cur_dir = [dx / dist_xz, dz / dist_xz];
-            // Lock the incoming doorway direction and NEVER flip it 180 deg after the player
-            // crosses past `wp` into the next room (otherwise crossing 2.8 m past `wp` reverses
-            // `approach_dir` and ping-pongs the player back through the doorway!).
-            let accept = match self.approach_dir {
-                None => true,
-                Some(prev) => (cur_dir[0] * prev[0] + cur_dir[1] * prev[1]) > 0.35,
-            };
-            if accept {
-                self.approach_dir = Some(cur_dir);
-            }
-        }
-
-        if dist_xz > 9.5 || (player[1] - wp[1]).abs() > 3.8 {
-            return wp;
+        if self.approach_dir.is_none() && (2.5..=26.0).contains(&dist_xz) {
+            self.approach_dir = Some([dx / dist_xz, dz / dist_xz]);
         }
 
         if dist_xz <= 4.5 {
             self.dwell_s += dt_s.clamp(0.001, 0.5);
+        }
+
+        // Reuse the cached portal projection for this doorway so approaching it never jitters
+        // `local_target` and triggers redundant `target_shifted` corridor rebuilds.
+        let need_dwell_reproject = self.dwell_s >= 1.5 && !self.dwell_reprojected;
+        if !need_dwell_reproject {
+            if let Some(cached) = self.projected_pos {
+                return cached;
+            }
+        }
+
+        if dist_xz > 24.0 || (player[1] - wp[1]).abs() > 5.0 {
+            return wp;
         }
 
         let goal_dx = final_goal[0] - wp[0];
@@ -344,11 +349,35 @@ impl PortalPassthrough {
             }
         }
 
-        if best_score == f32::NEG_INFINITY {
-            return wp;
+        if need_dwell_reproject {
+            self.dwell_reprojected = true;
         }
-        let push = (best_clear - 0.6).clamp(3.5, 9.0);
-        [wp[0] + best_dir[0] * push, wp[1], wp[2] + best_dir[1] * push]
+        let projected = if best_score == f32::NEG_INFINITY {
+            wp
+        } else {
+            let push = (best_clear - 0.6).clamp(3.5, 9.0);
+            [wp[0] + best_dir[0] * push, wp[1], wp[2] + best_dir[1] * push]
+        };
+        self.projected_pos = Some(projected);
+        projected
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn portal_passthrough_caches_projection_across_approach() {
+        let mut pp = PortalPassthrough::new();
+        let wp = [0.0, 0.0, 20.0];
+        let goal = [0.0, 0.0, 80.0];
+        let p0 = pp.project([0.0, 0.0, 0.0], wp, goal, 0.05, None);
+        let p1 = pp.project([2.5, 0.0, 12.0], wp, goal, 0.05, None);
+        let p2 = pp.project([-2.5, 0.0, 17.0], wp, goal, 0.05, None);
+        assert!(p0[2] > wp[2] + 3.0, "must project past doorway threshold: {p0:?}");
+        assert_eq!(p0, p1, "cached projection must not jitter on approach");
+        assert_eq!(p0, p2, "cached projection must stay stable until dwell or wp change");
     }
 }
 

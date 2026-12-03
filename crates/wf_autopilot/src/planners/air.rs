@@ -73,14 +73,6 @@ pub fn generate(ctx: &PlanContext<'_>, out: &mut Vec<TasAction>) {
         if vel_xz_spd >= 3.0 && (vel_xz_spd < 8.0 || vel_align >= 0.45 || over_chasm) {
             out.push(TasAction::GlideRoll { yaw: ctx.yaw });
         }
-        if ctx.is_root {
-            out.push(TasAction::AirRoll { yaw: ctx.yaw + 0.42 });
-            out.push(TasAction::AirRoll { yaw: ctx.yaw - 0.42 });
-            if vel_xz_spd >= 3.0 && (vel_xz_spd < 8.0 || vel_align >= 0.45) {
-                out.push(TasAction::GlideRoll { yaw: ctx.yaw + 0.42 });
-                out.push(TasAction::GlideRoll { yaw: ctx.yaw - 0.42 });
-            }
-        }
     }
 
     // Priority 3: DoubleJump / BrakeDoubleJump on vertical climbs, chasm recovery, sharp turns,
@@ -104,18 +96,10 @@ pub fn generate(ctx: &PlanContext<'_>, out: &mut Vec<TasAction>) {
 
     // Priority 5: Normal-gravity air fall so Warframe lands cleanly for the next ground burst.
     out.push(TasAction::Sprint { dir: ctx.dir_xz });
-    if ctx.is_root {
-        if allow_glide {
-            for &dy in &[-0.45f32, 0.45] {
-                let y2 = ctx.yaw + dy;
-                out.push(TasAction::AimGlide { dir: [y2.sin(), y2.cos()] });
-            }
-        }
-        if st.speed_3d() < 3.0 {
-            for &dy in &[-0.75f32, 0.75, -1.45, 1.45, std::f32::consts::PI] {
-                let y2 = ctx.yaw + dy;
-                out.push(TasAction::Sprint { dir: [y2.sin(), y2.cos()] });
-            }
+    if ctx.is_root && st.speed_3d() < 3.0 {
+        for &dy in &[-0.75f32, 0.75, -1.45, 1.45, std::f32::consts::PI] {
+            let y2 = ctx.yaw + dy;
+            out.push(TasAction::Sprint { dir: [y2.sin(), y2.cos()] });
         }
     }
 

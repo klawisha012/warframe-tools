@@ -559,7 +559,7 @@ impl TasPlanner {
         // `NearPartialEnd`, `DynBlocked`, `PostEscape`) or `NoGeom` fallback.
         let local_target = goal;
         let locked_goal = if let Some(g) = world.geom {
-            let goal_shift_tol = (d3(state.pos, local_target) * 0.18).clamp(3.0, 14.0);
+            let goal_shift_tol = (d3(state.pos, local_target) * 0.25).clamp(4.5, 18.0);
             let target_shifted = self
                 .last_local_3d_target
                 .is_none_or(|prev| d3(prev, local_target) > goal_shift_tol);
