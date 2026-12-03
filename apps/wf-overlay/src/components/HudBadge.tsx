@@ -1,9 +1,11 @@
-import { Show, type Component } from "solid-js";
+import { Show, createMemo, type Component } from "solid-js";
 import type { OverlaySnapshot } from "../types";
 
 export interface HudBadgeProps {
   connected: boolean;
   snapshot: OverlaySnapshot;
+  interactive?: boolean;
+  onExpand?: () => void;
 }
 
 function formatLocomotionLabel(snapshot: OverlaySnapshot): string {
@@ -15,46 +17,73 @@ function formatLocomotionLabel(snapshot: OverlaySnapshot): string {
 }
 
 export const HudBadge: Component<HudBadgeProps> = (props) => {
+  const statusLabel = createMemo(() => {
+    if (!props.connected) return "Демон warframe-tas не подключён";
+    return props.snapshot.attached
+      ? "Подключено к игре Warframe"
+      : "Демон активен, ожидание окна игры";
+  });
+
   return (
     <div
       data-testid="hud-badge"
-      class="flex h-12 w-full items-center justify-between gap-2 rounded-xl border border-slate-700/80 bg-slate-950/85 px-3 text-xs text-slate-100 shadow-lg backdrop-blur-md"
+      class="wf-surface-panel flex h-12 w-full items-center justify-between gap-2.5 rounded-xl px-3 text-xs text-[var(--wf-ink)]"
     >
-      <div class="flex min-w-0 items-center gap-2">
+      <div class="flex min-w-0 items-center gap-2.5">
         <span
           data-testid="hud-connection-dot"
+          title={statusLabel()}
           class="h-2.5 w-2.5 shrink-0 rounded-full"
           classList={{
-            "bg-emerald-400 shadow-[0_0_8px_rgba(52,211,153,0.85)]":
-              props.connected && props.snapshot.attached,
-            "bg-sky-400": props.connected && !props.snapshot.attached,
-            "bg-amber-400 animate-pulse": !props.connected,
+            "bg-[var(--wf-ok)]": props.connected && props.snapshot.attached,
+            "bg-[var(--wf-info)]": props.connected && !props.snapshot.attached,
+            "bg-[var(--wf-warn)] wf-status-pulse": !props.connected,
           }}
         />
+        <span class="sr-only">{statusLabel()}</span>
         <div class="min-w-0">
           <div class="flex items-center gap-1.5 truncate font-medium">
             <Show
               when={props.connected}
-              fallback={<span class="text-amber-300">Ожидание warframe-tas...</span>}
+              fallback={
+                <span role="status" class="text-[#fcd34d]">
+                  Ожидание warframe-tas...
+                </span>
+              }
             >
-              <span class="truncate text-slate-100">{props.snapshot.phase}</span>
-              <span class="text-slate-500">·</span>
-              <span class="truncate text-cyan-300">
+              <span class="truncate text-[var(--wf-ink)]">{props.snapshot.phase}</span>
+              <span class="text-[var(--wf-subtle)]">/</span>
+              <span class="truncate text-[var(--wf-accent-text)]">
                 {props.snapshot.locomotion.effective_frame}
               </span>
             </Show>
           </div>
           <Show when={props.connected}>
-            <div class="truncate text-[10px] text-slate-400">
-              {formatLocomotionLabel(props.snapshot)}
+            <div class="flex items-center gap-2 truncate text-[11px] text-[var(--wf-muted)]">
+              <span class="wf-mono">{props.snapshot.speed.toFixed(1)} m/s</span>
+              <span class="truncate">{formatLocomotionLabel(props.snapshot)}</span>
             </div>
           </Show>
         </div>
       </div>
 
-      <kbd class="shrink-0 rounded border border-slate-600/80 bg-slate-800/90 px-1.5 py-0.5 font-mono text-[10px] text-slate-300">
-        Insert
-      </kbd>
+      <Show
+        when={props.interactive && props.onExpand}
+        fallback={
+          <kbd class="wf-mono shrink-0 rounded-md border border-[var(--wf-border-strong)] bg-[var(--wf-surface)] px-1.5 py-0.5 text-[10px] text-[var(--wf-muted)]">
+            Insert
+          </kbd>
+        }
+      >
+        <button
+          type="button"
+          data-testid="hud-expand-btn"
+          onClick={() => props.onExpand?.()}
+          class="wf-btn wf-btn-accent shrink-0 px-2.5 py-1 text-[11px] font-medium"
+        >
+          Открыть
+        </button>
+      </Show>
     </div>
   );
 };

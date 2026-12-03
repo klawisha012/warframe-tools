@@ -21065,13 +21065,13 @@
       "updated": 1,
       "link": null,
       "locked": false,
-      "text": "wf-overlay -> HTTP :17845 (/state, /ctrl, /tune)",
+      "text": "wf-overlay -> HTTP :17845 (/state, /ctrl, /tune, /objects, /route, /trace)",
       "fontSize": 12,
       "fontFamily": 1,
       "textAlign": "center",
       "verticalAlign": "top",
       "containerId": null,
-      "originalText": "wf-overlay -> HTTP :17845 (/state, /ctrl, /tune)",
+      "originalText": "wf-overlay -> HTTP :17845 (/state, /ctrl, /tune, /objects, /route, /trace)",
       "lineHeight": 1.25
     },
     {
@@ -21298,13 +21298,13 @@
       "updated": 1,
       "link": null,
       "locked": false,
-      "text": "apps/wf-overlay/               # исключён из корневого Cargo workspace\n├── package.json               # SolidJS + TypeScript + Vite + Tailwind CSS + Vitest (pnpm)\n├── src/\n│   ├── App.tsx                # HUD-бейдж (click-through) + панель LocomotionPolicy / Бой / F8\n│   └── api.ts                 # HTTP-клиент 127.0.0.1:17845 (GET /state, POST /ctrl, /tune)\n└── src-tauri/\n    ├── Cargo.toml             # tauri v2, global-shortcut (Insert), без crates/*\n    ├── tauri.conf.json        # transparent always-on-top overlay window\n    └── src/{main,lib}.rs      # get_daemon_port, set_overlay_expanded, overlay://mode-changed",
+      "text": "apps/wf-overlay/               # исключён из корневого Cargo workspace\n├── package.json               # SolidJS + TypeScript + Vite + Tailwind CSS + Vitest (pnpm)\n├── src/\n│   ├── App.tsx                # Dual-mode: Tauri HUD/Overlay (Insert) + браузерная веб-консоль\n│   ├── components/            # HudBadge, ControlPanel, TabViews (5 вкладок + LiveInspector), Icons\n│   └── api.ts                 # HTTP-клиент 127.0.0.1:17845 (/state, /ctrl, /tune, /objects, /route, /trace)\n└── src-tauri/\n    ├── Cargo.toml             # tauri v2, global-shortcut (Insert), без crates/*\n    ├── tauri.conf.json        # transparent always-on-top overlay window\n    └── src/{main,lib}.rs      # get_daemon_port, set_overlay_expanded (420x620), overlay://mode-changed",
       "fontSize": 13,
       "fontFamily": 3,
       "textAlign": "left",
       "verticalAlign": "top",
       "containerId": null,
-      "originalText": "apps/wf-overlay/               # исключён из корневого Cargo workspace\n├── package.json               # SolidJS + TypeScript + Vite + Tailwind CSS + Vitest (pnpm)\n├── src/\n│   ├── App.tsx                # HUD-бейдж (click-through) + панель LocomotionPolicy / Бой / F8\n│   └── api.ts                 # HTTP-клиент 127.0.0.1:17845 (GET /state, POST /ctrl, /tune)\n└── src-tauri/\n    ├── Cargo.toml             # tauri v2, global-shortcut (Insert), без crates/*\n    ├── tauri.conf.json        # transparent always-on-top overlay window\n    └── src/{main,lib}.rs      # get_daemon_port, set_overlay_expanded, overlay://mode-changed",
+      "originalText": "apps/wf-overlay/               # исключён из корневого Cargo workspace\n├── package.json               # SolidJS + TypeScript + Vite + Tailwind CSS + Vitest (pnpm)\n├── src/\n│   ├── App.tsx                # Dual-mode: Tauri HUD/Overlay (Insert) + браузерная веб-консоль\n│   ├── components/            # HudBadge, ControlPanel, TabViews (5 вкладок + LiveInspector), Icons\n│   └── api.ts                 # HTTP-клиент 127.0.0.1:17845 (/state, /ctrl, /tune, /objects, /route, /trace)\n└── src-tauri/\n    ├── Cargo.toml             # tauri v2, global-shortcut (Insert), без crates/*\n    ├── tauri.conf.json        # transparent always-on-top overlay window\n    └── src/{main,lib}.rs      # get_daemon_port, set_overlay_expanded (420x620), overlay://mode-changed",
       "lineHeight": 1.35
     }
   ],

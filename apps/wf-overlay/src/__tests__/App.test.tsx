@@ -140,7 +140,7 @@ describe("App overlay UI", () => {
     }
 
     const tuneBodies = fetchMock.mock.calls
-      .filter(([url]) => String(url).endsWith("/tune"))
+      .filter(([url, init]) => String(url).endsWith("/tune") && init?.method === "POST")
       .map(([, init]) => JSON.parse(String(init?.body)));
 
     expect(tuneBodies).toEqual([
@@ -158,5 +158,150 @@ describe("App overlay UI", () => {
       { allow_gauss: false },
       { allow_zephyr: false },
     ]);
+  });
+
+  it("switches across Autorun, Combat/Loadout, Objects, and Tune tabs and invokes live daemon APIs", async () => {
+    const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.endsWith("/state")) {
+        return new Response(
+          JSON.stringify(
+            makeLiveState({
+              loadout: { primary: true, secondary: true, melee: true },
+              counts: {
+                objects: 42,
+                enemies: 7,
+                objectives: 1,
+                exits: 1,
+                coll_shapes: 180,
+                view_shapes: 240,
+              },
+            }),
+          ),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (url.includes("/objects?")) {
+        return new Response(
+          JSON.stringify({
+            total_matched: 1,
+            items: [
+              {
+                kind: "CaptureTarget",
+                distance: 15.5,
+                pos: [10, 2, -4],
+                dy: 1.2,
+                categories: ["objectives"],
+              },
+            ],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (url.endsWith("/route?audit=1")) {
+        return new Response(
+          JSON.stringify({
+            summary: {
+              stops: 2,
+              unreachable: 0,
+              total_m: 64,
+              first_m: 15.5,
+              jumps: 0,
+              objective: true,
+              mark_visited: false,
+              label: null,
+              mode: "local_3d",
+              generation: 2,
+              rebuild_reason: "target_moved",
+              wall_clips: 0,
+            },
+            stops: [],
+            audit: {
+              checked_segments: 9,
+              wall_clips: [],
+              min_clearance_m: 0.91,
+              avg_clearance_m: 1.5,
+            },
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (url.endsWith("/tune") || url.endsWith("/tune/reset")) {
+        return new Response(
+          JSON.stringify({ hack_mode: "auto", beam_width: 8, target_rotations: 1 }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      return new Response("{}", { status: 200 });
+    });
+
+    const { getByTestId, findAllByText } = render(() => (
+      <App initialExpanded={true} pollIntervalMs={60_000} />
+    ));
+
+    await waitFor(() => {
+      expect(getByTestId("telemetry-phase").textContent).toBe("Objective");
+    });
+
+    // Autorun tab: hack_mode, MissionDirector toggle, route audit, emergency cancel
+    fireEvent.click(getByTestId("tab-btn-autorun"));
+    fireEvent.click(getByTestId("hack-mode-cipher"));
+    fireEvent.click(getByTestId("toggle-director-btn"));
+    fireEvent.click(getByTestId("route-audit-btn"));
+    await waitFor(() => {
+      expect(getByTestId("route-audit-result").textContent).toContain("0.91");
+    });
+    fireEvent.click(getByTestId("ctrl-cancel-btn"));
+
+    // Combat tab: loadout slot toggle
+    fireEvent.click(getByTestId("tab-btn-combat"));
+    fireEvent.click(getByTestId("loadout-secondary-btn"));
+
+    // Objects tab: loads /objects and filters by category
+    fireEvent.click(getByTestId("tab-btn-objects"));
+    expect((await findAllByText("CaptureTarget")).length).toBeGreaterThanOrEqual(1);
+    fireEvent.click(getByTestId("objects-cat-enemies"));
+
+    // Tune tab: trace toggle and tune reset
+    fireEvent.click(getByTestId("tab-btn-tune"));
+    fireEvent.click(getByTestId("trace-toggle-btn"));
+    fireEvent.click(getByTestId("tune-reset-btn"));
+
+    const calls = fetchMock.mock.calls.map(([u, init]) => ({
+      url: String(u),
+      method: init?.method ?? "GET",
+      body: init?.body ? JSON.parse(String(init.body)) : null,
+    }));
+
+    expect(calls).toContainEqual({
+      url: "http://127.0.0.1:17845/tune",
+      method: "POST",
+      body: { hack_mode: "cipher" },
+    });
+    expect(calls).toContainEqual({
+      url: "http://127.0.0.1:17845/ctrl",
+      method: "POST",
+      body: { scenario: "off" },
+    });
+    expect(calls).toContainEqual({
+      url: "http://127.0.0.1:17845/ctrl",
+      method: "POST",
+      body: { allow_secondary: false },
+    });
+    expect(calls).toContainEqual({
+      url: "http://127.0.0.1:17845/cancel",
+      method: "POST",
+      body: {},
+    });
+    expect(calls).toContainEqual({
+      url: "http://127.0.0.1:17845/trace/start",
+      method: "POST",
+      body: {},
+    });
+    expect(calls).toContainEqual({
+      url: "http://127.0.0.1:17845/tune/reset",
+      method: "POST",
+      body: {},
+    });
   });
 });

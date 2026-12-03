@@ -2,10 +2,16 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   DEFAULT_DAEMON_PORT,
   buildDaemonBaseUrl,
+  fetchObjects,
+  fetchRouteAudit,
   fetchState,
+  fetchTune,
   normalizeStateResponse,
+  postCancel,
   postCtrl,
+  postTrace,
   postTune,
+  postTuneReset,
 } from "../api";
 import { resolveFrameSource } from "../types";
 
@@ -133,5 +139,63 @@ describe("api client", () => {
         body: JSON.stringify({ allow_operator: true, frame_source: "nova", allow_nova: false }),
       }),
     );
+  });
+
+  it("queries /objects, /route?audit=1, /tune, /tune/reset, /trace/*, and /cancel", async () => {
+    const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.includes("/objects?")) {
+        return new Response(
+          JSON.stringify({
+            total_matched: 2,
+            items: [
+              { kind: "CaptureTarget", distance: 18.2, pos: [1, 2, 3], dy: 0.4, categories: ["objectives"] },
+            ],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (url.endsWith("/route?audit=1")) {
+        return new Response(
+          JSON.stringify({
+            summary: { stops: 3, unreachable: 0, total_m: 84, first_m: 18, jumps: 1, objective: true, mark_visited: false, label: null, mode: "local_3d", generation: 4, rebuild_reason: "", wall_clips: 0 },
+            stops: [],
+            audit: { checked_segments: 12, wall_clips: [], min_clearance_m: 0.84, avg_clearance_m: 1.42 },
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      return new Response(
+        JSON.stringify({ beam_width: 12, hack_mode: "cipher", target_rotations: 4 }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      );
+    });
+
+    const objs = await fetchObjects(17845, { filter: "capture", category: "objectives", limit: 20 });
+    expect(objs.total_matched).toBe(2);
+    expect(objs.items[0].kind).toBe("CaptureTarget");
+    expect(fetchMock).toHaveBeenCalledWith(
+      "http://127.0.0.1:17845/objects?filter=capture&category=objectives&limit=20",
+      expect.objectContaining({ method: "GET" }),
+    );
+
+    const route = await fetchRouteAudit(17845);
+    expect(route.audit?.checked_segments).toBe(12);
+
+    const tune = await fetchTune(17845);
+    expect(tune.beam_width).toBe(12);
+    expect(tune.hack_mode).toBe("cipher");
+
+    const resetTune = await postTuneReset(17845);
+    expect(resetTune.target_rotations).toBe(4);
+
+    await postTrace(17845, true);
+    await postTrace(17845, false);
+    await postCancel(17845);
+
+    const calledUrls = fetchMock.mock.calls.map(([u]) => String(u));
+    expect(calledUrls).toContain("http://127.0.0.1:17845/trace/start");
+    expect(calledUrls).toContain("http://127.0.0.1:17845/trace/stop");
+    expect(calledUrls).toContain("http://127.0.0.1:17845/cancel");
   });
 });

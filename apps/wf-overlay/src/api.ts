@@ -1,11 +1,19 @@
 import {
   type CtrlPayload,
+  type HackMode,
+  type ObjectsResponse,
   type OverlaySnapshot,
+  type RouteResponse,
   type StateResponse,
   type TunePatch,
+  type TuneState,
   defaultFrameAbilityToggles,
   defaultLocomotionPolicy,
   defaultOverlaySnapshot,
+  defaultRouteSummary,
+  defaultTuneState,
+  defaultWalkCounters,
+  defaultWorldCounts,
 } from "./types";
 
 export const DEFAULT_DAEMON_PORT = 17845;
@@ -15,20 +23,83 @@ export function buildDaemonBaseUrl(port: number): string {
   return `http://127.0.0.1:${port}`;
 }
 
+function finiteNumber(value: unknown, fallback = 0): number {
+  return typeof value === "number" && Number.isFinite(value) ? value : fallback;
+}
+
+function parseHackMode(value: unknown): HackMode {
+  if (value === "cipher" || value === "manual" || value === "auto") {
+    return value;
+  }
+  return "auto";
+}
+
 export function normalizeStateResponse(raw: Partial<StateResponse>): OverlaySnapshot {
   const defaults = defaultOverlaySnapshot();
   const defaultPolicy = defaultLocomotionPolicy();
   const rawLoc = raw.locomotion;
   const rawPolicy = rawLoc?.policy;
+  const rawMode = raw.scenario?.mode ?? defaults.scenarioMode;
+  const directorEnabled =
+    rawMode.trim().toLowerCase() !== "выкл" && rawMode.trim().toLowerCase() !== "off";
 
   return {
     attached: Boolean(raw.attached),
     error: typeof raw.error === "string" ? raw.error : "",
-    speed: typeof raw.speed === "number" && Number.isFinite(raw.speed) ? raw.speed : 0,
+    pid: finiteNumber(raw.pid, 0),
+    focused: Boolean(raw.focused),
+    player:
+      Array.isArray(raw.player) && raw.player.length === 3
+        ? [
+            finiteNumber(raw.player[0]),
+            finiteNumber(raw.player[1]),
+            finiteNumber(raw.player[2]),
+          ]
+        : defaults.player,
+    speed: finiteNumber(raw.speed, 0),
+    vy: finiteNumber(raw.vy, 0),
+    grounded: raw.grounded ?? defaults.grounded,
     walkOn: Boolean(raw.walk?.on),
     aimOn: Boolean(raw.aim_on),
     autofireOn: Boolean(raw.autofire_on),
+    directorEnabled,
+    loadout: {
+      primary: raw.loadout?.primary ?? true,
+      secondary: raw.loadout?.secondary ?? true,
+      melee: raw.loadout?.melee ?? true,
+    },
     phase: raw.scenario?.phase || defaults.phase,
+    scenarioMode: rawMode,
+    walkStatus: raw.walk?.status ?? "",
+    walkAction: raw.walk?.action || defaults.walkAction,
+    stopDist: finiteNumber(raw.walk?.stop_dist, 0),
+    stopDy: finiteNumber(raw.walk?.stop_dy, 0),
+    sectorId: raw.walk?.sector_id ?? "",
+    closeBlock: Boolean(raw.walk?.close_block),
+    aiming: Boolean(raw.walk?.aiming),
+    bjReject: raw.walk?.bj_reject ?? "",
+    route: {
+      ...defaultRouteSummary(),
+      ...(raw.route ?? {}),
+    },
+    counters: {
+      ...defaultWalkCounters(),
+      ...(raw.counters ?? {}),
+    },
+    counts: {
+      ...defaultWorldCounts(),
+      ...(raw.counts ?? {}),
+    },
+    traceRecording: Boolean(raw.trace_recording),
+    traceEvents: finiteNumber(raw.trace_events, 0),
+    mpcMs: finiteNumber(raw.mpc_ms, 0),
+    evalBranches: finiteNumber(raw.eval_branches, 0),
+    topology: raw.topology || defaults.topology,
+    minClearance: finiteNumber(raw.min_clearance, 0),
+    activeWorker: raw.active_worker ?? null,
+    inputLease: raw.input_lease || defaults.inputLease,
+    guardVerdict: raw.guard_verdict ?? null,
+    transitionState: raw.transition_state || defaults.transitionState,
     locomotion: {
       policy: {
         allow_operator: rawPolicy?.allow_operator ?? defaultPolicy.allow_operator,
@@ -48,6 +119,34 @@ export function normalizeStateResponse(raw: Partial<StateResponse>): OverlaySnap
   };
 }
 
+export function normalizeTuneResponse(raw: Partial<TuneState>): TuneState {
+  const defaults = defaultTuneState();
+  return {
+    ...defaults,
+    ...raw,
+    depth: finiteNumber(raw.depth, defaults.depth),
+    step_dt: finiteNumber(raw.step_dt, defaults.step_dt),
+    beam_width: finiteNumber(raw.beam_width, defaults.beam_width),
+    tau_lag_s: finiteNumber(raw.tau_lag_s, defaults.tau_lag_s),
+    r_comfort: finiteNumber(raw.r_comfort, defaults.r_comfort),
+    w_clear: finiteNumber(raw.w_clear, defaults.w_clear),
+    w_energy: finiteNumber(raw.w_energy, defaults.w_energy),
+    w_switch: finiteNumber(raw.w_switch, defaults.w_switch),
+    hysteresis_bonus: finiteNumber(raw.hysteresis_bonus, defaults.hysteresis_bonus),
+    titania_energy_min: finiteNumber(raw.titania_energy_min, defaults.titania_energy_min),
+    titania_capsule_radius: finiteNumber(
+      raw.titania_capsule_radius,
+      defaults.titania_capsule_radius,
+    ),
+    cloud_duration_s: finiteNumber(raw.cloud_duration_s, defaults.cloud_duration_s),
+    cloud_energy_cost: finiteNumber(raw.cloud_energy_cost, defaults.cloud_energy_cost),
+    speed_duration_s: finiteNumber(raw.speed_duration_s, defaults.speed_duration_s),
+    target_rotations: finiteNumber(raw.target_rotations, defaults.target_rotations),
+    hack_mode: parseHackMode(raw.hack_mode),
+    bounty_tier: finiteNumber(raw.bounty_tier, defaults.bounty_tier),
+  };
+}
+
 export async function fetchState(
   port: number,
   signal?: AbortSignal,
@@ -62,6 +161,19 @@ export async function fetchState(
   }
   const payload = (await response.json()) as Partial<StateResponse>;
   return normalizeStateResponse(payload);
+}
+
+export async function fetchTune(port: number, signal?: AbortSignal): Promise<TuneState> {
+  const response = await fetch(`${buildDaemonBaseUrl(port)}/tune`, {
+    method: "GET",
+    headers: { Accept: "application/json" },
+    signal,
+  });
+  if (!response.ok) {
+    throw new Error(`GET /tune failed with HTTP ${response.status}`);
+  }
+  const payload = (await response.json()) as Partial<TuneState>;
+  return normalizeTuneResponse(payload);
 }
 
 export async function postCtrl(port: number, payload: CtrlPayload): Promise<void> {
@@ -83,5 +195,86 @@ export async function postTune(port: number, patch: TunePatch): Promise<void> {
   });
   if (!response.ok) {
     throw new Error(`POST /tune failed with HTTP ${response.status}`);
+  }
+}
+
+export async function postTuneReset(port: number): Promise<TuneState> {
+  const response = await fetch(`${buildDaemonBaseUrl(port)}/tune/reset`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: "{}",
+  });
+  if (!response.ok) {
+    throw new Error(`POST /tune/reset failed with HTTP ${response.status}`);
+  }
+  const payload = (await response.json()) as Partial<TuneState>;
+  return normalizeTuneResponse(payload);
+}
+
+export async function fetchObjects(
+  port: number,
+  options: { filter?: string; category?: string; limit?: number } = {},
+  signal?: AbortSignal,
+): Promise<ObjectsResponse> {
+  const params = new URLSearchParams();
+  if (options.filter?.trim()) {
+    params.set("filter", options.filter.trim());
+  }
+  if (options.category && options.category !== "all") {
+    params.set("category", options.category);
+  }
+  params.set("limit", String(options.limit ?? 50));
+
+  const query = params.toString();
+  const response = await fetch(`${buildDaemonBaseUrl(port)}/objects?${query}`, {
+    method: "GET",
+    headers: { Accept: "application/json" },
+    signal,
+  });
+  if (!response.ok) {
+    throw new Error(`GET /objects failed with HTTP ${response.status}`);
+  }
+  const payload = (await response.json()) as Partial<ObjectsResponse>;
+  return {
+    total_matched: finiteNumber(payload.total_matched, 0),
+    items: Array.isArray(payload.items) ? payload.items : [],
+  };
+}
+
+export async function fetchRouteAudit(
+  port: number,
+  signal?: AbortSignal,
+): Promise<RouteResponse> {
+  const response = await fetch(`${buildDaemonBaseUrl(port)}/route?audit=1`, {
+    method: "GET",
+    headers: { Accept: "application/json" },
+    signal,
+  });
+  if (!response.ok) {
+    throw new Error(`GET /route?audit=1 failed with HTTP ${response.status}`);
+  }
+  return (await response.json()) as RouteResponse;
+}
+
+export async function postTrace(port: number, start: boolean): Promise<void> {
+  const path = start ? "/trace/start" : "/trace/stop";
+  const response = await fetch(`${buildDaemonBaseUrl(port)}${path}`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: "{}",
+  });
+  if (!response.ok) {
+    throw new Error(`POST ${path} failed with HTTP ${response.status}`);
+  }
+}
+
+export async function postCancel(port: number): Promise<void> {
+  const response = await fetch(`${buildDaemonBaseUrl(port)}/cancel`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: "{}",
+  });
+  if (!response.ok) {
+    throw new Error(`POST /cancel failed with HTTP ${response.status}`);
   }
 }

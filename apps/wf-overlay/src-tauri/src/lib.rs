@@ -9,7 +9,7 @@ pub const MODE_CHANGED_EVENT: &str = "overlay://mode-changed";
 pub const MAIN_WINDOW_LABEL: &str = "main";
 
 const HUD_SIZE: (f64, f64) = (320.0, 56.0);
-const PANEL_SIZE: (f64, f64) = (360.0, 560.0);
+const PANEL_SIZE: (f64, f64) = (420.0, 620.0);
 
 #[derive(Default)]
 struct OverlayState {
