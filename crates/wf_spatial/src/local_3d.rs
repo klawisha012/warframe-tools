@@ -202,6 +202,55 @@ fn snap_floor(geom: &Geometry, x: f32, y_top: f32, y_bot: f32, z: f32) -> Option
     Some(fy)
 }
 
+/// Nudges a wall-grazing start position off the nearest surface so `seg_idx == 0` passes
+/// `corridor_sweep` instead of collapsing A* into a 1-point unverified fallback.
+fn nudge_start_off_wall(geom: &Geometry, p: [f32; 3], airborne: bool, radius: f32) -> [f32; 3] {
+    let chest = [p[0], p[1] + 0.9, p[2]];
+    let try_cand = |dx: f32, dz: f32| -> Option<[f32; 3]> {
+        let cx = p[0] + dx;
+        let cz = p[2] + dz;
+        if geom.blocked(chest, [cx, chest[1], cz]) {
+            return None;
+        }
+        let cy = if airborne {
+            p[1]
+        } else {
+            snap_floor(geom, cx, p[1] + 0.6, p[1] - 1.5, cz)?
+        };
+        let cand = [cx, cy, cz];
+        geom.corridor_sweep(cand, cand, radius).is_none().then_some(cand)
+    };
+
+    let g = geom.clearance_gradient_xz(chest, 1.5);
+    let gl = g[0].hypot(g[1]);
+    if gl > 1e-4 {
+        let (ux, uz) = (g[0] / gl, g[1] / gl);
+        for d in [0.25f32, 0.45, 0.65] {
+            if let Some(c) = try_cand(ux * d, uz * d) {
+                return c;
+            }
+        }
+    }
+    const DIRS: [[f32; 2]; 8] = [
+        [1.0, 0.0],
+        [-1.0, 0.0],
+        [0.0, 1.0],
+        [0.0, -1.0],
+        [0.707, 0.707],
+        [0.707, -0.707],
+        [-0.707, 0.707],
+        [-0.707, -0.707],
+    ];
+    for d in [0.45f32, 0.70] {
+        for [ux, uz] in DIRS {
+            if let Some(c) = try_cand(ux * d, uz * d) {
+                return c;
+            }
+        }
+    }
+    p
+}
+
 #[inline]
 fn point_in_aabb(p: [f32; 3], lo: [f32; 3], hi: [f32; 3]) -> bool {
     p[0] >= lo[0]
@@ -365,10 +414,26 @@ pub fn plan_local_3d(
         height: 1.33,
     };
 
-    // Snap start onto floor if slightly above one; otherwise keep start Y (airborne over shaft/gap).
-    let start_floor_y = snap_floor(geom, start[0], start[1] + 0.6, start[1] - 2.5, start[2]);
+    // Snap start onto floor if slightly above one (without snapping across a solid lip);
+    // otherwise keep start Y (airborne over shaft/gap).
+    let start_floor_y = snap_floor(geom, start[0], start[1] + 0.6, start[1] - 2.5, start[2])
+        .filter(|&fy| {
+            (fy - start[1]).abs() <= 0.05
+                || !geom.blocked(
+                    [start[0], start[1] + 0.35, start[2]],
+                    [start[0], fy + 0.35, start[2]],
+                )
+        });
     let start_airborne = start_floor_y.is_none();
-    let start_pos = [start[0], start_floor_y.unwrap_or(start[1]), start[2]];
+    let raw_start = [start[0], start_floor_y.unwrap_or(start[1]), start[2]];
+    let start_pos = if geom
+        .corridor_sweep(raw_start, raw_start, cfg.capsule_radius_m)
+        .is_some()
+    {
+        nudge_start_off_wall(geom, raw_start, start_airborne, cfg.capsule_radius_m)
+    } else {
+        raw_start
+    };
 
     // Clamp goal to local search sphere if outside `max_radius_m`.
     let horiz_dist = dxz(start_pos, goal);
