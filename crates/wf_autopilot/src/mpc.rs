@@ -513,6 +513,30 @@ pub fn plan_mpc(
     prev_action: Option<TasAction>,
     cfg: &TasMpcConfig,
 ) -> TasMpcPlan {
+    plan_mpc_with_reachability(
+        state,
+        profile,
+        physics,
+        air_field,
+        world,
+        prev_action,
+        cfg,
+        crate::planners::default_parkour_reachability(),
+    )
+}
+
+/// Runs receding-horizon Beam Search Kinodynamic MPC with an explicit live `ReachabilityTable`.
+#[allow(clippy::too_many_arguments)]
+pub fn plan_mpc_with_reachability(
+    state: &AgentState,
+    profile: MovementProfile,
+    physics: &TasPhysics,
+    air_field: &AirField,
+    world: &TasWorldRef<'_>,
+    prev_action: Option<TasAction>,
+    cfg: &TasMpcConfig,
+    reachability: &wf_spatial::reachability::ReachabilityTable,
+) -> TasMpcPlan {
     let t0 = Instant::now();
     let depth = cfg.depth.clamp(1, 4);
     let base_cap = profile.capsule_for(state.grounded, state.mode, physics.abilities.titania_capsule_radius);
@@ -564,7 +588,7 @@ pub fn plan_mpc(
 
     // Depth 0 expansion from lag-compensated root with exact Tube-MPC `r_eff`
     // (no capsule-shrinking retry and no 8-ray `wedged_in_contact` fallback, ADR-0021).
-    crate::planners::generate_for_medium(
+    crate::planners::generate_for_medium_with_reachability(
         &root_state,
         profile,
         &physics.abilities,
@@ -573,6 +597,7 @@ pub fn plan_mpc(
         cfg,
         r_eff,
         true,
+        reachability,
         &mut cands,
     );
     if cfg.active_vehicle == VehicleKind::Archwing && cfg.archwing_blink_ready {
@@ -743,7 +768,7 @@ pub fn plan_mpc(
                 continue;
             }
             cands.clear();
-            crate::planners::generate_for_medium(
+            crate::planners::generate_for_medium_with_reachability(
                 &node.state,
                 profile,
                 &physics.abilities,
@@ -752,6 +777,7 @@ pub fn plan_mpc(
                 cfg,
                 r_eff,
                 false,
+                reachability,
                 &mut cands,
             );
             let popup_barrier_node = node.state.grounded && popup_barrier_ahead(node.state.pos, air_field, world);

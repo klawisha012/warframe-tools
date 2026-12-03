@@ -119,6 +119,34 @@ pub fn generate_for_medium(
     is_root: bool,
     out: &mut Vec<TasAction>,
 ) {
+    generate_for_medium_with_reachability(
+        st,
+        profile,
+        ab,
+        air_field,
+        world,
+        cfg,
+        r_eff,
+        is_root,
+        default_parkour_reachability(),
+        out,
+    );
+}
+
+/// Same as [`generate_for_medium`], using an explicit live **Kinodynamic Reachability Table**.
+#[allow(clippy::too_many_arguments)]
+pub fn generate_for_medium_with_reachability(
+    st: &AgentState,
+    profile: MovementProfile,
+    ab: &AbilityBuildParams,
+    air_field: &AirField,
+    world: &TasWorldRef<'_>,
+    cfg: &TasMpcConfig,
+    r_eff: f32,
+    is_root: bool,
+    reachability: &ReachabilityTable,
+    out: &mut Vec<TasAction>,
+) {
     let desc = air_field.descent_dir_los(st.pos, world.geom);
     let lg = air_field.local_goal();
     let goal_dir = norm3([lg[0] - st.pos[0], lg[1] - st.pos[1], lg[2] - st.pos[2]]);
@@ -207,7 +235,7 @@ pub fn generate_for_medium(
         op_allowed,
         skip_roll_for_op,
         can_enter_op_now,
-        reachability: default_parkour_reachability(),
+        reachability,
     };
 
     let medium = detect_medium(st, profile);
