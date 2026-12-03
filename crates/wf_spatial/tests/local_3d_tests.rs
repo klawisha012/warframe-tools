@@ -1,5 +1,8 @@
 use wf_spatial::landscape::LandscapeGeometryBuilder;
-use wf_spatial::local_3d::{audit_corridor_clips, plan_local_3d, seg_hits_aabb, Local3DConfig};
+use wf_spatial::local_3d::{
+    audit_corridor_clips, plan_local_3d, seg_hits_aabb, Local3DConfig, SMOOTH_CLEARANCE_MIN_M,
+    WALL_CENTER_PENALTY_RADIUS_M,
+};
 
 #[test]
 fn doorway_and_wall_around_pure_static_collision_zero_corridor_clips() {
@@ -150,4 +153,183 @@ fn two_band_climb_finds_mezzanine_under_high_rafter_with_clear_apex() {
     );
     let clips = audit_corridor_clips(&geom, &climb.pts, &climb.jumps);
     assert!(clips.is_empty(), "mezzanine climb walking clips: {:?}", clips);
+}
+
+#[test]
+fn narrow_doorway_remains_passable_with_tight_capsule_clearance() {
+    assert!((SMOOTH_CLEARANCE_MIN_M - 0.70).abs() < 1e-6);
+    assert!((WALL_CENTER_PENALTY_RADIUS_M - 1.10).abs() < 1e-6);
+
+    let mut b = LandscapeGeometryBuilder::new();
+    // Solid floor: x in [-2, 20], z in [-5, 5], top at y = 0.0
+    b.add_static_box([-2.0, -0.5, -5.0], [20.0, 0.0, 5.0]);
+    // Dividing wall at x in [7.5, 8.5] with a narrow 1.10 m doorway at z in [-0.55, 0.55]
+    b.add_static_box([7.5, 0.0, -5.0], [8.5, 4.0, -0.55]);
+    b.add_static_box([7.5, 0.0, 0.55], [8.5, 4.0, 5.0]);
+    b.add_static_box([7.5, 2.5, -0.55], [8.5, 4.0, 0.55]);
+    let geom = b.build();
+
+    let cfg = Local3DConfig::default();
+    assert!((cfg.capsule_radius_m - 0.36).abs() < 1e-6);
+
+    // 1. Centered approach through 1.10 m doorway (half-width 0.55 m < SMOOTH_CLEARANCE_MIN_M)
+    let path = plan_local_3d(&geom, [1.0, 0.0, 0.0], [15.0, 0.0, 0.0], &[], &[], &cfg)
+        .expect("must route through narrow 1.10 m doorway");
+    assert!(path.reached_goal, "narrow 1.10 m doorway must remain reachable, pts={:?}", path.pts);
+    let clips = audit_corridor_clips(&geom, &path.pts, &path.jumps);
+    assert!(clips.is_empty(), "narrow doorway walking clips: {:?}", clips);
+
+    // 2. Slightly off-center start/goal whose direct line passes cleanly through the 1.10 m opening
+    let off = plan_local_3d(&geom, [1.0, 0.0, -0.30], [15.0, 0.0, 0.30], &[], &[], &cfg)
+        .expect("must route diagonally through narrow 1.10 m doorway");
+    assert!(off.reached_goal, "off-center narrow doorway must remain reachable, pts={:?}", off.pts);
+    let off_clips = audit_corridor_clips(&geom, &off.pts, &off.jumps);
+    assert!(off_clips.is_empty(), "off-center narrow doorway walking clips: {:?}", off_clips);
+}
+
+fn z_at_x(pts: &[[f32; 3]], x: f32) -> Option<f32> {
+    for w in pts.windows(2) {
+        let (a, b) = (w[0], w[1]);
+        if (a[0] <= x && b[0] >= x) || (a[0] >= x && b[0] <= x) {
+            let dx = b[0] - a[0];
+            if dx.abs() < 1e-5 {
+                return Some(0.5 * (a[2] + b[2]));
+            }
+            let t = (x - a[0]) / dx;
+            return Some(a[2] + (b[2] - a[2]) * t);
+        }
+    }
+    None
+}
+
+#[test]
+fn wide_doorway_and_hallway_center_route_away_from_walls() {
+    // 1. Wide 3.6 m offset doorway (z in [2.4, 6.0], center 4.2): route must center instead of grazing jamb at z=3.0.
+    let mut b = LandscapeGeometryBuilder::new();
+    b.add_static_box([-2.0, -0.5, -4.0], [20.0, 0.0, 10.0]);
+    b.add_static_box([7.5, 0.0, -4.0], [8.5, 4.0, 2.4]);
+    b.add_static_box([7.5, 0.0, 6.0], [8.5, 4.0, 10.0]);
+    b.add_static_box([7.5, 2.6, 2.4], [8.5, 4.0, 6.0]);
+    let geom = b.build();
+
+    let cfg = Local3DConfig::default();
+    let path = plan_local_3d(&geom, [1.0, 0.0, 0.0], [15.0, 0.0, 0.0], &[], &[], &cfg)
+        .expect("must route through wide offset doorway");
+    assert!(path.reached_goal, "wide doorway must reach goal, pts={:?}", path.pts);
+    let door_z = z_at_x(&path.pts, 8.0).expect("path must cross doorway plane x=8.0");
+    assert!(
+        door_z >= 3.5 && door_z <= 4.9,
+        "route must pass near doorway center (z~4.2, >=1.1 m from jambs [2.4, 6.0]), got door_z={door_z:.2}, pts={:?}",
+        path.pts
+    );
+    let clips = audit_corridor_clips(&geom, &path.pts, &path.jumps);
+    assert!(clips.is_empty(), "wide doorway walking clips: {:?}", clips);
+
+    // 2. Wide straight hallway (z in [-3.0, 3.0]): endpoints 0.60 m from north wall must pull inward toward center.
+    let mut hb = LandscapeGeometryBuilder::new();
+    hb.add_static_box([-2.0, -0.5, -3.5], [20.0, 0.0, 3.5]);
+    hb.add_static_box([-2.0, 0.0, -3.5], [20.0, 4.0, -3.0]);
+    hb.add_static_box([-2.0, 0.0, 3.0], [20.0, 4.0, 3.5]);
+    let hgeom = hb.build();
+
+    let hpath = plan_local_3d(&hgeom, [1.0, 0.0, 2.40], [16.0, 0.0, 2.40], &[], &[], &cfg)
+        .expect("must route down wide hallway");
+    assert!(hpath.reached_goal, "wide hallway must reach goal, pts={:?}", hpath.pts);
+    let mid_z = z_at_x(&hpath.pts, 8.5).expect("hallway path must cross midpoint x=8.5");
+    assert!(
+        mid_z < 3.0 - WALL_CENTER_PENALTY_RADIUS_M,
+        "hallway route must pull > {:.2} m away from z=3.0 wall, got mid_z={mid_z:.2}, pts={:?}",
+        WALL_CENTER_PENALTY_RADIUS_M,
+        hpath.pts
+    );
+    let hclips = audit_corridor_clips(&hgeom, &hpath.pts, &hpath.jumps);
+    assert!(hclips.is_empty(), "wide hallway walking clips: {:?}", hclips);
+}
+
+#[test]
+fn wide_low_ceiling_hallway_still_centers_route_laterally() {
+    // Wide hallway (z in [-3.0, 3.0]) with a low 2.1 m ceiling: low ceiling (<= 2.25 m)
+    // must NOT mask lateral wall distance in A* centering.
+    let mut b = LandscapeGeometryBuilder::new();
+    b.add_static_box([-2.0, -0.5, -3.5], [20.0, 0.0, 3.5]);
+    b.add_static_box([-2.0, 0.0, -3.5], [20.0, 2.5, -3.0]);
+    b.add_static_box([-2.0, 0.0, 3.0], [20.0, 2.5, 3.5]);
+    b.add_static_box([-2.0, 2.1, -3.5], [20.0, 2.5, 3.5]);
+    let geom = b.build();
+
+    let cfg = Local3DConfig::default();
+    let path = plan_local_3d(&geom, [1.0, 0.0, 2.40], [16.0, 0.0, 2.40], &[], &[], &cfg)
+        .expect("must route down low-ceiling wide hallway");
+    assert!(path.reached_goal, "low-ceiling hallway must reach goal, pts={:?}", path.pts);
+    let mid_z = z_at_x(&path.pts, 8.5).expect("hallway path must cross midpoint x=8.5");
+    assert!(
+        mid_z < 3.0 - WALL_CENTER_PENALTY_RADIUS_M,
+        "low-ceiling (2.1 m) hallway must still pull > {:.2} m away from z=3.0 wall, got mid_z={mid_z:.2}, pts={:?}",
+        WALL_CENTER_PENALTY_RADIUS_M,
+        path.pts
+    );
+    let clips = audit_corridor_clips(&geom, &path.pts, &path.jumps);
+    assert!(clips.is_empty(), "low-ceiling hallway walking clips: {:?}", clips);
+}
+
+#[test]
+fn smooth_walking_runs_does_not_cut_corners_below_smooth_clearance_min() {
+    let mut b = LandscapeGeometryBuilder::new();
+    // 4.5 m wide L-shaped corridor with sharp 90-degree inner corner at (x=5.2, z=4.5).
+    // From start (1.5, 2.0), the greedy shortcut to (7.5, 5.0) passes ~0.58 m from the corner:
+    // accepted by legacy 0.54 m smoothing, rejected by SMOOTH_CLEARANCE_MIN_M (0.70 m).
+    b.add_static_box([-2.0, -0.5, -2.0], [14.0, 0.0, 14.0]);
+    b.add_static_box([-2.0, 0.0, -1.0], [12.0, 4.0, 0.0]);
+    b.add_static_box([10.0, 0.0, -1.0], [11.0, 4.0, 12.0]);
+    b.add_static_box([-2.0, 0.0, 4.5], [5.2, 4.0, 12.0]);
+    let geom = b.build();
+
+    let cfg = Local3DConfig::default();
+    let path = plan_local_3d(&geom, [1.5, 0.0, 2.0], [7.5, 0.0, 8.0], &[], &[], &cfg)
+        .expect("must route around 90-degree L-corner");
+    assert!(path.reached_goal, "L-corner route must reach goal, pts={:?}", path.pts);
+
+    for (i, w) in path.pts.windows(2).enumerate() {
+        if path.jumps[i] {
+            continue;
+        }
+        assert!(
+            geom.corridor_sweep(w[0], w[1], SMOOTH_CLEARANCE_MIN_M).is_none(),
+            "walking segment {i} ({:?} -> {:?}) cut corner below SMOOTH_CLEARANCE_MIN_M ({} m); pts={:?}",
+            w[0],
+            w[1],
+            SMOOTH_CLEARANCE_MIN_M,
+            path.pts
+        );
+    }
+    let clips = audit_corridor_clips(&geom, &path.pts, &path.jumps);
+    assert!(clips.is_empty(), "L-corner walking clips: {:?}", clips);
+}
+
+#[test]
+fn wall_grazing_start_nudges_off_wall_and_sweeps_seg_zero_clean() {
+    let mut b = LandscapeGeometryBuilder::new();
+    // Wide hallway: floor y = 0, walls at z = -3.0 and z = 3.0.
+    b.add_static_box([-2.0, -0.5, -3.5], [18.0, 0.0, 3.5]);
+    b.add_static_box([-2.0, 0.0, -3.5], [18.0, 4.0, -3.0]);
+    b.add_static_box([-2.0, 0.0, 3.0], [18.0, 4.0, 3.5]);
+    let geom = b.build();
+
+    let cfg = Local3DConfig::default();
+    // Start is 0.15 m from the z=3.0 wall (< capsule_radius_m = 0.36 m).
+    let path = plan_local_3d(&geom, [1.0, 0.0, 2.85], [14.0, 0.0, 0.0], &[], &[], &cfg)
+        .expect("must recover from wall-grazing start");
+    assert!(
+        path.reached_goal && path.pts.len() >= 2,
+        "wall-grazing start must still reach goal instead of 1-point fallback; pts={:?}",
+        path.pts
+    );
+    assert!(
+        geom.corridor_sweep(path.pts[0], path.pts[1], cfg.capsule_radius_m).is_none(),
+        "seg_idx == 0 ({:?} -> {:?}) must pass corridor_sweep",
+        path.pts[0],
+        path.pts[1]
+    );
+    let clips = audit_corridor_clips(&geom, &path.pts, &path.jumps);
+    assert!(clips.is_empty(), "wall-grazing start walking clips: {:?}", clips);
 }

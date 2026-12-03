@@ -16,7 +16,7 @@ pub mod state;
 pub mod tas_arbiter;
 pub mod tas_combat;
 
-pub use air_field::{AirField, RespawnPit};
+pub use air_field::{AirField, NavigationCorridor, RespawnPit};
 pub use hud_waypoint::{
     HudWaypointConfig, HudWaypointStabilizer, PortalPassthrough, StabilizedWaypoint,
 };
@@ -38,6 +38,32 @@ use serde::{Deserialize, Serialize};
 use wf_spatial::d3;
 use wf_spatial::physx::{DynamicObstacle, Geometry};
 
+/// Reason why [`TasPlanner`] rebuilt the active indoor `NavigationCorridor` (ADR-0021).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CorridorRebuildReason {
+    Initial,
+    TargetShifted,
+    OffPath,
+    NearPartialEnd,
+    DynBlocked,
+    PostEscape,
+    NoGeom,
+}
+
+impl CorridorRebuildReason {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Initial => "initial",
+            Self::TargetShifted => "target_shifted",
+            Self::OffPath => "off_path",
+            Self::NearPartialEnd => "near_partial_end",
+            Self::DynBlocked => "dyn_blocked",
+            Self::PostEscape => "post_escape",
+            Self::NoGeom => "no_geom",
+        }
+    }
+}
+
 /// High-level indoor navigation mode for [`TasPlanner`].
 /// `WorldTopology::Landscape` always uses `TerrainSkyRouter` + `SkyRayField` regardless of this setting.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -53,6 +79,7 @@ pub struct CommitmentState {
     pub action: TasAction,
     pub medium: LocomotionMedium,
     pub remaining_s: f32,
+    pub origin_pos: [f32; 3],
     pub goal_snapshot: [f32; 3],
     pub interact_stop: Option<[f32; 3]>,
     pub dynamics_sig: u64,
@@ -92,46 +119,60 @@ pub struct TasPlanner {
     pub local_3d_cfg: wf_spatial::local_3d::Local3DConfig,
     last_local_3d_path: Option<wf_spatial::local_3d::Local3DPath>,
     last_local_3d_target: Option<[f32; 3]>,
-    last_local_3d_at_s: f64,
     air_field: Option<AirField>,
     sky_field: Option<air_field::SkyRayField>,
     landscape_router: Option<wf_spatial::landscape::TerrainSkyRouter>,
     landscape_geom_ptr: usize,
     active_topology: wf_proto::WorldTopology,
     last_arc_probes: Vec<wf_spatial::telemetry::ArcProbe>,
-    elapsed_s: f64,
     air_field_gen: u64,
+    last_rebuild_reason: CorridorRebuildReason,
+    post_escape_rebuild: bool,
     last_build_pos: [f32; 3],
     last_goal: [f32; 3],
     last_dynamics_sig: u64,
-    last_grounded_pos: Option<[f32; 3]>,
     last_action: Option<TasAction>,
     commitment: Option<CommitmentState>,
-    finite_miss_cd: u8,
     /// Progress-based stuck escape state (seconds without >= 1.8 m progress).
     stuck_anchor: Option<[f32; 3]>,
     /// Wider anchor (`3.5 m`) so sliding sideways along a 1 m railing doesn't reset `EscapeSolver` retry memory.
     escape_anchor: Option<[f32; 3]>,
     stuck_s: f32,
+    /// Post-escape cooldown (seconds) suppressing chained `Escape Trigger` re-fires.
+    escape_cooldown_s: f32,
+}
+
+fn polyline_xz_dy(p: [f32; 3], pts: &[[f32; 3]]) -> (f32, f32) {
+    if pts.len() < 2 {
+        return pts.first().map_or((f32::MAX, f32::MAX), |&q| {
+            ((p[0] - q[0]).hypot(p[2] - q[2]), (p[1] - q[1]).abs())
+        });
+    }
+    let mut best_d3 = f32::MAX;
+    let mut best = (f32::MAX, f32::MAX);
+    for w in pts.windows(2) {
+        let (a, b) = (w[0], w[1]);
+        let ab = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
+        let len2 = ab[0] * ab[0] + ab[1] * ab[1] + ab[2] * ab[2];
+        let q = if len2 <= 1e-6 {
+            a
+        } else {
+            let ap = [p[0] - a[0], p[1] - a[1], p[2] - a[2]];
+            let t = ((ap[0] * ab[0] + ap[1] * ab[1] + ap[2] * ab[2]) / len2).clamp(0.0, 1.0);
+            [a[0] + ab[0] * t, a[1] + ab[1] * t, a[2] + ab[2] * t]
+        };
+        let d = d3(p, q);
+        if d < best_d3 {
+            best_d3 = d;
+            best = ((p[0] - q[0]).hypot(p[2] - q[2]), (p[1] - q[1]).abs());
+        }
+    }
+    best
 }
 
 fn dist_to_polyline(p: [f32; 3], pts: &[[f32; 3]]) -> f32 {
-    if pts.len() < 2 {
-        return pts.first().map_or(f32::MAX, |&q| d3(p, q));
-    }
-    pts.windows(2)
-        .map(|w| {
-            let (a, b) = (w[0], w[1]);
-            let ab = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
-            let len2 = ab[0] * ab[0] + ab[1] * ab[1] + ab[2] * ab[2];
-            if len2 <= 1e-6 {
-                return d3(p, a);
-            }
-            let ap = [p[0] - a[0], p[1] - a[1], p[2] - a[2]];
-            let t = ((ap[0] * ab[0] + ap[1] * ab[1] + ap[2] * ab[2]) / len2).clamp(0.0, 1.0);
-            d3(p, [a[0] + ab[0] * t, a[1] + ab[1] * t, a[2] + ab[2] * t])
-        })
-        .fold(f32::MAX, f32::min)
+    let (dxz, dy) = polyline_xz_dy(p, pts);
+    if dxz == f32::MAX { f32::MAX } else { dxz.hypot(dy) }
 }
 
 fn polyline_length(pts: &[[f32; 3]]) -> f32 {
@@ -147,26 +188,35 @@ fn polyline_hits_blocking_dynamic(
         return false;
     }
     for obs in dynamics {
-        let blocking = matches!(
-            obs.kind,
-            wf_spatial::physx::DynamicObstacleKind::PopUpBarrier
-                | wf_spatial::physx::DynamicObstacleKind::TallPillar
-        ) || (obs.kind == wf_spatial::physx::DynamicObstacleKind::DoorLeaf
-            && (obs.hi[1] - obs.lo[1]) >= 1.2);
-        if !blocking {
+        // Match `plan_local_3d::seg_hits_blocking_dynamic`: only `TallPillar` hard-blocks corridors
+        // (`PopUpBarrier` is vaulted by MPC and `DoorLeaf` opens on approach).
+        if obs.kind != wf_spatial::physx::DynamicObstacleKind::TallPillar {
             continue;
         }
-        let lo = [obs.lo[0] - radius, obs.lo[1] - 0.1, obs.lo[2] - radius];
-        let hi = [obs.hi[0] + radius, obs.hi[1] + 0.1, obs.hi[2] + radius];
+        let lo = [obs.lo[0] - radius, obs.lo[1] - 0.65, obs.lo[2] - radius];
+        let hi = [obs.hi[0] + radius, obs.hi[1] + 0.65, obs.hi[2] + radius];
         for w in pts.windows(2) {
-            let a = [w[0][0], w[0][1] + 0.9, w[0][2]];
-            let b = [w[1][0], w[1][1] + 0.9, w[1][2]];
+            let a = [w[0][0], w[0][1] + 0.95, w[0][2]];
+            let b = [w[1][0], w[1][1] + 0.95, w[1][2]];
             if crate::air_field::seg_aabb_hit(a, b, lo, hi).is_some() {
                 return true;
             }
         }
     }
     false
+}
+
+fn has_closed_door_within(dynamics: &[DynamicObstacle], pos: [f32; 3], max_dist_m: f32) -> bool {
+    let chest = [pos[0], pos[1] + 0.9, pos[2]];
+    dynamics.iter().any(|d| {
+        if !crate::mpc::is_closed_door(d) {
+            return false;
+        }
+        let cx = chest[0].clamp(d.lo[0], d.hi[0]);
+        let cy = chest[1].clamp(d.lo[1], d.hi[1]);
+        let cz = chest[2].clamp(d.lo[2], d.hi[2]);
+        d3(chest, [cx, cy, cz]) <= max_dist_m
+    })
 }
 
 fn dynamics_signature(dynamics: &[DynamicObstacle], pos: [f32; 3]) -> u64 {
@@ -186,7 +236,7 @@ fn dynamics_signature(dynamics: &[DynamicObstacle], pos: [f32; 3]) -> u64 {
         }
         let cx = 0.5 * (obs.lo[0] + obs.hi[0]);
         let cz = 0.5 * (obs.lo[2] + obs.hi[2]);
-        if (cx - qpx).hypot(cz - qpz) > 20.0 {
+        if (cx - qpx).hypot(cz - qpz) > 50.0 {
             continue;
         }
         let q = |v: [f32; 3]| -> u64 {
@@ -219,25 +269,24 @@ impl TasPlanner {
             local_3d_cfg: wf_spatial::local_3d::Local3DConfig::default(),
             last_local_3d_path: None,
             last_local_3d_target: None,
-            last_local_3d_at_s: -10.0,
             air_field: None,
             sky_field: None,
             landscape_router: None,
             landscape_geom_ptr: 0,
             active_topology: wf_proto::WorldTopology::Indoor,
             last_arc_probes: Vec::new(),
-            elapsed_s: 0.0,
             air_field_gen: 0,
+            last_rebuild_reason: CorridorRebuildReason::Initial,
+            post_escape_rebuild: false,
             last_build_pos: [f32::NAN; 3],
             last_goal: [f32::NAN; 3],
             last_dynamics_sig: 0,
-            last_grounded_pos: None,
             last_action: None,
             commitment: None,
-            finite_miss_cd: 0,
             stuck_anchor: None,
             escape_anchor: None,
             stuck_s: 0.0,
+            escape_cooldown_s: 0.0,
         }
     }
 
@@ -247,14 +296,14 @@ impl TasPlanner {
         self.sky_field = None;
         self.last_local_3d_path = None;
         self.last_local_3d_target = None;
-        self.last_local_3d_at_s = -10.0;
+        self.last_rebuild_reason = CorridorRebuildReason::Initial;
+        self.post_escape_rebuild = false;
         self.last_action = None;
         self.commitment = None;
-        self.last_grounded_pos = None;
-        self.finite_miss_cd = 0;
         self.stuck_anchor = None;
         self.escape_anchor = None;
         self.stuck_s = 0.0;
+        self.escape_cooldown_s = 0.0;
         self.escape_solver.reset();
     }
 
@@ -263,6 +312,7 @@ impl TasPlanner {
         self.stuck_anchor = None;
         self.escape_anchor = None;
         self.stuck_s = 0.0;
+        self.escape_cooldown_s = 0.0;
         self.commitment = None;
         self.escape_solver.reset();
     }
@@ -295,7 +345,7 @@ impl TasPlanner {
     ) -> TasMpcPlan {
         let dt = dt_s.clamp(0.005, 0.25);
         if let Some(stab) = self.hud_waypoint.update(raw_hud_waypoint, state.pos, dt) {
-            let mut plan = self.plan_step_dt_inner(state, stab.pos, dt, world, Some(stab));
+            let mut plan = self.plan_step_dt_inner(state, stab.pos, dt, world);
             if stab.holding_inertia {
                 if let Some(first) = plan.candidates.first_mut() {
                     if first.reject_reason.is_empty() {
@@ -332,76 +382,9 @@ impl TasPlanner {
         self.commitment.as_ref().map_or(0.0, |c| c.remaining_s.max(0.0))
     }
 
-    /// Rebuilds the local 3D `AirField` when the agent moves `> 13 m` from its build center,
-    /// drifts off finite cells, nears the active `local_goal`, dynamics change, or goal shifts.
-    pub fn ensure_air_field(
-        &mut self,
-        pos: [f32; 3],
-        goal: [f32; 3],
-        geom: Option<&Geometry>,
-        dynamics: &[DynamicObstacle],
-        pits: &[RespawnPit],
-    ) -> &AirField {
-        self.ensure_air_field_3d(pos, false, goal, geom, dynamics, pits)
-    }
-
-    fn ensure_air_field_3d(
-        &mut self,
-        pos: [f32; 3],
-        airborne_over_gap: bool,
-        goal: [f32; 3],
-        geom: Option<&Geometry>,
-        dynamics: &[DynamicObstacle],
-        pits: &[RespawnPit],
-    ) -> &AirField {
-        let dyn_sig = dynamics_signature(dynamics, pos);
-        self.finite_miss_cd = self.finite_miss_cd.saturating_sub(1);
-        let finite_miss = self.air_field.as_ref().is_some_and(|af| af.finite_cost(pos).is_none())
-            && self.finite_miss_cd == 0;
-        // Scale goal-shift rebuild tolerance with distance so a fleeing CaptureTarget 80 m away
-        // doesn't trigger 4 Hz AirField rebuild storms while keeping tight 3 m precision up close.
-        let goal_shift_tol = (d3(pos, goal) * 0.22).clamp(3.0, 18.0);
-        let need_rebuild = match &self.air_field {
-            None => true,
-            Some(af) => {
-                d3(pos, self.last_build_pos) > 13.0
-                    || d3(goal, self.last_goal) > goal_shift_tol
-                    || dyn_sig != self.last_dynamics_sig
-                    || finite_miss
-                    || (d3(pos, af.local_goal()) < 8.0
-                        && d3(af.local_goal(), goal) > 2.5
-                        && d3(pos, self.last_build_pos) > 10.0)
-            }
-        };
-        if need_rebuild {
-            let af = AirField::build(pos, goal, self.profile, geom, dynamics, pits);
-            // Monotonic cost-to-go guard ONLY while genuinely airborne over an open drop gap
-            // (prevents mid-air atrium jumps snapping down to a basement in `bdead49a`, without
-            // EVER locking grounded corner transitions onto a stale backwards AirField!).
-            let reject_regression = airborne_over_gap
-                && self.air_field.as_ref().is_some_and(|old_af| {
-                    d3(goal, self.last_goal) <= 3.0
-                        && dyn_sig == self.last_dynamics_sig
-                        && d3(pos, old_af.local_goal()) > 4.5
-                        && old_af
-                            .finite_cost(pos)
-                            .is_some_and(|old_c| af.finite_cost(pos).is_none_or(|new_c| new_c > old_c + 1.2))
-                });
-            if reject_regression {
-                self.last_build_pos = pos;
-            } else {
-                if af.finite_cost(pos).is_none() {
-                    // Avoid rebuilding every 16 ms while brushing an unvisited wall voxel.
-                    self.finite_miss_cd = 15;
-                }
-                self.air_field = Some(af);
-                self.air_field_gen += 1;
-                self.last_build_pos = pos;
-                self.last_goal = goal;
-                self.last_dynamics_sig = dyn_sig;
-            }
-        }
-        self.air_field.as_ref().unwrap()
+    /// Exact reason recorded for the most recent indoor corridor rebuild (ADR-0021).
+    pub fn last_rebuild_reason(&self) -> &'static str {
+        self.last_rebuild_reason.as_str()
     }
 
     /// Runs one full Layer 1 + Layer 2 planning step at the default 20 Hz (`0.05 s`) cadence.
@@ -414,14 +397,13 @@ impl TasPlanner {
         self.plan_step_dt(state, goal, 0.05, world)
     }
 
-    /// Runs one Layer 1 + Layer 2 planning step with explicit elapsed time `dt_s` (ADR-0016).
+    /// Runs one Layer 1 + Layer 2 planning step with explicit elapsed time `dt_s` (ADR-0016 / ADR-0021).
     ///
-    /// Holds the active **Maneuver Commitment** until `remaining_s` expires unless one of the
-    /// 4 hard interrupts triggers:
-    /// 1. **Locomotion Medium** changed (`Ground <-> Air <-> Water <-> Flight3D <-> Operator`),
-    /// 2. Local clearance `< 0.25 m` or nearby **Dynamic Obstacle** signature changed,
-    /// 3. Mission goal shifted `> 3.5 m` or `interact_stop` changed,
-    /// 4. Progress-based `stuck_escape` triggered (or closed `DoorLeaf` ahead).
+    /// Rebuilds the indoor corridor strictly on ADR-0021 events (`Initial`, `TargetShifted`,
+    /// `OffPath`, `NearPartialEnd`, `DynBlocked`, `PostEscape`) or `NoGeom` fallback, holds any
+    /// active `EscapeSolver` commitment (`0.55 s` or until `d_xz >= 1.8 m`) until completion or
+    /// interrupt, enforces a `1.5 s` post-escape cooldown, and fires `EscapeSolver` only after
+    /// sustained stall (`>= 1.0 s`, or `>= 1.5 s` within `3.5 m` of a closed `DoorLeaf`).
     pub fn plan_step_dt(
         &mut self,
         state: &AgentState,
@@ -432,7 +414,7 @@ impl TasPlanner {
         let dt = dt_s.clamp(0.005, 0.25);
         let pre_stab = self.hud_waypoint.update(Some(goal), state.pos, dt);
         let eff_goal = pre_stab.map_or(goal, |s| s.pos);
-        self.plan_step_dt_inner(state, eff_goal, dt, world, pre_stab)
+        self.plan_step_dt_inner(state, eff_goal, dt, world)
     }
 
     fn plan_step_dt_inner(
@@ -441,9 +423,7 @@ impl TasPlanner {
         goal: [f32; 3],
         dt: f32,
         world: &TasWorldRef<'_>,
-        hud_stab: Option<StabilizedWaypoint>,
     ) -> TasMpcPlan {
-        self.elapsed_s += dt as f64;
         self.last_arc_probes.clear();
         self.physics.speed_scale = self.calibrator.speed_scale;
 
@@ -554,56 +534,130 @@ impl TasPlanner {
         }
         self.sky_field = None;
 
-        let has_floor_below = TasPhysics::find_floor_below(state.pos, world.geom, 0.85, 2.2).is_some();
-        if state.grounded || has_floor_below {
-            self.last_grounded_pos = Some(state.pos);
-        }
-        let airborne_over_gap = !state.grounded && !has_floor_below;
-
-        // Pure 3D `Static World Collision` local PhysX router (`plan_local_3d`) -> polyline `AirField`.
         let dyn_sig = dynamics_signature(world.dynamics, state.pos);
+        let medium = detect_medium(state, self.profile);
+
+        // Progress-based stuck timer (horizontal XZ progress or landed vertical floor change >= 1.8 m).
+        // Evaluated before commitment so in-place vertical jumps never reset `stuck_s`.
+        // Exempt within 3.8 m of `[X]` interact targets or extraction/final goals.
+        const NEAR_GOAL_EXEMPT_M: f32 = 3.8;
+        let near_goal = d3(state.pos, goal) <= NEAR_GOAL_EXEMPT_M
+            || self
+                .mpc_cfg
+                .interact_stop
+                .is_some_and(|stop| d3(state.pos, stop) <= NEAR_GOAL_EXEMPT_M);
+        if near_goal {
+            self.stuck_anchor = Some(state.pos);
+            self.escape_anchor = Some(state.pos);
+            self.stuck_s = 0.0;
+            self.escape_solver.reset_retry_memory();
+        } else {
+            let made_progress = self.stuck_anchor.is_some_and(|anchor| {
+                let d_xz = (state.pos[0] - anchor[0]).hypot(state.pos[2] - anchor[2]);
+                let landed_new_floor = state.grounded && (state.pos[1] - anchor[1]).abs() >= 1.8;
+                d_xz >= 1.8 || landed_new_floor
+            });
+            let cleared_obstacle = self.escape_anchor.is_some_and(|anchor| {
+                let d_xz = (state.pos[0] - anchor[0]).hypot(state.pos[2] - anchor[2]);
+                let landed_new_floor = state.grounded && (state.pos[1] - anchor[1]).abs() >= 1.8;
+                d_xz >= 3.5 || landed_new_floor
+            });
+            if self.stuck_anchor.is_none() || made_progress {
+                self.stuck_anchor = Some(state.pos);
+                self.stuck_s = 0.0;
+            } else {
+                self.stuck_s += dt;
+            }
+            if self.escape_anchor.is_none() || cleared_obstacle {
+                self.escape_anchor = Some(state.pos);
+                self.escape_solver.reset_retry_memory();
+            }
+        }
+
+        // Honor an active escape commitment (`0.55 s` or until `d_xz >= 1.8 m`) BEFORE corridor
+        // rebuilds so `PostEscape` replanning runs immediately on the tick escape completes, and
+        // arm the `1.5 s` post-escape cooldown when it finishes.
+        const ESCAPE_COMMITMENT_S: f32 = 0.55;
+        const POST_ESCAPE_COOLDOWN_S: f32 = 1.5;
+        if let Some(mut c) = self.commitment.take() {
+            c.remaining_s -= dt;
+            let goal_interrupt_tol = (d3(state.pos, goal) * 0.22).clamp(3.5, 18.0);
+            let escaped_dist = (state.grounded || c.remaining_s <= 0.15)
+                && (state.pos[0] - c.origin_pos[0]).hypot(state.pos[2] - c.origin_pos[2]) >= 1.8;
+            let interrupted = !c.is_escape
+                || escaped_dist
+                || c.medium != medium
+                || c.dynamics_sig != dyn_sig
+                || d3(goal, c.goal_snapshot) > goal_interrupt_tol
+                || c.interact_stop != self.mpc_cfg.interact_stop;
+            if !interrupted && c.remaining_s > 0.0 {
+                let mut held = c.plan_cache.clone();
+                held.compute_us = 0;
+                held.eval_branches = 0;
+                held.min_clearance = local_clr;
+                self.commitment = Some(c);
+                return held;
+            }
+            if c.is_escape {
+                self.escape_cooldown_s = POST_ESCAPE_COOLDOWN_S;
+            }
+        } else if self.escape_cooldown_s > 0.0 {
+            self.escape_cooldown_s = (self.escape_cooldown_s - dt).max(0.0);
+        }
+
+        // Pure 3D `Static World Collision` local PhysX router (`plan_local_3d`) -> polyline `NavigationCorridor`.
+        // Rebuilds strictly on ADR-0021 events (`Initial`, `TargetShifted`, `OffPath`,
+        // `NearPartialEnd`, `DynBlocked`, `PostEscape`) or `NoGeom` fallback.
         let local_target = goal;
         let locked_goal = if let Some(g) = world.geom {
-            let goal_shift_tol = (d3(state.pos, local_target) * 0.18).clamp(3.0, 14.0);
+            let goal_shift_tol = (d3(state.pos, local_target) * 0.25).clamp(4.5, 18.0);
             let target_shifted = self
                 .last_local_3d_target
                 .is_none_or(|prev| d3(prev, local_target) > goal_shift_tol);
-            let off_path_tol = if state.grounded { 4.2 } else { 6.5 };
-            let off_path = self
-                .last_local_3d_path
-                .as_ref()
-                .is_none_or(|p| dist_to_polyline(state.pos, &p.pts) > off_path_tol);
-            let near_end = self.last_local_3d_path.as_ref().is_some_and(|p| {
-                p.pts.last().is_some_and(|&end| {
-                    d3(state.pos, end) < 8.0
-                        && d3(end, local_target) > 3.0
-                        && (state.mode == MoveMode::Flight3D
-                            || d3(state.pos, self.last_build_pos) > 4.0)
-                })
-            });
-            let moved_far = d3(state.pos, self.last_build_pos) > 24.0;
-            let old_hits_dyn = self.last_local_3d_path.as_ref().is_some_and(|p| {
+            let off_path_xz_tol = if state.grounded { 6.5 } else { 10.5 };
+            const OFF_PATH_Y_TOL: f32 = 9.0;
+            let is_off_path = |pts: &[[f32; 3]]| {
+                let (dxz, dy) = polyline_xz_dy(state.pos, pts);
+                dxz > off_path_xz_tol || dy > OFF_PATH_Y_TOL
+            };
+            let off_path = self.last_local_3d_path.as_ref().map_or_else(
+                || self.air_field.as_ref().is_none_or(|af| is_off_path(af.pts())),
+                |p| is_off_path(&p.pts),
+            );
+            let near_partial_end = self.last_local_3d_path.as_ref().is_some_and(|p| {
                 p.partial
-                    || polyline_hits_blocking_dynamic(
-                        &p.pts,
-                        world.dynamics,
-                        self.local_3d_cfg.capsule_radius_m,
-                    )
+                    && p.pts.last().is_some_and(|&end| {
+                        d3(state.pos, end) < 10.0
+                            && d3(end, local_target) > 3.0
+                            && (d3(self.last_build_pos, end) >= 10.0
+                                || d3(state.pos, self.last_build_pos) > 4.0)
+                    })
             });
-            let dyn_changed = dyn_sig != self.last_dynamics_sig
-                && old_hits_dyn
-                && (self.elapsed_s - self.last_local_3d_at_s) >= 0.50;
-            let stale = (self.last_local_3d_path.as_ref().is_some_and(|p| p.partial)
-                && (self.elapsed_s - self.last_local_3d_at_s) >= 2.5)
-                || (self.stuck_s >= 1.5 && (self.elapsed_s - self.last_local_3d_at_s) >= 1.2);
-            if self.air_field.is_none()
-                || target_shifted
-                || off_path
-                || near_end
-                || moved_far
-                || dyn_changed
-                || stale
-            {
+            let old_hits_dyn = self.last_local_3d_path.as_ref().is_some_and(|p| {
+                polyline_hits_blocking_dynamic(
+                    &p.pts,
+                    world.dynamics,
+                    self.local_3d_cfg.capsule_radius_m,
+                )
+            });
+            let dyn_blocked = old_hits_dyn && dyn_sig != self.last_dynamics_sig;
+            let rebuild_reason = if self.post_escape_rebuild {
+                Some(CorridorRebuildReason::PostEscape)
+            } else if self.air_field.is_none() || self.last_local_3d_path.is_none() {
+                Some(CorridorRebuildReason::Initial)
+            } else if target_shifted {
+                Some(CorridorRebuildReason::TargetShifted)
+            } else if off_path {
+                Some(CorridorRebuildReason::OffPath)
+            } else if near_partial_end {
+                Some(CorridorRebuildReason::NearPartialEnd)
+            } else if dyn_blocked {
+                Some(CorridorRebuildReason::DynBlocked)
+            } else {
+                None
+            };
+            if let Some(reason) = rebuild_reason {
+                let post_escape = reason == CorridorRebuildReason::PostEscape;
                 let pit_aabbs: Vec<([f32; 3], [f32; 3])> =
                     world.pits.iter().map(|p| (p.lo, p.hi)).collect();
                 // Match `max_parkour_up_m` to the active locomotion family's real physical reach:
@@ -666,13 +720,14 @@ impl TasPlanner {
                     }
                 }
                 // Anti-detour & anti-reversal stability guard: when we already have an unobstructed
-                // route within 3.0 m for the same target and are not stuck, never overwrite it with
-                // a `partial` path, a >=1.45x+12 m backwards detour, OR a 180-deg symmetric-corridor
-                // flip-flop (`dot < -0.26`) caused by A* grid phase shift!
-                let keep_prev_short_route = !target_shifted
+                // route within 3.0 m for the same target and are not post-escape/stuck, never
+                // overwrite it with a `partial` path, a >=1.45x+12 m backwards detour, OR a 180-deg
+                // symmetric-corridor flip-flop (`dot < -0.26`).
+                let keep_prev_short_route = !post_escape
+                    && !target_shifted
                     && !off_path
                     && !old_hits_dyn
-                    && self.stuck_s < 1.2
+                    && self.stuck_s < 1.0
                     && self.air_field.is_some()
                     && self.last_local_3d_path.as_ref().is_some_and(|old| {
                         old.pts.len() >= 2
@@ -686,19 +741,17 @@ impl TasPlanner {
                                         * self.profile.air_speed_m_s().max(12.0);
                                     let detour = !old.partial
                                         && polyline_length(&new_p.pts) > old_rem * 1.45 + 12.0;
-                                    // Reject 180-deg heading reversal on an actively-followed route
-                                    // (even if `old.partial` due to a >88m room) unless near its end.
                                     let reversal = old_rem > 6.0
                                         && new_p.pts.len() >= 2
                                         && {
-                                            let od = old_af.descent_dir(state.pos);
+                                            let od = old_af.descent_dir_los(state.pos, world.geom);
                                             let ol = od[0].hypot(od[2]);
-                                            let new_af = AirField::from_local_3d(
+                                            let new_af = NavigationCorridor::from_local_3d(
                                                 new_p,
                                                 local_target,
                                                 self.profile,
                                             );
-                                            let nd = new_af.descent_dir(state.pos);
+                                            let nd = new_af.descent_dir_los(state.pos, world.geom);
                                             let nl = nd[0].hypot(nd[2]);
                                             ol > 0.25
                                                 && nl > 0.25
@@ -710,7 +763,7 @@ impl TasPlanner {
                             }
                     });
                 if keep_prev_short_route {
-                    self.last_local_3d_at_s = self.elapsed_s;
+                    self.last_build_pos = state.pos;
                     self.last_dynamics_sig = dyn_sig;
                 } else {
                     let af = match &path {
@@ -727,18 +780,19 @@ impl TasPlanner {
                                 // triggers Operator vertical VoidSling straight up the shaft.
                                 let mut pts = p.pts.clone();
                                 pts.push(local_target);
-                                AirField::from_pts(pts, local_target, self.profile, p.compute_us)
+                                NavigationCorridor::from_pts(pts, local_target, self.profile, p.compute_us)
                             } else {
-                                AirField::from_local_3d(p, local_target, self.profile)
+                                NavigationCorridor::from_local_3d(p, local_target, self.profile)
                             }
                         }
-                        _ => AirField::from_pts(vec![state.pos, local_target], local_target, self.profile, 0),
+                        _ => NavigationCorridor::from_pts(vec![state.pos, local_target], local_target, self.profile, 0),
                     };
                     self.last_local_3d_path = path;
                     self.last_local_3d_target = Some(local_target);
-                    self.last_local_3d_at_s = self.elapsed_s;
                     self.air_field = Some(af);
                     self.air_field_gen += 1;
+                    self.last_rebuild_reason = reason;
+                    self.post_escape_rebuild = false;
                     self.last_build_pos = state.pos;
                     self.last_goal = local_target;
                     self.last_dynamics_sig = dyn_sig;
@@ -748,170 +802,49 @@ impl TasPlanner {
         } else {
             self.last_local_3d_path = None;
             self.last_local_3d_target = None;
-            let _ = self.ensure_air_field_3d(
-                state.pos,
-                airborne_over_gap,
-                local_target,
-                None,
-                world.dynamics,
-                world.pits,
-            );
+            let goal_shift_tol = (d3(state.pos, local_target) * 0.22).clamp(3.0, 18.0);
+            let need_rebuild = self.air_field.is_none()
+                || self.post_escape_rebuild
+                || d3(local_target, self.last_goal) > goal_shift_tol;
+            if need_rebuild {
+                let af = NavigationCorridor::from_pts(vec![state.pos, local_target], local_target, self.profile, 0);
+                self.air_field = Some(af);
+                self.air_field_gen += 1;
+                self.last_rebuild_reason = CorridorRebuildReason::NoGeom;
+                self.post_escape_rebuild = false;
+                self.last_build_pos = state.pos;
+                self.last_goal = local_target;
+                self.last_dynamics_sig = dyn_sig;
+            }
             local_target
         };
         let af = self.air_field.as_ref().unwrap();
-        let medium = detect_medium(state, self.profile);
 
-        // Live progress-based multi-stage stuck escape (time-based so 20 Hz and 60 Hz behave identically).
-        // Use horizontal XZ progress (or a landed vertical floor change) so an in-place vertical
-        // BulletJump that falls back to the same (x, z) spot NEVER resets `stuck_s` to stage 0!
-        let near_goal = d3(state.pos, goal) <= 1.35;
-        if near_goal {
-            self.stuck_anchor = Some(state.pos);
-            self.escape_anchor = Some(state.pos);
-            self.stuck_s = 0.0;
-            self.escape_solver.reset_retry_memory();
+        // Single flat late `EscapeSolver` (ADR-0021): fires only after `stuck_s >= 1.0 s`
+        // (`1.5 s` while a closed `DoorLeaf` sits within `3.5 m`) and `escape_cooldown_s <= 0.0`,
+        // preserves `failed_picks` rotation, and forces a `PostEscape` corridor rebuild on completion.
+        const ESCAPE_STUCK_THRESHOLD_S: f32 = 1.0;
+        const DOOR_WAIT_STUCK_THRESHOLD_S: f32 = 1.5;
+        let escape_stuck_threshold_s = if has_closed_door_within(world.dynamics, state.pos, 3.5) {
+            DOOR_WAIT_STUCK_THRESHOLD_S
         } else {
-            let made_progress = self.stuck_anchor.is_some_and(|anchor| {
-                let d_xz = (state.pos[0] - anchor[0]).hypot(state.pos[2] - anchor[2]);
-                let landed_new_floor = state.grounded && (state.pos[1] - anchor[1]).abs() >= 1.8;
-                d_xz >= 1.8 || landed_new_floor
-            });
-            let cleared_obstacle = self.escape_anchor.is_some_and(|anchor| {
-                let d_xz = (state.pos[0] - anchor[0]).hypot(state.pos[2] - anchor[2]);
-                let landed_new_floor = state.grounded && (state.pos[1] - anchor[1]).abs() >= 1.8;
-                d_xz >= 3.5 || landed_new_floor
-            });
-            if self.stuck_anchor.is_none() || made_progress {
-                self.stuck_anchor = Some(state.pos);
-                self.stuck_s = 0.0;
-            } else {
-                self.stuck_s += dt;
-            }
-            if self.escape_anchor.is_none() || cleared_obstacle {
-                self.escape_anchor = Some(state.pos);
-                self.escape_solver.reset_retry_memory();
-            }
-            // Only escalate from HUD Euclidean stall when physically immobile (never when moving
-            // around a U-turn/alcove corner along a valid 3D Local3DPath or holding an escape!).
-            if hud_stab.is_some_and(|s| s.stalled)
-                && !made_progress
-                && state.speed_3d() < 2.5
-                && self.commitment.is_none()
-            {
-                self.stuck_s = self.stuck_s.max(0.65);
-            }
-        }
-
-        // Honor an active escape commitment (`0.36 s`) BEFORE `door_wait` and `stuck_escape` so
-        // neither a nearby `DoorLeaf` nor a stalled HUD waypoint can kill an active escape on the
-        // very next 50 ms tick (prevents 23 s `door_wait` <-> `EscapeSolver` loops!).
-        if let Some(mut c) = self.commitment.take() {
-            c.remaining_s -= dt;
-            let goal_interrupt_tol = (d3(state.pos, goal) * 0.22).clamp(3.5, 18.0);
-            let interrupted = !c.is_escape
-                || c.medium != medium
-                || c.dynamics_sig != dyn_sig
-                || d3(goal, c.goal_snapshot) > goal_interrupt_tol
-                || c.interact_stop != self.mpc_cfg.interact_stop;
-            if !interrupted && c.remaining_s > 0.0 {
-                let mut held = c.plan_cache.clone();
-                held.compute_us = 0;
-                held.eval_branches = 0;
-                held.min_clearance = local_clr;
-                self.commitment = Some(c);
-                return held;
-            }
-        }
-
-        // DoorLeaf ground-approach guard (strictly bounded to `< 0.25 s`, slow approach `< 8 m/s`,
-        // and first attempt only so open leaves tucked in doorframes never brake high-speed runs
-        // and closed leaves never stall for 10+ s across a run).
-        if self.stuck_s < 0.25
-            && self.escape_solver.failed_attempts() == 0
-            && state.grounded
-            && state.speed_3d() < 8.0
-            && !matches!(state.mode, MoveMode::Flight3D | MoveMode::OperatorSling)
-        {
-            let desc = af.descent_dir(state.pos);
-            let fwd_len = desc[0].hypot(desc[2]);
-            if fwd_len > 1e-3 {
-                let fx = desc[0] / fwd_len;
-                let fz = desc[2] / fwd_len;
-                let ray_a = [state.pos[0], state.pos[1] + 0.90, state.pos[2]];
-                let ray_b = [state.pos[0] + fx * 2.1, state.pos[1] + 0.90, state.pos[2] + fz * 2.1];
-                let door_ahead = world.dynamics.iter().find(|d| {
-                    if d.kind != wf_spatial::physx::DynamicObstacleKind::DoorLeaf
-                        || (d.hi[1] - d.lo[1]) < 1.2
-                    {
-                        return false;
-                    }
-                    let lo = [d.lo[0] - 0.15, d.lo[1] - 0.15, d.lo[2] - 0.15];
-                    let hi = [d.hi[0] + 0.15, d.hi[1] + 0.15, d.hi[2] + 0.15];
-                    air_field::seg_aabb_hit(ray_a, ray_b, lo, hi).is_some()
-                });
-                if door_ahead.is_some() {
-                    // Sprint straight along the centered corridor direction `[fx, fz]` rather than
-                    // toward one sliding `DoorLeaf`'s center (which pins the player on the doorjamb).
-                    let dir = [fx, fz];
-                    let act = TasAction::Sprint { dir };
-                    let end_pt = [state.pos[0] + dir[0] * 1.5, state.pos[1], state.pos[2] + dir[1] * 1.5];
-                    self.last_action = Some(act);
-                    self.commitment = None;
-                    return TasMpcPlan {
-                        action: act,
-                        trajectory: vec![state.pos, end_pt],
-                        compute_us: 10,
-                        eval_branches: 0,
-                        min_clearance: local_clr,
-                        mode: MoveMode::ParkourGround,
-                        best_cost: af.cost_to_go(state.pos),
-                        candidates: vec![wf_spatial::telemetry::ManeuverCandidate {
-                            name: "Sprint".into(),
-                            feasible: true,
-                            reject_reason: "door_wait".into(),
-                            progress_rate: 0.0,
-                            chosen: true,
-                        }],
-                    };
-                }
-            }
-        }
-
-        // Treat the player as perched on a ledge/railing/door-lintel when standing on it OR
-        // wedged motionless (`speed_3d < 2.5 && |vy| < 0.5` where Warframe reports `grounded=false`),
-        // never mid-flight at the apex of a normal vertical BulletJump!
-        let perched_above_floor = (state.grounded
-            || (state.speed_3d() < 2.5 && state.vel[1].abs() < 0.5))
-            && state.vel[1].abs() < 1.0
-            && self.stuck_s >= 0.28
-            && TasPhysics::is_perched_above_floor(state.pos, world.geom, 1.8, 6.0);
-        let stuck_threshold_s = if self.mpc_cfg.interact_stop.is_some() {
-            0.50
-        } else if perched_above_floor && (af.local_goal()[1] - state.pos[1]) <= 1.5 {
-            0.30
-        } else {
-            0.60
+            ESCAPE_STUCK_THRESHOLD_S
         };
-        // Never fire `EscapeSolver` mid-flight during an active climb/jump apex (`!grounded`) or
-        // while Operator is actively charging a VoidSling (`< 1.0 s`); wait until landing,
-        // perched lintel wedge, or sustained mid-air trim wedge (`>= 0.70 s` at `< 2.0 m/s`, or `>= 1.6 s`).
-        let can_fire_escape = (state.mode != MoveMode::OperatorSling || self.stuck_s >= 1.0)
-            && (state.grounded
-                || perched_above_floor
-                || (self.stuck_s >= 0.70 && state.speed_3d() < 2.0)
-                || self.stuck_s >= 1.6);
-        if self.stuck_s >= stuck_threshold_s && can_fire_escape {
+        let can_fire_escape = state.grounded || state.speed_3d() < 2.0 || self.stuck_s >= 1.6;
+        if self.escape_cooldown_s <= 1e-4
+            && self.stuck_s + 1e-4 >= escape_stuck_threshold_s
+            && can_fire_escape
+        {
             self.commitment = None;
-            let desc = af.descent_dir(state.pos);
+            let desc = af.descent_dir_los(state.pos, world.geom);
             let base_yaw = desc[0].atan2(desc[2]);
-            let interact_flat = self.mpc_cfg.interact_stop.is_some_and(|stop| (stop[1] - state.pos[1]) <= 2.0);
-            let elapsed_stuck_s = (self.stuck_s - stuck_threshold_s).max(0.0);
-            let stage_s = if interact_flat { 0.25 } else { 0.30 };
-            let stage = ((elapsed_stuck_s / stage_s) as u32) % 5;
 
-            if state.mode == MoveMode::OperatorSling && stage == 0 && elapsed_stuck_s < 0.06 && state.transference_cd_s <= 0.0 {
+            if state.mode == MoveMode::OperatorSling && state.transference_cd_s <= 0.0 {
                 let act = TasAction::TransferenceToggle;
                 self.last_action = Some(act);
+                self.stuck_s = 0.0;
+                self.escape_cooldown_s = POST_ESCAPE_COOLDOWN_S;
+                self.post_escape_rebuild = true;
                 return TasMpcPlan {
                     action: act,
                     trajectory: vec![state.pos, state.pos],
@@ -930,136 +863,51 @@ impl TasPlanner {
                 };
             }
 
-            // Precision walk-in near `[X]` Capture target / console (`<= 6.5 m` same-floor):
-            // never launch high parkour impulses right on top of an interact target.
-            if interact_flat {
-                let stop = self.mpc_cfg.interact_stop.unwrap();
-                let eye_clear = d3(state.pos, stop) <= 6.5 && world.geom.map_or(true, |g| {
-                    g.raycast(
-                        [state.pos[0], state.pos[1] + 1.15, state.pos[2]],
-                        [stop[0], stop[1] + 1.15, stop[2]],
-                    )
-                    .is_none()
-                });
-                let knee_blocked = world.geom.is_some_and(|g| {
-                    g.raycast(
-                        [state.pos[0], state.pos[1] + 0.45, state.pos[2]],
-                        [stop[0], stop[1] + 0.45, stop[2]],
-                    )
-                    .is_some()
-                });
-                let need_curb_hop = stop[1] > state.pos[1] + 0.95 || knee_blocked;
-                let direct_clear = eye_clear;
-                if direct_clear {
-                    let direct_yaw = (stop[0] - state.pos[0]).atan2(stop[2] - state.pos[2]);
-                    let off = match stage {
-                        0 => 0.0,
-                        1 => 0.60,
-                        2 => -0.60,
-                        3 => 1.30,
-                        _ => -1.30,
-                    };
-                    let y = direct_yaw + off;
-                    let d = [y.sin(), y.cos()];
-                    let hop_clear = need_curb_hop
-                        && stage == 0
-                        && world.geom.map_or(true, |g| {
-                            let cap = wf_spatial::physx::Capsule { radius: 0.35, height: 1.25 };
-                            g.capsule_sweep(
-                                [state.pos[0], state.pos[1] + 0.40, state.pos[2]],
-                                [state.pos[0] + d[0] * 1.4, state.pos[1] + 1.15, state.pos[2] + d[1] * 1.4],
-                                cap,
-                            )
-                            .is_none()
-                        });
-                    let act = if hop_clear {
-                        TasAction::DoubleJump { dir: d }
-                    } else {
-                        TasAction::Sprint { dir: d }
-                    };
-                    let end_pt = [state.pos[0] + d[0] * 1.8, state.pos[1], state.pos[2] + d[1] * 1.8];
-                    self.last_action = Some(act);
-                    return TasMpcPlan {
-                        action: act,
-                        trajectory: vec![state.pos, end_pt],
-                        compute_us: 10,
-                        eval_branches: 1,
-                        min_clearance: local_clr,
-                        mode: state.mode,
-                        best_cost: af.cost_to_go(state.pos),
-                        candidates: vec![wf_spatial::telemetry::ManeuverCandidate {
-                            name: act.short_name().to_owned(),
-                            feasible: true,
-                            reject_reason: "interact_approach".to_owned(),
-                            progress_rate: 0.0,
-                            chosen: true,
-                        }],
-                    };
-                }
-            }
-
             // Capsule-swept 3D PhysX `EscapeSolver`:
             // Evaluates 16 azimuths x 4 maneuvers against `Static World Collision` (`>= 0.35 m`
             // clearance) + self-contained `validate_landing_zone` (`RespawnPit` / floorless guard),
-            // scored against the verified 3D `AirField` polyline rather than Euclidean straight-line.
-            // After 3 failed attempts at the same `stuck_anchor` (e.g. wedged behind a low prop),
-            // bypass ground-roll cycling and let the vertical-vault fallback jump over it.
+            // rotating away from repeated `failed_picks` at the same `escape_anchor`.
             self.escape_solver.allow_operator = self.mpc_cfg.allow_operator;
-            if self.escape_solver.failed_attempts() < 3 {
-                if let Some(sol) = self.escape_solver.solve_with_field(
-                    state,
-                    desc,
-                    locked_goal,
-                    Some(af),
-                    self.profile,
-                    &self.physics,
-                    world,
-                ) {
-                    self.last_arc_probes = sol.arc_probes;
-                    self.last_action = Some(sol.action);
-                    // Remember this pick so if we are still stuck at the same `stuck_anchor` on the
-                    // next cycle, `EscapeSolver` rotates to a different maneuver/azimuth instead of
-                    // repeating a blocked jump indefinitely.
-                    self.escape_solver.record_failed_escape(sol.azimuth_idx, sol.maneuver);
-                    // Reset `stuck_s` partially and commit the escape maneuver for 0.36 s so the very
-                    // next 20 Hz tick cannot yank the agent back into the obstacle. Keep a valid
-                    // `AirField` unless the route was partial or off-path to prevent rebuild storms.
-                    self.stuck_s = (stuck_threshold_s - 0.42).max(0.0);
-                    let best_cost = af.cost_to_go(sol.landing_pos);
-                    let keep_route = self.last_local_3d_path.as_ref().is_some_and(|p| {
-                        !p.partial && dist_to_polyline(state.pos, &p.pts) <= 4.0
-                    });
-                    if !keep_route {
-                        self.air_field = None;
-                    }
-                    let escape_plan = TasMpcPlan {
-                        action: sol.action,
-                        trajectory: sol.trajectory,
-                        compute_us: 120,
-                        eval_branches: sol.evaluated_count,
-                        min_clearance: sol.min_clearance,
-                        mode: state.mode,
-                        best_cost,
-                        candidates: sol.candidates,
-                    };
-                    self.commitment = Some(CommitmentState {
-                        action: sol.action,
-                        medium,
-                        remaining_s: 0.36,
-                        goal_snapshot: goal,
-                        interact_stop: self.mpc_cfg.interact_stop,
-                        dynamics_sig: dyn_sig,
-                        is_escape: true,
-                        plan_cache: escape_plan.clone(),
-                    });
-                    return escape_plan;
-                }
+            if let Some(sol) = self.escape_solver.solve_with_field(
+                state,
+                desc,
+                locked_goal,
+                Some(af),
+                self.profile,
+                &self.physics,
+                world,
+            ) {
+                self.last_arc_probes = sol.arc_probes;
+                self.last_action = Some(sol.action);
+                self.escape_solver.record_failed_escape(sol.azimuth_idx, sol.maneuver);
+                self.stuck_s = 0.0;
+                self.post_escape_rebuild = true;
+                let best_cost = af.cost_to_go(sol.landing_pos);
+                let escape_plan = TasMpcPlan {
+                    action: sol.action,
+                    trajectory: sol.trajectory,
+                    compute_us: 120,
+                    eval_branches: sol.evaluated_count,
+                    min_clearance: sol.min_clearance,
+                    mode: state.mode,
+                    best_cost,
+                    candidates: sol.candidates,
+                };
+                self.commitment = Some(CommitmentState {
+                    action: sol.action,
+                    medium,
+                    remaining_s: ESCAPE_COMMITMENT_S,
+                    origin_pos: state.pos,
+                    goal_snapshot: goal,
+                    interact_stop: self.mpc_cfg.interact_stop,
+                    dynamics_sig: dyn_sig,
+                    is_escape: true,
+                    plan_cache: escape_plan.clone(),
+                });
+                return escape_plan;
             }
 
-            // Safe fallback when all 64 capsule sweeps are boxed in (never blind vertical BJ!).
-            // First: if airborne (e.g. top of a wind-tunnel shaft) with a clear chest raycast
-            // straight toward `goal`, push/roll forward onto the upper ledge rather than letting
-            // `clearance_gradient_xz` push us backwards into the open shaft center!
+            // Flat boxed-in fallback when all 64 capsule sweeps + crouch + pit escapes fail.
             let to_goal = [goal[0] - state.pos[0], goal[2] - state.pos[2]];
             let to_goal_len = to_goal[0].hypot(to_goal[1]);
             let airborne_goal_clear = !state.grounded
@@ -1083,57 +931,13 @@ impl TasPlanner {
                 .filter(|g| g[0].hypot(g[1]) > 0.15)
             {
                 let gl = grad[0].hypot(grad[1]);
-                let gyaw = (grad[0] / gl).atan2(grad[1] / gl);
-                let off = match stage {
-                    0 => 0.0,
-                    1 => 0.55,
-                    2 => -0.55,
-                    3 => std::f32::consts::FRAC_PI_2,
-                    _ => -std::f32::consts::FRAC_PI_2,
-                };
-                let y = gyaw + off;
-                [y.sin(), y.cos()]
+                [grad[0] / gl, grad[1] / gl]
             } else {
-                let off = match stage {
-                    0 => std::f32::consts::PI,
-                    1 => std::f32::consts::FRAC_PI_2,
-                    2 => -std::f32::consts::FRAC_PI_2,
-                    3 => std::f32::consts::PI - 0.55,
-                    _ => -(std::f32::consts::PI - 0.55),
-                };
-                let y = base_yaw + off;
+                let y = base_yaw + std::f32::consts::PI;
                 [y.sin(), y.cos()]
             };
             let act = if airborne_goal_clear && state.air_roll_ok {
                 TasAction::AirRoll { yaw: dir_xz[0].atan2(dir_xz[1]) }
-            } else if self.stuck_s >= 1.20 || self.escape_solver.failed_attempts() >= 3 {
-                // Prolonged wedged fallback (e.g. trapped behind a low curb/statue where Sprint
-                // or GroundRoll alone cannot escape): vault upward with DoubleJump / steep BJ.
-                let dyaw = dir_xz[0].atan2(dir_xz[1]);
-                let ceil_clear_high = world.geom.map_or(true, |g| {
-                    g.raycast(
-                        [state.pos[0], state.pos[1] + 0.8, state.pos[2]],
-                        [state.pos[0], state.pos[1] + 3.2, state.pos[2]],
-                    )
-                    .is_none()
-                });
-                let ceil_clear_low = ceil_clear_high
-                    || world.geom.map_or(true, |g| {
-                        g.raycast(
-                            [state.pos[0], state.pos[1] + 0.8, state.pos[2]],
-                            [state.pos[0], state.pos[1] + 2.3, state.pos[2]],
-                        )
-                        .is_none()
-                    });
-                match stage {
-                    0 | 2 if state.grounded && ceil_clear_high => TasAction::BulletJump { yaw: dyaw, pitch: 0.88 },
-                    0 | 2 if state.grounded && ceil_clear_low => TasAction::BulletJump { yaw: dyaw, pitch: 0.42 },
-                    0 | 2 if state.grounded && !ceil_clear_low => TasAction::Slide { dir: dir_xz },
-                    1 | 3 if ceil_clear_low => TasAction::DoubleJump { dir: dir_xz },
-                    1 | 3 if state.grounded && !ceil_clear_low => TasAction::Slide { dir: dir_xz },
-                    4 if state.grounded => TasAction::GroundRoll { dir: dir_xz },
-                    _ => TasAction::Sprint { dir: dir_xz },
-                }
             } else {
                 TasAction::Sprint { dir: dir_xz }
             };
@@ -1145,7 +949,9 @@ impl TasPlanner {
                 hit_pos: None,
             });
             self.last_action = Some(act);
-            return TasMpcPlan {
+            self.stuck_s = 0.0;
+            self.post_escape_rebuild = true;
+            let fallback_plan = TasMpcPlan {
                 action: act,
                 trajectory: vec![state.pos, end_pt],
                 compute_us: 15,
@@ -1161,6 +967,18 @@ impl TasPlanner {
                     chosen: true,
                 }],
             };
+            self.commitment = Some(CommitmentState {
+                action: act,
+                medium,
+                remaining_s: ESCAPE_COMMITMENT_S,
+                origin_pos: state.pos,
+                goal_snapshot: goal,
+                interact_stop: self.mpc_cfg.interact_stop,
+                dynamics_sig: dyn_sig,
+                is_escape: true,
+                plan_cache: fallback_plan.clone(),
+            });
+            return fallback_plan;
         }
 
         let plan = plan_mpc(state, self.profile, &self.physics, af, world, self.last_action, &self.mpc_cfg);
@@ -1197,7 +1015,7 @@ mod tests {
     }
 
     #[test]
-    fn door_leaf_ahead_suppresses_lintel_bullet_jump() {
+    fn closed_door_leaf_does_not_emit_legacy_door_wait_intercept() {
         let mut planner = TasPlanner::new(MovementProfile::OperatorParkour, TasPhysics::default());
         let door = DynamicObstacle {
             lo: [1.8, 0.0, -1.5],
@@ -1209,19 +1027,15 @@ mod tests {
         let dynamics = [door];
         let world = TasWorldRef { geom: None, dynamics: &dynamics, pits: &[] };
         let st = AgentState::new_grounded([0.0, 0.0, 0.0]);
-        let plan = planner.plan_step(&st, [20.0, 0.0, 0.0], &world);
-        assert!(matches!(plan.action, TasAction::Sprint { .. }), "expected grounded Sprint at closed DoorLeaf, got {:?}", plan.action);
-        assert_eq!(plan.candidates.first().map(|c| c.reject_reason.as_str()), Some("door_wait"));
-        // After 45 stationary ticks, DoorLeaf guard MUST yield to stuck_escape (never infinite stall).
-        let mut last_plan = plan;
-        for _ in 0..46 {
-            last_plan = planner.plan_step(&st, [20.0, 0.0, 0.0], &world);
+        for _ in 0..15 {
+            let plan = planner.plan_step(&st, [20.0, 0.0, 0.0], &world);
+            assert_ne!(
+                plan.candidates.first().map(|c| c.reject_reason.as_str()),
+                Some("door_wait"),
+                "legacy door_wait intercept must be removed"
+            );
+            assert_eq!(planner.commitment_remaining_s(), 0.0, "EscapeSolver must not fire before 1.0 s");
         }
-        assert_ne!(
-            last_plan.candidates.first().map(|c| c.reject_reason.as_str()),
-            Some("door_wait"),
-            "DoorLeaf guard must yield to stuck_escape after timeout"
-        );
     }
 
     #[test]
@@ -1374,7 +1188,7 @@ mod tests {
         let mut planner = TasPlanner::new(MovementProfile::UniversalParkour, TasPhysics::default());
         let st = AgentState::new_grounded([0.0, 0.0, 0.0]);
         let mut escape_plan = None;
-        for _ in 0..18 {
+        for _ in 0..25 {
             let p = planner.plan_step_dt(&st, [20.0, 4.0, 0.0], 0.05, &world);
             if !planner.last_arc_probes().is_empty() && planner.commitment_remaining_s() > 0.0 {
                 escape_plan = Some(p);
@@ -1406,6 +1220,282 @@ mod tests {
         assert_eq!(ow_planner.active_topology(), wf_proto::WorldTopology::Landscape);
         assert!(ow_planner.sky_field().is_some(), "Open-World must steer via SkyRayField without indoor voxel grid");
         assert!(matches!(sky_plan.action, TasAction::FlightThrust3D { .. }));
+    }
+
+    #[test]
+    fn portal_passthrough_does_not_trigger_target_shifted_rebuild_at_24m() {
+        let mut lb = wf_spatial::landscape::LandscapeGeometryBuilder::new();
+        lb.add_static_box([-10.0, -0.5, -10.0], [10.0, 0.0, 90.0]);
+        let geom = lb.build();
+        let world = TasWorldRef { geom: Some(&geom), dynamics: &[], pits: &[] };
+
+        let mut planner = TasPlanner::new(MovementProfile::UniversalParkour, TasPhysics::default());
+        let mut pp = PortalPassthrough::new();
+        let wp = [0.0, 0.0, 40.0];
+        let final_goal = [0.0, 0.0, 120.0];
+
+        let mut st = AgentState::new_grounded([0.0, 0.0, 0.0]);
+        let eff0 = pp.project(st.pos, wp, final_goal, 0.05, Some(&geom));
+        assert!(eff0[2] > wp[2] + 3.0, "must project doorway immediately on first sight: {eff0:?}");
+        let _ = planner.plan_step_hud_dt(&st, Some(eff0), 0.05, &world);
+        let gen0 = planner.air_field_gen();
+        assert_eq!(planner.last_rebuild_reason(), "initial");
+
+        // Approach across 24 m threshold (`30 m -> 23 m -> 15 m -> 5 m`): zero TargetShifted rebuilds.
+        for &z in &[10.0f32, 17.0, 25.0, 35.0] {
+            st.pos = [0.0, 0.0, z];
+            let eff = pp.project(st.pos, wp, final_goal, 0.05, Some(&geom));
+            assert_eq!(eff, eff0, "projected doorway target must not step at z={z}");
+            let _ = planner.plan_step_hud_dt(&st, Some(eff), 0.05, &world);
+            assert_eq!(
+                planner.air_field_gen(),
+                gen0,
+                "crossing 24 m doorway distance must not trigger {} rebuild at z={z}",
+                planner.last_rebuild_reason()
+            );
+        }
+    }
+
+    #[test]
+    fn off_path_decouples_horizontal_and_vertical_tolerance() {
+        let mut lb = wf_spatial::landscape::LandscapeGeometryBuilder::new();
+        lb.add_static_box([-5.0, -0.5, -18.0], [40.0, 0.0, 18.0]);
+        let geom = lb.build();
+        let world = TasWorldRef { geom: Some(&geom), dynamics: &[], pits: &[] };
+        let goal = [30.0, 0.0, 0.0];
+
+        // 1. Airborne 5 m vertical arc + 7 m XZ deviation (3D = 8.6 m > old 8.0 m) must NOT trigger OffPath.
+        let mut planner = TasPlanner::new(MovementProfile::UniversalParkour, TasPhysics::default());
+        let grounded_start = AgentState::new_grounded([0.0, 0.0, 0.0]);
+        let _ = planner.plan_step_dt(&grounded_start, goal, 0.05, &world);
+        let gen0 = planner.air_field_gen();
+
+        let mut air = AgentState::new_grounded([12.0, 5.0, 7.0]);
+        air.grounded = false;
+        air.mode = MoveMode::ParkourAir;
+        let _ = planner.plan_step_dt(&air, goal, 0.05, &world);
+        assert_eq!(
+            planner.air_field_gen(),
+            gen0,
+            "airborne 5 m Y + 7 m XZ arc must not trigger OffPath (got {})",
+            planner.last_rebuild_reason()
+        );
+
+        // 2. Airborne > 10.5 m XZ MUST trigger OffPath.
+        air.pos = [12.0, 5.0, 11.0];
+        let _ = planner.plan_step_dt(&air, goal, 0.05, &world);
+        assert!(planner.air_field_gen() > gen0, "airborne XZ=11.0 m > 10.5 m must trigger OffPath");
+        assert_eq!(planner.last_rebuild_reason(), "off_path");
+
+        // 3. Airborne |dy| > 9.0 m MUST trigger OffPath even at XZ = 0.
+        let mut planner_y = TasPlanner::new(MovementProfile::UniversalParkour, TasPhysics::default());
+        let _ = planner_y.plan_step_dt(&grounded_start, goal, 0.05, &world);
+        let gen_y0 = planner_y.air_field_gen();
+        air.pos = [12.0, 9.5, 0.0];
+        let _ = planner_y.plan_step_dt(&air, goal, 0.05, &world);
+        assert!(planner_y.air_field_gen() > gen_y0, "airborne |dy|=9.5 m > 9.0 m must trigger OffPath");
+        assert_eq!(planner_y.last_rebuild_reason(), "off_path");
+
+        // 4. Grounded XZ = 6.0 m (<= 6.5 m) must NOT trigger OffPath, while XZ = 7.0 m (> 6.5 m) MUST.
+        let mut planner_g = TasPlanner::new(MovementProfile::UniversalParkour, TasPhysics::default());
+        let _ = planner_g.plan_step_dt(&grounded_start, goal, 0.05, &world);
+        let gen_g0 = planner_g.air_field_gen();
+        let g_ok = AgentState::new_grounded([12.0, 0.0, 6.0]);
+        let _ = planner_g.plan_step_dt(&g_ok, goal, 0.05, &world);
+        assert_eq!(
+            planner_g.air_field_gen(),
+            gen_g0,
+            "grounded XZ=6.0 m <= 6.5 m must not trigger OffPath (got {})",
+            planner_g.last_rebuild_reason()
+        );
+        let g_far = AgentState::new_grounded([12.0, 0.0, 7.0]);
+        let _ = planner_g.plan_step_dt(&g_far, goal, 0.05, &world);
+        assert!(planner_g.air_field_gen() > gen_g0, "grounded XZ=7.0 m > 6.5 m must trigger OffPath");
+        assert_eq!(planner_g.last_rebuild_reason(), "off_path");
+    }
+
+    #[test]
+    fn escape_commitment_holds_550ms_exits_early_at_1_8m_and_enforces_1_5s_cooldown() {
+        let mut lb = wf_spatial::landscape::LandscapeGeometryBuilder::new();
+        lb.add_static_box([-15.0, -0.5, -15.0], [15.0, 0.0, 15.0]);
+        lb.add_static_box([-2.5, 1.75, -2.5], [2.5, 2.25, 2.5]);
+        lb.add_static_box([1.1, 0.0, -3.0], [1.6, 4.0, 3.0]);
+        let geom = lb.build();
+        let world = TasWorldRef { geom: Some(&geom), dynamics: &[], pits: &[] };
+        let goal = [20.0, 0.0, 0.0];
+
+        // Part A: hold commitment 0.50..0.60 s and enforce 1.5 s post-escape cooldown.
+        let mut planner = TasPlanner::new(MovementProfile::UniversalParkour, TasPhysics::default());
+        let st = AgentState::new_grounded([0.0, 0.0, 0.0]);
+        for _ in 0..21 {
+            let _ = planner.plan_step_dt(&st, goal, 0.05, &world);
+            if planner.commitment_remaining_s() > 0.0 {
+                break;
+            }
+        }
+        let rem0 = planner.commitment_remaining_s();
+        assert!(
+            (0.50..=0.60).contains(&rem0),
+            "EscapeSolver commitment must be 0.50..0.60 s, got {rem0}"
+        );
+
+        // Stay pinned: must remain committed for at least 0.50 s (10 ticks of 0.05 s).
+        for tick in 1..=10 {
+            let _ = planner.plan_step_dt(&st, goal, 0.05, &world);
+            assert!(
+                planner.commitment_remaining_s() > 0.0,
+                "escape commitment ended too early at tick {tick} ({} s)",
+                tick as f32 * 0.05
+            );
+        }
+        // Completing commitment (within 0.60 s) triggers post_escape rebuild.
+        let mut completed = false;
+        for _ in 0..3 {
+            let _ = planner.plan_step_dt(&st, goal, 0.05, &world);
+            if planner.commitment_remaining_s() == 0.0 {
+                completed = true;
+                break;
+            }
+        }
+        assert!(completed, "escape commitment must finish by 0.60 s");
+        assert_eq!(planner.last_rebuild_reason(), "post_escape");
+
+        // Post-escape cooldown: must NOT re-trigger for 1.45 s after completion.
+        for tick in 1..=29 {
+            let _ = planner.plan_step_dt(&st, goal, 0.05, &world);
+            assert_eq!(
+                planner.commitment_remaining_s(),
+                0.0,
+                "post-escape cooldown must suppress re-trigger at {:.2} s",
+                tick as f32 * 0.05
+            );
+        }
+        // Once 1.5 s cooldown elapses while still stuck, EscapeSolver may fire again.
+        let mut refired = false;
+        for _ in 0..4 {
+            let _ = planner.plan_step_dt(&st, goal, 0.05, &world);
+            if planner.commitment_remaining_s() > 0.0 {
+                refired = true;
+                break;
+            }
+        }
+        assert!(refired, "EscapeSolver must be allowed to re-fire after 1.5 s cooldown");
+
+        // Part B: moving d_xz >= 1.8 m during escape commitment exits commitment early.
+        let mut planner_b = TasPlanner::new(MovementProfile::UniversalParkour, TasPhysics::default());
+        for _ in 0..21 {
+            let _ = planner_b.plan_step_dt(&st, goal, 0.05, &world);
+            if planner_b.commitment_remaining_s() > 0.0 {
+                break;
+            }
+        }
+        assert!(planner_b.commitment_remaining_s() >= 0.50);
+        let moved = AgentState::new_grounded([-1.85, 0.0, 0.0]);
+        let _ = planner_b.plan_step_dt(&moved, goal, 0.05, &world);
+        assert_eq!(
+            planner_b.commitment_remaining_s(),
+            0.0,
+            "escape commitment must exit early once d_xz >= 1.8 m"
+        );
+        assert_eq!(planner_b.last_rebuild_reason(), "post_escape");
+    }
+
+    #[test]
+    fn closed_door_leaf_within_3_5m_raises_escape_stuck_threshold_to_1_5s() {
+        let mut lb = wf_spatial::landscape::LandscapeGeometryBuilder::new();
+        lb.add_static_box([-15.0, -0.5, -15.0], [15.0, 0.0, 15.0]);
+        let geom = lb.build();
+        let st = AgentState::new_grounded([0.0, 0.0, 0.0]);
+        let goal = [20.0, 0.0, 0.0];
+
+        // 1. Closed DoorLeaf at 3.2 m (<= 3.5 m): must delay Escape Trigger until 1.5 s.
+        let near_door = [DynamicObstacle {
+            lo: [3.2, 0.0, -1.5],
+            hi: [3.5, 2.8, 1.5],
+            kind: DynamicObstacleKind::DoorLeaf,
+            pose: None,
+            shape: None,
+        }];
+        let near_world = TasWorldRef { geom: Some(&geom), dynamics: &near_door, pits: &[] };
+        let mut planner = TasPlanner::new(MovementProfile::UniversalParkour, TasPhysics::default());
+        // Tick 0 sets anchor; ticks 1..=29 accumulate stuck_s = 1.45 s (< 1.5 s).
+        for tick in 0..30 {
+            let _ = planner.plan_step_dt(&st, goal, 0.05, &near_world);
+            assert_eq!(
+                planner.commitment_remaining_s(),
+                0.0,
+                "closed DoorLeaf within 3.5 m must suppress Escape Trigger at tick {tick} (stuck_s < 1.5 s)"
+            );
+        }
+        // Tick 30 reaches stuck_s = 1.50 s -> EscapeSolver fires.
+        let _ = planner.plan_step_dt(&st, goal, 0.05, &near_world);
+        assert!(
+            planner.commitment_remaining_s() > 0.0,
+            "EscapeSolver must fire at stuck_s >= 1.5 s even near closed DoorLeaf"
+        );
+
+        // 2. Closed DoorLeaf at 4.2 m (> 3.5 m): keeps standard 1.0 s threshold.
+        let far_door = [DynamicObstacle {
+            lo: [4.2, 0.0, -1.5],
+            hi: [4.5, 2.8, 1.5],
+            kind: DynamicObstacleKind::DoorLeaf,
+            pose: None,
+            shape: None,
+        }];
+        let far_world = TasWorldRef { geom: Some(&geom), dynamics: &far_door, pits: &[] };
+        let mut far_planner = TasPlanner::new(MovementProfile::UniversalParkour, TasPhysics::default());
+        for _ in 0..20 {
+            let _ = far_planner.plan_step_dt(&st, goal, 0.05, &far_world);
+            assert_eq!(far_planner.commitment_remaining_s(), 0.0);
+        }
+        let _ = far_planner.plan_step_dt(&st, goal, 0.05, &far_world);
+        assert!(
+            far_planner.commitment_remaining_s() > 0.0,
+            "DoorLeaf > 3.5 m away must keep 1.0 s threshold"
+        );
+    }
+
+    #[test]
+    fn near_goal_within_3_8m_suppresses_escape_trigger() {
+        let mut lb = wf_spatial::landscape::LandscapeGeometryBuilder::new();
+        lb.add_static_box([-15.0, -0.5, -15.0], [15.0, 0.0, 15.0]);
+        let geom = lb.build();
+        let world = TasWorldRef { geom: Some(&geom), dynamics: &[], pits: &[] };
+        let st = AgentState::new_grounded([0.0, 0.0, 0.0]);
+
+        // 1. Extraction / goal at 3.4 m (<= 3.8 m): never triggers EscapeSolver.
+        let mut ext_planner = TasPlanner::new(MovementProfile::UniversalParkour, TasPhysics::default());
+        for tick in 0..40 {
+            let _ = ext_planner.plan_step_dt(&st, [3.4, 0.0, 0.0], 0.05, &world);
+            assert_eq!(
+                ext_planner.commitment_remaining_s(),
+                0.0,
+                "goal within 3.8 m must suppress Escape Trigger (tick {tick})"
+            );
+            assert!(ext_planner.last_arc_probes().is_empty());
+        }
+
+        // 2. [X] interact_stop at 3.6 m (<= 3.8 m) suppresses EscapeSolver even if goal is farther.
+        let mut interact_planner = TasPlanner::new(MovementProfile::UniversalParkour, TasPhysics::default());
+        interact_planner.mpc_cfg.interact_stop = Some([3.6, 0.0, 0.0]);
+        for tick in 0..40 {
+            let _ = interact_planner.plan_step_dt(&st, [10.0, 0.0, 0.0], 0.05, &world);
+            assert_eq!(
+                interact_planner.commitment_remaining_s(),
+                0.0,
+                "interact_stop within 3.8 m must suppress Escape Trigger (tick {tick})"
+            );
+        }
+
+        // 3. Goal at 4.5 m (> 3.8 m) with no interact_stop still triggers EscapeSolver at 1.0 s.
+        let mut far_planner = TasPlanner::new(MovementProfile::UniversalParkour, TasPhysics::default());
+        for _ in 0..21 {
+            let _ = far_planner.plan_step_dt(&st, [4.5, 0.0, 0.0], 0.05, &world);
+        }
+        assert!(
+            far_planner.commitment_remaining_s() > 0.0,
+            "goal > 3.8 m away must still allow EscapeSolver"
+        );
     }
 }
 

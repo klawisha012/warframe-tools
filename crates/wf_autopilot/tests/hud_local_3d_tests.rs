@@ -2,8 +2,8 @@ use wf_autopilot::escape::{
     validate_landing_zone, LandingReject, LandingTargetKind, DEFAULT_MAX_DROP_M,
 };
 use wf_autopilot::{
-    AgentState, HudWaypointConfig, HudWaypointStabilizer, MoveMode, MovementProfile,
-    NavigationMode, RespawnPit, TasAction, TasPhysics, TasPlanner, TasWorldRef,
+    AgentState, CorridorRebuildReason, HudWaypointConfig, HudWaypointStabilizer, MoveMode,
+    MovementProfile, NavigationMode, RespawnPit, TasAction, TasPhysics, TasPlanner, TasWorldRef,
 };
 use wf_spatial::landscape::LandscapeGeometryBuilder;
 
@@ -321,5 +321,347 @@ fn escape_recovery_without_taboo_steps_out_of_overhang_stall_and_resumes_routing
         escaped,
         "EscapeSolver without TabooMemory must free agent from overhang wall stall, ended at {:?}",
         st.pos
+    );
+}
+
+#[test]
+fn corridor_rebuild_reason_initial_no_geom_and_zero_extra_rebuilds_over_30m() {
+    assert_eq!(CorridorRebuildReason::Initial.as_str(), "initial");
+    assert_eq!(CorridorRebuildReason::TargetShifted.as_str(), "target_shifted");
+    assert_eq!(CorridorRebuildReason::OffPath.as_str(), "off_path");
+    assert_eq!(CorridorRebuildReason::NearPartialEnd.as_str(), "near_partial_end");
+    assert_eq!(CorridorRebuildReason::DynBlocked.as_str(), "dyn_blocked");
+    assert_eq!(CorridorRebuildReason::PostEscape.as_str(), "post_escape");
+    assert_eq!(CorridorRebuildReason::NoGeom.as_str(), "no_geom");
+
+    // 1. No-geometry fallback records `no_geom` cleanly without `ensure_air_field_3d`.
+    let no_geom_world = TasWorldRef {
+        geom: None,
+        dynamics: &[],
+        pits: &[],
+    };
+    let mut no_geom_planner = TasPlanner::new(MovementProfile::UniversalParkour, TasPhysics::default());
+    let _ = no_geom_planner.plan_step_dt(
+        &AgentState::new_grounded([0.0, 0.0, 0.0]),
+        [30.0, 0.0, 0.0],
+        0.05,
+        &no_geom_world,
+    );
+    assert_eq!(no_geom_planner.last_rebuild_reason(), "no_geom");
+
+    // 1b. Transitioning from `NoGeom` to `Some(geom)` for the same target must record `initial`, not `target_shifted`.
+    let mut geom_b = LandscapeGeometryBuilder::new();
+    geom_b.add_static_box([-2.0, -0.5, -3.5], [50.0, 0.0, 3.5]);
+    let transition_geom = geom_b.build();
+    let transition_world = TasWorldRef {
+        geom: Some(&transition_geom),
+        dynamics: &[],
+        pits: &[],
+    };
+    let _ = no_geom_planner.plan_step_dt(
+        &AgentState::new_grounded([0.0, 0.0, 0.0]),
+        [30.0, 0.0, 0.0],
+        0.05,
+        &transition_world,
+    );
+    assert_eq!(
+        no_geom_planner.last_rebuild_reason(),
+        "initial",
+        "first 3D corridor build after NoGeom must record `initial`, not `target_shifted`"
+    );
+
+    // 2. Clean 48 m indoor corridor: traveling > 30 m along the valid corridor yields 0 extra rebuilds.
+    let mut b = LandscapeGeometryBuilder::new();
+    b.add_static_box([-2.0, -0.5, -3.5], [50.0, 0.0, 3.5]);
+    b.add_static_box([-2.0, 0.0, -4.0], [50.0, 4.0, -3.5]);
+    b.add_static_box([-2.0, 0.0, 3.5], [50.0, 4.0, 4.0]);
+    let geom = b.build();
+    let world = TasWorldRef {
+        geom: Some(&geom),
+        dynamics: &[],
+        pits: &[],
+    };
+
+    let mut planner = TasPlanner::new(MovementProfile::UniversalParkour, TasPhysics::default());
+    let goal = [44.0, 0.0, 0.0];
+    let _ = planner.plan_step_dt(&AgentState::new_grounded([0.0, 0.0, 0.0]), goal, 0.05, &world);
+    let initial_gen = planner.air_field_gen();
+    assert_eq!(initial_gen, 1);
+    assert_eq!(planner.last_rebuild_reason(), "initial");
+    assert!(
+        planner.last_local_3d_path().is_some_and(|p| p.reached_goal && !p.partial),
+        "44 m open corridor must produce a full non-partial corridor"
+    );
+
+    // Walk 34.5 m along the corridor (> 24 m old moved_far threshold and > 30 m ADR-0021 target).
+    for step in 1..=23 {
+        let x = step as f32 * 1.5;
+        let st = AgentState::new_grounded([x, 0.0, 0.0]);
+        let _ = planner.plan_step_dt(&st, goal, 0.05, &world);
+    }
+    assert_eq!(
+        planner.air_field_gen(),
+        initial_gen,
+        "traveling > 30 m along a valid corridor must yield 0 extra rebuilds (last reason: {})",
+        planner.last_rebuild_reason()
+    );
+    assert_eq!(planner.last_rebuild_reason(), "initial");
+}
+
+#[test]
+fn corridor_rebuilds_strictly_on_four_adr0021_events_with_exact_reasons() {
+    use wf_spatial::physx::{DynamicObstacle, DynamicObstacleKind};
+
+    // Wide open room: x in [-4, 56], z in [-16, 24], floor y = 0.
+    let mut b = LandscapeGeometryBuilder::new();
+    b.add_static_box([-4.0, -0.5, -16.0], [56.0, 0.0, 24.0]);
+    let geom = b.build();
+    let world = TasWorldRef {
+        geom: Some(&geom),
+        dynamics: &[],
+        pits: &[],
+    };
+
+    // 1. TargetShifted
+    let mut planner = TasPlanner::new(MovementProfile::UniversalParkour, TasPhysics::default());
+    let st0 = AgentState::new_grounded([0.0, 0.0, 0.0]);
+    let _ = planner.plan_step_dt(&st0, [30.0, 0.0, 0.0], 0.05, &world);
+    assert_eq!(planner.last_rebuild_reason(), "initial");
+    let g0 = planner.air_field_gen();
+    // Confirm a large goal shift through HudWaypointStabilizer (3 ticks).
+    for _ in 0..3 {
+        let _ = planner.plan_step_dt(&st0, [30.0, 0.0, 20.0], 0.05, &world);
+    }
+    assert_eq!(planner.air_field_gen(), g0 + 1);
+    assert_eq!(planner.last_rebuild_reason(), "target_shifted");
+
+    // 2. OffPath: > 6.5 m XZ grounded, > 10.5 m XZ airborne, or |dy| > 9.0 m (no rebuild inside thresholds).
+    let mut off_planner = TasPlanner::new(MovementProfile::UniversalParkour, TasPhysics::default());
+    let goal = [30.0, 0.0, 0.0];
+    let _ = off_planner.plan_step_dt(&st0, goal, 0.05, &world);
+    let g_off = off_planner.air_field_gen();
+    // Grounded 6.0 m lateral offset (<= 6.5 m): must NOT rebuild.
+    let _ = off_planner.plan_step_dt(&AgentState::new_grounded([10.0, 0.0, 6.0]), goal, 0.05, &world);
+    assert_eq!(off_planner.air_field_gen(), g_off, "grounded 6.0 m <= 6.5 m must not rebuild");
+    // Airborne 7.2 m lateral offset + 5.0 m vertical arc (<= 10.5 m XZ, <= 9.0 m Y): must NOT rebuild.
+    let mut air_ok = AgentState::new_grounded([10.0, 5.0, 7.2]);
+    air_ok.grounded = false;
+    air_ok.mode = MoveMode::ParkourAir;
+    let _ = off_planner.plan_step_dt(&air_ok, goal, 0.05, &world);
+    assert_eq!(off_planner.air_field_gen(), g_off, "airborne 7.2 m XZ / 5.0 m Y must not rebuild");
+    // Grounded 7.0 m lateral offset (> 6.5 m): MUST rebuild with `off_path`.
+    let _ = off_planner.plan_step_dt(&AgentState::new_grounded([10.0, 0.0, 7.0]), goal, 0.05, &world);
+    assert_eq!(off_planner.air_field_gen(), g_off + 1);
+    assert_eq!(off_planner.last_rebuild_reason(), "off_path");
+    // From the new corridor passing through z=7, airborne 12.0 m XZ offset (> 10.5 m) MUST rebuild with `off_path`.
+    let g_off2 = off_planner.air_field_gen();
+    let mut air_far = AgentState::new_grounded([10.0, 1.5, -5.0]);
+    air_far.grounded = false;
+    air_far.mode = MoveMode::ParkourAir;
+    let _ = off_planner.plan_step_dt(&air_far, goal, 0.05, &world);
+    assert_eq!(off_planner.air_field_gen(), g_off2 + 1);
+    assert_eq!(off_planner.last_rebuild_reason(), "off_path");
+
+    // 3. NearPartialEnd: < 10.0 m to end of a partial corridor (and NOT for non-partial corridors).
+    let mut partial_planner = TasPlanner::new(MovementProfile::UniversalParkour, TasPhysics::default());
+    partial_planner.local_3d_cfg.max_radius_m = 20.0;
+    let far_goal = [48.0, 0.0, 0.0];
+    let _ = partial_planner.plan_step_dt(&st0, far_goal, 0.05, &world);
+    let p_init = partial_planner
+        .last_local_3d_path()
+        .expect("must produce initial partial path")
+        .clone();
+    assert!(p_init.partial, "20 m radius cap on 48 m goal must produce partial path");
+    let end_x = p_init.pts.last().unwrap()[0];
+    let g_part = partial_planner.air_field_gen();
+    // Stay >= 10.5 m from partial end -> no rebuild.
+    let before_x = (end_x - 11.0).max(1.0);
+    let _ = partial_planner.plan_step_dt(&AgentState::new_grounded([before_x, 0.0, 0.0]), far_goal, 0.05, &world);
+    assert_eq!(partial_planner.air_field_gen(), g_part, "distance >= 10 m to partial end must not rebuild");
+    // Step within < 10.0 m of partial end (while > 3 m from final goal) -> `near_partial_end`.
+    let near_x = (end_x - 8.5).max(1.0);
+    let _ = partial_planner.plan_step_dt(&AgentState::new_grounded([near_x, 0.0, 0.0]), far_goal, 0.05, &world);
+    assert_eq!(partial_planner.air_field_gen(), g_part + 1);
+    assert_eq!(partial_planner.last_rebuild_reason(), "near_partial_end");
+
+    // 3b. Flight3D near a partial end must not hammer plan_local_3d every tick when stationary / within 4 m.
+    let mut sealed_b = LandscapeGeometryBuilder::new();
+    sealed_b.add_static_box([-2.0, -0.5, -6.0], [20.0, 0.0, 6.0]);
+    sealed_b.add_static_box([7.5, 0.0, -6.0], [8.5, 8.0, 6.0]);
+    let sealed_geom = sealed_b.build();
+    let sealed_world = TasWorldRef {
+        geom: Some(&sealed_geom),
+        dynamics: &[],
+        pits: &[],
+    };
+    let mut fly_planner = TasPlanner::new(MovementProfile::Flight3D, TasPhysics::default());
+    let mut fly_st = AgentState::new_grounded([4.0, 1.5, 0.0]);
+    fly_st.grounded = false;
+    fly_st.mode = MoveMode::Flight3D;
+    let _ = fly_planner.plan_step_dt(&fly_st, [15.0, 1.5, 0.0], 0.05, &sealed_world);
+    assert!(fly_planner.last_local_3d_path().is_some_and(|p| p.partial));
+    let g_fly = fly_planner.air_field_gen();
+    for step in 1..=4 {
+        fly_st.pos[0] = 4.0 + step as f32 * 0.25;
+        let _ = fly_planner.plan_step_dt(&fly_st, [15.0, 1.5, 0.0], 0.05, &sealed_world);
+    }
+    assert_eq!(
+        fly_planner.air_field_gen(),
+        g_fly,
+        "Flight3D within 4 m of last_build_pos near a partial end must not spin rebuilds"
+    );
+
+    // 4. DynBlocked: blocking TallPillar intersecting polyline triggers `dyn_blocked` once (no thrash);
+    //    DoorLeaf does not trigger useless corridor rebuilds.
+    let mut dyn_planner = TasPlanner::new(MovementProfile::UniversalParkour, TasPhysics::default());
+    let _ = dyn_planner.plan_step_dt(&st0, [30.0, 0.0, 0.0], 0.05, &world);
+    let g_dyn = dyn_planner.air_field_gen();
+    let door_only = [DynamicObstacle {
+        lo: [9.5, 0.0, -1.5],
+        hi: [10.0, 3.0, 1.5],
+        kind: DynamicObstacleKind::DoorLeaf,
+        pose: None,
+        shape: None,
+    }];
+    let door_world = TasWorldRef {
+        geom: Some(&geom),
+        dynamics: &door_only,
+        pits: &[],
+    };
+    let _ = dyn_planner.plan_step_dt(&st0, [30.0, 0.0, 0.0], 0.05, &door_world);
+    assert_eq!(dyn_planner.air_field_gen(), g_dyn, "DoorLeaf must not trigger corridor rebuild");
+
+    let pillar = [DynamicObstacle {
+        lo: [9.0, 0.0, -1.5],
+        hi: [11.0, 4.0, 1.5],
+        kind: DynamicObstacleKind::TallPillar,
+        pose: None,
+        shape: None,
+    }];
+    let pillar_world = TasWorldRef {
+        geom: Some(&geom),
+        dynamics: &pillar,
+        pits: &[],
+    };
+    let _ = dyn_planner.plan_step_dt(&st0, [30.0, 0.0, 0.0], 0.05, &pillar_world);
+    assert_eq!(dyn_planner.air_field_gen(), g_dyn + 1);
+    assert_eq!(dyn_planner.last_rebuild_reason(), "dyn_blocked");
+    // Re-ticking with the same pillar after detouring around it must NOT thrash.
+    let _ = dyn_planner.plan_step_dt(&st0, [30.0, 0.0, 0.0], 0.05, &pillar_world);
+    assert_eq!(dyn_planner.air_field_gen(), g_dyn + 1, "detoured corridor must not thrash on TallPillar");
+}
+
+#[test]
+fn escape_solver_waits_for_1s_ignores_early_triggers_and_forces_post_escape_rebuild() {
+    use wf_spatial::physx::{DynamicObstacle, DynamicObstacleKind};
+
+    // Raised 3.0 m perch above a wide y=0 floor (triggers `is_perched_above_floor`),
+    // plus a front wall at x = 1.1 m and a closed DoorLeaf at x = 1.0 m.
+    let mut b = LandscapeGeometryBuilder::new();
+    b.add_static_box([-12.0, -0.5, -12.0], [12.0, 0.0, 12.0]);
+    b.add_static_box([-2.5, 2.7, -2.5], [1.0, 3.0, 2.5]);
+    b.add_static_box([1.1, 0.0, -3.0], [1.6, 6.0, 3.0]);
+    let geom = b.build();
+
+    let door = [DynamicObstacle {
+        lo: [0.85, 3.0, -1.5],
+        hi: [1.05, 5.5, 1.5],
+        kind: DynamicObstacleKind::DoorLeaf,
+        pose: None,
+        shape: None,
+    }];
+    let world = TasWorldRef {
+        geom: Some(&geom),
+        dynamics: &door,
+        pits: &[],
+    };
+
+    let mut planner = TasPlanner::new(MovementProfile::UniversalParkour, TasPhysics::default());
+    // Aggressive HUD stall timeout (0.20 s) to prove `HudWaypointStabilizer::stalled` no longer
+    // boosts `stuck_s` or triggers early EscapeSolver before 1.0 s!
+    planner.hud_waypoint = HudWaypointStabilizer::new(HudWaypointConfig {
+        stall_timeout_s: 0.20,
+        ..HudWaypointConfig::default()
+    });
+
+    let st = AgentState::new_grounded([0.0, 3.0, 0.0]);
+    let goal = [10.0, 3.0, 0.0];
+
+    // Tick 0 sets stuck_anchor (stuck_s = 0.0); closed DoorLeaf within 3.5 m raises threshold
+    // to 1.5 s, so ticks 1..=29 reach stuck_s = 1.45 s (< 1.5 s) without firing EscapeSolver.
+    for tick in 0..30 {
+        let plan = planner.plan_step_hud_dt(&st, Some(goal), 0.05, &world);
+        assert_ne!(
+            plan.candidates.first().map(|c| c.reject_reason.as_str()),
+            Some("door_wait"),
+            "door_wait intercept must be removed (tick {tick})"
+        );
+        assert_eq!(
+            planner.commitment_remaining_s(),
+            0.0,
+            "EscapeSolver must NOT fire before 1.5 s near closed DoorLeaf (tick {tick})"
+        );
+        assert!(
+            planner.last_arc_probes().is_empty(),
+            "EscapeSolver must NOT emit probes before 1.5 s near closed DoorLeaf (tick {tick})"
+        );
+    }
+
+    // Tick 30 reaches stuck_s = 1.50 s -> EscapeSolver MUST fire now!
+    let first_escape = planner.plan_step_hud_dt(&st, Some(goal), 0.05, &world);
+    assert!(
+        planner.commitment_remaining_s() > 0.0 && !planner.last_arc_probes().is_empty(),
+        "EscapeSolver must fire at stuck_s >= 1.5 s near closed DoorLeaf"
+    );
+    let first_chosen = first_escape
+        .candidates
+        .iter()
+        .find(|c| c.chosen)
+        .map(|c| c.name.clone())
+        .unwrap_or_default();
+    let gen_at_escape = planner.air_field_gen();
+
+    // Advance through the 0.55 s escape commitment: no premature rebuild while committed,
+    // and immediate forced `post_escape` rebuild upon completion!
+    let mut completed = false;
+    for _ in 0..14 {
+        let _ = planner.plan_step_hud_dt(&st, Some(goal), 0.05, &world);
+        if planner.commitment_remaining_s() > 0.0 {
+            assert_eq!(
+                planner.air_field_gen(),
+                gen_at_escape,
+                "corridor must not rebuild prematurely during active escape commitment"
+            );
+        } else {
+            completed = true;
+            break;
+        }
+    }
+    assert!(completed, "escape commitment must complete within 0.60 s");
+    assert_eq!(
+        planner.air_field_gen(),
+        gen_at_escape + 1,
+        "completing EscapeSolver must force a corridor rebuild"
+    );
+    assert_eq!(
+        planner.last_rebuild_reason(),
+        "post_escape",
+        "post-escape corridor rebuild must record exact reason `post_escape`"
+    );
+
+    // Stay pinned at the same spot through the 1.5 s post-escape cooldown until EscapeSolver
+    // fires a second time -> failed_picks rotation must choose a different candidate.
+    let mut second_chosen = None;
+    for _ in 0..35 {
+        let p = planner.plan_step_hud_dt(&st, Some(goal), 0.05, &world);
+        if planner.commitment_remaining_s() > 0.0 && !planner.last_arc_probes().is_empty() {
+            second_chosen = p.candidates.iter().find(|c| c.chosen).map(|c| c.name.clone());
+            break;
+        }
+    }
+    let second_chosen = second_chosen.expect("EscapeSolver must fire again after 1.5 s post-escape cooldown");
+    assert_ne!(
+        second_chosen, first_chosen,
+        "EscapeSolver failed_picks rotation must not repeat identical candidate ({first_chosen})"
     );
 }

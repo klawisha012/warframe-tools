@@ -113,11 +113,13 @@ fn parse_u32_after_ci<'a>(haystack: &'a str, needle_lower: &str) -> Option<(u32,
     Some((val, &rest[digits_len..]))
 }
 
+const MAX_INTRO_SKIP_ATTEMPTS: u8 = 8;
+
 #[derive(Default)]
 pub struct EeLogParser {
     scene: Option<(Scene, String)>,
     awaiting_control: bool,
-    skip_requested: bool,
+    skip_attempts: u8,
     state: EeLogState,
 }
 
@@ -137,8 +139,15 @@ impl EeLogParser {
     }
 
     fn mark_skip_sent(&mut self) {
-        self.skip_requested = true;
-        self.state.pending_skip_key = None;
+        let sent_key = self.state.pending_skip_key;
+        self.skip_attempts = self.skip_attempts.saturating_add(1);
+        let is_intro = matches!(self.scene, Some((Scene::Approach | Scene::Landing, _)));
+        if sent_key == Some("space") && is_intro && self.skip_attempts < MAX_INTRO_SKIP_ATTEMPTS {
+            // Keep retrying `space` across Warframe's intro fade-in until `Cinematic Stop` or `TennoInputFilter`.
+            self.state.pending_skip_key = Some("space");
+        } else {
+            self.state.pending_skip_key = None;
+        }
     }
 
     pub fn observe(&mut self, line: &str) -> Vec<EeLogEvent> {
@@ -171,8 +180,11 @@ impl EeLogParser {
                     return events;
                 };
                 self.scene = Some((scene, id.to_owned()));
-                self.skip_requested = false;
-                self.state.pending_skip_key = None;
+                self.skip_attempts = 0;
+                self.state.pending_skip_key = match scene {
+                    Scene::Approach | Scene::Landing => Some("space"),
+                    Scene::Extraction => None,
+                };
                 self.state.seq = self.state.seq.wrapping_add(1);
             } else if let Some((id, _)) = event.split_once(" Stop(") {
                 if let Some((kind, active)) = &self.scene {
@@ -201,11 +213,11 @@ impl EeLogParser {
                     events.push(EeLogEvent::MissionControlReady { log_time_s: t });
                 }
             } else if msg.ends_with("/LotusCinematicInputFilter")
-                && self.scene.is_some()
-                && !self.skip_requested
-                && self.state.pending_skip_key.is_none()
+                && matches!(self.scene, Some((Scene::Approach | Scene::Landing, _)))
+                && self.skip_attempts < MAX_INTRO_SKIP_ATTEMPTS
+                && self.state.pending_skip_key != Some("enter")
             {
-                self.state.pending_skip_key = Some("esc");
+                self.state.pending_skip_key = Some("space");
                 self.state.seq = self.state.seq.wrapping_add(1);
             }
             return events;
@@ -396,7 +408,7 @@ pub fn start(shared: Arc<RwLock<Shared>>) {
                             let armed = ARMED
                                 .lock()
                                 .unwrap()
-                                .filter(|(t, _)| t.elapsed() < Duration::from_secs(90));
+                                .filter(|(t, _)| t.elapsed() < Duration::from_secs(180));
                             let current_pid =
                                 shared.read().unwrap().snapshot.as_ref().map(|s| s.pid);
                             let pid = current_pid.or(armed.map(|(_, pid)| pid));
@@ -410,7 +422,8 @@ pub fn start(shared: Arc<RwLock<Shared>>) {
                                     parser.mark_skip_sent();
                                     state_slot().store(parser.state().clone());
                                 }
-                                key_due = Instant::now() + Duration::from_millis(150);
+                                let retry_ms = if key == "space" { 350 } else { 180 };
+                                key_due = Instant::now() + Duration::from_millis(retry_ms);
                             } else {
                                 parser.clear_skip_key();
                                 state_slot().store(parser.state().clone());
@@ -441,7 +454,7 @@ pub fn start(shared: Arc<RwLock<Shared>>) {
                                 .filter(|_| parser.state().pending_skip_key != key_before)
                             {
                                 key_due = Instant::now()
-                                    + Duration::from_millis(if key == "enter" { 160 } else { 80 });
+                                    + Duration::from_millis(if key == "enter" { 160 } else { 220 });
                             }
                             if parser.state().seq != seq_before {
                                 state_slot().store(parser.state().clone());
@@ -576,5 +589,30 @@ mod tests {
                 188.0
             )))]
         );
+    }
+
+    #[test]
+    fn intro_cinematic_retries_skip_with_space_until_stop_or_control_ready() {
+        let mut p = EeLogParser::default();
+        // Exact EE.log sequence from unskipped Ukko run (38434..38477):
+        // ShipApproach + LotusCinematicInputFilter with NO Skip dialog opening on the first early tap.
+        p.observe("17856.285 Sys [Info]: Cinematic /Layer40/Prefab1/Cinematic4 Start, 1 scene(s), first: /Lotus/Animations/ShipApproachCorpusLargeC_cin.fbx");
+        p.observe("17857.938 Input [Info]: InitMapping for all devices with bindings /Configs/EE.cfg/LotusWindows_KeyBindings and filter /Lotus/Types/Game/InputFilters/LotusCinematicInputFilter");
+        assert_eq!(p.state().pending_skip_key, Some("space"));
+
+        // First tap eaten by fade-in -> must keep retrying (up to bounded limit) instead of giving up.
+        p.mark_skip_sent();
+        assert_eq!(p.state().pending_skip_key, Some("space"));
+
+        // Second intro clip (OrokinSpawn_cin.fbx) resets retry budget and also skips with space.
+        p.observe("17861.955 Sys [Info]: Cinematic /Layer0/Prefab5/OrokinLotusCinematic0 Start, 1 scene(s), first: /Lotus/Animations/Cinematics/OrokinSpawn_cin.fbx");
+        p.observe("17861.955 Input [Info]: InitMapping for all devices with bindings /Configs/EE.cfg/LotusWindows_KeyBindings and filter /Lotus/Types/Game/InputFilters/LotusCinematicInputFilter");
+        assert_eq!(p.state().pending_skip_key, Some("space"));
+        p.mark_skip_sent();
+        assert_eq!(p.state().pending_skip_key, Some("space"));
+
+        // Once cinematic stops, pending skip clears immediately.
+        p.observe("17863.000 Sys [Info]: Cinematic /Layer0/Prefab5/OrokinLotusCinematic0 Stop(stopFromSkipped=1)");
+        assert_eq!(p.state().pending_skip_key, None);
     }
 }

@@ -10,18 +10,18 @@ use crate::abilities::{
     clear_los_range_m, should_cancel_gauss_rush, step_archwing_6dof, step_kdrive_turn,
     AbilityBuildParams,
 };
-use crate::air_field::AirField;
+use crate::air_field::{AirField, NavigationCorridor};
 use crate::physics::{norm2, norm3, StepResult, TasPhysics, TasWorldRef};
 use crate::state::{AgentState, MoveMode, MovementProfile, TasAction};
 
 /// Hyperparameters for the receding-horizon beam-search MPC.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct TasMpcConfig {
-    /// Search depth (number of sequential motion primitives; default `3`).
+    /// Search depth (number of sequential motion primitives; default `2`).
     pub depth: usize,
-    /// Duration per MPC step in seconds (`depth * step_dt` = `1.5..2.5 s` horizon).
+    /// Duration per MPC step in seconds (`depth * step_dt` = `~0.9 s` horizon).
     pub step_dt: f32,
-    /// Beam width `K` retained after each depth (`16..20`).
+    /// Beam width `K` retained after each depth (default `8`).
     pub beam_width: usize,
     /// Transport / actuation lag compensated before branching (`~28 ms`).
     pub tau_lag_s: f32,
@@ -74,9 +74,9 @@ fn default_allow_true() -> bool { true }
 impl TasMpcConfig {
     pub const fn default_const() -> Self {
         Self {
-            depth: 3,
+            depth: 2,
             step_dt: 0.45,
-            beam_width: 12,
+            beam_width: 8,
             tau_lag_s: 0.028,
             r_comfort: 0.52,
             w_clear: 0.28,
@@ -179,6 +179,9 @@ fn terminal_buff_credit(
         let mult = (ab.gauss_rush_speed / 14.0).clamp(1.0, 2.5);
         let horizon = if ab.gauss_hold_rush { buff_remaining_s.max(2.6) } else { buff_remaining_s };
         v_end.min(horizon) * (1.0 - 1.0 / mult) * 0.85
+    } else if profile == MovementProfile::WukongCloud && mode == MoveMode::Flight3D && buff_remaining_s > 0.2 {
+        let mult = (profile.air_speed_m_s() / 14.0).clamp(1.0, 2.5);
+        v_end.min(buff_remaining_s) * (1.0 - 1.0 / mult) * 0.5
     } else {
         0.0
     }
@@ -206,6 +209,129 @@ fn interact_penalty(
         4.0
     } else {
         0.0
+    }
+}
+
+/// Maximum chest-ray lookahead (m) for suppressing high-speed impulses before a closed `DoorLeaf`.
+const CLOSED_DOOR_GUARD_DIST_M: f32 = 3.0;
+/// Lateral and vertical padding (m) around `DoorLeaf` AABBs so sloped/off-center doorways are caught.
+const CLOSED_DOOR_AABB_PAD_M: f32 = 0.20;
+/// Maximum waist-ray lookahead (m) for penalizing grounded moves before a `PopUpBarrier`.
+const POPUP_BARRIER_VAULT_DIST_M: f32 = 2.5;
+/// Lateral padding (m) around `PopUpBarrier` AABBs (matches Warframe capsule radius).
+const POPUP_BARRIER_AABB_PAD_M: f32 = 0.35;
+/// Score penalty applied to grounded `Sprint`/`GroundRoll`/`Slide` when a `PopUpBarrier`
+/// sits within `2.5 m` ahead along the corridor so `TasMpc` proactively vaults over it.
+const POPUP_BARRIER_GROUND_PEN: f32 = 2.5;
+
+/// True when `d` is a full-height closed `DoorLeaf` (`hi.y - lo.y >= 1.2 m`).
+#[inline]
+pub(crate) fn is_closed_door(d: &wf_spatial::physx::DynamicObstacle) -> bool {
+    d.kind == wf_spatial::physx::DynamicObstacleKind::DoorLeaf && (d.hi[1] - d.lo[1]) >= 1.2
+}
+
+/// True when any dynamic obstacle matching `pred` (padded by `pad_xz` / `pad_y`) intersects
+/// a ray of length `dist_m` starting at `pos + (0, ray_y_offset, 0)` along the 3D corridor descent.
+fn dynamic_obstacle_ahead(
+    pos: [f32; 3],
+    corridor: &NavigationCorridor,
+    world: &TasWorldRef<'_>,
+    ray_y_offset: f32,
+    dist_m: f32,
+    pad_xz: f32,
+    pad_y: f32,
+    pred: impl Fn(&wf_spatial::physx::DynamicObstacle) -> bool,
+) -> bool {
+    let desc = corridor.descent_dir_los(pos, world.geom);
+    let len3 = (desc[0] * desc[0] + desc[1] * desc[1] + desc[2] * desc[2]).sqrt();
+    if len3 <= 1e-4 {
+        return false;
+    }
+    let dir = [desc[0] / len3, desc[1] / len3, desc[2] / len3];
+    let ray_a = [pos[0], pos[1] + ray_y_offset, pos[2]];
+    let ray_b = [
+        ray_a[0] + dir[0] * dist_m,
+        ray_a[1] + dir[1] * dist_m,
+        ray_a[2] + dir[2] * dist_m,
+    ];
+    world.dynamics.iter().any(|d| {
+        if !pred(d) {
+            return false;
+        }
+        let lo = [d.lo[0] - pad_xz, d.lo[1] - pad_y, d.lo[2] - pad_xz];
+        let hi = [d.hi[0] + pad_xz, d.hi[1] + pad_y, d.hi[2] + pad_xz];
+        crate::air_field::seg_aabb_hit(ray_a, ray_b, lo, hi).is_some()
+    })
+}
+
+/// True when a `PopUpBarrier` blocks a `<= 2.5 m` waist-height ray along the 3D corridor descent.
+fn popup_barrier_ahead(
+    pos: [f32; 3],
+    corridor: &NavigationCorridor,
+    world: &TasWorldRef<'_>,
+) -> bool {
+    dynamic_obstacle_ahead(
+        pos,
+        corridor,
+        world,
+        0.75,
+        POPUP_BARRIER_VAULT_DIST_M,
+        POPUP_BARRIER_AABB_PAD_M,
+        0.15,
+        |d| d.kind == wf_spatial::physx::DynamicObstacleKind::PopUpBarrier,
+    )
+}
+
+#[inline]
+fn is_grounded_barrier_move(act: TasAction) -> bool {
+    matches!(
+        act,
+        TasAction::Sprint { .. } | TasAction::GroundRoll { .. } | TasAction::Slide { .. }
+    )
+}
+
+/// True when a closed `DoorLeaf` (`hi.y - lo.y >= 1.2`) blocks a `<= 3.0 m` chest-height ray
+/// along the 3D corridor descent direction (ADR-0021).
+fn closed_door_ahead(
+    pos: [f32; 3],
+    corridor: &NavigationCorridor,
+    world: &TasWorldRef<'_>,
+) -> bool {
+    dynamic_obstacle_ahead(
+        pos,
+        corridor,
+        world,
+        1.15,
+        CLOSED_DOOR_GUARD_DIST_M,
+        CLOSED_DOOR_AABB_PAD_M,
+        CLOSED_DOOR_AABB_PAD_M,
+        is_closed_door,
+    )
+}
+
+/// Suppresses high-speed impulse maneuvers (`BulletJump`/`Roll`/`Slide`) when a closed `DoorLeaf`
+/// sits `< 3.0 m` ahead along the corridor, keeping grounded `Sprint` available to trigger opening.
+fn filter_closed_door_cands(
+    st: &AgentState,
+    corridor: &NavigationCorridor,
+    world: &TasWorldRef<'_>,
+    cands: &mut Vec<TasAction>,
+) {
+    if closed_door_ahead(st.pos, corridor, world) {
+        cands.retain(|act| {
+            !matches!(
+                act,
+                TasAction::BulletJump { .. }
+                    | TasAction::GroundRoll { .. }
+                    | TasAction::AirRoll { .. }
+                    | TasAction::GlideRoll { .. }
+                    | TasAction::Slide { .. }
+            )
+        });
+        if cands.is_empty() && st.grounded {
+            let d = corridor.descent_dir_los(st.pos, world.geom);
+            cands.push(TasAction::Sprint { dir: norm2([d[0], d[2]]) });
+        }
     }
 }
 
@@ -352,6 +478,7 @@ pub struct TasMpcPlan {
     pub trajectory: Vec<[f32; 3]>,
     pub compute_us: u64,
     pub eval_branches: usize,
+    /// Live / depth-0 wall clearance (m), decoupled from depth-1..3 horizon rollout touches.
     pub min_clearance: f32,
     pub mode: MoveMode,
     pub best_cost: f32,
@@ -365,10 +492,12 @@ struct BeamNode {
     first_action: TasAction,
     t_elapsed: f32,
     clear_pen: f32,
+    barrier_pen: f32,
     energy_sum: f32,
     switch_pen: f32,
     wall_hits: u32,
-    min_clearance: f32,
+    depth0_clearance: f32,
+    horizon_min_clearance: f32,
     score: f32,
     actions: [TasAction; 4],
     depth: usize,
@@ -396,6 +525,7 @@ pub fn plan_mpc(
     // 1. Forward-propagate state by transport lag `tau_lag_s`.
     let root_state = physics.propagate_lag(state, cfg.tau_lag_s, r_eff, world);
     let local_goal = air_field.local_goal();
+    let popup_barrier_root = root_state.grounded && popup_barrier_ahead(root_state.pos, air_field, world);
     let gauss_cancel_root = profile == MovementProfile::GaussRush
         && gauss_needs_pre_turn_cancel(&root_state, local_goal, air_field, world, &physics.abilities);
     // Only apply chasm-landing avoidance when the level actually has floor geometry beneath `local_goal`.
@@ -412,294 +542,145 @@ pub fn plan_mpc(
     let mut cands: Vec<TasAction> = Vec::with_capacity(20);
     let mut eval_branches = 0usize;
 
-    // Depth 0 expansion from lag-compensated root. If inflated Tube-MPC radius rejects every
-    // candidate (agent is already within margin of a wall/doorframe), retry with exact capsule radius
-    // (never smaller than real capsule, or MPC would plan clips); if still blocked, use 8-ray escape.
-    let mut active_r_eff = r_eff;
-    for attempt in 0..2 {
-        beam.clear();
-        cands.clear();
-        crate::planners::generate_for_medium(
-            &root_state,
-            profile,
-            &physics.abilities,
-            air_field,
-            world,
-            cfg,
-            active_r_eff,
-            true,
-            &mut cands,
-        );
-        if cfg.active_vehicle == VehicleKind::Archwing && cfg.archwing_blink_ready {
-            let g_dir = norm3([
-                local_goal[0] - root_state.pos[0],
-                local_goal[1] - root_state.pos[1],
-                local_goal[2] - root_state.pos[2],
-            ]);
-            if d3(root_state.pos, local_goal) >= physics.abilities.archwing_blink_min_los_m
-                && clear_los_range_m(
-                    root_state.pos,
-                    g_dir,
-                    physics.abilities.archwing_blink_range_m,
-                    active_r_eff,
-                    world,
-                ) >= physics.abilities.archwing_blink_min_los_m
-            {
-                cands.push(TasAction::FlightThrust3D {
-                    dir: g_dir,
-                    boost: true,
-                });
-            }
-        }
-        for &act in &cands {
-            eval_branches += 1;
-            let mut act_dt = action_dt(act, cfg);
-            if matches!(act, TasAction::FlightThrust3D { .. }) {
-                act_dt = act_dt.min(0.42);
-                let dist_g = d3(root_state.pos, local_goal);
-                if cfg.active_vehicle == VehicleKind::Archwing && dist_g < 26.0 {
-                    act_dt = (dist_g / physics.abilities.archwing_afterburner_speed.max(34.0))
-                        .clamp(0.08, act_dt);
-                } else if dist_g < 14.0 {
-                    act_dt = (dist_g / 28.0).clamp(0.12, act_dt);
-                }
-            }
-            let (res, veh_pen) = step_mpc_branch(
-                physics,
-                &root_state,
-                act,
-                act_dt,
-                active_r_eff,
-                profile,
-                local_goal,
-                cfg,
+    // Depth 0 expansion from lag-compensated root with exact Tube-MPC `r_eff`
+    // (no capsule-shrinking retry and no 8-ray `wedged_in_contact` fallback, ADR-0021).
+    crate::planners::generate_for_medium(
+        &root_state,
+        profile,
+        &physics.abilities,
+        air_field,
+        world,
+        cfg,
+        r_eff,
+        true,
+        &mut cands,
+    );
+    if cfg.active_vehicle == VehicleKind::Archwing && cfg.archwing_blink_ready {
+        let g_dir = norm3([
+            local_goal[0] - root_state.pos[0],
+            local_goal[1] - root_state.pos[1],
+            local_goal[2] - root_state.pos[2],
+        ]);
+        if d3(root_state.pos, local_goal) >= physics.abilities.archwing_blink_min_los_m
+            && clear_los_range_m(
+                root_state.pos,
+                g_dir,
+                physics.abilities.archwing_blink_range_m,
+                r_eff,
                 world,
-                true,
-            );
-            let eff_comfort = if res.state.mode == MoveMode::Flight3D { cfg.r_comfort } else { cfg.r_comfort.min(0.55) };
-            let eff_w_clear = if res.state.mode == MoveMode::Flight3D { cfg.w_clear.max(0.55) } else { cfg.w_clear };
-            let clear_pen = (eff_comfort - res.min_clearance).max(0.0) * act_dt;
-            let switch_pen = if mode_family(res.state.mode) != mode_family(root_state.mode) { 1.0 } else { 0.0 };
-            let interact_pen = interact_penalty(profile, res.state.mode, res.state.pos, cfg, &physics.abilities);
-            let chasm_pen = if goal_has_floor {
-                chasm_penalty(&res.state, local_goal, world)
-            } else {
-                0.0
-            };
-            let gauss_turn_pen = if gauss_cancel_root && res.state.mode == MoveMode::SpeedSprint {
-                4.5
-            } else {
-                0.0
-            };
-            let hyst = if action_matches_prev(act, prev_action) { cfg.hysteresis_bonus } else { 0.0 };
-            let wall_hits = u32::from(res.hit_wall);
-            let v_end = air_field.cost_to_go(res.state.pos);
-            let buff_credit = if gauss_cancel_root {
-                0.0
-            } else {
-                terminal_buff_credit(profile, res.state.mode, res.state.buff_remaining_s, v_end, &physics.abilities)
-            };
-            let score = act_dt
-                + v_end
-                + eff_w_clear * clear_pen
-                + cfg.w_energy * res.energy_used
-                + cfg.w_switch * switch_pen
-                + interact_pen
-                + chasm_pen
-                + veh_pen
-                + gauss_turn_pen
-                + (wall_hits as f32) * 12.0
-                - buff_credit
-                - hyst;
-            let mut actions = [act; 4];
-            actions[0] = act;
-            beam.push(BeamNode {
-                state: res.state,
-                first_action: act,
-                t_elapsed: act_dt,
-                clear_pen,
-                energy_sum: res.energy_used,
-                switch_pen,
-                wall_hits,
-                min_clearance: res.min_clearance,
-                score,
-                actions,
-                depth: 1,
+            ) >= physics.abilities.archwing_blink_min_los_m
+        {
+            cands.push(TasAction::FlightThrust3D {
+                dir: g_dir,
+                boost: true,
             });
         }
-        // Keep clean setup actions (AbilityCast / TransferenceToggle) alive past depth 0
-        // so depth 1..depth evaluates their multi-step speed/flight payoff.
-        let preserved: Vec<BeamNode> = beam
-            .iter()
-            .filter(|n| {
-                n.wall_hits == 0
-                    && matches!(
-                        n.first_action,
-                        TasAction::AbilityCast(_) | TasAction::TransferenceToggle | TasAction::WormholeCast { .. }
-                    )
-            })
-            .cloned()
-            .collect();
-        trim_beam(&mut beam, cfg.beam_width);
+    }
+    filter_closed_door_cands(&root_state, air_field, world, &mut cands);
+    for &act in &cands {
+        eval_branches += 1;
+        let mut act_dt = action_dt(act, cfg);
+        if matches!(act, TasAction::FlightThrust3D { .. }) {
+            act_dt = act_dt.min(0.42);
+            let dist_g = d3(root_state.pos, local_goal);
+            if cfg.active_vehicle == VehicleKind::Archwing && dist_g < 26.0 {
+                act_dt = (dist_g / physics.abilities.archwing_afterburner_speed.max(34.0))
+                    .clamp(0.08, act_dt);
+            } else if dist_g < 14.0 {
+                act_dt = (dist_g / 28.0).clamp(0.12, act_dt);
+            }
+        }
+        let (res, veh_pen) = step_mpc_branch(
+            physics,
+            &root_state,
+            act,
+            act_dt,
+            r_eff,
+            profile,
+            local_goal,
+            cfg,
+            world,
+            true,
+        );
+        let eff_comfort = if res.state.mode == MoveMode::Flight3D { cfg.r_comfort } else { cfg.r_comfort.min(0.55) };
+        let eff_w_clear = if res.state.mode == MoveMode::Flight3D { cfg.w_clear.max(0.55) } else { cfg.w_clear };
+        let clear_pen = (eff_comfort - res.min_clearance).max(0.0) * act_dt;
+        let barrier_pen = if popup_barrier_root && is_grounded_barrier_move(act) {
+            POPUP_BARRIER_GROUND_PEN
+        } else {
+            0.0
+        };
+        let switch_pen = if mode_family(res.state.mode) != mode_family(root_state.mode) { 1.0 } else { 0.0 };
+        let interact_pen = interact_penalty(profile, res.state.mode, res.state.pos, cfg, &physics.abilities);
+        let chasm_pen = if goal_has_floor {
+            chasm_penalty(&res.state, local_goal, world)
+        } else {
+            0.0
+        };
+        let gauss_turn_pen = if gauss_cancel_root && res.state.mode == MoveMode::SpeedSprint {
+            4.5
+        } else {
+            0.0
+        };
+        let hyst = if action_matches_prev(act, prev_action) { cfg.hysteresis_bonus } else { 0.0 };
+        let wall_hits = u32::from(res.hit_wall);
+        let v_end = air_field.cost_to_go(res.state.pos);
+        let buff_credit = if gauss_cancel_root {
+            0.0
+        } else {
+            terminal_buff_credit(profile, res.state.mode, res.state.buff_remaining_s, v_end, &physics.abilities)
+        };
+        let score = act_dt
+            + v_end
+            + eff_w_clear * clear_pen
+            + barrier_pen
+            + cfg.w_energy * res.energy_used
+            + cfg.w_switch * switch_pen
+            + interact_pen
+            + chasm_pen
+            + veh_pen
+            + gauss_turn_pen
+            + (wall_hits as f32) * 12.0
+            - buff_credit
+            - hyst;
+        let mut actions = [act; 4];
+        actions[0] = act;
+        beam.push(BeamNode {
+            state: res.state,
+            first_action: act,
+            t_elapsed: act_dt,
+            clear_pen,
+            barrier_pen,
+            energy_sum: res.energy_used,
+            switch_pen,
+            wall_hits,
+            depth0_clearance: local_clr.min(res.min_clearance),
+            horizon_min_clearance: res.min_clearance,
+            score,
+            actions,
+            depth: 1,
+        });
+    }
+    // Keep clean setup actions (AbilityCast / TransferenceToggle) alive past depth 0
+    // so depth 1..depth evaluates their multi-step speed/flight payoff.
+    let preserved: Vec<BeamNode> = beam
+        .iter()
+        .filter(|n| {
+            n.wall_hits == 0
+                && matches!(
+                    n.first_action,
+                    TasAction::AbilityCast(_) | TasAction::TransferenceToggle | TasAction::WormholeCast { .. }
+                )
+        })
+        .cloned()
+        .collect();
+    trim_beam(&mut beam, cfg.beam_width);
+    if depth > 1 {
         for p in preserved {
             if !beam.iter().any(|n| n.first_action.kind_id() == p.first_action.kind_id()) {
                 beam.push(p);
             }
         }
-        if attempt == 0 && beam.first().is_some_and(|n| n.wall_hits > 0) && active_r_eff > base_cap.radius {
-            active_r_eff = base_cap.radius;
-            continue;
-        }
-        break;
-    }
-    let r_eff = active_r_eff;
-
-    // Starting-contact corner escape: ONLY when genuinely pinned at low live speed (`< 3.5 m/s`,
-    // never from `propagate_lag`'s `vel *= 0.2` damping inside non-solid trigger volumes!) and
-    // the best candidate collided with < 0.18 m horizontal progress.
-    let wedged_in_contact = state.speed_3d() < 3.5
-        && beam.first().map_or(true, |n| {
-            n.wall_hits > 0
-                && (n.state.pos[0] - root_state.pos[0]).hypot(n.state.pos[2] - root_state.pos[2]) < 0.18
-        });
-    if wedged_in_contact && root_state.mode != MoveMode::Flight3D {
-        let knee = [root_state.pos[0], root_state.pos[1] + 0.45, root_state.pos[2]];
-        let chest = [root_state.pos[0], root_state.pos[1] + 1.15, root_state.pos[2]];
-        // Lift capsule sweep origin by +0.35 m so floor curbs/trims don't return `t=0` in all 8 dirs.
-        let cap_start = [root_state.pos[0], root_state.pos[1] + 0.35, root_state.pos[2]];
-        let desc = air_field.descent_dir(root_state.pos);
-        let desc_len = desc[0].hypot(desc[2]);
-        let desc_dir = if desc_len > 1e-4 { [desc[0] / desc_len, desc[2] / desc_len] } else { [0.0, 1.0] };
-        let mut best_dir = desc_dir;
-        let mut best_score = f32::NEG_INFINITY;
-        let mut best_ray_dir: Option<[f32; 2]> = None;
-        let mut best_ray_score = f32::NEG_INFINITY;
-        let mut max_open_dir = desc_dir;
-        let mut max_open_score = f32::NEG_INFINITY;
-        let mut best_vault_dir: Option<[f32; 2]> = None;
-        let mut best_vault_score = f32::NEG_INFINITY;
-        let prev_dir = prev_action.and_then(action_dir_xz);
-        for k in 0..8 {
-            let ang = (k as f32) * std::f32::consts::FRAC_PI_4;
-            let dx = ang.sin();
-            let dz = ang.cos();
-            let open_chest = world
-                .geom
-                .and_then(|g| g.raycast_normal(chest, [chest[0] + dx * 4.5, chest[1], chest[2] + dz * 4.5]).map(|(t, _)| t * 4.5))
-                .unwrap_or(4.5);
-            let open_knee = world
-                .geom
-                .and_then(|g| g.raycast_normal(knee, [knee[0] + dx * 4.5, knee[1], knee[2] + dz * 4.5]).map(|(t, _)| t * 4.5))
-                .unwrap_or(4.5);
-            let open_ray = open_chest.min(open_knee);
-            let mut open_m = open_ray;
-            // Verify actual capsule sweep clearance so an embedded capsule never picks a zero-radius
-            // ray that grazes the wall it's wedged against!
-            let probe_end = [cap_start[0] + dx * 1.8, cap_start[1], cap_start[2] + dz * 1.8];
-            if let Some(t_cap) = TasPhysics::sweep_segment(
-                cap_start,
-                probe_end,
-                base_cap.radius,
-                (base_cap.height - 0.35).max(0.8),
-                root_state.grounded,
-                world,
-            ) {
-                open_m = open_m.min(t_cap * 1.8);
-            }
-            let align_bonus = prev_dir.map_or(0.0, |p| 0.65 * (dx * p[0] + dz * p[1]));
-            let probe_pt = [root_state.pos[0] + dx * 2.0, root_state.pos[1], root_state.pos[2] + dz * 2.0];
-            let v_probe = air_field.cost_to_go(probe_pt);
-            let open_tie = open_m * 3.0 + open_ray - 0.5 * v_probe + align_bonus;
-            if open_tie > max_open_score {
-                max_open_score = open_tie;
-                max_open_dir = [dx, dz];
-            }
-            if root_state.grounded && open_knee < 1.2 && open_chest >= 2.2 {
-                let end_pt = [root_state.pos[0] + dx * 3.0, root_state.pos[1] + 1.2, root_state.pos[2] + dz * 3.0];
-                let v_end = air_field.cost_to_go(end_pt);
-                let s_v = open_chest - 0.85 * v_end;
-                if s_v > best_vault_score {
-                    best_vault_score = s_v;
-                    best_vault_dir = Some([dx, dz]);
-                }
-            }
-            if open_ray >= 1.2 {
-                let r_step = (open_ray - 0.45).clamp(0.0, 3.5);
-                let r_end = [root_state.pos[0] + dx * r_step, root_state.pos[1], root_state.pos[2] + dz * r_step];
-                let s_r = open_ray - 0.85 * air_field.cost_to_go(r_end) + align_bonus;
-                if s_r > best_ray_score {
-                    best_ray_score = s_r;
-                    best_ray_dir = Some([dx, dz]);
-                }
-            }
-            if open_m < 1.2 {
-                continue;
-            }
-            let step_m = (open_m - 0.45).clamp(0.0, 3.5);
-            let end_pt = [root_state.pos[0] + dx * step_m, root_state.pos[1], root_state.pos[2] + dz * step_m];
-            let v_end = air_field.cost_to_go(end_pt);
-            let score = open_m - 0.85 * v_end + align_bonus;
-            if score > best_score {
-                best_score = score;
-                best_dir = [dx, dz];
-            }
-        }
-        let low_ceiling = root_state.grounded
-            && world.geom.is_some_and(|g| {
-                g.raycast(
-                    [root_state.pos[0], root_state.pos[1] + 0.35, root_state.pos[2]],
-                    [root_state.pos[0], root_state.pos[1] + 1.55, root_state.pos[2]],
-                )
-                .is_some()
-            });
-        let ground_escape_act = |d: [f32; 2]| {
-            if low_ceiling {
-                TasAction::Slide { dir: d }
-            } else {
-                TasAction::Sprint { dir: d }
-            }
-        };
-        let (act, end_pt) = if best_score == f32::NEG_INFINITY {
-            if let Some(vd) = best_vault_dir {
-                let vyaw = vd[0].atan2(vd[1]);
-                (
-                    TasAction::BulletJump { yaw: vyaw, pitch: 0.52 },
-                    [root_state.pos[0] + vd[0] * 3.0, root_state.pos[1] + 1.4, root_state.pos[2] + vd[1] * 3.0],
-                )
-            } else if let Some(rd) = best_ray_dir {
-                (
-                    ground_escape_act(rd),
-                    [root_state.pos[0] + rd[0] * 2.5, root_state.pos[1], root_state.pos[2] + rd[1] * 2.5],
-                )
-            } else {
-                best_dir = max_open_dir;
-                (
-                    ground_escape_act(best_dir),
-                    [root_state.pos[0] + best_dir[0] * 2.5, root_state.pos[1], root_state.pos[2] + best_dir[1] * 2.5],
-                )
-            }
-        } else {
-            (
-                ground_escape_act(best_dir),
-                [root_state.pos[0] + best_dir[0] * 2.5, root_state.pos[1], root_state.pos[2] + best_dir[1] * 2.5],
-            )
-        };
-        return TasMpcPlan {
-            action: act,
-            mode: if root_state.grounded { MoveMode::ParkourGround } else { root_state.mode },
-            best_cost: 0.0,
-            min_clearance: local_clr,
-            trajectory: vec![state.pos, end_pt],
-            compute_us: t0.elapsed().as_micros() as u64,
-            eval_branches,
-            candidates: vec![wf_spatial::telemetry::ManeuverCandidate {
-                name: act.short_name().to_owned(),
-                feasible: true,
-                reject_reason: "escape_fallback".to_owned(),
-                progress_rate: 0.0,
-                chosen: true,
-            }],
-        };
     }
 
     // Depths 1..depth.
@@ -728,6 +709,8 @@ pub fn plan_mpc(
                 false,
                 &mut cands,
             );
+            filter_closed_door_cands(&node.state, air_field, world, &mut cands);
+            let popup_barrier_node = node.state.grounded && popup_barrier_ahead(node.state.pos, air_field, world);
             for &act in &cands {
                 eval_branches += 1;
                 let mut act_dt = action_dt(act, cfg);
@@ -757,6 +740,12 @@ pub fn plan_mpc(
                 let eff_comfort = if res.state.mode == MoveMode::Flight3D { cfg.r_comfort } else { cfg.r_comfort.min(0.55) };
                 let eff_w_clear = if res.state.mode == MoveMode::Flight3D { cfg.w_clear.max(0.55) } else { cfg.w_clear };
                 let clear_pen = node.clear_pen + (eff_comfort - res.min_clearance).max(0.0) * act_dt;
+                let barrier_pen = node.barrier_pen
+                    + if popup_barrier_node && is_grounded_barrier_move(act) {
+                        POPUP_BARRIER_GROUND_PEN
+                    } else {
+                        0.0
+                    };
                 let energy_sum = node.energy_sum + res.energy_used;
                 let switch_pen = node.switch_pen
                     + if mode_family(res.state.mode) != mode_family(node.state.mode) { 1.0 } else { 0.0 };
@@ -789,6 +778,7 @@ pub fn plan_mpc(
                 let score = t_elapsed
                     + v_end
                     + eff_w_clear * clear_pen
+                    + barrier_pen
                     + cfg.w_energy * energy_sum
                     + cfg.w_switch * switch_pen
                     + interact_pen
@@ -805,10 +795,12 @@ pub fn plan_mpc(
                     first_action: node.first_action,
                     t_elapsed,
                     clear_pen,
+                    barrier_pen,
                     energy_sum,
                     switch_pen,
                     wall_hits,
-                    min_clearance: node.min_clearance.min(res.min_clearance),
+                    depth0_clearance: node.depth0_clearance,
+                    horizon_min_clearance: node.horizon_min_clearance.min(res.min_clearance),
                     score,
                     actions,
                     depth: d + 1,
@@ -816,6 +808,12 @@ pub fn plan_mpc(
             }
         }
         if next_beam.is_empty() {
+            break;
+        }
+        // Never trade a collision-free depth-d beam for a depth-(d+1) beam where every continuation hits a wall.
+        if beam.first().is_some_and(|n| n.wall_hits == 0)
+            && !next_beam.iter().any(|n| n.wall_hits == 0)
+        {
             break;
         }
         trim_beam(&mut next_beam, cfg.beam_width);
@@ -837,7 +835,7 @@ pub fn plan_mpc(
             String::new()
         } else if node.wall_hits > 0 {
             "wall_clip".to_owned()
-        } else if node.min_clearance < cfg.r_comfort * 0.5 {
+        } else if node.horizon_min_clearance < cfg.r_comfort * 0.5 {
             "low_clearance".to_owned()
         } else if node.switch_pen > 0.0 {
             "mode_switch_cost".to_owned()
@@ -858,17 +856,19 @@ pub fn plan_mpc(
     }
 
     let best = beam.into_iter().next().unwrap_or_else(|| {
-        let dir = air_field.descent_dir(root_state.pos);
+        let dir = air_field.descent_dir_los(root_state.pos, world.geom);
         let fallback = TasAction::Sprint { dir: norm2([dir[0], dir[2]]) };
         BeamNode {
             state: root_state,
             first_action: fallback,
             t_elapsed: cfg.step_dt,
             clear_pen: 0.0,
+            barrier_pen: 0.0,
             energy_sum: 0.0,
             switch_pen: 0.0,
             wall_hits: 0,
-            min_clearance: TasPhysics::sample_clearance(root_state.pos, world),
+            depth0_clearance: local_clr.min(TasPhysics::sample_clearance(root_state.pos, world)),
+            horizon_min_clearance: TasPhysics::sample_clearance(root_state.pos, world),
             score: air_field.cost_to_go(root_state.pos),
             actions: [fallback; 4],
             depth: 1,
@@ -899,7 +899,7 @@ pub fn plan_mpc(
         trajectory: traj,
         compute_us: t0.elapsed().as_micros() as u64,
         eval_branches,
-        min_clearance: best.min_clearance,
+        min_clearance: best.depth0_clearance,
         mode: best.state.mode,
         best_cost: best.score,
         candidates: top_candidates,
@@ -934,11 +934,19 @@ fn chasm_penalty(st: &AgentState, local_goal: [f32; 3], world: &TasWorldRef<'_>)
 }
 
 fn trim_beam(nodes: &mut Vec<BeamNode>, k: usize) {
+    if nodes.iter().any(|n| n.wall_hits == 0) {
+        nodes.retain(|n| n.wall_hits == 0);
+    }
+    let cmp = |a: &BeamNode, b: &BeamNode| {
+        a.wall_hits
+            .cmp(&b.wall_hits)
+            .then_with(|| a.score.total_cmp(&b.score))
+    };
     if nodes.len() > k {
-        nodes.select_nth_unstable_by(k, |a, b| a.score.total_cmp(&b.score));
+        nodes.select_nth_unstable_by(k, cmp);
         nodes.truncate(k);
     }
-    nodes.sort_unstable_by(|a, b| a.score.total_cmp(&b.score));
+    nodes.sort_unstable_by(cmp);
 }
 
 /// True when a combat target (`CaptureTarget` or Exterminate enemy) is actually in Warframe

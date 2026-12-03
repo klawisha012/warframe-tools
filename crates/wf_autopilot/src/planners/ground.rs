@@ -201,8 +201,6 @@ pub fn generate(ctx: &PlanContext<'_>, out: &mut Vec<TasAction>) {
         });
         if ctx.is_root {
             out.push(TasAction::BulletJump { yaw: ctx.yaw, pitch: 0.0 });
-            out.push(TasAction::BulletJump { yaw: ctx.yaw + 0.30, pitch: 0.04 });
-            out.push(TasAction::BulletJump { yaw: ctx.yaw - 0.30, pitch: 0.04 });
             if !need_high_arc && (ctx.lg[1] - st.pos[1]).abs() <= 2.2 {
                 let goal_yaw = ctx.goal_dir_xz[0].atan2(ctx.goal_dir_xz[1]);
                 if (ctx.dir_xz[0] * ctx.goal_dir_xz[0] + ctx.dir_xz[1] * ctx.goal_dir_xz[1]) < 0.985 {
@@ -232,10 +230,6 @@ pub fn generate(ctx: &PlanContext<'_>, out: &mut Vec<TasAction>) {
     if ctx.is_root {
         if !ctx.skip_roll_for_op && (g_spd < 1.0 || g_align >= 0.45) {
             out.push(TasAction::GroundRoll { dir: ctx.dir_xz });
-            for &dy in &[-0.55f32, 0.55] {
-                let y2 = ctx.yaw + dy;
-                out.push(TasAction::GroundRoll { dir: [y2.sin(), y2.cos()] });
-            }
         }
         out.push(TasAction::Slide { dir: ctx.dir_xz });
         out.push(TasAction::Sprint { dir: ctx.dir_xz });
@@ -262,7 +256,10 @@ pub fn generate(ctx: &PlanContext<'_>, out: &mut Vec<TasAction>) {
     if !ctx.near_interact {
         match ctx.profile {
             MovementProfile::VoltSpeed
-                if ctx.cfg.allow_volt && st.buff_remaining_s <= 0.5 && st.frame_energy >= ctx.ab.speed_energy_cost =>
+                if ctx.is_root
+                    && ctx.cfg.allow_volt
+                    && st.buff_remaining_s <= 0.5
+                    && st.frame_energy >= ctx.ab.speed_energy_cost =>
             {
                 let clear = TasPhysics::sling_clear_dist(
                     st.pos,

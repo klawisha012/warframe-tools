@@ -308,15 +308,25 @@ pub fn audit_replay_geometry(
             .map_or(world.dynamic_obstacles.as_slice(), |f| {
                 f.dynamic_obstacles.as_slice()
             });
+        // Align with `plan_local_3d`: DoorLeaf opens on approach and PopUpBarrier is vaulted by TasMpc.
         let solid_dyn: Vec<&DynamicObstacle> = dynamics
             .iter()
-            .filter(|d| d.kind != DynamicObstacleKind::DoorLeaf)
+            .filter(|d| {
+                !matches!(
+                    d.kind,
+                    DynamicObstacleKind::DoorLeaf | DynamicObstacleKind::PopUpBarrier
+                )
+            })
             .collect();
 
         let mut checked_segments = 0usize;
         let mut wall_clips = Vec::new();
         if coll.is_some() || !solid_dyn.is_empty() {
             for (seg_idx, w) in route.pts.windows(2).enumerate() {
+                // Skip parkour climb/drop segments (`jumps[seg_idx] == true`), matching `audit_corridor_clips`.
+                if route.jumps.get(seg_idx).copied().unwrap_or(false) {
+                    continue;
+                }
                 checked_segments += 1;
                 let a = [w[0][0], w[0][1] + CHEST_Y_OFFSET, w[0][2]];
                 let b = [w[1][0], w[1][1] + CHEST_Y_OFFSET, w[1][2]];
@@ -798,6 +808,153 @@ mod tests {
         assert_eq!(report.routes_audited, 0);
         assert!(report.route_audits.is_empty());
         assert!(report.hotspot_contexts.is_empty());
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn audit_skips_popup_barrier_but_flags_tall_pillar() {
+        let root = temp_dir("popup_vs_pillar");
+        let mut writer = ReplayWriter::create(&root, "run_dyn_1", "ukko", "Volt").unwrap();
+
+        let coll = Geometry::from_tris(box_tris([-5.0, -0.2, -5.0], [15.0, 0.0, 15.0]));
+        let popup = DynamicObstacle {
+            lo: [4.0, 0.0, -0.5],
+            hi: [4.5, 1.5, 0.5],
+            kind: DynamicObstacleKind::PopUpBarrier,
+            pose: None,
+            shape: None,
+        };
+        let pillar = DynamicObstacle {
+            lo: [4.0, 0.0, 5.5],
+            hi: [4.5, 3.5, 6.5],
+            kind: DynamicObstacleKind::TallPillar,
+            pose: None,
+            shape: None,
+        };
+        let scene = make_scene_dump(coll, None, vec![popup.clone(), pillar.clone()]);
+        writer.write_world(&scene).unwrap();
+
+        // Route 0 crosses only the vaultable PopUpBarrier at z = 0.
+        writer
+            .push_route(RouteSnapshot {
+                generation: 1,
+                mode: "hud_local_3d".into(),
+                pts: vec![[0.0, 0.0, 0.0], [10.0, 0.0, 0.0]],
+                jumps: vec![false],
+                stop: Some([10.0, 0.0, 0.0]),
+                ..Default::default()
+            })
+            .unwrap();
+        // Route 1 crosses the solid TallPillar at z = 6.
+        writer
+            .push_route(RouteSnapshot {
+                generation: 2,
+                mode: "hud_local_3d".into(),
+                pts: vec![[0.0, 0.0, 6.0], [10.0, 0.0, 6.0]],
+                jumps: vec![false],
+                stop: Some([10.0, 0.0, 6.0]),
+                ..Default::default()
+            })
+            .unwrap();
+
+        for (rv, z) in [(0u32, 0.0f32), (1u32, 6.0f32)] {
+            writer
+                .push_frame(DecisionFrame {
+                    t_ms: rv * 100,
+                    world_version: 0,
+                    route_version: rv,
+                    player: [1.0, 0.0, z],
+                    speed: 10.0,
+                    grounded: true,
+                    dynamic_obstacles: vec![popup.clone(), pillar.clone()],
+                    ..Default::default()
+                })
+                .unwrap();
+        }
+        let run_dir = writer.dir().to_path_buf();
+        writer.finish("mission_complete").unwrap();
+
+        let (_meta, report) = audit_replay_dir(&run_dir).unwrap();
+        assert!(
+            report.route_audits[0].wall_clips.is_empty(),
+            "PopUpBarrier should not be flagged as a route wall_clip: {:?}",
+            report.route_audits[0].wall_clips
+        );
+        assert_eq!(
+            report.route_audits[1].wall_clips.len(),
+            1,
+            "TallPillar must still be flagged as a route wall_clip"
+        );
+        assert_eq!(report.total_wall_clips, 1);
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn audit_skips_jump_segments_and_checks_walking_seg_zero() {
+        let root = temp_dir("jump_skip");
+        let mut writer = ReplayWriter::create(&root, "run_jump_1", "ukko", "Volt").unwrap();
+
+        // Floor + balcony slab at x in [4.0, 10.0], y in [3.0, 3.4] + wall at x in [2.5, 3.0], y in [0.0, 3.2].
+        let mut tris = Vec::new();
+        tris.extend(box_tris([-2.0, -0.2, -4.0], [12.0, 0.0, 4.0]));
+        tris.extend(box_tris([2.5, 0.0, -2.0], [3.0, 3.2, 2.0]));
+        tris.extend(box_tris([4.0, 3.0, -2.0], [10.0, 3.4, 2.0]));
+        let coll = Geometry::from_tris(tris);
+        let scene = make_scene_dump(coll, None, vec![]);
+        writer.write_world(&scene).unwrap();
+
+        // Route 0: seg 0 is a parkour climb (`jumps[0] == true`) over the barrier/balcony lip;
+        // seg 1 is a clear walking segment on top of the balcony.
+        writer
+            .push_route(RouteSnapshot {
+                generation: 1,
+                mode: "hud_local_3d".into(),
+                pts: vec![[0.0, 0.0, 0.0], [5.0, 3.4, 0.0], [9.0, 3.4, 0.0]],
+                jumps: vec![true, false],
+                stop: Some([9.0, 3.4, 0.0]),
+                ..Default::default()
+            })
+            .unwrap();
+        // Route 1: same seg 0 marked as walking (`jumps[0] == false`) -> must flag seg_idx == 0.
+        writer
+            .push_route(RouteSnapshot {
+                generation: 2,
+                mode: "hud_local_3d".into(),
+                pts: vec![[0.0, 0.0, 0.0], [5.0, 3.4, 0.0], [9.0, 3.4, 0.0]],
+                jumps: vec![false, false],
+                stop: Some([9.0, 3.4, 0.0]),
+                ..Default::default()
+            })
+            .unwrap();
+
+        for rv in [0u32, 1u32] {
+            writer
+                .push_frame(DecisionFrame {
+                    t_ms: rv * 100,
+                    world_version: 0,
+                    route_version: rv,
+                    player: [0.5, 0.0, 0.0],
+                    speed: 10.0,
+                    grounded: true,
+                    ..Default::default()
+                })
+                .unwrap();
+        }
+        let run_dir = writer.dir().to_path_buf();
+        writer.finish("mission_complete").unwrap();
+
+        let (_meta, report) = audit_replay_dir(&run_dir).unwrap();
+        assert_eq!(report.route_audits[0].checked_segments, 1);
+        assert!(
+            report.route_audits[0].wall_clips.is_empty(),
+            "jump segment must be skipped: {:?}",
+            report.route_audits[0].wall_clips
+        );
+        assert_eq!(report.route_audits[1].checked_segments, 2);
+        assert_eq!(report.route_audits[1].wall_clips.len(), 1);
+        assert_eq!(report.route_audits[1].wall_clips[0].seg_idx, 0);
 
         let _ = std::fs::remove_dir_all(&root);
     }

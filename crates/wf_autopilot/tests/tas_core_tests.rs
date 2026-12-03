@@ -621,7 +621,7 @@ fn mpc_escapes_corner_starting_contact_without_aimglide_freeze() {
     };
     let phys = TasPhysics::default();
     let cfg = TasMpcConfig { tau_lag_s: 0.0, ..Default::default() };
-    let plan = plan_mpc(
+    let mpc_plan = plan_mpc(
         &st,
         MovementProfile::UniversalParkour,
         &phys,
@@ -630,10 +630,30 @@ fn mpc_escapes_corner_starting_contact_without_aimglide_freeze() {
         Some(TasAction::AimGlide { dir: [0.7, 0.7] }),
         &cfg,
     );
+    assert!(
+        !matches!(mpc_plan.action, TasAction::AimGlide { .. }),
+        "MPC must never freeze in AimGlide during starting-contact corner wedge, got {:?}",
+        mpc_plan.action
+    );
 
+    // Per ADR-0021, wedged-in-contact escape is owned solely by `TasPlanner`'s late `EscapeSolver`
+    // (`>= 1.0 s` stall) rather than an 8-ray fallback inside `plan_mpc`.
+    let mut planner = wf_autopilot::TasPlanner::new(MovementProfile::UniversalParkour, phys);
+    planner.mpc_cfg = cfg;
+    let mut plan = mpc_plan;
+    for _ in 0..25 {
+        plan = planner.plan_step_dt(&st, goal, 0.05, &world);
+        if planner.commitment_remaining_s() > 0.0 {
+            break;
+        }
+    }
+    assert!(
+        planner.commitment_remaining_s() > 0.0,
+        "TasPlanner late EscapeSolver must engage after >= 1.0 s corner wedge"
+    );
     assert!(
         !matches!(plan.action, TasAction::AimGlide { .. }),
-        "MPC must never freeze in AimGlide during starting-contact corner wedge, got {:?}",
+        "EscapeSolver must never freeze in AimGlide during starting-contact corner wedge, got {:?}",
         plan.action
     );
     let move_dir = match plan.action {
