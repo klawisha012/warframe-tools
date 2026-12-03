@@ -1056,7 +1056,34 @@ impl Shape {
             Geom::Box(h) => (mul(*h, -1.0), *h),
             Geom::Sphere(r) => ([-r; 3], [*r; 3]),
             Geom::Capsule { radius: r, half } => ([-half - r, -r, -r], [half + r, *r, *r]),
-            Geom::Convex { .. } | Geom::Mesh(_) | Geom::Height { .. } => (self.lo, self.hi), // заполнены при чтении
+            Geom::Mesh(m) => m
+                .nodes
+                .first()
+                .map_or((self.lo, self.hi), |n| (n.lo, n.hi)),
+            Geom::Convex { verts, .. } if !verts.is_empty() => {
+                let (mut lo, mut hi) = ([f32::MAX; 3], [f32::MIN; 3]);
+                for v in verts {
+                    for k in 0..3 {
+                        lo[k] = lo[k].min(v[k]);
+                        hi[k] = hi[k].max(v[k]);
+                    }
+                }
+                (lo, hi)
+            }
+            Geom::Height { rows, cols, dx, dz, h, holes } if *rows >= 2 && *cols >= 2 => {
+                let (mut mn, mut mx) = (f32::MAX, f32::MIN);
+                for (i, &y) in h.iter().enumerate() {
+                    if holes.get(i).copied().unwrap_or(0) == 0 {
+                        mn = mn.min(y);
+                        mx = mx.max(y);
+                    }
+                }
+                if mn > mx {
+                    (mn, mx) = (0.0, 0.0);
+                }
+                ([0.0, mn, 0.0], [(*rows - 1) as f32 * dx, mx, (*cols - 1) as f32 * dz])
+            }
+            Geom::Convex { .. } | Geom::Height { .. } => (self.lo, self.hi),
         }
     }
 

@@ -673,4 +673,28 @@ fn nearby_elevator_door_control_console_triggers_interact_with_cooldown() {
     near_obs.now_s = 14.8;
     let d_cool = dir.evaluate(&near_obs, &cfg);
     assert_eq!(d_cool.directive.atom, TaskAtomKind::Extract);
+
+    // Generic side-room `door_control` panel 7 m away on the SAME floor as Exit must NOT hijack Extract.
+    let same_floor_panel = DirectorObservation {
+        level_id: 102,
+        now_s: 20.0,
+        player_pos: [0.0, 0.0, 0.0],
+        extraction_unlocked: true,
+        hud_waypoint: Some([40.0, 0.0, 0.0]),
+        entities: vec![
+            ent("ReplicatedHitSwitch", [7.0, 0.0, 0.0], &["door_control"]),
+            ent("ExitMarkerInfo", [180.0, 0.5, 0.0], &["exit_pad", "objectives"]),
+        ],
+        ..DirectorObservation::default()
+    };
+    assert_eq!(dir.evaluate(&same_floor_panel, &cfg).directive.atom, TaskAtomKind::Extract);
+
+    // Orokin/Corpus/Grineer elevator `ReplicatedHitSwitch` (`door_control`) directly at the active
+    // HUD Waypoint (`<= 5.5 m`) MUST trigger P1 EmergencyUnblock + ConsoleOrElevator.
+    let mut elev_hud_wp = same_floor_panel.clone();
+    elev_hud_wp.now_s = 21.0;
+    elev_hud_wp.hud_waypoint = Some([8.5, 1.0, 0.0]);
+    let d_elev = dir.evaluate(&elev_hud_wp, &cfg);
+    assert_eq!(d_elev.directive.atom, TaskAtomKind::EmergencyUnblock);
+    assert_eq!(d_elev.interact_gate, InteractGate::ConsoleOrElevator);
 }

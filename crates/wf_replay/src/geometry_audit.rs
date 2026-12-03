@@ -570,6 +570,72 @@ pub fn raycast_replay(
     }
 }
 
+/// Offline `plan_local_3d` diagnostics against a recorded `WFS3` collision scene.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct OfflinePlanResult {
+    pub world_version: u32,
+    pub from: [f32; 3],
+    pub to: [f32; 3],
+    pub found: bool,
+    pub reached_goal: bool,
+    pub partial: bool,
+    pub expanded_nodes: usize,
+    pub compute_us: u64,
+    pub pts: Vec<[f32; 3]>,
+}
+
+/// Runs `wf_spatial::local_3d::plan_local_3d` offline against a recorded `WFS3` world file.
+pub fn plan_replay(
+    dir: &Path,
+    world_version: u32,
+    from: [f32; 3],
+    to: [f32; 3],
+    max_up_m: Option<f32>,
+    max_expansions: Option<usize>,
+) -> Result<OfflinePlanResult, String> {
+    let path = dir.join(world_file_name(world_version));
+    if !path.exists() {
+        return Err(format!("WFS3 scene not found: {}", path.display()));
+    }
+    let dump = SceneDump::load(&path)?;
+    let geom = dump
+        .collision
+        .map(Geometry::from_snap_simulation)
+        .ok_or_else(|| format!("collision layer is missing in {}", path.display()))?;
+    let mut cfg = wf_spatial::local_3d::Local3DConfig::default();
+    if let Some(m) = max_up_m {
+        cfg.max_parkour_up_m = m;
+    }
+    if let Some(n) = max_expansions {
+        cfg.max_expansions = n;
+    }
+    let p = wf_spatial::local_3d::plan_local_3d(&geom, from, to, &[], &[], &cfg);
+    match p {
+        Some(path) => Ok(OfflinePlanResult {
+            world_version,
+            from,
+            to,
+            found: true,
+            reached_goal: path.reached_goal,
+            partial: path.partial,
+            expanded_nodes: path.expanded_nodes,
+            compute_us: path.compute_us,
+            pts: path.pts,
+        }),
+        None => Ok(OfflinePlanResult {
+            world_version,
+            from,
+            to,
+            found: false,
+            reached_goal: false,
+            partial: true,
+            expanded_nodes: 0,
+            compute_us: 0,
+            pts: Vec::new(),
+        }),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

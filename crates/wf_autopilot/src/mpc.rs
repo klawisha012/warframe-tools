@@ -82,7 +82,7 @@ impl TasMpcConfig {
             w_clear: 0.28,
             w_energy: 0.012,
             w_switch: 0.055,
-            hysteresis_bonus: 0.025,
+            hysteresis_bonus: 0.010,
             interact_stop: None,
             combat_stop: None,
             allow_melee_slam: false,
@@ -182,6 +182,9 @@ fn terminal_buff_credit(
     } else if profile == MovementProfile::WukongCloud && mode == MoveMode::Flight3D && buff_remaining_s > 0.2 {
         let mult = (profile.air_speed_m_s() / 14.0).clamp(1.0, 2.5);
         v_end.min(buff_remaining_s) * (1.0 - 1.0 / mult) * 0.5
+    } else if profile == MovementProfile::TitaniaFlight && mode == MoveMode::Flight3D {
+        let mult = (profile.air_speed_m_s() / 14.0).clamp(1.0, 2.5);
+        v_end.min(4.0) * (1.0 - 1.0 / mult) * 0.45
     } else {
         0.0
     }
@@ -630,11 +633,19 @@ pub fn plan_mpc(
         } else {
             terminal_buff_credit(profile, res.state.mode, res.state.buff_remaining_s, v_end, &physics.abilities)
         };
+        // Operator Void Sling energy regenerates for free at ~30/s; weight it lightly (0.05x)
+        // so `w_energy` stays a tie-breaker instead of adding a fake +0.30 s penalty that blocks
+        // legitimate 20 m Void Slings in favor of slower Warframe Sprint/BulletJump.
+        let eff_energy = if res.state.mode == MoveMode::OperatorSling {
+            res.energy_used * 0.05
+        } else {
+            res.energy_used
+        };
         let score = act_dt
             + v_end
             + eff_w_clear * clear_pen
             + barrier_pen
-            + cfg.w_energy * res.energy_used
+            + cfg.w_energy * eff_energy
             + cfg.w_switch * switch_pen
             + interact_pen
             + chasm_pen
@@ -651,7 +662,7 @@ pub fn plan_mpc(
             t_elapsed: act_dt,
             clear_pen,
             barrier_pen,
-            energy_sum: res.energy_used,
+            energy_sum: eff_energy,
             switch_pen,
             wall_hits,
             depth0_clearance: local_clr.min(res.min_clearance),
@@ -746,7 +757,12 @@ pub fn plan_mpc(
                     } else {
                         0.0
                     };
-                let energy_sum = node.energy_sum + res.energy_used;
+                let eff_step_energy = if res.state.mode == MoveMode::OperatorSling {
+                    res.energy_used * 0.05
+                } else {
+                    res.energy_used
+                };
+                let energy_sum = node.energy_sum + eff_step_energy;
                 let switch_pen = node.switch_pen
                     + if mode_family(res.state.mode) != mode_family(node.state.mode) { 1.0 } else { 0.0 };
                 let interact_pen = interact_penalty(profile, res.state.mode, res.state.pos, cfg, &physics.abilities);
@@ -899,7 +915,7 @@ pub fn plan_mpc(
         trajectory: traj,
         compute_us: t0.elapsed().as_micros() as u64,
         eval_branches,
-        min_clearance: best.depth0_clearance,
+        min_clearance: local_clr,
         mode: best.state.mode,
         best_cost: best.score,
         candidates: top_candidates,

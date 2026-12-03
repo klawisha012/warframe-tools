@@ -119,8 +119,9 @@ fn straight_hallway_uses_full_6m_lookahead_and_preserves_vertical_climb_guard() 
     // Off-center query `p = [-1.0, 0.0, 0.0]` projects to `[0, 0, 0]`; exact 6.0 m lookahead
     // targets `[0.0, 0.0, 6.0]`, giving direction `normalize([1.0, 0.0, 6.0])`.
     let p = [-1.0, 0.0, 0.0];
-    let len = (1.0f32 + 36.0).sqrt();
-    let expected = [1.0 / len, 0.0, 6.0 / len];
+    let la = NavigationCorridor::LOS_LOOKAHEAD_MAX_M;
+    let len = (1.0f32 + la * la).sqrt();
+    let expected = [1.0 / len, 0.0, la / len];
 
     let los = corridor.descent_dir_los(p, Some(&geom));
     let no_geom = corridor.descent_dir_los(p, None);

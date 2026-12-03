@@ -440,22 +440,22 @@ fn corridor_rebuilds_strictly_on_four_adr0021_events_with_exact_reasons() {
     let goal = [30.0, 0.0, 0.0];
     let _ = off_planner.plan_step_dt(&st0, goal, 0.05, &world);
     let g_off = off_planner.air_field_gen();
-    // Grounded 6.0 m lateral offset (<= 6.5 m): must NOT rebuild.
-    let _ = off_planner.plan_step_dt(&AgentState::new_grounded([10.0, 0.0, 6.0]), goal, 0.05, &world);
-    assert_eq!(off_planner.air_field_gen(), g_off, "grounded 6.0 m <= 6.5 m must not rebuild");
-    // Airborne 7.2 m lateral offset + 5.0 m vertical arc (<= 10.5 m XZ, <= 9.0 m Y): must NOT rebuild.
+    // Grounded 7.5 m lateral offset (<= 8.0 m): must NOT rebuild.
+    let _ = off_planner.plan_step_dt(&AgentState::new_grounded([10.0, 0.0, 7.5]), goal, 0.05, &world);
+    assert_eq!(off_planner.air_field_gen(), g_off, "grounded 7.5 m <= 8.0 m must not rebuild");
+    // Airborne 7.2 m lateral offset + 5.0 m vertical arc (<= 13.5 m XZ, <= 9.0 m Y): must NOT rebuild.
     let mut air_ok = AgentState::new_grounded([10.0, 5.0, 7.2]);
     air_ok.grounded = false;
     air_ok.mode = MoveMode::ParkourAir;
     let _ = off_planner.plan_step_dt(&air_ok, goal, 0.05, &world);
     assert_eq!(off_planner.air_field_gen(), g_off, "airborne 7.2 m XZ / 5.0 m Y must not rebuild");
-    // Grounded 7.0 m lateral offset (> 6.5 m): MUST rebuild with `off_path`.
-    let _ = off_planner.plan_step_dt(&AgentState::new_grounded([10.0, 0.0, 7.0]), goal, 0.05, &world);
+    // Grounded 8.5 m lateral offset (> 8.0 m): MUST rebuild with `off_path`.
+    let _ = off_planner.plan_step_dt(&AgentState::new_grounded([10.0, 0.0, 8.5]), goal, 0.05, &world);
     assert_eq!(off_planner.air_field_gen(), g_off + 1);
     assert_eq!(off_planner.last_rebuild_reason(), "off_path");
-    // From the new corridor passing through z=7, airborne 12.0 m XZ offset (> 10.5 m) MUST rebuild with `off_path`.
+    // From the new corridor passing through z=8.5, airborne >13.5 m XZ offset MUST rebuild with `off_path`.
     let g_off2 = off_planner.air_field_gen();
-    let mut air_far = AgentState::new_grounded([10.0, 1.5, -5.0]);
+    let mut air_far = AgentState::new_grounded([10.0, 1.5, -8.0]);
     air_far.grounded = false;
     air_far.mode = MoveMode::ParkourAir;
     let _ = off_planner.plan_step_dt(&air_far, goal, 0.05, &world);

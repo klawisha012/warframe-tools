@@ -32,11 +32,11 @@ pub fn generate(ctx: &PlanContext<'_>, out: &mut Vec<TasAction>) {
         out.push(TasAction::AbilityCast(2));
     }
 
-    // Precision approach when nearing a downed CaptureTarget / console (`<= 12.0 m`).
-    // Never fire high-speed impulses (BulletJump, GroundRoll, Slide) near `[X]` — they overshoot
-    // by 8–12 m when InteractGate releases movement keys and cause multi-second ping-pong loops.
-    let close_interact = ctx.dist_interact.is_some_and(|d| d <= 12.0) && (ctx.lg[1] - st.pos[1]) <= 5.5;
-    if (ctx.approach_interact || close_interact) && (ctx.lg[1] - st.pos[1]) <= 5.5 {
+    // Precision approach when nearing a downed CaptureTarget / console (`<= 7.5 m`).
+    // Never fire high-speed impulses (BulletJump, GroundRoll, Slide) right next to `[X]` — they overshoot
+    // when InteractGate releases movement keys and cause multi-second ping-pong loops.
+    let close_interact = ctx.dist_interact.is_some_and(|d| d <= 7.5) && ctx.interact_same_floor;
+    if (ctx.approach_interact || close_interact) && ctx.interact_same_floor {
         let mut ap_dir = ctx.dir_xz;
         let mut ap_yaw = ctx.yaw;
         let mut railing_between = false;
@@ -88,10 +88,21 @@ pub fn generate(ctx: &PlanContext<'_>, out: &mut Vec<TasAction>) {
     }
 
     // Only fire steep high-arc BulletJumps when the *local* corridor climbs (`desc[1] > 0.24`)
-    // or a raised goal is right ahead (`<= 14 m`); never launch 45 deg into a doorway header on a
-    // flat hallway just because the distant `local_goal` 50 m away sits on an upper deck.
+    // or a raised goal is right ahead (`dy > 1.8 m` within `<= 14 m`); never launch 45 deg into a
+    // doorway header on a flat hallway just because a distant `local_goal` 50 m away sits higher.
     let need_high_arc = ctx.desc[1] > 0.24
-        || ((ctx.lg[1] - st.pos[1]) > 2.5 && d3(st.pos, ctx.lg) <= 14.0);
+        || ((ctx.lg[1] - st.pos[1]) > 1.8 && d3(st.pos, ctx.lg) <= 14.0);
+    // Never fire a steep upward BulletJump while nose-pinned against a wall (`local_clr < 0.22`)
+    // or directly underneath a `< 2.5 m` balcony overhang — step out into open headroom first.
+    let has_climb_headroom = !ctx.is_root
+        || (ctx.local_clr >= 0.22
+            && ctx.world.geom.map_or(true, |g| {
+                g.raycast(
+                    [st.pos[0], st.pos[1] + 0.5, st.pos[2]],
+                    [st.pos[0], st.pos[1] + 2.5, st.pos[2]],
+                )
+                .is_none()
+            }));
     let g_spd = st.speed_xz();
     let g_align = if g_spd > 1.0 {
         (st.vel[0] * ctx.dir_xz[0] + st.vel[2] * ctx.dir_xz[1]) / g_spd
@@ -123,11 +134,9 @@ pub fn generate(ctx: &PlanContext<'_>, out: &mut Vec<TasAction>) {
         (false, false)
     };
 
-    // Stability Gate for flat BulletJump (ADR-0016):
-    // Require 1-tick grounded confirmation at 20 Hz (>= 50 ms on ground), >= bj_min_clr clearance,
-    // no closed sliding `DoorLeaf` directly ahead within 4.2 m (prevents door-lintel slams),
-    // and >= bj_min_clear clear corridor ahead using Warframe's actual airborne capsule height.
-    let confirmed_ground = !ctx.is_root || st.grounded_ticks >= 1;
+    // Allow immediate BulletJump chaining on touchdown (no artificial 50 ms dead Sprint tick
+    // on every landing) while keeping clearance, doorway, and overshoot stability gates active.
+    let confirmed_ground = !ctx.is_root || st.grounded;
     let sharp_turn = g_spd > 11.0 && g_align < 0.35;
     // Suppress flat ballistic BulletJump (`~14-20 m` straight carry) ONLY when flying 14 m straight
     // ahead would actually overshoot a turn (`cost_to_go(14 m) > cost_to_go(7 m) + 0.05`). Applied
@@ -162,7 +171,10 @@ pub fn generate(ctx: &PlanContext<'_>, out: &mut Vec<TasAction>) {
             crate::air_field::seg_aabb_hit(ray_a, ray_b, lo, hi).is_some()
         })
     };
-    let bj_forward_clear = if need_high_arc || low_railing || near_dynamic || !ctx.is_root {
+    // Enforce `bj_forward_clear` across ALL MPC depths (same as `ballistic_overshoot`) so
+    // `Sprint(D0) -> BulletJump(D1)` cannot cheat past `GroundRoll(D0)`/`Slide(D0)` and procrastinate
+    // in slow `Sprint` when a wall or corner sits < `bj_min_clear` ahead.
+    let bj_forward_clear = if need_high_arc || low_railing || near_dynamic {
         true
     } else {
         let fwd3 = [ctx.dir_xz[0], 0.08, ctx.dir_xz[1]];
@@ -179,7 +191,7 @@ pub fn generate(ctx: &PlanContext<'_>, out: &mut Vec<TasAction>) {
         && !under_balcony_backout
         && !ballistic_overshoot
         && !interact_bj_suppress
-        && (need_high_arc
+        && ((need_high_arc && has_climb_headroom)
             || low_railing
             || near_dynamic
             || (ctx.local_clr >= ctx.cfg.bj_min_clr && !sharp_turn && bj_forward_clear));
@@ -188,23 +200,23 @@ pub fn generate(ctx: &PlanContext<'_>, out: &mut Vec<TasAction>) {
         let base_p = if need_high_arc {
             ctx.pitch.clamp(0.24, 0.78)
         } else {
-            ctx.pitch.clamp(0.0, 0.14)
+            ctx.pitch.clamp(0.0, 0.04)
         };
         out.push(TasAction::BulletJump {
             yaw: ctx.yaw,
-            pitch: if need_high_arc { base_p.max(0.24) } else { base_p.max(0.02) },
+            pitch: if need_high_arc { base_p.max(0.24) } else { base_p },
         });
         out.push(TasAction::BulletJump {
             yaw: ctx.yaw,
-            pitch: (base_p + if need_high_arc { 0.12 } else { 0.08 })
-                .min(if need_high_arc { 0.88 } else { 0.18 }),
+            pitch: (base_p + if need_high_arc { 0.12 } else { 0.03 })
+                .min(if need_high_arc { 0.88 } else { 0.06 }),
         });
         if ctx.is_root {
             out.push(TasAction::BulletJump { yaw: ctx.yaw, pitch: 0.0 });
             if !need_high_arc && (ctx.lg[1] - st.pos[1]).abs() <= 2.2 {
                 let goal_yaw = ctx.goal_dir_xz[0].atan2(ctx.goal_dir_xz[1]);
                 if (ctx.dir_xz[0] * ctx.goal_dir_xz[0] + ctx.dir_xz[1] * ctx.goal_dir_xz[1]) < 0.985 {
-                    out.push(TasAction::BulletJump { yaw: goal_yaw, pitch: 0.04 });
+                    out.push(TasAction::BulletJump { yaw: goal_yaw, pitch: 0.02 });
                 }
             }
             if need_high_arc || low_railing || near_dynamic {

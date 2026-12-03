@@ -108,8 +108,8 @@ pub fn generate_for_medium(
     let pitch = desc[1].clamp(-0.999, 0.999).asin();
     let local_clr = TasPhysics::sample_clearance(st.pos, world);
 
-    let interact_need_climb = cfg.interact_stop.is_some_and(|stop| (stop[1] - st.pos[1]) > 5.5);
-    let interact_same_floor = cfg.interact_stop.is_some_and(|stop| (stop[1] - st.pos[1]).abs() <= 4.0);
+    let interact_need_climb = cfg.interact_stop.is_some_and(|stop| (stop[1] - st.pos[1]) > 2.2);
+    let interact_same_floor = cfg.interact_stop.is_some_and(|stop| (stop[1] - st.pos[1]).abs() <= 2.2);
     let dist_interact = cfg.interact_stop.map(|stop| d3(st.pos, stop));
     let near_interact = !interact_need_climb && dist_interact.is_some_and(|d| d <= 5.5);
     let approach_interact = !interact_need_climb && dist_interact.is_some_and(|d| d <= 10.5);
@@ -133,7 +133,7 @@ pub fn generate_for_medium(
         && local_clr >= 0.34
     {
         let climbing_entry = (lg[1] - st.pos[1]) > 3.2;
-        let min_energy = 40.0;
+        let min_energy = if climbing_entry { 40.0 } else { 55.0 };
         if st.sling_energy >= min_energy {
             let level_dir = norm3([dir_xz[0], 0.02, dir_xz[1]]);
             let elev_dir = norm3([dir_xz[0], 0.16, dir_xz[1]]);
@@ -141,12 +141,12 @@ pub fn generate_for_medium(
                 .max(TasPhysics::sling_clear_dist(st.pos, desc, 25.0, r_eff, st.grounded, world))
                 .max(TasPhysics::sling_clear_dist(st.pos, level_dir, 25.0, r_eff, st.grounded, world))
                 .max(TasPhysics::sling_clear_dist(st.pos, elev_dir, 25.0, r_eff, st.grounded, world));
-            let min_entry_clear = if climbing_entry { 6.5 } else { 7.5 };
-            let dist_ok = climbing_entry || d3(st.pos, lg) >= 8.0;
+            let min_entry_clear = if climbing_entry { 6.5 } else { 11.5 };
+            let dist_ok = climbing_entry || d3(st.pos, lg) >= 12.0;
             let ready = dist_ok && clear > min_entry_clear;
             let long_hall = ready
-                && st.sling_energy >= 40.0
-                && (climbing_entry || (clear > 9.0 && d3(st.pos, lg) > 9.0));
+                && st.sling_energy >= 55.0
+                && (climbing_entry || (clear > 12.5 && d3(st.pos, lg) > 12.5));
             (ready, long_hall)
         } else {
             (false, false)
@@ -155,18 +155,10 @@ pub fn generate_for_medium(
         (false, false)
     };
     let can_enter_op_now = op_corridor_ready && st.transference_cd_s <= 0.0;
-    // Suppress GroundRoll/AirRoll on verified long corridors (`> 9 m`) OR whenever Operator is
-    // charged (`>= 45%`), far from the waypoint (`> 10.5 m`), and actively draining `PM_DODGE`
-    // (`transference_cd_s > 0.0`) — otherwise a single corner roll resets `PM_DODGE` to `0.88 s`
-    // over and over and locks Operator out for 45–70 s across an entire Extraction!
-    let draining_pm_dodge_for_op = op_allowed
-        && offer_operator_base
-        && !approach_interact
-        && !(interact_same_floor && dist_interact.is_some_and(|d| d <= 20.0))
-        && !near_combat
-        && st.sling_energy >= 45.0
-        && st.transference_cd_s > 0.0
-        && d3(st.pos, lg) > 10.5;
+    // Suppress GroundRoll/AirRoll ONLY on verified long Operator runways (`op_corridor_ready`)
+    // so short rooms/corners keep full-speed Warframe BulletJump + AirRoll + GroundRoll instead
+    // of falling back to slow 8 m/s Sprint while waiting for an Operator runway that isn't there.
+    let draining_pm_dodge_for_op = op_corridor_ready && st.transference_cd_s > 0.0;
     let skip_roll_for_op =
         profile == MovementProfile::OperatorParkour && (op_long_hall || draining_pm_dodge_for_op);
 

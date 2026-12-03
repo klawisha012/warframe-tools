@@ -486,11 +486,11 @@ impl CapabilityModel {
                 let must_exit_op = !self.policy.allow_operator
                     || !snap.operator_available
                     || snap.carrying_item
-                    || snap.operator_energy < Self::OPERATOR_MIN_ENERGY
+                    || snap.operator_energy < 25.0
                     || query.approaching_cave_or_interact
                     || query.cave_or_interact_dist_m.is_some_and(|d| d <= 8.0)
                     || query.dist_to_goal_m < 10.0
-                    || query.corridor_straight_m < 8.0;
+                    || query.corridor_straight_m < 5.0;
                 if must_exit_op {
                     return LocomotionPlan {
                         family: LocomotionFamily::UniversalParkour,

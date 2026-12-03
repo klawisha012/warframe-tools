@@ -500,25 +500,26 @@ fn plan_mpc_penalizes_grounded_sprint_and_roll_before_popup_barrier_within_2_5m(
         dynamics: &[far_barrier],
         pits: &[],
     };
-    let mut st_unconfirmed = AgentState::new_grounded([0.0, 0.0, 0.0]);
-    st_unconfirmed.grounded_ticks = 0;
+    let st_grounded_only = AgentState::new_grounded([0.0, 0.0, 0.0]);
+    let mut cfg_grounded = cfg;
+    cfg_grounded.interact_stop = Some([0.0, 0.0, 6.0]);
     let grounded_near = plan_mpc(
-        &st_unconfirmed,
+        &st_grounded_only,
         MovementProfile::UniversalParkour,
         &phys,
         &corridor,
         &world_near,
         Some(TasAction::Sprint { dir: [0.0, 1.0] }),
-        &cfg,
+        &cfg_grounded,
     );
     let grounded_far = plan_mpc(
-        &st_unconfirmed,
+        &st_grounded_only,
         MovementProfile::UniversalParkour,
         &phys,
         &corridor,
         &world_far,
         Some(TasAction::Sprint { dir: [0.0, 1.0] }),
-        &cfg,
+        &cfg_grounded,
     );
     assert!(
         grounded_near.best_cost >= grounded_far.best_cost + 2.0,

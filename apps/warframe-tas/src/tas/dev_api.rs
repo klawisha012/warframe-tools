@@ -597,6 +597,8 @@ fn execute_run(shared: &RwLock<Shared>, req: &RunRequest) -> RunResponse {
     let start_counters = engine::TELEMETRY.read().unwrap().counters;
     let mut anchor_pos = LIVE_PLAYER.read().unwrap().unwrap_or([0.0; 3]);
     let mut anchor_at = Instant::now();
+    let mut room_anchor_pos = anchor_pos;
+    let mut room_anchor_at = Instant::now();
     let mut lost_snap_since: Option<Instant> = None;
 
     let mut stop_reason = loop {
@@ -638,6 +640,21 @@ fn execute_run(shared: &RwLock<Shared>, req: &RunRequest) -> RunResponse {
             anchor_at = Instant::now();
         } else if anchor_at.elapsed() >= Duration::from_secs(60) {
             break "stuck_timeout".to_owned();
+        }
+        let room_dxz = (cur_pos[0] - room_anchor_pos[0]).hypot(cur_pos[2] - room_anchor_pos[2]);
+        if room_dxz >= 12.0 {
+            room_anchor_pos = cur_pos;
+            room_anchor_at = Instant::now();
+        } else if room_anchor_at.elapsed() >= Duration::from_secs(60) {
+            let phase_now = engine::TELEMETRY.read().unwrap().phase.clone();
+            let is_hold_phase = phase_now.contains("Удержание")
+                || phase_now.contains("Оборона")
+                || phase_now.contains("Перехват")
+                || phase_now.contains("Выживание");
+            if !is_hold_phase {
+                break "stuck_timeout".to_owned();
+            }
+            room_anchor_at = Instant::now();
         }
     };
 

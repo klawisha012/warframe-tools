@@ -54,18 +54,18 @@ const CALIB_SETTLE_MS: u64 = 48;
 const LIVE_MIN_PX_PER_RAD: f32 = 280.0;
 const LIVE_MAX_PX_PER_RAD: f32 = 600.0;
 /// Critically-damped / S-curve camera limits (`<= 75 rad/s²`, proven ringing-free under 25–40 ms transport lag).
-const IDLE_MAX_VEL_YAW: f32 = 7.8;
-const IDLE_MAX_VEL_PITCH: f32 = 5.2;
-const IDLE_MAX_ACCEL: f32 = 56.0;
-const IMPULSE_MAX_VEL: f32 = 11.5;
-const IMPULSE_MAX_ACCEL: f32 = 66.0;
-const COMBAT_TRACK_MAX_VEL: f32 = 9.8;
-const COMBAT_TRACK_MAX_ACCEL: f32 = 64.0;
+const IDLE_MAX_VEL_YAW: f32 = 9.4;
+const IDLE_MAX_VEL_PITCH: f32 = 6.2;
+const IDLE_MAX_ACCEL: f32 = 64.0;
+const IMPULSE_MAX_VEL: f32 = 12.8;
+const IMPULSE_MAX_ACCEL: f32 = 70.0;
+const COMBAT_TRACK_MAX_VEL: f32 = 13.5;
+const COMBAT_TRACK_MAX_ACCEL: f32 = 75.0;
 /// Minimum pause (ms) between consecutive Free-Frame combat flick cycles to stop camera chatter.
 const COMBAT_REFLICK_COOLDOWN_MS: u64 = 200;
 /// Semi-auto fire pulse timing (ms) for sustained mission-target engagement (`CaptureTarget` / `Grate`).
-const SEMI_FIRE_HOLD_MS: u64 = 38;
-const SEMI_FIRE_CYCLE_MS: u64 = 95;
+const SEMI_FIRE_HOLD_MS: u64 = 30;
+const SEMI_FIRE_CYCLE_MS: u64 = 68;
 /// Tight `Flight3D` turn threshold (`25°`) that claims MovementImpulse camera ownership.
 const FLIGHT_TIGHT_TURN_RAD: f32 = 25.0 * std::f32::consts::PI / 180.0;
 /// Revive hold duration for downed state (`hp <= 0`).
@@ -475,7 +475,7 @@ impl KeySequencer {
     /// Schedules a Transference `[5]` toggle with a shared cooldown across movement, combat, and
     /// interact callers so Warframe's transition animation is never double-toggled.
     pub fn schedule_transference(&mut self, now_ms: u64) {
-        self.schedule_transference_cd(now_ms, 620);
+        self.schedule_transference_cd(now_ms, 480);
     }
 
     /// Urgent Transference `[5]` toggle (e.g. exiting Operator for CaptureTarget combat or [X]).
@@ -513,19 +513,19 @@ impl KeySequencer {
         if self.is_combo_active(TAG, now_ms) {
             return None;
         }
-        let hold = (55 + (charge_ms.min(350) * 135) / 350).clamp(55, 190);
+        let hold = (45 + (charge_ms.min(350) * 95) / 350).clamp(45, 140);
         if grounded {
-            let p = self.phase_u64().max(24);
-            let gap = 55u64;
+            let p = self.phase_u64().max(22);
+            let gap = 40u64;
             let release_ms = now_ms + p + gap + hold;
             self.push_key(SCAN_SPACE, now_ms, now_ms + p);
             self.push_key(SCAN_SPACE, now_ms + p + gap, release_ms);
-            self.mark_combo(TAG, release_ms + 65);
+            self.mark_combo(TAG, release_ms + 25);
             Some(release_ms)
         } else {
             let release_ms = now_ms + hold;
             self.push_key(SCAN_SPACE, now_ms, release_ms);
-            self.mark_combo(TAG, release_ms + 55);
+            self.mark_combo(TAG, release_ms + 20);
             Some(release_ms)
         }
     }
@@ -861,10 +861,14 @@ impl TasInputArbiter {
                 inp.action.and_then(|a| DirectionalImpulse::from_tas_action(a, inp.player_pos))
             };
             let dec = self.pre_align_gate.evaluate_matrix(dir_imp, &inp.camera_matrix);
-            let is_sling = matches!(inp.action, Some(TasAction::VoidSling { .. }));
+            let sling_cone = match inp.action {
+                Some(TasAction::VoidSling { pitch, .. }) if pitch <= 0.30 => Some(0.32),
+                Some(TasAction::VoidSling { .. }) => Some(0.24),
+                _ => None,
+            };
             let is_bj = matches!(inp.action, Some(TasAction::BulletJump { .. }));
             let allow_fire = dec.allow_fire
-                || (is_sling && dec.angular_error_rad <= 0.28)
+                || sling_cone.is_some_and(|c| dec.angular_error_rad <= c)
                 || (is_bj && dec.angular_error_rad <= 0.22);
             // Only hold preparatory crouch right before entering the launch cone (`<= 20 deg`) so
             // 90 deg camera turns keep full Sprint speed instead of crouching to a halt, and NEVER
@@ -975,7 +979,15 @@ impl TasInputArbiter {
                                 0.018,
                             );
                         }
-                        let fire_cone = if dist < 8.0 { 0.15 } else if dist < 16.0 { 0.10 } else { 0.065 };
+                        let fire_cone = if dist < 4.5 {
+                            0.24
+                        } else if dist < 8.0 {
+                            0.16
+                        } else if dist < 16.0 {
+                            0.10
+                        } else {
+                            0.065
+                        };
                         if ang_err <= fire_cone {
                             frame.lmb = match fire_mode {
                                 FireMode::Auto => true,

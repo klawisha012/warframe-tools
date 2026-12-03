@@ -174,6 +174,8 @@ pub struct DirectorObservation {
     pub extraction_unlocked: bool,
     pub lotus_plan_changed_to_exterminate: bool,
     pub cipher_charges_available: bool,
+    #[serde(default)]
+    pub hud_waypoint: Option<[f32; 3]>,
     pub entities: Vec<SensedEntity>,
 }
 
@@ -196,6 +198,7 @@ impl Default for DirectorObservation {
             extraction_unlocked: false,
             lotus_plan_changed_to_exterminate: false,
             cipher_charges_available: true,
+            hud_waypoint: None,
             entities: Vec::new(),
         }
     }
@@ -557,18 +560,21 @@ impl MissionDirector {
                 && !self
                     .elevator_cooldowns
                     .iter()
-                    .any(|&(p, until)| until > world.now_s && d3(p, e.pos) <= 2.5)
+                    .any(|&(p, until)| {
+                        until > world.now_s && (p[0] - e.pos[0]).hypot(p[2] - e.pos[2]) <= 3.5
+                    })
         });
         if let Some(elev) = elev {
-            // Once the player reaches a `door_control` / elevator panel and holds `[X]` for >= 1.2 s,
-            // put that panel on an 8 s cooldown so the bot rides the elevator instead of looping on it.
+            // Once the player reaches a `door_control` / elevator panel and holds `[X]` for >= 0.7 s,
+            // put that elevator shaft (XZ <= 3.5 m, ignoring vertical cabin travel) on a 12 s cooldown
+            // so the bot rides the elevator cleanly and exits at the top instead of re-pressing it.
             let near_press = (world.player_pos[0] - elev.pos[0]).hypot(world.player_pos[2] - elev.pos[2]) <= 2.4
                 && (world.player_pos[1] - elev.pos[1]).abs() <= 2.2;
             if near_press {
                 match self.elevator_press_started {
-                    Some((p, t0)) if d3(p, elev.pos) <= 2.5 => {
-                        if world.now_s - t0 >= 1.2 {
-                            self.elevator_cooldowns.push((elev.pos, world.now_s + 8.0));
+                    Some((p, t0)) if (p[0] - elev.pos[0]).hypot(p[2] - elev.pos[2]) <= 3.5 => {
+                        if world.now_s - t0 >= 0.7 {
+                            self.elevator_cooldowns.push((elev.pos, world.now_s + 12.0));
                             self.elevator_press_started = None;
                             return None;
                         }
@@ -673,7 +679,7 @@ impl MissionDirector {
                 return Some(interact_atom(
                     TaskAtomKind::InteractObjective,
                     downed.pos,
-                    2.8,
+                    2.30,
                     "Захват: захватить цель [X]",
                     world.completed_rotations,
                     true,
@@ -1114,22 +1120,30 @@ fn is_elevator_panel(e: &SensedEntity) -> bool {
         || e.contains_ci("ElevatorSwitch")
 }
 
-/// Matches real Warframe `ContextAction` elevator buttons and door consoles (`door_control` from
-/// `wf_mem::reader`) ONLY when close to the player on the same floor so distant side-room panels
-/// never hijack the active objective or extraction path.
+/// Matches explicit Warframe elevator control panels (`ElevatorButton`/`ElevatorPanel`/`ElevatorControl`)
+/// on the same floor, OR a `door_control` switch (`ReplicatedHitSwitch`) when the active HUD Waypoint
+/// itself points directly into the elevator cabin (`<= 5.5 m` from the switch). Generic side-corridor
+/// Void laser traps / alarm panels are never within `5.5 m` of the HUD Waypoint and never hijack routing.
 fn is_nearby_console_control(world: &DirectorObservation, e: &SensedEntity) -> bool {
-    let is_ctrl = e.has_cat("door_control")
-        || e.contains_ci("ElevatorButton")
-        || e.contains_ci("ElevatorPanel")
-        || e.contains_ci("ElevatorControl")
-        || e.contains_ci("DoorSwitch")
-        || e.contains_ci("ControlPanel");
-    if !is_ctrl {
-        return false;
-    }
     let dxz = (world.player_pos[0] - e.pos[0]).hypot(world.player_pos[2] - e.pos[2]);
     let dy = (world.player_pos[1] - e.pos[1]).abs();
-    dxz <= 10.0 && dy <= 2.5
+    if dy > 2.5 {
+        return false;
+    }
+    let is_elevator_ctrl = e.contains_ci("ElevatorButton")
+        || e.contains_ci("ElevatorPanel")
+        || e.contains_ci("ElevatorControl");
+    if is_elevator_ctrl {
+        return dxz <= 10.0;
+    }
+    if e.has_cat("door_control") && dxz <= 14.0 {
+        if let Some(wp) = world.hud_waypoint {
+            if d3(wp, e.pos) <= 5.5 {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 fn is_friendship_door(e: &SensedEntity) -> bool {

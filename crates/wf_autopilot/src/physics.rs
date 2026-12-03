@@ -41,14 +41,14 @@ impl Default for TasPhysics {
         // Calibrated against live Warframe parkour kinematics (measured BJ median 21.4 m/s,
         // GroundRoll ~14.5 m/s): accurate horizontal launch range ensures MPC chains BulletJump
         // in clear corridors while never launching blindly into walls/chasms 10 m ahead.
-        let model = PhysicsModel {
-            sprint_speed: 7.6,
-            slide_speed: 11.4,
-            ground_roll_speed: 14.5,
-            bj_vh: 19.5,
-            ground_accel: 14.0,
-            ..PhysicsModel::default()
-        };
+            let model = PhysicsModel {
+                sprint_speed: 7.6,
+                slide_speed: 11.4,
+                ground_roll_speed: 14.5,
+                bj_vh: 21.0,
+                ground_accel: 14.0,
+                ..PhysicsModel::default()
+            };
         Self {
             model,
             speed_scale: 1.0,
@@ -412,7 +412,8 @@ impl TasPhysics {
                 ground_target_speed = m.ground_roll_speed * s * speed_mult;
                 if st.grounded && st.action_lock_s <= 0.60 {
                     st.mode = if speed_mult > 1.01 { MoveMode::SpeedSprint } else { MoveMode::ParkourGround };
-                    let h = st.speed_xz().max(m.ground_roll_speed * s * speed_mult);
+                    let roll_spd = m.ground_roll_speed * s * speed_mult;
+                    let h = (st.speed_xz() * 0.35 + roll_spd * 0.65).clamp(roll_spd, roll_spd * 1.15);
                     st.vel[0] = wish_xz[0] * h;
                     st.vel[2] = wish_xz[1] * h;
                     st.action_lock_s = m.ground_roll_s;

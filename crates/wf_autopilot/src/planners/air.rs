@@ -63,7 +63,8 @@ pub fn generate(ctx: &PlanContext<'_>, out: &mut Vec<TasAction>) {
     // vertical ledge-lip vaulting so the Warframe lands ON the upper deck instead of falling back!
     let descending_door = ctx.desc[1] < -0.22 || (ctx.lg[1] - st.pos[1]) < -2.2;
     let climbing_ledge = ctx.desc[1] > 0.25 || (ctx.lg[1] - st.pos[1]) > 1.5;
-    let wall_safe_roll = !ctx.is_root || ctx.local_clr >= 0.30 || vel_xz_spd < 4.0 || over_chasm || climbing_ledge;
+    let min_roll_clr = if vel_xz_spd >= 14.0 { 0.50 } else { 0.30 };
+    let wall_safe_roll = !ctx.is_root || ctx.local_clr >= min_roll_clr || vel_xz_spd < 4.0 || over_chasm || climbing_ledge;
     if st.air_roll_ok
         && !ctx.skip_roll_for_op
         && wall_safe_roll
@@ -76,9 +77,12 @@ pub fn generate(ctx: &PlanContext<'_>, out: &mut Vec<TasAction>) {
     }
 
     // Priority 3: DoubleJump / BrakeDoubleJump on vertical climbs, chasm recovery, sharp turns,
-    // or low-speed air spans. Skip upward DoubleJump only when cruising fast & flat toward a doorway.
+    // or low-altitude air spans. Never skyrocket > 2 m above flat hallways into doorway lintels.
     if st.air_jumps > 0 && (st.vel[1] < 5.5 || climbing_ledge || over_chasm) && (!descending_door || over_chasm) {
-        if climbing_ledge || over_chasm || vel_xz_spd < 13.0 || vel_align < 0.65 || st.vel[1] < -2.5 {
+        let low_flat_dj = st.vel[1] <= 1.5
+            && dist_to_floor.is_none_or(|h| h <= 2.0)
+            && (vel_xz_spd < 13.0 || vel_align < 0.65 || st.vel[1] < -2.5);
+        if climbing_ledge || over_chasm || low_flat_dj {
             out.push(TasAction::DoubleJump { dir: ctx.dir_xz });
         }
         if (ctx.is_root && vel_xz_spd > 9.5 && (vel_align < 0.50 || d3(st.pos, ctx.lg) < 7.0))
@@ -88,8 +92,13 @@ pub fn generate(ctx: &PlanContext<'_>, out: &mut Vec<TasAction>) {
         }
     }
 
-    // Priority 4: High-speed aligned AimGlide across wide gaps.
-    let allow_glide = vel_xz_spd >= 10.0 && vel_align > 0.60 && ctx.desc[1] >= -0.25;
+    // Priority 4: AimGlide across wide chasms, vertical ledge climbs, or high-speed cruise;
+    // when low (< 1.8 m) or < 13.5 m/s over flat floor, let gravity land cleanly for the next BulletJump.
+    let allow_glide = vel_align > 0.60
+        && ctx.desc[1] >= -0.25
+        && ((over_chasm && vel_xz_spd >= 8.0)
+            || (climbing_ledge && vel_xz_spd >= 10.0)
+            || (vel_xz_spd >= 13.5 && dist_to_floor.is_none_or(|h| h >= 1.8)));
     if allow_glide {
         out.push(TasAction::AimGlide { dir: ctx.dir_xz });
     }

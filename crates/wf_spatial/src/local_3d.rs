@@ -43,10 +43,10 @@ pub struct Local3DConfig {
 impl Default for Local3DConfig {
     fn default() -> Self {
         Self {
-            max_radius_m: 88.0,
+            max_radius_m: 100.0,
             cell_xz_m: 1.5,
             cell_y_m: 1.0,
-            max_expansions: 4200,
+            max_expansions: 8000,
             capsule_radius_m: 0.36,
             max_step_up_m: 1.2,
             max_parkour_up_m: 18.0,
@@ -328,16 +328,18 @@ fn seg_hits_blocking_dynamic(
     dynamics: &[DynamicObstacle],
     radius: f32,
 ) -> bool {
-    let a_mid = [a[0], a[1] + 0.95, a[2]];
-    let b_mid = [b[0], b[1] + 0.95, b[2]];
+    let a_mid = [a[0], a[1] + 0.90, a[2]];
+    let b_mid = [b[0], b[1] + 0.90, b[2]];
     for d in dynamics {
-        // Only tall solid pillars hard-block local 3D corridors; waist-high PopUpBarriers
-        // are vaulted in 3D by TasMpc (`BulletJump` / `CloudWalker`), and DoorLeaves open on approach.
-        if d.kind != DynamicObstacleKind::TallPillar {
-            continue;
-        }
-        let lo = [d.lo[0] - radius, d.lo[1] - 0.65, d.lo[2] - radius];
-        let hi = [d.hi[0] + radius, d.hi[1] + 0.65, d.hi[2] + radius];
+        // Align with WFS3 geometry audit: DoorLeaf opens on approach and PopUpBarrier is vaulted
+        // in 3D by TasMpc, while TallPillar and chest-height MovingPlatform hard-block corridors.
+        let y_pad = match d.kind {
+            DynamicObstacleKind::TallPillar => 0.65,
+            DynamicObstacleKind::MovingPlatform => 0.0,
+            DynamicObstacleKind::DoorLeaf | DynamicObstacleKind::PopUpBarrier => continue,
+        };
+        let lo = [d.lo[0] - radius, d.lo[1] - y_pad, d.lo[2] - radius];
+        let hi = [d.hi[0] + radius, d.hi[1] + y_pad, d.hi[2] + radius];
         if seg_hits_aabb(a_mid, b_mid, lo, hi) {
             return true;
         }
@@ -408,7 +410,7 @@ pub fn plan_local_3d(
 
     let cell_xz = cfg.cell_xz_m.max(0.5);
     let cell_y = cfg.cell_y_m.max(0.4);
-    let max_r = cfg.max_radius_m.clamp(10.0, 80.0);
+    let max_r = cfg.max_radius_m.clamp(10.0, 120.0);
     let cap = Capsule {
         radius: cfg.capsule_radius_m,
         height: 1.33,
@@ -468,7 +470,15 @@ pub fn plan_local_3d(
         && !seg_hits_pit(start_pos, eff_goal, pit_aabbs)
         && !seg_hits_blocking_dynamic(start_pos, eff_goal, dynamics, cfg.capsule_radius_m)
         && has_floor_along_walk(geom, start_pos, eff_goal, cell_xz);
-    if direct_candidate && geom.corridor_sweep(start_pos, eff_goal, smooth_r).is_none() {
+    if direct_candidate
+        && geom.corridor_sweep(start_pos, eff_goal, smooth_r).is_none()
+        && geom
+            .raycast(
+                [start_pos[0], start_pos[1] + 0.90, start_pos[2]],
+                [eff_goal[0], eff_goal[1] + 0.90, eff_goal[2]],
+            )
+            .is_none()
+    {
         return Some(Local3DPath {
             pts: vec![start_pos, eff_goal],
             jumps: vec![false],
@@ -500,9 +510,11 @@ pub fn plan_local_3d(
     );
 
     let mut open = BinaryHeap::with_capacity(256);
+    let mut clr_cache: HashMap<Key, f32> = HashMap::with_capacity(512);
+    const H_WEIGHT: f32 = 1.18;
     let h0 = heuristic(start_pos, eff_goal);
     open.push(OpenItem {
-        f: h0,
+        f: h0 * H_WEIGHT,
         g: 0.0,
         key: start_key,
     });
@@ -552,6 +564,12 @@ pub fn plan_local_3d(
             let dy = eff_goal[1] - u_pos[1];
             if dy.abs() <= cfg.max_step_up_m
                 && geom.corridor_sweep(u_pos, eff_goal, cfg.capsule_radius_m).is_none()
+                && geom
+                    .raycast(
+                        [u_pos[0], u_pos[1] + 0.90, u_pos[2]],
+                        [eff_goal[0], eff_goal[1] + 0.90, eff_goal[2]],
+                    )
+                    .is_none()
             {
                 goal_link = Some((cur.key, false));
                 break;
@@ -573,7 +591,7 @@ pub fn plan_local_3d(
         }
 
         if expanded >= cfg.max_expansions
-            || (expanded & 63 == 0 && t0.elapsed().as_micros() >= 18_000)
+            || (expanded & 63 == 0 && t0.elapsed().as_micros() >= 75_000)
         {
             break;
         }
@@ -603,7 +621,7 @@ pub fn plan_local_3d(
                 );
             }
             open.push(OpenItem {
-                f: new_g + heuristic(v_pos, eff_goal),
+                f: new_g + heuristic(v_pos, eff_goal) * H_WEIGHT,
                 g: new_g,
                 key: v_key,
             });
@@ -613,7 +631,8 @@ pub fn plan_local_3d(
         // allow stepping onto an adjacent upper deck up to 3.5 m below `start_pos.y`).
         let step_down_max = if start_airborne && cur.key == start_key { 3.5 } else { 2.2 };
         let step_dy_tol = if start_airborne && cur.key == start_key { 3.5 } else { cfg.max_step_up_m + 0.8 };
-        for &(dx, dz) in &DIRS8 {
+        let mut walked_dirs4 = [false; 4];
+        for (dir_idx, &(dx, dz)) in DIRS8.iter().enumerate() {
             let vx = start_pos[0] + (cur.key.0 + dx) as f32 * cell_xz;
             let vz = start_pos[2] + (cur.key.2 + dz) as f32 * cell_xz;
             if (vx - start_pos[0]).hypot(vz - start_pos[2]) > max_r {
@@ -632,7 +651,15 @@ pub fn plan_local_3d(
                 continue;
             }
             let v_pos = [vx, vy, vz];
-            if nodes.get(&key_for(v_pos)).is_some_and(|n| n.closed) {
+            let v_key = key_for(v_pos);
+            let min_edge_cost = d3(u_pos, v_pos);
+            if nodes
+                .get(&v_key)
+                .is_some_and(|n| n.closed || cur.g + min_edge_cost >= n.g - 1e-4)
+            {
+                if dir_idx < 4 {
+                    walked_dirs4[dir_idx] = true;
+                }
                 continue;
             }
             if seg_hits_pit(u_pos, v_pos, pit_aabbs)
@@ -642,17 +669,29 @@ pub fn plan_local_3d(
             }
             // Corridor Integrity Guard on every walking edge + soft wall-clearance centering
             // so routes naturally run down the center of doorways instead of grazing jambs.
-            if geom.corridor_sweep(u_pos, v_pos, cfg.capsule_radius_m).is_some() {
+            if geom.corridor_sweep(u_pos, v_pos, cfg.capsule_radius_m).is_some()
+                || geom
+                    .raycast(
+                        [u_pos[0], u_pos[1] + 0.90, u_pos[2]],
+                        [v_pos[0], v_pos[1] + 0.90, v_pos[2]],
+                    )
+                    .is_some()
+            {
                 continue;
             }
-            // Horizontal-only torso clearance so low ceilings (<= 2.25 m) never mask wall distance.
-            let clr = lateral_wall_clearance(geom, v_pos, WALL_CENTER_PENALTY_RADIUS_M);
+            if dir_idx < 4 {
+                walked_dirs4[dir_idx] = true;
+            }
+            // Horizontal-only torso clearance (cached per grid key) so low ceilings never mask wall distance.
+            let clr = *clr_cache
+                .entry(v_key)
+                .or_insert_with(|| lateral_wall_clearance(geom, v_pos, WALL_CENTER_PENALTY_RADIUS_M));
             let clr_pen = if clr < WALL_CENTER_PENALTY_RADIUS_M {
                 (WALL_CENTER_PENALTY_RADIUS_M - clr) * 4.0
             } else {
                 0.0
             };
-            let cost = d3(u_pos, v_pos) + clr_pen;
+            let cost = min_edge_cost + clr_pen;
             push_neighbor(v_pos, cost, false, &mut nodes, &mut open);
         }
 
@@ -706,8 +745,9 @@ pub fn plan_local_3d(
             .map_or(ceil_top, |t| (u_pos[1] + 0.4) + (ceil_top - (u_pos[1] + 0.4)) * t);
         let can_climb_here = ceil_y - u_pos[1] >= cfg.max_step_up_m + 2.0;
 
-        for &(dx, dz) in &DIRS4 {
-            for mult in [1i32, 2i32, 3i32] {
+        for (dir_idx, &(dx, dz)) in DIRS4.iter().enumerate() {
+            let max_mult = if walked_dirs4[dir_idx] && u_pos[1] >= eff_goal[1] - 1.5 { 2 } else { 3 };
+            for mult in 1i32..=max_mult {
                 let vx = start_pos[0] + (cur.key.0 + dx * mult) as f32 * cell_xz;
                 let vz = start_pos[2] + (cur.key.2 + dz * mult) as f32 * cell_xz;
                 if (vx - start_pos[0]).hypot(vz - start_pos[2]) > max_r {
@@ -736,26 +776,32 @@ pub fn plan_local_3d(
                         }
                         if let Some(vy) = snap_floor(geom, vx, probe_top, probe_bot, vz) {
                             let v_pos = [vx, vy, vz];
+                            let dy = (v_pos[1] - u_pos[1]).max(0.0);
+                            let climb_pen = if dy > 7.8 {
+                                65.0
+                            } else if dy > 5.5 {
+                                14.0 + (dy - 5.5) * 4.0
+                            } else if dy > 3.5 {
+                                4.5 + (dy - 3.5) * 1.5
+                            } else {
+                                2.0
+                            };
+                            let cost = d3(u_pos, v_pos) + climb_pen;
+                            if nodes
+                                .get(&key_for(v_pos))
+                                .is_some_and(|n| n.closed || cur.g + cost >= n.g - 1e-4)
+                            {
+                                continue;
+                            }
                             if !seg_hits_pit(u_pos, v_pos, pit_aabbs)
                                 && !seg_hits_blocking_dynamic(u_pos, v_pos, dynamics, cfg.capsule_radius_m)
                                 && verify_parkour_climb(geom, u_pos, v_pos, ceil_y, cap)
                             {
-                                let dy = (v_pos[1] - u_pos[1]).max(0.0);
-                                let climb_pen = if dy > 7.8 {
-                                    65.0
-                                } else if dy > 5.5 {
-                                    14.0 + (dy - 5.5) * 4.0
-                                } else if dy > 3.5 {
-                                    4.5 + (dy - 3.5) * 1.5
-                                } else {
-                                    2.0
-                                };
-                                let cost = d3(u_pos, v_pos) + climb_pen;
                                 push_neighbor(v_pos, cost, true, &mut nodes, &mut open);
                             }
                         }
                     }
-                    if mult == 1 && mid_top > min_bot + 0.1 {
+                    if mult == 1 && !walked_dirs4[dir_idx] && mid_top > min_bot + 0.1 {
                         let ray_a = [u_pos[0], u_pos[1] + 1.0, u_pos[2]];
                         let ray_b = [vx, u_pos[1] + 1.0, vz];
                         if let Some(t) = geom.raycast(ray_a, ray_b) {
@@ -765,13 +811,17 @@ pub fn plan_local_3d(
                                 let bz = u_pos[2] + dz as f32 * hit_dist;
                                 if let Some(vy) = snap_floor(geom, bx, mid_top, min_bot, bz) {
                                     let v_pos = [bx, vy, bz];
-                                    if !seg_hits_pit(u_pos, v_pos, pit_aabbs)
+                                    let dy = (v_pos[1] - u_pos[1]).max(0.0);
+                                    let climb_pen = if dy > 3.5 { 4.5 + (dy - 3.5) * 1.5 } else { 2.0 };
+                                    let cost = d3(u_pos, v_pos) + climb_pen;
+                                    if !nodes
+                                        .get(&key_for(v_pos))
+                                        .is_some_and(|n| n.closed || cur.g + cost >= n.g - 1e-4)
+                                        && !seg_hits_pit(u_pos, v_pos, pit_aabbs)
                                         && !seg_hits_blocking_dynamic(u_pos, v_pos, dynamics, cfg.capsule_radius_m)
                                         && verify_parkour_climb(geom, u_pos, v_pos, ceil_y, cap)
                                     {
-                                        let dy = (v_pos[1] - u_pos[1]).max(0.0);
-                                        let climb_pen = if dy > 3.5 { 4.5 + (dy - 3.5) * 1.5 } else { 2.0 };
-                                        push_neighbor(v_pos, d3(u_pos, v_pos) + climb_pen, true, &mut nodes, &mut open);
+                                        push_neighbor(v_pos, cost, true, &mut nodes, &mut open);
                                     }
                                 }
                             }
@@ -785,23 +835,67 @@ pub fn plan_local_3d(
                     let drop_bot = u_pos[1] - cfg.max_drop_m;
                     if let Some(vy) = snap_floor(geom, vx, drop_top, drop_bot, vz) {
                         let v_pos = [vx, vy, vz];
+                        // Strongly discourage dropping deep below an elevated goal (e.g. falling
+                        // 15 m back down a shaft when already at the upper exit level).
+                        let drop_away_pen = if v_pos[1] < eff_goal[1] - 3.0 && u_pos[1] > v_pos[1] + 4.0 {
+                            (u_pos[1] - v_pos[1]) * 3.0
+                        } else {
+                            0.0
+                        };
+                        let cost = d3(u_pos, v_pos) + 1.5 + drop_away_pen;
+                        if nodes
+                            .get(&key_for(v_pos))
+                            .is_some_and(|n| n.closed || cur.g + cost >= n.g - 1e-4)
+                        {
+                            continue;
+                        }
                         let ledge = [vx, u_pos[1], vz];
                         if !seg_hits_pit(u_pos, ledge, pit_aabbs)
                             && !seg_hits_pit(ledge, v_pos, pit_aabbs)
                             && !seg_hits_blocking_dynamic(u_pos, ledge, dynamics, cfg.capsule_radius_m)
                             && verify_vertical_drop(geom, u_pos, v_pos, cfg.capsule_radius_m, cap)
                         {
-                            // Strongly discourage dropping deep below an elevated goal (e.g. falling
-                            // 15 m back down a shaft when already at the upper exit level).
-                            let drop_away_pen = if v_pos[1] < eff_goal[1] - 3.0 && u_pos[1] > v_pos[1] + 4.0 {
-                                (u_pos[1] - v_pos[1]) * 3.0
-                            } else {
-                                0.0
-                            };
-                            let cost = d3(u_pos, v_pos) + 1.5 + drop_away_pen;
                             push_neighbor(v_pos, cost, true, &mut nodes, &mut open);
                         }
                     }
+                }
+            }
+        }
+
+        // 3. Zero-neighbor start recovery: if `start_pos` sits on a non-static floor (elevator,
+        // glass bridge, dynamic grate) or wedged in tight trim so all local neighbors failed,
+        // bridge out to the nearest visible static floor within 1.5..8.0 m (`is_jump = true`).
+        if cur.key == start_key && open.is_empty() {
+            let start_chest = [u_pos[0], u_pos[1] + 0.90, u_pos[2]];
+            for &mult in &[1i32, 2, 3, 4, 5] {
+                for &(dx, dz) in &DIRS8 {
+                    let vx = start_pos[0] + (dx * mult) as f32 * cell_xz;
+                    let vz = start_pos[2] + (dz * mult) as f32 * cell_xz;
+                    if (vx - start_pos[0]).hypot(vz - start_pos[2]) > max_r {
+                        continue;
+                    }
+                    let Some(vy) = snap_floor(geom, vx, u_pos[1] + 4.5, u_pos[1] - 4.5, vz) else {
+                        continue;
+                    };
+                    let v_pos = [vx, vy, vz];
+                    let v_chest = [vx, vy + 0.90, vz];
+                    let clear_link = if vy > u_pos[1] + 0.5 {
+                        let lift_top = [u_pos[0], vy + 0.90, u_pos[2]];
+                        geom.raycast(start_chest, lift_top).is_none()
+                            && geom.raycast(lift_top, v_chest).is_none()
+                    } else {
+                        geom.raycast(start_chest, v_chest).is_none()
+                    };
+                    if !seg_hits_pit(u_pos, v_pos, pit_aabbs)
+                        && !seg_hits_blocking_dynamic(u_pos, v_pos, dynamics, cfg.capsule_radius_m)
+                        && geom.corridor_sweep(v_pos, v_pos, cfg.capsule_radius_m).is_none()
+                        && clear_link
+                    {
+                        push_neighbor(v_pos, d3(u_pos, v_pos) + 1.5, true, &mut nodes, &mut open);
+                    }
+                }
+                if !open.is_empty() {
+                    break;
                 }
             }
         }
@@ -956,7 +1050,11 @@ fn smooth_walking_runs(
                     continue;
                 }
                 let smooth_r = cfg.capsule_radius_m.max(SMOOTH_CLEARANCE_MIN_M);
-                if geom.corridor_sweep(a, b, smooth_r).is_none()
+                let waist_clear = geom
+                    .raycast([a[0], a[1] + 0.90, a[2]], [b[0], b[1] + 0.90, b[2]])
+                    .is_none();
+                if waist_clear
+                    && geom.corridor_sweep(a, b, smooth_r).is_none()
                     && has_floor_along_walk(geom, a, b, cfg.cell_xz_m)
                 {
                     next = cand;

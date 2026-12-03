@@ -261,7 +261,7 @@ fn diag_1_corridor_parkour_speed_and_chaining() {
             .air_field()
             .map_or([0.0, 0.0, 1.0], |af| af.descent_dir(sim.st.pos));
         match plan.action {
-            TasAction::Sprint { .. } => sprint_ticks += 1,
+            TasAction::Sprint { .. } if sim.st.grounded => sprint_ticks += 1,
             TasAction::BulletJump { .. } => bj_ticks += 1,
             TasAction::AirRoll { .. } | TasAction::GlideRoll { .. } => air_roll_ticks += 1,
             TasAction::Slide { .. } => slide_ticks += 1,

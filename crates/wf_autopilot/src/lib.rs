@@ -140,6 +140,12 @@ pub struct TasPlanner {
     stuck_s: f32,
     /// Post-escape cooldown (seconds) suppressing chained `Escape Trigger` re-fires.
     escape_cooldown_s: f32,
+    /// Cooldown (seconds) preventing rapid-fire `NearPartialEnd` rebuilds at high speed.
+    partial_rebuild_cooldown_s: f32,
+    /// Cooldown (seconds) suppressing rapid-fire `TargetShifted` HUD ping-pong bursts.
+    target_shifted_cooldown_s: f32,
+    /// Cooldown (seconds) suppressing rapid-fire `DynBlocked` rebuild bursts.
+    dyn_blocked_cooldown_s: f32,
 }
 
 fn polyline_xz_dy(p: [f32; 3], pts: &[[f32; 3]]) -> (f32, f32) {
@@ -181,21 +187,47 @@ fn polyline_length(pts: &[[f32; 3]]) -> f32 {
 
 fn polyline_hits_blocking_dynamic(
     pts: &[[f32; 3]],
+    player_pos: [f32; 3],
     dynamics: &[wf_spatial::physx::DynamicObstacle],
     radius: f32,
 ) -> bool {
     if pts.len() < 2 || dynamics.is_empty() {
         return false;
     }
+    // Find the player's closest segment along `pts` so moving pillars BEHIND the player never
+    // trigger spurious `dyn_blocked` rebuilds.
+    let mut start_seg = 0usize;
+    let mut best_d2 = f32::INFINITY;
+    for (idx, w) in pts.windows(2).enumerate() {
+        let mid = [
+            0.5 * (w[0][0] + w[1][0]),
+            0.5 * (w[0][1] + w[1][1]),
+            0.5 * (w[0][2] + w[1][2]),
+        ];
+        let dx = mid[0] - player_pos[0];
+        let dy = mid[1] - player_pos[1];
+        let dz = mid[2] - player_pos[2];
+        let d2 = dx * dx + dy * dy + dz * dz;
+        if d2 < best_d2 {
+            best_d2 = d2;
+            start_seg = idx;
+        }
+    }
     for obs in dynamics {
         // Match `plan_local_3d::seg_hits_blocking_dynamic`: only `TallPillar` hard-blocks corridors
-        // (`PopUpBarrier` is vaulted by MPC and `DoorLeaf` opens on approach).
+        // (`PopUpBarrier` is vaulted by MPC and `DoorLeaf` opens on approach). Ignore pillars far
+        // from the player (`> 18 m`) so distant dynamic cycling doesn't cause spurious rebuilds.
         if obs.kind != wf_spatial::physx::DynamicObstacleKind::TallPillar {
+            continue;
+        }
+        let cx = 0.5 * (obs.lo[0] + obs.hi[0]);
+        let cz = 0.5 * (obs.lo[2] + obs.hi[2]);
+        if (cx - player_pos[0]).hypot(cz - player_pos[2]) > 18.0 {
             continue;
         }
         let lo = [obs.lo[0] - radius, obs.lo[1] - 0.65, obs.lo[2] - radius];
         let hi = [obs.hi[0] + radius, obs.hi[1] + 0.65, obs.hi[2] + radius];
-        for w in pts.windows(2) {
+        for w in pts[start_seg..].windows(2) {
             let a = [w[0][0], w[0][1] + 0.95, w[0][2]];
             let b = [w[1][0], w[1][1] + 0.95, w[1][2]];
             if crate::air_field::seg_aabb_hit(a, b, lo, hi).is_some() {
@@ -287,6 +319,9 @@ impl TasPlanner {
             escape_anchor: None,
             stuck_s: 0.0,
             escape_cooldown_s: 0.0,
+            partial_rebuild_cooldown_s: 0.0,
+            target_shifted_cooldown_s: 0.0,
+            dyn_blocked_cooldown_s: 0.0,
         }
     }
 
@@ -304,6 +339,9 @@ impl TasPlanner {
         self.escape_anchor = None;
         self.stuck_s = 0.0;
         self.escape_cooldown_s = 0.0;
+        self.partial_rebuild_cooldown_s = 0.0;
+        self.target_shifted_cooldown_s = 0.0;
+        self.dyn_blocked_cooldown_s = 0.0;
         self.escape_solver.reset();
     }
 
@@ -539,13 +577,15 @@ impl TasPlanner {
 
         // Progress-based stuck timer (horizontal XZ progress or landed vertical floor change >= 1.8 m).
         // Evaluated before commitment so in-place vertical jumps never reset `stuck_s`.
-        // Exempt within 3.8 m of `[X]` interact targets or extraction/final goals.
+        // Exempt within 3.8 m (same floor `|dy| <= 2.2 m`) of `[X]` interact targets or extraction/final goals.
         const NEAR_GOAL_EXEMPT_M: f32 = 3.8;
-        let near_goal = d3(state.pos, goal) <= NEAR_GOAL_EXEMPT_M
-            || self
-                .mpc_cfg
-                .interact_stop
-                .is_some_and(|stop| d3(state.pos, stop) <= NEAR_GOAL_EXEMPT_M);
+        const NEAR_GOAL_EXEMPT_Y_M: f32 = 2.2;
+        let near_goal = (d3(state.pos, goal) <= NEAR_GOAL_EXEMPT_M
+            && (goal[1] - state.pos[1]).abs() <= NEAR_GOAL_EXEMPT_Y_M)
+            || self.mpc_cfg.interact_stop.is_some_and(|stop| {
+                d3(state.pos, stop) <= NEAR_GOAL_EXEMPT_M
+                    && (stop[1] - state.pos[1]).abs() <= NEAR_GOAL_EXEMPT_Y_M
+            });
         if near_goal {
             self.stuck_anchor = Some(state.pos);
             self.escape_anchor = Some(state.pos);
@@ -610,11 +650,36 @@ impl TasPlanner {
         // `NearPartialEnd`, `DynBlocked`, `PostEscape`) or `NoGeom` fallback.
         let local_target = goal;
         let locked_goal = if let Some(g) = world.geom {
-            let goal_shift_tol = (d3(state.pos, local_target) * 0.25).clamp(4.5, 18.0);
-            let target_shifted = self
-                .last_local_3d_target
-                .is_none_or(|prev| d3(prev, local_target) > goal_shift_tol);
-            let off_path_xz_tol = if state.grounded { 6.5 } else { 10.5 };
+            if self.target_shifted_cooldown_s > 0.0 {
+                self.target_shifted_cooldown_s = (self.target_shifted_cooldown_s - dt).max(0.0);
+            }
+            let goal_shift_tol = (d3(state.pos, local_target) * 0.42).clamp(10.0, 32.0);
+            let target_shifted = self.target_shifted_cooldown_s <= 0.0
+                && self.last_local_3d_target.is_none_or(|prev| {
+                    if d3(prev, local_target) <= goal_shift_tol {
+                        return false;
+                    }
+                    // Collinear forward waypoint jumps (`<= 28 deg`, `|dy| <= 4 m`) while still
+                    // `> 16 m` from the current non-partial corridor target do not require an
+                    // immediate rebuild — the active corridor already leads straight through `prev`.
+                    let has_full_path = self.last_local_3d_path.as_ref().is_some_and(|p| !p.partial);
+                    if has_full_path
+                        && d3(state.pos, prev) > 16.0
+                        && (local_target[1] - prev[1]).abs() <= 4.0
+                    {
+                        let px = prev[0] - state.pos[0];
+                        let pz = prev[2] - state.pos[2];
+                        let nx = local_target[0] - state.pos[0];
+                        let nz = local_target[2] - state.pos[2];
+                        let pl = px.hypot(pz);
+                        let nl = nx.hypot(nz);
+                        if pl > 1.0 && nl > 1.0 && (px * nx + pz * nz) / (pl * nl) >= 0.88 {
+                            return false;
+                        }
+                    }
+                    true
+                });
+            let off_path_xz_tol = if state.grounded { 8.0 } else { 13.5 };
             const OFF_PATH_Y_TOL: f32 = 9.0;
             let is_off_path = |pts: &[[f32; 3]]| {
                 let (dxz, dy) = polyline_xz_dy(state.pos, pts);
@@ -624,22 +689,31 @@ impl TasPlanner {
                 || self.air_field.as_ref().is_none_or(|af| is_off_path(af.pts())),
                 |p| is_off_path(&p.pts),
             );
-            let near_partial_end = self.last_local_3d_path.as_ref().is_some_and(|p| {
-                p.partial
-                    && p.pts.last().is_some_and(|&end| {
-                        d3(state.pos, end) < 10.0
-                            && d3(end, local_target) > 3.0
-                            && (d3(self.last_build_pos, end) >= 10.0
-                                || d3(state.pos, self.last_build_pos) > 4.0)
-                    })
-            });
-            let old_hits_dyn = self.last_local_3d_path.as_ref().is_some_and(|p| {
-                polyline_hits_blocking_dynamic(
-                    &p.pts,
-                    world.dynamics,
-                    self.local_3d_cfg.capsule_radius_m,
-                )
-            });
+            if self.partial_rebuild_cooldown_s > 0.0 {
+                self.partial_rebuild_cooldown_s = (self.partial_rebuild_cooldown_s - dt).max(0.0);
+            }
+            let near_partial_end = self.partial_rebuild_cooldown_s <= 0.0
+                && self.last_local_3d_path.as_ref().is_some_and(|p| {
+                    p.partial
+                        && p.pts.last().is_some_and(|&end| {
+                            d3(state.pos, end) < 10.0
+                                && d3(end, local_target) > 3.0
+                                && (d3(self.last_build_pos, end) >= 10.0
+                                    || d3(state.pos, self.last_build_pos) > 4.0)
+                        })
+                });
+            if self.dyn_blocked_cooldown_s > 0.0 {
+                self.dyn_blocked_cooldown_s = (self.dyn_blocked_cooldown_s - dt).max(0.0);
+            }
+            let old_hits_dyn = self.dyn_blocked_cooldown_s <= 0.0
+                && self.last_local_3d_path.as_ref().is_some_and(|p| {
+                    polyline_hits_blocking_dynamic(
+                        &p.pts,
+                        state.pos,
+                        world.dynamics,
+                        self.local_3d_cfg.capsule_radius_m,
+                    )
+                });
             let dyn_blocked = old_hits_dyn && dyn_sig != self.last_dynamics_sig;
             let rebuild_reason = if self.post_escape_rebuild {
                 Some(CorridorRebuildReason::PostEscape)
@@ -657,6 +731,18 @@ impl TasPlanner {
                 None
             };
             if let Some(reason) = rebuild_reason {
+                if reason == CorridorRebuildReason::TargetShifted {
+                    self.target_shifted_cooldown_s = 1.15;
+                }
+                if reason == CorridorRebuildReason::DynBlocked {
+                    self.dyn_blocked_cooldown_s = 2.0;
+                }
+                if reason == CorridorRebuildReason::NearPartialEnd
+                    && self.profile != MovementProfile::Flight3D
+                    && state.mode != MoveMode::Flight3D
+                {
+                    self.partial_rebuild_cooldown_s = 0.85;
+                }
                 let post_escape = reason == CorridorRebuildReason::PostEscape;
                 let pit_aabbs: Vec<([f32; 3], [f32; 3])> =
                     world.pits.iter().map(|p| (p.lo, p.hi)).collect();
@@ -665,15 +751,14 @@ impl TasPlanner {
                 // capping at 7.8 m guarantees multi-level rooms route via real stairs or two-tier
                 // ledges instead of planning impossible +11.5 m open-air jumps!
                 let mut local_cfg = self.local_3d_cfg;
-                let can_fly_or_sling = matches!(
+                let can_fly_3d = matches!(
                     self.profile,
                     MovementProfile::Flight3D
                         | MovementProfile::TitaniaFlight
                         | MovementProfile::WukongCloud
                         | MovementProfile::NovaPortal
-                ) || state.mode == MoveMode::Flight3D
-                    || (self.mpc_cfg.allow_operator && self.profile == MovementProfile::OperatorParkour);
-                if !can_fly_or_sling {
+                ) || state.mode == MoveMode::Flight3D;
+                if !can_fly_3d {
                     local_cfg.max_parkour_up_m = local_cfg.max_parkour_up_m.min(7.8);
                 }
                 let mut path = wf_spatial::local_3d::plan_local_3d(
@@ -686,7 +771,7 @@ impl TasPlanner {
                 );
                 // If no stairs or <= 7.8 m intermediate ledges reach an overhead goal (`dy > 6.5 m`),
                 // retry once with full wall-hop climb reach so genuine sheer shafts remain solvable.
-                if !can_fly_or_sling
+                if !can_fly_3d
                     && local_target[1] > state.pos[1] + 6.5
                     && path.as_ref().is_none_or(|p| p.partial)
                 {
@@ -1281,10 +1366,10 @@ mod tests {
             planner.last_rebuild_reason()
         );
 
-        // 2. Airborne > 10.5 m XZ MUST trigger OffPath.
-        air.pos = [12.0, 5.0, 11.0];
+        // 2. Airborne > 13.5 m XZ MUST trigger OffPath.
+        air.pos = [12.0, 5.0, 14.0];
         let _ = planner.plan_step_dt(&air, goal, 0.05, &world);
-        assert!(planner.air_field_gen() > gen0, "airborne XZ=11.0 m > 10.5 m must trigger OffPath");
+        assert!(planner.air_field_gen() > gen0, "airborne XZ=14.0 m > 13.5 m must trigger OffPath");
         assert_eq!(planner.last_rebuild_reason(), "off_path");
 
         // 3. Airborne |dy| > 9.0 m MUST trigger OffPath even at XZ = 0.
@@ -1296,21 +1381,21 @@ mod tests {
         assert!(planner_y.air_field_gen() > gen_y0, "airborne |dy|=9.5 m > 9.0 m must trigger OffPath");
         assert_eq!(planner_y.last_rebuild_reason(), "off_path");
 
-        // 4. Grounded XZ = 6.0 m (<= 6.5 m) must NOT trigger OffPath, while XZ = 7.0 m (> 6.5 m) MUST.
+        // 4. Grounded XZ = 7.5 m (<= 8.0 m) must NOT trigger OffPath, while XZ = 8.5 m (> 8.0 m) MUST.
         let mut planner_g = TasPlanner::new(MovementProfile::UniversalParkour, TasPhysics::default());
         let _ = planner_g.plan_step_dt(&grounded_start, goal, 0.05, &world);
         let gen_g0 = planner_g.air_field_gen();
-        let g_ok = AgentState::new_grounded([12.0, 0.0, 6.0]);
+        let g_ok = AgentState::new_grounded([12.0, 0.0, 7.5]);
         let _ = planner_g.plan_step_dt(&g_ok, goal, 0.05, &world);
         assert_eq!(
             planner_g.air_field_gen(),
             gen_g0,
-            "grounded XZ=6.0 m <= 6.5 m must not trigger OffPath (got {})",
+            "grounded XZ=7.5 m <= 8.0 m must not trigger OffPath (got {})",
             planner_g.last_rebuild_reason()
         );
-        let g_far = AgentState::new_grounded([12.0, 0.0, 7.0]);
+        let g_far = AgentState::new_grounded([12.0, 0.0, 8.5]);
         let _ = planner_g.plan_step_dt(&g_far, goal, 0.05, &world);
-        assert!(planner_g.air_field_gen() > gen_g0, "grounded XZ=7.0 m > 6.5 m must trigger OffPath");
+        assert!(planner_g.air_field_gen() > gen_g0, "grounded XZ=8.5 m > 8.0 m must trigger OffPath");
         assert_eq!(planner_g.last_rebuild_reason(), "off_path");
     }
 

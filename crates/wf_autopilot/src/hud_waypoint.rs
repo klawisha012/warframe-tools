@@ -273,8 +273,10 @@ impl PortalPassthrough {
             self.dwell_s = 0.0;
         }
 
-        // Do not project across different vertical floors (elevators, shafts, multi-tier rooms).
-        if (player[1] - wp[1]).abs() > 5.0 {
+        // Do not project across different vertical floors (elevators, shafts, multi-tier rooms),
+        // with hysteresis once cached so normal BulletJump vertical arcs never toggle projection.
+        let y_limit = if self.projected_pos.is_some() { 8.5 } else { 5.0 };
+        if (player[1] - wp[1]).abs() > y_limit {
             return wp;
         }
 

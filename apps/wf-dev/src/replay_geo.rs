@@ -1,7 +1,7 @@
 //! Headless `WFS3` 3D geometry CLI subcommands (`wf-dev replay audit`, `wf-dev replay raycast`).
 
 use crate::replay;
-use wf_replay::geometry_audit::{audit_replay_dir, raycast_replay, ClearanceCounts};
+use wf_replay::geometry_audit::{audit_replay_dir, plan_replay, raycast_replay, ClearanceCounts};
 
 fn fmt_opt_m(v: Option<f32>) -> String {
     match v {
@@ -185,6 +185,81 @@ pub fn handle_replay_raycast(
             res.to[2],
             res.dist_m,
         );
+    }
+    Ok(())
+}
+
+pub fn handle_replay_plan(
+    store: &replay::ReplayStore,
+    args: &[String],
+    json_mode: bool,
+) -> Result<(), String> {
+    let usage = "usage: wf-dev replay plan <ID|last> x0 y0 z0 x1 y1 z1 [--world N] [--max-up M] [--expansions N]";
+    let mut world_version = 0u32;
+    let mut max_up_m: Option<f32> = None;
+    let mut max_expansions: Option<usize> = None;
+    let mut positional: Vec<&str> = Vec::new();
+    let mut i = 0;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--world" if i + 1 < args.len() => {
+                world_version = args[i + 1]
+                    .parse::<u32>()
+                    .map_err(|_| format!("некорректный --world '{}'", args[i + 1]))?;
+                i += 2;
+            }
+            "--max-up" if i + 1 < args.len() => {
+                max_up_m = Some(
+                    args[i + 1]
+                        .parse::<f32>()
+                        .map_err(|_| format!("некорректный --max-up '{}'", args[i + 1]))?,
+                );
+                i += 2;
+            }
+            "--expansions" if i + 1 < args.len() => {
+                max_expansions = Some(
+                    args[i + 1]
+                        .parse::<usize>()
+                        .map_err(|_| format!("некорректный --expansions '{}'", args[i + 1]))?,
+                );
+                i += 2;
+            }
+            _ => {
+                positional.push(&args[i]);
+                i += 1;
+            }
+        }
+    }
+    if positional.len() < 7 {
+        return Err(usage.into());
+    }
+    let target = store.resolve_target(Some(positional[0]))?;
+    let parse_f = |idx: usize| -> Result<f32, String> {
+        positional[idx]
+            .parse::<f32>()
+            .map_err(|_| format!("ожидалось число в позиции {idx}: '{}'", positional[idx]))
+    };
+    let from = [parse_f(1)?, parse_f(2)?, parse_f(3)?];
+    let to = [parse_f(4)?, parse_f(5)?, parse_f(6)?];
+    let res = plan_replay(&target, world_version, from, to, max_up_m, max_expansions)?;
+    if json_mode {
+        println!("{}", serde_json::to_string_pretty(&res).unwrap());
+        return Ok(());
+    }
+    println!(
+        "plan [w=v{}] ({:.1},{:.1},{:.1}) -> ({:.1},{:.1},{:.1}): found={} reached={} partial={} pts={} exp={} time={:.2}ms",
+        res.world_version,
+        res.from[0], res.from[1], res.from[2],
+        res.to[0], res.to[1], res.to[2],
+        res.found, res.reached_goal, res.partial,
+        res.pts.len(), res.expanded_nodes, res.compute_us as f64 / 1000.0
+    );
+    if let Some(last) = res.pts.last() {
+        let dx = last[0] - res.to[0];
+        let dy = last[1] - res.to[1];
+        let dz = last[2] - res.to[2];
+        let rem = (dx * dx + dy * dy + dz * dz).sqrt();
+        println!("  end=({:.1},{:.1},{:.1}) rem_to_goal={:.1}m", last[0], last[1], last[2], rem);
     }
     Ok(())
 }

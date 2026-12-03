@@ -17,6 +17,7 @@ pub fn handle_replay_cmd_with_store(
     match sub {
         "audit" => return replay_geo::handle_replay_audit(store, &args[1..], json_mode),
         "raycast" => return replay_geo::handle_replay_raycast(store, &args[1..], json_mode),
+        "plan" => return replay_geo::handle_replay_plan(store, &args[1..], json_mode),
         _ => {}
     }
     let mut stdout = std::io::stdout().lock();

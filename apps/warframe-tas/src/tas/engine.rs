@@ -1157,12 +1157,16 @@ fn evaluate_live_mission(
             wf_proto::UiModalState::None
         };
 
-        let extraction_unlocked = snap.objects.iter().any(|o| {
-            o.kind == "NewExtractionMarker"
-                || o.categories.iter().any(|c| c == "extraction_unlocked")
-                || (o.categories.iter().any(|c| c == "objectives")
-                    && (o.kind == "ExitMarkerInfo" || o.categories.iter().any(|c| c == "exit_pad")))
-        });
+        let hud_wp_live = wf_mem::latest_hud_waypoint();
+        let extraction_unlocked = hud_wp_live
+            .as_ref()
+            .is_some_and(|w| w.kind == wf_proto::HudWaypointKind::Extraction)
+            || snap.objects.iter().any(|o| {
+                o.kind == "NewExtractionMarker"
+                    || o.categories.iter().any(|c| c == "extraction_unlocked")
+                    || (o.categories.iter().any(|c| c == "objectives")
+                        && (o.kind == "ExitMarkerInfo" || o.categories.iter().any(|c| c == "exit_pad")))
+            });
 
         let entities: Vec<SensedEntity> = snap
             .objects
@@ -1194,6 +1198,7 @@ fn evaluate_live_mission(
             extraction_unlocked,
             lotus_plan_changed_to_exterminate: false,
             cipher_charges_available: true,
+            hud_waypoint: wf_mem::latest_hud_waypoint().map(|w| w.pos),
             entities,
         };
 
@@ -2094,9 +2099,9 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
             let mut effective_interact_gate = interact_gate;
             if effective_interact_gate == InteractGate::CaptureTarget {
                 cap_interact_s += dt;
-                // If `[X]` hasn't initiated kneeling after 1.1 s and we're still > 0.85 m away,
-                // briefly step closer (350 ms every 1.45 s) so railings/distance never stall Capture.
-                if cap_interact_s > 1.1 && d3(player, goal_pos) > 0.85 && (cap_interact_s % 1.45) > 1.1 {
+                // If `[X]` hasn't initiated kneeling after 0.65 s and we're still > 0.85 m away,
+                // briefly step closer (350 ms every 1.00 s) so railings/distance never stall Capture.
+                if cap_interact_s > 0.65 && d3(player, goal_pos) > 0.85 && (cap_interact_s % 1.00) > 0.65 {
                     effective_interact_gate = InteractGate::None;
                 }
             } else {
@@ -2151,7 +2156,7 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
                 if op_elapsed_s > 0.15 && cur_speed >= 30.0 {
                     if !op_in_burst {
                         op_in_burst = true;
-                        persisted_agent.sling_energy = (persisted_agent.sling_energy - 16.0).max(0.0);
+                        persisted_agent.sling_energy = (persisted_agent.sling_energy - 25.0).max(0.0);
                     }
                     since_sling_s = 0.0;
                     op_dry_sling_s = 0.0;
@@ -2160,19 +2165,19 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
                     if cur_speed < 20.0 {
                         op_in_burst = false;
                     }
-                    // Never expire `op_no_burst_s` while actively holding Space to charge a VoidSling
-                    // (prevents killing a 180° vertical climb sling 4 ms before Space release!).
-                    if !holding_space {
+                    // Advance `op_no_burst_s` only once settled (`op_elapsed_s >= 0.20`) and not
+                    // actively slewing the camera (`prev_cam_vel <= 2.2 rad/s`): a real Void Sling
+                    // fires within ~0.27 s (grounded) / ~0.19 s (air), so >= 0.72 s without a burst
+                    // while aimed means real Operator energy is empty or blocked — exit immediately
+                    // instead of hopping in place at 5.5 m/s while holding Space!
+                    if op_elapsed_s >= 0.20 && prev_cam_vel <= 2.2 {
                         op_no_burst_s += dt;
                     }
                     if since_sling_s >= 1.1 && !holding_space {
                         persisted_agent.sling_energy = (persisted_agent.sling_energy + 22.0 * dt).min(100.0);
                     }
                 }
-                // Live 0-energy / tight-room exit detector: if Operator fails to produce a real sling
-                // while requesting VoidSling (with camera aligned and NOT charging Space) for 0.65 s,
-                // or walks without slinging for 1.05 s, drop energy to 0 to switch back to Warframe!
-                if !holding_space && (op_dry_sling_s >= 0.65 || op_no_burst_s >= 1.05) {
+                if op_no_burst_s >= 0.72 || (!holding_space && op_dry_sling_s >= 0.55) {
                     persisted_agent.sling_energy = 0.0;
                 }
             } else {
@@ -2180,8 +2185,8 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
                 op_no_burst_s = 0.0;
                 op_elapsed_s = 0.0;
                 op_in_burst = false;
-                // Realistic Warframe Operator energy regen (~44/s) so Operator chains cleanly between rooms!
-                persisted_agent.sling_energy = (persisted_agent.sling_energy + 44.0 * dt).min(100.0);
+                // Realistic Warframe Operator energy regen (~33/s) so Operator only re-enters with real energy.
+                persisted_agent.sling_energy = (persisted_agent.sling_energy + 33.0 * dt).min(100.0);
             }
 
             let is_capture_interact_phase = phase.contains("[X]");
@@ -2196,10 +2201,10 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
             planner.mpc_cfg.combat_stop = combat_stop;
             let same_floor_goal = (goal_pos[1] - player[1]).abs() <= 3.5;
             let near_combat_live = wf_autopilot::mpc::is_near_combat(player, combat_stop, coll.as_deref());
-            // Warframe drops `[5]` Transference exit when pressed mid-VoidSling dash (`cur_speed >= 30 m/s`),
-            // wasting a full 0.62 s retry cooldown. Wait until the final sling lands (`!op_in_burst &&
-            // since_sling_s >= 0.15`) before firing low-energy exit so `[5]` succeeds 100% on the first tap.
-            let mid_sling_flight = snap.in_operator && (op_in_burst || since_sling_s < 0.12);
+            // Warframe drops `[5]` Transference exit when pressed mid-VoidSling dash (`cur_speed >= 30 m/s`)
+            // or during the ~180 ms arrival lock. Wait until the final sling lands (`!op_in_burst &&
+            // since_sling_s >= 0.18`) before firing low-energy exit so `[5]` succeeds 100% on the first tap.
+            let mid_sling_flight = snap.in_operator && (op_in_burst || since_sling_s < 0.18);
             let combat_or_interact_exit = interact_requested
                 || (is_capture_interact_phase && same_floor_goal && d3(player, goal_pos) <= 12.5)
                 || near_combat_live;
@@ -2285,16 +2290,19 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
                 pits: &session_pits,
             };
 
-            // Update bounded EMA speed calibrator only during clean collision-free motion.
+            // Update bounded EMA speed calibrator only during steady-state collision-free locomotion
+            // (never during transient ballistic `ParkourAir` arcs where drag varies speed 8..24 m/s).
             let local_clr = TasPhysics::sample_clearance(player, &world_ref);
             let since_impulse_ms = last_impulse_at.elapsed().as_millis().min(u32::MAX as u128) as u32;
             let wall_contact = local_clr < 0.55;
-            let expected_speed = match current_mode {
-                MoveMode::ParkourGround => planner.physics.model.sprint_speed,
-                MoveMode::SpeedSprint => planner.physics.model.sprint_speed * cfg.abilities.speed_multiplier.clamp(1.0, 2.5),
-                _ => cfg.profile.air_speed_m_s(),
-            };
-            planner.calibrator.update(cur_speed, expected_speed, local_clr, since_impulse_ms, wall_contact);
+            if matches!(current_mode, MoveMode::ParkourGround | MoveMode::SpeedSprint | MoveMode::Flight3D) {
+                let expected_speed = match current_mode {
+                    MoveMode::ParkourGround => planner.physics.model.sprint_speed,
+                    MoveMode::SpeedSprint => planner.physics.model.sprint_speed * cfg.abilities.speed_multiplier.clamp(1.0, 2.5),
+                    _ => cfg.profile.air_speed_m_s(),
+                };
+                planner.calibrator.update(cur_speed, expected_speed, local_clr, since_impulse_ms, wall_contact);
+            }
 
             // Auto-adapt locomotion profile, abilities, and Open-World vehicles via `CapabilityModel` (#65, #92).
             let mut vehicle_scan_tap: Option<u16> = None;
@@ -2323,7 +2331,14 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
                 let straight_m = coll
                     .as_deref()
                     .and_then(|g| {
-                        let to_g = [goal_pos[0] - player[0], goal_pos[2] - player[2]];
+                        let to_g = planner
+                            .air_field()
+                            .map(|af| {
+                                let d = af.descent_dir_los(player, Some(g));
+                                [d[0], d[2]]
+                            })
+                            .filter(|d| d[0].hypot(d[1]) > 1e-3)
+                            .unwrap_or([goal_pos[0] - player[0], goal_pos[2] - player[2]]);
                         let l = to_g[0].hypot(to_g[1]).max(1e-3);
                         g.raycast(
                             [player[0], player[1] + 1.1, player[2]],
@@ -2352,17 +2367,22 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
                     || cfg.locomotion.frame_source != wf_proto::FrameSourceMode::Auto
                 {
                     planner.profile = cap_plan.profile;
+                } else if cfg.locomotion.allow_operator {
+                    planner.profile = wf_autopilot::MovementProfile::OperatorParkour;
                 } else {
                     planner.profile = cfg.profile;
                 }
                 if cap_plan.action == TasAction::TransferenceToggle {
-                    // Always route Transference [5] through debounced PENDING_TRANSFERENCE (never raw
-                    // one_shot_scan), and block entering Operator when allow_operator == false.
-                    if (snap.in_operator || cfg.locomotion.allow_operator)
-                        && persisted_agent.transference_cd_s <= 0.0
-                    {
+                    // Only force-exit Operator via CapabilityModel when Operator is disallowed,
+                    // carrying an item, or approaching an interact/cave; normal Operator entry/exit
+                    // is owned exclusively by 3D MPC so CapabilityModel and MPC never `[5]` ping-pong.
+                    let force_exit_op = snap.in_operator
+                        && (!cfg.locomotion.allow_operator
+                            || cap_snap.carrying_item
+                            || approaching_cave_or_interact);
+                    if force_exit_op && persisted_agent.transference_cd_s <= 0.0 {
                         PENDING_TRANSFERENCE.store(true, Ordering::Release);
-                        persisted_agent.transference_cd_s = if snap.in_operator { 0.62 } else { 1.1 };
+                        persisted_agent.transference_cd_s = 0.62;
                         persisted_agent.action_lock_s = 0.25;
                     }
                 } else if let Some(ref hk) = cap_plan.hotkey {
@@ -2406,8 +2426,12 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
                             portal_passthrough.project(player, w.pos, goal_pos, dt, coll.as_deref())
                         })
                         .or_else(|| {
-                            portal_passthrough.reset();
-                            Some(goal_pos)
+                            if planner.hud_waypoint.current().is_some() {
+                                None
+                            } else {
+                                portal_passthrough.reset();
+                                Some(goal_pos)
+                            }
                         })
                 };
                 planner.plan_step_hud_dt(&persisted_agent, raw_hud, dt, &world_ref)
@@ -2457,9 +2481,10 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
                 TasAction::TransferenceToggle => {
                     if snap.in_operator || cfg.locomotion.allow_operator {
                         PENDING_TRANSFERENCE.store(true, Ordering::Release);
-                        // Exiting Operator takes ~300-450 ms (EE.log TransferenceInputFilter); use 0.62 s
-                        // so we never double-tap [5] back into Operator, while retrying promptly if dropped.
-                        persisted_agent.transference_cd_s = if snap.in_operator { 0.62 } else { 1.1 };
+                        // Exiting Operator takes ~300-450 ms (EE.log TransferenceInputFilter); use 0.48 s
+                        // (matching schedule_transference cooldown) so we never double-tap [5] back into
+                        // Operator, while retrying promptly if Warframe drops the key.
+                        persisted_agent.transference_cd_s = if snap.in_operator { 0.48 } else { 1.1 };
                         persisted_agent.action_lock_s = 0.25;
                     }
                 }
