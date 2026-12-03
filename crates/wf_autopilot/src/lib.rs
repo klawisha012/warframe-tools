@@ -79,6 +79,7 @@ pub struct CommitmentState {
     pub action: TasAction,
     pub medium: LocomotionMedium,
     pub remaining_s: f32,
+    pub origin_pos: [f32; 3],
     pub goal_snapshot: [f32; 3],
     pub interact_stop: Option<[f32; 3]>,
     pub dynamics_sig: u64,
@@ -137,6 +138,8 @@ pub struct TasPlanner {
     /// Wider anchor (`3.5 m`) so sliding sideways along a 1 m railing doesn't reset `EscapeSolver` retry memory.
     escape_anchor: Option<[f32; 3]>,
     stuck_s: f32,
+    /// Post-escape cooldown (seconds) suppressing chained `Escape Trigger` re-fires.
+    escape_cooldown_s: f32,
 }
 
 fn polyline_xz_dy(p: [f32; 3], pts: &[[f32; 3]]) -> (f32, f32) {
@@ -201,6 +204,21 @@ fn polyline_hits_blocking_dynamic(
         }
     }
     false
+}
+
+fn has_closed_door_within(dynamics: &[DynamicObstacle], pos: [f32; 3], max_dist_m: f32) -> bool {
+    let chest = [pos[0], pos[1] + 0.9, pos[2]];
+    dynamics.iter().any(|d| {
+        if d.kind != wf_spatial::physx::DynamicObstacleKind::DoorLeaf
+            || (d.hi[1] - d.lo[1]) < 1.2
+        {
+            return false;
+        }
+        let cx = chest[0].clamp(d.lo[0], d.hi[0]);
+        let cy = chest[1].clamp(d.lo[1], d.hi[1]);
+        let cz = chest[2].clamp(d.lo[2], d.hi[2]);
+        d3(chest, [cx, cy, cz]) <= max_dist_m
+    })
 }
 
 fn dynamics_signature(dynamics: &[DynamicObstacle], pos: [f32; 3]) -> u64 {
@@ -270,6 +288,7 @@ impl TasPlanner {
             stuck_anchor: None,
             escape_anchor: None,
             stuck_s: 0.0,
+            escape_cooldown_s: 0.0,
         }
     }
 
@@ -286,6 +305,7 @@ impl TasPlanner {
         self.stuck_anchor = None;
         self.escape_anchor = None;
         self.stuck_s = 0.0;
+        self.escape_cooldown_s = 0.0;
         self.escape_solver.reset();
     }
 
@@ -294,6 +314,7 @@ impl TasPlanner {
         self.stuck_anchor = None;
         self.escape_anchor = None;
         self.stuck_s = 0.0;
+        self.escape_cooldown_s = 0.0;
         self.commitment = None;
         self.escape_solver.reset();
     }
@@ -382,8 +403,9 @@ impl TasPlanner {
     ///
     /// Rebuilds the indoor corridor strictly on ADR-0021 events (`Initial`, `TargetShifted`,
     /// `OffPath`, `NearPartialEnd`, `DynBlocked`, `PostEscape`) or `NoGeom` fallback, holds any
-    /// active `EscapeSolver` commitment (`0.36 s`) until completion or interrupt, and fires
-    /// `EscapeSolver` only after sustained stall (`>= 1.0 s`).
+    /// active `EscapeSolver` commitment (`0.55 s` or until `d_xz >= 1.8 m`) until completion or
+    /// interrupt, enforces a `1.5 s` post-escape cooldown, and fires `EscapeSolver` only after
+    /// sustained stall (`>= 1.0 s`, or `>= 1.5 s` within `3.5 m` of a closed `DoorLeaf`).
     pub fn plan_step_dt(
         &mut self,
         state: &AgentState,
@@ -519,7 +541,13 @@ impl TasPlanner {
 
         // Progress-based stuck timer (horizontal XZ progress or landed vertical floor change >= 1.8 m).
         // Evaluated before commitment so in-place vertical jumps never reset `stuck_s`.
-        let near_goal = d3(state.pos, goal) <= 1.35;
+        // Exempt within 3.8 m of `[X]` interact targets or extraction/final goals.
+        const NEAR_GOAL_EXEMPT_M: f32 = 3.8;
+        let near_goal = d3(state.pos, goal) <= NEAR_GOAL_EXEMPT_M
+            || self
+                .mpc_cfg
+                .interact_stop
+                .is_some_and(|stop| d3(state.pos, stop) <= NEAR_GOAL_EXEMPT_M);
         if near_goal {
             self.stuck_anchor = Some(state.pos);
             self.escape_anchor = Some(state.pos);
@@ -548,12 +576,18 @@ impl TasPlanner {
             }
         }
 
-        // Honor an active escape commitment (`0.36 s`) BEFORE corridor rebuilds so `PostEscape`
-        // replanning runs immediately on the tick escape completes rather than mid-escape.
+        // Honor an active escape commitment (`0.55 s` or until `d_xz >= 1.8 m`) BEFORE corridor
+        // rebuilds so `PostEscape` replanning runs immediately on the tick escape completes, and
+        // arm the `1.5 s` post-escape cooldown when it finishes.
+        const ESCAPE_COMMITMENT_S: f32 = 0.55;
+        const POST_ESCAPE_COOLDOWN_S: f32 = 1.5;
         if let Some(mut c) = self.commitment.take() {
             c.remaining_s -= dt;
             let goal_interrupt_tol = (d3(state.pos, goal) * 0.22).clamp(3.5, 18.0);
+            let escaped_dist = (state.grounded || c.remaining_s <= 0.15)
+                && (state.pos[0] - c.origin_pos[0]).hypot(state.pos[2] - c.origin_pos[2]) >= 1.8;
             let interrupted = !c.is_escape
+                || escaped_dist
                 || c.medium != medium
                 || c.dynamics_sig != dyn_sig
                 || d3(goal, c.goal_snapshot) > goal_interrupt_tol
@@ -566,6 +600,11 @@ impl TasPlanner {
                 self.commitment = Some(c);
                 return held;
             }
+            if c.is_escape {
+                self.escape_cooldown_s = POST_ESCAPE_COOLDOWN_S;
+            }
+        } else if self.escape_cooldown_s > 0.0 {
+            self.escape_cooldown_s = (self.escape_cooldown_s - dt).max(0.0);
         }
 
         // Pure 3D `Static World Collision` local PhysX router (`plan_local_3d`) -> polyline `NavigationCorridor`.
@@ -783,11 +822,21 @@ impl TasPlanner {
         };
         let af = self.air_field.as_ref().unwrap();
 
-        // Single flat late `EscapeSolver` (ADR-0021): fires only after `stuck_s >= 1.0 s`,
+        // Single flat late `EscapeSolver` (ADR-0021): fires only after `stuck_s >= 1.0 s`
+        // (`1.5 s` while a closed `DoorLeaf` sits within `3.5 m`) and `escape_cooldown_s <= 0.0`,
         // preserves `failed_picks` rotation, and forces a `PostEscape` corridor rebuild on completion.
         const ESCAPE_STUCK_THRESHOLD_S: f32 = 1.0;
+        const DOOR_WAIT_STUCK_THRESHOLD_S: f32 = 1.5;
+        let escape_stuck_threshold_s = if has_closed_door_within(world.dynamics, state.pos, 3.5) {
+            DOOR_WAIT_STUCK_THRESHOLD_S
+        } else {
+            ESCAPE_STUCK_THRESHOLD_S
+        };
         let can_fire_escape = state.grounded || state.speed_3d() < 2.0 || self.stuck_s >= 1.6;
-        if self.stuck_s >= ESCAPE_STUCK_THRESHOLD_S && can_fire_escape {
+        if self.escape_cooldown_s <= 1e-4
+            && self.stuck_s + 1e-4 >= escape_stuck_threshold_s
+            && can_fire_escape
+        {
             self.commitment = None;
             let desc = af.descent_dir_los(state.pos, world.geom);
             let base_yaw = desc[0].atan2(desc[2]);
@@ -796,6 +845,7 @@ impl TasPlanner {
                 let act = TasAction::TransferenceToggle;
                 self.last_action = Some(act);
                 self.stuck_s = 0.0;
+                self.escape_cooldown_s = POST_ESCAPE_COOLDOWN_S;
                 self.post_escape_rebuild = true;
                 return TasMpcPlan {
                     action: act,
@@ -848,7 +898,8 @@ impl TasPlanner {
                 self.commitment = Some(CommitmentState {
                     action: sol.action,
                     medium,
-                    remaining_s: 0.36,
+                    remaining_s: ESCAPE_COMMITMENT_S,
+                    origin_pos: state.pos,
                     goal_snapshot: goal,
                     interact_stop: self.mpc_cfg.interact_stop,
                     dynamics_sig: dyn_sig,
@@ -921,7 +972,8 @@ impl TasPlanner {
             self.commitment = Some(CommitmentState {
                 action: act,
                 medium,
-                remaining_s: 0.36,
+                remaining_s: ESCAPE_COMMITMENT_S,
+                origin_pos: state.pos,
                 goal_snapshot: goal,
                 interact_stop: self.mpc_cfg.interact_stop,
                 dynamics_sig: dyn_sig,
@@ -1262,6 +1314,190 @@ mod tests {
         let _ = planner_g.plan_step_dt(&g_far, goal, 0.05, &world);
         assert!(planner_g.air_field_gen() > gen_g0, "grounded XZ=7.0 m > 6.5 m must trigger OffPath");
         assert_eq!(planner_g.last_rebuild_reason(), "off_path");
+    }
+
+    #[test]
+    fn escape_commitment_holds_550ms_exits_early_at_1_8m_and_enforces_1_5s_cooldown() {
+        let mut lb = wf_spatial::landscape::LandscapeGeometryBuilder::new();
+        lb.add_static_box([-15.0, -0.5, -15.0], [15.0, 0.0, 15.0]);
+        lb.add_static_box([-2.5, 1.75, -2.5], [2.5, 2.25, 2.5]);
+        lb.add_static_box([1.1, 0.0, -3.0], [1.6, 4.0, 3.0]);
+        let geom = lb.build();
+        let world = TasWorldRef { geom: Some(&geom), dynamics: &[], pits: &[] };
+        let goal = [20.0, 0.0, 0.0];
+
+        // Part A: hold commitment 0.50..0.60 s and enforce 1.5 s post-escape cooldown.
+        let mut planner = TasPlanner::new(MovementProfile::UniversalParkour, TasPhysics::default());
+        let st = AgentState::new_grounded([0.0, 0.0, 0.0]);
+        for _ in 0..21 {
+            let _ = planner.plan_step_dt(&st, goal, 0.05, &world);
+            if planner.commitment_remaining_s() > 0.0 {
+                break;
+            }
+        }
+        let rem0 = planner.commitment_remaining_s();
+        assert!(
+            (0.50..=0.60).contains(&rem0),
+            "EscapeSolver commitment must be 0.50..0.60 s, got {rem0}"
+        );
+
+        // Stay pinned: must remain committed for at least 0.50 s (10 ticks of 0.05 s).
+        for tick in 1..=10 {
+            let _ = planner.plan_step_dt(&st, goal, 0.05, &world);
+            assert!(
+                planner.commitment_remaining_s() > 0.0,
+                "escape commitment ended too early at tick {tick} ({} s)",
+                tick as f32 * 0.05
+            );
+        }
+        // Completing commitment (within 0.60 s) triggers post_escape rebuild.
+        let mut completed = false;
+        for _ in 0..3 {
+            let _ = planner.plan_step_dt(&st, goal, 0.05, &world);
+            if planner.commitment_remaining_s() == 0.0 {
+                completed = true;
+                break;
+            }
+        }
+        assert!(completed, "escape commitment must finish by 0.60 s");
+        assert_eq!(planner.last_rebuild_reason(), "post_escape");
+
+        // Post-escape cooldown: must NOT re-trigger for 1.45 s after completion.
+        for tick in 1..=29 {
+            let _ = planner.plan_step_dt(&st, goal, 0.05, &world);
+            assert_eq!(
+                planner.commitment_remaining_s(),
+                0.0,
+                "post-escape cooldown must suppress re-trigger at {:.2} s",
+                tick as f32 * 0.05
+            );
+        }
+        // Once 1.5 s cooldown elapses while still stuck, EscapeSolver may fire again.
+        let mut refired = false;
+        for _ in 0..4 {
+            let _ = planner.plan_step_dt(&st, goal, 0.05, &world);
+            if planner.commitment_remaining_s() > 0.0 {
+                refired = true;
+                break;
+            }
+        }
+        assert!(refired, "EscapeSolver must be allowed to re-fire after 1.5 s cooldown");
+
+        // Part B: moving d_xz >= 1.8 m during escape commitment exits commitment early.
+        let mut planner_b = TasPlanner::new(MovementProfile::UniversalParkour, TasPhysics::default());
+        for _ in 0..21 {
+            let _ = planner_b.plan_step_dt(&st, goal, 0.05, &world);
+            if planner_b.commitment_remaining_s() > 0.0 {
+                break;
+            }
+        }
+        assert!(planner_b.commitment_remaining_s() >= 0.50);
+        let moved = AgentState::new_grounded([-1.85, 0.0, 0.0]);
+        let _ = planner_b.plan_step_dt(&moved, goal, 0.05, &world);
+        assert_eq!(
+            planner_b.commitment_remaining_s(),
+            0.0,
+            "escape commitment must exit early once d_xz >= 1.8 m"
+        );
+        assert_eq!(planner_b.last_rebuild_reason(), "post_escape");
+    }
+
+    #[test]
+    fn closed_door_leaf_within_3_5m_raises_escape_stuck_threshold_to_1_5s() {
+        let mut lb = wf_spatial::landscape::LandscapeGeometryBuilder::new();
+        lb.add_static_box([-15.0, -0.5, -15.0], [15.0, 0.0, 15.0]);
+        let geom = lb.build();
+        let st = AgentState::new_grounded([0.0, 0.0, 0.0]);
+        let goal = [20.0, 0.0, 0.0];
+
+        // 1. Closed DoorLeaf at 3.2 m (<= 3.5 m): must delay Escape Trigger until 1.5 s.
+        let near_door = [DynamicObstacle {
+            lo: [3.2, 0.0, -1.5],
+            hi: [3.5, 2.8, 1.5],
+            kind: DynamicObstacleKind::DoorLeaf,
+            pose: None,
+            shape: None,
+        }];
+        let near_world = TasWorldRef { geom: Some(&geom), dynamics: &near_door, pits: &[] };
+        let mut planner = TasPlanner::new(MovementProfile::UniversalParkour, TasPhysics::default());
+        // Tick 0 sets anchor; ticks 1..=29 accumulate stuck_s = 1.45 s (< 1.5 s).
+        for tick in 0..30 {
+            let _ = planner.plan_step_dt(&st, goal, 0.05, &near_world);
+            assert_eq!(
+                planner.commitment_remaining_s(),
+                0.0,
+                "closed DoorLeaf within 3.5 m must suppress Escape Trigger at tick {tick} (stuck_s < 1.5 s)"
+            );
+        }
+        // Tick 30 reaches stuck_s = 1.50 s -> EscapeSolver fires.
+        let _ = planner.plan_step_dt(&st, goal, 0.05, &near_world);
+        assert!(
+            planner.commitment_remaining_s() > 0.0,
+            "EscapeSolver must fire at stuck_s >= 1.5 s even near closed DoorLeaf"
+        );
+
+        // 2. Closed DoorLeaf at 4.2 m (> 3.5 m): keeps standard 1.0 s threshold.
+        let far_door = [DynamicObstacle {
+            lo: [4.2, 0.0, -1.5],
+            hi: [4.5, 2.8, 1.5],
+            kind: DynamicObstacleKind::DoorLeaf,
+            pose: None,
+            shape: None,
+        }];
+        let far_world = TasWorldRef { geom: Some(&geom), dynamics: &far_door, pits: &[] };
+        let mut far_planner = TasPlanner::new(MovementProfile::UniversalParkour, TasPhysics::default());
+        for _ in 0..20 {
+            let _ = far_planner.plan_step_dt(&st, goal, 0.05, &far_world);
+            assert_eq!(far_planner.commitment_remaining_s(), 0.0);
+        }
+        let _ = far_planner.plan_step_dt(&st, goal, 0.05, &far_world);
+        assert!(
+            far_planner.commitment_remaining_s() > 0.0,
+            "DoorLeaf > 3.5 m away must keep 1.0 s threshold"
+        );
+    }
+
+    #[test]
+    fn near_goal_within_3_8m_suppresses_escape_trigger() {
+        let mut lb = wf_spatial::landscape::LandscapeGeometryBuilder::new();
+        lb.add_static_box([-15.0, -0.5, -15.0], [15.0, 0.0, 15.0]);
+        let geom = lb.build();
+        let world = TasWorldRef { geom: Some(&geom), dynamics: &[], pits: &[] };
+        let st = AgentState::new_grounded([0.0, 0.0, 0.0]);
+
+        // 1. Extraction / goal at 3.4 m (<= 3.8 m): never triggers EscapeSolver.
+        let mut ext_planner = TasPlanner::new(MovementProfile::UniversalParkour, TasPhysics::default());
+        for tick in 0..40 {
+            let _ = ext_planner.plan_step_dt(&st, [3.4, 0.0, 0.0], 0.05, &world);
+            assert_eq!(
+                ext_planner.commitment_remaining_s(),
+                0.0,
+                "goal within 3.8 m must suppress Escape Trigger (tick {tick})"
+            );
+            assert!(ext_planner.last_arc_probes().is_empty());
+        }
+
+        // 2. [X] interact_stop at 3.6 m (<= 3.8 m) suppresses EscapeSolver even if goal is farther.
+        let mut interact_planner = TasPlanner::new(MovementProfile::UniversalParkour, TasPhysics::default());
+        interact_planner.mpc_cfg.interact_stop = Some([3.6, 0.0, 0.0]);
+        for tick in 0..40 {
+            let _ = interact_planner.plan_step_dt(&st, [10.0, 0.0, 0.0], 0.05, &world);
+            assert_eq!(
+                interact_planner.commitment_remaining_s(),
+                0.0,
+                "interact_stop within 3.8 m must suppress Escape Trigger (tick {tick})"
+            );
+        }
+
+        // 3. Goal at 4.5 m (> 3.8 m) with no interact_stop still triggers EscapeSolver at 1.0 s.
+        let mut far_planner = TasPlanner::new(MovementProfile::UniversalParkour, TasPhysics::default());
+        for _ in 0..21 {
+            let _ = far_planner.plan_step_dt(&st, [4.5, 0.0, 0.0], 0.05, &world);
+        }
+        assert!(
+            far_planner.commitment_remaining_s() > 0.0,
+            "goal > 3.8 m away must still allow EscapeSolver"
+        );
     }
 }
 

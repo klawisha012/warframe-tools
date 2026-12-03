@@ -587,8 +587,9 @@ fn escape_solver_waits_for_1s_ignores_early_triggers_and_forces_post_escape_rebu
     let st = AgentState::new_grounded([0.0, 3.0, 0.0]);
     let goal = [10.0, 3.0, 0.0];
 
-    // Tick 0 sets stuck_anchor (stuck_s = 0.0); ticks 1..=19 reach stuck_s = 0.95 s (< 1.0 s).
-    for tick in 0..20 {
+    // Tick 0 sets stuck_anchor (stuck_s = 0.0); closed DoorLeaf within 3.5 m raises threshold
+    // to 1.5 s, so ticks 1..=29 reach stuck_s = 1.45 s (< 1.5 s) without firing EscapeSolver.
+    for tick in 0..30 {
         let plan = planner.plan_step_hud_dt(&st, Some(goal), 0.05, &world);
         assert_ne!(
             plan.candidates.first().map(|c| c.reject_reason.as_str()),
@@ -598,19 +599,19 @@ fn escape_solver_waits_for_1s_ignores_early_triggers_and_forces_post_escape_rebu
         assert_eq!(
             planner.commitment_remaining_s(),
             0.0,
-            "EscapeSolver must NOT fire before 1.0 s (tick {tick}, stuck_s < 1.0)"
+            "EscapeSolver must NOT fire before 1.5 s near closed DoorLeaf (tick {tick})"
         );
         assert!(
             planner.last_arc_probes().is_empty(),
-            "EscapeSolver must NOT emit probes before 1.0 s (tick {tick})"
+            "EscapeSolver must NOT emit probes before 1.5 s near closed DoorLeaf (tick {tick})"
         );
     }
 
-    // Tick 20 reaches stuck_s = 1.00 s -> EscapeSolver MUST fire now!
+    // Tick 30 reaches stuck_s = 1.50 s -> EscapeSolver MUST fire now!
     let first_escape = planner.plan_step_hud_dt(&st, Some(goal), 0.05, &world);
     assert!(
         planner.commitment_remaining_s() > 0.0 && !planner.last_arc_probes().is_empty(),
-        "EscapeSolver must fire at stuck_s >= 1.0 s"
+        "EscapeSolver must fire at stuck_s >= 1.5 s near closed DoorLeaf"
     );
     let first_chosen = first_escape
         .candidates
@@ -620,10 +621,10 @@ fn escape_solver_waits_for_1s_ignores_early_triggers_and_forces_post_escape_rebu
         .unwrap_or_default();
     let gen_at_escape = planner.air_field_gen();
 
-    // Advance through the 0.36 s escape commitment: no premature rebuild while committed,
+    // Advance through the 0.55 s escape commitment: no premature rebuild while committed,
     // and immediate forced `post_escape` rebuild upon completion!
     let mut completed = false;
-    for _ in 0..12 {
+    for _ in 0..14 {
         let _ = planner.plan_step_hud_dt(&st, Some(goal), 0.05, &world);
         if planner.commitment_remaining_s() > 0.0 {
             assert_eq!(
@@ -648,17 +649,17 @@ fn escape_solver_waits_for_1s_ignores_early_triggers_and_forces_post_escape_rebu
         "post-escape corridor rebuild must record exact reason `post_escape`"
     );
 
-    // Stay pinned at the same spot until EscapeSolver fires a second time -> failed_picks rotation
-    // must choose a different candidate than the first escape.
+    // Stay pinned at the same spot through the 1.5 s post-escape cooldown until EscapeSolver
+    // fires a second time -> failed_picks rotation must choose a different candidate.
     let mut second_chosen = None;
-    for _ in 0..25 {
+    for _ in 0..35 {
         let p = planner.plan_step_hud_dt(&st, Some(goal), 0.05, &world);
         if planner.commitment_remaining_s() > 0.0 && !planner.last_arc_probes().is_empty() {
             second_chosen = p.candidates.iter().find(|c| c.chosen).map(|c| c.name.clone());
             break;
         }
     }
-    let second_chosen = second_chosen.expect("EscapeSolver must fire again after next 1.0 s stall");
+    let second_chosen = second_chosen.expect("EscapeSolver must fire again after 1.5 s post-escape cooldown");
     assert_ne!(
         second_chosen, first_chosen,
         "EscapeSolver failed_picks rotation must not repeat identical candidate ({first_chosen})"
