@@ -1052,6 +1052,7 @@ pub fn append_interactive_barriers(
         InteractiveBarrierKind::DestructibleGrate => [1.0, 0.55, 0.15, 0.95],
         InteractiveBarrierKind::ConsoleX => [0.25, 0.78, 1.0, 0.95],
         InteractiveBarrierKind::ForceHazard => [1.0, 0.20, 0.68, 0.95],
+        InteractiveBarrierKind::PressurePlate => [0.85, 0.95, 0.20, 0.95],
     };
     for &b in world_barriers {
         let col = barrier_col(b.kind);

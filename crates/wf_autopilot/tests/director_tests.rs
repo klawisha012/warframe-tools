@@ -722,3 +722,63 @@ fn nearby_elevator_door_control_console_triggers_interact_with_cooldown() {
     );
     assert_eq!(d_outer.interact_gate, InteractGate::ConsoleOrElevator);
 }
+
+#[test]
+fn blocking_orokin_pressure_plate_routes_walk_over_and_cools_down_while_ignoring_side_traps() {
+    let mut dir = MissionDirector::new();
+    let cfg = DirectorConfig::default();
+
+    // 1. Side/trap FloorSquareTriggerSpawner with NO paired DynamicNavmeshBridge -> ignored.
+    let side_trap = DirectorObservation {
+        level_id: 201,
+        now_s: 10.0,
+        player_pos: [0.0, 0.0, 0.0],
+        extraction_unlocked: true,
+        hud_waypoint: Some([40.0, 0.0, 0.0]),
+        entities: vec![
+            ent("FloorSquareTriggerSpawner", [4.0, 0.0, 0.0], &["floor_switch"]),
+            ent("ExitMarkerInfo", [200.0, 0.0, 0.0], &["exit_pad", "objectives"]),
+        ],
+        ..DirectorObservation::default()
+    };
+    assert_eq!(dir.evaluate(&side_trap, &cfg).directive.atom, TaskAtomKind::Extract);
+
+    // 2. Live repro (`tas_1796309730362`): FloorTriggerSpawner at `[81.2, -2.85, 98.45]` paired
+    //    with forward DynamicNavmeshBridge at `[81.25, -3.15, 93.2]` toward extraction waypoint
+    //    `[49.6, 4.1, 23.2]` -> routes walk-over (`InteractGate::None`) onto the plate.
+    let before_gate = DirectorObservation {
+        level_id: 202,
+        now_s: 30.0,
+        player_pos: [80.5, -2.7, 94.7],
+        extraction_unlocked: true,
+        hud_waypoint: Some([49.6, 4.1, 23.2]),
+        entities: vec![
+            ent("FloorTriggerSpawner", [81.2, -2.85, 98.45], &["floor_switch"]),
+            ent("DynamicNavmeshBridge", [81.25, -3.15, 93.2], &["navmesh_bridge"]),
+            ent("ExitMarkerInfo", [49.6, 4.1, 23.2], &["exit_pad", "objectives"]),
+        ],
+        ..DirectorObservation::default()
+    };
+    let d_plate = dir.evaluate(&before_gate, &cfg);
+    assert_eq!(d_plate.directive.atom, TaskAtomKind::EmergencyUnblock);
+    assert_eq!(d_plate.directive.goal_pos, Some([81.2, -2.85, 98.45]));
+    assert_eq!(d_plate.interact_gate, InteractGate::None);
+    assert!(d_plate.interact_stop.is_none());
+
+    // 3. Stepping onto the plate (`<= 1.35 m` XZ) puts it on a 20 s cooldown and resumes Extract.
+    let mut on_plate = before_gate.clone();
+    on_plate.now_s = 31.0;
+    on_plate.player_pos = [81.0, -2.85, 98.1];
+    assert_eq!(dir.evaluate(&on_plate, &cfg).directive.atom, TaskAtomKind::Extract);
+
+    let mut after_plate = before_gate.clone();
+    after_plate.now_s = 32.0;
+    assert_eq!(dir.evaluate(&after_plate, &cfg).directive.atom, TaskAtomKind::Extract);
+
+    // 4. Once past the gate (`z = 88.0`), even with a fresh director (no cooldown), it must NOT
+    //    pull the player backward to the already-passed plate.
+    let mut fresh_dir = MissionDirector::new();
+    let mut past_gate = before_gate.clone();
+    past_gate.player_pos = [81.2, -2.85, 88.0];
+    assert_eq!(fresh_dir.evaluate(&past_gate, &cfg).directive.atom, TaskAtomKind::Extract);
+}

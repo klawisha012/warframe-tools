@@ -1606,6 +1606,60 @@ enum PostNodeClick {
     Launched,
 }
 
+const SPECIAL_VARIANT_MARKERS: &[&str] = &[
+    "разрыв бездны",
+    "разрыв",
+    "void fissure",
+    "fissure",
+    "кошмар",
+    "nightmare",
+    "кува",
+    "kuva",
+    "вторжение",
+    "invasion",
+    "вылазка",
+    "sortie",
+    "синдикат",
+    "syndicate",
+    "тревога",
+    "alert",
+    "арбитраж",
+    "arbitration",
+    "архонт",
+    "archon",
+];
+
+const NORMAL_MISSION_LABELS: &[&str] = &[
+    "захват",
+    "capture",
+    "обычная миссия",
+    "normal",
+    "зачистка",
+    "exterminate",
+    "спасение",
+    "rescue",
+    "саботаж",
+    "sabotage",
+    "оборона",
+    "defense",
+    "выживание",
+    "survival",
+    "перехват",
+    "interception",
+    "шпионаж",
+    "spy",
+    "мобильная оборона",
+    "mobile defense",
+    "убийство",
+    "assassination",
+    "раскопки",
+    "excavation",
+    "сбой",
+    "disruption",
+    "угон",
+    "hijack",
+];
+
 fn classify_post_node_click(
     post_boxes: &[crate::ui_vision::OcrTextBox],
     node_label: &str,
@@ -1616,50 +1670,21 @@ fn classify_post_node_click(
     ) {
         return PostNodeClick::Confirm(confirm.center, confirm.text);
     }
-    // Void Fissure / Nightmare / Alert / Sortie on the target node opens a mission-type picker;
-    // select the standard mission row before checking for confirmation.
-    let has_special_variant = crate::ui_vision::find_ui_label(
-        post_boxes,
-        &[
-            "разрыв бездны",
-            "void fissure",
-            "кошмар",
-            "nightmare",
-            "вторжение",
-            "invasion",
-            "вылазка",
-            "sortie",
-            "синдикат",
-            "syndicate",
-            "тревога",
-            "alert",
-        ],
-    )
-    .is_some();
+    // Void Fissure / Nightmare / Kuva / Alert / Sortie on the target node opens a mission-type
+    // picker (e.g. "РАЗРЫВ: АКСИ: ЗАХВАТ" above "ЗАХВАТ"). Filter out boxes containing any
+    // special-variant marker so we select the plain standard mission row rather than the fissure row.
+    let has_special_variant =
+        crate::ui_vision::find_ui_label(post_boxes, SPECIAL_VARIANT_MARKERS).is_some();
     if has_special_variant {
-        if let Some(normal) = crate::ui_vision::find_ui_label(
-            post_boxes,
-            &[
-                "захват",
-                "capture",
-                "обычная миссия",
-                "normal",
-                "зачистка",
-                "exterminate",
-                "спасение",
-                "rescue",
-                "саботаж",
-                "sabotage",
-                "оборона",
-                "defense",
-                "выживание",
-                "survival",
-                "перехват",
-                "interception",
-                "шпионаж",
-                "spy",
-            ],
-        ) {
+        let normal_only: Vec<crate::ui_vision::OcrTextBox> = post_boxes
+            .iter()
+            .filter(|b| {
+                crate::ui_vision::find_ui_label(std::slice::from_ref(*b), SPECIAL_VARIANT_MARKERS)
+                    .is_none()
+            })
+            .cloned()
+            .collect();
+        if let Some(normal) = crate::ui_vision::find_ui_label(&normal_only, NORMAL_MISSION_LABELS) {
             return PostNodeClick::PickVariant(normal.center, normal.text);
         }
     }
@@ -1715,6 +1740,30 @@ fn execute_launch_vision(shared: &RwLock<Shared>, body: &str) -> Result<String, 
 
     for step in 0..7 {
         let boxes = execute_ui_ocr(shared)?;
+
+        // 0. If a mission-variant picker or confirmation button is already open on screen, click it directly.
+        match classify_post_node_click(&boxes, &node_label) {
+            PostNodeClick::Confirm(c, txt) => {
+                click(c[0], c[1])?;
+                trace.push(format!("step{step}:confirm('{}'@{:.3},{:.3})", txt, c[0], c[1]));
+                return Ok(trace.join(" -> "));
+            }
+            PostNodeClick::PickVariant(c, txt) => {
+                click(c[0], c[1])?;
+                trace.push(format!("step{step}:pick_variant('{}'@{:.3},{:.3})", txt, c[0], c[1]));
+                std::thread::sleep(Duration::from_millis(750));
+                if let Ok(post2) = execute_ui_ocr(shared) {
+                    if let PostNodeClick::Confirm(c2, txt2) =
+                        classify_post_node_click(&post2, &node_label)
+                    {
+                        click(c2[0], c2[1])?;
+                        trace.push(format!("confirm('{}'@{:.3},{:.3})", txt2, c2[0], c2[1]));
+                    }
+                }
+                return Ok(trace.join(" -> "));
+            }
+            PostNodeClick::RetryNode | PostNodeClick::Launched => {}
+        }
 
         // 1. Target node is visible on screen -> click its diamond/label and verify it actually started.
         if let Some(node_box) = crate::ui_vision::find_ui_label(&boxes, &[&node_label]) {
@@ -2593,16 +2642,18 @@ mod tests {
         let rollover_only = vec![bx("d UKKO", 0.36, 0.71), bx("УМЕНЬШИТЬ МАСШТАБ", 0.90, 0.95)];
         assert_eq!(classify_post_node_click(&rollover_only, "ukko"), PostNodeClick::RetryNode);
 
-        // 2. Active Void Fissure opens variant picker -> picks standard Capture row.
+        // 2. Active Void Fissure opens variant picker ("РАЗРЫВ: АКСИ: ЗАХВАТ" above "ЗАХВАТ") ->
+        //    must pick the plain standard Capture row, NOT the Fissure row that also contains "ЗАХВАТ".
         let fissure_popup = vec![
+            bx("UKKO", 0.39, 0.47),
+            bx("РАЗРЫВ: АКСИ: ЗАХВАТ", 0.45, 0.53),
+            bx("ЗАХВАТ", 0.40, 0.61),
             bx("d UKKO", 0.36, 0.71),
-            bx("ЗАХВАТ", 0.50, 0.45),
-            bx("РАЗРЫВ БЕЗДНЫ", 0.50, 0.55),
             bx("УМЕНЬШИТЬ МАСШТАБ", 0.90, 0.95),
         ];
         assert!(matches!(
             classify_post_node_click(&fissure_popup, "ukko"),
-            PostNodeClick::PickVariant(c, _) if (c[1] - 0.45).abs() < 1e-3
+            PostNodeClick::PickVariant(c, _) if (c[1] - 0.61).abs() < 1e-3
         ));
 
         // 3. Confirmation prompt -> Confirm.

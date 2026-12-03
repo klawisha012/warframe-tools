@@ -3,12 +3,13 @@
 use serde::{Deserialize, Serialize};
 
 /// Интерактивная преграда/воздействие на маршруте (`Interactive Barrier`): разрушаемая решётка (`Hatch`),
-/// консоль `[X]` или силовой поток/ловушка (водопад, струя, вентилятор, лазер, лёд, батут).
+/// консоль `[X]`, силовой поток/ловушка или проходная нажимная плита (`PressurePlate`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum InteractiveBarrierKind {
     DestructibleGrate,
     ConsoleX,
     ForceHazard,
+    PressurePlate,
 }
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]

@@ -239,6 +239,7 @@ pub struct MissionDirector {
     bounty_finished_cycle: bool,
     elevator_press_started: Option<([f32; 3], f64)>,
     elevator_cooldowns: Vec<([f32; 3], f64)>,
+    plate_cooldowns: Vec<([f32; 3], f64)>,
 }
 
 impl MissionDirector {
@@ -263,6 +264,7 @@ impl MissionDirector {
         self.bounty_finished_cycle = false;
         self.elevator_press_started = None;
         self.elevator_cooldowns.clear();
+        self.plate_cooldowns.clear();
     }
 
     pub fn objective_shifts(&self) -> u64 {
@@ -542,6 +544,7 @@ impl MissionDirector {
 
     fn eval_p1_emergency_unblock(&mut self, world: &DirectorObservation) -> Option<RawAtom> {
         self.elevator_cooldowns.retain(|&(_, until)| until > world.now_s);
+        self.plate_cooldowns.retain(|&(_, until)| until > world.now_s);
         if let Some(lockdown) = nearest(world, is_lockdown_console) {
             return Some(interact_atom(
                 TaskAtomKind::EmergencyUnblock,
@@ -607,6 +610,35 @@ impl MissionDirector {
                 true,
                 InteractGate::ConsoleOrElevator,
             ));
+        }
+        // Pass-through floor pressure plates (`FloorTriggerSpawner` / `FloorSquareTriggerSpawner`)
+        // paired with a forward `DynamicNavmeshBridge` gate: walk over the plate (no `[X]` press),
+        // then put it on a 20 s cooldown so the bot sprints straight through the opening gate.
+        if let Some(plate) = nearest(world, |e| {
+            is_blocking_pressure_plate(world, e)
+                && !self.plate_cooldowns.iter().any(|&(p, until)| {
+                    until > world.now_s && (p[0] - e.pos[0]).hypot(p[2] - e.pos[2]) <= 3.0
+                })
+        }) {
+            let dxz = (world.player_pos[0] - plate.pos[0]).hypot(world.player_pos[2] - plate.pos[2]);
+            let dy = (world.player_pos[1] - plate.pos[1]).abs();
+            if dxz <= 1.35 && dy <= 1.8 {
+                self.plate_cooldowns.push((plate.pos, world.now_s + 20.0));
+                return None;
+            }
+            return Some(RawAtom {
+                atom: TaskAtomKind::EmergencyUnblock,
+                goal_pos: Some(plate.pos),
+                interact_radius_m: None,
+                phase_label: "Нажимная плита: открыть проход".to_owned(),
+                completed_rotations: world.completed_rotations,
+                suppress_side_combat: true,
+                cursor_mode: CursorMode::Relative3DCamera,
+                interact_gate: InteractGate::None,
+                interact_stop: None,
+                combat_stop: None,
+                modal_action: ModalAction::None,
+            });
         }
         None
     }
@@ -1160,6 +1192,39 @@ fn is_friendship_door(e: &SensedEntity) -> bool {
         || e.has_type("FriendshipDoorMarkerInfo")
         || e.contains_ci("FriendshipDoor")
         || e.contains_ci("CoopDoor")
+}
+
+/// Matches a pass-through floor pressure plate (`FloorTriggerSpawner` / `FloorSquareTriggerSpawner`)
+/// on the player's floor (`<= 12 m` XZ) that is paired with a `DynamicNavmeshBridge` (`<= 9.5 m`)
+/// still ahead of the player toward `hud_waypoint`. Optional side-corridor trap plates without a
+/// paired `DynamicNavmeshBridge` (or behind an already-passed gate) are ignored.
+fn is_blocking_pressure_plate(world: &DirectorObservation, e: &SensedEntity) -> bool {
+    let is_plate = e.has_cat("floor_switch")
+        || e.has_type("FloorTriggerSpawner")
+        || e.has_type("FloorSquareTriggerSpawner");
+    if !is_plate {
+        return false;
+    }
+    let dxz = (world.player_pos[0] - e.pos[0]).hypot(world.player_pos[2] - e.pos[2]);
+    let dy = (world.player_pos[1] - e.pos[1]).abs();
+    if dxz > 12.0 || dy > 2.5 {
+        return false;
+    }
+    world.entities.iter().any(|b| {
+        let is_bridge = b.has_cat("navmesh_bridge") || b.has_type("DynamicNavmeshBridge");
+        if !is_bridge || d3(e.pos, b.pos) > 9.5 {
+            return false;
+        }
+        match world.hud_waypoint {
+            Some(wp) => {
+                let d_bridge = d3(b.pos, wp);
+                let d_player = d3(world.player_pos, wp);
+                let d_plate = d3(e.pos, wp);
+                d_bridge <= d_player + 2.5 && d_bridge <= d_plate + 2.0
+            }
+            None => true,
+        }
+    })
 }
 
 fn is_pickup_for_item(e: &SensedEntity, item: CarryItemKind) -> bool {

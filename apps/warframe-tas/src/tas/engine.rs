@@ -2765,6 +2765,12 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
                         kind: wf_spatial::telemetry::InteractiveBarrierKind::DestructibleGrate,
                     })
                 }
+                _ if phase == "Нажимная плита: открыть проход" => {
+                    Some(wf_spatial::telemetry::InteractiveBarrier {
+                        pos: goal_pos,
+                        kind: wf_spatial::telemetry::InteractiveBarrierKind::PressurePlate,
+                    })
+                }
                 _ => None,
             };
 

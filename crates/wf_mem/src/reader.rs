@@ -503,7 +503,7 @@ const SERVICE_AVATAR: &[&str] = &[
 /// Объекты пользовательских категорий (`safes`, `caches`, `containers`, `scan`, `syndicate`, `pickups`,
 /// `interaction`, `enemies`) служебными не считаются; внутренняя категория `objectives` для маршрутизатора — служебная.
 fn service(h: &[String], categories: &[String]) -> bool {
-    if categories.iter().any(|c| !matches!(c.as_str(), "objectives" | "exit_pad" | "extraction_unlocked" | "floor_switch" | "door_control")) { return false; }
+    if categories.iter().any(|c| !matches!(c.as_str(), "objectives" | "exit_pad" | "extraction_unlocked" | "floor_switch" | "door_control" | "navmesh_bridge")) { return false; }
     let name = h[0].as_str();
     let has = |s: &str| h.iter().any(|x| x == s);
     if has("AmmoCrate") || has("LandscapeResourceNode") { return false; }
@@ -531,6 +531,10 @@ fn categories(name: &str, h: &[String]) -> Vec<String> {
     if has("SyndicateObjectPickup") { c.push("syndicate"); }
     else if has("PickUp") && !has("PickUpAction") { c.push("pickups"); }
     if matches!(name, "PanicButton" | "IntelHackAction") || has("CipherAction") { c.push("interaction"); }
+    // Динамические мосты/ворота, открываемые нажимными плитами (подтверждено живым дампом #106).
+    if name == "DynamicNavmeshBridge" {
+        c.push("navmesh_bridge");
+    }
     // Кнопки, терминалы, пульты лифтов/дверей и нажимные плиты на полу (для автоматического открытия преград).
     let low = name.to_ascii_lowercase();
     let is_excluded = low.contains("pickup") || low.contains("ammo") || low.contains("locker")
@@ -538,7 +542,10 @@ fn categories(name: &str, h: &[String]) -> Vec<String> {
         || low.contains("jump") || low.contains("bridge") || low.contains("teleport") || low.contains("mantle")
         || low.contains("markerinfo") || low.contains("lensflare") || low.contains("masterscript") || low.ends_with("deco");
     if !is_excluded {
-        let is_floor_switch = low.contains("pressureplate") || low.contains("pressurepad")
+        let is_floor_switch = low == "floortriggerspawner"
+            || low == "floorsquaretriggerspawner"
+            || (low.contains("floor") && low.contains("trigger"))
+            || low.contains("pressureplate") || low.contains("pressurepad")
             || low.contains("floorswitch") || low.contains("floorbutton") || low.contains("floorpad")
             || low.contains("steppad") || low.contains("switchplate") || low.contains("platetrigger")
             || (low.contains("plate") && (low.contains("trigger") || low.contains("switch") || low.contains("orokin")));

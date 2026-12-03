@@ -219,7 +219,7 @@ def infer_class(sampler, rows):
 
 def field_name(off, kind, target):
     """`<label>_<OFFSET>`; type names may contain characters that are not valid in identifiers."""
-    label = f"{_lower_first(target)}{kind}" if kind in ("Handle", "Ptr") else kind
+    label = f"{_lower_first(target)}{kind}" if kind in ("Handle", "Ptr") and target else kind
     name = re.sub(r"\W", "_", f"{label}_{off:X}", flags=re.ASCII)
     return "t" + name if name[0].isdigit() else name  # resource types such as "0.epd"
 
