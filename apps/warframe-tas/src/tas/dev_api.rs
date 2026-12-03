@@ -925,8 +925,9 @@ fn build_trace_summary() -> TraceSummaryResponse {
         if !s.aim_reject.is_empty() {
             *aim_rejects_map.entry(s.aim_reject.clone()).or_default() += 1;
         }
-        let is_wall_clip = (s.close_block && (!s.arc_ok || s.speed < 2.0))
-            || s.bj_reject.to_ascii_lowercase().contains("wall");
+        // Only count real live close-block/arc-clip frames; rejected alternative candidates
+        // (`bj_reject == "wall_clip"`) mean MPC avoided the wall rather than clipping it.
+        let is_wall_clip = s.close_block && (!s.arc_ok || s.speed < 2.0);
         if is_wall_clip && !prev_wall_clip {
             wall_clips_seen += 1;
         }
@@ -2597,5 +2598,37 @@ mod tests {
         // 4. Countdown started / loading -> Launched.
         let countdown = vec![bx("ОТМЕНА", 0.20, 0.12), bx("d UKKO", 0.36, 0.71)];
         assert_eq!(classify_post_node_click(&countdown, "ukko"), PostNodeClick::Launched);
+    }
+
+    #[test]
+    fn trace_summary_ignores_rejected_wall_clip_candidate_when_frame_is_clear() {
+        let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let shared = RwLock::new(Shared {
+            snapshot: None,
+            error: String::new(),
+        });
+        let prev_samples = engine::TRACE_SAMPLES.lock().unwrap().clone();
+
+        let mut clean = sample(20_000, 0.0, 14.0);
+        clean.close_block = false;
+        clean.arc_ok = true;
+        clean.bj_reject = "wall_clip".to_owned();
+
+        let mid = sample(20_250, 0.25, 14.0);
+
+        let mut real_clip = sample(20_500, 0.5, 1.2);
+        real_clip.close_block = true;
+        real_clip.arc_ok = false;
+
+        *engine::TRACE_SAMPLES.lock().unwrap() = vec![clean, mid, real_clip];
+        let (st, body) = route_request("GET", "/trace/summary", "", "", &shared, DEFAULT_TAS_PORT);
+        *engine::TRACE_SAMPLES.lock().unwrap() = prev_samples;
+
+        assert_eq!(st, 200);
+        let sum: TraceSummaryResponse = serde_json::from_str(&body).expect("valid summary json");
+        assert_eq!(
+            sum.wall_clips_seen, 1,
+            "rejected wall_clip candidate on a clear frame must not increment wall_clips_seen"
+        );
     }
 }
