@@ -1,8 +1,10 @@
 use wf_spatial::landscape::LandscapeGeometryBuilder;
 use wf_spatial::local_3d::{
-    audit_corridor_clips, plan_local_3d, seg_hits_aabb, Local3DConfig, SMOOTH_CLEARANCE_MIN_M,
-    WALL_CENTER_PENALTY_RADIUS_M,
+    audit_corridor_clips, plan_local_3d, plan_local_3d_with_reachability, seg_hits_aabb,
+    Local3DConfig, SMOOTH_CLEARANCE_MIN_M, WALL_CENTER_PENALTY_RADIUS_M,
 };
+use wf_spatial::physics::PhysicsModel;
+use wf_spatial::reachability::{ReachabilityCapabilities, ReachabilityTable};
 
 #[test]
 fn doorway_and_wall_around_pure_static_collision_zero_corridor_clips() {
@@ -332,4 +334,149 @@ fn wall_grazing_start_nudges_off_wall_and_sweeps_seg_zero_clean() {
     );
     let clips = audit_corridor_clips(&geom, &path.pts, &path.jumps);
     assert!(clips.is_empty(), "wall-grazing start walking clips: {:?}", clips);
+}
+
+fn build_balcony_with_railing_and_stairs(low_ceiling_y: Option<f32>) -> wf_spatial::physx::Geometry {
+    let mut b = LandscapeGeometryBuilder::new();
+    // Ground floor: x in [-2, 18], z in [-20, 4.5], top at y = 0.0
+    b.add_static_box([-2.0, -0.5, -20.0], [18.0, 0.0, 4.5]);
+    // North and east room walls (balcony sits in the NE corner)
+    b.add_static_box([-2.0, 0.0, 4.0], [16.5, 8.0, 4.5]);
+    b.add_static_box([16.0, 0.0, -20.0], [16.5, 8.0, 4.5]);
+    // Raised balcony: x in [6.0, 16.0], z in [-4.0, 4.0], top at y = 4.0
+    b.add_static_box([6.0, 0.0, -4.0], [16.0, 4.0, 4.0]);
+    // 1.2 m front railing along the balcony edge (y in [4.0, 5.2])
+    b.add_static_box([6.0, 4.0, -4.0], [6.35, 5.2, 4.0]);
+    // 1.2 m side railing on the -Z balcony edge outside the staircase opening (x in [7.0, 12.0])
+    b.add_static_box([6.0, 4.0, -4.0], [7.0, 5.2, -3.65]);
+    b.add_static_box([12.0, 4.0, -4.0], [16.0, 5.2, -3.65]);
+    // 14 m side staircase along -Z (z from -18.0 up to -4.0, width x in [7.0, 12.0])
+    // 16 steps of 0.25 m rise each, 0.875 m tread depth -> total run 14.0 m, total rise 4.0 m.
+    // Side balustrades along x in [6.65, 7.0] and [12.0, 12.35] so the stairwell is entered from z=-18.
+    b.add_static_box([6.65, 0.0, -18.0], [7.0, 5.2, -4.0]);
+    b.add_static_box([12.0, 0.0, -18.0], [12.35, 5.2, -4.0]);
+    for step in 0..16 {
+        let y_top = (step + 1) as f32 * 0.25;
+        let z0 = -18.0 + step as f32 * 0.875;
+        let z1 = z0 + 0.875;
+        b.add_static_box([7.0, 0.0, z0], [12.0, y_top, z1]);
+    }
+    if let Some(cy) = low_ceiling_y {
+        // Low ceiling spanning the room and balcony
+        b.add_static_box([-2.0, cy, -20.0], [18.0, cy + 0.5, 4.5]);
+    }
+    b.build()
+}
+
+fn default_test_reachability() -> ReachabilityTable {
+    let model = PhysicsModel {
+        bj_vh: 21.0,
+        sprint_speed: 7.6,
+        ..PhysicsModel::default()
+    };
+    ReachabilityTable::build(&model, ReachabilityCapabilities::default())
+}
+
+#[test]
+fn balcony_with_railing_and_side_staircase_routes_direct_parkour_shortcut() {
+    let geom = build_balcony_with_railing_and_stairs(None);
+    let cfg = Local3DConfig::default();
+    let reach = default_test_reachability();
+
+    let path = plan_local_3d_with_reachability(
+        &geom,
+        [2.0, 0.0, 0.0],
+        [11.0, 4.0, 0.0],
+        &[],
+        &[],
+        &cfg,
+        &reach,
+    )
+    .expect("must find direct parkour shortcut over balcony railing");
+
+    assert!(path.reached_goal, "must reach balcony goal, pts={:?}", path.pts);
+    assert!(
+        path.jumps.iter().any(|&j| j),
+        "must choose direct parkour jump over 1.2 m railing instead of 14 m staircase; pts={:?}",
+        path.pts
+    );
+    assert!(
+        path.pts.iter().all(|p| p[2] > -6.0),
+        "shortcut must stay near balcony front instead of detouring down -Z stairs; pts={:?}",
+        path.pts
+    );
+    let clips = audit_corridor_clips(&geom, &path.pts, &path.jumps);
+    assert!(clips.is_empty(), "balcony railing shortcut walking clips: {:?}", clips);
+}
+
+#[test]
+fn central_partition_with_ground_detour_routes_via_vault_or_gap_leap() {
+    let mut b = LandscapeGeometryBuilder::new();
+    // Wide open floor: x in [-2, 20], z in [-16, 16], top at y = 0.0
+    b.add_static_box([-2.0, -0.5, -16.0], [20.0, 0.0, 16.0]);
+    // Central 3.5 m partition at x in [7.5, 8.5], z in [-12.0, 12.0] (long ground detour)
+    b.add_static_box([7.5, 0.0, -12.0], [8.5, 3.5, 12.0]);
+    let geom = b.build();
+
+    let cfg = Local3DConfig::default();
+    let reach = default_test_reachability();
+
+    let path = plan_local_3d_with_reachability(
+        &geom,
+        [2.0, 0.0, 0.0],
+        [15.0, 0.0, 0.0],
+        &[],
+        &[],
+        &cfg,
+        &reach,
+    )
+    .expect("must vault over central 3.5 m partition");
+
+    assert!(path.reached_goal, "must reach goal across partition, pts={:?}", path.pts);
+    assert!(
+        path.jumps.iter().any(|&j| j),
+        "must choose Vault / Gap-Leap over 3.5 m partition instead of 24+ m ground detour; pts={:?}",
+        path.pts
+    );
+    assert!(
+        path.pts.iter().all(|p| p[2].abs() < 4.5),
+        "vault route must go over partition near z=0 instead of detouring to |z|>12; pts={:?}",
+        path.pts
+    );
+    let clips = audit_corridor_clips(&geom, &path.pts, &path.jumps);
+    assert!(clips.is_empty(), "central partition vault walking clips: {:?}", clips);
+}
+
+#[test]
+fn balcony_with_low_ceiling_blocking_railing_vault_falls_back_to_stairs() {
+    // Ceiling at y = 6.5 -> max capsule bottom is 6.5 - 1.33 - 0.05 = 5.12 < 5.2 railing top,
+    // while standing headroom on balcony (2.5 m) remains clear for walking the stairs.
+    let geom = build_balcony_with_railing_and_stairs(Some(6.5));
+    let cfg = Local3DConfig::default();
+    let reach = default_test_reachability();
+
+    let path = plan_local_3d_with_reachability(
+        &geom,
+        [2.0, 0.0, 0.0],
+        [11.0, 4.0, 0.0],
+        &[],
+        &[],
+        &cfg,
+        &reach,
+    )
+    .expect("must fall back to staircase when low ceiling blocks railing vault");
+
+    assert!(path.reached_goal, "must reach balcony goal via stairs, pts={:?}", path.pts);
+    assert!(
+        path.pts.iter().any(|p| p[2] < -10.0),
+        "low ceiling blocking railing vault must fall back to -Z staircase; pts={:?}",
+        path.pts
+    );
+    assert!(
+        path.pts.iter().all(|p| p[1] < 5.0),
+        "low ceiling fallback must not vault above 5.2 m railing; pts={:?}",
+        path.pts
+    );
+    let clips = audit_corridor_clips(&geom, &path.pts, &path.jumps);
+    assert!(clips.is_empty(), "low-ceiling staircase fallback walking clips: {:?}", clips);
 }
