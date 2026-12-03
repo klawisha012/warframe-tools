@@ -4,8 +4,6 @@
 pub mod navigation;
 pub mod safety;
 
-use serde::{Deserialize, Serialize};
-
 use crate::air_field::RespawnPit;
 use crate::guards::navigation::{
     BallisticArcGuard, ClosedDoorGuard, PreAlignGuard, RespawnPitGuard, StuckGuard,
@@ -14,44 +12,7 @@ use crate::guards::safety::{
     AttachGuard, CinematicGuard, DesyncGuard, DownedGuard, FocusGuard, NullifierGuard,
 };
 
-// Integration Wiring: replace with wf_proto::workers::*
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum GuardTier {
-    SafetySession,
-    Transition,
-    ActionNavigation,
-}
-
-// Integration Wiring: replace with wf_proto::workers::*
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum GuardVerdict {
-    Allow,
-    Constrain {
-        guard: String,
-        allow_abilities: bool,
-        sprint_only: bool,
-        reason: String,
-    },
-    Deny {
-        guard: String,
-        reason: String,
-    },
-    Override {
-        guard: String,
-        action: GuardOverrideAction,
-        reason: String,
-    },
-}
-
-// Integration Wiring: replace with wf_proto::workers::*
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum GuardOverrideAction {
-    ReleaseAll,
-    HoldRevive,
-    SkipCinematic,
-    ExitFlightOrOperator,
-    TriggerEscape,
-}
+pub use wf_proto::workers::{GuardOverrideAction, GuardTier, GuardVerdict};
 
 /// Snapshot of pure domain state evaluated by [`GuardWorker`]s on each tick.
 #[derive(Clone, Debug, PartialEq)]

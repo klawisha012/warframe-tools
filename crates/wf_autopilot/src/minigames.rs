@@ -5,7 +5,6 @@
 
 use std::f32::consts::{PI, TAU};
 
-use serde::{Deserialize, Serialize};
 use wf_proto::{CursorMode, HackFaction, HackMode, KeybindsConfig, UiModalState};
 
 /// Maximum wait time (`s`) after emitting `[Y]` cipher before falling back to `MinigameSolver`.
@@ -833,32 +832,7 @@ impl HackController {
 
 // ── ConsoleSolverWorker & ConsoleHackingWorker (ADR-0022) ────────────────────────────────────────
 
-/// Local POD mirror of `wf_proto::workers::WorkerId` (collapses during Integration Wiring).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
-pub enum WorkerId {
-    Parkour,
-    Operator,
-    Titania,
-    Wukong,
-    Archwing,
-    KDrive,
-    Sharkwing,
-    Volt,
-    Gauss,
-    Nova,
-    Zephyr,
-    ConsoleCipher,
-    ConsoleGrineer,
-    ConsoleCorpus,
-    ConsoleNarmer,
-    ModalStarChart,
-    ModalVariantPicker,
-    ModalEndlessVote,
-    ModalHubBounty,
-    ModalCinematicSkip,
-    ModalRevive,
-    WorldBarrier,
-}
+pub use wf_proto::workers::WorkerId;
 
 /// Unified console modal observation passed to [`ConsoleSolverWorker`] and [`ConsoleHackingWorker`].
 #[derive(Clone, Debug, Default, PartialEq)]

@@ -37,43 +37,7 @@ use crate::physics::{norm2, norm3, TasWorldRef};
 use crate::state::{AgentState, TasAction};
 use crate::tas_arbiter::{SCAN_1, SCAN_2, SCAN_3, SCAN_4, SCAN_5, SCAN_E};
 
-// Integration Wiring: replace with wf_proto::workers::*
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
-pub enum WorkerId {
-    Parkour,
-    Operator,
-    Titania,
-    Wukong,
-    Archwing,
-    KDrive,
-    Sharkwing,
-    Volt,
-    Gauss,
-    Nova,
-    Zephyr,
-    ConsoleCipher,
-    ConsoleGrineer,
-    ConsoleCorpus,
-    ConsoleNarmer,
-    ModalStarChart,
-    ModalVariantPicker,
-    ModalEndlessVote,
-    ModalHubBounty,
-    ModalCinematicSkip,
-    ModalRevive,
-    WorldBarrier,
-}
-
-// Integration Wiring: replace with wf_proto::workers::*
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
-pub enum TransitionPhase {
-    #[default]
-    Idle,
-    Requested,
-    WaitingConfirm,
-    Confirmed,
-    Backoff,
-}
+pub use wf_proto::workers::{TransitionPhase, WorkerId};
 
 /// Logical hotkey used to trigger a standalone locomotion form transition.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]

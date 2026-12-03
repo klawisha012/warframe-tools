@@ -1,22 +1,10 @@
 //! Monopolistic hardware input lease (`InputLeaseManager`) with strict priority hierarchy,
 //! guaranteed `release_all` on owner switch, and hard TTL timeout (ADR-0022).
 
-use serde::{Deserialize, Serialize};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
-// Integration Wiring: replace with wf_proto::workers::InputLeaseOwner
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
-pub enum InputLeaseOwner {
-    #[default]
-    None = 0,
-    Gameplay = 1,
-    Revive = 2,
-    CinematicSkip = 3,
-    UiModalOrConsole = 4,
-    DevApiOrLauncher = 5,
-    FocusGuard = 6,
-}
+pub use wf_proto::workers::InputLeaseOwner;
 
 /// Hardware input backend seam so `InputLeaseManager` is deterministically unit-testable
 /// without emitting real Win32 `SendInput` events.
@@ -272,6 +260,10 @@ impl<B: InputBackend> InputLeaseManager<B> {
         self.owner
     }
 
+    pub fn current_owner(&mut self) -> InputLeaseOwner {
+        self.current_owner_at(Instant::now())
+    }
+
     pub fn acquire_at(
         &mut self,
         requester: InputLeaseOwner,
@@ -316,6 +308,10 @@ impl<B: InputBackend> InputLeaseManager<B> {
         self.release_all();
         self.owner = InputLeaseOwner::FocusGuard;
         self.expires_at = Some(now + ttl);
+    }
+
+    pub fn abort_focus_guard(&mut self, ttl: Duration) {
+        self.abort_focus_guard_at(ttl, Instant::now());
     }
 
     pub fn release_all(&mut self) {
@@ -396,6 +392,79 @@ impl<B: InputBackend> InputLeaseManager<B> {
             self.backend.send_mouse_btn(false, rmb);
         }
         true
+    }
+
+    pub fn apply_frame(
+        &mut self,
+        requester: InputLeaseOwner,
+        keys_down: &[u16],
+        mouse_dx: i32,
+        mouse_dy: i32,
+        lmb: bool,
+        rmb: bool,
+    ) -> bool {
+        self.apply_frame_at(requester, keys_down, mouse_dx, mouse_dy, lmb, rmb, Instant::now())
+    }
+
+    pub fn set_cursor_pos_at(
+        &mut self,
+        requester: InputLeaseOwner,
+        x: i32,
+        y: i32,
+        now: Instant,
+    ) -> bool {
+        self.evict_if_expired(now);
+        if requester == InputLeaseOwner::None || requester != self.owner {
+            return false;
+        }
+        self.backend.set_cursor_pos(x, y);
+        true
+    }
+
+    pub fn set_cursor_pos(&mut self, requester: InputLeaseOwner, x: i32, y: i32) -> bool {
+        self.set_cursor_pos_at(requester, x, y, Instant::now())
+    }
+
+    pub fn send_mouse_btn_at(
+        &mut self,
+        requester: InputLeaseOwner,
+        left: bool,
+        down: bool,
+        now: Instant,
+    ) -> bool {
+        self.evict_if_expired(now);
+        if requester == InputLeaseOwner::None || requester != self.owner {
+            return false;
+        }
+        if left {
+            self.lmb = down;
+        } else {
+            self.rmb = down;
+        }
+        self.backend.send_mouse_btn(left, down);
+        true
+    }
+
+    pub fn send_mouse_btn(&mut self, requester: InputLeaseOwner, left: bool, down: bool) -> bool {
+        self.send_mouse_btn_at(requester, left, down, Instant::now())
+    }
+
+    pub fn send_unicode_char_at(
+        &mut self,
+        requester: InputLeaseOwner,
+        ch: u16,
+        now: Instant,
+    ) -> bool {
+        self.evict_if_expired(now);
+        if requester == InputLeaseOwner::None || requester != self.owner {
+            return false;
+        }
+        self.backend.send_unicode_char(ch);
+        true
+    }
+
+    pub fn send_unicode_char(&mut self, requester: InputLeaseOwner, ch: u16) -> bool {
+        self.send_unicode_char_at(requester, ch, Instant::now())
     }
 }
 
