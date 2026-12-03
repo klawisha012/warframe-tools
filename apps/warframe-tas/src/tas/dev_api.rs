@@ -974,7 +974,6 @@ fn build_trace_summary() -> TraceSummaryResponse {
             && (w[1].dyn_obs_near > 0
                 || w[1].action.to_ascii_lowercase().contains("door")
                 || w[1].phase.to_ascii_lowercase().contains("door")
-                || w[1].phase.contains("двер")
                 || w[1].bj_reject.to_ascii_lowercase().contains("door"));
         if is_door_wait {
             door_wait_s += dt;

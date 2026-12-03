@@ -31,9 +31,9 @@ use wf_autopilot::director::{
 };
 use wf_autopilot::guards::{GuardContext, GuardOrchestrator, GuardOverrideAction, GuardVerdict};
 use wf_autopilot::locomotion::{LocomotionCoordinator, LocomotionCtx, NavDirectionSource};
-use wf_autopilot::minigames::{HackController, MinigameObservation};
+use wf_autopilot::minigames::{ConsoleHackingWorker, MinigameObservation, ModalObservation};
 use wf_proto::workers::{TransitionPhase, WorkerId};
-use wf_replay::async_writer::{AsyncReplayWriter, ReplayEvent};
+use wf_replay::async_writer::{AsyncReplayWriter, IncidentRecord, ReplayEvent};
 
 // ── Profile helpers ──────────────────────────────────────────────────────────────────────────────
 
@@ -610,47 +610,6 @@ pub fn sector_id_for_pos(pos: [f32; 3]) -> String {
     )
 }
 
-/// Detects an unexpected fade-to-black respawn-pit teleport and records a deduplicated
-/// in-session RAM `RespawnPit` AABB (`r = 2.8 m`, `y ∈ [-6.0, +0.8]`). Returns `true` when
-/// a pit reset is detected so the caller can invalidate the active `AirField`.
-pub fn track_session_respawn_pit(
-    session_pits: &mut Vec<wf_autopilot::RespawnPit>,
-    prev_player: Option<[f32; 3]>,
-    player: [f32; 3],
-    goal_pos: [f32; 3],
-    last_drop_pos: Option<[f32; 3]>,
-    in_operator: bool,
-    prev_in_operator: bool,
-) -> bool {
-    let Some(pp) = prev_player else {
-        return false;
-    };
-    // Require a genuine teleport discontinuity (`>= 9.0 m`) that moves BOTH back from the goal
-    // AND upward out of a pit (`+2.5 m`) — never normal upward BulletJumps or Void wind-tunnels!
-    if d3(pp, player) < 9.0 || in_operator || prev_in_operator {
-        return false;
-    }
-    let moved_back = d3(player, goal_pos) > d3(pp, goal_pos) - 1.0;
-    let snapped_up = player[1] > pp[1] + 2.5;
-    if !moved_back || !snapped_up {
-        return false;
-    }
-    let pit_pos = last_drop_pos.unwrap_or(pp);
-    let dup = session_pits.iter().any(|p| {
-        let cx = (p.lo[0] + p.hi[0]) * 0.5;
-        let cz = (p.lo[2] + p.hi[2]) * 0.5;
-        (cx - pit_pos[0]).hypot(cz - pit_pos[2]) < 3.5
-    });
-    if !dup {
-        let r = 2.8f32;
-        session_pits.push(wf_autopilot::RespawnPit {
-            lo: [pit_pos[0] - r, pit_pos[1] - 6.0, pit_pos[2] - r],
-            hi: [pit_pos[0] + r, pit_pos[1] + 0.8, pit_pos[2] + r],
-        });
-    }
-    true
-}
-
 /// Optional run mission name passed from `POST /run` so `ReplayMeta.mission` is populated.
 pub static RUN_MISSION: Mutex<Option<String>> = Mutex::new(None);
 
@@ -809,6 +768,7 @@ pub fn build_replay_records(
     rebuild_reason: &str,
     active_barrier: Option<wf_spatial::telemetry::InteractiveBarrier>,
     topology: wf_proto::WorldTopology,
+    interact_gate: InteractGate,
 ) -> (RouteSnapshot, DecisionFrame) {
     let (yaw, pitch) = replay::yaw_pitch_from_matrix(matrix);
     let speed = (vel[0] * vel[0] + vel[1] * vel[1] + vel[2] * vel[2]).sqrt();
@@ -855,7 +815,7 @@ pub fn build_replay_records(
         .map(|c| c.reject_reason.clone())
         .unwrap_or_default();
 
-    let is_kneel = phase.contains("захватить [X]");
+    let is_kneel = interact_gate != InteractGate::None;
     let frame = DecisionFrame {
         idx: 0,
         t_ms,
@@ -1283,6 +1243,8 @@ fn start_arbiter_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
         let mut last_tap_id: u64 = 0;
         let mut active_tap: Option<(u16, Instant)> = None;
         let mut last_lease_owner = InputLeaseOwner::None;
+        let mut modal_lease_started: Option<Instant> = None;
+        const MAX_MODAL_LEASE: Duration = Duration::from_millis(15_000);
         let t0 = Instant::now();
 
         loop {
@@ -1306,6 +1268,7 @@ fn start_arbiter_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
                     lease.release(last_lease_owner);
                 }
                 last_lease_owner = InputLeaseOwner::None;
+                modal_lease_started = None;
             }
 
             let snap = shared.read().unwrap().snapshot.clone();
@@ -1319,6 +1282,7 @@ fn start_arbiter_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
                     }
                     last_lease_owner = InputLeaseOwner::None;
                 }
+                modal_lease_started = None;
                 continue;
             };
             if !dir.active {
@@ -1329,6 +1293,7 @@ fn start_arbiter_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
                     }
                     last_lease_owner = InputLeaseOwner::None;
                 }
+                modal_lease_started = None;
                 continue;
             }
             if snap.hidden || !aim::game_focused(snap.pid) {
@@ -1337,6 +1302,7 @@ fn start_arbiter_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
                     lease.abort_focus_guard(Duration::from_millis(250));
                 }
                 last_lease_owner = InputLeaseOwner::None;
+                modal_lease_started = None;
                 continue;
             }
 
@@ -1409,27 +1375,42 @@ fn start_arbiter_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
                 Ordering::Relaxed,
             );
 
+            let modal_timed_out = if lease_owner == InputLeaseOwner::UiModalOrConsole {
+                let started = *modal_lease_started.get_or_insert_with(Instant::now);
+                started.elapsed() >= MAX_MODAL_LEASE
+            } else {
+                modal_lease_started = None;
+                false
+            };
+
             let current_lease = if let Ok(mut lease) = global_input_lease().lock() {
-                if last_lease_owner != InputLeaseOwner::None && last_lease_owner != lease_owner {
-                    lease.release(last_lease_owner);
-                }
-                if lease.acquire(lease_owner, Duration::from_millis(250)) {
-                    last_lease_owner = lease_owner;
-                    if let Some([nx, ny]) = ui_step.ui_norm_pos {
-                        let w = (snap.rect[2] - snap.rect[0]).max(1) as f32;
-                        let h = (snap.rect[3] - snap.rect[1]).max(1) as f32;
-                        let sx = snap.rect[0] + (nx.clamp(0.0, 1.0) * w).round() as i32;
-                        let sy = snap.rect[1] + (ny.clamp(0.0, 1.0) * h).round() as i32;
-                        let _ = lease.set_cursor_pos(lease_owner, sx, sy);
+                if modal_timed_out {
+                    if last_lease_owner == InputLeaseOwner::UiModalOrConsole {
+                        lease.release(InputLeaseOwner::UiModalOrConsole);
+                        last_lease_owner = InputLeaseOwner::None;
                     }
-                    let _ = lease.apply_frame(
-                        lease_owner,
-                        &frame.keys_down,
-                        frame.mouse_dx,
-                        frame.mouse_dy,
-                        frame.lmb,
-                        frame.rmb,
-                    );
+                } else {
+                    if last_lease_owner != InputLeaseOwner::None && last_lease_owner != lease_owner {
+                        lease.release(last_lease_owner);
+                    }
+                    if lease.acquire(lease_owner, Duration::from_millis(250)) {
+                        last_lease_owner = lease_owner;
+                        if let Some([nx, ny]) = ui_step.ui_norm_pos {
+                            let w = (snap.rect[2] - snap.rect[0]).max(1) as f32;
+                            let h = (snap.rect[3] - snap.rect[1]).max(1) as f32;
+                            let sx = snap.rect[0] + (nx.clamp(0.0, 1.0) * w).round() as i32;
+                            let sy = snap.rect[1] + (ny.clamp(0.0, 1.0) * h).round() as i32;
+                            let _ = lease.set_cursor_pos(lease_owner, sx, sy);
+                        }
+                        let _ = lease.apply_frame(
+                            lease_owner,
+                            &frame.keys_down,
+                            frame.mouse_dx,
+                            frame.mouse_dy,
+                            frame.lmb,
+                            frame.rmb,
+                        );
+                    }
                 }
                 lease.current_owner()
             } else {
@@ -1462,10 +1443,11 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
         let mut planner = TasPlanner::new(MovementProfile::UniversalParkour, TasPhysics::default());
         let mut portal_passthrough = wf_autopilot::PortalPassthrough::new();
         let mut director = MissionDirector::default();
-        let mut hack_ctrl = HackController::new();
+        let mut hack_ctrl = ConsoleHackingWorker::new();
         let guards = GuardOrchestrator::with_default_guards();
         let mut loco_coord = LocomotionCoordinator::new();
         let mut modal_worker = ModalVisionWorker::start_live(DEFAULT_POLL_HZ);
+        let mut modal_incident_logged = false;
         let keybinds = std::fs::read_to_string("config/keybinds.toml")
             .map(|s| wf_proto::KeybindsConfig::parse_toml_subset(&s))
             .unwrap_or_default();
@@ -1543,7 +1525,6 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
         let mut seen_phases: Vec<String> = Vec::new();
         let mut cached_macro_route: Vec<[f32; 3]> = Vec::new();
         let mut cached_macro_jumps: Vec<bool> = Vec::new();
-        let mut session_pits: Vec<wf_autopilot::RespawnPit> = Vec::new();
         let mut last_drop_pos: Option<[f32; 3]> = None;
         let mut next_tick_at = Instant::now();
 
@@ -1638,7 +1619,7 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
                             last_route_gen = u64::MAX;
                             last_route_phase.clear();
                             cached_macro_route.clear();
-                            session_pits.clear();
+                            director.barriers_mut().clear_session_pits();
                             last_drop_pos = None;
                             run_started = None;
                             speed_sum = 0.0;
@@ -1735,7 +1716,7 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
                 );
                 cached_topology_coll_ptr = coll_ptr;
                 updraft_blocks.clear();
-                session_pits.clear();
+                director.barriers_mut().clear_session_pits();
                 last_drop_pos = None;
                 planner.invalidate_air_field();
             }
@@ -1800,7 +1781,7 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
                 last_route_gen = u64::MAX;
                 last_route_phase.clear();
                 cached_macro_route.clear();
-                session_pits.clear();
+                director.barriers_mut().clear_session_pits();
                 last_drop_pos = None;
                 run_started = None;
                 speed_sum = 0.0;
@@ -1852,8 +1833,22 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
                 let hwnd = unsafe { GetForegroundWindow() };
                 modal_worker.set_modal(ui_modal, hwnd);
                 let latest_vis = modal_worker.latest();
+                if !modal_incident_logged {
+                    if let Some(msg) = latest_vis.as_ref().and_then(|s| s.incident.as_deref()) {
+                        modal_incident_logged = true;
+                        if active_run_id.is_some() {
+                            let _ = replay_tx.push_incident(IncidentRecord {
+                                kind: "modal_vision_fallback".to_owned(),
+                                detail: msg.to_owned(),
+                                t_ms: run_started.map_or(0, |t0| t0.elapsed().as_millis() as u32),
+                                player,
+                                scene: None,
+                            });
+                        }
+                    }
+                }
                 let (modal_cursor, modal_scan, modal_worker_id) = match ui_modal {
-                    wf_proto::UiModalState::ConsoleHack { faction, .. } => {
+                    wf_proto::UiModalState::ConsoleHack { .. } => {
                         let mg_obs = match latest_vis.as_ref().map(|s| &s.result) {
                             Some(crate::ui_vision::ModalVisionResult::Grineer(g)) => {
                                 MinigameObservation::Grineer(g.clone())
@@ -1869,33 +1864,19 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
                             }
                             _ => MinigameObservation::None,
                         };
-                        let ho = hack_ctrl.step(
-                            ui_modal,
-                            cfg.director_cfg.hack_mode,
-                            &keybinds,
-                            dt,
-                            &mg_obs,
-                        );
-                        let wid = if cfg.director_cfg.hack_mode == wf_proto::HackMode::CipherOnly {
-                            WorkerId::ConsoleCipher
-                        } else {
-                            match faction {
-                                wf_proto::HackFaction::Grineer => WorkerId::ConsoleGrineer,
-                                wf_proto::HackFaction::Corpus => WorkerId::ConsoleCorpus,
-                                wf_proto::HackFaction::Narmer => WorkerId::ConsoleNarmer,
-                                wf_proto::HackFaction::Unknown => WorkerId::ConsoleCipher,
-                            }
+                        let modal_obs = ModalObservation {
+                            modal: ui_modal,
+                            mode: cfg.director_cfg.hack_mode,
+                            cipher_hotkey: keybinds.cipher_hotkey.clone(),
+                            minigame: mg_obs,
+                            solver_failed: false,
                         };
+                        let ho = hack_ctrl.step(&modal_obs, planner_t0.elapsed().as_secs_f64());
+                        let wid = hack_ctrl.active_worker().unwrap_or(WorkerId::ConsoleCipher);
                         (ho.cursor_mode, ho.scan_code, Some(wid))
                     }
                     wf_proto::UiModalState::EndlessVote { completed_rotations } => {
-                        let _ = hack_ctrl.step(
-                            wf_proto::UiModalState::None,
-                            cfg.director_cfg.hack_mode,
-                            &keybinds,
-                            dt,
-                            &MinigameObservation::None,
-                        );
+                        hack_ctrl.reset();
                         let cursor = match latest_vis.as_ref().map(|s| &s.result) {
                             Some(crate::ui_vision::ModalVisionResult::EndlessVote(btns)) => {
                                 let target = if completed_rotations >= cfg.director_cfg.target_rotations {
@@ -1915,13 +1896,7 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
                         (cursor, None, Some(WorkerId::ModalEndlessVote))
                     }
                     wf_proto::UiModalState::HubBountyBoard { .. } => {
-                        let _ = hack_ctrl.step(
-                            wf_proto::UiModalState::None,
-                            cfg.director_cfg.hack_mode,
-                            &keybinds,
-                            dt,
-                            &MinigameObservation::None,
-                        );
+                        hack_ctrl.reset();
                         (dir_cursor_mode, None, Some(WorkerId::ModalHubBounty))
                     }
                     wf_proto::UiModalState::None => (dir_cursor_mode, None, None),
@@ -1963,13 +1938,8 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
                 continue;
             }
             modal_worker.set_modal(wf_proto::UiModalState::None, 0);
-            let _ = hack_ctrl.step(
-                wf_proto::UiModalState::None,
-                cfg.director_cfg.hack_mode,
-                &keybinds,
-                dt,
-                &MinigameObservation::None,
-            );
+            modal_incident_logged = false;
+            hack_ctrl.reset();
 
             // Start run metrics; only create WFS3 replay once an active mission goal exists
             // (prevents empty 0-frame `tas_*` replays while toggled in the Orbiter).
@@ -1992,7 +1962,7 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
                     t.effective_frame = eff;
                     t.active_vehicle = cap_snap.vehicle;
                     t.active_family = "UniversalParkour".to_owned();
-                    t.respawn_pits = session_pits.len();
+                    t.respawn_pits = director.barriers().session_pits().len();
                 }
                 continue;
             };
@@ -2246,8 +2216,7 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
             } else if grounded {
                 last_drop_pos = None;
             }
-            if track_session_respawn_pit(
-                &mut session_pits,
+            if director.barriers_mut().track_respawn_pit(
                 prev_player_pos,
                 player,
                 goal_pos,
@@ -2261,7 +2230,7 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
             let world_ref = TasWorldRef {
                 geom: coll.as_deref(),
                 dynamics: &dynamics,
-                pits: &session_pits,
+                pits: director.barriers().session_pits(),
             };
 
             // Update bounded EMA speed calibrator only during steady-state collision-free locomotion
@@ -2662,14 +2631,6 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
             };
 
             let next_impulse_in_ms = if plan.action.needs_camera_impulse() { 0.0 } else { 180.0 };
-            let tap_id = if vehicle_scan_tap.is_some() {
-                let id = next_tap_id;
-                next_tap_id = next_tap_id.wrapping_add(1);
-                id
-            } else {
-                0
-            };
-
             // Evaluate deterministic 2-tier GuardOrchestrator (SafetySession -> Transition -> ActionNavigation).
             let window_focused = !snap.hidden && aim::game_focused(snap.pid);
             let guard_ctx = GuardContext {
@@ -2680,7 +2641,7 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
                 in_nullifier_bubble: cap_snap.nullified,
                 mode_desynced: desync != DesyncCorrection::None,
                 arc_blocked: plan.min_clearance <= 0.05,
-                landing_has_support: true,
+                landing_has_support: plan.min_clearance > 0.05,
                 closed_door_within_m: dynamics
                     .iter()
                     .filter(|d| d.kind == wf_spatial::physx::DynamicObstacleKind::DoorLeaf)
@@ -2694,7 +2655,7 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
                     })
                     .min_by(|a, b| a.total_cmp(b)),
                 proposed_landing: plan.trajectory.last().copied(),
-                respawn_pits: session_pits.clone(),
+                respawn_pits: director.barriers().session_pits().to_vec(),
                 requires_pre_align: plan.action.needs_camera_impulse(),
                 camera_angular_error_rad: 0.0,
                 stuck_duration_s: if cur_speed < 0.5 && !eval_flags.hold_zone_exempt_stuck {
@@ -2711,10 +2672,23 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
                 other => Some(format!("{other:?}")),
             };
             let mut guard_release_all = false;
-            if let GuardVerdict::Override { action, .. } = guard_verdict {
-                match action {
+            let mut guard_suppress_abilities = false;
+            let mut guard_clear_hold = false;
+            match &guard_verdict {
+                GuardVerdict::Allow => {}
+                GuardVerdict::Constrain { allow_abilities, .. } => {
+                    if !allow_abilities {
+                        guard_suppress_abilities = true;
+                    }
+                }
+                GuardVerdict::Deny { .. } => {
+                    guard_suppress_abilities = true;
+                }
+                GuardVerdict::Override { action, .. } => match action {
                     GuardOverrideAction::ReleaseAll => {
                         guard_release_all = true;
+                        guard_suppress_abilities = true;
+                        guard_clear_hold = true;
                         if let Ok(mut lease) = global_input_lease().lock() {
                             lease.abort_focus_guard(Duration::from_millis(250));
                         }
@@ -2723,6 +2697,7 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
                         effective_interact_gate = InteractGate::ReviveDowned;
                     }
                     GuardOverrideAction::ExitFlightOrOperator => {
+                        guard_clear_hold = true;
                         if snap.in_operator {
                             PENDING_TRANSFERENCE.store(true, Ordering::Release);
                         } else {
@@ -2730,7 +2705,7 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
                         }
                     }
                     GuardOverrideAction::SkipCinematic | GuardOverrideAction::TriggerEscape => {}
-                }
+                },
             }
 
             // Evaluate LocomotionCoordinator (unified Indoor/Landscape Group A workers + TransitionGate).
@@ -2803,6 +2778,19 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
                 Some(plan.action)
             };
 
+            let one_shot_scan = if guard_release_all || guard_suppress_abilities {
+                None
+            } else {
+                vehicle_scan_tap.or(coord_out.transition_key_down)
+            };
+            let tap_id = if one_shot_scan.is_some() {
+                let id = next_tap_id;
+                next_tap_id = next_tap_id.wrapping_add(1);
+                id
+            } else {
+                0
+            };
+
             directive_slot().store(PlannerDirective {
                 active: !guard_release_all,
                 action: directive_action,
@@ -2811,8 +2799,12 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
                 combat: combat_dir,
                 interact_gate: effective_interact_gate,
                 cursor_mode: wf_proto::CursorMode::Relative3DCamera,
-                one_shot_scan: vehicle_scan_tap.or(coord_out.transition_key_down),
-                hold_ability_scan: (!guard_release_all).then_some(hold_ability_scan).flatten(),
+                one_shot_scan,
+                hold_ability_scan: (!guard_release_all
+                    && !guard_suppress_abilities
+                    && !guard_clear_hold)
+                    .then_some(hold_ability_scan)
+                    .flatten(),
                 tap_id,
             });
 
@@ -2926,7 +2918,7 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
                 t.effective_frame = effective_frame;
                 t.active_vehicle = cap_snap.vehicle;
                 t.active_family = active_family_name;
-                t.respawn_pits = session_pits.len();
+                t.respawn_pits = director.barriers().session_pits().len();
                 t.active_worker = active_worker_id;
                 t.input_lease = lease_owner_now;
                 t.guard_verdict = guard_verdict_str.clone();
@@ -2984,6 +2976,7 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
                     route_rebuild_reason.unwrap_or(""),
                     active_barrier,
                     topology,
+                    effective_interact_gate,
                 );
                 dec_frame.active_worker = active_worker_id;
                 dec_frame.input_lease = lease_owner_now;
@@ -3010,7 +3003,9 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
                     speed: cur_speed,
                     grounded,
                     has_route: !plan.trajectory.is_empty(),
-                    stuck: cur_speed < 0.5 && !phase.contains("[X]"),
+                    stuck: cur_speed < 0.5
+                        && effective_interact_gate == InteractGate::None
+                        && !eval_flags.hold_zone_exempt_stuck,
                     backtracking: false,
                     close_block: plan.min_clearance < CLOSE_BLOCK_CLEARANCE_M,
                     aiming: arb.camera_owner == CameraOwner::CombatFreeFrame,
@@ -3117,6 +3112,7 @@ mod tests {
             "initial",
             None,
             wf_proto::WorldTopology::Landscape,
+            InteractGate::None,
         );
         *wf_mem::LIVE_HUD_WAYPOINT.write().unwrap() = prev_hud;
 
@@ -3163,12 +3159,11 @@ mod tests {
 
     #[test]
     fn track_session_respawn_pit_records_deduped_ram_pits_and_ignores_normal_or_operator_motion() {
-        let mut pits = Vec::new();
+        let mut barriers = wf_autopilot::director::WorldBarrierWorker::new();
         let goal = [40.0, 0.0, 0.0];
 
         // Normal forward step (< 6 m) does not record a pit.
-        assert!(!track_session_respawn_pit(
-            &mut pits,
+        assert!(!barriers.track_respawn_pit(
             Some([10.0, 0.0, 0.0]),
             [12.0, 0.0, 0.0],
             goal,
@@ -3176,11 +3171,10 @@ mod tests {
             false,
             false,
         ));
-        assert!(pits.is_empty());
+        assert!(barriers.session_pits().is_empty());
 
         // Operator Void Sling jump (>= 6 m) is ignored.
-        assert!(!track_session_respawn_pit(
-            &mut pits,
+        assert!(!barriers.track_respawn_pit(
             Some([10.0, -4.0, 0.0]),
             [2.0, 1.0, 0.0],
             goal,
@@ -3188,12 +3182,11 @@ mod tests {
             true,
             false,
         ));
-        assert!(pits.is_empty());
+        assert!(barriers.session_pits().is_empty());
 
         // Upward BulletJump / wind-tunnel jump (>= 6 m, moving forward or upward without pit fall)
         // must NEVER be misclassified as a RespawnPit that seals the room!
-        assert!(!track_session_respawn_pit(
-            &mut pits,
+        assert!(!barriers.track_respawn_pit(
             Some([10.0, -4.0, 0.0]),
             [15.0, 2.0, 0.0],
             goal,
@@ -3201,11 +3194,10 @@ mod tests {
             false,
             false,
         ));
-        assert!(pits.is_empty());
+        assert!(barriers.session_pits().is_empty());
 
         // Warframe fade-to-black respawn teleport backward & upward records a pit at `last_drop_pos`.
-        assert!(track_session_respawn_pit(
-            &mut pits,
+        assert!(barriers.track_respawn_pit(
             Some([14.0, -6.0, 2.0]),
             [4.0, 0.5, 1.0],
             goal,
@@ -3213,13 +3205,12 @@ mod tests {
             false,
             false,
         ));
-        assert_eq!(pits.len(), 1);
-        assert!((pits[0].lo[0] - 10.2).abs() < 1e-4);
-        assert!((pits[0].hi[0] - 15.8).abs() < 1e-4);
+        assert_eq!(barriers.session_pits().len(), 1);
+        assert!((barriers.session_pits()[0].lo[0] - 10.2).abs() < 1e-4);
+        assert!((barriers.session_pits()[0].hi[0] - 15.8).abs() < 1e-4);
 
         // Second pit reset within 3 m XZ deduplicates instead of growing `session_pits`.
-        assert!(track_session_respawn_pit(
-            &mut pits,
+        assert!(barriers.track_respawn_pit(
             Some([14.5, -5.5, 2.5]),
             [4.0, 0.5, 1.0],
             goal,
@@ -3227,7 +3218,7 @@ mod tests {
             false,
             false,
         ));
-        assert_eq!(pits.len(), 1);
+        assert_eq!(barriers.session_pits().len(), 1);
     }
 
     #[test]
@@ -3543,12 +3534,12 @@ mod tests {
         let (_, tight) = build_replay_records(
             0, 0, 0, 0, [0.0; 3], [0.0; 3], &mat, true, [false; 5], "Захват", "sec_0_0",
             None, WeaponSlot::Primary, &mk_plan(0.44), &arb, None, Vec::new(), 0.0, 0.0,
-            &[], &[], "", None, wf_proto::WorldTopology::Indoor,
+            &[], &[], "", None, wf_proto::WorldTopology::Indoor, InteractGate::None,
         );
         let (_, clear) = build_replay_records(
             0, 0, 0, 0, [0.0; 3], [0.0; 3], &mat, true, [false; 5], "Захват", "sec_0_0",
             None, WeaponSlot::Primary, &mk_plan(0.45), &arb, None, Vec::new(), 0.0, 0.0,
-            &[], &[], "", None, wf_proto::WorldTopology::Indoor,
+            &[], &[], "", None, wf_proto::WorldTopology::Indoor, InteractGate::None,
         );
         assert!(tight.close_block, "min_clearance=0.44 must set close_block (< 0.45)");
         assert!(!clear.close_block, "min_clearance=0.45 must not set close_block");

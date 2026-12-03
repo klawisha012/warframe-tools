@@ -360,6 +360,7 @@ fn nova_wormhole_and_zephyr_tailwind_geometry_gates() {
     };
     let p_zephyr_open = model.select(snap_zephyr, WorldTopology::Indoor, 40.0, 30.0, 6.0, false, &keybinds);
     assert_eq!(p_zephyr_open.family, LocomotionFamily::ZephyrTailWind);
+    assert_eq!(p_zephyr_open.profile, MovementProfile::UniversalParkour);
     assert_eq!(p_zephyr_open.ability_cast, Some(1));
 
     let p_zephyr_low = model.select(snap_zephyr, WorldTopology::Indoor, 40.0, 30.0, 3.2, false, &keybinds);

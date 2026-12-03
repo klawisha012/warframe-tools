@@ -17,8 +17,8 @@ use super::volt::VoltWorker;
 use super::wukong::WukongWorker;
 use super::zephyr::ZephyrWorker;
 use super::{
-    AbilityHotkey, LocomotionCtx, LocomotionWorker, ParkourModifierWorker, TransitionPhase,
-    WorkerAction, WorkerId,
+    LocomotionCtx, LocomotionWorker, ParkourModifierWorker, TransitionPhase, WorkerAction,
+    WorkerId,
 };
 
 /// Result of one deterministic `LocomotionCoordinator::tick` evaluation.
@@ -148,17 +148,18 @@ impl LocomotionCoordinator {
         }
     }
 
-    fn transition_kind_for(target: WorkerId) -> Option<TransitionKind> {
+    fn transition_kind_for(&self, target: WorkerId) -> Option<TransitionKind> {
         match target {
             WorkerId::Operator => Some(TransitionKind::Transference { target_in_operator: true }),
             WorkerId::Archwing => Some(TransitionKind::Archwing { target_in_archwing: true }),
             WorkerId::KDrive => Some(TransitionKind::Vehicle { target_in_vehicle: true }),
-            WorkerId::Titania => Some(TransitionKind::Interact {
-                scan_code: AbilityHotkey::AbilitySlot(4).scan_code(),
-            }),
-            WorkerId::Wukong => Some(TransitionKind::Interact {
-                scan_code: AbilityHotkey::AbilitySlot(2).scan_code(),
-            }),
+            WorkerId::Titania | WorkerId::Wukong => {
+                self.find_form(target).transition_hotkey().map(|hk| {
+                    TransitionKind::Interact {
+                        scan_code: hk.scan_code(),
+                    }
+                })
+            }
             _ => None,
         }
     }
@@ -215,7 +216,7 @@ impl LocomotionCoordinator {
             }
             let confirmed = Self::is_worker_confirmed(desired, ctx);
             let step = self.gate.step(
-                Self::transition_kind_for(desired),
+                self.transition_kind_for(desired),
                 &ctx.pose,
                 confirmed,
                 ctx.now_ms,

@@ -66,7 +66,7 @@ impl AbilityHotkey {
     }
 }
 
-/// Unified navigation direction source for both `Indoor` (`NavigationCorridor` / `AirField`)
+/// Unified navigation direction source for both `Indoor` (`NavigationCorridor`)
 /// and `Landscape` (`TerrainSkyRouter` / `SkyRayField`).
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub enum NavDirectionSource {

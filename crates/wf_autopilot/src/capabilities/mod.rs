@@ -893,7 +893,7 @@ impl CapabilityModel {
                 {
                     return LocomotionPlan {
                         family: LocomotionFamily::ZephyrTailWind,
-                        profile: MovementProfile::Flight3D,
+                        profile: MovementProfile::UniversalParkour,
                         action: TasAction::AbilityCast(1),
                         ability_cast: Some(1),
                         non_blocking_cast: false,
