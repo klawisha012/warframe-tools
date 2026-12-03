@@ -305,3 +305,31 @@ fn smooth_walking_runs_does_not_cut_corners_below_smooth_clearance_min() {
     let clips = audit_corridor_clips(&geom, &path.pts, &path.jumps);
     assert!(clips.is_empty(), "L-corner walking clips: {:?}", clips);
 }
+
+#[test]
+fn wall_grazing_start_nudges_off_wall_and_sweeps_seg_zero_clean() {
+    let mut b = LandscapeGeometryBuilder::new();
+    // Wide hallway: floor y = 0, walls at z = -3.0 and z = 3.0.
+    b.add_static_box([-2.0, -0.5, -3.5], [18.0, 0.0, 3.5]);
+    b.add_static_box([-2.0, 0.0, -3.5], [18.0, 4.0, -3.0]);
+    b.add_static_box([-2.0, 0.0, 3.0], [18.0, 4.0, 3.5]);
+    let geom = b.build();
+
+    let cfg = Local3DConfig::default();
+    // Start is 0.15 m from the z=3.0 wall (< capsule_radius_m = 0.36 m).
+    let path = plan_local_3d(&geom, [1.0, 0.0, 2.85], [14.0, 0.0, 0.0], &[], &[], &cfg)
+        .expect("must recover from wall-grazing start");
+    assert!(
+        path.reached_goal && path.pts.len() >= 2,
+        "wall-grazing start must still reach goal instead of 1-point fallback; pts={:?}",
+        path.pts
+    );
+    assert!(
+        geom.corridor_sweep(path.pts[0], path.pts[1], cfg.capsule_radius_m).is_none(),
+        "seg_idx == 0 ({:?} -> {:?}) must pass corridor_sweep",
+        path.pts[0],
+        path.pts[1]
+    );
+    let clips = audit_corridor_clips(&geom, &path.pts, &path.jumps);
+    assert!(clips.is_empty(), "wall-grazing start walking clips: {:?}", clips);
+}
