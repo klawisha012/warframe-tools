@@ -216,6 +216,57 @@ fn interact_penalty(
 const CLOSED_DOOR_GUARD_DIST_M: f32 = 3.0;
 /// Lateral and vertical padding (m) around `DoorLeaf` AABBs so sloped/off-center doorways are caught.
 const CLOSED_DOOR_AABB_PAD_M: f32 = 0.20;
+/// Maximum waist-ray lookahead (m) for penalizing grounded moves before a `PopUpBarrier`.
+const POPUP_BARRIER_VAULT_DIST_M: f32 = 2.5;
+/// Lateral padding (m) around `PopUpBarrier` AABBs (matches Warframe capsule radius).
+const POPUP_BARRIER_AABB_PAD_M: f32 = 0.35;
+/// Score penalty applied to grounded `Sprint`/`GroundRoll`/`Slide` when a `PopUpBarrier`
+/// sits within `2.5 m` ahead along the corridor so `TasMpc` proactively vaults over it.
+const POPUP_BARRIER_GROUND_PEN: f32 = 2.5;
+
+/// True when a `PopUpBarrier` blocks a `<= 2.5 m` waist-height ray along the 3D corridor descent.
+fn popup_barrier_ahead(
+    pos: [f32; 3],
+    corridor: &NavigationCorridor,
+    world: &TasWorldRef<'_>,
+) -> bool {
+    let desc = corridor.descent_dir_los(pos, world.geom);
+    let len3 = (desc[0] * desc[0] + desc[1] * desc[1] + desc[2] * desc[2]).sqrt();
+    if len3 <= 1e-4 {
+        return false;
+    }
+    let dir = [desc[0] / len3, desc[1] / len3, desc[2] / len3];
+    let ray_a = [pos[0], pos[1] + 0.75, pos[2]];
+    let ray_b = [
+        ray_a[0] + dir[0] * POPUP_BARRIER_VAULT_DIST_M,
+        ray_a[1] + dir[1] * POPUP_BARRIER_VAULT_DIST_M,
+        ray_a[2] + dir[2] * POPUP_BARRIER_VAULT_DIST_M,
+    ];
+    world.dynamics.iter().any(|d| {
+        if d.kind != wf_spatial::physx::DynamicObstacleKind::PopUpBarrier {
+            return false;
+        }
+        let lo = [
+            d.lo[0] - POPUP_BARRIER_AABB_PAD_M,
+            d.lo[1] - 0.15,
+            d.lo[2] - POPUP_BARRIER_AABB_PAD_M,
+        ];
+        let hi = [
+            d.hi[0] + POPUP_BARRIER_AABB_PAD_M,
+            d.hi[1] + 0.15,
+            d.hi[2] + POPUP_BARRIER_AABB_PAD_M,
+        ];
+        crate::air_field::seg_aabb_hit(ray_a, ray_b, lo, hi).is_some()
+    })
+}
+
+#[inline]
+fn is_grounded_barrier_move(act: TasAction) -> bool {
+    matches!(
+        act,
+        TasAction::Sprint { .. } | TasAction::GroundRoll { .. } | TasAction::Slide { .. }
+    )
+}
 
 /// True when a closed `DoorLeaf` (`hi.y - lo.y >= 1.2`) blocks a `<= 3.0 m` chest-height ray
 /// along the 3D corridor descent direction (ADR-0021).
@@ -425,6 +476,7 @@ pub struct TasMpcPlan {
     pub trajectory: Vec<[f32; 3]>,
     pub compute_us: u64,
     pub eval_branches: usize,
+    /// Live / depth-0 wall clearance (m), decoupled from depth-1..3 horizon rollout touches.
     pub min_clearance: f32,
     pub mode: MoveMode,
     pub best_cost: f32,
@@ -438,10 +490,12 @@ struct BeamNode {
     first_action: TasAction,
     t_elapsed: f32,
     clear_pen: f32,
+    barrier_pen: f32,
     energy_sum: f32,
     switch_pen: f32,
     wall_hits: u32,
-    min_clearance: f32,
+    depth0_clearance: f32,
+    horizon_min_clearance: f32,
     score: f32,
     actions: [TasAction; 4],
     depth: usize,
@@ -469,6 +523,7 @@ pub fn plan_mpc(
     // 1. Forward-propagate state by transport lag `tau_lag_s`.
     let root_state = physics.propagate_lag(state, cfg.tau_lag_s, r_eff, world);
     let local_goal = air_field.local_goal();
+    let popup_barrier_root = root_state.grounded && popup_barrier_ahead(root_state.pos, air_field, world);
     let gauss_cancel_root = profile == MovementProfile::GaussRush
         && gauss_needs_pre_turn_cancel(&root_state, local_goal, air_field, world, &physics.abilities);
     // Only apply chasm-landing avoidance when the level actually has floor geometry beneath `local_goal`.
@@ -548,6 +603,11 @@ pub fn plan_mpc(
         let eff_comfort = if res.state.mode == MoveMode::Flight3D { cfg.r_comfort } else { cfg.r_comfort.min(0.55) };
         let eff_w_clear = if res.state.mode == MoveMode::Flight3D { cfg.w_clear.max(0.55) } else { cfg.w_clear };
         let clear_pen = (eff_comfort - res.min_clearance).max(0.0) * act_dt;
+        let barrier_pen = if popup_barrier_root && is_grounded_barrier_move(act) {
+            POPUP_BARRIER_GROUND_PEN
+        } else {
+            0.0
+        };
         let switch_pen = if mode_family(res.state.mode) != mode_family(root_state.mode) { 1.0 } else { 0.0 };
         let interact_pen = interact_penalty(profile, res.state.mode, res.state.pos, cfg, &physics.abilities);
         let chasm_pen = if goal_has_floor {
@@ -571,6 +631,7 @@ pub fn plan_mpc(
         let score = act_dt
             + v_end
             + eff_w_clear * clear_pen
+            + barrier_pen
             + cfg.w_energy * res.energy_used
             + cfg.w_switch * switch_pen
             + interact_pen
@@ -587,10 +648,12 @@ pub fn plan_mpc(
             first_action: act,
             t_elapsed: act_dt,
             clear_pen,
+            barrier_pen,
             energy_sum: res.energy_used,
             switch_pen,
             wall_hits,
-            min_clearance: res.min_clearance,
+            depth0_clearance: local_clr.min(res.min_clearance),
+            horizon_min_clearance: res.min_clearance,
             score,
             actions,
             depth: 1,
@@ -645,6 +708,7 @@ pub fn plan_mpc(
                 &mut cands,
             );
             filter_closed_door_cands(&node.state, air_field, world, &mut cands);
+            let popup_barrier_node = node.state.grounded && popup_barrier_ahead(node.state.pos, air_field, world);
             for &act in &cands {
                 eval_branches += 1;
                 let mut act_dt = action_dt(act, cfg);
@@ -674,6 +738,12 @@ pub fn plan_mpc(
                 let eff_comfort = if res.state.mode == MoveMode::Flight3D { cfg.r_comfort } else { cfg.r_comfort.min(0.55) };
                 let eff_w_clear = if res.state.mode == MoveMode::Flight3D { cfg.w_clear.max(0.55) } else { cfg.w_clear };
                 let clear_pen = node.clear_pen + (eff_comfort - res.min_clearance).max(0.0) * act_dt;
+                let barrier_pen = node.barrier_pen
+                    + if popup_barrier_node && is_grounded_barrier_move(act) {
+                        POPUP_BARRIER_GROUND_PEN
+                    } else {
+                        0.0
+                    };
                 let energy_sum = node.energy_sum + res.energy_used;
                 let switch_pen = node.switch_pen
                     + if mode_family(res.state.mode) != mode_family(node.state.mode) { 1.0 } else { 0.0 };
@@ -706,6 +776,7 @@ pub fn plan_mpc(
                 let score = t_elapsed
                     + v_end
                     + eff_w_clear * clear_pen
+                    + barrier_pen
                     + cfg.w_energy * energy_sum
                     + cfg.w_switch * switch_pen
                     + interact_pen
@@ -722,10 +793,12 @@ pub fn plan_mpc(
                     first_action: node.first_action,
                     t_elapsed,
                     clear_pen,
+                    barrier_pen,
                     energy_sum,
                     switch_pen,
                     wall_hits,
-                    min_clearance: node.min_clearance.min(res.min_clearance),
+                    depth0_clearance: node.depth0_clearance,
+                    horizon_min_clearance: node.horizon_min_clearance.min(res.min_clearance),
                     score,
                     actions,
                     depth: d + 1,
@@ -760,7 +833,7 @@ pub fn plan_mpc(
             String::new()
         } else if node.wall_hits > 0 {
             "wall_clip".to_owned()
-        } else if node.min_clearance < cfg.r_comfort * 0.5 {
+        } else if node.horizon_min_clearance < cfg.r_comfort * 0.5 {
             "low_clearance".to_owned()
         } else if node.switch_pen > 0.0 {
             "mode_switch_cost".to_owned()
@@ -788,10 +861,12 @@ pub fn plan_mpc(
             first_action: fallback,
             t_elapsed: cfg.step_dt,
             clear_pen: 0.0,
+            barrier_pen: 0.0,
             energy_sum: 0.0,
             switch_pen: 0.0,
             wall_hits: 0,
-            min_clearance: TasPhysics::sample_clearance(root_state.pos, world),
+            depth0_clearance: local_clr.min(TasPhysics::sample_clearance(root_state.pos, world)),
+            horizon_min_clearance: TasPhysics::sample_clearance(root_state.pos, world),
             score: air_field.cost_to_go(root_state.pos),
             actions: [fallback; 4],
             depth: 1,
@@ -822,7 +897,7 @@ pub fn plan_mpc(
         trajectory: traj,
         compute_us: t0.elapsed().as_micros() as u64,
         eval_branches,
-        min_clearance: best.min_clearance,
+        min_clearance: best.depth0_clearance,
         mode: best.state.mode,
         best_cost: best.score,
         candidates: top_candidates,

@@ -430,3 +430,183 @@ fn plan_mpc_detects_sloped_ramp_door_and_filters_closed_door_at_depth_1() {
         open_end_z
     );
 }
+
+#[test]
+fn plan_mpc_penalizes_grounded_sprint_and_roll_before_popup_barrier_within_2_5m() {
+    let mut b = LandscapeGeometryBuilder::new();
+    b.add_static_box([-4.0, -0.5, -2.0], [4.0, 0.0, 12.0]);
+    b.add_static_box([-4.0, 0.0, -2.0], [-2.2, 4.0, 12.0]);
+    b.add_static_box([2.2, 0.0, -2.0], [4.0, 4.0, 12.0]);
+    let geom = b.build();
+
+    // Corridor where a short grounded step stops just before the PopUpBarrier at z = 2.1..2.5
+    // while the goal is right behind it at z = 3.8 m. Without the proactive PopUpBarrier
+    // penalty, grounded Sprint/GroundRoll wins over vaulting because BulletJump overshoots.
+    let af = NavigationCorridor::from_pts(
+        vec![[0.0, 0.0, 0.0], [0.0, 0.0, 3.8]],
+        [0.0, 0.0, 3.8],
+        MovementProfile::UniversalParkour,
+        0,
+    );
+    let mut st = AgentState::new_grounded([0.0, 0.0, 0.0]);
+    st.grounded_ticks = 2;
+    let phys = TasPhysics::default();
+    let cfg = TasMpcConfig {
+        depth: 1,
+        step_dt: 0.22,
+        tau_lag_s: 0.0,
+        ..TasMpcConfig::default_const()
+    };
+
+    // PopUpBarrier at z = 2.1..2.5 (within 2.5 m ahead along +Z corridor, waist-high 0.95 m).
+    let near_barrier = DynamicObstacle {
+        lo: [-2.0, 0.0, 2.1],
+        hi: [2.0, 0.95, 2.5],
+        kind: DynamicObstacleKind::PopUpBarrier,
+        pose: None,
+        shape: None,
+    };
+    let world_near = TasWorldRef {
+        geom: Some(&geom),
+        dynamics: &[near_barrier],
+        pits: &[],
+    };
+    let plan_near = plan_mpc(
+        &st,
+        MovementProfile::UniversalParkour,
+        &phys,
+        &af,
+        &world_near,
+        Some(TasAction::Sprint { dir: [0.0, 1.0] }),
+        &cfg,
+    );
+    assert!(
+        matches!(plan_near.action, TasAction::BulletJump { .. }),
+        "PopUpBarrier within 2.5 m ahead must penalize grounded Sprint/GroundRoll so MPC vaults instead, got {:?} (candidates={:?})",
+        plan_near.action,
+        plan_near.candidates
+    );
+
+    // PopUpBarrier > 2.5 m ahead (z = 3.2..3.6) must NOT apply the <= 2.5 m grounded penalty.
+    let far_barrier = DynamicObstacle {
+        lo: [-2.0, 0.0, 3.2],
+        hi: [2.0, 0.95, 3.6],
+        kind: DynamicObstacleKind::PopUpBarrier,
+        pose: None,
+        shape: None,
+    };
+    let world_far = TasWorldRef {
+        geom: Some(&geom),
+        dynamics: &[far_barrier],
+        pits: &[],
+    };
+    let mut st_unconfirmed = AgentState::new_grounded([0.0, 0.0, 0.0]);
+    st_unconfirmed.grounded_ticks = 0;
+    let grounded_near = plan_mpc(
+        &st_unconfirmed,
+        MovementProfile::UniversalParkour,
+        &phys,
+        &af,
+        &world_near,
+        Some(TasAction::Sprint { dir: [0.0, 1.0] }),
+        &cfg,
+    );
+    let grounded_far = plan_mpc(
+        &st_unconfirmed,
+        MovementProfile::UniversalParkour,
+        &phys,
+        &af,
+        &world_far,
+        Some(TasAction::Sprint { dir: [0.0, 1.0] }),
+        &cfg,
+    );
+    assert!(
+        grounded_near.best_cost >= grounded_far.best_cost + 2.0,
+        "grounded Sprint/GroundRoll/Slide must incur proactive penalty when PopUpBarrier is within 2.5 m (near_cost={:.2}, far_cost={:.2})",
+        grounded_near.best_cost,
+        grounded_far.best_cost
+    );
+}
+
+#[test]
+fn plan_mpc_reports_depth0_live_clearance_not_depth1_horizon_clearance() {
+    // Wide open hall for z in [-2, 8] (clearance >= 3.5 m), narrowing to a tight doorway/chute
+    // (x in [-0.42, 0.42], clearance ~ 0.42 m < 0.45 m) for z in [8, 22].
+    let mut b = LandscapeGeometryBuilder::new();
+    b.add_static_box([-6.0, -0.5, -2.0], [6.0, 0.0, 24.0]);
+    b.add_static_box([-6.0, 0.0, 8.0], [-0.42, 6.0, 22.0]);
+    b.add_static_box([0.42, 0.0, 8.0], [6.0, 6.0, 22.0]);
+    let geom = b.build();
+
+    let world = TasWorldRef {
+        geom: Some(&geom),
+        dynamics: &[],
+        pits: &[],
+    };
+    let af = NavigationCorridor::from_pts(
+        vec![[0.0, 0.0, 0.0], [0.0, 0.0, 20.0]],
+        [0.0, 0.0, 20.0],
+        MovementProfile::UniversalParkour,
+        0,
+    );
+    let phys = TasPhysics::default();
+    let cfg = TasMpcConfig {
+        depth: 2,
+        step_dt: 0.45,
+        tau_lag_s: 0.0,
+        ..TasMpcConfig::default_const()
+    };
+
+    // Airborne player in the wide open hall flying at 14 m/s toward the distant narrow chute:
+    // depth-0 ends around z ~ 6.3 m (still wide open, clearance > 1.5 m), while depth-1 enters
+    // the chute (z ~ 12.0 m, clearance ~ 0.42 m < 0.45 m).
+    let airborne_open = AgentState {
+        pos: [0.0, 1.5, 0.0],
+        vel: [0.0, 0.0, 14.0],
+        mode: MoveMode::ParkourAir,
+        grounded: false,
+        air_roll_ok: false,
+        air_jumps: 0,
+        ..AgentState::default()
+    };
+    let open_plan = plan_mpc(
+        &airborne_open,
+        MovementProfile::UniversalParkour,
+        &phys,
+        &af,
+        &world,
+        None,
+        &cfg,
+    );
+    assert!(
+        open_plan.min_clearance >= 1.0,
+        "airborne player in open hall must report live/depth-0 clearance (>= 1.0 m), not depth-1 chute clearance, got {:.3} m (traj_end={:?})",
+        open_plan.min_clearance,
+        open_plan.trajectory.last()
+    );
+
+    // Player actually inside the narrow chute (z = 10.0 m) must still report tight live clearance (< 0.45 m).
+    let in_chute = AgentState {
+        pos: [0.0, 1.0, 10.0],
+        vel: [0.0, 0.0, 4.0],
+        mode: MoveMode::ParkourAir,
+        grounded: false,
+        air_roll_ok: false,
+        air_jumps: 0,
+        ..AgentState::default()
+    };
+    let tight_plan = plan_mpc(
+        &in_chute,
+        MovementProfile::UniversalParkour,
+        &phys,
+        &af,
+        &world,
+        None,
+        &cfg,
+    );
+    assert!(
+        tight_plan.min_clearance < 0.45,
+        "player inside tight chute must report live clearance < 0.45 m, got {:.3} m",
+        tight_plan.min_clearance
+    );
+}
