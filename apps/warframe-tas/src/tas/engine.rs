@@ -1579,6 +1579,7 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
         let mut modal_worker = ModalVisionWorker::start_live(DEFAULT_POLL_HZ);
         let mut navmesh_worker: Option<crate::runtime::NavMeshWorker<crate::runtime::IndoorNavMeshDriver>> = None;
         let mut last_navmesh_geom_ptr: usize = 0;
+        let mut last_close_combat_at: Option<Instant> = None;
         let mut modal_incident_logged = false;
         let keybinds = std::fs::read_to_string("config/keybinds.toml")
             .map(|s| wf_proto::KeybindsConfig::parse_toml_subset(&s))
@@ -1722,9 +1723,11 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
             // Sync live-tuned MPC hyperparameters while preserving per-tick dynamic gates.
             let prev_interact_stop = planner.mpc_cfg.interact_stop;
             let prev_combat_stop = planner.mpc_cfg.combat_stop;
+            let prev_suppress_impulse = planner.mpc_cfg.suppress_ballistic_impulse;
             planner.mpc_cfg = cfg.mpc_cfg;
             planner.mpc_cfg.interact_stop = prev_interact_stop;
             planner.mpc_cfg.combat_stop = prev_combat_stop;
+            planner.mpc_cfg.suppress_ballistic_impulse = prev_suppress_impulse;
             planner.mpc_cfg.allow_melee_slam = cfg.loadout.allow_melee || cfg.mpc_cfg.allow_melee_slam;
 
             let snap = shared.read().unwrap().snapshot.clone();
@@ -2328,6 +2331,13 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
                 .or_else(|| interact_requested.then_some(goal_pos));
             let combat_stop = dir_combat_stop;
             planner.mpc_cfg.combat_stop = combat_stop;
+            let close_capture_combat = combat_stop.is_some_and(|c| d3(player, c) <= 12.0);
+            if close_capture_combat {
+                last_close_combat_at = Some(Instant::now());
+            }
+            let post_combat_settle = last_close_combat_at
+                .is_some_and(|t| t.elapsed() < Duration::from_millis(350));
+            planner.mpc_cfg.suppress_ballistic_impulse = close_capture_combat || post_combat_settle;
             let same_floor_goal = (goal_pos[1] - player[1]).abs() <= 3.5;
             let near_combat_live = wf_autopilot::mpc::is_near_combat(player, combat_stop, coll.as_deref());
             // Warframe drops `[5]` Transference exit when pressed mid-VoidSling Ctrl-lead/charge/dash;

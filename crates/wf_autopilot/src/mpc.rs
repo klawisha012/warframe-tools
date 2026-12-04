@@ -73,6 +73,10 @@ pub struct TasMpcConfig {
     /// Soft time guard in microseconds for `d >= 2` expansion only (ADR-0023, default `1600`).
     #[serde(default = "default_soft_budget_us")]
     pub soft_budget_us: u64,
+    /// Dynamic runtime gate: suppresses ballistic impulses (`BulletJump`/`AirRoll`/`GroundRoll`)
+    /// while firing at a nearby capture target (`<= 12 m`) or during the `0.35 s` post-combat settle.
+    #[serde(default)]
+    pub suppress_ballistic_impulse: bool,
 }
 
 fn default_bj_min_clear() -> f32 { 4.4 }
@@ -113,6 +117,7 @@ impl TasMpcConfig {
             adaptive_depth_max: 3,
             tapered_beam_d2: 5,
             soft_budget_us: 1600,
+            suppress_ballistic_impulse: false,
         }
     }
 }
@@ -621,6 +626,32 @@ pub fn plan_mpc_with_reachability(
     let popup_barrier_root = root_state.grounded && popup_barrier_ahead(root_state.pos, air_field, world);
     let gauss_cancel_root = profile == MovementProfile::GaussRush
         && gauss_needs_pre_turn_cancel(&root_state, local_goal, air_field, world, &physics.abilities);
+    // Detect narrow doorway frames (< 0.70 m torso clearance) or sharp turns (> 35 deg) within
+    // the next 6 m so MPC does not punish controlled Sprint in favor of a doorframe-clipping BJ.
+    let tight_or_sharp_ahead = {
+        let dir_near = air_field.descent_dir_los_range(root_state.pos, world.geom, 2.5);
+        let dir_far = air_field.descent_dir_los_range(root_state.pos, world.geom, 6.0);
+        let nl = dir_near[0].hypot(dir_near[2]);
+        let fl = dir_far[0].hypot(dir_far[2]);
+        let sharp_turn = nl > 1e-3
+            && fl > 1e-3
+            && ((dir_near[0] * dir_far[0] + dir_near[2] * dir_far[2]) / (nl * fl)) < 0.819;
+        let tight_ahead = world.geom.is_some_and(|g| {
+            [3.0f32, 5.5].iter().any(|&dist| {
+                let p = [
+                    root_state.pos[0] + dir_near[0] * dist,
+                    root_state.pos[1] + dir_near[1] * dist + 1.15,
+                    root_state.pos[2] + dir_near[2] * dist,
+                ];
+                g.point_distance(p, 1.0) < 0.70
+            })
+        });
+        sharp_turn || tight_ahead
+    };
+    let near_interact_precision = cfg.interact_stop.is_some_and(|stop| {
+        d3(root_state.pos, stop) <= 10.0 && (stop[1] - root_state.pos[1]).abs() <= 2.5
+    });
+    let suppress_impulse = near_interact_precision || cfg.suppress_ballistic_impulse;
     // Only apply chasm-landing avoidance when the level actually has floor geometry beneath `local_goal`.
     let goal_has_floor = world.geom.is_some_and(|g| {
         g.raycast(
@@ -688,13 +719,65 @@ pub fn plan_mpc_with_reachability(
         let eff_comfort = if res.state.mode == MoveMode::Flight3D { cfg.r_comfort } else { cfg.r_comfort.min(0.55) };
         let eff_w_clear = if res.state.mode == MoveMode::Flight3D { cfg.w_clear.max(0.55) } else { cfg.w_clear };
         let clear_pen = (eff_comfort - res.min_clearance).max(0.0) * act_dt;
-        let barrier_pen = if popup_barrier_root && is_grounded_barrier_move(act) {
+        let mut barrier_pen = if popup_barrier_root && is_grounded_barrier_move(act) {
             POPUP_BARRIER_GROUND_PEN
         } else {
             0.0
         };
         let switch_pen = if mode_family(res.state.mode) != mode_family(root_state.mode) { 1.0 } else { 0.0 };
-        let interact_pen = interact_penalty(profile, res.state.mode, res.state.pos, cfg, &physics.abilities);
+        let interact_pen =
+            interact_penalty(profile, res.state.mode, res.state.pos, cfg, &physics.abilities);
+        // Prevent overshooting or jumping off a target platform within 14 m of `interact_stop`
+        // (capture target / console / pressure plate). Persisted in `barrier_pen` across depths.
+        if let Some(stop) = cfg.interact_stop {
+            if d3(root_state.pos, stop) <= 14.0
+                && root_state.pos[1] >= stop[1] - 0.8
+                && res.state.pos[1] < stop[1] - 1.0
+            {
+                barrier_pen += 18.0;
+            }
+        }
+        let is_ballistic_impulse = matches!(
+            act,
+            TasAction::BulletJump { .. }
+                | TasAction::AirRoll { .. }
+                | TasAction::GlideRoll { .. }
+                | TasAction::GroundRoll { .. }
+        );
+        if suppress_impulse && is_ballistic_impulse {
+            barrier_pen += 20.0;
+        }
+        let climb_dy = local_goal[1] - root_state.pos[1];
+        // Horizontal impulses through thin doorway frames require >= 0.52 m lateral clearance
+        // (vertical climbs `dy > 1.5 m` or steep pitch > 0.35 retain ADR-0023 0.36 m clearance).
+        let is_horiz_impulse = match act {
+            TasAction::BulletJump { pitch, .. } => climb_dy <= 1.5 && pitch <= 0.35,
+            TasAction::AirRoll { .. } | TasAction::GlideRoll { .. } | TasAction::GroundRoll { .. } => {
+                climb_dy <= 1.5
+            }
+            _ => false,
+        };
+        if is_horiz_impulse {
+            let tight_frame = res.min_clearance < 0.52
+                || world.geom.is_some_and(|g| {
+                    let cap = wf_spatial::physx::Capsule { radius: 0.52, height: 1.15 };
+                    let mid = if res.points.len() >= 3 {
+                        res.points[res.points.len() / 2]
+                    } else {
+                        [
+                            0.5 * (root_state.pos[0] + res.state.pos[0]),
+                            0.5 * (root_state.pos[1] + res.state.pos[1]),
+                            0.5 * (root_state.pos[2] + res.state.pos[2]),
+                        ]
+                    };
+                    let lift = |p: [f32; 3]| [p[0], p[1] + 0.40, p[2]];
+                    g.capsule_sweep(lift(root_state.pos), lift(mid), cap).is_some()
+                        || g.capsule_sweep(lift(mid), lift(res.state.pos), cap).is_some()
+                });
+            if tight_frame {
+                barrier_pen += 4.0;
+            }
+        }
         let chasm_pen = if goal_has_floor {
             chasm_penalty(&res.state, local_goal, air_field.is_jump_segment(root_state.pos), world)
         } else {
@@ -751,7 +834,6 @@ pub fn plan_mpc_with_reachability(
         } else {
             res.energy_used
         };
-        let climb_dy = local_goal[1] - root_state.pos[1];
         let climb_credit = if climb_dy > 2.2 && res.state.pos[1] > root_state.pos[1] + 0.6 {
             ((res.state.pos[1] - root_state.pos[1]).min(climb_dy) * 0.09).clamp(0.0, 0.35)
         } else {
@@ -759,19 +841,15 @@ pub fn plan_mpc_with_reachability(
         };
         let sprint_procrast_pen = if root_state.grounded
             && cfg.interact_stop.is_none()
+            && !suppress_impulse
+            && !tight_or_sharp_ahead
             && !is_near_combat(root_state.pos, cfg.combat_stop, world.geom)
             && matches!(act, TasAction::Sprint { .. })
             && d3(root_state.pos, eval_goal) > 4.5
             && climb_dy <= 1.8
-            && local_clr >= 0.36
+            && local_clr >= 0.70
         {
-            if local_clr >= 0.65 {
-                0.26
-            } else if local_clr >= 0.48 {
-                0.20
-            } else {
-                0.12
-            }
+            0.26
         } else {
             0.0
         };
@@ -1249,6 +1327,82 @@ mod tests {
             !matches!(plan_stop.action, TasAction::BulletJump { .. }),
             "expected precision approach before [X] stop, got {:?}",
             plan_stop.action
+        );
+    }
+
+    #[test]
+    fn thin_doorframe_prefers_controlled_sprint_over_bullet_jump() {
+        // 0.96 m narrow doorway frame at z = 3.0 (jambs at x = ±0.48 m -> max clearance 0.48 m < 0.52 m).
+        let mut b = wf_spatial::landscape::LandscapeGeometryBuilder::new();
+        b.add_static_box([-5.0, -0.5, -2.0], [5.0, 0.0, 14.0]); // floor
+        b.add_static_box([-5.0, 0.0, 2.8], [-0.48, 3.5, 3.2]);  // thin left doorframe
+        b.add_static_box([0.48, 0.0, 2.8], [5.0, 3.5, 3.2]);    // thin right doorframe
+        let geom = b.build();
+
+        let physics = TasPhysics::default();
+        let goal = [0.0, 0.0, 10.0];
+        let af = NavigationCorridor::from_pts(
+            vec![[0.0, 0.0, 0.0], [0.0, 0.0, 3.0], goal],
+            goal,
+            MovementProfile::UniversalParkour,
+            0,
+        );
+        let st = AgentState::new_grounded([0.0, 0.0, 0.0]);
+        let world = TasWorldRef {
+            geom: Some(&geom),
+            dynamics: &[],
+            pits: &[],
+        };
+        let cfg = TasMpcConfig::default();
+        let plan = plan_mpc(
+            &st,
+            MovementProfile::UniversalParkour,
+            &physics,
+            &af,
+            &world,
+            None,
+            &cfg,
+        );
+        assert!(
+            matches!(plan.action, TasAction::Sprint { .. } | TasAction::Slide { .. }),
+            "thin 0.96 m doorframe must prefer controlled Sprint/Slide over high-speed impulse, got {:?}",
+            plan.action
+        );
+    }
+
+    #[test]
+    fn suppress_ballistic_impulse_blocks_jumps_during_post_combat_settle() {
+        let physics = TasPhysics::default();
+        let goal = [0.0, 0.0, 10.0];
+        let af = NavigationCorridor::from_pts(
+            vec![[0.0, 0.0, 0.0], goal],
+            goal,
+            MovementProfile::UniversalParkour,
+            0,
+        );
+        let st = AgentState::new_grounded([0.0, 0.0, 0.0]);
+        let world = TasWorldRef::default();
+        let mut cfg = TasMpcConfig::default();
+        cfg.suppress_ballistic_impulse = true;
+        let plan = plan_mpc(
+            &st,
+            MovementProfile::UniversalParkour,
+            &physics,
+            &af,
+            &world,
+            None,
+            &cfg,
+        );
+        assert!(
+            !matches!(
+                plan.action,
+                TasAction::BulletJump { .. }
+                    | TasAction::AirRoll { .. }
+                    | TasAction::GlideRoll { .. }
+                    | TasAction::GroundRoll { .. }
+            ),
+            "post-combat settle must suppress ballistic impulses, got {:?}",
+            plan.action
         );
     }
 }
