@@ -5,6 +5,7 @@
 pub mod landscape;
 pub mod level_render;
 pub mod local_3d;
+pub mod navmesh;
 pub mod physics;
 pub mod physx;
 pub mod reachability;
