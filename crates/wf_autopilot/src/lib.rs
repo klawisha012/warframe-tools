@@ -118,6 +118,9 @@ pub struct TasPlanner {
     pub nav_mode: NavigationMode,
     pub hud_waypoint: HudWaypointStabilizer,
     pub local_3d_cfg: wf_spatial::local_3d::Local3DConfig,
+    /// A/B feature flag (ADR-0024): route `Indoor` corridors via `IndoorNavMesh` when ready.
+    pub use_indoor_navmesh: bool,
+    indoor_navmesh: Option<std::sync::Arc<wf_spatial::navmesh::IndoorNavMesh>>,
     reachability: wf_spatial::reachability::ReachabilityTable,
     last_local_3d_path: Option<wf_spatial::local_3d::Local3DPath>,
     last_local_3d_target: Option<[f32; 3]>,
@@ -297,6 +300,8 @@ impl TasPlanner {
             nav_mode: NavigationMode::HudWaypointLocal3D,
             hud_waypoint: HudWaypointStabilizer::default(),
             local_3d_cfg: wf_spatial::local_3d::Local3DConfig::default(),
+            use_indoor_navmesh: false,
+            indoor_navmesh: None,
             reachability: wf_spatial::reachability::ReachabilityTable::build(
                 &physics.model,
                 wf_spatial::reachability::ReachabilityCapabilities {
@@ -333,6 +338,14 @@ impl TasPlanner {
             stall_best_y: 0.0,
             stall_no_progress_s: 0.0,
         }
+    }
+
+    /// Injects the latest background-baked `IndoorNavMesh` snapshot (ADR-0024).
+    pub fn set_indoor_navmesh(
+        &mut self,
+        nav: Option<std::sync::Arc<wf_spatial::navmesh::IndoorNavMesh>>,
+    ) {
+        self.indoor_navmesh = nav;
     }
 
     /// Forces the local `AirField` to rebuild on the next tick (e.g. after profile or topology change).
@@ -839,15 +852,37 @@ impl TasPlanner {
                 if !can_fly_3d {
                     local_cfg.max_parkour_up_m = local_cfg.max_parkour_up_m.min(7.8);
                 }
-                let mut path = wf_spatial::local_3d::plan_local_3d_with_reachability(
-                    g,
-                    state.pos,
-                    local_target,
-                    world.dynamics,
-                    &pit_aabbs,
-                    &local_cfg,
-                    &self.reachability,
-                );
+                let mut path = if self.use_indoor_navmesh {
+                    self.indoor_navmesh.as_deref().and_then(|nav| {
+                        use wf_spatial::navmesh::NavMeshQueryBackend;
+                        if !nav.has_tile_at(state.pos) {
+                            return None;
+                        }
+                        nav.mark_pits(&pit_aabbs);
+                        wf_spatial::navmesh::plan_indoor_navmesh_with_pricer(
+                            nav,
+                            g,
+                            state.pos,
+                            local_target,
+                            &self.reachability,
+                            wf_spatial::navmesh::price_parkour_link,
+                            can_fly_3d,
+                        )
+                    })
+                } else {
+                    None
+                };
+                if path.is_none() {
+                    path = wf_spatial::local_3d::plan_local_3d_with_reachability(
+                        g,
+                        state.pos,
+                        local_target,
+                        world.dynamics,
+                        &pit_aabbs,
+                        &local_cfg,
+                        &self.reachability,
+                    );
+                }
                 // If no stairs or <= 7.8 m intermediate ledges reach an overhead goal (`dy > 6.5 m`),
                 // retry once with full wall-hop climb reach so genuine sheer shafts remain solvable.
                 if !can_fly_3d

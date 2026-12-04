@@ -94,6 +94,8 @@ pub struct TasConfig {
     pub director_cfg: DirectorConfig,
     pub auto_capabilities: bool,
     pub nav_mode: wf_autopilot::NavigationMode,
+    /// A/B toggle (ADR-0024): enable background `Indoor NavMesh` (Recast/Detour) routing for `Indoor`.
+    pub use_indoor_navmesh: bool,
 }
 
 pub const fn default_live_mpc_cfg() -> wf_autopilot::TasMpcConfig {
@@ -183,6 +185,11 @@ impl TasConfig {
                 "profile" => {
                     if let Some(p) = parse_profile(val) {
                         self.profile = p;
+                    }
+                }
+                "use_indoor_navmesh" => {
+                    if let Some(b) = parse_bool(val) {
+                        self.use_indoor_navmesh = b;
                     }
                 }
                 "hack_mode" => {
@@ -465,6 +472,7 @@ impl Default for TasConfig {
             director_cfg: default_director_cfg(),
             auto_capabilities: true,
             nav_mode: wf_autopilot::NavigationMode::HudWaypointLocal3D,
+            use_indoor_navmesh: false,
         }
     }
 }
@@ -493,6 +501,7 @@ pub static CONFIG: Mutex<TasConfig> = Mutex::new(TasConfig {
     director_cfg: default_director_cfg(),
     auto_capabilities: true,
     nav_mode: wf_autopilot::NavigationMode::HudWaypointLocal3D,
+    use_indoor_navmesh: false,
 });
 
 #[derive(Clone, Debug, Default)]
@@ -1568,6 +1577,8 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
         let guards = GuardOrchestrator::with_default_guards();
         let mut loco_coord = LocomotionCoordinator::new();
         let mut modal_worker = ModalVisionWorker::start_live(DEFAULT_POLL_HZ);
+        let mut navmesh_worker: Option<crate::runtime::NavMeshWorker<crate::runtime::IndoorNavMeshDriver>> = None;
+        let mut last_navmesh_geom_ptr: usize = 0;
         let mut modal_incident_logged = false;
         let keybinds = std::fs::read_to_string("config/keybinds.toml")
             .map(|s| wf_proto::KeybindsConfig::parse_toml_subset(&s))
@@ -2412,6 +2423,30 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
                 dynamics: &dynamics,
                 pits: director.barriers().session_pits(),
             };
+            planner.use_indoor_navmesh = cfg.use_indoor_navmesh;
+            if cfg.use_indoor_navmesh {
+                let worker = navmesh_worker.get_or_insert_with(|| {
+                    crate::runtime::NavMeshWorker::spawn(crate::runtime::IndoorNavMeshDriver::default())
+                });
+                if let Some(ref g_arc) = coll {
+                    let g_ptr = Arc::as_ptr(g_arc) as usize;
+                    if g_ptr != last_navmesh_geom_ptr {
+                        last_navmesh_geom_ptr = g_ptr;
+                        if let Some((lo, _)) = wf_spatial::navmesh::level_bounds(g_arc) {
+                            worker.set_world(
+                                Arc::clone(g_arc),
+                                lo,
+                                wf_spatial::navmesh::NavMeshBakeConfig::default().tile_size_m,
+                            );
+                        }
+                    }
+                }
+                worker.set_focus(player, Some(goal_pos));
+                planner.set_indoor_navmesh(worker.snapshot());
+            } else if navmesh_worker.is_some() {
+                navmesh_worker = None;
+                planner.set_indoor_navmesh(None);
+            }
 
             // Update bounded EMA speed calibrator only during steady-state collision-free locomotion
             // (never during transient ballistic `ParkourAir` arcs where drag varies speed 8..24 m/s).

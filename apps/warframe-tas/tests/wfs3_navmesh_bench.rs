@@ -135,13 +135,33 @@ fn bench_local_3d_baseline(geom: &Geometry, pairs: &[([f32; 3], [f32; 3])]) -> R
     evaluate_candidate_paths(geom, pairs, 0.0, &paths)
 }
 
-/// Integration Wiring hook (Spec #126 Step 5): replace `None` with `IndoorNavMesh` bake +
-/// `plan_indoor_navmesh` calls and feed results through [`evaluate_candidate_paths`].
+/// Integration Wiring (Spec #126 Step 5): bakes `IndoorNavMesh` over `geom` and queries every
+/// `(start, goal)` pair via `plan_indoor_navmesh_with_pricer` + `price_parkour_link`.
 fn bench_indoor_navmesh_candidate(
-    _geom: &Geometry,
-    _pairs: &[([f32; 3], [f32; 3])],
+    geom: &Geometry,
+    pairs: &[([f32; 3], [f32; 3])],
 ) -> Option<RouterBenchStats> {
-    None
+    let t_bake = std::time::Instant::now();
+    let reach = wf_spatial::reachability::ReachabilityTable::default_calibrated();
+    let cfg = wf_spatial::navmesh::NavMeshBakeConfig::default();
+    let nav = wf_spatial::navmesh::IndoorNavMesh::bake_all(geom, cfg, reach)?;
+    let bake_ms = t_bake.elapsed().as_secs_f64() * 1000.0;
+
+    let paths: Vec<Option<Local3DPath>> = pairs
+        .iter()
+        .map(|&(start, goal)| {
+            wf_spatial::navmesh::plan_indoor_navmesh_with_pricer(
+                &nav,
+                geom,
+                start,
+                goal,
+                reach,
+                wf_spatial::navmesh::price_parkour_link,
+                false,
+            )
+        })
+        .collect();
+    Some(evaluate_candidate_paths(geom, pairs, bake_ms, &paths))
 }
 
 fn print_stats_row(id: &str, label: &str, s: &RouterBenchStats) {
