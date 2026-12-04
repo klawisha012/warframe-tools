@@ -130,6 +130,7 @@ pub struct EeLogParser {
     awaiting_control: bool,
     skip_confirmed: bool,
     skip_dialog_open: bool,
+    pause_menu_open: bool,
     pause_dismiss_sent: bool,
     skip_attempts: u8,
     state: EeLogState,
@@ -153,6 +154,21 @@ impl EeLogParser {
         self.state.pending_skip_key = None;
     }
 
+    fn arm_pause_dismiss_if_needed(&mut self) -> bool {
+        if self.pause_menu_open
+            && !self.pause_dismiss_sent
+            && self.state.control_ready
+            && self.state.outcome.is_none()
+            && self.state.pending_skip_key.is_none()
+        {
+            self.state.pending_skip_key = Some("esc");
+            self.state.seq = self.state.seq.wrapping_add(1);
+            true
+        } else {
+            false
+        }
+    }
+
     fn mark_skip_sent(&mut self) {
         let sent_key = self.state.pending_skip_key;
         self.skip_attempts = self.skip_attempts.saturating_add(1);
@@ -170,6 +186,9 @@ impl EeLogParser {
                 }
             };
         } else {
+            if self.pause_menu_open && sent_key == Some("esc") {
+                self.pause_dismiss_sent = true;
+            }
             self.state.pending_skip_key = None;
         }
     }
@@ -233,6 +252,7 @@ impl EeLogParser {
             if msg.ends_with("/TennoInputFilter") {
                 self.scene = None;
                 self.skip_dialog_open = false;
+                self.pause_menu_open = false;
                 self.pause_dismiss_sent = false;
                 self.state.pending_skip_key = None;
                 if self.state.endless_prompt_open {
@@ -285,15 +305,18 @@ impl EeLogParser {
         }
 
         // Self-heal if a late intro-skip `esc` or Solo focus-loss pause menu opens during an active run.
-        // (`pending_skip_key` is only dispatched when `armed || walk::active()`, never while idle.)
-        if msg.contains("CmdShowPauseMenu")
-            && !self.pause_dismiss_sent
+        // Mark `pause_menu_open` here and only set `pause_dismiss_sent = true` once `esc` is actually
+        // dispatched while `armed || walk::active()`, so a brief gap between launch and walk never drops it.
+        if (msg.contains("CmdShowPauseMenu")
+            || msg.contains("Subscribing for /Lotus/Interface/TopMenu.swf"))
             && self.state.control_ready
             && self.state.outcome.is_none()
         {
-            self.pause_dismiss_sent = true;
-            self.state.pending_skip_key = Some("esc");
-            self.state.seq = self.state.seq.wrapping_add(1);
+            self.pause_menu_open = true;
+            if !self.pause_dismiss_sent {
+                self.state.pending_skip_key = Some("esc");
+                self.state.seq = self.state.seq.wrapping_add(1);
+            }
             return events;
         }
 
@@ -478,19 +501,24 @@ pub fn start(shared: Arc<RwLock<Shared>>) {
             loop {
                 // Dispatch due cinematic-skip keys on every iteration (not only at EOF `Ok(0)`),
                 // so heavy mission-load logging bursts never starve `esc` / `space` during ShipApproach.
+                let armed = ARMED
+                    .lock()
+                    .unwrap()
+                    .filter(|(t, _)| t.elapsed() < Duration::from_secs(420));
+                let can_dispatch = armed.is_some() || crate::walk::active();
+                if can_dispatch && parser.arm_pause_dismiss_if_needed() {
+                    state_slot().store(parser.state().clone());
+                    key_due = Instant::now() + Duration::from_millis(220);
+                }
                 if let Some(key) = parser
                     .state()
                     .pending_skip_key
                     .filter(|_| Instant::now() >= key_due)
                 {
-                    let armed = ARMED
-                        .lock()
-                        .unwrap()
-                        .filter(|(t, _)| t.elapsed() < Duration::from_secs(420));
                     let current_pid =
                         shared.read().unwrap().snapshot.as_ref().map(|s| s.pid);
                     let pid = current_pid.or(armed.map(|(_, pid)| pid));
-                    if armed.is_some() || crate::walk::active() {
+                    if can_dispatch {
                         if pid.is_some_and(crate::aim::game_focused)
                             && dispatch_cinematic_skip_key(
                                 global_input_lease(),
@@ -501,7 +529,9 @@ pub fn start(shared: Arc<RwLock<Shared>>) {
                             parser.mark_skip_sent();
                             state_slot().store(parser.state().clone());
                         }
-                        let retry_ms = if key == "esc" { 160 } else { 180 };
+                        // Wait > Warframe's ~250 ms EE.log flush latency so Dialog::CreateOkCancel /
+                        // SendResult lands before we ever alternate back to a second `esc`.
+                        let retry_ms = 320;
                         key_due = Instant::now() + Duration::from_millis(retry_ms);
                     } else {
                         parser.clear_skip_key();
@@ -537,7 +567,15 @@ pub fn start(shared: Arc<RwLock<Shared>>) {
                                 .pending_skip_key
                                 .filter(|_| parser.state().pending_skip_key != key_before)
                             {
-                                let delay_ms = if key == "esc" { 80 } else if key == "enter" { 160 } else { 180 };
+                                let delay_ms = if parser.pause_menu_open {
+                                    220
+                                } else if key == "esc" {
+                                    80
+                                } else if key == "enter" {
+                                    160
+                                } else {
+                                    180
+                                };
                                 key_due = Instant::now() + Duration::from_millis(delay_ms);
                             }
                             if parser.state().seq != seq_before {
@@ -764,5 +802,35 @@ mod tests {
             assert_eq!(mgr.owner(), InputLeaseOwner::UiModalOrConsole);
             assert_eq!(mgr.backend().keys, vec![(0x39, true), (0x39, false)]);
         }
+    }
+
+    #[test]
+    fn pause_menu_opened_between_launch_and_walk_still_self_heals_when_walk_starts() {
+        let mut p = EeLogParser::default();
+        // Control ready after intro skip.
+        p.observe("11865.255 Sys [Info]: Cinematic /Layer0/Prefab0/OrokinLotusCinematic0 Start, 1 scene(s), first: /Lotus/Animations/Cinematics/OrokinSpawn_cin.fbx");
+        p.observe("11865.265 Sys [Info]: Cinematic /Layer0/Prefab0/OrokinLotusCinematic0 Stop(stopFromSkipped=1)");
+        p.observe("11865.266 Input [Info]: InitMapping for all devices with bindings /Configs/EE.cfg/LotusWindows_KeyBindings and filter /Lotus/Types/Player/TennoInputFilter");
+        assert!(p.state().control_ready);
+
+        // Late `esc` opens pause menu during the brief unarmed gap before `walk::active()`.
+        p.observe("11865.315 Sys [Info]: Executing command: /EE/Editor/ToolMenus/Commands/CmdShowPauseMenu");
+        p.observe("11865.320 Input [Info]: Subscribing for /Lotus/Interface/TopMenu.swf with input filter /EE/Types/Input/MenuInputFilter");
+        assert_eq!(p.state().pending_skip_key, Some("esc"));
+
+        // Unarmed tick clears pending_skip_key without marking pause_dismiss_sent.
+        p.clear_skip_key();
+        assert_eq!(p.state().pending_skip_key, None);
+
+        // Once walk starts, `arm_pause_dismiss_if_needed` re-arms `esc` and sends it exactly once.
+        assert!(p.arm_pause_dismiss_if_needed());
+        assert_eq!(p.state().pending_skip_key, Some("esc"));
+        p.mark_skip_sent();
+        assert_eq!(p.state().pending_skip_key, None);
+        assert!(!p.arm_pause_dismiss_if_needed(), "must not double-toggle pause menu");
+
+        // Returning to TennoInputFilter clears pause_menu_open cleanly.
+        p.observe("11866.000 Input [Info]: InitMapping for all devices with bindings /Configs/EE.cfg/LotusWindows_KeyBindings and filter /Lotus/Types/Player/TennoInputFilter");
+        assert!(!p.arm_pause_dismiss_if_needed());
     }
 }
