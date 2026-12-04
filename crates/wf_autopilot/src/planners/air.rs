@@ -69,8 +69,7 @@ pub fn generate(ctx: &PlanContext<'_>, out: &mut Vec<TasAction>) {
     let descending_door = ctx.desc[1] < -0.22 || (ctx.lg[1] - st.pos[1]) < -2.2;
     let climbing_ledge = ctx.desc[1] > 0.25
         || ((ctx.lg[1] - st.pos[1]) > 1.5 && d3(st.pos, ctx.lg) <= 14.0);
-    let min_roll_clr = if vel_xz_spd >= 14.0 { 0.42 } else { 0.28 };
-    let wall_safe_roll = !ctx.is_root || ctx.local_clr >= min_roll_clr || vel_xz_spd < 4.0 || over_chasm || climbing_ledge;
+    let wall_safe_roll = ctx.local_clr >= 0.70 || over_chasm || climbing_ledge;
     let roll_apex_ok = !(climbing_ledge && !over_chasm)
         || st.vel[1] <= 1.5
         || st.pos[1] >= ctx.lg[1] + 0.2;
@@ -79,10 +78,10 @@ pub fn generate(ctx: &PlanContext<'_>, out: &mut Vec<TasAction>) {
     // LOS chord (`far_desc`), so grid kinks near doorways never starve AirRoll chaining.
     let far_desc_air = (ctx.is_root && !climbing_ledge)
         .then(|| ctx.air_field.descent_dir_los_range(st.pos, ctx.world.geom, 12.5));
-    let roll_forward_ok = !ctx.is_root
-        || over_chasm
+    let roll_forward_ok = over_chasm
         || climbing_ledge
-        || vel_xz_spd < 14.0
+        || (!ctx.is_root && ctx.local_clr >= 0.70)
+        || (vel_xz_spd < 14.0 && ctx.local_clr >= 0.70)
         || ({
             let check_lane = |dxz: [f32; 2], slope: f32| -> bool {
                 let clear = TasPhysics::bj_clear_dist(

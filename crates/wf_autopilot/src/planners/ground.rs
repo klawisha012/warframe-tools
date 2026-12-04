@@ -375,14 +375,6 @@ pub fn generate(ctx: &PlanContext<'_>, out: &mut Vec<TasAction>) {
             && ctx.local_clr >= 0.48
         {
             out.push(TasAction::GroundRoll { dir: ctx.dir_xz });
-            if ctx.local_clr < 0.75 {
-                // When brushing a doorframe or pillar, offer ±20 deg GroundRoll sidesteps so
-                // MPC rolls around the jamb at 18 m/s instead of hitting `wall_clip` and walking.
-                for &dy in &[-0.35f32, 0.35] {
-                    let y2 = ctx.yaw + dy;
-                    out.push(TasAction::GroundRoll { dir: [y2.sin(), y2.cos()] });
-                }
-            }
         }
         // Only offer Slide once moving (`>= 2.8 m/s`) so pressing Ctrl boosts slow walk/sprint
         // into 11-16 m/s Slide without triggering crouch-walk from a standstill.
@@ -409,12 +401,14 @@ pub fn generate(ctx: &PlanContext<'_>, out: &mut Vec<TasAction>) {
             }
         }
     } else {
-        if !ctx.skip_roll_for_op {
+        if !ctx.skip_roll_for_op && !near_interact_brake && ctx.local_clr >= 0.48 {
             out.push(TasAction::GroundRoll { dir: ctx.dir_xz });
         }
         if st.mode == MoveMode::SpeedSprint {
             out.push(TasAction::Slide { dir: ctx.goal_dir_xz });
-            out.push(TasAction::GroundRoll { dir: ctx.goal_dir_xz });
+            if !near_interact_brake && ctx.local_clr >= 0.48 {
+                out.push(TasAction::GroundRoll { dir: ctx.goal_dir_xz });
+            }
             out.push(TasAction::Sprint { dir: ctx.goal_dir_xz });
             let goal_yaw = ctx.goal_dir_xz[0].atan2(ctx.goal_dir_xz[1]);
             out.push(TasAction::BulletJump { yaw: goal_yaw, pitch: 0.24 });

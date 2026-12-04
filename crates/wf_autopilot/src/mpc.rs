@@ -355,6 +355,113 @@ fn popup_barrier_ahead(
     )
 }
 
+/// True when a narrow static doorway (`Wall Clearance < 0.70 m`), a dynamic `DoorLeaf`, or a
+/// sharp corridor turn (`> 35 deg`) sits within `6 m` ahead along the navigation corridor.
+fn passage_ahead(
+    pos: [f32; 3],
+    corridor: &NavigationCorridor,
+    world: &TasWorldRef<'_>,
+) -> bool {
+    let dir_near = corridor.descent_dir_los_range(pos, world.geom, 2.5);
+    let dir_far = corridor.descent_dir_los_range(pos, world.geom, 6.0);
+    let nl = dir_near[0].hypot(dir_near[2]);
+    let fl = dir_far[0].hypot(dir_far[2]);
+    let sharp_turn = nl > 1e-3
+        && fl > 1e-3
+        && ((dir_near[0] * dir_far[0] + dir_near[2] * dir_far[2]) / (nl * fl)) < 0.819;
+    if sharp_turn {
+        return true;
+    }
+    let tight_static = world.geom.is_some_and(|g| {
+        [1.5f32, 3.0, 4.5, 5.8].iter().any(|&dist| {
+            let p = [
+                pos[0] + dir_near[0] * dist,
+                pos[1] + dir_near[1] * dist + 1.15,
+                pos[2] + dir_near[2] * dist,
+            ];
+            g.point_distance(p, 1.0) < 0.70
+        })
+    });
+    if tight_static {
+        return true;
+    }
+    dynamic_obstacle_ahead(
+        pos,
+        corridor,
+        world,
+        1.0,
+        6.0,
+        0.55,
+        0.25,
+        |d| d.kind == wf_spatial::physx::DynamicObstacleKind::DoorLeaf,
+    )
+}
+
+#[inline]
+fn is_horiz_parkour_impulse(act: TasAction, climb_dy: f32) -> bool {
+    match act {
+        TasAction::BulletJump { pitch, .. } => climb_dy <= 1.5 && pitch <= 0.35,
+        TasAction::DoubleJump { .. }
+        | TasAction::BrakeDoubleJump
+        | TasAction::AirRoll { .. }
+        | TasAction::GlideRoll { .. }
+        | TasAction::GroundRoll { .. } => climb_dy <= 1.5,
+        _ => false,
+    }
+}
+
+/// Suppresses horizontal parkour impulses inside passage zones or when a continuous
+/// `r = 0.52 m` capsule sweep clips a thin doorframe; preserves vertical climbs (`dy > 1.5 m`).
+fn horiz_impulse_passage_penalty(
+    act: TasAction,
+    start_pos: [f32; 3],
+    res: &StepResult,
+    local_goal: [f32; 3],
+    in_passage: bool,
+    world: &TasWorldRef<'_>,
+) -> f32 {
+    let climb_dy = local_goal[1] - start_pos[1];
+    if !is_horiz_parkour_impulse(act, climb_dy) {
+        return 0.0;
+    }
+    let tight_frame = in_passage
+        || res.min_clearance < 0.52
+        || world.geom.is_some_and(|g| {
+            let cap = wf_spatial::physx::Capsule { radius: 0.52, height: 1.15 };
+            let mid = if res.points.len() >= 3 {
+                res.points[res.points.len() / 2]
+            } else {
+                [
+                    0.5 * (start_pos[0] + res.state.pos[0]),
+                    0.5 * (start_pos[1] + res.state.pos[1]),
+                    0.5 * (start_pos[2] + res.state.pos[2]),
+                ]
+            };
+            let lift = |p: [f32; 3]| [p[0], p[1] + 0.40, p[2]];
+            g.capsule_sweep(lift(start_pos), lift(mid), cap).is_some()
+                || g.capsule_sweep(lift(mid), lift(res.state.pos), cap).is_some()
+        });
+    if tight_frame { 4.0 } else { 0.0 }
+}
+
+/// Weighted lateral clearance penalty for one MPC step, with a strong ramp below `0.50 m`
+/// on horizontal travel (`climb_dy <= 1.5 m`) so trajectories stay off walls instead of skimming `0.41..0.44 m`.
+#[inline]
+fn step_clearance_penalty(
+    min_clearance: f32,
+    eff_comfort: f32,
+    eff_w_clear: f32,
+    dt: f32,
+    climb_dy: f32,
+) -> f32 {
+    let soft = eff_w_clear * (eff_comfort - min_clearance).max(0.0) * dt;
+    if climb_dy > 1.5 {
+        return soft;
+    }
+    let tight = (0.50 - min_clearance).max(0.0);
+    soft + (tight * 4.5 + tight * tight * 35.0) * dt
+}
+
 #[inline]
 fn is_grounded_barrier_move(act: TasAction) -> bool {
     matches!(
@@ -626,28 +733,7 @@ pub fn plan_mpc_with_reachability(
     let popup_barrier_root = root_state.grounded && popup_barrier_ahead(root_state.pos, air_field, world);
     let gauss_cancel_root = profile == MovementProfile::GaussRush
         && gauss_needs_pre_turn_cancel(&root_state, local_goal, air_field, world, &physics.abilities);
-    // Detect narrow doorway frames (< 0.70 m torso clearance) or sharp turns (> 35 deg) within
-    // the next 6 m so MPC does not punish controlled Sprint in favor of a doorframe-clipping BJ.
-    let tight_or_sharp_ahead = {
-        let dir_near = air_field.descent_dir_los_range(root_state.pos, world.geom, 2.5);
-        let dir_far = air_field.descent_dir_los_range(root_state.pos, world.geom, 6.0);
-        let nl = dir_near[0].hypot(dir_near[2]);
-        let fl = dir_far[0].hypot(dir_far[2]);
-        let sharp_turn = nl > 1e-3
-            && fl > 1e-3
-            && ((dir_near[0] * dir_far[0] + dir_near[2] * dir_far[2]) / (nl * fl)) < 0.819;
-        let tight_ahead = world.geom.is_some_and(|g| {
-            [3.0f32, 5.5].iter().any(|&dist| {
-                let p = [
-                    root_state.pos[0] + dir_near[0] * dist,
-                    root_state.pos[1] + dir_near[1] * dist + 1.15,
-                    root_state.pos[2] + dir_near[2] * dist,
-                ];
-                g.point_distance(p, 1.0) < 0.70
-            })
-        });
-        sharp_turn || tight_ahead
-    };
+    let tight_or_sharp_ahead = passage_ahead(root_state.pos, air_field, world);
     let near_interact_precision = cfg.interact_stop.is_some_and(|stop| {
         d3(root_state.pos, stop) <= 10.0 && (stop[1] - root_state.pos[1]).abs() <= 2.5
     });
@@ -716,9 +802,10 @@ pub fn plan_mpc_with_reachability(
             world,
             true,
         );
+        let climb_dy = local_goal[1] - root_state.pos[1];
         let eff_comfort = if res.state.mode == MoveMode::Flight3D { cfg.r_comfort } else { cfg.r_comfort.min(0.55) };
         let eff_w_clear = if res.state.mode == MoveMode::Flight3D { cfg.w_clear.max(0.55) } else { cfg.w_clear };
-        let clear_pen = (eff_comfort - res.min_clearance).max(0.0) * act_dt;
+        let clear_pen = step_clearance_penalty(res.min_clearance, eff_comfort, eff_w_clear, act_dt, climb_dy);
         let mut barrier_pen = if popup_barrier_root && is_grounded_barrier_move(act) {
             POPUP_BARRIER_GROUND_PEN
         } else {
@@ -747,37 +834,14 @@ pub fn plan_mpc_with_reachability(
         if suppress_impulse && is_ballistic_impulse {
             barrier_pen += 20.0;
         }
-        let climb_dy = local_goal[1] - root_state.pos[1];
-        // Horizontal impulses through thin doorway frames require >= 0.52 m lateral clearance
-        // (vertical climbs `dy > 1.5 m` or steep pitch > 0.35 retain ADR-0023 0.36 m clearance).
-        let is_horiz_impulse = match act {
-            TasAction::BulletJump { pitch, .. } => climb_dy <= 1.5 && pitch <= 0.35,
-            TasAction::AirRoll { .. } | TasAction::GlideRoll { .. } | TasAction::GroundRoll { .. } => {
-                climb_dy <= 1.5
-            }
-            _ => false,
-        };
-        if is_horiz_impulse {
-            let tight_frame = res.min_clearance < 0.52
-                || world.geom.is_some_and(|g| {
-                    let cap = wf_spatial::physx::Capsule { radius: 0.52, height: 1.15 };
-                    let mid = if res.points.len() >= 3 {
-                        res.points[res.points.len() / 2]
-                    } else {
-                        [
-                            0.5 * (root_state.pos[0] + res.state.pos[0]),
-                            0.5 * (root_state.pos[1] + res.state.pos[1]),
-                            0.5 * (root_state.pos[2] + res.state.pos[2]),
-                        ]
-                    };
-                    let lift = |p: [f32; 3]| [p[0], p[1] + 0.40, p[2]];
-                    g.capsule_sweep(lift(root_state.pos), lift(mid), cap).is_some()
-                        || g.capsule_sweep(lift(mid), lift(res.state.pos), cap).is_some()
-                });
-            if tight_frame {
-                barrier_pen += 4.0;
-            }
-        }
+        barrier_pen += horiz_impulse_passage_penalty(
+            act,
+            root_state.pos,
+            &res,
+            local_goal,
+            tight_or_sharp_ahead,
+            world,
+        );
         let chasm_pen = if goal_has_floor {
             chasm_penalty(&res.state, local_goal, air_field.is_jump_segment(root_state.pos), world)
         } else {
@@ -855,7 +919,7 @@ pub fn plan_mpc_with_reachability(
         };
         let score = step_t
             + v_end
-            + eff_w_clear * clear_pen
+            + clear_pen
             + barrier_pen
             + sprint_procrast_pen
             + cfg.w_energy * eff_energy
@@ -961,6 +1025,7 @@ pub fn plan_mpc_with_reachability(
                 &mut cands,
             );
             let popup_barrier_node = node.state.grounded && popup_barrier_ahead(node.state.pos, air_field, world);
+            let passage_node = passage_ahead(node.state.pos, air_field, world);
             for &act in &cands {
                 eval_branches += 1;
                 let act_dt = clamped_action_dt(act, profile, node.state.pos, eval_goal, local_goal, direct_interact_target, physics, cfg);
@@ -989,13 +1054,34 @@ pub fn plan_mpc_with_reachability(
                 let t_elapsed = node.t_elapsed + step_t;
                 let eff_comfort = if res.state.mode == MoveMode::Flight3D { cfg.r_comfort } else { cfg.r_comfort.min(0.55) };
                 let eff_w_clear = if res.state.mode == MoveMode::Flight3D { cfg.w_clear.max(0.55) } else { cfg.w_clear };
-                let clear_pen = node.clear_pen + (eff_comfort - res.min_clearance).max(0.0) * step_t;
-                let barrier_pen = node.barrier_pen
+                let climb_dy_node = local_goal[1] - node.state.pos[1];
+                let clear_pen = node.clear_pen
+                    + step_clearance_penalty(res.min_clearance, eff_comfort, eff_w_clear, step_t, climb_dy_node);
+                let mut barrier_pen = node.barrier_pen
                     + if popup_barrier_node && is_grounded_barrier_move(act) {
                         POPUP_BARRIER_GROUND_PEN
                     } else {
                         0.0
                     };
+                if suppress_impulse
+                    && matches!(
+                        act,
+                        TasAction::BulletJump { .. }
+                            | TasAction::AirRoll { .. }
+                            | TasAction::GlideRoll { .. }
+                            | TasAction::GroundRoll { .. }
+                    )
+                {
+                    barrier_pen += 20.0;
+                }
+                barrier_pen += horiz_impulse_passage_penalty(
+                    act,
+                    node.state.pos,
+                    &res,
+                    local_goal,
+                    passage_node,
+                    world,
+                );
                 let eff_step_energy = if res.state.mode == MoveMode::OperatorSling {
                     res.energy_used * 0.05
                 } else {
@@ -1035,7 +1121,7 @@ pub fn plan_mpc_with_reachability(
                 };
                 let score = t_elapsed
                     + v_end
-                    + eff_w_clear * clear_pen
+                    + clear_pen
                     + barrier_pen
                     + node.sprint_pen
                     + cfg.w_energy * energy_sum
@@ -1402,6 +1488,217 @@ mod tests {
                     | TasAction::GroundRoll { .. }
             ),
             "post-combat settle must suppress ballistic impulses, got {:?}",
+            plan.action
+        );
+    }
+
+    #[test]
+    fn door_leaf_and_narrow_doorway_suppress_parkour_impulses_at_d0_and_d1() {
+        let physics = TasPhysics::default();
+        let cfg = TasMpcConfig::default();
+
+        // Case A: Dynamic DoorLeaf within 6 m ahead (open floor, no narrow static jambs).
+        let mut b_floor = wf_spatial::landscape::LandscapeGeometryBuilder::new();
+        b_floor.add_static_box([-6.0, -0.5, -2.0], [6.0, 0.0, 18.0]);
+        let floor_geom = b_floor.build();
+        let door_leaf = wf_spatial::physx::DynamicObstacle {
+            lo: [-1.2, 0.0, 4.4],
+            hi: [1.2, 2.6, 4.7],
+            kind: wf_spatial::physx::DynamicObstacleKind::DoorLeaf,
+            pose: None,
+            shape: None,
+        };
+        let goal = [0.0, 0.0, 14.0];
+        let af_door = NavigationCorridor::from_pts(
+            vec![[0.0, 0.0, 0.0], [0.0, 0.0, 4.5], goal],
+            goal,
+            MovementProfile::UniversalParkour,
+            0,
+        );
+        let world_door = TasWorldRef {
+            geom: Some(&floor_geom),
+            dynamics: std::slice::from_ref(&door_leaf),
+            pits: &[],
+        };
+        let st0 = AgentState::new_grounded([0.0, 0.0, 0.0]);
+        let plan_d0 = plan_mpc(
+            &st0,
+            MovementProfile::UniversalParkour,
+            &physics,
+            &af_door,
+            &world_door,
+            None,
+            &cfg,
+        );
+        assert!(
+            matches!(plan_d0.action, TasAction::Sprint { .. } | TasAction::Slide { .. }),
+            "DoorLeaf 4.5 m ahead must select Sprint/Slide at D0, got {:?}",
+            plan_d0.action
+        );
+        let max_y_d0_d1 = plan_d0
+            .trajectory
+            .iter()
+            .map(|p| p[1])
+            .fold(0.0f32, f32::max);
+        assert!(
+            max_y_d0_d1 < 0.35,
+            "DoorLeaf ahead must suppress D1 airborne parkour in 2-step trajectory (max_y={max_y_d0_d1:.2} m)"
+        );
+
+        // Step one action forward (~D1 position ~2.5 m before DoorLeaf) and replan.
+        let step1 = physics.step_action(
+            &st0,
+            plan_d0.action,
+            0.35,
+            0.35,
+            MovementProfile::UniversalParkour,
+            &world_door,
+            false,
+        );
+        let plan_d1 = plan_mpc(
+            &step1.state,
+            MovementProfile::UniversalParkour,
+            &physics,
+            &af_door,
+            &world_door,
+            Some(plan_d0.action),
+            &cfg,
+        );
+        assert!(
+            matches!(plan_d1.action, TasAction::Sprint { .. } | TasAction::Slide { .. }),
+            "DoorLeaf ahead must still select Sprint/Slide at D1, got {:?}",
+            plan_d1.action
+        );
+
+        // Case B: Airborne approaching narrow 0.96 m doorway frame — must NOT AirRoll, GlideRoll, or DoubleJump.
+        let mut b_frame = wf_spatial::landscape::LandscapeGeometryBuilder::new();
+        b_frame.add_static_box([-5.0, -0.5, -2.0], [5.0, 0.0, 14.0]);
+        b_frame.add_static_box([-5.0, 0.0, 2.8], [-0.48, 3.5, 3.2]);
+        b_frame.add_static_box([0.48, 0.0, 2.8], [5.0, 3.5, 3.2]);
+        let frame_geom = b_frame.build();
+        let af_frame = NavigationCorridor::from_pts(
+            vec![[0.0, 0.0, 0.0], [0.0, 0.0, 3.0], [0.0, 0.0, 10.0]],
+            [0.0, 0.0, 10.0],
+            MovementProfile::UniversalParkour,
+            0,
+        );
+        let world_frame = TasWorldRef {
+            geom: Some(&frame_geom),
+            dynamics: &[],
+            pits: &[],
+        };
+        let st_air = AgentState {
+            pos: [0.0, 0.45, 0.6],
+            vel: [0.0, 0.0, 3.5],
+            grounded: false,
+            grounded_ticks: 0,
+            mode: MoveMode::ParkourAir,
+            air_jumps: 1,
+            air_roll_ok: true,
+            ..AgentState::default()
+        };
+        let plan_air = plan_mpc(
+            &st_air,
+            MovementProfile::UniversalParkour,
+            &physics,
+            &af_frame,
+            &world_frame,
+            None,
+            &cfg,
+        );
+        assert!(
+            !matches!(
+                plan_air.action,
+                TasAction::AirRoll { .. }
+                    | TasAction::GlideRoll { .. }
+                    | TasAction::DoubleJump { .. }
+                    | TasAction::BrakeDoubleJump
+                    | TasAction::BulletJump { .. }
+                    | TasAction::GroundRoll { .. }
+            ),
+            "airborne approach to 0.96 m doorway must suppress AirRoll/GlideRoll/DoubleJump, got {:?}",
+            plan_air.action
+        );
+    }
+
+    #[test]
+    fn wall_margin_penalty_prefers_centered_corridor_over_wall_skimming() {
+        // Left wall at x = 0.0, right wall at x = 3.0; agent starts skimming left wall at x = 0.43 m.
+        let mut b = wf_spatial::landscape::LandscapeGeometryBuilder::new();
+        b.add_static_box([-1.0, -0.5, -2.0], [4.0, 0.0, 18.0]); // floor
+        b.add_static_box([-1.0, 0.0, -2.0], [0.0, 4.0, 18.0]);  // left wall
+        b.add_static_box([3.0, 0.0, -2.0], [4.0, 4.0, 18.0]);   // right wall
+        let geom = b.build();
+
+        let physics = TasPhysics::default();
+        let goal = [1.5, 0.0, 14.0];
+        let af = NavigationCorridor::from_pts(
+            vec![[0.43, 0.0, 0.0], [0.43, 0.0, 6.0], goal],
+            goal,
+            MovementProfile::UniversalParkour,
+            0,
+        );
+        let st = AgentState::new_grounded([0.43, 0.0, 0.0]);
+        let world = TasWorldRef {
+            geom: Some(&geom),
+            dynamics: &[],
+            pits: &[],
+        };
+        let cfg = TasMpcConfig::default();
+        let plan = plan_mpc(
+            &st,
+            MovementProfile::UniversalParkour,
+            &physics,
+            &af,
+            &world,
+            None,
+            &cfg,
+        );
+        let end_x = plan.trajectory.last().map_or(st.pos[0], |p| p[0]);
+        assert!(
+            end_x > 0.55,
+            "strong < 0.50 m wall-margin penalty should steer away from wall-skimming x=0.43, got end_x={end_x:.2} action={:?}",
+            plan.action
+        );
+    }
+
+    #[test]
+    fn vertical_balcony_climb_preserved_despite_tight_passage() {
+        // Narrow shaft/corridor (width 1.30 m -> clearance 0.65 m < 0.70 m) climbing to y = 4.0 m.
+        let mut b = wf_spatial::landscape::LandscapeGeometryBuilder::new();
+        b.add_static_box([-2.0, -0.5, -2.0], [2.0, 0.0, 10.0]);   // lower floor
+        b.add_static_box([-2.0, 3.5, 4.0], [2.0, 4.0, 10.0]);     // raised balcony
+        b.add_static_box([-2.0, 0.0, -2.0], [-0.65, 8.0, 10.0]);  // left wall (clr = 0.65 m)
+        b.add_static_box([0.65, 0.0, -2.0], [2.0, 8.0, 10.0]);    // right wall (clr = 0.65 m)
+        let geom = b.build();
+
+        let physics = TasPhysics::default();
+        let goal = [0.0, 4.0, 5.5];
+        let af = NavigationCorridor::from_pts(
+            vec![[0.0, 0.0, 0.0], [0.0, 2.0, 2.5], goal],
+            goal,
+            MovementProfile::UniversalParkour,
+            0,
+        );
+        let st = AgentState::new_grounded([0.0, 0.0, 0.0]);
+        let world = TasWorldRef {
+            geom: Some(&geom),
+            dynamics: &[],
+            pits: &[],
+        };
+        let cfg = TasMpcConfig::default();
+        let plan = plan_mpc(
+            &st,
+            MovementProfile::UniversalParkour,
+            &physics,
+            &af,
+            &world,
+            None,
+            &cfg,
+        );
+        assert!(
+            matches!(plan.action, TasAction::BulletJump { pitch, .. } if pitch > 0.35),
+            "vertical climb (dy > 1.5 m) must preserve steep BulletJump even with clearance < 0.70 m, got {:?}",
             plan.action
         );
     }
