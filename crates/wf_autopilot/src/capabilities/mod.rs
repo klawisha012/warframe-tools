@@ -29,6 +29,7 @@ pub enum LocomotionFamily {
     GaussMachRush,
     NovaWormhole,
     ZephyrTailWind,
+    SarynMolt,
     OperatorVoidSling,
     Archwing,
     KDrive,
@@ -281,6 +282,9 @@ impl CapabilityModel {
     pub const VOLT_MIN_ENERGY: f32 = 25.0;
     pub const VOLT_REFRESH_THRESHOLD_S: f32 = 0.4;
     pub const VOLT_SPEED_MULTIPLIER: f32 = 1.6;
+    pub const SARYN_MIN_ENERGY: f32 = 50.0;
+    pub const SARYN_REFRESH_THRESHOLD_S: f32 = 0.4;
+    pub const SARYN_SPEED_MULTIPLIER: f32 = 1.5;
     pub const GAUSS_MIN_STRAIGHT_M: f32 = 16.0;
     pub const NOVA_MIN_PORTAL_M: f32 = 18.0;
     pub const NOVA_MAX_PORTAL_M: f32 = 50.0;
@@ -730,6 +734,44 @@ impl CapabilityModel {
                     };
                 }
                 self.parkour_fallback(dir_xz, yaw)
+            }
+            FrameKind::Saryn => {
+                // Saryn [2] Molt: one-handed zero-animation instant +50%+ speed buff (5 s base).
+                // Casts non-blockingly in parallel with UniversalParkour so parkour never pauses.
+                let needs_refresh = snap.speed_buff_remaining_s <= Self::SARYN_REFRESH_THRESHOLD_S;
+                let can_cast = !query.approaching_cave_or_interact
+                    && snap.frame_energy >= Self::SARYN_MIN_ENERGY;
+                if !needs_refresh || can_cast {
+                    let cast_now = needs_refresh && can_cast;
+                    let (_, parkour_act) = self.advance_parkour_action(dir_xz, yaw);
+                    return LocomotionPlan {
+                        family: LocomotionFamily::SarynMolt,
+                        profile: if self.policy.allow_operator {
+                            MovementProfile::OperatorParkour
+                        } else {
+                            MovementProfile::UniversalParkour
+                        },
+                        action: parkour_act,
+                        ability_cast: cast_now.then_some(2),
+                        non_blocking_cast: cast_now,
+                        hold_ability: false,
+                        vehicle_cmd: VehicleCommand::None,
+                        hotkey: cast_now.then(|| "2".to_owned()),
+                        sprint_boost: true,
+                        archwing_blink: false,
+                        kdrive_jump: false,
+                        bypass_laser_barriers: false,
+                        pre_turn_cancelled: false,
+                        block_interact_until_grounded: false,
+                        speed_multiplier: Self::SARYN_SPEED_MULTIPLIER,
+                        parkour_step: None,
+                    };
+                }
+                let mut fb = self.parkour_fallback(dir_xz, yaw);
+                if self.policy.allow_operator && snap.operator_available && !snap.carrying_item {
+                    fb.profile = MovementProfile::OperatorParkour;
+                }
+                fb
             }
             FrameKind::Volt => {
                 let needs_refresh = snap.speed_buff_remaining_s <= Self::VOLT_REFRESH_THRESHOLD_S;

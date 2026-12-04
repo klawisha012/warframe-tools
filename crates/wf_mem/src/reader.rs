@@ -1031,7 +1031,7 @@ fn tick(p: &Process, hwnd: isize, pid: u32, registry: &RwLock<Registry>) -> R<Sn
                         let recently_moved = tr
                             .last_moved
                             .get(&addr)
-                            .is_some_and(|t| now.duration_since(*t) <= Duration::from_millis(300));
+                            .is_some_and(|t| now.duration_since(*t) <= Duration::from_millis(140));
                         live_av.push((addr, pos, is_op, recently_moved));
                     }
                 }
@@ -1040,10 +1040,11 @@ fn tick(p: &Process, hwnd: isize, pid: u32, registry: &RwLock<Registry>) -> R<Sn
                 // детерминированно, чтобы `[5]` выход и стены никогда не зацикливали `in_operator`.
                 let is_tucked_op = |pos: [f32; 3], is_op: bool| -> bool {
                     is_op && live_av.iter().any(|&(_, wp, w_op, _)| {
+                        let dxz = (pos[0] - wp[0]).hypot(pos[2] - wp[2]);
+                        let dy = pos[1] - wp[1];
                         !w_op
-                            && (pos[0] - wp[0]).hypot(pos[2] - wp[2]) < 0.90
-                            && (pos[1] - wp[1]) > 0.95
-                            && (pos[1] - wp[1]) < 2.25
+                            && ((dxz < 0.95 && dy > 0.95 && dy < 2.25)
+                                || (dxz < 1.65 && dy > 1.10 && dy < 1.90))
                     })
                 };
                 let active_candidates: Vec<_> = live_av
@@ -1065,8 +1066,12 @@ fn tick(p: &Process, hwnd: isize, pid: u32, registry: &RwLock<Registry>) -> R<Sn
                     ];
                     let d2 = (0..3).map(|i| (torso[i] - seg_pt[i]).powi(2)).sum::<f32>();
                     let behind_pen = if fl > 1e-4 && along < 0.0 { 25.0 } else { 0.0 };
-                    let move_bonus = if moved_cnt == 1 && recently_moved { -3.0 } else { 0.0 };
-                    let hyst_bonus = if tr.active_addr == addr { -0.5 } else { 0.0 };
+                    let move_bonus = if moved_cnt == 1 && recently_moved { -8.0 } else { 0.0 };
+                    let hyst_bonus = if tr.active_addr == addr {
+                        if is_op && recently_moved { -8.5 } else { -2.5 }
+                    } else {
+                        0.0
+                    };
                     let score = d2 + behind_pen + move_bonus + hyst_bonus;
                     if best.is_none_or(|b| score < b.0) {
                         best = Some((score, addr, pos, is_op));

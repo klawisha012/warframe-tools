@@ -1565,6 +1565,7 @@ fn build_tune_map() -> serde_json::Value {
         "allow_gauss": l.frames.gauss,
         "allow_nova": l.frames.nova,
         "allow_zephyr": l.frames.zephyr,
+        "allow_saryn": l.frames.saryn,
         "titania_energy_min": a.titania_energy_min,
         "titania_capsule_radius": a.titania_capsule_radius,
         "cloud_duration_s": a.cloud_duration_s,
@@ -1670,6 +1671,11 @@ fn apply_tune_patch(body: &str) -> Result<serde_json::Value, String> {
                     let b = as_bool(k, v)?;
                     cfg.locomotion.frames.zephyr = b;
                     cfg.mpc_cfg.allow_zephyr = b;
+                    locomotion_dirty = true;
+                }
+                "allow_saryn" => {
+                    let b = as_bool(k, v)?;
+                    cfg.locomotion.frames.saryn = b;
                     locomotion_dirty = true;
                 }
                 "titania_energy_min" => cfg.abilities.titania_energy_min = as_f32(k, v)?.clamp(0.0, 300.0),

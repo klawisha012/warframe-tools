@@ -91,6 +91,8 @@ fn hierarchy_matches_any(hierarchy: &[String], patterns: &[&str]) -> bool {
         .any(|name| patterns.iter().any(|pat| contains_ci(name, pat)))
 }
 
+const FRAME_SARYN: &[&str] = &["SarynPowerSuit", "SarynPrimePowerSuit", "Saryn"];
+
 pub fn classify_frame_kind(hierarchy: &[String]) -> Option<FrameKind> {
     if hierarchy.is_empty() {
         return None;
@@ -112,6 +114,9 @@ pub fn classify_frame_kind(hierarchy: &[String]) -> Option<FrameKind> {
     }
     if hierarchy_matches_any(hierarchy, FRAME_ZEPHYR) {
         return Some(FrameKind::Zephyr);
+    }
+    if hierarchy_matches_any(hierarchy, FRAME_SARYN) {
+        return Some(FrameKind::Saryn);
     }
     if hierarchy.iter().any(|h| {
         h == POWERSUIT_CLASS || h == "TennoAvatar" || contains_ci(h, "PowerSuit")
@@ -376,6 +381,7 @@ mod tests {
             (&["RunnerPowerSuit", "PowerSuit", "Entity"][..], FrameKind::Gauss),
             (&["AntiMatterPowerSuit", "PowerSuit", "Entity"][..], FrameKind::Nova),
             (&["ZephyrPrimePowerSuit", "TenguPowerSuit", "PowerSuit", "Entity"][..], FrameKind::Zephyr),
+            (&["SarynPrimePowerSuit", "PowerSuit", "Entity"][..], FrameKind::Saryn),
             (&["ExcaliburPowerSuit", "PowerSuit", "Entity"][..], FrameKind::Generic),
         ];
         for (hier, expected) in cases {
@@ -388,14 +394,14 @@ mod tests {
             assert_eq!(snap.frame_energy, 185.0);
         }
 
-        // Distant or non-PowerSuit Nova/Volt entities must never hijack a Generic frame (e.g. Saryn).
-        let saryn_suit = vec!["SarynPrimePowerSuit".to_owned(), "PowerSuit".to_owned()];
+        // Distant or non-PowerSuit Nova/Volt entities must never hijack a Generic frame (e.g. Excalibur).
+        let excal_suit = vec!["ExcaliburPrimePowerSuit".to_owned(), "PowerSuit".to_owned()];
         let noisy_objs = vec![
             obj([0.2, 0.0, 0.0], &["NovaPropMarker", "Entity"]),
             obj([18.0, 0.0, 0.0], &["NovaPrimePowerSuit", "PowerSuit", "Entity"]),
         ];
         assert_eq!(
-            sense_capabilities_with_suit(&noisy_objs, &saryn_suit, [0.0, 0.0, 0.0], false, 150.0).frame,
+            sense_capabilities_with_suit(&noisy_objs, &excal_suit, [0.0, 0.0, 0.0], false, 150.0).frame,
             FrameKind::Generic
         );
         assert_eq!(

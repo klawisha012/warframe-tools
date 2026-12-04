@@ -44,6 +44,7 @@ pub enum EeLogEvent {
 pub struct EeLogState {
     pub seq: u64,
     pub control_ready: bool,
+    pub load_log_time_s: Option<f64>,
     pub control_log_time_s: Option<f64>,
     pub extraction_log_time_s: Option<f64>,
     pub completed_waves: u32,
@@ -82,6 +83,10 @@ pub fn arm(pid: u32) {
 }
 
 pub fn ready() -> bool {
+    let st = latest_state();
+    if st.control_ready && st.outcome.is_none() {
+        return true;
+    }
     let armed = *ARMED.lock().unwrap();
     armed
         .zip(*CONTROL.lock().unwrap())
@@ -115,12 +120,17 @@ fn parse_u32_after_ci<'a>(haystack: &'a str, needle_lower: &str) -> Option<(u32,
     Some((val, &rest[digits_len..]))
 }
 
-const MAX_INTRO_SKIP_ATTEMPTS: u8 = 8;
+/// Cover Warframe's full `ShipApproach` window (`24 * ~170 ms ≈ 4.1 s`) so `LotusCinematicInputFilter`
+/// loading at `~1.7 s` (often buffered in `EE.log` stdio until cutscene end) never misses its skip key.
+const MAX_INTRO_SKIP_ATTEMPTS: u8 = 24;
 
 #[derive(Default)]
 pub struct EeLogParser {
     scene: Option<(Scene, String)>,
     awaiting_control: bool,
+    skip_confirmed: bool,
+    skip_dialog_open: bool,
+    pause_dismiss_sent: bool,
     skip_attempts: u8,
     state: EeLogState,
 }
@@ -130,8 +140,11 @@ impl EeLogParser {
         &self.state
     }
 
+    /// Mission duration matching Warframe's in-game End-of-Match timer: starts when the mission
+    /// loads (`ShipApproach` Start, falling back to `TennoInputFilter`) and ends at extraction.
     pub fn gameplay_s(&self) -> Option<f64> {
-        let elapsed = self.state.extraction_log_time_s? - self.state.control_log_time_s?;
+        let start = self.state.load_log_time_s.or(self.state.control_log_time_s)?;
+        let elapsed = self.state.extraction_log_time_s? - start;
         let succeeded = matches!(self.state.outcome, Some(MissionOutcome::Succeeded(_)));
         (succeeded && elapsed >= 0.0).then_some(elapsed)
     }
@@ -145,11 +158,16 @@ impl EeLogParser {
         self.skip_attempts = self.skip_attempts.saturating_add(1);
         let is_intro = matches!(self.scene, Some((Scene::Approach | Scene::Landing, _)));
         if is_intro && self.skip_attempts < MAX_INTRO_SKIP_ATTEMPTS {
-            // Skip intro cinematics with `esc` + `space` (never LMB) until `Cinematic Stop` or `TennoInputFilter`.
-            self.state.pending_skip_key = match sent_key {
-                Some("esc") => Some("space"),
-                Some("space") => Some("esc"),
-                _ => None,
+            // Once the "Skip Cinematic?" dialog is open, retry `space` strictly — never toggle
+            // back to `esc`, which cancels the dialog and forces the full 8 s intro to play.
+            self.state.pending_skip_key = if self.skip_dialog_open {
+                Some("space")
+            } else {
+                match sent_key {
+                    Some("esc") => Some("space"),
+                    Some("space") => Some("esc"),
+                    _ => None,
+                }
             };
         } else {
             self.state.pending_skip_key = None;
@@ -172,6 +190,7 @@ impl EeLogParser {
                     let next_seq = self.state.seq.wrapping_add(1);
                     *self = Self::default();
                     self.state.seq = next_seq;
+                    self.state.load_log_time_s = Some(t);
                     Scene::Approach
                 } else if asset.ends_with("Spawn_cin.fbx") {
                     self.state.control_ready = false;
@@ -188,7 +207,11 @@ impl EeLogParser {
                 self.scene = Some((scene, id.to_owned()));
                 self.skip_attempts = 0;
                 self.state.pending_skip_key = match scene {
-                    Scene::Approach | Scene::Landing => Some("esc"),
+                    Scene::Approach => Some("esc"),
+                    // If `ShipApproach` was already skipped via Dialog::SendResult, Warframe
+                    // auto-skips `Spawn_cin.fbx` in ~4 ms; firing another `esc` opens the pause menu.
+                    Scene::Landing if self.skip_confirmed => None,
+                    Scene::Landing => Some("esc"),
                     Scene::Extraction => None,
                 };
                 self.state.seq = self.state.seq.wrapping_add(1);
@@ -197,6 +220,7 @@ impl EeLogParser {
                     if id == active {
                         self.awaiting_control = *kind == Scene::Landing;
                         self.scene = None;
+                        self.skip_dialog_open = false;
                         self.state.pending_skip_key = None;
                         self.state.seq = self.state.seq.wrapping_add(1);
                     }
@@ -207,6 +231,10 @@ impl EeLogParser {
 
         if msg.starts_with("Input [Info]: InitMapping ") {
             if msg.ends_with("/TennoInputFilter") {
+                self.scene = None;
+                self.skip_dialog_open = false;
+                self.pause_dismiss_sent = false;
+                self.state.pending_skip_key = None;
                 if self.state.endless_prompt_open {
                     self.state.endless_prompt_open = false;
                     self.state.seq = self.state.seq.wrapping_add(1);
@@ -219,10 +247,13 @@ impl EeLogParser {
                     events.push(EeLogEvent::MissionControlReady { log_time_s: t });
                 }
             } else if msg.ends_with("/LotusCinematicInputFilter")
+                && !self.skip_confirmed
+                && !self.skip_dialog_open
                 && matches!(self.scene, Some((Scene::Approach | Scene::Landing, _)))
-                && self.skip_attempts < MAX_INTRO_SKIP_ATTEMPTS
-                && self.state.pending_skip_key != Some("space")
             {
+                // Warframe ignores keys sent during ProgressInputFilter before LotusCinematicInputFilter
+                // loads (up to ~1.7 s into ShipApproach); reset retry budget and fire `esc` immediately.
+                self.skip_attempts = 0;
                 self.state.pending_skip_key = Some("esc");
                 self.state.seq = self.state.seq.wrapping_add(1);
             }
@@ -235,6 +266,8 @@ impl EeLogParser {
                 && (msg.contains("description=ПРОПУСТИТЬ ВИДЕО?,")
                     || msg.to_ascii_lowercase().contains("description=skip cinematic?,"))
             {
+                self.skip_dialog_open = true;
+                self.skip_attempts = 0;
                 self.state.pending_skip_key = Some("space");
             }
             self.state.seq = self.state.seq.wrapping_add(1);
@@ -242,18 +275,32 @@ impl EeLogParser {
         }
 
         if msg.contains("Dialog::SendResult(") {
+            if self.scene.is_some() {
+                self.skip_confirmed = true;
+            }
+            self.skip_dialog_open = false;
             self.state.pending_skip_key = None;
             self.state.seq = self.state.seq.wrapping_add(1);
             return events;
         }
 
+        // Self-heal if a late intro-skip `esc` or Solo focus-loss pause menu opens during an active run.
+        // (`pending_skip_key` is only dispatched when `armed || walk::active()`, never while idle.)
+        if msg.contains("CmdShowPauseMenu")
+            && !self.pause_dismiss_sent
+            && self.state.control_ready
+            && self.state.outcome.is_none()
+        {
+            self.pause_dismiss_sent = true;
+            self.state.pending_skip_key = Some("esc");
+            self.state.seq = self.state.seq.wrapping_add(1);
+            return events;
+        }
+
         if msg.ends_with("EndOfMatch.lua: Mission Succeeded") {
-            let gp = self
-                .state
-                .extraction_log_time_s
-                .zip(self.state.control_log_time_s)
-                .map(|(ex, ctrl)| ex - ctrl)
-                .filter(|&d| d >= 0.0);
+            let start = self.state.load_log_time_s.or(self.state.control_log_time_s);
+            let end = self.state.extraction_log_time_s.unwrap_or(t);
+            let gp = start.map(|s| end - s).filter(|&d| d >= 0.0);
             let out = MissionOutcome::Succeeded(gp);
             self.state.outcome = Some(out);
             self.state.seq = self.state.seq.wrapping_add(1);
@@ -429,40 +476,42 @@ pub fn start(shared: Arc<RwLock<Shared>>) {
             let mut bytes = Vec::new();
             let mut key_due = Instant::now();
             loop {
+                // Dispatch due cinematic-skip keys on every iteration (not only at EOF `Ok(0)`),
+                // so heavy mission-load logging bursts never starve `esc` / `space` during ShipApproach.
+                if let Some(key) = parser
+                    .state()
+                    .pending_skip_key
+                    .filter(|_| Instant::now() >= key_due)
+                {
+                    let armed = ARMED
+                        .lock()
+                        .unwrap()
+                        .filter(|(t, _)| t.elapsed() < Duration::from_secs(420));
+                    let current_pid =
+                        shared.read().unwrap().snapshot.as_ref().map(|s| s.pid);
+                    let pid = current_pid.or(armed.map(|(_, pid)| pid));
+                    if armed.is_some() || crate::walk::active() {
+                        if pid.is_some_and(crate::aim::game_focused)
+                            && dispatch_cinematic_skip_key(
+                                global_input_lease(),
+                                key,
+                                std::thread::sleep,
+                            )
+                        {
+                            parser.mark_skip_sent();
+                            state_slot().store(parser.state().clone());
+                        }
+                        let retry_ms = if key == "esc" { 160 } else { 180 };
+                        key_due = Instant::now() + Duration::from_millis(retry_ms);
+                    } else {
+                        parser.clear_skip_key();
+                        state_slot().store(parser.state().clone());
+                    }
+                }
                 match reader.read_until(b'\n', &mut bytes) {
                     Ok(0) => {
                         if reader.get_ref().metadata().map_or(true, |m| m.len() < pos) {
                             break;
-                        }
-                        if let Some(key) = parser
-                            .state()
-                            .pending_skip_key
-                            .filter(|_| Instant::now() >= key_due)
-                        {
-                            let armed = ARMED
-                                .lock()
-                                .unwrap()
-                                .filter(|(t, _)| t.elapsed() < Duration::from_secs(180));
-                            let current_pid =
-                                shared.read().unwrap().snapshot.as_ref().map(|s| s.pid);
-                            let pid = current_pid.or(armed.map(|(_, pid)| pid));
-                            if armed.is_some() || crate::walk::active() {
-                                if pid.is_some_and(crate::aim::game_focused)
-                                    && dispatch_cinematic_skip_key(
-                                        global_input_lease(),
-                                        key,
-                                        std::thread::sleep,
-                                    )
-                                {
-                                    parser.mark_skip_sent();
-                                    state_slot().store(parser.state().clone());
-                                }
-                                let retry_ms = if key == "esc" { 180 } else { 320 };
-                                key_due = Instant::now() + Duration::from_millis(retry_ms);
-                            } else {
-                                parser.clear_skip_key();
-                                state_slot().store(parser.state().clone());
-                            }
                         }
                         std::thread::sleep(Duration::from_millis(40));
                     }
@@ -488,8 +537,8 @@ pub fn start(shared: Arc<RwLock<Shared>>) {
                                 .pending_skip_key
                                 .filter(|_| parser.state().pending_skip_key != key_before)
                             {
-                                key_due = Instant::now()
-                                    + Duration::from_millis(if key == "enter" { 160 } else { 220 });
+                                let delay_ms = if key == "esc" { 80 } else if key == "enter" { 160 } else { 180 };
+                                key_due = Instant::now() + Duration::from_millis(delay_ms);
                             }
                             if parser.state().seq != seq_before {
                                 state_slot().store(parser.state().clone());
@@ -531,7 +580,8 @@ mod tests {
         }
         assert_eq!(c.gameplay_s(), None);
         c.observe("70.1 Script [Info]: EndOfMatch.lua: Mission Succeeded");
-        assert_eq!(c.gameplay_s(), Some(66.9));
+        // In-game timer starts at ShipApproach load (`t = 1.0`) and ends at extraction (`t = 70.0`).
+        assert_eq!(c.gameplay_s(), Some(69.0));
     }
 
     #[test]
@@ -613,7 +663,7 @@ mod tests {
             }]
         );
 
-        // Extraction + Mission Succeeded gameplay_s.
+        // Extraction + Mission Succeeded gameplay_s (measured from ShipApproach load `t = 10.0`).
         let _ = p.observe(
             "200.0 Sys [Info]: Cinematic /exit Start, 1 scene(s), first: /LotusDemoOutro_cin.fbx",
         );
@@ -621,9 +671,33 @@ mod tests {
         assert_eq!(
             fin,
             vec![EeLogEvent::MissionOutcome(MissionOutcome::Succeeded(Some(
-                188.0
+                190.0
             )))]
         );
+    }
+
+    #[test]
+    fn skip_confirmed_prevents_trailing_esc_and_self_heals_pause_menu() {
+        let mut p = EeLogParser::default();
+        p.observe("47499.918 Sys [Info]: Cinematic /Layer60/Prefab1/Cinematic6 Start, 1 scene(s), first: /Lotus/Animations/ShipApproachCorpusLargeD_cin.fbx");
+        p.observe("47501.422 Script [Info]: Dialog.lua: Dialog::CreateOkCancel(description=ПРОПУСТИТЬ ВИДЕО?, title=)");
+        assert_eq!(p.state().pending_skip_key, Some("space"));
+        p.observe("47501.805 Script [Info]: Dialog.lua: Dialog::SendResult(4)");
+        assert_eq!(p.state().pending_skip_key, None);
+        // Trailing LotusCinematicInputFilter and auto-skipped Spawn_cin must NOT re-arm `esc`.
+        p.observe("47501.930 Input [Info]: InitMapping for all devices with bindings /Configs/EE.cfg/LotusWindows_KeyBindings and filter /Lotus/Types/Game/InputFilters/LotusCinematicInputFilter");
+        assert_eq!(p.state().pending_skip_key, None);
+        p.observe("47501.934 Sys [Info]: Cinematic /Layer60/Prefab1/Cinematic6 Stop(stopFromSkipped=1)");
+        p.observe("47501.938 Sys [Info]: Cinematic /Layer0/Prefab1/OrokinLotusCinematic0 Start, 1 scene(s), first: /Lotus/Animations/Cinematics/OrokinSpawn_cin.fbx");
+        assert_eq!(p.state().pending_skip_key, None);
+        p.observe("47501.945 Sys [Info]: Cinematic /Layer0/Prefab1/OrokinLotusCinematic0 Stop(stopFromSkipped=1)");
+        p.observe("47501.945 Input [Info]: InitMapping for all devices with bindings /Configs/EE.cfg/LotusWindows_KeyBindings and filter /Lotus/Types/Player/TennoInputFilter");
+        assert!(p.state().control_ready);
+        // If a late ESC ever opens the pause menu right after spawn, arm one ESC dismiss.
+        p.observe("47502.297 Sys [Info]: Executing command: /EE/Editor/ToolMenus/Commands/CmdShowPauseMenu");
+        assert_eq!(p.state().pending_skip_key, Some("esc"));
+        p.mark_skip_sent();
+        assert_eq!(p.state().pending_skip_key, None);
     }
 
     #[test]

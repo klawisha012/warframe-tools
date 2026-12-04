@@ -723,6 +723,55 @@ fn nearby_elevator_door_control_console_triggers_interact_with_cooldown() {
         "outer elevator call switch 6.55 m from shaft hud_waypoint must trigger EmergencyUnblock"
     );
     assert_eq!(d_outer.interact_gate, InteractGate::ConsoleOrElevator);
+
+    // Repro of live stall `tas_1796360198196` (159x flip-flop inside Orokin Void elevator):
+    // Approaching from outside latches the inner button `(23.8, -11.5, -9.5)` because `hud_wp`
+    // sits inside the cabin `(23.8, -10.3, -11.4)`. Stepping inside causes Warframe to advance
+    // `hud_wp` to the upper floor `(23.8, +10.0, -11.4)`; WorldBarrierWorker MUST keep the inner
+    // button latched until `[X]` is pressed and cooldown triggers!
+    let mut inner_elev = DirectorObservation {
+        level_id: 104,
+        now_s: 40.0,
+        player_pos: [24.9, -9.9, -16.3],
+        extraction_unlocked: true,
+        hud_waypoint: Some([23.8, -10.3, -11.4]),
+        entities: vec![
+            ent("ReplicatedHitSwitch", [23.8, -11.5, -9.5], &["door_control"]),
+            ent("ExitMarkerInfo", [200.0, 10.0, -11.4], &["exit_pad", "objectives"]),
+        ],
+        ..DirectorObservation::default()
+    };
+    assert_eq!(dir.evaluate(&inner_elev, &cfg).directive.atom, TaskAtomKind::EmergencyUnblock);
+    // Player enters cabin and Warframe shifts hud_waypoint to upper floor (+10.0 m).
+    inner_elev.now_s = 41.0;
+    inner_elev.player_pos = [23.8, -11.4, -12.5];
+    inner_elev.hud_waypoint = Some([23.8, 10.0, -11.4]);
+    let d_in_cabin = dir.evaluate(&inner_elev, &cfg);
+    assert_eq!(
+        d_in_cabin.directive.atom,
+        TaskAtomKind::EmergencyUnblock,
+        "stepping inside elevator cabin must keep inner [X] button latched even after hud_wp jumps upstairs"
+    );
+    // Walk to button, hold [X] for >= 0.7 s -> enters vertical elevator ride hold (`InteractGate::None`)
+    // so Warframe stays inside the cabin instead of BulletJumping out of the shaft before lift-off.
+    inner_elev.now_s = 41.5;
+    inner_elev.player_pos = [23.8, -11.4, -10.0];
+    assert_eq!(dir.evaluate(&inner_elev, &cfg).directive.atom, TaskAtomKind::EmergencyUnblock);
+    inner_elev.now_s = 42.3;
+    let d_ride = dir.evaluate(&inner_elev, &cfg);
+    assert_eq!(d_ride.directive.atom, TaskAtomKind::EmergencyUnblock);
+    assert_eq!(d_ride.interact_gate, InteractGate::None);
+    // Elevator rises to upper floor (`y = +10.0`) and settles for >= 0.4 s -> releases to Extract.
+    inner_elev.now_s = 44.0;
+    inner_elev.player_pos = [23.8, 0.0, -10.0];
+    assert_eq!(dir.evaluate(&inner_elev, &cfg).directive.atom, TaskAtomKind::EmergencyUnblock);
+    inner_elev.now_s = 46.0;
+    inner_elev.player_pos = [23.8, 10.0, -10.0];
+    assert_eq!(dir.evaluate(&inner_elev, &cfg).directive.atom, TaskAtomKind::EmergencyUnblock);
+    inner_elev.now_s = 46.2;
+    assert_eq!(dir.evaluate(&inner_elev, &cfg).directive.atom, TaskAtomKind::EmergencyUnblock);
+    inner_elev.now_s = 46.7;
+    assert_eq!(dir.evaluate(&inner_elev, &cfg).directive.atom, TaskAtomKind::Extract);
 }
 
 #[test]
@@ -765,9 +814,15 @@ fn blocking_orokin_pressure_plate_routes_walk_over_and_cools_down_while_ignoring
     assert_eq!(d_plate.directive.atom, TaskAtomKind::EmergencyUnblock);
     assert_eq!(d_plate.directive.goal_pos, Some([81.2, -2.85, 98.45]));
     assert_eq!(d_plate.interact_gate, InteractGate::None);
-    assert!(d_plate.interact_stop.is_none());
+    assert_eq!(d_plate.interact_stop, Some([81.2, -2.85, 98.45]));
 
-    // 3. Stepping onto the plate (`<= 1.35 m` XZ) puts it on a 20 s cooldown and resumes Extract.
+    // 2b. Flying 1.2 m overhead on a BulletJump must NOT put the untriggered plate on cooldown.
+    let mut overhead = before_gate.clone();
+    overhead.now_s = 30.5;
+    overhead.player_pos = [81.2, -1.65, 98.45];
+    assert_eq!(dir.evaluate(&overhead, &cfg).directive.atom, TaskAtomKind::EmergencyUnblock);
+
+    // 3. Stepping onto the plate (`<= 1.15 m` XZ, `<= 0.65 m` Y) puts it on a 20 s cooldown and resumes Extract.
     let mut on_plate = before_gate.clone();
     on_plate.now_s = 31.0;
     on_plate.player_pos = [81.0, -2.85, 98.1];

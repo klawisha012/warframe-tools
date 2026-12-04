@@ -60,6 +60,7 @@ pub enum FrameKind {
     Gauss,
     Nova,
     Zephyr,
+    Saryn,
 }
 
 /// Active non-Warframe vehicle or transference avatar.
@@ -82,7 +83,7 @@ pub enum FrameSourceMode {
     AbilitiesOff,
 }
 
-/// Per-frame ability permissions for the 6 supported mobility Warframes.
+/// Per-frame ability permissions for the 7 supported mobility Warframes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(default)]
 pub struct FrameAbilityToggles {
@@ -92,6 +93,7 @@ pub struct FrameAbilityToggles {
     pub volt: bool,
     pub gauss: bool,
     pub zephyr: bool,
+    pub saryn: bool,
 }
 
 impl FrameAbilityToggles {
@@ -103,6 +105,7 @@ impl FrameAbilityToggles {
             volt: true,
             gauss: true,
             zephyr: true,
+            saryn: true,
         }
     }
 }
@@ -161,6 +164,7 @@ impl LocomotionPolicy {
             FrameKind::Volt => self.frames.volt,
             FrameKind::Gauss => self.frames.gauss,
             FrameKind::Zephyr => self.frames.zephyr,
+            FrameKind::Saryn => self.frames.saryn,
         }
     }
 
@@ -174,6 +178,7 @@ impl LocomotionPolicy {
             "volt" => Some(FrameSourceMode::Manual(FrameKind::Volt)),
             "gauss" => Some(FrameSourceMode::Manual(FrameKind::Gauss)),
             "zephyr" => Some(FrameSourceMode::Manual(FrameKind::Zephyr)),
+            "saryn" => Some(FrameSourceMode::Manual(FrameKind::Saryn)),
             _ => None,
         }
     }
@@ -190,6 +195,7 @@ impl LocomotionPolicy {
             FrameSourceMode::Manual(FrameKind::Volt) => "volt",
             FrameSourceMode::Manual(FrameKind::Gauss) => "gauss",
             FrameSourceMode::Manual(FrameKind::Zephyr) => "zephyr",
+            FrameSourceMode::Manual(FrameKind::Saryn) => "saryn",
         }
     }
 }

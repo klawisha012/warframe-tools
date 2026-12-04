@@ -777,14 +777,22 @@ fn transference_settle_blocks_leaked_bj_and_clears_on_swap() {
         "must not pitch camera up during [5] settle"
     );
 
-    // 3. At 360 ms, LIVE confirms `in_operator = true`: settle clears immediately and VoidSling fires!
+    // 3. At 360 ms, LIVE confirms `in_operator = true`: settle clears immediately and grounded
+    //    VoidSling enters Void Mode (`Ctrl`) followed 40 ms later by the `Space` charge!
     let f2 = arb.step(&base_inp(
         360,
         14,
         true,
         Some(TasAction::VoidSling { yaw: 0.0, pitch: 0.0, charge_s: 0.1 }),
     ));
-    assert!(f2.is_down(SCAN_SPACE), "Operator must immediately launch VoidSling once swap confirms");
+    assert!(f2.is_down(SCAN_CTRL), "Grounded Operator must latch Void Mode (Ctrl) immediately once swap confirms");
+    let f3 = arb.step(&base_inp(
+        410,
+        16,
+        true,
+        Some(TasAction::VoidSling { yaw: 0.0, pitch: 0.0, charge_s: 0.1 }),
+    ));
+    assert!(f3.is_down(SCAN_SPACE), "Operator must fire Space VoidSling charge right after Void Mode latches");
 }
 
 #[test]

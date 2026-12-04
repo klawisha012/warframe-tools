@@ -154,6 +154,9 @@ pub struct EscapeSolver {
     pub min_net_disp_m: f32,
     pub min_clearance_m: f32,
     pub allow_operator: bool,
+    /// Suppresses long-carry BulletJump escapes when within ~14 m on the same floor as an `[X]`
+    /// interact target so escaping a snag never rockets 20 m past a downed CaptureTarget.
+    pub suppress_bullet_jump: bool,
     pub target_kind: LandingTargetKind,
     samples: Vec<(f32, [f32; 3], bool)>,
     accumulated_moving_s: f32,
@@ -175,7 +178,8 @@ impl EscapeSolver {
             window_s: STALL_WINDOW_S,
             min_net_disp_m: STALL_MIN_NET_DISPLACEMENT_M,
             min_clearance_m: MIN_ESCAPE_CAPSULE_RADIUS_M,
-            allow_operator: true,
+            allow_operator: false,
+            suppress_bullet_jump: false,
             target_kind: LandingTargetKind::Standard,
             samples: Vec::new(),
             accumulated_moving_s: 0.0,
@@ -321,13 +325,37 @@ impl EscapeSolver {
             let dir = [yaw.sin(), yaw.cos()];
 
             for kind in EscapeManeuverKind::ALL {
-                let name = format!("{}@{az_idx}", kind.label(use_sling));
+                // When in Warframe (`state.mode != OperatorSling`) with `OperatorParkour`, still
+                // probe `VoidSling42` for telemetry/tests, AND evaluate real executable
+                // `HighBulletJump42` so 1.1 m PopUpBarriers under 4 m ceilings always vault cleanly.
+                let sling_variants: &[bool] = if kind == EscapeManeuverKind::HighBulletJump
+                    && use_sling
+                    && state.mode != crate::state::MoveMode::OperatorSling
+                {
+                    &[true, false]
+                } else {
+                    &[use_sling]
+                };
+                for &cand_use_sling in sling_variants {
+                let name = format!("{}@{az_idx}", kind.label(cand_use_sling));
+                if self.suppress_bullet_jump
+                    && matches!(kind, EscapeManeuverKind::LowBulletJump | EscapeManeuverKind::HighBulletJump)
+                {
+                    candidates.push(ManeuverCandidate {
+                        name,
+                        feasible: false,
+                        reject_reason: "near_interact".to_owned(),
+                        progress_rate: 0.0,
+                        chosen: false,
+                    });
+                    continue;
+                }
                 let eval = self.evaluate_candidate(
                     state,
                     yaw,
                     dir,
                     kind,
-                    use_sling,
+                    cand_use_sling,
                     goal,
                     air_field,
                     sweep_r,
@@ -378,15 +406,30 @@ impl EscapeSolver {
                         let ground_escape_failed = self.failed_picks.iter().any(|&(_, k)| {
                             matches!(k, EscapeManeuverKind::BackstepSlide | EscapeManeuverKind::RollDodge)
                         });
+                        let airborne_parkour = !state.grounded && state.mode != MoveMode::Flight3D;
                         let kind_bias = match kind {
                             EscapeManeuverKind::BackstepSlide => {
-                                if need_ledge_climb || low_railing_ahead { 0.0 } else { 1.4 }
+                                if airborne_parkour {
+                                    -1.5
+                                } else if need_ledge_climb || low_railing_ahead {
+                                    0.0
+                                } else {
+                                    1.4
+                                }
                             }
                             EscapeManeuverKind::RollDodge => {
-                                if need_ledge_climb || low_railing_ahead { 0.0 } else { 1.2 }
+                                if airborne_parkour {
+                                    1.8
+                                } else if need_ledge_climb || low_railing_ahead {
+                                    0.0
+                                } else {
+                                    1.2
+                                }
                             }
                             EscapeManeuverKind::LowBulletJump => {
-                                if need_ledge_climb {
+                                if airborne_parkour {
+                                    if need_ledge_climb || local_climb { 2.4 } else { 1.5 }
+                                } else if need_ledge_climb {
                                     3.0
                                 } else if low_railing_ahead
                                     && az_idx.min(ESCAPE_AZIMUTH_COUNT - az_idx) <= 3
@@ -422,9 +465,18 @@ impl EscapeSolver {
                             if az_diff == 0 && f_kind == kind {
                                 retry_pen += 28.0;
                             } else if az_diff <= 1 {
-                                retry_pen += 7.0;
+                                retry_pen += 14.0;
+                            } else if az_diff <= 2 {
+                                retry_pen += 9.0;
                             }
                         }
+                        // After a failed escape attempt, reward backing/sidestepping off the jammed
+                        // doorframe/corner instead of grinding adjacent forward angles.
+                        let retry_backout_bonus = if !self.failed_picks.is_empty() {
+                            away_align.max(0.0) * 4.0
+                        } else {
+                            0.0
+                        };
                         let ground_retry_bonus = if !self.failed_picks.is_empty()
                             && matches!(kind, EscapeManeuverKind::BackstepSlide | EscapeManeuverKind::RollDodge)
                             && self.failed_picks.iter().any(|&(_, k)| {
@@ -450,6 +502,7 @@ impl EscapeSolver {
                             + min_clr.min(1.8) * 2.4
                             + away_align * 0.65
                             + kind_bias
+                            + retry_backout_bonus
                             + ground_retry_bonus
                             - sideways_bj_pen
                             - retry_pen;
@@ -463,7 +516,9 @@ impl EscapeSolver {
                             chosen: false,
                         });
 
-                        if best.as_ref().is_none_or(|(_, b)| score > b.score) {
+                        let executable_action = !(matches!(action, TasAction::VoidSling { .. })
+                            && state.mode != crate::state::MoveMode::OperatorSling);
+                        if executable_action && best.as_ref().is_none_or(|(_, b)| score > b.score) {
                             best = Some((
                                 cand_idx,
                                 EscapeSolution {
@@ -499,6 +554,7 @@ impl EscapeSolver {
                             chosen: false,
                         });
                     }
+                }
                 }
             }
         }
@@ -823,6 +879,9 @@ impl EscapeSolver {
             }
 
             EscapeManeuverKind::RollDodge => {
+                if !state.grounded && !state.air_roll_ok {
+                    return Err(("air_roll_spent", vec![state.pos], None));
+                }
                 let p0 = state.pos;
                 let mut pts = Vec::with_capacity(4);
                 pts.push(p0);
@@ -875,8 +934,11 @@ impl EscapeSolver {
             }
 
             EscapeManeuverKind::LowBulletJump | EscapeManeuverKind::HighBulletJump => {
-                // Warframe ignores ground BulletJump mid-air; only allow VoidSling when airborne.
-                if !state.grounded && !use_sling {
+                // Warframe ignores ground BulletJump mid-air: allow airborne DoubleJump on the
+                // LowBulletJump slot (when air_jumps > 0) or VoidSling when Operator is enabled.
+                let is_air_dj =
+                    !state.grounded && !use_sling && kind == EscapeManeuverKind::LowBulletJump;
+                if !state.grounded && !use_sling && !(is_air_dj && state.air_jumps > 0) {
                     return Err(("airborne_no_bj", vec![state.pos], None));
                 }
                 let pitch_deg = if kind == EscapeManeuverKind::LowBulletJump {
@@ -939,10 +1001,20 @@ impl EscapeSolver {
                     }
                 } else {
                     let s_scale = physics.speed_scale;
-                    let mut vel = physics.model.bj_launch(dir, pitch);
-                    vel[0] *= s_scale;
-                    vel[2] *= s_scale;
-                    vel[1] *= s_scale.min(1.5);
+                    let mut vel = if is_air_dj {
+                        let horiz_spd = (physics.model.sprint_speed * s_scale).max(8.0);
+                        [
+                            dir[0] * horiz_spd,
+                            physics.model.double_jump_vv * s_scale.min(1.5),
+                            dir[1] * horiz_spd,
+                        ]
+                    } else {
+                        let mut v = physics.model.bj_launch(dir, pitch);
+                        v[0] *= s_scale;
+                        v[2] *= s_scale;
+                        v[1] *= s_scale.min(1.5);
+                        v
+                    };
                     let sub_dt = 0.07f32;
                     let steps = if kind == EscapeManeuverKind::LowBulletJump {
                         8usize
@@ -1041,6 +1113,8 @@ impl EscapeSolver {
                         pitch,
                         charge_s: 0.08,
                     }
+                } else if is_air_dj {
+                    TasAction::DoubleJump { dir }
                 } else {
                     TasAction::BulletJump { yaw, pitch }
                 };
@@ -1329,6 +1403,8 @@ mod tests {
             pits: &[],
         };
         let mut solver = EscapeSolver::new();
+        assert!(!solver.allow_operator, "EscapeSolver must disable Operator by default");
+        solver.allow_operator = true;
         let mut state = AgentState::new_grounded([0.0, 0.0, 0.0]);
         state.sling_energy = 100.0;
         let sol = solver
@@ -1561,6 +1637,38 @@ mod tests {
             "retry must rotate away from failed ({}, {:?}), got same",
             first.azimuth_idx,
             first.maneuver
+        );
+    }
+
+    #[test]
+    fn airborne_escape_uses_double_jump_or_air_roll_instead_of_sprint() {
+        let mut b = wf_spatial::landscape::LandscapeGeometryBuilder::new();
+        b.add_static_box([-16.0, -0.5, -16.0], [16.0, 0.0, 16.0]);
+        let geom = b.build();
+        let world = TasWorldRef {
+            geom: Some(&geom),
+            dynamics: &[],
+            pits: &[],
+        };
+        let mut st = AgentState::new_grounded([0.0, 1.5, 0.0]);
+        st.grounded = false;
+        st.air_jumps = 1;
+        st.air_roll_ok = true;
+        let mut solver = EscapeSolver::new();
+        let sol = solver
+            .solve(
+                &st,
+                [1.0, 0.0, 0.0],
+                [12.0, 3.0, 0.0],
+                MovementProfile::UniversalParkour,
+                &TasPhysics::default(),
+                &world,
+            )
+            .expect("airborne escape solution");
+        assert!(
+            matches!(sol.action, TasAction::AirRoll { .. } | TasAction::DoubleJump { .. }),
+            "airborne escape must pick AirRoll or DoubleJump instead of airborne Sprint, got {:?}",
+            sol.action
         );
     }
 }

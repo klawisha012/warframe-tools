@@ -32,10 +32,10 @@ pub fn generate(ctx: &PlanContext<'_>, out: &mut Vec<TasAction>) {
         out.push(TasAction::AbilityCast(2));
     }
 
-    // Precision approach when nearing a downed CaptureTarget / console (`<= 7.5 m`).
+    // Precision approach when nearing a downed CaptureTarget / console (`<= 10.5 m`).
     // Never fire high-speed impulses (BulletJump, GroundRoll, Slide) right next to `[X]` — they overshoot
     // when InteractGate releases movement keys and cause multi-second ping-pong loops.
-    let close_interact = ctx.dist_interact.is_some_and(|d| d <= 7.5) && ctx.interact_same_floor;
+    let close_interact = ctx.dist_interact.is_some_and(|d| d <= 10.5) && ctx.interact_same_floor;
     if (ctx.approach_interact || close_interact) && ctx.interact_same_floor {
         let mut ap_dir = ctx.dir_xz;
         let mut ap_yaw = ctx.yaw;
@@ -53,12 +53,25 @@ pub fn generate(ctx: &PlanContext<'_>, out: &mut Vec<TasAction>) {
                     ap_dir = norm2([stop[0] - st.pos[0], stop[2] - st.pos[2]]);
                     ap_yaw = ap_dir[0].atan2(ap_dir[1]);
                     // Downed CaptureTarget torso sits ~0.6-0.8 m above floor; only hop an actual
-                    // railing/curb when still > 1.8 m away so we never leap over the target itself.
-                    railing_between = ctx.dist_interact.is_some_and(|d| d > 1.8)
+                    // railing/curb/PopUpBarrier when slowed down (< 6 m/s) and > 1.8 m away so
+                    // arriving hot at 18+ m/s never launches a DoubleJump 12 m over the target's head.
+                    let popup_between = ctx.world.dynamics.iter().any(|d| {
+                        d.kind == wf_spatial::physx::DynamicObstacleKind::PopUpBarrier
+                            && crate::air_field::seg_aabb_hit(
+                                knee,
+                                stop_knee,
+                                [d.lo[0] - 0.25, d.lo[1] - 0.20, d.lo[2] - 0.25],
+                                [d.hi[0] + 0.25, d.hi[1] + 0.20, d.hi[2] + 0.25],
+                            )
+                            .is_some()
+                    });
+                    railing_between = st.speed_xz() < 6.0
+                        && ctx.dist_interact.is_some_and(|d| d > 1.8)
                         && (ctx
                             .world
                             .geom
                             .is_some_and(|g| g.raycast(knee, stop_knee).is_some())
+                            || popup_between
                             || dy_stop > 0.95);
                 }
             }
@@ -73,7 +86,7 @@ pub fn generate(ctx: &PlanContext<'_>, out: &mut Vec<TasAction>) {
         // Arriving hot (`> 5.5 m/s`) within braking distance of `[X]`: offer active counter-steer
         // braking so momentum bleeds off before entering InteractGate instead of coasting 10 m past.
         let spd_xz = st.speed_xz();
-        if spd_xz > 5.5 && ctx.dist_interact.is_some_and(|d| d <= 6.5) {
+        if spd_xz > 5.5 && ctx.dist_interact.is_some_and(|d| d <= 10.0) {
             let brake_dir = [-st.vel[0] / spd_xz, -st.vel[2] / spd_xz];
             out.push(TasAction::Sprint { dir: brake_dir });
         }
@@ -93,23 +106,31 @@ pub fn generate(ctx: &PlanContext<'_>, out: &mut Vec<TasAction>) {
     let need_high_arc = ctx.desc[1] > 0.24
         || ((ctx.lg[1] - st.pos[1]) > 1.8 && d3(st.pos, ctx.lg) <= 14.0)
         || (ctx.air_field.is_jump_segment(st.pos) && (ctx.lg[1] - st.pos[1]) > 1.0);
-    // Measure overhead ceiling clearance up to 6.5 m (at feet and 1.0 m forward) so we never
-    // launch a steep 75–85 deg BulletJump straight into a 2.6 m balcony overhang.
-    let ceil_h = if !ctx.is_root {
-        6.5f32
-    } else {
-        ctx.world.geom.map_or(6.5, |g| {
-            let probe = |x: f32, z: f32| {
-                let y0 = st.pos[1] + 0.5;
-                let y1 = st.pos[1] + 6.5;
-                g.raycast([x, y0, z], [x, y1, z])
-                    .map_or(6.5, |t| 0.5 + 6.0 * t)
-            };
-            probe(st.pos[0], st.pos[2])
-                .min(probe(st.pos[0] + ctx.dir_xz[0] * 1.0, st.pos[2] + ctx.dir_xz[1] * 1.0))
-        })
-    };
-    let has_climb_headroom = !ctx.is_root || (ctx.local_clr >= 0.22 && ceil_h >= 2.8);
+    // Measure overhead ceiling clearance up to 6.5 m across ALL MPC depths so
+    // `Sprint(D0) -> BulletJump(D1)` cannot cheat past low balcony overhangs and procrastinate.
+    let ceil_h = ctx.world.geom.map_or(6.5, |g| {
+        let probe = |x: f32, z: f32| {
+            let y0 = st.pos[1] + 0.5;
+            let y1 = st.pos[1] + 6.5;
+            g.raycast([x, y0, z], [x, y1, z])
+                .map_or(6.5, |t| 0.5 + 6.0 * t)
+        };
+        let c0 = probe(st.pos[0], st.pos[2]);
+        if ctx.is_root {
+            let c1 = probe(st.pos[0] + ctx.dir_xz[0] * 1.1, st.pos[2] + ctx.dir_xz[1] * 1.1);
+            if need_high_arc {
+                // Steep climb BulletJumps travel 2-3 m horizontally while rising; also probe 2.4 m
+                // ahead so we never launch straight into an overhanging balcony lip and fall back.
+                let c2 = probe(st.pos[0] + ctx.dir_xz[0] * 2.4, st.pos[2] + ctx.dir_xz[1] * 2.4);
+                c0.min(c1).min(c2)
+            } else {
+                c0.min(c1)
+            }
+        } else {
+            c0
+        }
+    });
+    let has_climb_headroom = ctx.local_clr >= 0.22 && ceil_h >= 2.8;
     let max_climb_pitch = if ceil_h >= 6.4 {
         1.48f32
     } else {
@@ -118,21 +139,20 @@ pub fn generate(ctx: &PlanContext<'_>, out: &mut Vec<TasAction>) {
         ((vy_max - 5.2) / 9.0).clamp(0.0, 1.0).asin().clamp(0.24, 1.48)
     };
     let g_spd = st.speed_xz();
-    let g_align = if g_spd > 1.0 {
-        (st.vel[0] * ctx.dir_xz[0] + st.vel[2] * ctx.dir_xz[1]) / g_spd
-    } else {
-        1.0
-    };
 
-    // Detect waist-high railings / PopUpBarriers that legitimately need a vault BulletJump.
+    // Detect ankle/waist-high Void curbs, railings, or PopUpBarriers that need a vault BulletJump.
     let (low_railing, near_dynamic) = if ctx.is_root {
+        let ankle = [st.pos[0], st.pos[1] + 0.28, st.pos[2]];
         let knee = [st.pos[0], st.pos[1] + 0.45, st.pos[2]];
         let chest = [st.pos[0], st.pos[1] + 1.35, st.pos[2]];
         let lr = st.speed_3d() < 4.5
             && ctx.world.geom.is_some_and(|g| {
                 let k_end = [knee[0] + ctx.dir_xz[0] * 1.6, knee[1], knee[2] + ctx.dir_xz[1] * 1.6];
+                let a_end = [ankle[0] + ctx.dir_xz[0] * 1.4, ankle[1], ankle[2] + ctx.dir_xz[1] * 1.4];
                 let c_end = [chest[0] + ctx.dir_xz[0] * 2.2, chest[1], chest[2] + ctx.dir_xz[1] * 2.2];
-                g.raycast(knee, k_end).is_some() && g.raycast(chest, c_end).is_none()
+                let low_hit = g.raycast(knee, k_end).is_some()
+                    || (st.speed_3d() < 1.5 && g.raycast(ankle, a_end).is_some());
+                low_hit && g.raycast(chest, c_end).is_none()
             });
         let nd = ctx.world.dynamics.iter().any(|d| {
             if d.kind != wf_spatial::physx::DynamicObstacleKind::PopUpBarrier {
@@ -148,21 +168,29 @@ pub fn generate(ctx: &PlanContext<'_>, out: &mut Vec<TasAction>) {
         (false, false)
     };
 
-    // Allow immediate BulletJump chaining on touchdown (no artificial 50 ms dead Sprint tick
-    // on every landing) while keeping clearance, doorway, and overshoot stability gates active.
+    // Allow immediate BulletJump chaining on touchdown (including sharp 90-180 deg direction
+    // changes: real Warframe BulletJump completely overwrites horizontal momentum!).
     let confirmed_ground = !ctx.is_root || st.grounded;
-    let sharp_turn = g_spd > 11.0 && g_align < 0.35;
-    // Suppress flat ballistic BulletJump (`~14-20 m` straight carry) ONLY when flying 14 m straight
-    // ahead would actually overshoot a turn (`cost_to_go(14 m) > cost_to_go(7 m) + 0.05`). Applied
-    // across all MPC depths so `Sprint(D0) -> BulletJump(D1)` cannot cheat past `GroundRoll`/`Slide`.
+    // Suppress flat ballistic BulletJump ONLY when flying 11 m straight along the corridor slope
+    // genuinely overshoots a sharp corner (`+0.22 s` cost regression); gentle hallway bends stay
+    // BJ-steerable mid-air via AirRoll/DoubleJump.
+    let bj_slope = ctx.desc[1].clamp(-0.18, 0.24);
     let ballistic_overshoot = !need_high_arc
         && !low_railing
         && !near_dynamic
-        && d3(st.pos, ctx.lg) >= 14.0
+        && d3(st.pos, ctx.lg) >= 12.0
         && {
-            let p_mid = [st.pos[0] + ctx.dir_xz[0] * 7.0, st.pos[1], st.pos[2] + ctx.dir_xz[1] * 7.0];
-            let p_far = [st.pos[0] + ctx.dir_xz[0] * 14.0, st.pos[1], st.pos[2] + ctx.dir_xz[1] * 14.0];
-            ctx.air_field.cost_to_go(p_far) > ctx.air_field.cost_to_go(p_mid) + 0.05
+            let p_mid = [
+                st.pos[0] + ctx.dir_xz[0] * 6.0,
+                st.pos[1] + bj_slope * 6.0,
+                st.pos[2] + ctx.dir_xz[1] * 6.0,
+            ];
+            let p_far = [
+                st.pos[0] + ctx.dir_xz[0] * 11.0,
+                st.pos[1] + bj_slope * 11.0,
+                st.pos[2] + ctx.dir_xz[1] * 11.0,
+            ];
+            ctx.air_field.cost_to_go(p_far) > ctx.air_field.cost_to_go(p_mid) + 0.22
         };
     // When stepping back out from under a nearby raised/lowered balcony (`<= 18 m`), never fire
     // a 30 m flat BulletJump 180 deg backwards down the hallway; step/roll cleanly out instead.
@@ -171,7 +199,9 @@ pub fn generate(ctx: &PlanContext<'_>, out: &mut Vec<TasAction>) {
         && d3(st.pos, ctx.lg) <= 18.0
         && (ctx.lg[1] - st.pos[1]).abs() > 2.5
         && (ctx.dir_xz[0] * ctx.goal_dir_xz[0] + ctx.dir_xz[1] * ctx.goal_dir_xz[1]) < -0.50;
-    let door_ahead_bj = ctx.is_root && !need_high_arc && {
+    // Evaluate `door_ahead_bj` across all MPC depths so `Sprint(D0) -> BulletJump(D1)` cannot
+    // procrastinate in front of a closing/opening DoorLeaf.
+    let door_ahead_bj = !need_high_arc && {
         let ray_a = [st.pos[0], st.pos[1] + 0.90, st.pos[2]];
         let ray_b = [st.pos[0] + ctx.dir_xz[0] * 2.8, st.pos[1] + 0.90, st.pos[2] + ctx.dir_xz[1] * 2.8];
         ctx.world.dynamics.iter().any(|d| {
@@ -185,30 +215,58 @@ pub fn generate(ctx: &PlanContext<'_>, out: &mut Vec<TasAction>) {
             crate::air_field::seg_aabb_hit(ray_a, ray_b, lo, hi).is_some()
         })
     };
-    // Enforce `bj_forward_clear` across ALL MPC depths (same as `ballistic_overshoot`) so
-    // `Sprint(D0) -> BulletJump(D1)` cannot cheat past `GroundRoll(D0)`/`Slide(D0)` and procrastinate
-    // in slow `Sprint` when a wall or corner sits < `bj_min_clear` ahead.
+    // Enforce `bj_forward_clear` across ALL MPC depths along the actual corridor slope OR the
+    // 12.5 m capsule-verified LOS chord (`far_desc`), so a single grid-hugging ray grazing a
+    // doorway jamb never kills all 6 BulletJump candidates (including clear `far_yaw` & ±14 deg fan).
+    let far_desc_opt = (ctx.is_root && !need_high_arc)
+        .then(|| ctx.air_field.descent_dir_los_range(st.pos, ctx.world.geom, 12.5));
     let bj_forward_clear = if need_high_arc || low_railing || near_dynamic {
         true
     } else {
-        let fwd3 = [ctx.dir_xz[0], 0.08, ctx.dir_xz[1]];
-        TasPhysics::bj_clear_dist(st.pos, fwd3, (ctx.cfg.bj_min_clear + 1.5).max(8.0), ctx.r_eff, ctx.world)
-            >= ctx.cfg.bj_min_clear
+        let sweep_y = if bj_slope.abs() > 0.06 { bj_slope } else { 0.08 };
+        let fwd3 = [ctx.dir_xz[0], sweep_y, ctx.dir_xz[1]];
+        let max_d = (ctx.cfg.bj_min_clear + 1.5).max(8.0);
+        let dir_clear = TasPhysics::bj_clear_dist(st.pos, fwd3, max_d, ctx.r_eff, ctx.world)
+            >= ctx.cfg.bj_min_clear;
+        dir_clear
+            || far_desc_opt.is_some_and(|fd| {
+                let fxz = norm2([fd[0], fd[2]]);
+                let f_slope = fd[1].clamp(-0.18, 0.24);
+                let fy = if f_slope.abs() > 0.06 { f_slope } else { 0.08 };
+                TasPhysics::bj_clear_dist(st.pos, [fxz[0], fy, fxz[1]], max_d, ctx.r_eff, ctx.world)
+                    >= ctx.cfg.bj_min_clear
+            })
+            || (ctx.is_root
+                && ctx.local_clr >= 0.42
+                && [-0.24f32, 0.24].iter().any(|&dy| {
+                    let y2 = ctx.yaw + dy;
+                    TasPhysics::bj_clear_dist(
+                        st.pos,
+                        [y2.sin(), sweep_y, y2.cos()],
+                        max_d,
+                        ctx.r_eff,
+                        ctx.world,
+                    ) >= ctx.cfg.bj_min_clear
+                }))
     };
     // Suppress flat ballistic BulletJump (`~20–25 m` carry) when approaching a same-floor `[X]`
-    // interact stop (`<= 22 m`) so we don't rocket 10 m past a downed CaptureTarget or console.
+    // interact stop (`<= 22 m`) OR actively fighting a nearby CaptureTarget (`near_combat`) so
+    // Warframe kills and interacts in ~1 s instead of rocketing 11 m past the target twice.
     let interact_bj_suppress = ctx.interact_same_floor
         && !need_high_arc
-        && ctx.dist_interact.is_some_and(|d| d <= 22.0);
+        && ctx.dist_interact.is_some_and(|d| d <= 14.5);
+    let combat_bj_suppress = ctx.near_combat && !need_high_arc;
     let allow_bj = confirmed_ground
+        && (!ctx.is_root || st.action_lock_s <= 0.14)
         && !door_ahead_bj
         && !under_balcony_backout
         && !ballistic_overshoot
         && !interact_bj_suppress
+        && !combat_bj_suppress
         && ((need_high_arc && has_climb_headroom)
             || low_railing
             || near_dynamic
-            || (ctx.local_clr >= ctx.cfg.bj_min_clr && !sharp_turn && bj_forward_clear));
+            || (ctx.local_clr >= ctx.cfg.bj_min_clr && bj_forward_clear));
 
     if allow_bj {
         if need_high_arc && has_climb_headroom {
@@ -244,29 +302,51 @@ pub fn generate(ctx: &PlanContext<'_>, out: &mut Vec<TasAction>) {
                 pitch: (opt_pitch + 0.15).min(max_climb_pitch),
             });
         } else {
-            let base_p = ctx.pitch.clamp(0.0, 0.04);
+            // Keep flat/ramp corridor BulletJumps low (`0.0..0.14 rad`) so flat rooms stay below
+            // 2.4 m doorway lintels while gentle uphill ramps/stairs ride cleanly over steps.
+            let base_p = ctx.pitch.clamp(0.0, 0.14);
             out.push(TasAction::BulletJump {
                 yaw: ctx.yaw,
                 pitch: base_p,
             });
             out.push(TasAction::BulletJump {
                 yaw: ctx.yaw,
-                pitch: (base_p + 0.03).min(0.06),
+                pitch: (base_p + 0.02).min(0.16),
             });
         }
         if ctx.is_root {
             out.push(TasAction::BulletJump { yaw: ctx.yaw, pitch: 0.0 });
+            if let Some(far_desc) = far_desc_opt {
+                // Aim down long straight rooms/doorways using a 12.5 m capsule-verified LOS chord
+                // instead of hugging 6 m A* grid kinks.
+                let far_xz = norm2([far_desc[0], far_desc[2]]);
+                if (ctx.dir_xz[0] * far_xz[0] + ctx.dir_xz[1] * far_xz[1]) < 0.997 {
+                    let far_yaw = far_xz[0].atan2(far_xz[1]);
+                    out.push(TasAction::BulletJump { yaw: far_yaw, pitch: 0.0 });
+                }
+            }
+            if !need_high_arc && ctx.local_clr >= 0.42 {
+                // Slight ±14 deg flat BJ fan steers cleanly around mid-corridor pillars & door jambs.
+                out.push(TasAction::BulletJump { yaw: ctx.yaw + 0.24, pitch: 0.0 });
+                out.push(TasAction::BulletJump { yaw: ctx.yaw - 0.24, pitch: 0.0 });
+            }
             if !need_high_arc && (ctx.lg[1] - st.pos[1]).abs() <= 2.2 {
                 let goal_yaw = ctx.goal_dir_xz[0].atan2(ctx.goal_dir_xz[1]);
                 if (ctx.dir_xz[0] * ctx.goal_dir_xz[0] + ctx.dir_xz[1] * ctx.goal_dir_xz[1]) < 0.985 {
                     out.push(TasAction::BulletJump { yaw: goal_yaw, pitch: 0.02 });
                 }
             }
-            if (need_high_arc && has_climb_headroom) || low_railing || near_dynamic {
+            if (need_high_arc && has_climb_headroom) || near_dynamic {
                 out.push(TasAction::BulletJump { yaw: ctx.yaw, pitch: 0.48 });
             }
+            if near_dynamic {
+                out.push(TasAction::BulletJump { yaw: ctx.yaw, pitch: 0.68 });
+            }
             if low_railing || near_dynamic {
-                out.push(TasAction::BulletJump { yaw: ctx.yaw, pitch: 0.72 });
+                // Low curbs/railings & PopUpBarriers (`~1.0-1.1 m`) in standard 2.8 m corridors
+                // vault cleanly at 0.24..0.38 rad (+2.5..3.5 m apex) without slamming ceilings.
+                out.push(TasAction::BulletJump { yaw: ctx.yaw, pitch: 0.24 });
+                out.push(TasAction::BulletJump { yaw: ctx.yaw, pitch: 0.38 });
             }
             if need_high_arc && has_climb_headroom {
                 out.push(TasAction::BulletJump { yaw: ctx.yaw, pitch: 0.78 });
@@ -282,15 +362,51 @@ pub fn generate(ctx: &PlanContext<'_>, out: &mut Vec<TasAction>) {
         }
     }
 
+    let near_interact_brake = ctx.interact_same_floor && ctx.dist_interact.is_some_and(|d| d <= 8.5);
     if ctx.is_root {
-        if !ctx.skip_roll_for_op && (g_spd < 1.0 || g_align >= 0.45) {
+        // Gate GroundRoll on `local_clr >= 0.48` so short rooms & sharp corners roll at 14-22 m/s
+        // without rolling directly into a 0.38 m doorframe jamb and pinning against the wall.
+        let allow_combat_close_roll = ctx.near_combat
+            && ctx.cfg.combat_stop.is_some_and(|c| d3(st.pos, c) > 11.0);
+        if (!ctx.skip_roll_for_op || (!allow_bj && !ctx.can_enter_op_now))
+            && !(ctx.can_enter_op_now && allow_bj)
+            && !near_interact_brake
+            && (!ctx.near_combat || allow_combat_close_roll)
+            && ctx.local_clr >= 0.48
+        {
             out.push(TasAction::GroundRoll { dir: ctx.dir_xz });
+            if ctx.local_clr < 0.75 {
+                // When brushing a doorframe or pillar, offer ±20 deg GroundRoll sidesteps so
+                // MPC rolls around the jamb at 18 m/s instead of hitting `wall_clip` and walking.
+                for &dy in &[-0.35f32, 0.35] {
+                    let y2 = ctx.yaw + dy;
+                    out.push(TasAction::GroundRoll { dir: [y2.sin(), y2.cos()] });
+                }
+            }
         }
-        out.push(TasAction::Slide { dir: ctx.dir_xz });
-        out.push(TasAction::Sprint { dir: ctx.dir_xz });
-        for &dy in &[-0.75f32, 0.75, -1.45, 1.45, std::f32::consts::PI] {
-            let y2 = ctx.yaw + dy;
-            out.push(TasAction::Sprint { dir: [y2.sin(), y2.cos()] });
+        // Only offer Slide once moving (`>= 2.8 m/s`) so pressing Ctrl boosts slow walk/sprint
+        // into 11-16 m/s Slide without triggering crouch-walk from a standstill.
+        if !near_interact_brake && !ctx.near_combat && g_spd >= 2.8 {
+            out.push(TasAction::Slide { dir: ctx.dir_xz });
+        }
+        // When fighting an alive CaptureTarget at point-blank (`< 3.2 m`) with ranged weapons
+        // (e.g. AoE Kuva Ogris), backstep gently instead of walking to 0.7 m self-stagger/parallax.
+        let point_blank_combat = ctx.near_combat
+            && ctx.cfg.interact_stop.is_none()
+            && ctx.cfg.combat_stop.is_some_and(|c| d3(st.pos, c) < 3.2);
+        if point_blank_combat {
+            let back = [-ctx.dir_xz[0], -ctx.dir_xz[1]];
+            out.push(TasAction::Sprint { dir: back });
+            for &dy in &[-0.85f32, 0.85] {
+                let y2 = ctx.yaw + std::f32::consts::PI + dy;
+                out.push(TasAction::Sprint { dir: [y2.sin(), y2.cos()] });
+            }
+        } else {
+            out.push(TasAction::Sprint { dir: ctx.dir_xz });
+            for &dy in &[-0.75f32, 0.75, -1.45, 1.45, std::f32::consts::PI] {
+                let y2 = ctx.yaw + dy;
+                out.push(TasAction::Sprint { dir: [y2.sin(), y2.cos()] });
+            }
         }
     } else {
         if !ctx.skip_roll_for_op {

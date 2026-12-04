@@ -389,7 +389,9 @@ impl MissionDirector {
             false
         };
 
-        if world.lotus_plan_changed_to_exterminate || has_exterminate_zone || fallback_exterminate {
+        if world.lotus_plan_changed_to_exterminate
+            || ((has_exterminate_zone || fallback_exterminate) && !world.extraction_unlocked)
+        {
             if self.saw_capture_target && !self.exterminate_latched {
                 self.switched_from_capture = true;
                 mid_mission_shift = true;
@@ -759,7 +761,7 @@ impl MissionDirector {
 
         // 4. Exterminate (or Lotus mid-mission Exterminate conversion / Bounty kill stage).
         let kill_phase_active =
-            has_exterminate_zone || (self.exterminate_latched && !self.extraction_latched);
+            (has_exterminate_zone || self.exterminate_latched) && !self.extraction_latched;
         if kill_phase_active {
             if let Some(enemy) = nearest(world, is_live_enemy) {
                 let mut atom = chase_atom(

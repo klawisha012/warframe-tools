@@ -329,4 +329,221 @@ fn inspect_r1_r3_wfs3() {
     }
 }
 
+#[test]
+#[ignore]
+fn inspect_recent_traps() {
+    let cfg = Local3DConfig::default();
+    if let Some((_, _, geom)) = load_wfs3("tas_1796358116407") {
+        let goal = [-9.5, -3.2, -125.2];
+        for &(label, start) in &[
+            ("m4_bot", [12.2, -10.1, -117.7]),
+            ("m4_ledge", [10.7, -2.9, -120.3]),
+            ("m4_entry", [12.5, 0.3, -126.9]),
+        ] {
+            let p = plan_local_3d(&geom, start, goal, &[], &[], &cfg);
+            println!("[tas_1796358116407 {label}] {:?}", p.as_ref().map(|x| (x.reached_goal, x.partial, x.expanded_nodes, x.compute_us, x.pts.len(), x.pts.last())));
+        }
+    }
+    if let Some((_, _, geom)) = load_wfs3("tas_1796357096831") {
+        let goal = [-21.4, -2.2, 36.45];
+        for &(label, start) in &[
+            ("m1_balcony", [-11.0, 7.05, 25.55]),
+            ("m1_edge", [-9.7, 7.5, 23.8]),
+        ] {
+            let p = plan_local_3d(&geom, start, goal, &[], &[], &cfg);
+            println!("[tas_1796357096831 {label}] {:?}", p.as_ref().map(|x| (x.reached_goal, x.partial, x.expanded_nodes, x.compute_us, x.pts.len(), x.pts.last())));
+        }
+    }
+}
+
+#[test]
+#[ignore]
+fn pure_warframe_r45_ukko_suite() {
+    use wf_spatial::level_render::{analyze_path_clearance, ClearanceClass};
+    let ids = [
+        "tas_1796395823919",
+        "tas_1796395675037",
+        "tas_1796394195114",
+        "tas_1796394052486",
+        "tas_1796393923730",
+    ];
+    let cfg = Local3DConfig::default();
+
+    for id in ids {
+        let Some((_, loaded, geom)) = load_wfs3(id) else {
+            println!("[{id}] missing");
+            continue;
+        };
+
+        // 1. Compare recorded routes vs fresh Round 45 smoothed routes on the exact same (start, goal).
+        let mut old_clips = 0usize;
+        let mut old_tight = 0usize;
+        let mut old_pts = 0usize;
+        let mut old_len = 0.0f32;
+        let mut new_clips = 0usize;
+        let mut new_tight = 0usize;
+        let mut new_pts = 0usize;
+        let mut new_len = 0.0f32;
+        let mut new_wall_clips = 0usize;
+        let mut new_us = Vec::new();
+        let mut compared = 0usize;
+
+        for r in &loaded.routes {
+            if r.pts.len() < 2 {
+                continue;
+            }
+            let start = r.pts[0];
+            let goal = *r.pts.last().unwrap();
+            if d3(start, goal) < 8.0 {
+                continue;
+            }
+            let Some(fresh) = plan_local_3d(&geom, start, goal, &[], &[], &cfg) else {
+                continue;
+            };
+            compared += 1;
+            let oc = analyze_path_clearance(&r.pts, Some(&geom), &[]);
+            old_clips += oc.iter().filter(|&&c| c == ClearanceClass::Clip).count();
+            old_tight += oc.iter().filter(|&&c| c == ClearanceClass::Tight).count();
+            old_pts += r.pts.len();
+            old_len += r.pts.windows(2).map(|w| d3(w[0], w[1])).sum::<f32>();
+
+            let nc = analyze_path_clearance(&fresh.pts, Some(&geom), &[]);
+            new_clips += nc.iter().filter(|&&c| c == ClearanceClass::Clip).count();
+            new_tight += nc.iter().filter(|&&c| c == ClearanceClass::Tight).count();
+            new_pts += fresh.pts.len();
+            new_len += fresh.pts.windows(2).map(|w| d3(w[0], w[1])).sum::<f32>();
+            let wclips = audit_corridor_clips(&geom, &fresh.pts, &fresh.jumps);
+            if !wclips.is_empty() {
+                for &(ci, ct, ch) in &wclips {
+                    println!(
+                        "  [WALL_CLIP {id} v={}] seg {ci}/{}: a={:?} b={:?} jump={} t={ct:.2} hit={ch:?}",
+                        r.version,
+                        fresh.pts.len().saturating_sub(1),
+                        fresh.pts[ci],
+                        fresh.pts[ci + 1],
+                        fresh.jumps[ci],
+                    );
+                }
+            }
+            new_wall_clips += wclips.len();
+            new_us.push(fresh.compute_us);
+        }
+        new_us.sort_unstable();
+        let p50_us = new_us.get(new_us.len() / 2).copied().unwrap_or(0);
+        let p95_us = new_us.get((new_us.len() * 95) / 100).copied().unwrap_or(0);
+
+        println!(
+            "[{id}] ROUTES(n={compared}): OLD(pts={old_pts} len={old_len:.0}m clip={old_clips} tight={old_tight}) -> NEW(pts={new_pts} len={new_len:.0}m clip={new_clips} tight={new_tight} wall_clips={new_wall_clips} us p50={p50_us}/p95={p95_us})"
+        );
+
+        // 2. Closed-loop pure-Warframe (`allow_operator = false`) full-course simulation!
+        let mut hwp_seq: Vec<[f32; 3]> = Vec::new();
+        for f in &loaded.frames {
+            if let Some(ref wp) = f.hud_waypoint {
+                if hwp_seq.last().is_none_or(|&prev| d3(prev, wp.pos) > 4.0) {
+                    hwp_seq.push(wp.pos);
+                }
+            }
+        }
+        if hwp_seq.is_empty() || loaded.frames.is_empty() {
+            continue;
+        }
+        let world = TasWorldRef {
+            geom: Some(&geom),
+            dynamics: &[],
+            pits: &[],
+        };
+        let mut planner = TasPlanner::new(MovementProfile::UniversalParkour, TasPhysics::default());
+        planner.mpc_cfg.allow_operator = false;
+        let phys = TasPhysics::default();
+
+        let mut st = AgentState::new_grounded(loaded.frames[0].player);
+        let mut wp_idx = 0usize;
+        let mut dist = 0.0f32;
+        let mut wh = 0usize;
+        let mut bj = 0usize;
+        let mut air_roll = 0usize;
+        let mut dj = 0usize;
+        let mut lc = 0usize;
+        let mut gr = 0usize;
+        let mut slide = 0usize;
+        let mut sprint_g = 0usize;
+        let mut sprint_a = 0usize;
+        let mut ticks = 0usize;
+        let mut airborne_s = 0.0f32;
+        let mut since_bj_s = 10.0f32;
+        let mut grd_dwell_ticks = 0usize;
+        let mut grd_dwells = Vec::new();
+        let mut slow_ticks = 0usize;
+        let dt = 0.05f32;
+        let max_ticks = (120.0 / dt) as usize;
+
+        while ticks < max_ticks && wp_idx < hwp_seq.len() {
+            let goal = hwp_seq[wp_idx];
+            let reach_r = if wp_idx + 1 == hwp_seq.len() { 3.5 } else { 5.5 };
+            if d3(st.pos, goal) <= reach_r {
+                wp_idx += 1;
+                continue;
+            }
+            let mut plan_st = st;
+            if !st.grounded && airborne_s < 0.18 && since_bj_s < 0.50 {
+                plan_st.air_roll_ok = false;
+            }
+            let plan = planner.plan_step_dt(&plan_st, goal, dt, &world);
+            match plan.action {
+                TasAction::BulletJump { .. } => {
+                    bj += 1;
+                    since_bj_s = 0.0;
+                    if grd_dwell_ticks > 0 {
+                        grd_dwells.push(grd_dwell_ticks as f32 * dt * 1000.0);
+                        grd_dwell_ticks = 0;
+                    }
+                }
+                TasAction::AirRoll { .. } | TasAction::GlideRoll { .. } => air_roll += 1,
+                TasAction::DoubleJump { .. } | TasAction::BrakeDoubleJump => dj += 1,
+                TasAction::LandingCancel { .. } => lc += 1,
+                TasAction::GroundRoll { .. } => gr += 1,
+                TasAction::Slide { .. } => slide += 1,
+                TasAction::Sprint { .. } => {
+                    if st.grounded { sprint_g += 1; } else { sprint_a += 1; }
+                }
+                _ => {}
+            }
+            let prev = st.pos;
+            let mut res = phys.step_action(&st, plan.action, dt, 0.36, planner.profile, &world, false);
+            if res.hit_wall {
+                wh += 1;
+            }
+            if res.state.grounded {
+                res.state.grounded_ticks = st.grounded_ticks.saturating_add(1);
+                res.state.air_jumps = 1;
+                res.state.air_roll_ok = true;
+                airborne_s = 0.0;
+                grd_dwell_ticks += 1;
+            } else {
+                res.state.grounded_ticks = 0;
+                airborne_s += dt;
+            }
+            since_bj_s += dt;
+            let step_d = d3(prev, res.state.pos);
+            if step_d / dt < 9.0 {
+                slow_ticks += 1;
+            }
+            dist += step_d;
+            st = res.state;
+            ticks += 1;
+        }
+        grd_dwells.sort_by(|a, b| a.total_cmp(b));
+        let p50_dwell = grd_dwells.get(grd_dwells.len() / 2).copied().unwrap_or(0.0);
+        let elapsed = ticks as f32 * dt;
+        let avg_spd = if elapsed > 0.01 { dist / elapsed } else { 0.0 };
+        println!(
+            "[{id}] SIM(op=OFF): wp={wp_idx}/{} t={elapsed:5.1}s dist={dist:6.0}m spd={avg_spd:5.2}m/s slow={:.1}s wh={wh} dwell_p50={p50_dwell:.0}ms | BJ={bj} AR={air_roll} DJ={dj} LC={lc} GR={gr} SL={slide} SprG={sprint_g} SprA={sprint_a}",
+            hwp_seq.len(),
+            slow_ticks as f32 * dt,
+        );
+    }
+}
+
+
 

@@ -246,8 +246,9 @@ impl SCurveCameraArbiter {
             ay_next *= k;
         }
 
-        // Integrate velocity and project onto convex speed ball ||v|| <= v_max (1-Lipschitz, so
-        // ||v_next - prev_v|| / dt is guaranteed <= ||a_next|| <= a_max!).
+        // Integrate velocity and project onto convex speed ball ||v|| <= v_max, then enforce
+        // ||v_next - prev_v|| <= a_max * dt so lowering `v_max` between modes (e.g. Impulse -> Idle)
+        // decelerates smoothly within `<= 75 rad/s²` instead of snapping instantaneously.
         let mut next_vy = prev_vy + ax_next * dt;
         let mut next_vp = prev_vp + ay_next * dt;
         let v_norm = next_vy.hypot(next_vp);
@@ -255,6 +256,15 @@ impl SCurveCameraArbiter {
             let k = v_max / v_norm;
             next_vy *= k;
             next_vp *= k;
+        }
+        let dvx = next_vy - prev_vy;
+        let dvy = next_vp - prev_vp;
+        let dv_norm = dvx.hypot(dvy);
+        let max_dv = a_max * dt;
+        if dv_norm > max_dv && dv_norm > 1e-8 {
+            let k = max_dv / dv_norm;
+            next_vy = prev_vy + dvx * k;
+            next_vp = prev_vp + dvy * k;
         }
 
         let applied_ay = (next_vy - prev_vy) / dt;

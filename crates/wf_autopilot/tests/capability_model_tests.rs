@@ -973,6 +973,7 @@ fn underwater_sharkwing_and_universal_parkour_remain_available_when_all_toggles_
             volt: false,
             gauss: false,
             zephyr: false,
+            saryn: false,
         },
     };
     let mut model = CapabilityModel::new().with_policy(policy);

@@ -75,7 +75,7 @@ pub struct TasMpcConfig {
     pub soft_budget_us: u64,
 }
 
-fn default_bj_min_clear() -> f32 { 5.2 }
+fn default_bj_min_clear() -> f32 { 4.4 }
 fn default_bj_min_clr() -> f32 { 0.36 }
 fn default_commit_scale() -> f32 { 0.85 }
 fn default_allow_true() -> bool { true }
@@ -104,7 +104,7 @@ impl TasMpcConfig {
             allow_volt: true,
             allow_gauss: true,
             allow_nova: true,
-            bj_min_clear: 5.2,
+            bj_min_clear: 4.4,
             bj_min_clr: 0.36,
             commit_scale: 0.85,
             active_vehicle: VehicleKind::None,
@@ -169,10 +169,23 @@ fn mode_family(m: MoveMode) -> u8 {
 }
 
 #[inline]
-fn action_dt(act: TasAction, cfg: &TasMpcConfig) -> f32 {
+fn action_dt(act: TasAction, profile: MovementProfile, cfg: &TasMpcConfig) -> f32 {
+    let fast_parkour = cfg.interact_stop.is_none()
+        && !matches!(profile, MovementProfile::TitaniaFlight | MovementProfile::WukongCloud);
     match act {
         TasAction::TransferenceToggle => 0.22,
         TasAction::VoidSling { charge_s, .. } => (0.24 + charge_s.clamp(0.0, 0.35) * 0.50).clamp(0.24, 0.42),
+        // On open parkour corridors (no `[X]` interact brake and non-flight frame), match flat/ramp
+        // Warframe parkour step durations to real impulse/turn cadence so a 0.45 s `step_dt` never
+        // stretches `BulletJump -> AirRoll` to 25+ m and causes `Sprint(D0) -> BulletJump(D1)`
+        // horizon procrastination on standard 12-22 m Void rooms. Keep full `cfg.step_dt` on steep
+        // climbs (`pitch > 0.28`, full apex reach) and near `[X]` stops (full overshoot lookahead).
+        TasAction::BulletJump { pitch, .. } if fast_parkour && pitch <= 0.28 => cfg.step_dt.min(0.30),
+        TasAction::AirRoll { .. } | TasAction::GlideRoll { .. } if fast_parkour => cfg.step_dt.min(0.36),
+        TasAction::DoubleJump { .. } | TasAction::BrakeDoubleJump if fast_parkour => cfg.step_dt.min(0.32),
+        TasAction::GroundRoll { .. } => cfg.step_dt.min(0.34),
+        TasAction::Slide { .. } if fast_parkour => cfg.step_dt.min(0.32),
+        TasAction::Sprint { .. } if fast_parkour => cfg.step_dt.min(0.35),
         TasAction::AbilityCast(_) => 0.15,
         TasAction::WormholeCast { .. } => 0.25,
         _ => cfg.step_dt,
@@ -182,8 +195,10 @@ fn action_dt(act: TasAction, cfg: &TasMpcConfig) -> f32 {
 /// Clamps `act_dt` near `eval_goal` so high-`speed_scale` sprints/slides stop at extraction/interact
 /// goals instead of overshooting into a dead-end back wall on depth 0/1.
 #[inline]
+#[allow(clippy::too_many_arguments)]
 fn clamped_action_dt(
     act: TasAction,
+    profile: MovementProfile,
     pos: [f32; 3],
     eval_goal: [f32; 3],
     local_goal: [f32; 3],
@@ -191,7 +206,7 @@ fn clamped_action_dt(
     physics: &TasPhysics,
     cfg: &TasMpcConfig,
 ) -> f32 {
-    let mut act_dt = action_dt(act, cfg);
+    let mut act_dt = action_dt(act, profile, cfg);
     if matches!(act, TasAction::Sprint { .. } | TasAction::Slide { .. }) {
         let target = direct_interact_target.unwrap_or(eval_goal);
         let eff_spd = if direct_interact_target.is_some() {
@@ -221,6 +236,8 @@ fn terminal_buff_credit(
     profile: MovementProfile,
     mode: MoveMode,
     buff_remaining_s: f32,
+    sling_energy: f32,
+    has_interact_stop: bool,
     v_end: f32,
     ab: &AbilityBuildParams,
 ) -> f32 {
@@ -237,6 +254,12 @@ fn terminal_buff_credit(
     } else if profile == MovementProfile::TitaniaFlight && mode == MoveMode::Flight3D {
         let mult = (profile.air_speed_m_s() / 14.0).clamp(1.0, 2.5);
         v_end.min(4.0) * (1.0 - 1.0 / mult) * 0.45
+    } else if mode == MoveMode::OperatorSling && sling_energy >= 25.0 && !has_interact_stop {
+        // Credit remaining Operator Void Sling charges beyond the short MPC horizon (including
+        // when this room's doorway was absorbed into `v_end = 0.0`) so open corridors decisively
+        // enter 35+ m/s Operator Void Sling instead of looping slower 15 m/s BulletJump+AirRoll.
+        let slings_left = (sling_energy / 25.0).floor().min(3.0);
+        slings_left * 0.28
     } else {
         0.0
     }
@@ -486,6 +509,29 @@ pub struct TasMpcPlan {
     pub candidates: Vec<wf_spatial::telemetry::ManeuverCandidate>,
 }
 
+/// Closest-approach fraction `u in [0, 1]` along segment `a -> b` when the trajectory passes
+/// within `radius` of a fly-through waypoint `goal`.
+#[inline]
+fn segment_goal_hit_u(a: [f32; 3], b: [f32; 3], goal: [f32; 3], radius: f32) -> Option<f32> {
+    // Doorway portals span ~2.6 m vertically above floor level; use XZ projection + doorway
+    // height cylinder (`dy ∈ [-0.85, +2.60]`) so high-speed airborne BulletJump -> AirRoll and
+    // VoidSling flying 1.5-2.4 m above the doorway threshold absorb cleanly instead of losing to Sprint.
+    let dx = b[0] - a[0];
+    let dz = b[2] - a[2];
+    let len_xz2 = dx * dx + dz * dz;
+    let u = if len_xz2 > 1e-6 {
+        (((goal[0] - a[0]) * dx + (goal[2] - a[2]) * dz) / len_xz2).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    let cx = a[0] + dx * u;
+    let cy = a[1] + (b[1] - a[1]) * u;
+    let cz = a[2] + dz * u;
+    let err_xz = (cx - goal[0]).hypot(cz - goal[2]);
+    let dy = cy - goal[1];
+    (err_xz <= radius && (-0.85..=2.60).contains(&dy)).then_some(u)
+}
+
 #[derive(Clone)]
 struct BeamNode {
     state: AgentState,
@@ -493,9 +539,12 @@ struct BeamNode {
     t_elapsed: f32,
     clear_pen: f32,
     barrier_pen: f32,
+    sprint_pen: f32,
     energy_sum: f32,
     switch_pen: f32,
+    climb_credit: f32,
     wall_hits: u32,
+    reached_goal: bool,
     depth0_clearance: f32,
     horizon_min_clearance: f32,
     score: f32,
@@ -623,7 +672,7 @@ pub fn plan_mpc_with_reachability(
     }
     for &act in &cands {
         eval_branches += 1;
-        let act_dt = clamped_action_dt(act, root_state.pos, eval_goal, local_goal, direct_interact_target, physics, cfg);
+        let act_dt = clamped_action_dt(act, profile, root_state.pos, eval_goal, local_goal, direct_interact_target, physics, cfg);
         let (res, veh_pen) = step_mpc_branch(
             physics,
             &root_state,
@@ -647,7 +696,7 @@ pub fn plan_mpc_with_reachability(
         let switch_pen = if mode_family(res.state.mode) != mode_family(root_state.mode) { 1.0 } else { 0.0 };
         let interact_pen = interact_penalty(profile, res.state.mode, res.state.pos, cfg, &physics.abilities);
         let chasm_pen = if goal_has_floor {
-            chasm_penalty(&res.state, local_goal, world)
+            chasm_penalty(&res.state, local_goal, air_field.is_jump_segment(root_state.pos), world)
         } else {
             0.0
         };
@@ -656,13 +705,43 @@ pub fn plan_mpc_with_reachability(
         } else {
             0.0
         };
-        let hyst = if action_matches_prev(act, prev_action) { cfg.hysteresis_bonus } else { 0.0 };
+        let falling_fast = !root_state.grounded && root_state.vel[1] < -5.2;
+        let hyst = if falling_fast && matches!(act, TasAction::LandingCancel { .. }) {
+            // Never let `Sprint` win a tie-breaker over `LandingCancel` via hysteresis on a fast
+            // descent (eating Warframe's 1.5 s heavy-landing stagger after a 34 m/s AirRoll!).
+            cfg.hysteresis_bonus.max(0.06)
+        } else if falling_fast && matches!(act, TasAction::Sprint { .. }) {
+            0.0
+        } else if action_matches_prev(act, prev_action) {
+            if matches!(act, TasAction::BulletJump { .. }) {
+                cfg.hysteresis_bonus.max(0.045)
+            } else {
+                cfg.hysteresis_bonus
+            }
+        } else {
+            0.0
+        };
         let wall_hits = u32::from(res.hit_wall);
-        let v_end = cost_to_go(res.state.pos);
+        // Fly-through portal absorption: when passing cleanly within 1.65 m of a non-interact
+        // doorway waypoint (`<= 18 m` away, collision-free, `min_clearance >= 0.40 m`) AND the
+        // step's actual endpoint does NOT overshoot > 4.5 m past the portal into a dead-end far
+        // wall, credit exact crossing time `u * act_dt` with `v_end = 0`. Preventing >4.5 m
+        // overshoot absorption stops 35 m/s AirRoll & 22 m VoidSling from rocketing 15-25 m past
+        // 90-deg doorway turns (`tas_1796394195114` 8.8s, 44.8s, 57.3s boomerang loops).
+        let hit_u = (cfg.interact_stop.is_none()
+            && wall_hits == 0
+            && res.min_clearance >= 0.40
+            && d3(root_state.pos, eval_goal) <= 18.0
+            && d3(res.state.pos, eval_goal) <= 4.5)
+            .then(|| segment_goal_hit_u(root_state.pos, res.state.pos, eval_goal, 1.65))
+            .flatten();
+        let reached_goal = hit_u.is_some();
+        let step_t = hit_u.map_or(act_dt, |u| (u * act_dt).max(0.05));
+        let v_end = if reached_goal { 0.0 } else { cost_to_go(res.state.pos) };
         let buff_credit = if gauss_cancel_root {
             0.0
         } else {
-            terminal_buff_credit(profile, res.state.mode, res.state.buff_remaining_s, v_end, &physics.abilities)
+            terminal_buff_credit(profile, res.state.mode, res.state.buff_remaining_s, res.state.sling_energy, cfg.interact_stop.is_some(), v_end, &physics.abilities)
         };
         // Operator Void Sling energy regenerates for free at ~30/s; weight it lightly (0.05x)
         // so `w_energy` stays a tie-breaker instead of adding a fake +0.30 s penalty that blocks
@@ -678,10 +757,29 @@ pub fn plan_mpc_with_reachability(
         } else {
             0.0
         };
-        let score = act_dt
+        let sprint_procrast_pen = if root_state.grounded
+            && cfg.interact_stop.is_none()
+            && !is_near_combat(root_state.pos, cfg.combat_stop, world.geom)
+            && matches!(act, TasAction::Sprint { .. })
+            && d3(root_state.pos, eval_goal) > 4.5
+            && climb_dy <= 1.8
+            && local_clr >= 0.36
+        {
+            if local_clr >= 0.65 {
+                0.26
+            } else if local_clr >= 0.48 {
+                0.20
+            } else {
+                0.12
+            }
+        } else {
+            0.0
+        };
+        let score = step_t
             + v_end
             + eff_w_clear * clear_pen
             + barrier_pen
+            + sprint_procrast_pen
             + cfg.w_energy * eff_energy
             + cfg.w_switch * switch_pen
             + interact_pen
@@ -697,12 +795,15 @@ pub fn plan_mpc_with_reachability(
         beam.push(BeamNode {
             state: res.state,
             first_action: act,
-            t_elapsed: act_dt,
+            t_elapsed: step_t,
             clear_pen,
             barrier_pen,
+            sprint_pen: sprint_procrast_pen,
             energy_sum: eff_energy,
             switch_pen,
+            climb_credit,
             wall_hits,
+            reached_goal,
             depth0_clearance: local_clr.min(res.min_clearance),
             horizon_min_clearance: res.min_clearance,
             score,
@@ -764,7 +865,7 @@ pub fn plan_mpc_with_reachability(
             // Absorbing terminal state: once a branch reaches local_goal, carry it forward without
             // forcing extra steps that overshoot the goal and inflate t_elapsed.
             let terminal_r = if direct_interact_target.is_some() { 1.5 } else { 2.5 };
-            if d3(node.state.pos, eval_goal) <= terminal_r {
+            if node.reached_goal || d3(node.state.pos, eval_goal) <= terminal_r {
                 next_beam.push(node.clone());
                 continue;
             }
@@ -784,7 +885,7 @@ pub fn plan_mpc_with_reachability(
             let popup_barrier_node = node.state.grounded && popup_barrier_ahead(node.state.pos, air_field, world);
             for &act in &cands {
                 eval_branches += 1;
-                let act_dt = clamped_action_dt(act, node.state.pos, eval_goal, local_goal, direct_interact_target, physics, cfg);
+                let act_dt = clamped_action_dt(act, profile, node.state.pos, eval_goal, local_goal, direct_interact_target, physics, cfg);
                 let (res, veh_pen) = step_mpc_branch(
                     physics,
                     &node.state,
@@ -797,10 +898,20 @@ pub fn plan_mpc_with_reachability(
                     world,
                     false,
                 );
-                let t_elapsed = node.t_elapsed + act_dt;
+                let wall_hits = node.wall_hits + u32::from(res.hit_wall);
+                let hit_u = (cfg.interact_stop.is_none()
+                    && wall_hits == 0
+                    && res.min_clearance >= 0.40
+                    && d3(node.state.pos, eval_goal) <= 18.0
+                    && d3(res.state.pos, eval_goal) <= 4.5)
+                    .then(|| segment_goal_hit_u(node.state.pos, res.state.pos, eval_goal, 1.65))
+                    .flatten();
+                let reached_goal = hit_u.is_some();
+                let step_t = hit_u.map_or(act_dt, |u| (u * act_dt).max(0.05));
+                let t_elapsed = node.t_elapsed + step_t;
                 let eff_comfort = if res.state.mode == MoveMode::Flight3D { cfg.r_comfort } else { cfg.r_comfort.min(0.55) };
                 let eff_w_clear = if res.state.mode == MoveMode::Flight3D { cfg.w_clear.max(0.55) } else { cfg.w_clear };
-                let clear_pen = node.clear_pen + (eff_comfort - res.min_clearance).max(0.0) * act_dt;
+                let clear_pen = node.clear_pen + (eff_comfort - res.min_clearance).max(0.0) * step_t;
                 let barrier_pen = node.barrier_pen
                     + if popup_barrier_node && is_grounded_barrier_move(act) {
                         POPUP_BARRIER_GROUND_PEN
@@ -817,7 +928,7 @@ pub fn plan_mpc_with_reachability(
                     + if mode_family(res.state.mode) != mode_family(node.state.mode) { 1.0 } else { 0.0 };
                 let interact_pen = interact_penalty(profile, res.state.mode, res.state.pos, cfg, &physics.abilities);
                 let chasm_pen = if goal_has_floor {
-                    chasm_penalty(&res.state, local_goal, world)
+                    chasm_penalty(&res.state, local_goal, root_jump_seg, world)
                 } else {
                     0.0
                 };
@@ -829,22 +940,26 @@ pub fn plan_mpc_with_reachability(
                 } else {
                     0.0
                 };
-                let wall_hits = node.wall_hits + u32::from(res.hit_wall);
                 let hyst = if action_matches_prev(node.first_action, prev_action) {
-                    cfg.hysteresis_bonus
+                    if matches!(node.first_action, TasAction::BulletJump { .. }) {
+                        cfg.hysteresis_bonus.max(0.045)
+                    } else {
+                        cfg.hysteresis_bonus
+                    }
                 } else {
                     0.0
                 };
-                let v_end = cost_to_go(res.state.pos);
+                let v_end = if reached_goal { 0.0 } else { cost_to_go(res.state.pos) };
                 let buff_credit = if gauss_cancel_node {
                     0.0
                 } else {
-                    terminal_buff_credit(profile, res.state.mode, res.state.buff_remaining_s, v_end, &physics.abilities)
+                    terminal_buff_credit(profile, res.state.mode, res.state.buff_remaining_s, res.state.sling_energy, cfg.interact_stop.is_some(), v_end, &physics.abilities)
                 };
                 let score = t_elapsed
                     + v_end
                     + eff_w_clear * clear_pen
                     + barrier_pen
+                    + node.sprint_pen
                     + cfg.w_energy * energy_sum
                     + cfg.w_switch * switch_pen
                     + interact_pen
@@ -853,6 +968,7 @@ pub fn plan_mpc_with_reachability(
                     + gauss_turn_pen
                     + (wall_hits as f32) * 12.0
                     - buff_credit
+                    - node.climb_credit
                     - hyst;
                 let mut actions = node.actions;
                 actions[d] = act;
@@ -862,9 +978,12 @@ pub fn plan_mpc_with_reachability(
                     t_elapsed,
                     clear_pen,
                     barrier_pen,
+                    sprint_pen: node.sprint_pen,
                     energy_sum,
                     switch_pen,
+                    climb_credit: node.climb_credit,
                     wall_hits,
+                    reached_goal,
                     depth0_clearance: node.depth0_clearance,
                     horizon_min_clearance: node.horizon_min_clearance.min(res.min_clearance),
                     score,
@@ -913,7 +1032,8 @@ pub fn plan_mpc_with_reachability(
         } else {
             "lower_score".to_owned()
         };
-        let progress = (root_v - cost_to_go(node.state.pos)) / node.t_elapsed.max(0.1);
+        let end_v = if node.reached_goal { 0.0 } else { cost_to_go(node.state.pos) };
+        let progress = (root_v - end_v) / node.t_elapsed.max(0.1);
         top_candidates.push(wf_spatial::telemetry::ManeuverCandidate {
             name: node.first_action.short_name().to_owned(),
             feasible,
@@ -935,9 +1055,12 @@ pub fn plan_mpc_with_reachability(
             t_elapsed: cfg.step_dt,
             clear_pen: 0.0,
             barrier_pen: 0.0,
+            sprint_pen: 0.0,
             energy_sum: 0.0,
             switch_pen: 0.0,
+            climb_credit: 0.0,
             wall_hits: 0,
+            reached_goal: false,
             depth0_clearance: local_clr.min(TasPhysics::sample_clearance(root_state.pos, world)),
             horizon_min_clearance: TasPhysics::sample_clearance(root_state.pos, world),
             score: air_field.cost_to_go(root_state.pos),
@@ -951,7 +1074,7 @@ pub fn plan_mpc_with_reachability(
     let mut cur = root_state;
     traj.push(cur.pos);
     for i in 0..best.depth {
-        let act_dt = clamped_action_dt(best.actions[i], cur.pos, eval_goal, local_goal, direct_interact_target, physics, cfg);
+        let act_dt = clamped_action_dt(best.actions[i], profile, cur.pos, eval_goal, local_goal, direct_interact_target, physics, cfg);
         let res = physics.step_action(&cur, best.actions[i], act_dt, r_eff, profile, world, true);
         if res.points.len() > 1 {
             traj.extend_from_slice(&res.points[1..]);
@@ -974,20 +1097,46 @@ pub fn plan_mpc_with_reachability(
 /// Penalizes terminating an airborne maneuver or running low on sling energy directly above a
 /// bottomless chasm (`> 7.5 m` with no floor below) so Operator/Warframe lands on walkways
 /// instead of falling into out-of-bounds respawn pits that teleport 50+ m backwards.
-fn chasm_penalty(st: &AgentState, local_goal: [f32; 3], world: &TasWorldRef<'_>) -> f32 {
+fn chasm_penalty(
+    st: &AgentState,
+    local_goal: [f32; 3],
+    on_jump_seg: bool,
+    world: &TasWorldRef<'_>,
+) -> f32 {
     if world.pits.iter().any(|p| p.contains(st.pos)) {
         return 12.0;
     }
-    if st.grounded || st.mode == MoveMode::Flight3D || st.pos[1] > local_goal[1] + 2.0 {
+    if st.grounded || st.mode == MoveMode::Flight3D {
         return 0.0;
     }
     let Some(g) = world.geom else {
         return 0.0;
     };
+    let probe_drop = (st.pos[1] - local_goal[1] + 4.0).clamp(7.5, 22.0);
     let a = [st.pos[0], st.pos[1] + 0.35, st.pos[2]];
-    let b = [st.pos[0], st.pos[1] - 7.5, st.pos[2]];
-    if g.raycast(a, b).is_some() {
+    let b = [st.pos[0], st.pos[1] - probe_drop, st.pos[2]];
+    if g.raycast_normal(a, b).is_some_and(|(_, n)| n[1] >= 0.55) {
         return 0.0;
+    }
+    // Mid-flight across a planned horizontal jump/gap-leap segment or carrying high horizontal
+    // momentum (e.g. BulletJump / AirRoll / AimGlide with controlled descent vy > -3.0) toward a
+    // verified walkable floor (`n.y >= 0.55`, never a vertical pit wall!) 6..12 m ahead:
+    let spd_xz = st.speed_xz();
+    if st.vel[1] > -3.0 && spd_xz >= 14.0 && st.pos[1] >= local_goal[1] - 2.0 {
+        if on_jump_seg {
+            return 0.0;
+        }
+        let ux = st.vel[0] / spd_xz;
+        let uz = st.vel[2] / spd_xz;
+        for ahead in [6.0f32, 11.5] {
+            let fx = st.pos[0] + ux * ahead;
+            let fz = st.pos[2] + uz * ahead;
+            if g.raycast_normal([fx, st.pos[1] + 1.0, fz], [fx, st.pos[1] - probe_drop, fz])
+                .is_some_and(|(_, n)| n[1] >= 0.55)
+            {
+                return 0.0;
+            }
+        }
     }
     if st.mode == MoveMode::OperatorSling && st.sling_energy < 35.0 {
         6.0
@@ -1025,12 +1174,12 @@ pub fn is_near_combat(
 ) -> bool {
     let Some(stop) = combat_stop else { return false };
     let dist = d3(pos, stop);
-    if dist > 18.0 {
+    if dist > 16.0 {
         return false;
     }
     let dy = (stop[1] - pos[1]).abs();
     let same_floor = dy <= 3.5;
-    if dist <= 10.0 && same_floor {
+    if dist <= 9.0 && same_floor {
         return true;
     }
     if dy > 8.0 {
@@ -1040,4 +1189,68 @@ pub fn is_near_combat(
     let tgt = [stop[0], stop[1] + 1.15, stop[2]];
     geom.map_or(same_floor, |g| g.raycast(eye, tgt).is_none())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fly_through_doorway_prefers_bullet_jump_while_interact_stop_brakes() {
+        let physics = TasPhysics::default();
+        let goal = [0.0, 0.0, 8.0];
+        let af = NavigationCorridor::from_pts(
+            vec![[0.0, 0.0, 0.0], goal],
+            goal,
+            MovementProfile::UniversalParkour,
+            0,
+        );
+        let st = AgentState {
+            pos: [0.0, 0.0, 0.0],
+            vel: [0.0, 0.0, 6.0],
+            grounded: true,
+            grounded_ticks: 4,
+            mode: MoveMode::ParkourGround,
+            air_jumps: 1,
+            air_roll_ok: true,
+            ..AgentState::default()
+        };
+        let world = TasWorldRef::default();
+
+        // Non-interact doorway waypoint 8 m ahead: BulletJump crosses in ~0.35 s and beats Sprint/GroundRoll.
+        let cfg_open = TasMpcConfig::default();
+        let plan_open = plan_mpc(
+            &st,
+            MovementProfile::UniversalParkour,
+            &physics,
+            &af,
+            &world,
+            None,
+            &cfg_open,
+        );
+        assert!(
+            matches!(plan_open.action, TasAction::BulletJump { .. }),
+            "expected BulletJump through open 8 m doorway waypoint, got {:?}",
+            plan_open.action
+        );
+
+        // `[X]` interact stop 8 m ahead: must NOT rocket past with BulletJump.
+        let mut cfg_stop = TasMpcConfig::default();
+        cfg_stop.interact_stop = Some(goal);
+        let plan_stop = plan_mpc(
+            &st,
+            MovementProfile::UniversalParkour,
+            &physics,
+            &af,
+            &world,
+            None,
+            &cfg_stop,
+        );
+        assert!(
+            !matches!(plan_stop.action, TasAction::BulletJump { .. }),
+            "expected precision approach before [X] stop, got {:?}",
+            plan_stop.action
+        );
+    }
+}
+
 

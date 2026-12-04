@@ -53,9 +53,12 @@ pub fn generate(ctx: &PlanContext<'_>, out: &mut Vec<TasAction>) {
     let over_chasm = floor_below.is_none() && st.vel[1] < -0.5;
     let dist_to_floor = floor_below.map(|fy| (st.pos[1] - fy).max(0.0));
 
-    // Priority 1: Cancel Warframe's 1.5 s heavy-landing stagger when actually approaching ground
-    // at high downward speed (never waste Ctrl 18 m in the air, and never skip cancel right before touchdown!).
-    if st.vel[1] < -7.0 && (dist_to_floor.is_some_and(|h| h <= 5.5) || st.vel[1] < -11.0) {
+    // Priority 1: Cancel Warframe's 1.5 s heavy-landing stagger when approaching ground at high
+    // downward speed — including the final 2.6 m at vy < -4.5 so Ctrl is never released 1 frame
+    // before impact after a 34 m/s BulletJump -> AirRoll.
+    if (st.vel[1] < -6.0 && (dist_to_floor.is_some_and(|h| h <= 6.0) || st.vel[1] < -10.5))
+        || (st.vel[1] < -4.5 && dist_to_floor.is_some_and(|h| h <= 2.6))
+    {
         out.push(TasAction::LandingCancel { dir: ctx.dir_xz });
     }
 
@@ -64,20 +67,78 @@ pub fn generate(ctx: &PlanContext<'_>, out: &mut Vec<TasAction>) {
     // On climbs (`climbing_ledge && !over_chasm`), gate until near apex (`vy <= 1.5`) or above the
     // ledge lip (`pos.y >= lg.y + 0.2`) so Shift never clamps upward velocity to `1.0 m/s` early.
     let descending_door = ctx.desc[1] < -0.22 || (ctx.lg[1] - st.pos[1]) < -2.2;
-    let climbing_ledge = ctx.desc[1] > 0.25 || (ctx.lg[1] - st.pos[1]) > 1.5;
-    let min_roll_clr = if vel_xz_spd >= 14.0 { 0.50 } else { 0.30 };
+    let climbing_ledge = ctx.desc[1] > 0.25
+        || ((ctx.lg[1] - st.pos[1]) > 1.5 && d3(st.pos, ctx.lg) <= 14.0);
+    let min_roll_clr = if vel_xz_spd >= 14.0 { 0.42 } else { 0.28 };
     let wall_safe_roll = !ctx.is_root || ctx.local_clr >= min_roll_clr || vel_xz_spd < 4.0 || over_chasm || climbing_ledge;
     let roll_apex_ok = !(climbing_ledge && !over_chasm)
         || st.vel[1] <= 1.5
         || st.pos[1] >= ctx.lg[1] + 0.2;
+    // High-speed AirRoll stacks on BulletJump to 27-38 m/s (~20 m flight): verify >= 10.5 m clear
+    // AND non-regressing cost along either the local corridor slope OR the 12.5 m capsule-verified
+    // LOS chord (`far_desc`), so grid kinks near doorways never starve AirRoll chaining.
+    let far_desc_air = (ctx.is_root && !climbing_ledge)
+        .then(|| ctx.air_field.descent_dir_los_range(st.pos, ctx.world.geom, 12.5));
+    let roll_forward_ok = !ctx.is_root
+        || over_chasm
+        || climbing_ledge
+        || vel_xz_spd < 14.0
+        || ({
+            let check_lane = |dxz: [f32; 2], slope: f32| -> bool {
+                let clear = TasPhysics::bj_clear_dist(
+                    st.pos,
+                    [dxz[0], slope, dxz[1]],
+                    14.0,
+                    ctx.r_eff,
+                    ctx.world,
+                );
+                if clear < 10.5 {
+                    return false;
+                }
+                let p_mid = [
+                    st.pos[0] + dxz[0] * 6.0,
+                    st.pos[1] + slope * 6.0,
+                    st.pos[2] + dxz[1] * 6.0,
+                ];
+                let p_far = [
+                    st.pos[0] + dxz[0] * 12.0,
+                    st.pos[1] + slope * 12.0,
+                    st.pos[2] + dxz[1] * 12.0,
+                ];
+                let dist_lg = d3(st.pos, ctx.lg);
+                let straight_ok = (dist_lg >= 11.0
+                    && ctx.air_field.cost_to_go(p_far) <= ctx.air_field.cost_to_go(p_mid) + 0.22)
+                    || (dist_lg >= 9.0 && clear >= 12.5);
+                straight_ok
+            };
+            let local_ok = check_lane(ctx.dir_xz, ctx.desc[1].clamp(-0.22, 0.25));
+            let far_ok = far_desc_air.is_some_and(|fd| {
+                check_lane(norm2([fd[0], fd[2]]), fd[1].clamp(-0.22, 0.25))
+            });
+            local_ok || far_ok
+        });
     if st.air_roll_ok
+        && !ctx.near_combat
         && !ctx.skip_roll_for_op
+        && !ctx.skip_air_roll_for_op
         && wall_safe_roll
         && roll_apex_ok
+        && roll_forward_ok
         && (vel_xz_spd < 10.0 || vel_align >= 0.35 || over_chasm || climbing_ledge)
     {
         out.push(TasAction::AirRoll { yaw: ctx.yaw });
-        if vel_xz_spd >= 3.0 && (vel_xz_spd < 8.0 || vel_align >= 0.45 || over_chasm) {
+        if let Some(far_desc) = far_desc_air {
+            let far_xz = norm2([far_desc[0], far_desc[2]]);
+            if (ctx.dir_xz[0] * far_xz[0] + ctx.dir_xz[1] * far_xz[1]) < 0.997 {
+                out.push(TasAction::AirRoll { yaw: far_xz[0].atan2(far_xz[1]) });
+            }
+        }
+        // Restrict floaty GlideRoll (0.21x gravity) to chasm crossings, ledge climbs, or slow
+        // post-climb lip vaults (`vel_xz < 10 m/s`) so high-speed flat BJ rockets stay crisp.
+        if (over_chasm || climbing_ledge || vel_xz_spd < 10.0)
+            && vel_xz_spd >= 3.0
+            && (vel_xz_spd < 8.0 || vel_align >= 0.45 || over_chasm)
+        {
             out.push(TasAction::GlideRoll { yaw: ctx.yaw });
         }
     }
@@ -88,28 +149,32 @@ pub fn generate(ctx: &PlanContext<'_>, out: &mut Vec<TasAction>) {
     if st.air_jumps > 0 && (st.vel[1] < 5.5 || climbing_ledge || over_chasm) && (!descending_door || over_chasm) {
         let low_flat_dj = st.vel[1] <= 1.5
             && dist_to_floor.is_none_or(|h| h <= 2.0)
-            && (vel_xz_spd < 13.0 || vel_align < 0.65 || st.vel[1] < -2.5);
+            && (vel_xz_spd < 13.0
+                || vel_align < 0.65
+                || st.vel[1] < -2.5
+                || (!st.air_roll_ok
+                    && st.vel[1] <= -1.5
+                    && vel_align >= 0.70
+                    && ctx.dist_interact.is_none_or(|d| d > 22.0)));
         let climb_dj_ok = climbing_ledge && (over_chasm || st.vel[1] <= 2.5);
         if climb_dj_ok || over_chasm || low_flat_dj {
             out.push(TasAction::DoubleJump { dir: ctx.dir_xz });
         }
         if (ctx.is_root
-            && (!climbing_ledge || over_chasm || st.vel[1] <= 2.5)
+            && (!climbing_ledge || over_chasm || (st.vel[1] <= 2.5 && st.vel[1] >= -3.0))
             && vel_xz_spd > 9.5
             && (vel_align < 0.50 || d3(st.pos, ctx.lg) < 7.0))
-            || (climbing_ledge && st.vel[1] <= 2.5)
+            || (climbing_ledge && st.vel[1] <= 2.5 && st.vel[1] >= -3.0)
         {
             out.push(TasAction::BrakeDoubleJump);
         }
     }
 
-    // Priority 4: AimGlide across wide chasms, vertical ledge climbs, or high-speed cruise;
-    // when low (< 1.8 m) or < 13.5 m/s over flat floor, let gravity land cleanly for the next BulletJump.
+    // Priority 4: AimGlide strictly across wide chasms or vertical ledge climbs; over flat
+    // solid floors, let gravity land cleanly for the next BulletJump instead of floating at 9 m/s.
     let allow_glide = vel_align > 0.60
         && ctx.desc[1] >= -0.25
-        && ((over_chasm && vel_xz_spd >= 8.0)
-            || (climbing_ledge && vel_xz_spd >= 10.0)
-            || (vel_xz_spd >= 13.5 && dist_to_floor.is_none_or(|h| h >= 1.8)));
+        && ((over_chasm && vel_xz_spd >= 8.0) || (climbing_ledge && vel_xz_spd >= 10.0));
     if allow_glide {
         out.push(TasAction::AimGlide { dir: ctx.dir_xz });
     }
@@ -126,15 +191,24 @@ pub fn generate(ctx: &PlanContext<'_>, out: &mut Vec<TasAction>) {
     if ctx.cfg.allow_melee_slam && (ctx.desc[1] < -0.35 || (!st.air_roll_ok && vel_xz_spd < 9.0)) {
         out.push(TasAction::MeleeSlam { dir: ctx.dir_xz });
     }
+    // Restrict WallHop strictly to genuine vertical shafts/climbs (`desc[1] > 0.42`), nearby
+    // upper ledges (`<= 12 m`), or bottomless chasm recovery — never flat-wall bounce loops.
+    let climbing_wall = (ctx.desc[1] > 0.42 && st.pos[1] < ctx.lg[1] - 0.5)
+        || ((ctx.lg[1] - st.pos[1]) > 2.2 && d3(st.pos, ctx.lg) <= 12.0);
+    let near_interact_any_y = ctx.dist_interact.is_some_and(|d| d <= 8.0);
+    let wall_hop_allowed = over_chasm
+        || (climbing_wall && (vel_xz_spd >= 1.5 || ctx.desc[1] > 0.55));
     if !descending_door
+        && !near_interact_any_y
+        && wall_hop_allowed
         && st.wall_hop_cd_s <= 0.0
-        && (vel_xz_spd < 11.0 || climbing_ledge)
-        && (ctx.is_root || ctx.local_clr < 1.35 || climbing_ledge)
+        && (vel_xz_spd < 11.0 || climbing_wall)
+        && (ctx.is_root || ctx.local_clr < 1.35 || climbing_wall)
     {
         if let Some(normal) = TasPhysics::find_wall_hop_normal(st.pos, ctx.world.geom, 1.35) {
             // Allow side-wall hops during cruise AND front-wall climb hops whenever climbing a ledge.
             let n_dot = normal[0] * ctx.dir_xz[0] + normal[2] * ctx.dir_xz[1];
-            if n_dot > -0.35 || climbing_ledge {
+            if n_dot > -0.35 || climbing_wall {
                 out.push(TasAction::WallHop { normal, exit_yaw: ctx.yaw });
             }
         }

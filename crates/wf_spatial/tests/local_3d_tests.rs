@@ -480,3 +480,70 @@ fn balcony_with_low_ceiling_blocking_railing_vault_falls_back_to_stairs() {
     let clips = audit_corridor_clips(&geom, &path.pts, &path.jumps);
     assert!(clips.is_empty(), "low-ceiling staircase fallback walking clips: {:?}", clips);
 }
+
+#[test]
+fn elastic_corridor_centering_eliminates_pillar_barrier_zigzag_and_smooths_ramp() {
+    use wf_spatial::physx::{DynamicObstacle, DynamicObstacleKind};
+
+    // 1. Wide Orokin hall with a protruding corner pillar + mid-lane PopUpBarrier on the left
+    //    and a wide-open right lane: elastic centering + 2nd string-pull must avoid hugging the
+    //    pillar/barrier corner and emit a smooth, low-vertex centered path.
+    let mut b = LandscapeGeometryBuilder::new();
+    b.add_static_box([-4.0, -0.5, -2.0], [16.0, 0.0, 22.0]);
+    b.add_static_box([-4.0, 0.0, -2.0], [-3.0, 5.0, 22.0]);
+    b.add_static_box([14.0, 0.0, -2.0], [15.0, 5.0, 22.0]);
+    // Protruding pillar on the left side of the corridor (x in [-3, 3.0], z in [6, 12]).
+    b.add_static_box([-3.0, 0.0, 6.0], [3.0, 5.0, 12.0]);
+    let geom = b.build();
+    let barrier = DynamicObstacle {
+        kind: DynamicObstacleKind::PopUpBarrier,
+        lo: [3.2, 0.0, 8.2],
+        hi: [4.2, 1.3, 10.2],
+        pose: None,
+        shape: None,
+    };
+
+    let cfg = Local3DConfig::default();
+    let path = plan_local_3d(&geom, [0.5, 0.0, 1.0], [1.0, 0.0, 19.0], &[barrier], &[], &cfg)
+        .expect("must route smoothly around pillar and PopUpBarrier");
+    assert!(path.reached_goal, "must reach goal, pts={:?}", path.pts);
+    assert!(
+        path.pts.len() <= 6,
+        "smoothed route around pillar/barrier should collapse zig-zags (<= 6 pts), got {}: {:?}",
+        path.pts.len(),
+        path.pts
+    );
+    let min_mid_x = path.pts[1..path.pts.len() - 1]
+        .iter()
+        .map(|p| p[0])
+        .fold(f32::INFINITY, f32::min);
+    assert!(
+        min_mid_x >= 4.4,
+        "elastic centering must push interior waypoints clear of pillar+PopUpBarrier (x >= 4.4), got min_x={:.2}, pts={:?}",
+        min_mid_x,
+        path.pts
+    );
+    let clips = audit_corridor_clips(&geom, &path.pts, &path.jumps);
+    assert!(clips.is_empty(), "centered corridor must have zero clips: {:?}", clips);
+
+    // 2. Long straight staircase (14 m run, 4.0 m rise): sloped string-pull must collapse
+    //    per-step grid nodes into a clean straight climb instead of a multi-kink staircase.
+    let mut sb = LandscapeGeometryBuilder::new();
+    sb.add_static_box([0.0, -0.5, -2.0], [6.0, 0.0, 2.0]);
+    for step in 0..16 {
+        let y_top = (step + 1) as f32 * 0.25;
+        let z0 = 2.0 + step as f32 * 0.875;
+        sb.add_static_box([0.0, 0.0, z0], [6.0, y_top, z0 + 0.875]);
+    }
+    sb.add_static_box([0.0, 0.0, 16.0], [6.0, 4.0, 20.0]);
+    let sgeom = sb.build();
+    let spath = plan_local_3d(&sgeom, [3.0, 0.0, 0.0], [3.0, 4.0, 18.0], &[], &[], &cfg)
+        .expect("must route up straight staircase");
+    assert!(spath.reached_goal, "staircase route must reach top, pts={:?}", spath.pts);
+    assert!(
+        spath.pts.len() <= 4,
+        "sloped string-pull must collapse 14 m straight staircase to <= 4 pts, got {}: {:?}",
+        spath.pts.len(),
+        spath.pts
+    );
+}

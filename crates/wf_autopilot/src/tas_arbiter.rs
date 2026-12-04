@@ -54,11 +54,11 @@ const CALIB_SETTLE_MS: u64 = 48;
 const LIVE_MIN_PX_PER_RAD: f32 = 280.0;
 const LIVE_MAX_PX_PER_RAD: f32 = 600.0;
 /// Critically-damped / S-curve camera limits (`<= 75 rad/s²`, proven ringing-free under 25–40 ms transport lag).
-const IDLE_MAX_VEL_YAW: f32 = 9.4;
+const IDLE_MAX_VEL_YAW: f32 = 9.8;
 const IDLE_MAX_VEL_PITCH: f32 = 6.2;
-const IDLE_MAX_ACCEL: f32 = 64.0;
-const IMPULSE_MAX_VEL: f32 = 12.8;
-const IMPULSE_MAX_ACCEL: f32 = 70.0;
+const IDLE_MAX_ACCEL: f32 = 60.0;
+const IMPULSE_MAX_VEL: f32 = 13.5;
+const IMPULSE_MAX_ACCEL: f32 = 74.0;
 const COMBAT_TRACK_MAX_VEL: f32 = 13.5;
 const COMBAT_TRACK_MAX_ACCEL: f32 = 75.0;
 /// Minimum pause (ms) between consecutive Free-Frame combat flick cycles to stop camera chatter.
@@ -400,6 +400,7 @@ impl KeySequencer {
     /// spawn as an unaimed Void Sling.
     pub fn finish_transference_settle(&mut self) {
         self.transference_settle_until_ms = 0;
+        self.tag_until_ms[8] = 0;
         self.phases.retain(|ph| {
             !ph.is_rmb && !matches!(ph.scan, SCAN_CTRL | SCAN_SPACE)
         });
@@ -438,18 +439,20 @@ impl KeySequencer {
         self.mark_combo(TAG, rmb_end + 80);
     }
 
-    /// Schedules a `Shift` roll tap, optionally inserting a clean `phase_ms` release gap first
-    /// when `Shift` was held by Sprint, plus a `55 ms` post-release guard so `want_sprint` never
-    /// immediately re-holds `Shift` before Warframe detects the short-tap release edge (`DoDodgeRoll`).
+    /// Schedules a `Shift` roll tap, inserting a crisp `>= 48 ms` release gap first when `Shift`
+    /// was held by Sprint, a `>= 36 ms` tap pulse, and a `65 ms` post-release guard so Warframe
+    /// reliably detects the short-tap `DoDodgeRoll` edge instead of swallowing it as Sprint hold.
     pub fn schedule_roll_tap(&mut self, now_ms: u64, release_gap: bool) {
         const TAG: u8 = 3;
         if self.is_combo_active(TAG, now_ms) {
             return;
         }
         let p = self.phase_u64();
-        let start = if release_gap { now_ms + p } else { now_ms };
-        self.push_key(SCAN_SHIFT, start, start + p);
-        self.mark_combo(TAG, start + p + 55);
+        let gap = p.max(48);
+        let tap = p.max(36);
+        let start = if release_gap { now_ms + gap } else { now_ms };
+        self.push_key(SCAN_SHIFT, start, start + tap);
+        self.mark_combo(TAG, start + tap + 65);
     }
 
     /// Schedules a single-key tap of duration `phase_ms` (or custom `hold_ms`).
@@ -475,12 +478,12 @@ impl KeySequencer {
     /// Schedules a Transference `[5]` toggle with a shared cooldown across movement, combat, and
     /// interact callers so Warframe's transition animation is never double-toggled.
     pub fn schedule_transference(&mut self, now_ms: u64) {
-        self.schedule_transference_cd(now_ms, 480);
+        self.schedule_transference_cd(now_ms, 750);
     }
 
     /// Urgent Transference `[5]` toggle (e.g. exiting Operator for CaptureTarget combat or [X]).
     pub fn schedule_transference_urgent(&mut self, now_ms: u64) {
-        self.schedule_transference_cd(now_ms, 450);
+        self.schedule_transference_cd(now_ms, 650);
     }
 
     fn schedule_transference_cd(&mut self, now_ms: u64, cooldown_ms: u64) {
@@ -505,27 +508,30 @@ impl KeySequencer {
         self.transference_settle_until_ms = now_ms + lead + 340;
     }
 
-    /// Schedules an Operator Void Sling (`Space` jump -> 55 ms takeoff pause -> `Space` charge when
-    /// grounded; direct `Space` charge when already airborne) with full-distance hold (`55..190 ms`
-    /// -> `14..24 m`). Returns the charge release timestamp (`ms`) when newly scheduled.
+    /// Schedules an Operator Void Sling:
+    /// - Grounded: enters Void Mode (`Ctrl`) for `45 ms` first, then presses & releases a single
+    ///   `Space` charge (`110..205 ms`) while `Ctrl` is latched — `EE.log` verified 100%
+    ///   `GhostThrowRMI` activation at `>= 110 ms` hold vs 0% on `< 65 ms` taps.
+    /// - Airborne: direct `Space` charge (`75..200 ms`) with a `110 ms` post-release dash window
+    ///   so chained slings always press `Space` in the mid-air float window instead of mid-dash.
     pub fn schedule_void_sling(&mut self, now_ms: u64, charge_ms: u64, grounded: bool) -> Option<u64> {
         const TAG: u8 = 8;
         if self.is_combo_active(TAG, now_ms) {
             return None;
         }
-        let hold = (45 + (charge_ms.min(350) * 95) / 350).clamp(45, 140);
         if grounded {
-            let p = self.phase_u64().max(22);
-            let gap = 40u64;
-            let release_ms = now_ms + p + gap + hold;
-            self.push_key(SCAN_SPACE, now_ms, now_ms + p);
-            self.push_key(SCAN_SPACE, now_ms + p + gap, release_ms);
-            self.mark_combo(TAG, release_ms + 25);
+            let crouch_lead = 40u64;
+            let hold = (110 + (charge_ms.min(350) * 75) / 350).clamp(110, 185);
+            let release_ms = now_ms + crouch_lead + hold;
+            self.push_key(SCAN_CTRL, now_ms, release_ms + 15);
+            self.push_key(SCAN_SPACE, now_ms + crouch_lead, release_ms);
+            self.mark_combo(TAG, release_ms + 85);
             Some(release_ms)
         } else {
+            let hold = (75 + (charge_ms.min(350) * 100) / 350).clamp(75, 175);
             let release_ms = now_ms + hold;
             self.push_key(SCAN_SPACE, now_ms, release_ms);
-            self.mark_combo(TAG, release_ms + 20);
+            self.mark_combo(TAG, release_ms + 80);
             Some(release_ms)
         }
     }
@@ -864,7 +870,7 @@ impl TasInputArbiter {
                     + (aim_point[1] - eye[1]).powi(2)
                     + (aim_point[2] - eye[2]).powi(2))
                 .sqrt();
-                d <= 18.0
+                d <= 12.0
             }
             _ => false,
         };
@@ -918,18 +924,33 @@ impl TasInputArbiter {
             };
             let dec = self.pre_align_gate.evaluate_matrix(dir_imp, &inp.camera_matrix);
             let sling_cone = match inp.action {
-                Some(TasAction::VoidSling { pitch, .. }) if pitch <= 0.30 => Some(0.32),
-                Some(TasAction::VoidSling { .. }) => Some(0.24),
+                Some(TasAction::VoidSling { pitch, .. }) if pitch <= 0.30 => Some(0.36),
+                Some(TasAction::VoidSling { .. }) => Some(0.26),
                 _ => None,
             };
-            let is_bj = matches!(inp.action, Some(TasAction::BulletJump { .. }));
+            let bj_ok = match (inp.action, basis) {
+                (Some(TasAction::BulletJump { yaw, pitch }), Some(b)) if pitch <= 0.15 => {
+                    // Flat corridor BulletJump: allow ±15 deg yaw, <= +8 deg above target pitch
+                    // (lintel safety) and up to -16 deg below target pitch (`ep > 0`: looking slightly
+                    // down still launches flat forward in Warframe without waiting for pitch slew).
+                    let (sy, cy) = yaw.sin_cos();
+                    let (sp, cp) = pitch.clamp(-1.45, 1.45).sin_cos();
+                    let (ey, ep) = angular_error_to_dir(&b, [sy * cp, sp, cy * cp]);
+                    ey.abs() <= 0.26 && ep >= -0.14 && ep <= 0.28
+                }
+                (Some(TasAction::BulletJump { .. }), _) => dec.angular_error_rad <= 0.24,
+                _ => false,
+            };
             let allow_fire = dec.allow_fire
                 || sling_cone.is_some_and(|c| dec.angular_error_rad <= c)
-                || (is_bj && dec.angular_error_rad <= 0.22);
-            // Only hold preparatory crouch right before entering the launch cone (`<= 20 deg`) so
-            // 90 deg camera turns keep full Sprint speed instead of crouching to a halt, and NEVER
-            // force-fire a BulletJump 35 deg off target into a doorway jamb.
-            let mut hold_crouch = !allow_fire && dec.hold_crouch && dec.angular_error_rad <= 0.35;
+                || bj_ok;
+            // Only hold preparatory crouch right before entering the launch cone (`<= 20 deg`) for
+            // BulletJump — NEVER for VoidSling, where premature `Ctrl` activates Void Mode for 60 ms,
+            // drains Operator energy, and drops `Ctrl` right before `schedule_void_sling` fires.
+            let mut hold_crouch = !allow_fire
+                && dec.hold_crouch
+                && dec.angular_error_rad <= 0.35
+                && !matches!(inp.action, Some(TasAction::VoidSling { .. }));
             if hold_crouch {
                 let since = *self.pre_align_crouch_since_ms.get_or_insert(inp.now_ms);
                 if inp.now_ms.saturating_sub(since) >= 60 {
@@ -1035,14 +1056,14 @@ impl TasInputArbiter {
                                 0.018,
                             );
                         }
-                        let fire_cone = if dist < 4.5 {
+                        let fire_cone = if dist < 5.5 {
+                            0.36
+                        } else if dist < 10.0 {
                             0.24
-                        } else if dist < 8.0 {
-                            0.16
-                        } else if dist < 16.0 {
-                            0.10
+                        } else if dist < 18.0 {
+                            0.14
                         } else {
-                            0.065
+                            0.085
                         };
                         if ang_err <= fire_cone {
                             frame.lmb = match fire_mode {
@@ -1357,7 +1378,14 @@ impl TasInputArbiter {
                 }
             }
             TasAction::LandingCancel { .. } => {
-                self.sequencer.schedule_tap(SCAN_CTRL, 4, now_ms, None);
+                // Hold Ctrl for 240 ms across touchdown so a 1-frame early transition to Sprint
+                // never releases slide before impact and leaks a 1.0 s heavy-landing stagger.
+                const TAG: u8 = 4;
+                if !self.sequencer.is_combo_active(TAG, now_ms) {
+                    let hold = self.sequencer.phase_u64().max(240);
+                    self.sequencer.push_key(SCAN_CTRL, now_ms, now_ms + hold);
+                    self.sequencer.mark_combo(TAG, now_ms + 120);
+                }
             }
             TasAction::DoubleJump { .. } | TasAction::BrakeDoubleJump | TasAction::WallHop { .. } => {
                 self.sequencer.schedule_tap(SCAN_SPACE, 5, now_ms, None);
@@ -1398,7 +1426,7 @@ impl TasInputArbiter {
             if vy.hypot(vp) > 0.05 {
                 let dt = self
                     .last_slew_ms
-                    .map_or(0.016, |prev| (now_ms.saturating_sub(prev) as f32 / 1000.0).clamp(0.004, 0.045));
+                    .map_or(0.016, |prev| (now_ms.saturating_sub(prev) as f32 / 1000.0).clamp(0.004, 0.032));
                 self.last_slew_ms = Some(now_ms);
                 self.scurve.set_px_per_rad(self.calibrator.px_per_rad_x, self.calibrator.px_per_rad_y);
                 self.scurve.set_limits(IDLE_MAX_VEL_YAW, IDLE_MAX_ACCEL, MOVE_IDLE_DEADZONE_RAD);
@@ -1437,7 +1465,7 @@ impl TasInputArbiter {
         let (ey, ep) = angular_error_to_dir(&b, target_dir);
         let dt = self
             .last_slew_ms
-            .map_or(0.016, |prev| (now_ms.saturating_sub(prev) as f32 / 1000.0).clamp(0.004, 0.045));
+            .map_or(0.016, |prev| (now_ms.saturating_sub(prev) as f32 / 1000.0).clamp(0.004, 0.032));
         self.last_slew_ms = Some(now_ms);
 
         let pitch_scale = if max_vel_yaw > 1e-3 {

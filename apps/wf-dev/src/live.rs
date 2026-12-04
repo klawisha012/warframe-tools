@@ -157,7 +157,8 @@ pub fn build_tune_set_patch(
             | "allow_nova"
             | "allow_volt"
             | "allow_gauss"
-            | "allow_zephyr" => serde_json::Value::Bool(parse_bool(v)?),
+            | "allow_zephyr"
+            | "allow_saryn" => serde_json::Value::Bool(parse_bool(v)?),
             _ if v.eq_ignore_ascii_case("true") || v.eq_ignore_ascii_case("on") => {
                 serde_json::Value::Bool(true)
             }
@@ -295,7 +296,7 @@ pub(crate) fn format_state(s: &StateResponse) -> String {
             topo, s.mpc_ms, s.eval_branches, s.min_clearance, flick, replay
         ),
         format!(
-            "locomotion: family={} vehicle={:?} frame={:?} detected={:?} src={} op={} archwing={} kdrive={} frames=[titania={} wukong={} nova={} volt={} gauss={} zephyr={}]",
+            "locomotion: family={} vehicle={:?} frame={:?} detected={:?} src={} op={} archwing={} kdrive={} frames=[titania={} wukong={} nova={} volt={} gauss={} zephyr={} saryn={}]",
             if s.locomotion.active_family.is_empty() { "-" } else { &s.locomotion.active_family },
             s.locomotion.active_vehicle,
             s.locomotion.effective_frame,
@@ -310,6 +311,7 @@ pub(crate) fn format_state(s: &StateResponse) -> String {
             s.locomotion.policy.frames.volt,
             s.locomotion.policy.frames.gauss,
             s.locomotion.policy.frames.zephyr,
+            s.locomotion.policy.frames.saryn,
         ),
     ];
     if let Some(ref wp) = s.hud_waypoint {
@@ -965,7 +967,7 @@ pub fn handle_live_cmd(port: u16, json_mode: bool, args: &[String]) -> Result<()
                     println!("=== Bench {name} #{r_idx}/{runs}: {} ({:.1}с, {:.1}м, {:.1}м/с, wh={}, bt={}) ===",
                         res.stop_reason, run_elapsed(&res), res.report.distance_m, res.report.avg_speed,
                         res.report.counters.wall_hits, res.report.counters.backtracks);
-                    if let Some(s) = res.gameplay_s { println!("Управление → эвакуация: {s:.2} с"); }
+                    if let Some(s) = res.gameplay_s { println!("Игровой таймер (загрузка → эвакуация): {s:.2} с"); }
                     print_report(&res.report);
                     if let Some(sum) = summary {
                         let b = sum.speed_buckets_s;
@@ -991,7 +993,7 @@ pub fn handle_live_cmd(port: u16, json_mode: bool, args: &[String]) -> Result<()
             let completes: Vec<f32> = results.iter().filter(|r| r.stop_reason == "mission_complete").map(run_elapsed).collect();
             let gameplay: Vec<f64> = results.iter().filter(|r| r.stop_reason == "mission_complete")
                 .filter_map(|r| r.gameplay_s).collect();
-            println!("От управления до эвакуации: <70 с {}/{runs}, <60 с {}/{runs}, измерено {}",
+            println!("Игровой таймер (загрузка → эвакуация): <70 с {}/{runs}, <60 с {}/{runs}, измерено {}",
                 gameplay.iter().filter(|&&s| s < 70.0).count(),
                 gameplay.iter().filter(|&&s| s < 60.0).count(), gameplay.len());
             let cur_best = completes.iter().copied().fold(f32::INFINITY, f32::min);
@@ -1058,10 +1060,20 @@ fn launch_steps(port: u16, steps: &[String]) -> Result<(), String> {
 }
 
 fn wait_player_control(port: u16) {
-    let deadline = std::time::Instant::now() + Duration::from_secs(9);
+    let start = std::time::Instant::now();
+    let deadline = start + Duration::from_secs(9);
+    let mut next_skip_tap = start + Duration::from_millis(120);
     while std::time::Instant::now() < deadline {
         if check(http_call(port, "GET", "/mission/ready", None, 2)).is_ok_and(|body| body == "true") {
             break;
+        }
+        // Proactively tap `space` during the first 7 s after mission load: Warframe's `EE.log`
+        // stdio buffer can hold `ShipApproach Start` until cutscene end on warm cached loads,
+        // starving `eelog.rs`; `space` opens & confirms "Skip Cinematic?" with zero pause-menu risk.
+        let now = std::time::Instant::now();
+        if now >= next_skip_tap && now.duration_since(start) < Duration::from_secs(7) {
+            let _ = http_call(port, "POST", "/input", Some(r#"{"kind":"key","key":"space","hold_ms":80}"#), 1);
+            next_skip_tap = now + Duration::from_millis(240);
         }
         std::thread::sleep(Duration::from_millis(55));
     }
@@ -1207,15 +1219,27 @@ fn abort_to_orbiter(port: u16, timeout_s: u64) -> Result<StateResponse, String> 
 
 fn wait_mission_loaded(port: u16, timeout_s: u64) -> Result<StateResponse, String> {
     let deadline = std::time::Instant::now() + Duration::from_secs(timeout_s.clamp(5, 180));
+    let mut left_orbiter = false;
+    let mut next_skip_tap = std::time::Instant::now();
     while std::time::Instant::now() < deadline {
         if let Ok(body) = check(http_call(port, "GET", "/state", None, 5)) {
             if let Ok(st) = serde_json::from_str::<StateResponse>(&body) {
                 if is_mission_loaded_state(&st) {
                     return Ok(st);
                 }
+                if st.attached && !is_orbiter_state(&st) {
+                    left_orbiter = true;
+                }
+                // Once we have left the Orbiter into mission loading / ShipApproach, tap `space`
+                // proactively so buffered EE.log or late CaptureTarget spawns never delay intro
+                // skip by 4-7 s (harmless no-op during ProgressInputFilter loading screen).
+                if left_orbiter && st.attached && std::time::Instant::now() >= next_skip_tap {
+                    let _ = http_call(port, "POST", "/input", Some(r#"{"kind":"key","key":"space","hold_ms":80}"#), 1);
+                    next_skip_tap = std::time::Instant::now() + Duration::from_millis(240);
+                }
             }
         }
-        std::thread::sleep(Duration::from_millis(500));
+        std::thread::sleep(Duration::from_millis(100));
     }
     Err(format!("миссия не загрузилась за {timeout_s} с"))
 }

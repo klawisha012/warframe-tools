@@ -148,6 +148,15 @@ pub struct TasPlanner {
     target_shifted_cooldown_s: f32,
     /// Cooldown (seconds) suppressing rapid-fire `DynBlocked` rebuild bursts.
     dyn_blocked_cooldown_s: f32,
+    /// Consecutive boxed-in fallback escape attempts at the same `escape_anchor` so retries
+    /// rotate azimuths instead of pushing into the same ledge/wall lip 4 times in a row.
+    fallback_escape_attempts: u8,
+    /// Oscillation / zero-net-progress detector: catches back-and-forth pacing along a trench or
+    /// railing where 1.8 m horizontal swings keep resetting `stuck_s` without advancing toward goal.
+    stall_best_goal_dist: f32,
+    stall_best_goal: Option<[f32; 3]>,
+    stall_best_y: f32,
+    stall_no_progress_s: f32,
 }
 
 fn polyline_xz_dy(p: [f32; 3], pts: &[[f32; 3]]) -> (f32, f32) {
@@ -318,6 +327,11 @@ impl TasPlanner {
             partial_rebuild_cooldown_s: 0.0,
             target_shifted_cooldown_s: 0.0,
             dyn_blocked_cooldown_s: 0.0,
+            fallback_escape_attempts: 0,
+            stall_best_goal_dist: f32::INFINITY,
+            stall_best_goal: None,
+            stall_best_y: 0.0,
+            stall_no_progress_s: 0.0,
         }
     }
 
@@ -338,6 +352,9 @@ impl TasPlanner {
         self.partial_rebuild_cooldown_s = 0.0;
         self.target_shifted_cooldown_s = 0.0;
         self.dyn_blocked_cooldown_s = 0.0;
+        self.stall_best_goal_dist = f32::INFINITY;
+        self.stall_best_goal = None;
+        self.stall_no_progress_s = 0.0;
         self.escape_solver.reset();
     }
 
@@ -348,6 +365,9 @@ impl TasPlanner {
         self.stuck_s = 0.0;
         self.escape_cooldown_s = 0.0;
         self.commitment = None;
+        self.stall_best_goal_dist = f32::INFINITY;
+        self.stall_best_goal = None;
+        self.stall_no_progress_s = 0.0;
         self.escape_solver.reset();
     }
 
@@ -608,7 +628,11 @@ impl TasPlanner {
             self.stuck_anchor = Some(state.pos);
             self.escape_anchor = Some(state.pos);
             self.stuck_s = 0.0;
+            self.stall_best_goal_dist = f32::INFINITY;
+            self.stall_best_goal = None;
+            self.stall_no_progress_s = 0.0;
             self.escape_solver.reset_retry_memory();
+            self.fallback_escape_attempts = 0;
         } else {
             let made_progress = self.stuck_anchor.is_some_and(|anchor| {
                 let d_xz = (state.pos[0] - anchor[0]).hypot(state.pos[2] - anchor[2]);
@@ -629,6 +653,38 @@ impl TasPlanner {
             if self.escape_anchor.is_none() || cleared_obstacle {
                 self.escape_anchor = Some(state.pos);
                 self.escape_solver.reset_retry_memory();
+                self.fallback_escape_attempts = 0;
+            }
+            // Catch trench/railing pacing loops where 1.8 m horizontal swings keep resetting
+            // `stuck_s` without reducing distance to `goal` over 4.0 s.
+            let near_combat_or_interact = self
+                .mpc_cfg
+                .combat_stop
+                .is_some_and(|s| d3(state.pos, s) <= 14.0)
+                || self
+                    .mpc_cfg
+                    .interact_stop
+                    .is_some_and(|s| d3(state.pos, s) <= 6.0);
+            let cur_goal_dist = d3(state.pos, goal);
+            let goal_changed = self
+                .stall_best_goal
+                .is_none_or(|g| d3(g, goal) > 12.0);
+            if near_combat_or_interact
+                || goal_changed
+                || cur_goal_dist + 2.5 <= self.stall_best_goal_dist
+                || (state.pos[1] - self.stall_best_y).abs() >= 3.0
+            {
+                self.stall_best_goal_dist = cur_goal_dist;
+                self.stall_best_goal = Some(goal);
+                self.stall_best_y = state.pos[1];
+                self.stall_no_progress_s = 0.0;
+            } else {
+                self.stall_no_progress_s += dt;
+                if self.stall_no_progress_s >= 4.0 {
+                    self.stuck_s = self.stuck_s.max(1.05);
+                    self.post_escape_rebuild = true;
+                    self.stall_no_progress_s = 2.0;
+                }
             }
         }
 
@@ -829,6 +885,23 @@ impl TasPlanner {
                         path = retry;
                     }
                 }
+                // Dynamic room props (rotating Void laser orbs / moving panels) must also NEVER
+                // seal a room into a dead-end `partial` route; if dynamics blocked every exit,
+                // retry once on static geometry so `TasMpc` can dodge/vault around them live.
+                if !world.dynamics.is_empty() && path.as_ref().is_none_or(|p| p.partial) {
+                    let retry = wf_spatial::local_3d::plan_local_3d_with_reachability(
+                        g,
+                        state.pos,
+                        local_target,
+                        &[],
+                        &pit_aabbs,
+                        &local_cfg,
+                        &self.reachability,
+                    );
+                    if retry.as_ref().is_some_and(|p| !p.partial) {
+                        path = retry;
+                    }
+                }
                 // Anti-detour & anti-reversal stability guard: when we already have an unobstructed
                 // route within 3.0 m for the same target and are not post-escape/stuck, never
                 // overwrite it with a `partial` path, a >=1.45x+12 m backwards detour, OR a 180-deg
@@ -931,12 +1004,38 @@ impl TasPlanner {
         let af = self.air_field.as_ref().unwrap();
 
         // Single flat late `EscapeSolver` (ADR-0021): fires only after `stuck_s >= 1.0 s`
+        // (extended to `1.65 s` when a sliding `DoorLeaf` sits in an open static doorway ahead)
         // and `escape_cooldown_s <= 0.0`, preserves `failed_picks` rotation, and forces a
         // `PostEscape` corridor rebuild on completion.
         const ESCAPE_STUCK_THRESHOLD_S: f32 = 1.0;
-        let can_fire_escape = state.grounded || state.speed_3d() < 2.0 || self.stuck_s >= 1.6;
+        const DOOR_WAIT_STUCK_THRESHOLD_S: f32 = 1.65;
+        let desc_now = af.descent_dir_los(state.pos, world.geom);
+        let door_opening_ahead = {
+            let dl = desc_now[0].hypot(desc_now[2]);
+            let (ux, uz) = if dl > 1e-3 { (desc_now[0] / dl, desc_now[2] / dl) } else { (1.0, 0.0) };
+            let ray_a = [state.pos[0], state.pos[1] + 1.0, state.pos[2]];
+            let ray_b = [state.pos[0] + ux * 3.5, state.pos[1] + 1.0, state.pos[2] + uz * 3.5];
+            let has_door = world.dynamics.iter().any(|d| {
+                if d.kind != wf_spatial::physx::DynamicObstacleKind::DoorLeaf
+                    || (d.hi[1] - d.lo[1]) < 1.2
+                {
+                    return false;
+                }
+                let lo = [d.lo[0] - 0.25, d.lo[1] - 0.15, d.lo[2] - 0.25];
+                let hi = [d.hi[0] + 0.25, d.hi[1] + 0.15, d.hi[2] + 0.25];
+                crate::air_field::seg_aabb_hit(ray_a, ray_b, lo, hi).is_some()
+            });
+            has_door && world.geom.map_or(true, |g| g.raycast(ray_a, ray_b).is_none())
+        };
+        let escape_stuck_thresh = if door_opening_ahead {
+            DOOR_WAIT_STUCK_THRESHOLD_S
+        } else {
+            ESCAPE_STUCK_THRESHOLD_S
+        };
+        let can_fire_escape = (state.grounded || state.speed_3d() < 2.0 || self.stuck_s >= 1.6)
+            && !(state.mode == MoveMode::OperatorSling && state.transference_cd_s > 0.0);
         if self.escape_cooldown_s <= 1e-4
-            && self.stuck_s + 1e-4 >= ESCAPE_STUCK_THRESHOLD_S
+            && self.stuck_s + 1e-4 >= escape_stuck_thresh
             && can_fire_escape
         {
             self.commitment = None;
@@ -972,6 +1071,9 @@ impl TasPlanner {
             // clearance) + self-contained `validate_landing_zone` (`RespawnPit` / floorless guard),
             // rotating away from repeated `failed_picks` at the same `escape_anchor`.
             self.escape_solver.allow_operator = self.mpc_cfg.allow_operator;
+            self.escape_solver.suppress_bullet_jump = self.mpc_cfg.interact_stop.is_some_and(|s| {
+                d3(state.pos, s) <= 14.0 && (s[1] - state.pos[1]).abs() <= 2.5
+            });
             if let Some(sol) = self.escape_solver.solve_with_field(
                 state,
                 desc,
@@ -1027,7 +1129,7 @@ impl TasPlanner {
                     )
                     .is_none()
                 });
-            let dir_xz = if airborne_goal_clear {
+            let raw_dir_xz = if airborne_goal_clear {
                 [to_goal[0] / to_goal_len, to_goal[1] / to_goal_len]
             } else if let Some(grad) = world
                 .geom
@@ -1040,8 +1142,44 @@ impl TasPlanner {
                 let y = base_yaw + std::f32::consts::PI;
                 [y.sin(), y.cos()]
             };
+            // On elevated balconies when the goal is NOT below us, avoid walking straight off a
+            // drop when a floor-supported lateral sidestep exists within ±90° of fallback dir.
+            let base_dir_xz = if state.grounded && world.geom.is_some() && goal[1] >= state.pos[1] - 2.0 {
+                let has_floor = |d: [f32; 2]| {
+                    let probe = [state.pos[0] + d[0] * 1.2, state.pos[1], state.pos[2] + d[1] * 1.2];
+                    TasPhysics::find_floor_below(probe, world.geom, 0.8, 2.0).is_some()
+                };
+                if has_floor(raw_dir_xz) {
+                    raw_dir_xz
+                } else {
+                    let y0 = raw_dir_xz[0].atan2(raw_dir_xz[1]);
+                    [0.78f32, -0.78, 1.57, -1.57]
+                        .into_iter()
+                        .map(|dy| [(y0 + dy).sin(), (y0 + dy).cos()])
+                        .find(|&d| has_floor(d))
+                        .unwrap_or(raw_dir_xz)
+                }
+            } else {
+                raw_dir_xz
+            };
+            const FALLBACK_YAW_OFFSETS: [f32; 6] = [0.0, 1.57, -1.57, std::f32::consts::PI, 0.78, -0.78];
+            let rot = FALLBACK_YAW_OFFSETS[(self.fallback_escape_attempts as usize) % FALLBACK_YAW_OFFSETS.len()];
+            self.fallback_escape_attempts = self.fallback_escape_attempts.saturating_add(1);
+            let y_rot = base_dir_xz[0].atan2(base_dir_xz[1]) + rot;
+            let dir_xz = [y_rot.sin(), y_rot.cos()];
             let act = if airborne_goal_clear && state.air_roll_ok {
-                TasAction::AirRoll { yaw: dir_xz[0].atan2(dir_xz[1]) }
+                TasAction::AirRoll { yaw: y_rot }
+            } else if state.grounded
+                && self.fallback_escape_attempts >= 3
+                && goal[1] > state.pos[1] + 2.0
+                && !self.escape_solver.suppress_bullet_jump
+            {
+                // Boxed inside a sunken trench/well below the goal where capsule sweeps clip the lip:
+                // launch a steep upward BulletJump to vault clear onto the upper floor or updraft.
+                TasAction::BulletJump { yaw: y_rot, pitch: 0.95 }
+            } else if state.grounded && self.fallback_escape_attempts >= 2 {
+                // On retry, roll off narrow elevated lintel lips where Sprint hangs at 0 m/s.
+                TasAction::GroundRoll { dir: dir_xz }
             } else {
                 TasAction::Sprint { dir: dir_xz }
             };

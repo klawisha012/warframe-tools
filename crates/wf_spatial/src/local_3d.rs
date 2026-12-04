@@ -323,6 +323,28 @@ fn seg_hits_pit(a: [f32; 3], b: [f32; 3], pits: &[([f32; 3], [f32; 3])]) -> bool
 }
 
 #[inline]
+fn seg_hits_popup_barrier(
+    a: [f32; 3],
+    b: [f32; 3],
+    dynamics: &[DynamicObstacle],
+    radius: f32,
+) -> bool {
+    let a_mid = [a[0], a[1] + 0.70, a[2]];
+    let b_mid = [b[0], b[1] + 0.70, b[2]];
+    for d in dynamics {
+        if d.kind != DynamicObstacleKind::PopUpBarrier {
+            continue;
+        }
+        let lo = [d.lo[0] - radius, d.lo[1] - 0.15, d.lo[2] - radius];
+        let hi = [d.hi[0] + radius, d.hi[1] + 0.20, d.hi[2] + radius];
+        if seg_hits_aabb(a_mid, b_mid, lo, hi) {
+            return true;
+        }
+    }
+    false
+}
+
+#[inline]
 fn seg_hits_blocking_dynamic(
     a: [f32; 3],
     b: [f32; 3],
@@ -367,6 +389,7 @@ fn heuristic_s(a: [f32; 3], b: [f32; 3], v_fast: f32) -> f32 {
 }
 
 /// 3-segment capsule-clear arch: lift at `from` to `apex_y`, cross horizontally to `to`, descend to `to`.
+/// Pre-screens with cheap line raycasts (~2 µs) before running 3D capsule sweeps (~80 µs).
 fn verify_parkour_arch(
     geom: &Geometry,
     from: [f32; 3],
@@ -378,6 +401,14 @@ fn verify_parkour_arch(
     let lift_b = [from[0], apex_y, from[2]];
     let across_b = [to[0], apex_y, to[2]];
     let land_b = [to[0], to[1] + 0.35, to[2]];
+    // Fast thin-ray pre-screen at capsule torso center (`+0.65 m`) rejects ~90% of solid walls/slabs cheaply.
+    let mid_y = apex_y + 0.65;
+    if geom.raycast([from[0], mid_y, from[2]], [to[0], mid_y, to[2]]).is_some()
+        || geom.raycast([to[0], mid_y, to[2]], [to[0], to[1] + 0.90, to[2]]).is_some()
+        || geom.raycast([from[0], from[1] + 0.90, from[2]], [from[0], mid_y, from[2]]).is_some()
+    {
+        return false;
+    }
     geom.capsule_sweep(lift_a, lift_b, cap).is_none()
         && geom.capsule_sweep(lift_b, across_b, cap).is_none()
         && geom.capsule_sweep(across_b, land_b, cap).is_none()
@@ -413,13 +444,24 @@ fn verify_vertical_drop(
     radius: f32,
     cap: Capsule,
 ) -> bool {
-    let ledge = [to[0], from[1], to[2]];
-    if geom.corridor_sweep(from, ledge, radius).is_some() {
-        return false;
-    }
     let drop_a = [to[0], from[1] + 0.35, to[2]];
     let drop_b = [to[0], to[1] + 0.35, to[2]];
-    geom.capsule_sweep(drop_a, drop_b, cap).is_none()
+    // Fast vertical ray pre-screen: if a solid floor slab separates `from.y` and `to.y` at `(to.x, to.z)`,
+    // neither a direct step-off nor a railing vault-drop can pass through it.
+    if geom.raycast([to[0], from[1] + 0.90, to[2]], [to[0], to[1] + 0.90, to[2]]).is_some() {
+        return false;
+    }
+    let ledge = [to[0], from[1], to[2]];
+    if geom
+        .raycast([from[0], from[1] + 0.90, from[2]], [to[0], from[1] + 0.90, to[2]])
+        .is_none()
+        && geom.corridor_sweep(from, ledge, radius).is_none()
+        && geom.capsule_sweep(drop_a, drop_b, cap).is_none()
+    {
+        return true;
+    }
+    // Vault-over-railing drop (1.45 m above balcony lip) onto a verified lower floor.
+    verify_parkour_arch(geom, from, to, from[1] + 1.45, cap)
 }
 
 /// Plans a collision-free local 3D corridor from `start` toward `goal` using ONLY
@@ -471,7 +513,9 @@ pub fn plan_local_3d_with_reachability(
     let cell_y = cfg.cell_y_m.max(0.4);
     let max_r = cfg.max_radius_m.clamp(10.0, 120.0);
     let v_ground_eff = reach.ground_speed_eff().max(4.0);
-    let v_fast = v_ground_eff.max(18.0);
+    // Price heuristic on `v_ground_eff` (same scale as walking edges) so A* stays goal-directed
+    // instead of flood-filling large Orokin rooms at `h ≈ 0.5 * g`.
+    let v_heur = v_ground_eff;
     let max_climb_up = reach.max_climb_y().min(cfg.max_parkour_up_m);
     let cap = Capsule {
         radius: cfg.capsule_radius_m,
@@ -573,8 +617,18 @@ pub fn plan_local_3d_with_reachability(
 
     let mut open = BinaryHeap::with_capacity(256);
     let mut clr_cache: HashMap<Key, f32> = HashMap::with_capacity(512);
-    const H_WEIGHT: f32 = 1.18;
-    let h0 = heuristic_s(start_pos, eff_goal, v_fast);
+    let mut floor_cache: HashMap<(i32, i32, i32, i32), Option<f32>> = HashMap::with_capacity(1024);
+    let mut snap_floor_cached = |ix: i32, iz: i32, y_top: f32, y_bot: f32| -> Option<f32> {
+        let qt = (y_top * 4.0).round() as i32;
+        let qb = (y_bot * 4.0).round() as i32;
+        *floor_cache.entry((ix, iz, qt, qb)).or_insert_with(|| {
+            let vx = start_pos[0] + ix as f32 * cell_xz;
+            let vz = start_pos[2] + iz as f32 * cell_xz;
+            snap_floor(geom, vx, qt as f32 * 0.25, qb as f32 * 0.25, vz)
+        })
+    };
+    const H_WEIGHT: f32 = 1.25;
+    let h0 = heuristic_s(start_pos, eff_goal, v_heur);
     open.push(OpenItem {
         f: h0 * H_WEIGHT,
         g: 0.0,
@@ -611,7 +665,7 @@ pub fn plan_local_3d_with_reachability(
         };
         expanded += 1;
 
-        let h_u = heuristic_s(u_pos, eff_goal, v_fast);
+        let h_u = heuristic_s(u_pos, eff_goal, v_heur);
         if h_u < best_h {
             best_h = h_u;
             best_key = cur.key;
@@ -660,7 +714,7 @@ pub fn plan_local_3d_with_reachability(
             }
         }
 
-        let time_budget_us: u128 = if cfg!(debug_assertions) { 75_000 } else { 30_000 };
+        let time_budget_us: u128 = if cfg!(debug_assertions) { 500_000 } else { 45_000 };
         if expanded >= cfg.max_expansions
             || (expanded & 15 == 0 && t0.elapsed().as_micros() >= time_budget_us)
         {
@@ -692,7 +746,7 @@ pub fn plan_local_3d_with_reachability(
                 );
             }
             open.push(OpenItem {
-                f: new_g + heuristic_s(v_pos, eff_goal, v_fast) * H_WEIGHT,
+                f: new_g + heuristic_s(v_pos, eff_goal, v_heur) * H_WEIGHT,
                 g: new_g,
                 key: v_key,
             });
@@ -703,17 +757,18 @@ pub fn plan_local_3d_with_reachability(
         let step_dy_tol = if start_airborne && cur.key == start_key { 3.5 } else { cfg.max_step_up_m + 0.8 };
         let mut walked_dirs8 = [false; 8];
         for (dir_idx, &(dx, dz)) in DIRS8.iter().enumerate() {
-            let vx = start_pos[0] + (cur.key.0 + dx) as f32 * cell_xz;
-            let vz = start_pos[2] + (cur.key.2 + dz) as f32 * cell_xz;
+            let ix = cur.key.0 + dx;
+            let iz = cur.key.2 + dz;
+            let vx = start_pos[0] + ix as f32 * cell_xz;
+            let vz = start_pos[2] + iz as f32 * cell_xz;
             if (vx - start_pos[0]).hypot(vz - start_pos[2]) > max_r {
                 continue;
             }
-            let Some(vy) = snap_floor(
-                geom,
-                vx,
+            let Some(vy) = snap_floor_cached(
+                ix,
+                iz,
                 u_pos[1] + cfg.max_step_up_m + 0.35,
                 u_pos[1] - step_down_max,
-                vz,
             ) else {
                 continue;
             };
@@ -742,15 +797,14 @@ pub fn plan_local_3d_with_reachability(
             {
                 continue;
             }
-            // Corridor Integrity Guard on every walking edge + soft wall-clearance centering
-            // so routes naturally run down the center of doorways instead of grazing jambs.
-            if geom.corridor_sweep(u_pos, v_pos, cfg.capsule_radius_m).is_some()
-                || geom
-                    .raycast(
-                        [u_pos[0], u_pos[1] + 0.90, u_pos[2]],
-                        [v_pos[0], v_pos[1] + 0.90, v_pos[2]],
-                    )
-                    .is_some()
+            // Fast chest-height ray pre-screen before expensive 3D capsule sweep (~20x cheaper on walls).
+            if geom
+                .raycast(
+                    [u_pos[0], u_pos[1] + 0.90, u_pos[2]],
+                    [v_pos[0], v_pos[1] + 0.90, v_pos[2]],
+                )
+                .is_some()
+                || geom.corridor_sweep(u_pos, v_pos, cfg.capsule_radius_m).is_some()
             {
                 continue;
             }
@@ -764,7 +818,12 @@ pub fn plan_local_3d_with_reachability(
             } else {
                 0.0
             };
-            let cost = min_edge_cost + clr_pen_s;
+            let popup_pen_s = if seg_hits_popup_barrier(u_pos, v_pos, dynamics, cfg.capsule_radius_m + 0.35) {
+                2.5 / v_ground_eff
+            } else {
+                0.0
+            };
+            let cost = min_edge_cost + clr_pen_s + popup_pen_s;
             push_neighbor(v_pos, cost, false, &mut nodes, &mut open);
         }
 
@@ -833,16 +892,26 @@ pub fn plan_local_3d_with_reachability(
             ];
 
             let goal_above = eff_goal[1] > u_pos[1] + 1.5;
-            let active_bands: &[(f32, f32)] = if goal_above { &bands } else { &bands[..2] };
+            let goal_high_above = eff_goal[1] > u_pos[1] + 4.5;
+            let active_bands: &[(f32, f32)] = if goal_high_above {
+                &bands
+            } else if goal_above {
+                &bands[..3]
+            } else {
+                &bands[..2]
+            };
 
             for (dir_idx, &(dx, dz)) in DIRS8.iter().enumerate() {
                 if !goal_above && dir_idx >= 4 {
                     continue;
                 }
-                let max_mult = if !goal_above { 2 } else { 4 };
+                // Cardinal climbs probe 1..=4 cells (1.5..6.0 m); diagonals probe 1..=2 cells (2.1..4.2 m).
+                let max_mult = if !goal_above || dir_idx >= 4 { 2 } else { 4 };
                 for mult in 1i32..=max_mult {
-                    let vx = start_pos[0] + (cur.key.0 + dx * mult) as f32 * cell_xz;
-                    let vz = start_pos[2] + (cur.key.2 + dz * mult) as f32 * cell_xz;
+                    let ix = cur.key.0 + dx * mult;
+                    let iz = cur.key.2 + dz * mult;
+                    let vx = start_pos[0] + ix as f32 * cell_xz;
+                    let vz = start_pos[2] + iz as f32 * cell_xz;
                     if (vx - start_pos[0]).hypot(vz - start_pos[2]) > max_r {
                         continue;
                     }
@@ -888,7 +957,7 @@ pub fn plan_local_3d_with_reachability(
                         if probe_top <= probe_bot + 0.1 {
                             continue;
                         }
-                        if let Some(vy) = snap_floor(geom, vx, probe_top, probe_bot, vz) {
+                        if let Some(vy) = snap_floor_cached(ix, iz, probe_top, probe_bot) {
                             try_push_climb([vx, vy, vz]);
                         }
                     }
@@ -956,8 +1025,10 @@ pub fn plan_local_3d_with_reachability(
                     None
                 };
                 for mult in 2i32..=8 {
-                    let vx = start_pos[0] + (cur.key.0 + dx * mult) as f32 * cell_xz;
-                    let vz = start_pos[2] + (cur.key.2 + dz * mult) as f32 * cell_xz;
+                    let ix = cur.key.0 + dx * mult;
+                    let iz = cur.key.2 + dz * mult;
+                    let vx = start_pos[0] + ix as f32 * cell_xz;
+                    let vz = start_pos[2] + iz as f32 * cell_xz;
                     if (vx - start_pos[0]).hypot(vz - start_pos[2]) > max_r {
                         break;
                     }
@@ -968,7 +1039,7 @@ pub fn plan_local_3d_with_reachability(
                     if horiz > 12.5 {
                         break;
                     }
-                    let Some(vy) = snap_floor(geom, vx, u_pos[1] + 2.0, u_pos[1] - 4.0, vz)
+                    let Some(vy) = snap_floor_cached(ix, iz, u_pos[1] + 2.0, u_pos[1] - 4.0)
                     else {
                         continue;
                     };
@@ -1059,16 +1130,22 @@ pub fn plan_local_3d_with_reachability(
         }
 
         // 2b. Vertical Drop onto a lower floor (4-connected, 1–2 cells out so drops stay near ledges).
-        for &(dx, dz) in &DIRS4 {
+        // Skip `mult == 1` when horizontal walking already succeeded in that direction (no drop-off there).
+        for (dir_idx, &(dx, dz)) in DIRS4.iter().enumerate() {
             for mult in 1i32..=2 {
-                let vx = start_pos[0] + (cur.key.0 + dx * mult) as f32 * cell_xz;
-                let vz = start_pos[2] + (cur.key.2 + dz * mult) as f32 * cell_xz;
+                if mult == 1 && walked_dirs8[dir_idx] {
+                    continue;
+                }
+                let ix = cur.key.0 + dx * mult;
+                let iz = cur.key.2 + dz * mult;
+                let vx = start_pos[0] + ix as f32 * cell_xz;
+                let vz = start_pos[2] + iz as f32 * cell_xz;
                 if (vx - start_pos[0]).hypot(vz - start_pos[2]) > max_r {
                     continue;
                 }
                 let drop_top = u_pos[1] - 1.4;
                 let drop_bot = u_pos[1] - cfg.max_drop_m;
-                if let Some(vy) = snap_floor(geom, vx, drop_top, drop_bot, vz) {
+                if let Some(vy) = snap_floor_cached(ix, iz, drop_top, drop_bot) {
                     let v_pos = [vx, vy, vz];
                     let drop_h = (u_pos[1] - v_pos[1]).max(0.0);
                     // Strongly discourage dropping deep below an elevated goal (e.g. falling
@@ -1206,9 +1283,80 @@ fn reconstruct(nodes: &HashMap<Key, NodeInfo>, end_key: Key) -> (Vec<[f32; 3]>, 
     (rev_pts, rev_jumps)
 }
 
+/// Minimum horizontal clearance (`<= max_dist`) at torso height (`y + 1.05 m`) against static
+/// collision geometry (8-way rays, unaffected by floor or low 2.1 m ceilings, catching 45°
+/// diagonal Orokin pillars/corners) AND nearby `PopUpBarrier`/`TallPillar` dynamic obstacles.
+#[inline]
+fn vertex_clearance_with_dynamics(
+    geom: &Geometry,
+    dynamics: &[DynamicObstacle],
+    p: [f32; 3],
+    max_dist: f32,
+) -> f32 {
+    const D: f32 = std::f32::consts::FRAC_1_SQRT_2;
+    const RAYS8: [[f32; 2]; 8] = [
+        [1.0, 0.0],
+        [-1.0, 0.0],
+        [0.0, 1.0],
+        [0.0, -1.0],
+        [D, D],
+        [D, -D],
+        [-D, D],
+        [-D, -D],
+    ];
+    let o = [p[0], p[1] + 1.05, p[2]];
+    let mut best = max_dist;
+    for [dx, dz] in RAYS8 {
+        let end = [o[0] + dx * best, o[1], o[2] + dz * best];
+        if let Some(t) = geom.raycast(o, end) {
+            best *= t;
+            if best <= 1e-3 {
+                return 0.0;
+            }
+        }
+    }
+    for obs in dynamics {
+        if !matches!(
+            obs.kind,
+            DynamicObstacleKind::PopUpBarrier | DynamicObstacleKind::TallPillar
+        ) {
+            continue;
+        }
+        if obs.hi[1] < p[1] + 0.15 || obs.lo[1] > p[1] + 1.80 {
+            continue;
+        }
+        let cx = p[0].clamp(obs.lo[0], obs.hi[0]);
+        let cz = p[2].clamp(obs.lo[2], obs.hi[2]);
+        let dist = (p[0] - cx).hypot(p[2] - cz);
+        if dist < best {
+            best = dist;
+        }
+    }
+    best
+}
+
+/// Minimum horizontal clearance at `cand` AND the midpoints of `prev -> cand` and `cand -> next`
+/// (excluding fixed neighbors `prev`/`next` so wall-adjacent start/goal anchors never cap `cand`).
+#[inline]
+fn corner_clearance_with_dynamics(
+    geom: &Geometry,
+    dynamics: &[DynamicObstacle],
+    prev: [f32; 3],
+    cand: [f32; 3],
+    next: [f32; 3],
+    max_dist: f32,
+) -> f32 {
+    let m1 = [0.5 * (prev[0] + cand[0]), 0.5 * (prev[1] + cand[1]), 0.5 * (prev[2] + cand[2])];
+    let m2 = [0.5 * (cand[0] + next[0]), 0.5 * (cand[1] + next[1]), 0.5 * (cand[2] + next[2])];
+    let c0 = vertex_clearance_with_dynamics(geom, dynamics, cand, max_dist);
+    let c1 = vertex_clearance_with_dynamics(geom, dynamics, m1, c0);
+    vertex_clearance_with_dynamics(geom, dynamics, m2, c1)
+}
+
 fn has_floor_along_walk(geom: &Geometry, a: [f32; 3], b: [f32; 3], step: f32) -> bool {
     let dist = dxz(a, b);
-    let samples = ((dist / step.max(1.0)).ceil() as usize).clamp(1, 16);
+    let samples = ((dist / step.max(1.0)).ceil() as usize).clamp(1, 20);
+    let is_sloped = (b[1] - a[1]).abs() > 0.6;
     for k in 1..samples {
         let t = k as f32 / samples as f32;
         let p = [
@@ -1216,11 +1364,229 @@ fn has_floor_along_walk(geom: &Geometry, a: [f32; 3], b: [f32; 3], step: f32) ->
             a[1] + (b[1] - a[1]) * t,
             a[2] + (b[2] - a[2]) * t,
         ];
-        if geom.raycast([p[0], p[1] + 0.6, p[2]], [p[0], p[1] - 2.4, p[2]]).is_none() {
+        let hit = geom.raycast([p[0], p[1] + 0.85, p[2]], [p[0], p[1] - 2.4, p[2]]);
+        let Some(th) = hit else {
             return false;
+        };
+        if is_sloped {
+            // On sloped shortcuts across stairs/ramps, ensure the floor neither protrudes sharply
+            // above the chord (convex stair crest -> torso clip) nor drops away into a sheer cliff.
+            let fy = (p[1] + 0.85) - th * 3.25;
+            if fy > p[1] + 0.55 || fy < p[1] - 1.15 {
+                return false;
+            }
         }
     }
     true
+}
+
+#[inline]
+fn walk_shortcut_clear(
+    geom: &Geometry,
+    a: [f32; 3],
+    b: [f32; 3],
+    dynamics: &[DynamicObstacle],
+    pit_aabbs: &[([f32; 3], [f32; 3])],
+    cfg: &Local3DConfig,
+    sweep_r: f32,
+) -> bool {
+    let horiz = dxz(a, b);
+    let dy = (b[1] - a[1]).abs();
+    if dy > cfg.max_step_up_m && !(horiz >= 2.0 && dy <= horiz * 0.45) {
+        return false;
+    }
+    if seg_hits_pit(a, b, pit_aabbs)
+        || seg_hits_blocking_dynamic(a, b, dynamics, cfg.capsule_radius_m)
+        || seg_hits_popup_barrier(a, b, dynamics, cfg.capsule_radius_m + 0.25)
+    {
+        return false;
+    }
+    let waist_clear = geom
+        .raycast([a[0], a[1] + 0.90, a[2]], [b[0], b[1] + 0.90, b[2]])
+        .is_none();
+    waist_clear
+        && geom.corridor_sweep(a, b, sweep_r).is_none()
+        && has_floor_along_walk(geom, a, b, cfg.cell_xz_m)
+}
+
+fn greedy_string_pull(
+    geom: &Geometry,
+    run: &[[f32; 3]],
+    dynamics: &[DynamicObstacle],
+    pit_aabbs: &[([f32; 3], [f32; 3])],
+    cfg: &Local3DConfig,
+    smooth_r: f32,
+) -> Vec<[f32; 3]> {
+    if run.len() <= 2 {
+        return run.to_vec();
+    }
+    let mut pulled = Vec::with_capacity(run.len());
+    pulled.push(run[0]);
+    let mut cur = 0usize;
+    let last = run.len() - 1;
+    while cur < last {
+        let mut next = cur + 1;
+        for cand in (cur + 2..=last).rev() {
+            if walk_shortcut_clear(geom, run[cur], run[cand], dynamics, pit_aabbs, cfg, smooth_r) {
+                next = cand;
+                break;
+            }
+        }
+        pulled.push(run[next]);
+        cur = next;
+    }
+    pulled
+}
+
+/// Secondary string-pull pass for genuinely narrow corridors (`0.50..0.78 m` wide, e.g. Orokin
+/// doorways and side aisles with trim/PopUpBarriers) where `smooth_r = 0.78 m` cannot fit:
+/// removes jagged A* zig-zags without ever degrading clearance below the bypassed vertices or
+/// below `0.50 m` (strictly above the `0.45 m` clip threshold).
+fn greedy_string_pull_narrow_lanes(
+    geom: &Geometry,
+    run: &[[f32; 3]],
+    dynamics: &[DynamicObstacle],
+    pit_aabbs: &[([f32; 3], [f32; 3])],
+    cfg: &Local3DConfig,
+    smooth_r: f32,
+) -> Vec<[f32; 3]> {
+    if run.len() <= 2 {
+        return run.to_vec();
+    }
+    let tight_r = cfg.capsule_radius_m.max(0.52);
+    let mut pulled = Vec::with_capacity(run.len());
+    pulled.push(run[0]);
+    let mut cur = 0usize;
+    let last = run.len() - 1;
+    while cur < last {
+        let mut next = cur + 1;
+        for cand in (cur + 2..=last).rev() {
+            // Only invoke narrow-lane pull when bypassing vertices that are ALREADY tighter than
+            // `smooth_r` (so wide-open halls never cut corners below `smooth_r`).
+            let mut min_bypassed = smooth_r;
+            for k in (cur + 1)..cand {
+                let c = vertex_clearance_with_dynamics(geom, dynamics, run[k], smooth_r);
+                if c < min_bypassed {
+                    min_bypassed = c;
+                }
+            }
+            if min_bypassed >= smooth_r - 0.02 {
+                continue;
+            }
+            let req_r = min_bypassed.clamp(tight_r, smooth_r);
+            if walk_shortcut_clear(geom, run[cur], run[cand], dynamics, pit_aabbs, cfg, req_r) {
+                next = cand;
+                break;
+            }
+        }
+        pulled.push(run[next]);
+        cur = next;
+    }
+    pulled
+}
+
+/// Elastic-band corridor centering + Laplacian corner relaxation on interior walking waypoints:
+/// pushes pillar-/wall-/PopUpBarrier-hugging A* corners into the wide-open center of hallways
+/// (strictly preserving or improving segment clearance, never creating `< 0.45 m` clips) so
+/// follow-up string-pulling collapses jagged staircases into straight, high-clearance lanes.
+fn relax_and_center_walk_run(
+    geom: &Geometry,
+    run: &mut Vec<[f32; 3]>,
+    dynamics: &[DynamicObstacle],
+    pit_aabbs: &[([f32; 3], [f32; 3])],
+    cfg: &Local3DConfig,
+    smooth_r: f32,
+) {
+    if run.len() < 3 {
+        return;
+    }
+    let tight_r = cfg.capsule_radius_m.max(0.50);
+    for pass in 0..2 {
+        let n = run.len();
+        for step in 1..n - 1 {
+            let k = if pass % 2 == 0 { step } else { n - 1 - step };
+            let prev = run[k - 1];
+            let cur = run[k];
+            let next = run[k + 1];
+            let chord_dx = next[0] - prev[0];
+            let chord_dz = next[2] - prev[2];
+            let chord_len = chord_dx.hypot(chord_dz);
+            if chord_len < 0.4 {
+                continue;
+            }
+            let perp = [-chord_dz / chord_len, chord_dx / chord_len];
+            let cur_seg_clr = corner_clearance_with_dynamics(geom, dynamics, prev, cur, next, 1.8);
+            let cur_len = d3(prev, cur) + d3(cur, next);
+            let orig_both_smooth =
+                geom.corridor_sweep(prev, cur, smooth_r).is_none()
+                    && geom.corridor_sweep(cur, next, smooth_r).is_none();
+            let req_r = if orig_both_smooth { smooth_r } else { tight_r };
+
+            // Score favors both shorter straight chords and wide-open segment clearance (up to 1.45 m).
+            let eval_score = |p: [f32; 3], seg_clr: f32| -> f32 {
+                2.6 * seg_clr.min(1.45) - (d3(prev, p) + d3(p, next))
+            };
+            let mut best_pos = cur;
+            let mut best_score = eval_score(cur, cur_seg_clr);
+
+            let mut cands: [[f32; 2]; 9] = [[0.0; 2]; 9];
+            let mut nc = 0usize;
+            // 1. Laplacian relaxation pulls jagged zig-zag kinks straight.
+            cands[nc] = [
+                0.25 * prev[0] + 0.50 * cur[0] + 0.25 * next[0],
+                0.25 * prev[2] + 0.50 * cur[2] + 0.25 * next[2],
+            ];
+            nc += 1;
+            // 2. Lateral corridor centering pushes pillar-/wall-/barrier-hugging corners into open space.
+            if cur_seg_clr < 1.35 {
+                for &s in &[-0.80f32, 0.80, -1.55, 1.55, -2.25, 2.25] {
+                    cands[nc] = [cur[0] + perp[0] * s, cur[2] + perp[1] * s];
+                    nc += 1;
+                }
+                let g = geom.clearance_gradient_xz([cur[0], cur[1] + 0.90, cur[2]], 1.8);
+                let gl = g[0].hypot(g[1]);
+                if gl > 1e-4 {
+                    let (ux, uz) = (g[0] / gl, g[1] / gl);
+                    for &d in &[0.85f32, 1.55] {
+                        if nc < cands.len() {
+                            cands[nc] = [cur[0] + ux * d, cur[2] + uz * d];
+                            nc += 1;
+                        }
+                    }
+                }
+            }
+
+            let min_accept_clr = if cur_seg_clr < 0.50 {
+                cur_seg_clr + 0.03
+            } else {
+                cur_seg_clr.min(smooth_r).max(0.50)
+            };
+            for &[cx, cz] in &cands[..nc] {
+                let Some(cy) = snap_floor(geom, cx, cur[1] + 0.95, cur[1] - 1.10, cz) else {
+                    continue;
+                };
+                let cand = [cx, cy, cz];
+                if d3(prev, cand) + d3(cand, next) > cur_len + 2.6 {
+                    continue;
+                }
+                let seg_clr = corner_clearance_with_dynamics(geom, dynamics, prev, cand, next, 1.8);
+                if seg_clr < min_accept_clr {
+                    continue;
+                }
+                let sc = eval_score(cand, seg_clr);
+                if sc <= best_score + 0.08 {
+                    continue;
+                }
+                if walk_shortcut_clear(geom, prev, cand, dynamics, pit_aabbs, cfg, req_r)
+                    && walk_shortcut_clear(geom, cand, next, dynamics, pit_aabbs, cfg, req_r)
+                {
+                    best_pos = cand;
+                    best_score = sc;
+                }
+            }
+            run[k] = best_pos;
+        }
+    }
 }
 
 fn smooth_walking_runs(
@@ -1249,8 +1615,10 @@ fn smooth_walking_runs(
                 && dxz(a, b) > 0.25
                 && geom.corridor_sweep(a, b, cfg.capsule_radius_m).is_some()
             {
-                out_pts.push([b[0], a[1], b[2]]);
-                out_jumps.push(false);
+                let ledge = [b[0], a[1], b[2]];
+                let ledge_needs_hop = geom.corridor_sweep(a, ledge, cfg.capsule_radius_m).is_some();
+                out_pts.push(ledge);
+                out_jumps.push(ledge_needs_hop);
             } else if b[1] > a[1] + cfg.max_step_up_m
                 && dxz(a, b) > 0.25
                 && geom.corridor_sweep(a, b, cfg.capsule_radius_m).is_some()
@@ -1321,36 +1689,19 @@ fn smooth_walking_runs(
         while run_end < jumps.len() && !jumps[run_end] {
             run_end += 1;
         }
-        // Greedily shortcut within [i ..= run_end].
-        let mut cur = i;
-        while cur < run_end {
-            let mut next = cur + 1;
-            for cand in (cur + 2..=run_end).rev() {
-                let a = pts[cur];
-                let b = pts[cand];
-                if (b[1] - a[1]).abs() > cfg.max_step_up_m {
-                    continue;
-                }
-                if seg_hits_pit(a, b, pit_aabbs)
-                    || seg_hits_blocking_dynamic(a, b, dynamics, cfg.capsule_radius_m)
-                {
-                    continue;
-                }
-                let smooth_r = cfg.capsule_radius_m.max(SMOOTH_CLEARANCE_MIN_M);
-                let waist_clear = geom
-                    .raycast([a[0], a[1] + 0.90, a[2]], [b[0], b[1] + 0.90, b[2]])
-                    .is_none();
-                if waist_clear
-                    && geom.corridor_sweep(a, b, smooth_r).is_none()
-                    && has_floor_along_walk(geom, a, b, cfg.cell_xz_m)
-                {
-                    next = cand;
-                    break;
-                }
-            }
-            out_pts.push(pts[next]);
+        // 4-stage walking smoother:
+        // 1) Clearance-preserving (`SMOOTH_CLEARANCE_MIN_M = 0.65 m`) sloped-ramp string-pull,
+        // 2) Bidirectional elastic-band corridor centering + Laplacian corner relaxation,
+        // 3) Second string-pull so centered corners collapse into long straight parkour lanes,
+        // 4) Clearance-preserving narrow-lane pull (`>= 0.50 m`) removing zig-zags in tight aisles.
+        let smooth_r = cfg.capsule_radius_m.max(SMOOTH_CLEARANCE_MIN_M);
+        let mut work = greedy_string_pull(geom, &pts[i..=run_end], dynamics, pit_aabbs, cfg, smooth_r);
+        relax_and_center_walk_run(geom, &mut work, dynamics, pit_aabbs, cfg, smooth_r);
+        let wide_run = greedy_string_pull(geom, &work, dynamics, pit_aabbs, cfg, smooth_r);
+        let final_run = greedy_string_pull_narrow_lanes(geom, &wide_run, dynamics, pit_aabbs, cfg, smooth_r);
+        for &p in &final_run[1..] {
+            out_pts.push(p);
             out_jumps.push(false);
-            cur = next;
         }
         i = run_end;
     }

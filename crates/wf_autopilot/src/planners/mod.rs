@@ -84,6 +84,7 @@ pub struct PlanContext<'a> {
     pub near_combat: bool,
     pub op_allowed: bool,
     pub skip_roll_for_op: bool,
+    pub skip_air_roll_for_op: bool,
     pub can_enter_op_now: bool,
     pub reachability: &'a ReachabilityTable,
 }
@@ -164,23 +165,26 @@ pub fn generate_for_medium_with_reachability(
         && !approach_interact
         && !(interact_same_floor && dist_interact.is_some_and(|d| d <= 20.0))
         && !near_combat
-        && local_clr >= 0.34
+        && local_clr >= 0.48
     {
         let climbing_entry = (lg[1] - st.pos[1]) > 3.2;
-        let min_energy = if climbing_entry { 40.0 } else { 55.0 };
+        let min_energy = if climbing_entry { 35.0 } else { 78.0 };
         if st.sling_energy >= min_energy {
             let level_dir = norm3([dir_xz[0], 0.02, dir_xz[1]]);
-            let elev_dir = norm3([dir_xz[0], 0.16, dir_xz[1]]);
+            let elev_y = if climbing_entry { 0.24 } else { 0.05 };
+            let elev_dir = norm3([dir_xz[0], elev_y, dir_xz[1]]);
+            let far_desc = air_field.descent_dir_los_range(st.pos, world.geom, 14.0);
             let clear = TasPhysics::sling_clear_dist(st.pos, goal_dir, 25.0, r_eff, st.grounded, world)
                 .max(TasPhysics::sling_clear_dist(st.pos, desc, 25.0, r_eff, st.grounded, world))
+                .max(TasPhysics::sling_clear_dist(st.pos, far_desc, 25.0, r_eff, st.grounded, world))
                 .max(TasPhysics::sling_clear_dist(st.pos, level_dir, 25.0, r_eff, st.grounded, world))
                 .max(TasPhysics::sling_clear_dist(st.pos, elev_dir, 25.0, r_eff, st.grounded, world));
-            let min_entry_clear = if climbing_entry { 6.5 } else { 11.5 };
-            let dist_ok = climbing_entry || d3(st.pos, lg) >= 12.0;
+            let min_entry_clear = if climbing_entry { 5.5 } else { 15.5 };
+            let dist_ok = climbing_entry || d3(st.pos, lg) >= 15.5;
             let ready = dist_ok && clear > min_entry_clear;
             let long_hall = ready
-                && st.sling_energy >= 55.0
-                && (climbing_entry || (clear > 12.5 && d3(st.pos, lg) > 12.5));
+                && st.sling_energy >= min_energy
+                && (climbing_entry || (clear > 15.5 && d3(st.pos, lg) > 15.5));
             (ready, long_hall)
         } else {
             (false, false)
@@ -189,12 +193,13 @@ pub fn generate_for_medium_with_reachability(
         (false, false)
     };
     let can_enter_op_now = op_corridor_ready && st.transference_cd_s <= 0.0;
-    // Suppress GroundRoll/AirRoll ONLY on verified long Operator runways (`op_corridor_ready`)
-    // so short rooms/corners keep full-speed Warframe BulletJump + AirRoll + GroundRoll instead
-    // of falling back to slow 8 m/s Sprint while waiting for an Operator runway that isn't there.
-    let draining_pm_dodge_for_op = op_corridor_ready && st.transference_cd_s > 0.0;
+    // Suppress GroundRoll ONLY on a verified Operator runway (`> 15.5 m`, energy >= 78 -> 3-4
+    // multi-room VoidSlings at 28-35 m/s) so PM_DODGE drains cleanly for [5], while NEVER
+    // suppressing airborne `AirRoll` on an already-launched BulletJump.
+    let reserve_roll_for_op = op_long_hall && st.sling_energy >= 78.0;
     let skip_roll_for_op =
-        profile == MovementProfile::OperatorParkour && (op_long_hall || draining_pm_dodge_for_op);
+        profile == MovementProfile::OperatorParkour && reserve_roll_for_op;
+    let skip_air_roll_for_op = false;
 
     let ctx = PlanContext {
         st,
@@ -220,6 +225,7 @@ pub fn generate_for_medium_with_reachability(
         near_combat,
         op_allowed,
         skip_roll_for_op,
+        skip_air_roll_for_op,
         can_enter_op_now,
         reachability,
     };
@@ -450,7 +456,7 @@ mod tests {
             0,
         );
         let mut st = AgentState::new_grounded([0.0, 0.0, 0.0]);
-        st.sling_energy = 80.0;
+        st.sling_energy = 100.0;
         st.transference_cd_s = 0.45;
         let mut long_cands = Vec::new();
         generate_for_medium(&st, MovementProfile::OperatorParkour, &ab, &long_af, &world, &cfg, 0.35, true, &mut long_cands);

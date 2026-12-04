@@ -277,8 +277,9 @@ impl TasPhysics {
         let a = [pos[0], pos[1] + 0.40, pos[2]];
         let b = [a[0] + d[0] * max_dist, a[1] + d[1] * max_dist, a[2] + d[2] * max_dist];
         let cap = MovementProfile::UniversalParkour.capsule(false);
-        match Self::sweep_segment(a, b, r_eff, cap.height, false, world) {
-            Some(t) => ((t * max_dist) - r_eff).max(0.0),
+        let bj_r = r_eff.min(0.36);
+        match Self::sweep_segment(a, b, bj_r, cap.height, false, world) {
+            Some(t) => ((t * max_dist) - bj_r).max(0.0),
             None => max_dist,
         }
     }
@@ -388,13 +389,21 @@ impl TasPhysics {
                 if st.grounded {
                     st.mode = if speed_mult > 1.01 { MoveMode::SpeedSprint } else { MoveMode::ParkourGround };
                     let cur_h = st.speed_xz();
-                    // In Warframe, sliding only boosts when entered from sprinting/landing speed;
-                    // holding Slide from low speed decays to crouch-walk instead of maintaining 11.4 m/s.
-                    if matches!(action, TasAction::Slide { .. }) && cur_h < 6.0 {
+                    // In Warframe, sliding boosts cleanly from walking/sprinting speed (`>= 3.5 m/s`);
+                    // only holding Slide from a near standstill (`< 3.5 m/s`) decays to crouch-walk.
+                    if matches!(action, TasAction::Slide { .. }) && cur_h < 3.5 {
                         ground_target_speed = m.sprint_speed * 0.72 * s * speed_mult;
                     } else {
                         ground_target_speed = m.slide_speed * s * speed_mult;
-                        let h = cur_h.max(m.slide_speed * s * speed_mult);
+                        let h = if matches!(action, TasAction::Slide { .. }) {
+                            // Real Warframe slides cap directional redirect speed (~1.15x slide_speed)
+                            // rather than redirecting 35 m/s landing velocity instantaneously.
+                            cur_h
+                                .min(m.slide_speed * 1.15 * s * speed_mult)
+                                .max(m.slide_speed * s * speed_mult)
+                        } else {
+                            cur_h.max(m.slide_speed * s * speed_mult)
+                        };
                         st.vel[0] = wish_xz[0] * h;
                         st.vel[2] = wish_xz[1] * h;
                     }
@@ -435,6 +444,7 @@ impl TasPhysics {
             TasAction::GlideRoll { yaw } => {
                 let d = [yaw.sin(), yaw.cos()];
                 wish_xz = d;
+                ground_target_speed = m.ground_roll_speed * s * speed_mult;
                 glide_active = true;
                 if !st.grounded && st.air_roll_ok {
                     st.air_roll_ok = false;
@@ -453,10 +463,12 @@ impl TasPhysics {
             TasAction::AirRoll { yaw } => {
                 let d = [yaw.sin(), yaw.cos()];
                 wish_xz = d;
+                ground_target_speed = m.ground_roll_speed * s * speed_mult;
                 if !st.grounded && st.air_roll_ok {
                     st.air_roll_ok = false;
                     let h = st.speed_xz();
-                    let thrust = h * 0.65 + m.air_roll_boost * s * speed_mult.min(1.25);
+                    // Live-calibrated Warframe AirRoll stacks on BulletJump to 32-38 m/s (+9 m/s).
+                    let thrust = h * 0.65 + (m.air_roll_boost * 1.65) * s * speed_mult.min(1.25);
                     st.vel[0] = st.vel[0] * 0.35 + d[0] * thrust;
                     st.vel[2] = st.vel[2] * 0.35 + d[1] * thrust;
                     st.vel[1] = st.vel[1].min(m.air_roll_vy);
@@ -539,14 +551,14 @@ impl TasPhysics {
                         MoveMode::OperatorSling
                     };
                     // Measured live in EE.log: Warframe->Operator takes 94 ms, Operator->Warframe takes 500 ms.
-                    // Entering Operator spawns the Operator cleanly at current feet without 4 m high-speed drift.
-                    if !exiting {
-                        st.vel[0] *= 0.25;
-                        st.vel[2] *= 0.25;
-                    }
-                    st.action_lock_s = if exiting { 0.45 } else { 0.09 };
+                    // Transference spawns the swapped avatar cleanly in place at current feet; damp
+                    // velocity on BOTH entry and exit so exiting Operator near a wall (`clr=0.46`)
+                    // never triggers a phantom `wall_clip` rejection and traps the player in Operator.
+                    st.vel[0] *= 0.25;
+                    st.vel[2] *= 0.25;
+                    st.action_lock_s = if exiting { 0.12 } else { 0.09 };
                     st.transference_cd_s = 0.25;
-                    energy_used += if exiting { 4.0 } else { 0.0 };
+                    energy_used += 0.0;
                 }
             }
             TasAction::VoidSling { yaw, pitch, charge_s } => {
@@ -843,10 +855,16 @@ impl TasPhysics {
             let cap = profile.capsule_for(st.grounded, st.mode, ab.titania_capsule_radius);
             let is_crouched = st.grounded
                 && matches!(action, TasAction::Slide { .. } | TasAction::GroundRoll { .. });
+            let is_curled_parkour = matches!(
+                action,
+                TasAction::BulletJump { .. } | TasAction::AirRoll { .. } | TasAction::GlideRoll { .. }
+            );
             let sweep_r = if is_sling_action {
                 r_eff.min(0.32)
             } else if is_crouched {
                 r_eff.min(0.32)
+            } else if is_curled_parkour {
+                r_eff.min(0.36)
             } else {
                 r_eff
             };
@@ -926,7 +944,7 @@ impl TasPhysics {
                     None
                 };
                 if let Some(gy) = landed_gy {
-                    let hard_landing = !cancel_landing && st.vel[1] < -8.5;
+                    let hard_landing = !cancel_landing && st.vel[1] < -6.5;
                     st.pos[1] = gy;
                     if hard_landing {
                         st.vel = [0.0; 3];
@@ -996,7 +1014,7 @@ impl TasPhysics {
                 let ground_drop = if st.grounded { 0.68 } else { 0.45 };
                 if let Some(gy) = Self::find_floor_below(st.pos, world.geom, 0.55, ground_drop) {
                     if st.pos[1] <= gy + if st.grounded { 0.68 } else { 0.12 } && st.vel[1] <= 0.0 {
-                        let hard_landing = !st.grounded && !cancel_landing && st.vel[1] < -8.5;
+                        let hard_landing = !st.grounded && !cancel_landing && st.vel[1] < -6.5;
                         if hard_landing {
                             st.vel = [0.0; 3];
                             st.action_lock_s = st.action_lock_s.max(1.15);

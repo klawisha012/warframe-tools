@@ -46,17 +46,54 @@ pub fn is_nearby_console_control(world: &DirectorObservation, e: &SensedEntity) 
         return dxz <= 10.0;
     }
     if e.has_cat("door_control") && dxz <= 14.0 {
+        // Never let a nearby Void trap/door console steal `[X]` from a downed CaptureTarget.
+        let near_downed_capture = world.entities.iter().any(|c| {
+            is_capture_downed(c)
+                && (world.player_pos[0] - c.pos[0]).hypot(world.player_pos[2] - c.pos[2]) <= 16.0
+                && (world.player_pos[1] - c.pos[1]).abs() <= 3.5
+        });
+        if near_downed_capture {
+            return false;
+        }
         if let Some(wp) = world.hud_waypoint {
+            // Real Warframe elevators always spawn a vertical pair of `door_control` switches at
+            // the same `(x, z)` on lower & upper floors (`dxz <= 1.2 m`, `|dy| >= 4.0 m`), whereas
+            // Orokin Void Defense laser traps are single-floor rings (`>= 2` other same-floor switches).
+            let has_vertical_elevator_pair = world.entities.iter().any(|other| {
+                other.has_cat("door_control")
+                    && (other.pos[0] - e.pos[0]).hypot(other.pos[2] - e.pos[2]) <= 1.2
+                    && (other.pos[1] - e.pos[1]).abs() >= 4.0
+            });
+            let same_floor_siblings = world
+                .entities
+                .iter()
+                .filter(|other| {
+                    other.has_cat("door_control")
+                        && (other.pos[1] - e.pos[1]).abs() < 1.5
+                        && {
+                            let d = (other.pos[0] - e.pos[0]).hypot(other.pos[2] - e.pos[2]);
+                            (2.0..=22.0).contains(&d)
+                        }
+                })
+                .count();
+            if !has_vertical_elevator_pair && same_floor_siblings >= 1 {
+                return false;
+            }
             if d3(wp, e.pos) <= 5.5 {
                 return true;
             }
-            // Outer elevator call switch outside a closed shaft door (repro `tas_1796286029451`):
-            // `hud_waypoint` sits inside the elevator shaft (`<= 10.5 m` from the switch and
-            // `<= 14 m` from the player on the same elevator floor), while side-corridor laser
-            // traps / alarm panels sit far from `hud_waypoint` (`> 10.5 m`).
             let player_to_wp_xz = (world.player_pos[0] - wp[0]).hypot(world.player_pos[2] - wp[2]);
             let wp_dy = (wp[1] - world.player_pos[1]).abs();
-            if d3(wp, e.pos) <= 10.5 && dxz <= 10.0 && player_to_wp_xz <= 14.0 && wp_dy <= 4.5 {
+            if has_vertical_elevator_pair {
+                if d3(wp, e.pos) <= 12.5 && dxz <= 12.0 && player_to_wp_xz <= 16.0 && wp_dy <= 4.5 {
+                    return true;
+                }
+            } else if d3(wp, e.pos) <= 7.0
+                && dxz <= 3.5
+                && player_to_wp_xz <= 10.5
+                && (wp[1] - e.pos[1]).abs() >= 1.0
+                && wp_dy <= 4.5
+            {
                 return true;
             }
         }
@@ -84,7 +121,7 @@ pub fn is_blocking_pressure_plate(world: &DirectorObservation, e: &SensedEntity)
     }
     let dxz = (world.player_pos[0] - e.pos[0]).hypot(world.player_pos[2] - e.pos[2]);
     let dy = (world.player_pos[1] - e.pos[1]).abs();
-    if dxz > 12.0 || dy > 2.5 {
+    if dxz > 8.5 || dy > 2.5 {
         return false;
     }
     world.entities.iter().any(|b| {
@@ -97,7 +134,7 @@ pub fn is_blocking_pressure_plate(world: &DirectorObservation, e: &SensedEntity)
                 let d_bridge = d3(b.pos, wp);
                 let d_player = d3(world.player_pos, wp);
                 let d_plate = d3(e.pos, wp);
-                d_bridge <= d_player + 2.5 && d_bridge <= d_plate + 2.0
+                d_bridge <= d_player + 1.0 && d_bridge <= d_plate + 2.0 && d_plate <= d_player + 4.5
             }
             None => true,
         }

@@ -203,11 +203,11 @@ impl NavigationCorridor {
         let (seg, t, proj, _) = self.project(p);
         let seg_s = segment_travel_time_s(self.pts[seg], self.pts[seg + 1], self.profile);
         let rem_along = self.cum_cost_s[seg + 1] + (1.0 - t) * seg_s;
-        // Horizontal lateral penalty keeps trajectories centered on the corridor without
-        // penalizing upward BulletJump / Flight3D arcs above a flat floor polyline.
+        // Horizontal lateral penalty keeps trajectories inside the corridor without penalizing
+        // fast BulletJump / AirRoll chords across wide rooms or vertical arcs above the floor.
         let d_lat_xz = (p[0] - proj[0]).hypot(p[2] - proj[2]);
-        let excess_lat = (d_lat_xz - 1.5).max(0.0);
-        let lat_s = (d_lat_xz * 1.15 + excess_lat * 1.50) / v_nom;
+        let excess_lat = (d_lat_xz - 2.4).max(0.0);
+        let lat_s = (d_lat_xz * 0.35 + excess_lat * 1.25) / v_nom;
         let climb_off = if proj[1] - p[1] > 0.5 && !self.profile.can_climb_free() {
             (proj[1] - p[1]) / 10.0
         } else {
@@ -264,10 +264,21 @@ impl NavigationCorridor {
     }
 
     pub fn descent_dir_los(&self, p: [f32; 3], geom: Option<&Geometry>) -> [f32; 3] {
+        self.descent_dir_los_range(p, geom, Self::LOS_LOOKAHEAD_MAX_M)
+    }
+
+    /// Corridor-swept lookahead direction up to `max_lookahead_m` along the polyline.
+    pub fn descent_dir_los_range(
+        &self,
+        p: [f32; 3],
+        geom: Option<&Geometry>,
+        max_lookahead_m: f32,
+    ) -> [f32; 3] {
+        let max_la = max_lookahead_m.max(1.0);
         let (seg_opt, target) = if self.pts.len() >= 2 {
             let (seg, _t, proj, _) = self.project(p);
             let target = if let Some(g) = geom {
-                // Sample forward along the polyline up to `LOS_LOOKAHEAD_MAX_M`, including every
+                // Sample forward along the polyline up to `max_la`, including every
                 // polyline vertex (corners) and the clamped lookahead endpoint.
                 let mut cands = [[0.0f32; 3]; 64];
                 let mut n_cands = 0usize;
@@ -279,8 +290,8 @@ impl NavigationCorridor {
                         cands[cands.len() - 1] = pt;
                     }
                 };
-                const SAMPLE_STEP_M: f32 = 0.5;
-                let mut rem = Self::LOS_LOOKAHEAD_MAX_M;
+                let sample_step_m = if max_la > 8.0 { 1.0 } else { 0.5 };
+                let mut rem = max_la;
                 let mut cur = proj;
                 for i in seg..self.pts.len() - 1 {
                     let next = self.pts[i + 1];
@@ -290,7 +301,7 @@ impl NavigationCorridor {
                         continue;
                     }
                     let take = seg_len.min(rem);
-                    let mut s = SAMPLE_STEP_M;
+                    let mut s = sample_step_m;
                     while s + 1e-3 < take {
                         let k = s / seg_len;
                         push_cand([
@@ -298,7 +309,7 @@ impl NavigationCorridor {
                             cur[1] + (next[1] - cur[1]) * k,
                             cur[2] + (next[2] - cur[2]) * k,
                         ]);
-                        s += SAMPLE_STEP_M;
+                        s += sample_step_m;
                     }
                     if take < seg_len {
                         let k = take / seg_len;
@@ -329,7 +340,7 @@ impl NavigationCorridor {
                 }
                 chosen.unwrap_or_else(|| self.fallback_corner_target(seg, proj))
             } else {
-                self.lookahead_point(seg, proj, Self::LOS_LOOKAHEAD_MAX_M)
+                self.lookahead_point(seg, proj, max_la)
             };
             (Some(seg), target)
         } else {

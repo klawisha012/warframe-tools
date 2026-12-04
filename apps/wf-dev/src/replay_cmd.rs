@@ -513,6 +513,8 @@ fn run_replay_cmd_with_writer(
                     if include_probes {
                         obj["arc_probes"] =
                             serde_json::to_value(&f.arc_probes).unwrap_or(serde_json::Value::Null);
+                        obj["dynamic_obstacles"] =
+                            serde_json::to_value(&f.dynamic_obstacles).unwrap_or(serde_json::Value::Null);
                     }
                     obj
                 })
