@@ -233,3 +233,40 @@ fn flight_los_shortcuts_open_air_and_respects_walls() {
         blocked_path.pts
     );
 }
+
+#[test]
+fn repro_angled_doorway_entry_centers_away_from_jamb() {
+    // L-shaped approach into a 2.4 m wide doorway at z = 5.0 (x in [-1.2, 1.2]), matching images 2, 3, 5.
+    let mut b = LandscapeGeometryBuilder::new();
+    b.add_static_box([-6.0, -0.5, -1.0], [6.0, 0.0, 14.0]); // floor
+    b.add_static_box([-6.0, 0.0, 4.7], [-1.2, 4.0, 5.3]);   // left wall + jamb
+    b.add_static_box([1.2, 0.0, 4.7], [6.0, 4.0, 5.3]);     // right wall + jamb
+    let geom = b.build();
+
+    // Detour's funnel string-pull from a corner beside the doorway (matching images 2, 3, 5)
+    // hugs the inner jamb corner at x = -0.80, z = 4.65 (clr = 0.40 m).
+    let start = [-2.0, 0.0, 4.35]; // 0.35 m from the wall at z = 4.7 (corner beside doorway!)
+    let funnel_steps = vec![
+        StraightPathStep { pos: start, is_offmesh_link: false, link_user_id: 0 },
+        StraightPathStep { pos: [-0.80, 0.0, 4.65], is_offmesh_link: false, link_user_id: 0 },
+        StraightPathStep { pos: [-0.80, 0.0, 5.35], is_offmesh_link: false, link_user_id: 0 },
+        StraightPathStep { pos: [0.0, 0.0, 12.0], is_offmesh_link: false, link_user_id: 0 },
+    ];
+    let backend = FakeBackend::new(funnel_steps, true);
+    let reach = ReachabilityTable::default_calibrated();
+    let path = plan_indoor_navmesh(&backend, &geom, start, [0.0, 0.0, 12.0], reach, false)
+        .expect("angled doorway path");
+
+    for p in &path.pts {
+        if (p[2] - 5.0).abs() <= 0.6 {
+            let clr = geom.point_distance([p[0], p[1] + 1.0, p[2]], 2.0);
+            assert!(
+                clr >= 0.70,
+                "doorway waypoint {:?} hugs jamb (clearance {:.2} m < 0.70 m); full pts={:?}",
+                p,
+                clr,
+                path.pts
+            );
+        }
+    }
+}

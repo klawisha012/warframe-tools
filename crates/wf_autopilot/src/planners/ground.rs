@@ -256,9 +256,40 @@ pub fn generate(ctx: &PlanContext<'_>, out: &mut Vec<TasAction>) {
         && !need_high_arc
         && ctx.dist_interact.is_some_and(|d| d <= 14.5);
     let combat_bj_suppress = ctx.near_combat && !need_high_arc;
+    // In live Warframe, a flat BulletJump rises +3.0..+4.5 m over 6..13 m and smashes straight
+    // into 2.4 m Orokin doorway lintels/arches if launched from a tall hall; suppress flat BJ
+    // when a vertical lintel face (`|n.y| < 0.50`) sits at `y + 2.55 m` within 12.5 m ahead
+    // WITH open doorway space underneath at chest height (`y + 1.15 m`).
+    let lintel_ahead_bj = !need_high_arc
+        && !low_railing
+        && !near_dynamic
+        && ceil_h >= 3.2
+        && ctx.world.geom.is_some_and(|g| {
+            let ha = [st.pos[0], st.pos[1] + 2.55, st.pos[2]];
+            let hb = [
+                st.pos[0] + ctx.dir_xz[0] * 12.5,
+                st.pos[1] + 2.55,
+                st.pos[2] + ctx.dir_xz[1] * 12.5,
+            ];
+            let Some((t_hi, n)) = g.raycast_normal(ha, hb) else {
+                return false;
+            };
+            let d_hi = t_hi * 12.5;
+            if d_hi < 1.5 || n[1].abs() >= 0.50 {
+                return false;
+            }
+            let ca = [st.pos[0], st.pos[1] + 1.15, st.pos[2]];
+            let cb = [
+                st.pos[0] + ctx.dir_xz[0] * (d_hi + 0.6),
+                st.pos[1] + 1.15,
+                st.pos[2] + ctx.dir_xz[1] * (d_hi + 0.6),
+            ];
+            g.raycast(ca, cb).is_none()
+        });
     let allow_bj = confirmed_ground
         && (!ctx.is_root || st.action_lock_s <= 0.14)
         && !door_ahead_bj
+        && !lintel_ahead_bj
         && !under_balcony_backout
         && !ballistic_overshoot
         && !interact_bj_suppress

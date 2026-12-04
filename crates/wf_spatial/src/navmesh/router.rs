@@ -97,7 +97,7 @@ pub fn plan_indoor_navmesh_with_pricer<B: NavMeshQueryBackend>(
         .map(|s| s.is_offmesh_link)
         .collect();
 
-    center_walking_corners(geom, &mut pts, &jumps);
+    center_walking_corners(geom, &mut pts, &mut jumps);
 
     if allow_flight_los && pts.len() >= 3 {
         shortcut_flight_3d(geom, &mut pts, &mut jumps);
@@ -115,12 +115,58 @@ pub fn plan_indoor_navmesh_with_pricer<B: NavMeshQueryBackend>(
 
 /// Nudges interior walking corners away from walls up to [`SMOOTH_CLEARANCE_MIN_M`] (`0.70 m`)
 /// wherever local geometry allows, preserving narrow (`~1.0 m`) doorway passability.
-fn center_walking_corners(geom: &Geometry, pts: &mut [[f32; 3]], jumps: &[bool]) {
+fn center_walking_corners(geom: &Geometry, pts: &mut Vec<[f32; 3]>, jumps: &mut Vec<bool>) {
+    if pts.len() < 2 {
+        return;
+    }
+    // Subdivide long walking segments (> 2.5 m) whose midpoint grazes a wall buttress or doorway
+    // jamb (`clearance < 0.65 m`) so the centering passes below can pull them into open space.
+    let mut sub_pts = Vec::with_capacity(pts.len() + 8);
+    let mut sub_jumps = Vec::with_capacity(jumps.len() + 8);
+    sub_pts.push(pts[0]);
+    for i in 0..pts.len() - 1 {
+        let a = pts[i];
+        let b = pts[i + 1];
+        let is_jump = jumps.get(i).copied().unwrap_or(false);
+        if !is_jump && d3(a, b) > 2.5 {
+            let mid = [0.5 * (a[0] + b[0]), 0.5 * (a[1] + b[1]), 0.5 * (a[2] + b[2])];
+            let mid_clr = geom.point_distance([mid[0], mid[1] + 0.90, mid[2]], 1.5);
+            if mid_clr < 0.65 {
+                sub_pts.push(mid);
+                sub_jumps.push(false);
+            }
+        }
+        sub_pts.push(b);
+        sub_jumps.push(is_jump);
+    }
+    *pts = sub_pts;
+    *jumps = sub_jumps;
+
     if pts.len() < 3 {
         return;
     }
-    // Two gentle passes handle back-to-back corners without oscillating in tight doorways.
-    for _pass in 0..2 {
+    // If `pts[0]` starts in tight corner/wall contact (`< 0.50 m`), compute a wall-separated
+    // anchor (`~0.75 m` clearance) and insert it as `pts[1]` when clear so the corridor steps
+    // cleanly out of the corner pocket before turning into the center of a nearby doorway.
+    let start_eye = [pts[0][0], pts[0][1] + 0.90, pts[0][2]];
+    let start_clr = geom.point_distance(start_eye, 1.0);
+    let mut start_sweep_origin = pts[0];
+    if start_clr < 0.50 && !jumps.first().copied().unwrap_or(false) {
+        let g = geom.clearance_gradient_xz(start_eye, 1.5);
+        let gl = g[0].hypot(g[1]);
+        if gl > 1e-3 {
+            let push = (SMOOTH_CLEARANCE_MIN_M - start_clr + 0.10).clamp(0.20, 0.55);
+            let sep = [pts[0][0] + (g[0] / gl) * push, pts[0][1], pts[0][2] + (g[1] / gl) * push];
+            if geom.point_distance([sep[0], sep[1] + 0.90, sep[2]], 1.5) > start_clr + 0.10 {
+                start_sweep_origin = sep;
+                pts.insert(1, sep);
+                jumps.insert(0, false);
+            }
+        }
+    }
+
+    // Three gentle passes handle back-to-back doorway corners without oscillating in tight doorways.
+    for _pass in 0..3 {
         for i in 1..pts.len() - 1 {
             if jumps.get(i - 1).copied().unwrap_or(false) || jumps.get(i).copied().unwrap_or(false)
             {
@@ -140,7 +186,7 @@ fn center_walking_corners(geom: &Geometry, pts: &mut [[f32; 3]], jumps: &[bool])
             let nx = grad[0] / gl;
             let nz = grad[1] / gl;
             let want = (SMOOTH_CLEARANCE_MIN_M - clr + 0.05).clamp(0.05, 0.65);
-            let prev = pts[i - 1];
+            let prev = if i == 1 { start_sweep_origin } else { pts[i - 1] };
             let next = pts[i + 1];
 
             for frac in [1.0f32, 0.5, 0.25] {
