@@ -388,6 +388,69 @@ pub fn generate_parkour_links(
         }
     }
 
+    // Probe outward from every border edge straight down onto interior lower floors
+    // (floor openings, hatches, stairwells, and open balconies above wide room interiors
+    // that have no lower BorderEdge directly beneath the opening).
+    for src in &primary {
+        let n_len2 = src.outward_xz[0] * src.outward_xz[0] + src.outward_xz[1] * src.outward_xz[1];
+        if n_len2 < 0.25 {
+            continue;
+        }
+        for &offset in &[0.85f32, 1.45] {
+            let px = src.pos[0] + src.outward_xz[0] * offset;
+            let pz = src.pos[2] + src.outward_xz[1] * offset;
+            let top_y = src.pos[1] + 0.35;
+            let bot_y = src.pos[1] + MIN_DROP_DY_M;
+            let Some((t, n)) = geom.raycast_normal([px, top_y, pz], [px, bot_y, pz]) else {
+                continue;
+            };
+            if n[1] < 0.55 {
+                continue;
+            }
+            let drop_y = top_y + (bot_y - top_y) * t;
+            let dy = drop_y - src.pos[1];
+            if !(MIN_DROP_DY_M..=-STEP_UP_THRESHOLD_M).contains(&dy) {
+                continue;
+            }
+            let dst = [px, drop_y, pz];
+            let ceil_y = ceiling_y(geom, src.pos, 3.0);
+            if !verify_vertical_drop(geom, src.pos, dst, ceil_y, AIRBORNE_LINK_CAP) {
+                continue;
+            }
+            candidates.push(ParkourLinkSpec {
+                start: src.pos,
+                end: dst,
+                dy,
+                dxz: offset,
+                kind: ParkourLinkKind::Drop,
+                bidirectional: false,
+                user_id: 0,
+            });
+            // Also emit the reverse Climb from the lower interior floor back up through the opening
+            // when physically reachable & clear, so vertical hatches/stairwells work both ways.
+            if let Some(climb_kind) = classify_and_verify(
+                geom,
+                dst,
+                src.pos,
+                -dy,
+                offset,
+                reach,
+                max_flight_shaft_dy_m,
+            ) {
+                candidates.push(ParkourLinkSpec {
+                    start: dst,
+                    end: src.pos,
+                    dy: -dy,
+                    dxz: offset,
+                    kind: climb_kind,
+                    bidirectional: false,
+                    user_id: 0,
+                });
+            }
+            break;
+        }
+    }
+
     // Sort deterministically: prefer shorter horizontal span first so perpendicular links win dedup.
     candidates.sort_by(|a, b| {
         (a.kind as u8)

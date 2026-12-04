@@ -309,3 +309,36 @@ fn generate_parkour_links_deduplicates_dense_edges_and_is_deterministic() {
     ids.dedup();
     assert_eq!(ids.len(), run1.len(), "every emitted link must have a unique user_id");
 }
+
+#[test]
+fn floor_opening_above_wide_interior_room_generates_drop_and_climb_links() {
+    // Wide lower room floor at y = 0.0 (no lower border edges near x=0, z=0),
+    // and an upper floor at y = 4.0 with a 3.0 m x 3.0 m floor opening centered at (0, 0).
+    let mut b = LandscapeGeometryBuilder::new();
+    b.add_static_box([-12.0, -0.5, -12.0], [12.0, 0.0, 12.0]); // wide lower floor
+    b.add_static_box([-10.0, 3.6, -10.0], [-1.5, 4.0, 10.0]); // upper floor west of opening
+    b.add_static_box([1.5, 3.6, -10.0], [10.0, 4.0, 10.0]);   // upper floor east of opening
+    b.add_static_box([-1.5, 3.6, -10.0], [1.5, 4.0, -1.5]);   // upper floor south of opening
+    b.add_static_box([-1.5, 3.6, 1.5], [1.5, 4.0, 10.0]);     // upper floor north of opening
+    let geom = b.build();
+
+    // Only the upper floor opening's west rim border edge exists; NO lower border edges exist under the hole!
+    let opening_rim = BorderEdge {
+        a: [-1.5, 4.0, -1.2],
+        b: [-1.5, 4.0, 1.2],
+        outward_xz: [1.0, 0.0],
+        poly_ref: 10,
+    };
+
+    let reach = ReachabilityTable::default_calibrated();
+    let links = generate_parkour_links(&geom, &[opening_rim], &[], reach, 20.0);
+
+    assert!(
+        links.iter().any(|l| l.kind == ParkourLinkKind::Drop && l.dy <= -3.5),
+        "floor opening above wide interior lower room must generate a Drop link, got {links:?}"
+    );
+    assert!(
+        links.iter().any(|l| l.kind == ParkourLinkKind::Climb && l.dy >= 3.5),
+        "floor opening above wide interior lower room must also generate a return Climb link, got {links:?}"
+    );
+}
