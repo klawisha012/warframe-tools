@@ -54,6 +54,7 @@ fn segment_travel_time_s(a: [f32; 3], b: [f32; 3], profile: MovementProfile) -> 
 #[derive(Clone, Debug)]
 pub struct NavigationCorridor {
     pts: Vec<[f32; 3]>,
+    jumps: Vec<bool>,
     cum_cost_s: Vec<f32>,
     local_goal: [f32; 3],
     goal: [f32; 3],
@@ -70,7 +71,19 @@ impl NavigationCorridor {
 
     /// Constructs a polyline guidance field directly from a [`Local3DPath`].
     pub fn from_local_3d(path: &Local3DPath, goal: [f32; 3], profile: MovementProfile) -> Self {
-        Self::from_pts(path.pts.clone(), goal, profile, path.compute_us)
+        let mut c = Self::from_pts(path.pts.clone(), goal, profile, path.compute_us);
+        c.jumps = path.jumps.clone();
+        c
+    }
+
+    /// True when the nearest or immediate next segment of the corridor is a vertical/vault jump edge.
+    pub fn is_jump_segment(&self, pos: [f32; 3]) -> bool {
+        if self.jumps.is_empty() || self.pts.len() < 2 {
+            return false;
+        }
+        let (best_seg, _, _, _) = self.project(pos);
+        self.jumps.get(best_seg).copied().unwrap_or(false)
+            || self.jumps.get(best_seg + 1).copied().unwrap_or(false)
     }
 
     /// Constructs a polyline guidance field from an explicit 3D waypoint sequence.
@@ -93,6 +106,7 @@ impl NavigationCorridor {
         }
         Self {
             pts,
+            jumps: Vec::new(),
             cum_cost_s,
             local_goal,
             goal,

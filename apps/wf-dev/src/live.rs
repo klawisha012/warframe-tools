@@ -887,6 +887,7 @@ pub fn handle_live_cmd(port: u16, json_mode: bool, args: &[String]) -> Result<()
                 parkour: Some(true),
                 sprint: Some(true),
                 aim: Some(true),
+                auto_aim: None,
                 autofire: Some(true),
                 allow_primary: None,
                 allow_secondary: None,
@@ -1036,9 +1037,23 @@ fn launch_mission_vision(port: u16, mission: &str) -> Result<String, String> {
     }
 }
 
+fn is_already_in_mission(port: u16) -> bool {
+    check(http_call(port, "GET", "/state", None, 2))
+        .ok()
+        .and_then(|body| serde_json::from_str::<StateResponse>(&body).ok())
+        .is_some_and(|st| is_mission_loaded_state(&st))
+}
+
 fn launch_steps(port: u16, steps: &[String]) -> Result<(), String> {
     check(http_call(port, "POST", "/mission/arm", Some("{}"), 5))?;
-    for step in steps { exec_mission_step(port, step)?; }
+    for step in steps {
+        // Never fire stray star-chart LMB clicks once the mission has already loaded
+        // (e.g. when `ui_vision` clicked the node right before timing out).
+        if is_already_in_mission(port) {
+            break;
+        }
+        exec_mission_step(port, step)?;
+    }
     Ok(())
 }
 

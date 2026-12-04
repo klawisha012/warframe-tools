@@ -131,6 +131,7 @@ export interface StateResponse {
   vy?: number;
   grounded?: boolean;
   aim_on: boolean;
+  auto_aim_on?: boolean;
   autofire_on: boolean;
   loadout?: LoadoutPolicyDto;
   scenario: ScenarioInfo;
@@ -154,6 +155,7 @@ export interface StateResponse {
 export interface CtrlPayload {
   walk?: boolean;
   aim?: boolean;
+  auto_aim?: boolean;
   autofire?: boolean;
   allow_primary?: boolean;
   allow_secondary?: boolean;
@@ -246,6 +248,7 @@ export interface OverlaySnapshot {
   grounded: boolean;
   walkOn: boolean;
   aimOn: boolean;
+  autoAimOn: boolean;
   autofireOn: boolean;
   directorEnabled: boolean;
   loadout: LoadoutPolicyDto;
@@ -389,6 +392,7 @@ export function defaultOverlaySnapshot(): OverlaySnapshot {
     grounded: true,
     walkOn: false,
     aimOn: false,
+    autoAimOn: true,
     autofireOn: false,
     directorEnabled: true,
     loadout: { primary: true, secondary: true, melee: true },

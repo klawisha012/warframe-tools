@@ -7,6 +7,7 @@ pub mod level_render;
 pub mod local_3d;
 pub mod physics;
 pub mod physx;
+pub mod reachability;
 pub mod telemetry;
 
 pub use telemetry::{ArcProbe, InteractiveBarrier, InteractiveBarrierKind, ManeuverCandidate};

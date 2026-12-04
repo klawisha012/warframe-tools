@@ -253,8 +253,9 @@ describe("App overlay UI", () => {
     });
     fireEvent.click(getByTestId("ctrl-cancel-btn"));
 
-    // Combat tab: loadout slot toggle
+    // Combat tab: auto-aim and loadout slot toggles
     fireEvent.click(getByTestId("tab-btn-combat"));
+    fireEvent.click(getByTestId("combat-autoaim-toggle"));
     fireEvent.click(getByTestId("loadout-secondary-btn"));
 
     // Objects tab: loads /objects and filters by category
@@ -282,6 +283,11 @@ describe("App overlay UI", () => {
       url: "http://127.0.0.1:17845/ctrl",
       method: "POST",
       body: { scenario: "off" },
+    });
+    expect(calls).toContainEqual({
+      url: "http://127.0.0.1:17845/ctrl",
+      method: "POST",
+      body: { auto_aim: false },
     });
     expect(calls).toContainEqual({
       url: "http://127.0.0.1:17845/ctrl",

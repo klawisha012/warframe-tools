@@ -93,6 +93,7 @@ export const App: Component<AppProps> = (props) => {
   const applyLocalCtrl = (payload: CtrlPayload) => {
     if (payload.walk !== undefined) setSnapshot("walkOn", payload.walk);
     if (payload.aim !== undefined) setSnapshot("aimOn", payload.aim);
+    if (payload.auto_aim !== undefined) setSnapshot("autoAimOn", payload.auto_aim);
     if (payload.autofire !== undefined) setSnapshot("autofireOn", payload.autofire);
     if (payload.allow_primary !== undefined) {
       setSnapshot("loadout", "primary", payload.allow_primary);

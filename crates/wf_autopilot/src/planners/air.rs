@@ -61,13 +61,19 @@ pub fn generate(ctx: &PlanContext<'_>, out: &mut Vec<TasAction>) {
 
     // Priority 2: Wall-safe AirRoll / GlideRoll — also always enabled for chasm recovery and
     // vertical ledge-lip vaulting so the Warframe lands ON the upper deck instead of falling back!
+    // On climbs (`climbing_ledge && !over_chasm`), gate until near apex (`vy <= 1.5`) or above the
+    // ledge lip (`pos.y >= lg.y + 0.2`) so Shift never clamps upward velocity to `1.0 m/s` early.
     let descending_door = ctx.desc[1] < -0.22 || (ctx.lg[1] - st.pos[1]) < -2.2;
     let climbing_ledge = ctx.desc[1] > 0.25 || (ctx.lg[1] - st.pos[1]) > 1.5;
     let min_roll_clr = if vel_xz_spd >= 14.0 { 0.50 } else { 0.30 };
     let wall_safe_roll = !ctx.is_root || ctx.local_clr >= min_roll_clr || vel_xz_spd < 4.0 || over_chasm || climbing_ledge;
+    let roll_apex_ok = !(climbing_ledge && !over_chasm)
+        || st.vel[1] <= 1.5
+        || st.pos[1] >= ctx.lg[1] + 0.2;
     if st.air_roll_ok
         && !ctx.skip_roll_for_op
         && wall_safe_roll
+        && roll_apex_ok
         && (vel_xz_spd < 10.0 || vel_align >= 0.35 || over_chasm || climbing_ledge)
     {
         out.push(TasAction::AirRoll { yaw: ctx.yaw });
@@ -77,16 +83,21 @@ pub fn generate(ctx: &PlanContext<'_>, out: &mut Vec<TasAction>) {
     }
 
     // Priority 3: DoubleJump / BrakeDoubleJump on vertical climbs, chasm recovery, sharp turns,
-    // or low-altitude air spans. Never skyrocket > 2 m above flat hallways into doorway lintels.
+    // or low-altitude air spans. Never skyrocket > 2 m above flat hallways into doorway lintels,
+    // and on climbs wait until near apex (`vy <= 2.5`) so DoubleJump adds its full `+1.55 m`.
     if st.air_jumps > 0 && (st.vel[1] < 5.5 || climbing_ledge || over_chasm) && (!descending_door || over_chasm) {
         let low_flat_dj = st.vel[1] <= 1.5
             && dist_to_floor.is_none_or(|h| h <= 2.0)
             && (vel_xz_spd < 13.0 || vel_align < 0.65 || st.vel[1] < -2.5);
-        if climbing_ledge || over_chasm || low_flat_dj {
+        let climb_dj_ok = climbing_ledge && (over_chasm || st.vel[1] <= 2.5);
+        if climb_dj_ok || over_chasm || low_flat_dj {
             out.push(TasAction::DoubleJump { dir: ctx.dir_xz });
         }
-        if (ctx.is_root && vel_xz_spd > 9.5 && (vel_align < 0.50 || d3(st.pos, ctx.lg) < 7.0))
-            || (climbing_ledge && st.vel[1] < 4.5)
+        if (ctx.is_root
+            && (!climbing_ledge || over_chasm || st.vel[1] <= 2.5)
+            && vel_xz_spd > 9.5
+            && (vel_align < 0.50 || d3(st.pos, ctx.lg) < 7.0))
+            || (climbing_ledge && st.vel[1] <= 2.5)
         {
             out.push(TasAction::BrakeDoubleJump);
         }

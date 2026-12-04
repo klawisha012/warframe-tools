@@ -13,6 +13,7 @@ pub mod water_flight;
 
 use serde::{Deserialize, Serialize};
 use wf_spatial::d3;
+use wf_spatial::reachability::ReachabilityTable;
 
 use crate::abilities::AbilityBuildParams;
 use crate::air_field::AirField;
@@ -84,6 +85,11 @@ pub struct PlanContext<'a> {
     pub op_allowed: bool,
     pub skip_roll_for_op: bool,
     pub can_enter_op_now: bool,
+    pub reachability: &'a ReachabilityTable,
+}
+
+pub fn default_parkour_reachability() -> &'static ReachabilityTable {
+    ReachabilityTable::default_calibrated()
 }
 
 /// Builds `PlanContext` and dispatches to the dedicated planner for the current **Locomotion Medium**.
@@ -97,6 +103,34 @@ pub fn generate_for_medium(
     cfg: &TasMpcConfig,
     r_eff: f32,
     is_root: bool,
+    out: &mut Vec<TasAction>,
+) {
+    generate_for_medium_with_reachability(
+        st,
+        profile,
+        ab,
+        air_field,
+        world,
+        cfg,
+        r_eff,
+        is_root,
+        default_parkour_reachability(),
+        out,
+    );
+}
+
+/// Same as [`generate_for_medium`], using an explicit live **Kinodynamic Reachability Table**.
+#[allow(clippy::too_many_arguments)]
+pub fn generate_for_medium_with_reachability(
+    st: &AgentState,
+    profile: MovementProfile,
+    ab: &AbilityBuildParams,
+    air_field: &AirField,
+    world: &TasWorldRef<'_>,
+    cfg: &TasMpcConfig,
+    r_eff: f32,
+    is_root: bool,
+    reachability: &ReachabilityTable,
     out: &mut Vec<TasAction>,
 ) {
     let desc = air_field.descent_dir_los(st.pos, world.geom);
@@ -187,6 +221,7 @@ pub fn generate_for_medium(
         op_allowed,
         skip_roll_for_op,
         can_enter_op_now,
+        reachability,
     };
 
     let medium = detect_medium(st, profile);

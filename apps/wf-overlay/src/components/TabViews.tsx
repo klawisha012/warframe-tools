@@ -20,6 +20,7 @@ import {
   RadioIcon,
   RefreshIcon,
   SearchIcon,
+  ShieldIcon,
   StopIcon,
 } from "./Icons";
 
@@ -538,13 +539,18 @@ export const CombatTab: Component<CombatTabProps> = (props) => {
     >
       <section class="wf-surface-card rounded-lg p-3 space-y-2.5">
         <div class="flex items-center justify-between">
-          <h2 class="text-xs font-semibold text-[var(--wf-ink)]">Боевой контур</h2>
-          <span class="wf-mono text-[11px] text-[var(--wf-muted)]">
+          <div>
+            <h2 class="text-xs font-semibold text-[var(--wf-ink)]">Бой и наведение</h2>
+            <p class="mt-0.5 text-[11px] text-[var(--wf-muted)]">
+              Автобой включает поиск целей; наведение и огонь можно переключать раздельно
+            </p>
+          </div>
+          <span class="wf-mono shrink-0 text-[11px] text-[var(--wf-muted)]">
             врагов: {props.snapshot.counts.enemies}
           </span>
         </div>
 
-        <div class="grid grid-cols-2 gap-2">
+        <div class="grid grid-cols-1 gap-2 sm:grid-cols-3">
           <button
             type="button"
             data-testid="combat-aim-toggle"
@@ -554,8 +560,20 @@ export const CombatTab: Component<CombatTabProps> = (props) => {
             class="wf-btn py-2 text-xs font-medium"
             classList={{ "wf-btn-accent": props.snapshot.aimOn }}
           >
+            <ShieldIcon />
+            Автобой: {props.snapshot.aimOn ? "Вкл" : "Выкл"}
+          </button>
+          <button
+            type="button"
+            data-testid="combat-autoaim-toggle"
+            disabled={!props.connected}
+            aria-pressed={props.snapshot.autoAimOn}
+            onClick={() => props.onCtrl({ auto_aim: !props.snapshot.autoAimOn })}
+            class="wf-btn py-2 text-xs font-medium"
+            classList={{ "wf-btn-accent": props.snapshot.autoAimOn }}
+          >
             <CrosshairIcon />
-            TAS-бой: {props.snapshot.aimOn ? "Вкл" : "Выкл"}
+            Автонаведение: {props.snapshot.autoAimOn ? "Вкл" : "Выкл"}
           </button>
           <button
             type="button"

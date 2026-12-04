@@ -5350,13 +5350,13 @@
       "updated": 1,
       "link": null,
       "locked": false,
-      "text": "Navigation Corridor (LOS lookahead) /\nSkyRay + collision-free MPC (d=2, b=8)",
+      "text": "Navigation Corridor (LOS lookahead) /\nSkyRay + Tapered MPC (d=2..3, 8->5) + LUT",
       "fontSize": 13,
       "fontFamily": 1,
       "textAlign": "center",
       "verticalAlign": "top",
       "containerId": null,
-      "originalText": "Navigation Corridor (LOS lookahead) /\nSkyRay + collision-free MPC (d=2, b=8)",
+      "originalText": "Navigation Corridor (LOS lookahead) /\nSkyRay + Tapered MPC (d=2..3, 8->5) + LUT",
       "lineHeight": 1.25
     },
     {
@@ -13611,13 +13611,13 @@
       "updated": 1,
       "link": null,
       "locked": false,
-      "text": "1. Пространственное ядро\nwf_spatial (ADR-0018/0021)",
+      "text": "1. Пространственное ядро\nwf_spatial (ADR-0018/0021/0023)",
       "fontSize": 14,
       "fontFamily": 1,
       "textAlign": "left",
       "verticalAlign": "top",
       "containerId": null,
-      "originalText": "1. Пространственное ядро\nwf_spatial (ADR-0018/0021)",
+      "originalText": "1. Пространственное ядро\nwf_spatial (ADR-0018/0021/0023)",
       "lineHeight": 1.25
     },
     {
@@ -19265,13 +19265,13 @@
       "updated": 1,
       "link": null,
       "locked": false,
-      "text": "crates/wf_spatial/\n├── Cargo.toml                 # deps: serde (0 OS/FS deps)\n└── src/\n    ├── lib.rs                 # d3 и реэкспорты чистой 3D-геометрии\n    ├── physx.rs               # [mod] PhysX BVH, WFG2, HeightField, DynObs\n    ├── local_3d.rs            # [mod] Local 3D PhysX Router (3D A*)\n    ├── landscape/mod.rs       # [mod] TerrainSkyRouter + CaveDetector\n    ├── physics.rs             # Кинематика и параметры капсулы\n    ├── telemetry.rs           # POD телеметрия WFR1/WFS3\n    └── level_render.rs        # 3D LevelGeometry, Clipping и 3D-пикинг",
+      "text": "crates/wf_spatial/\n├── Cargo.toml                 # deps: serde (0 OS/FS deps)\n└── src/\n    ├── lib.rs                 # d3 и реэкспорты чистой 3D-геометрии\n    ├── physx.rs               # [mod] PhysX BVH, WFG2, HeightField, DynObs\n    ├── local_3d.rs, reachability.rs            # [mod] Local 3D PhysX Router (3D A*)\n    ├── landscape/mod.rs       # [mod] TerrainSkyRouter + CaveDetector\n    ├── physics.rs             # Кинематика и параметры капсулы\n    ├── telemetry.rs           # POD телеметрия WFR1/WFS3\n    └── level_render.rs        # 3D LevelGeometry, Clipping и 3D-пикинг",
       "fontSize": 13,
       "fontFamily": 3,
       "textAlign": "left",
       "verticalAlign": "top",
       "containerId": null,
-      "originalText": "crates/wf_spatial/\n├── Cargo.toml                 # deps: serde (0 OS/FS deps)\n└── src/\n    ├── lib.rs                 # d3 и реэкспорты чистой 3D-геометрии\n    ├── physx.rs               # [mod] PhysX BVH, WFG2, HeightField, DynObs\n    ├── local_3d.rs            # [mod] Local 3D PhysX Router (3D A*)\n    ├── landscape/mod.rs       # [mod] TerrainSkyRouter + CaveDetector\n    ├── physics.rs             # Кинематика и параметры капсулы\n    ├── telemetry.rs           # POD телеметрия WFR1/WFS3\n    └── level_render.rs        # 3D LevelGeometry, Clipping и 3D-пикинг",
+      "originalText": "crates/wf_spatial/\n├── Cargo.toml                 # deps: serde (0 OS/FS deps)\n└── src/\n    ├── lib.rs                 # d3 и реэкспорты чистой 3D-геометрии\n    ├── physx.rs               # [mod] PhysX BVH, WFG2, HeightField, DynObs\n    ├── local_3d.rs, reachability.rs            # [mod] Local 3D PhysX Router (3D A*)\n    ├── landscape/mod.rs       # [mod] TerrainSkyRouter + CaveDetector\n    ├── physics.rs             # Кинематика и параметры капсулы\n    ├── telemetry.rs           # POD телеметрия WFR1/WFS3\n    └── level_render.rs        # 3D LevelGeometry, Clipping и 3D-пикинг",
       "lineHeight": 1.35
     },
     {
@@ -20642,13 +20642,13 @@
       "updated": 1,
       "link": null,
       "locked": false,
-      "text": "Фаза 1 — Workspace & Зачистка границ (ADR-0017):\n  • Корневой Cargo.toml (5 крейтов + 3 Rust apps) + apps/wf-overlay (Tauri v2), строгий DAG без FFI DLL.\n\nФаза 2 — Lock-Free Контуры и S-Curve Арбитр (0 фризов, cam_accel <= 75 rad/s²):\n  • ArcSlot без глубокого копирования, фоновый AsyncReplayWriter (WFR1/WFS3) и S-Curve пред-доворот.\n\nФаза 3 — Полный переход на чистый 3D (#75, ADR-0018 rev):\n  • Удалены Navigation Mesh, HPA*, MacroCorridor, TabooMemory, AsyncTileCache, 2D-карта и WFS1/WFS2.\n\nФаза 4 — MissionDirector, LocomotionPolicy и wf-overlay (ADR-0019 & ADR-0020):\n  • OCR-запуск миссий, 3D-сектора sec_X_Z, политика 6 фреймов и Tauri web-оверлей.\n\nФаза 5 — Упрощение Indoor-навигации и MPC (ADR-0021):\n  • Navigation Corridor (4 триггера без moved_far), сглаживание >= 0.70m, LOS lookahead, MPC d=2/b=8, 1 EscapeSolver.\n\nФаза 6 — Воркеры, Guard Orchestrator и Input Lease (ADR-0022):\n  • Чистые Domain Workers (Locomotion Coordinator + Transition Gate, Console/UI/Barrier), Guard Orchestrator (2 эшелона) и единый Input Lease + 60–120 Гц ModalVisionWorker.",
+      "text": "Фаза 1 — Workspace & Зачистка границ (ADR-0017):\n  • Корневой Cargo.toml (5 крейтов + 3 Rust apps) + apps/wf-overlay (Tauri v2), строгий DAG без FFI DLL.\n\nФаза 2 — Lock-Free Контуры и S-Curve Арбитр (0 фризов, cam_accel <= 75 rad/s²):\n  • ArcSlot без глубокого копирования, фоновый AsyncReplayWriter (WFR1/WFS3) и S-Curve пред-доворот.\n\nФаза 3 — Полный переход на чистый 3D (#75, ADR-0018 rev):\n  • Удалены Navigation Mesh, HPA*, MacroCorridor, TabooMemory, AsyncTileCache, 2D-карта и WFS1/WFS2.\n\nФаза 4 — MissionDirector, LocomotionPolicy и wf-overlay (ADR-0019 & ADR-0020):\n  • OCR-запуск миссий, 3D-сектора sec_X_Z, политика 6 фреймов и Tauri web-оверлей.\n\nФаза 5 — Упрощение Indoor-навигации и MPC (ADR-0021):\n  • Navigation Corridor (4 триггера без moved_far), сглаживание >= 0.70m, LOS lookahead, MPC d=2/b=8, 1 EscapeSolver.\n\nФаза 6 — Воркеры, Guard Orchestrator и Input Lease (ADR-0022, ADR-0023):\n  • Чистые Domain Workers (Locomotion Coordinator + Transition Gate, Console/UI/Barrier), Guard Orchestrator (2 эшелона) и единый Input Lease + 60–120 Гц ModalVisionWorker.",
       "fontSize": 13,
       "fontFamily": 1,
       "textAlign": "left",
       "verticalAlign": "top",
       "containerId": null,
-      "originalText": "Фаза 1 — Workspace & Зачистка границ (ADR-0017):\n  • Корневой Cargo.toml (5 крейтов + 3 Rust apps) + apps/wf-overlay (Tauri v2), строгий DAG без FFI DLL.\n\nФаза 2 — Lock-Free Контуры и S-Curve Арбитр (0 фризов, cam_accel <= 75 rad/s²):\n  • ArcSlot без глубокого копирования, фоновый AsyncReplayWriter (WFR1/WFS3) и S-Curve пред-доворот.\n\nФаза 3 — Полный переход на чистый 3D (#75, ADR-0018 rev):\n  • Удалены Navigation Mesh, HPA*, MacroCorridor, TabooMemory, AsyncTileCache, 2D-карта и WFS1/WFS2.\n\nФаза 4 — MissionDirector, LocomotionPolicy и wf-overlay (ADR-0019 & ADR-0020):\n  • OCR-запуск миссий, 3D-сектора sec_X_Z, политика 6 фреймов и Tauri web-оверлей.\n\nФаза 5 — Упрощение Indoor-навигации и MPC (ADR-0021):\n  • Navigation Corridor (4 триггера без moved_far), сглаживание >= 0.70m, LOS lookahead, MPC d=2/b=8, 1 EscapeSolver.\n\nФаза 6 — Воркеры, Guard Orchestrator и Input Lease (ADR-0022):\n  • Чистые Domain Workers (Locomotion Coordinator + Transition Gate, Console/UI/Barrier), Guard Orchestrator (2 эшелона) и единый Input Lease + 60–120 Гц ModalVisionWorker.",
+      "originalText": "Фаза 1 — Workspace & Зачистка границ (ADR-0017):\n  • Корневой Cargo.toml (5 крейтов + 3 Rust apps) + apps/wf-overlay (Tauri v2), строгий DAG без FFI DLL.\n\nФаза 2 — Lock-Free Контуры и S-Curve Арбитр (0 фризов, cam_accel <= 75 rad/s²):\n  • ArcSlot без глубокого копирования, фоновый AsyncReplayWriter (WFR1/WFS3) и S-Curve пред-доворот.\n\nФаза 3 — Полный переход на чистый 3D (#75, ADR-0018 rev):\n  • Удалены Navigation Mesh, HPA*, MacroCorridor, TabooMemory, AsyncTileCache, 2D-карта и WFS1/WFS2.\n\nФаза 4 — MissionDirector, LocomotionPolicy и wf-overlay (ADR-0019 & ADR-0020):\n  • OCR-запуск миссий, 3D-сектора sec_X_Z, политика 6 фреймов и Tauri web-оверлей.\n\nФаза 5 — Упрощение Indoor-навигации и MPC (ADR-0021):\n  • Navigation Corridor (4 триггера без moved_far), сглаживание >= 0.70m, LOS lookahead, MPC d=2/b=8, 1 EscapeSolver.\n\nФаза 6 — Воркеры, Guard Orchestrator и Input Lease (ADR-0022, ADR-0023):\n  • Чистые Domain Workers (Locomotion Coordinator + Transition Gate, Console/UI/Barrier), Guard Orchestrator (2 эшелона) и единый Input Lease + 60–120 Гц ModalVisionWorker.",
       "lineHeight": 1.25
     },
     {

@@ -118,6 +118,7 @@ pub struct TasPlanner {
     pub nav_mode: NavigationMode,
     pub hud_waypoint: HudWaypointStabilizer,
     pub local_3d_cfg: wf_spatial::local_3d::Local3DConfig,
+    reachability: wf_spatial::reachability::ReachabilityTable,
     last_local_3d_path: Option<wf_spatial::local_3d::Local3DPath>,
     last_local_3d_target: Option<[f32; 3]>,
     air_field: Option<AirField>,
@@ -287,6 +288,13 @@ impl TasPlanner {
             nav_mode: NavigationMode::HudWaypointLocal3D,
             hud_waypoint: HudWaypointStabilizer::default(),
             local_3d_cfg: wf_spatial::local_3d::Local3DConfig::default(),
+            reachability: wf_spatial::reachability::ReachabilityTable::build(
+                &physics.model,
+                wf_spatial::reachability::ReachabilityCapabilities {
+                    speed_scale: physics.speed_scale,
+                    ..wf_spatial::reachability::ReachabilityCapabilities::default()
+                },
+            ),
             last_local_3d_path: None,
             last_local_3d_target: None,
             air_field: None,
@@ -458,6 +466,22 @@ impl TasPlanner {
     ) -> TasMpcPlan {
         self.last_arc_probes.clear();
         self.physics.speed_scale = self.calibrator.speed_scale;
+        let allow_flight_3d = matches!(
+            self.profile,
+            MovementProfile::Flight3D | MovementProfile::TitaniaFlight | MovementProfile::WukongCloud
+        ) || state.mode == MoveMode::Flight3D;
+        let reach_caps = wf_spatial::reachability::ReachabilityCapabilities {
+            speed_scale: self.physics.speed_scale,
+            allow_void_sling: self.mpc_cfg.allow_operator
+                && planners::allows_operator_profile(self.profile),
+            allow_flight_3d,
+            flight_speed_m_s: if self.profile == MovementProfile::WukongCloud { 22.0 } else { 20.0 },
+            sling_range_m: 20.0,
+        };
+        if self.reachability.needs_rebuild(reach_caps) {
+            self.reachability =
+                wf_spatial::reachability::ReachabilityTable::build(&self.physics.model, reach_caps);
+        }
 
         let local_clr = TasPhysics::sample_clearance(state.pos, world);
         let topology = world
@@ -759,13 +783,14 @@ impl TasPlanner {
                 if !can_fly_3d {
                     local_cfg.max_parkour_up_m = local_cfg.max_parkour_up_m.min(7.8);
                 }
-                let mut path = wf_spatial::local_3d::plan_local_3d(
+                let mut path = wf_spatial::local_3d::plan_local_3d_with_reachability(
                     g,
                     state.pos,
                     local_target,
                     world.dynamics,
                     &pit_aabbs,
                     &local_cfg,
+                    &self.reachability,
                 );
                 // If no stairs or <= 7.8 m intermediate ledges reach an overhead goal (`dy > 6.5 m`),
                 // retry once with full wall-hop climb reach so genuine sheer shafts remain solvable.
@@ -775,13 +800,14 @@ impl TasPlanner {
                 {
                     let mut sheer_cfg = self.local_3d_cfg;
                     sheer_cfg.max_parkour_up_m = sheer_cfg.max_parkour_up_m.max(14.0);
-                    let retry = wf_spatial::local_3d::plan_local_3d(
+                    let retry = wf_spatial::local_3d::plan_local_3d_with_reachability(
                         g,
                         state.pos,
                         local_target,
                         world.dynamics,
                         &pit_aabbs,
                         &sheer_cfg,
+                        &self.reachability,
                     );
                     if retry.as_ref().is_some_and(|p| !p.partial) {
                         path = retry;
@@ -790,13 +816,14 @@ impl TasPlanner {
                 // In-session RespawnPit exclusions must NEVER seal a room into a dead-end `partial`
                 // route; if pits blocked the only exit, fall back to pit-free 3D PhysX routing.
                 if !pit_aabbs.is_empty() && path.as_ref().is_none_or(|p| p.partial) {
-                    let retry = wf_spatial::local_3d::plan_local_3d(
+                    let retry = wf_spatial::local_3d::plan_local_3d_with_reachability(
                         g,
                         state.pos,
                         local_target,
                         world.dynamics,
                         &[],
                         &local_cfg,
+                        &self.reachability,
                     );
                     if retry.as_ref().is_some_and(|p| !p.partial) {
                         path = retry;
@@ -1058,7 +1085,16 @@ impl TasPlanner {
             return fallback_plan;
         }
 
-        let plan = plan_mpc(state, self.profile, &self.physics, af, world, self.last_action, &self.mpc_cfg);
+        let plan = mpc::plan_mpc_with_reachability(
+            state,
+            self.profile,
+            &self.physics,
+            af,
+            world,
+            self.last_action,
+            &self.mpc_cfg,
+            &self.reachability,
+        );
         self.last_action = Some(plan.action);
         plan
     }
