@@ -2425,6 +2425,7 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
             };
             planner.use_indoor_navmesh = cfg.use_indoor_navmesh;
             if cfg.use_indoor_navmesh {
+                let tile_size_m = crate::runtime::IndoorNavMeshDriver::default().tile_size_m();
                 let worker = navmesh_worker.get_or_insert_with(|| {
                     crate::runtime::NavMeshWorker::spawn(crate::runtime::IndoorNavMeshDriver::default())
                 });
@@ -2433,11 +2434,7 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
                     if g_ptr != last_navmesh_geom_ptr {
                         last_navmesh_geom_ptr = g_ptr;
                         if let Some((lo, _)) = wf_spatial::navmesh::level_bounds(g_arc) {
-                            worker.set_world(
-                                Arc::clone(g_arc),
-                                lo,
-                                wf_spatial::navmesh::NavMeshBakeConfig::default().tile_size_m,
-                            );
+                            worker.set_world(Arc::clone(g_arc), lo, tile_size_m);
                         }
                     }
                 }

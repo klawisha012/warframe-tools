@@ -4,9 +4,9 @@ use std::time::Instant;
 
 use crate::d3;
 use crate::local_3d::{Local3DPath, SMOOTH_CLEARANCE_MIN_M};
+use crate::navmesh::offmesh_links::price_parkour_link;
 use crate::navmesh::types::{
-    NavMeshQueryBackend, ParkourLinkKind, ParkourLinkPricer, ParkourLinkSpec, StraightPathStep,
-    AREA_PIT,
+    NavMeshQueryBackend, ParkourLinkPricer, StraightPathStep, AREA_PIT,
 };
 use crate::physx::{Capsule, Geometry};
 use crate::reachability::ReachabilityTable;
@@ -28,23 +28,7 @@ pub fn mark_respawn_pits<B: NavMeshQueryBackend>(
     }
 }
 
-/// Default dynamic link pricer using [`ReachabilityTable`] (used by [`plan_indoor_navmesh`]).
-pub fn default_parkour_link_pricer(
-    spec: &ParkourLinkSpec,
-    reach: &ReachabilityTable,
-) -> Option<f32> {
-    if let Some(entry) = reach.lookup(spec.dy, spec.dxz) {
-        return Some(entry.min_time_s.max(0.05));
-    }
-    if spec.kind == ParkourLinkKind::Drop && spec.dy < 0.0 && spec.dy >= -16.0 {
-        let fall_t = (2.0 * (-spec.dy) / 18.0).sqrt();
-        let horiz_t = spec.dxz / reach.ground_speed_eff().max(1.0);
-        return Some(fall_t.max(horiz_t).max(0.05));
-    }
-    None
-}
-
-/// Plans an indoor corridor over `backend` using [`default_parkour_link_pricer`] (Spec #126 Contract 5).
+/// Plans an indoor corridor over `backend` using [`price_parkour_link`] (Spec #126 Contract 5).
 pub fn plan_indoor_navmesh<B: NavMeshQueryBackend>(
     backend: &B,
     geom: &Geometry,
@@ -59,12 +43,16 @@ pub fn plan_indoor_navmesh<B: NavMeshQueryBackend>(
         start,
         goal,
         reach,
-        default_parkour_link_pricer,
+        price_parkour_link,
         allow_flight_los,
     )
 }
 
 /// Plans an indoor corridor over `backend` with an explicit [`ParkourLinkPricer`].
+///
+/// Converts `pricer` traversal seconds into equivalent walking meters (`cost_s * ground_speed_eff`)
+/// so off-mesh link costs share the exact unit scale of Detour's walkable polygon meter costs and
+/// Euclidean heuristic.
 pub fn plan_indoor_navmesh_with_pricer<B: NavMeshQueryBackend>(
     backend: &B,
     geom: &Geometry,
@@ -75,11 +63,13 @@ pub fn plan_indoor_navmesh_with_pricer<B: NavMeshQueryBackend>(
     allow_flight_los: bool,
 ) -> Option<Local3DPath> {
     let t0 = Instant::now();
+    let v_ground = reach.ground_speed_eff().max(4.0);
     let cost_fn = |user_id: u32, _dist: f32| -> f32 {
         backend
             .link_meta(user_id)
             .and_then(|spec| pricer(&spec, reach))
             .filter(|c| c.is_finite() && *c > 0.0)
+            .map(|sec| sec * v_ground)
             .unwrap_or(DISALLOWED_LINK_COST)
     };
 

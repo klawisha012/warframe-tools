@@ -15,8 +15,7 @@ pub mod types;
 pub use ffi::{bake_tile, DetourNavMesh, RawTileData};
 pub use offmesh_links::{generate_parkour_links, price_parkour_link};
 pub use router::{
-    default_parkour_link_pricer, mark_respawn_pits, plan_indoor_navmesh,
-    plan_indoor_navmesh_with_pricer, DISALLOWED_LINK_COST,
+    mark_respawn_pits, plan_indoor_navmesh, plan_indoor_navmesh_with_pricer, DISALLOWED_LINK_COST,
 };
 pub use triangulate::{level_bounds, tile_bounds, tiles_in_bounds, triangulate_region};
 pub use types::*;
@@ -97,6 +96,17 @@ impl IndoorNavMesh {
         if soup.indices.is_empty() {
             return false;
         }
+        // Tighten Y bounds to this tile's actual geometry span (avoids voxelizing 100 m of empty air).
+        let (mut y_min, mut y_max) = (f32::INFINITY, f32::NEG_INFINITY);
+        for v in &soup.verts {
+            y_min = y_min.min(v[1]);
+            y_max = y_max.max(v[1]);
+        }
+        if !y_min.is_finite() || !y_max.is_finite() {
+            return false;
+        }
+        tile_lo[1] = (y_min - 1.0).max(self.level_y.0);
+        tile_hi[1] = (y_max + 2.0).min(self.level_y.1);
 
         // Pass 1: bake base walkable polygons without off-mesh links.
         let Some(base_tile) = bake_tile(coord, tile_lo, tile_hi, &soup, &self.cfg, &[]) else {

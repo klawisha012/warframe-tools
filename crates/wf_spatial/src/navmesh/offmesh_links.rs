@@ -1,13 +1,14 @@
 //! Parkour Off-Mesh Link generator and dynamic ADR-0023 pricer (Contract 4, ADR-0024 / #129).
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use crate::navmesh::types::{BorderEdge, ParkourLinkKind, ParkourLinkSpec};
 use crate::physx::{Capsule, Geometry};
-use crate::reachability::{ReachCombo, ReachabilityTable, DXZ_MAX, DY_MAX};
+use crate::reachability::{ReachCombo, ReachabilityTable, DY_MAX};
 use crate::{d3, dxz};
 
-const SAMPLE_SPACING_M: f32 = 1.5;
+const SAMPLE_SPACING_M: f32 = 2.5;
+const GRID_CELL_M: f32 = 4.0;
 const EDGE_INSET_M: f32 = 0.25;
 const MIN_DXZ_M: f32 = 0.5;
 const MAX_DXZ_M: f32 = 14.0;
@@ -26,6 +27,7 @@ const AIRBORNE_LINK_CAP: Capsule = Capsule {
 #[derive(Clone, Copy)]
 struct BorderSample {
     pos: [f32; 3],
+    outward_xz: [f32; 2],
     poly_ref: u64,
 }
 
@@ -39,24 +41,10 @@ fn combo_risk_margin_s(combo: ReachCombo) -> f32 {
     }
 }
 
-/// Probes `reach` public LUT to recover `Flight3D` speed and `VoidSling` availability
-/// without requiring private `ReachabilityCapabilities` field access.
-fn probe_aerial_caps(reach: &ReachabilityTable) -> (Option<f32>, bool) {
-    let flight_speed = reach.lookup(DY_MAX, DXZ_MAX).and_then(|e| {
-        if e.combo == ReachCombo::Flight3D && e.min_time_s > 1e-4 {
-            Some((DXZ_MAX.hypot(DY_MAX) / e.min_time_s).max(1.0))
-        } else {
-            None
-        }
-    });
-    let has_void_sling = [10.0f32, 8.0, 6.0, 4.0, 2.0].iter().any(|&dy| {
-        reach
-            .lookup(dy, 0.0)
-            .is_some_and(|e| e.combo == ReachCombo::VoidSling)
-    }) || reach
-        .lookup(DY_MAX, DXZ_MAX)
-        .is_some_and(|e| e.combo == ReachCombo::VoidSling);
-    (flight_speed, has_void_sling)
+fn aerial_caps(reach: &ReachabilityTable) -> (Option<f32>, bool) {
+    let caps = reach.capabilities();
+    let flight_speed = caps.allow_flight_3d.then(|| caps.flight_speed_m_s.max(1.0));
+    (flight_speed, caps.allow_void_sling)
 }
 
 fn price_aerial(dy: f32, dxz: f32, flight_speed: Option<f32>, has_void_sling: bool) -> Option<f32> {
@@ -83,13 +71,12 @@ fn sample_borders(edges: &[BorderEdge]) -> Vec<BorderSample> {
             ((len / SAMPLE_SPACING_M).ceil() as usize).max(1)
         };
         let n_len = e.outward_xz[0].hypot(e.outward_xz[1]);
-        let (ix, iz) = if n_len > 1e-4 {
-            (
-                -e.outward_xz[0] / n_len * EDGE_INSET_M,
-                -e.outward_xz[1] / n_len * EDGE_INSET_M,
-            )
+        let (nx, nz, ix, iz) = if n_len > 1e-4 {
+            let ux = e.outward_xz[0] / n_len;
+            let uz = e.outward_xz[1] / n_len;
+            (ux, uz, -ux * EDGE_INSET_M, -uz * EDGE_INSET_M)
         } else {
-            (0.0, 0.0)
+            (0.0, 0.0, 0.0, 0.0)
         };
         for i in 0..count {
             let t = (i as f32 + 0.5) / count as f32;
@@ -99,6 +86,7 @@ fn sample_borders(edges: &[BorderEdge]) -> Vec<BorderSample> {
                     e.a[1] + (e.b[1] - e.a[1]) * t,
                     e.a[2] + (e.b[2] - e.a[2]) * t + iz,
                 ],
+                outward_xz: [nx, nz],
                 poly_ref: e.poly_ref,
             });
         }
@@ -330,34 +318,73 @@ pub fn generate_parkour_links(
     let mut targets = primary.clone();
     targets.extend(sample_borders(neighbor_borders));
 
+    // 2D XZ spatial grid over targets to avoid O(N^2) pair scans across 9 tiles.
+    let cell_of = |p: [f32; 3]| -> (i32, i32) {
+        (
+            (p[0] / GRID_CELL_M).floor() as i32,
+            (p[2] / GRID_CELL_M).floor() as i32,
+        )
+    };
+    let mut grid: HashMap<(i32, i32), Vec<usize>> = HashMap::with_capacity(targets.len());
+    for (idx, t) in targets.iter().enumerate() {
+        grid.entry(cell_of(t.pos)).or_default().push(idx);
+    }
+    let cell_r = (MAX_DXZ_M / GRID_CELL_M).ceil() as i32;
+
     let mut candidates: Vec<ParkourLinkSpec> = Vec::new();
     for src in &primary {
-        for dst in &targets {
-            if src.poly_ref != 0 && src.poly_ref == dst.poly_ref {
-                continue;
+        let (cx, cz) = cell_of(src.pos);
+        for gx in (cx - cell_r)..=(cx + cell_r) {
+            for gz in (cz - cell_r)..=(cz + cell_r) {
+                let Some(bucket) = grid.get(&(gx, gz)) else {
+                    continue;
+                };
+                for &t_idx in bucket {
+                    let dst = &targets[t_idx];
+                    if src.poly_ref != 0 && src.poly_ref == dst.poly_ref {
+                        continue;
+                    }
+                    let dy = dst.pos[1] - src.pos[1];
+                    if dy < MIN_DROP_DY_M || dy > max_flight_shaft_dy_m {
+                        continue;
+                    }
+                    let horiz = dxz(src.pos, dst.pos);
+                    if horiz < MIN_DXZ_M || horiz > MAX_DXZ_M {
+                        continue;
+                    }
+                    // Skip pairs shooting backward into the source polygon interior.
+                    let n_len2 =
+                        src.outward_xz[0] * src.outward_xz[0] + src.outward_xz[1] * src.outward_xz[1];
+                    if n_len2 > 0.25 {
+                        let dot = ((dst.pos[0] - src.pos[0]) * src.outward_xz[0]
+                            + (dst.pos[2] - src.pos[2]) * src.outward_xz[1])
+                            / horiz;
+                        if dot < -0.25 {
+                            continue;
+                        }
+                    }
+                    let Some(kind) = classify_and_verify(
+                        geom,
+                        src.pos,
+                        dst.pos,
+                        dy,
+                        horiz,
+                        reach,
+                        max_flight_shaft_dy_m,
+                    ) else {
+                        continue;
+                    };
+                    candidates.push(ParkourLinkSpec {
+                        start: src.pos,
+                        end: dst.pos,
+                        dy,
+                        dxz: horiz,
+                        kind,
+                        bidirectional: false,
+                        user_id: 0,
+                    });
+                }
             }
-            let dy = dst.pos[1] - src.pos[1];
-            if dy < MIN_DROP_DY_M || dy > max_flight_shaft_dy_m {
-                continue;
-            }
-            let horiz = dxz(src.pos, dst.pos);
-            if horiz < MIN_DXZ_M || horiz > MAX_DXZ_M {
-                continue;
-            }
-            let Some(kind) =
-                classify_and_verify(geom, src.pos, dst.pos, dy, horiz, reach, max_flight_shaft_dy_m)
-            else {
-                continue;
-            };
-            candidates.push(ParkourLinkSpec {
-                start: src.pos,
-                end: dst.pos,
-                dy,
-                dxz: horiz,
-                kind,
-                bidirectional: false,
-                user_id: 0,
-            });
         }
     }
 
@@ -412,7 +439,7 @@ pub fn price_parkour_link(
     spec: &ParkourLinkSpec,
     reach: &ReachabilityTable,
 ) -> Option<f32> {
-    let (flight_speed, has_void_sling) = probe_aerial_caps(reach);
+    let (flight_speed, has_void_sling) = aerial_caps(reach);
     match spec.kind {
         ParkourLinkKind::HighClimbOrFlight => {
             price_aerial(spec.dy, spec.dxz, flight_speed, has_void_sling)

@@ -18,6 +18,12 @@ pub struct IndoorNavMeshDriver {
     nav: Option<std::sync::Arc<wf_spatial::navmesh::IndoorNavMesh>>,
 }
 
+impl IndoorNavMeshDriver {
+    pub fn tile_size_m(&self) -> f32 {
+        self.cfg.tile_size_m
+    }
+}
+
 impl Default for IndoorNavMeshDriver {
     fn default() -> Self {
         Self {

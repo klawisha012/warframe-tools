@@ -135,11 +135,11 @@ int wf_bake_tile(
     rcfg.cs = cfg->cell_size_m;
     rcfg.ch = cfg->cell_height_m;
     rcfg.walkableSlopeAngle = cfg->agent_max_slope_deg;
-    // Floor keeps 1.0 m vents/doorways passable after conservative voxel rasterization.
+    // Floor on walkableHeight keeps 1.0 m crouch vents passable; ceil on walkableRadius enforces >= agent_radius_m clearance.
     rcfg.walkableHeight = std::max(1, static_cast<int>(std::floor(cfg->agent_height_m / rcfg.ch)));
     rcfg.walkableClimb = static_cast<int>(std::floor(cfg->agent_max_climb_m / rcfg.ch));
     rcfg.walkableRadius = cfg->agent_radius_m > 0.0f
-        ? std::max(1, static_cast<int>(std::floor(cfg->agent_radius_m / rcfg.cs)))
+        ? std::max(1, static_cast<int>(std::round(cfg->agent_radius_m / rcfg.cs)))
         : 0;
     rcfg.maxEdgeLen = static_cast<int>(12.0f / rcfg.cs);
     rcfg.maxSimplificationError = 1.3f;

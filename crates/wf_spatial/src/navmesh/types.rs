@@ -29,7 +29,7 @@ impl Default for NavMeshBakeConfig {
     fn default() -> Self {
         Self {
             tile_size_m: 20.0,
-            cell_size_m: 0.20,
+            cell_size_m: 0.16,
             cell_height_m: 0.15,
             agent_radius_m: 0.36,
             agent_height_m: 1.00,

@@ -127,7 +127,11 @@ fn offmesh_steps_set_jumps_and_invoke_dynamic_pricer() {
 
     {
         let observed = backend.observed_link_costs.lock().unwrap();
-        assert_eq!(observed.as_slice(), &[(42, 1.25), (99, DISALLOWED_LINK_COST)]);
+        let expected_m = 1.25 * reach.ground_speed_eff().max(4.0);
+        assert_eq!(observed.len(), 2);
+        assert_eq!(observed[0].0, 42);
+        assert!((observed[0].1 - expected_m).abs() < 1e-3);
+        assert_eq!(observed[1], (99, DISALLOWED_LINK_COST));
     }
 
     let path_default =
