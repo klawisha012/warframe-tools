@@ -530,6 +530,45 @@ int32_t wf_navmesh_export_tile_borders(
     return total;
 }
 
+int32_t wf_navmesh_export_tile_polys(
+    const WfNavMesh* nav,
+    int32_t tx,
+    int32_t tz,
+    WfNavPoly* out_polys,
+    int32_t cap
+) {
+    if (!nav || !nav->mesh) return 0;
+    const dtMeshTile* tile = nav->mesh->getTileAt(tx, tz, 0);
+    if (!tile || !tile->header) return 0;
+
+    const dtPolyRef base = nav->mesh->getPolyRefBase(tile);
+    int32_t total = 0;
+
+    for (int i = 0; i < tile->header->polyCount; ++i) {
+        const dtPoly* poly = &tile->polys[i];
+        if (poly->getType() == DT_POLYTYPE_OFFMESH_CONNECTION) continue;
+        const int nv = poly->vertCount;
+        if (nv < 3 || nv > 6) continue;
+
+        if (out_polys && total < cap) {
+            WfNavPoly& dst = out_polys[total];
+            std::memset(&dst, 0, sizeof(dst));
+            dst.vert_count = static_cast<uint8_t>(nv);
+            dst.area = poly->getArea();
+            dst.poly_ref = static_cast<uint64_t>(base | static_cast<dtPolyRef>(i));
+            for (int v = 0; v < nv; ++v) {
+                const float* pt = &tile->verts[poly->verts[v] * 3];
+                dst.verts[v][0] = pt[0];
+                dst.verts[v][1] = pt[1];
+                dst.verts[v][2] = pt[2];
+            }
+        }
+        ++total;
+    }
+
+    return total;
+}
+
 int32_t wf_navmesh_find_straight_path(
     const WfNavMesh* nav,
     WfNavMeshQuery* query,

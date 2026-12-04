@@ -5,6 +5,7 @@ pub mod geometry {
     pub use wf_spatial::physx::*;
 }
 
+mod navmesh_overlay;
 mod replay_3d;
 mod replay_inspector;
 
@@ -185,6 +186,49 @@ impl ReplayApp {
                 ui.toggle_value(&mut self.layer_vis.dynamic_obstacles, "Dynamic Obstacles");
                 ui.toggle_value(&mut self.layer_vis.clipping_overlay, "Clipping (<0.45m / <0.75m)");
             });
+            ui.add_space(2.0);
+            egui::CollapsingHeader::new("NavMesh (Recast/Detour)")
+                .default_open(false)
+                .show(ui, |ui| {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.spacing_mut().item_spacing.x = 6.0;
+                        let s = &mut self.view_3d.navmesh_overlay.settings;
+                        ui.toggle_value(&mut s.enabled, "Включить NavMesh")
+                            .on_hover_text("Ленивое фоновое запекание Indoor NavMesh поверх Static World Collision (0 мс пока выкл.)");
+                        ui.add_enabled_ui(s.enabled, |ui| {
+                            ui.checkbox(&mut s.show_polys, "Полигоны");
+                            ui.checkbox(&mut s.show_tile_grid, "Сетка тайлов");
+                            ui.checkbox(&mut s.show_borders, "BorderEdge");
+                            ui.checkbox(&mut s.show_links, "Parkour Links");
+                            ui.checkbox(&mut s.show_ab_route, "A/B маршрут Detour");
+                            ui.separator();
+                            ui.checkbox(&mut s.allow_flight_3d, "Flight3D");
+                            ui.checkbox(&mut s.allow_void_sling, "VoidSling");
+                        });
+                    });
+                    if self.view_3d.navmesh_overlay.settings.enabled {
+                        let st = self.view_3d.navmesh_overlay.stats;
+                        let ab_str = if st.ab_found {
+                            format!(
+                                "A/B: {}µs{} · clips={}",
+                                st.ab_us,
+                                if st.ab_partial { " (partial)" } else { "" },
+                                st.ab_clips
+                            )
+                        } else {
+                            "A/B: —".to_owned()
+                        };
+                        ui.weak(format!(
+                            "Тайлы: {}/{} · полигоны: {} · BorderEdge: {} · Parkour Links: {} · {}",
+                            st.baked_tiles,
+                            st.total_tiles,
+                            st.poly_count,
+                            st.border_count,
+                            st.link_count,
+                            ab_str
+                        ));
+                    }
+                });
             self.sync_layers();
         });
     }

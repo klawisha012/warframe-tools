@@ -5,8 +5,8 @@ use std::ptr::NonNull;
 use std::sync::Mutex;
 
 use super::types::{
-    AREA_PARKOUR, BorderEdge, LinkCostFn, NavMeshBakeConfig, ParkourLinkSpec, StraightPathStep,
-    TileCoord, TriangleSoup,
+    AREA_PARKOUR, BorderEdge, LinkCostFn, NavMeshBakeConfig, NavMeshPoly, ParkourLinkSpec,
+    StraightPathStep, TileCoord, TriangleSoup,
 };
 
 #[repr(C)]
@@ -46,6 +46,15 @@ struct WfBorderEdge {
     a: [f32; 3],
     b: [f32; 3],
     outward_xz: [f32; 2],
+    poly_ref: u64,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+struct WfNavPoly {
+    verts: [[f32; 3]; 6],
+    vert_count: u8,
+    area: u8,
     poly_ref: u64,
 }
 
@@ -107,6 +116,14 @@ extern "C" {
         tx: i32,
         tz: i32,
         out_edges: *mut WfBorderEdge,
+        cap: i32,
+    ) -> i32;
+
+    fn wf_navmesh_export_tile_polys(
+        nav: *const WfNavMesh,
+        tx: i32,
+        tz: i32,
+        out_polys: *mut WfNavPoly,
         cap: i32,
     ) -> i32;
 
@@ -249,6 +266,37 @@ impl DetourNavMesh {
                 b: e.b,
                 outward_xz: e.outward_xz,
                 poly_ref: e.poly_ref,
+            })
+            .collect()
+    }
+
+    pub fn export_tile_polys(&self, tx: i32, tz: i32) -> Vec<NavMeshPoly> {
+        let count = unsafe {
+            wf_navmesh_export_tile_polys(self.nav.as_ptr(), tx, tz, std::ptr::null_mut(), 0)
+        };
+        if count <= 0 {
+            return Vec::new();
+        }
+        let mut raw = vec![WfNavPoly::default(); count as usize];
+        let written = unsafe {
+            wf_navmesh_export_tile_polys(
+                self.nav.as_ptr(),
+                tx,
+                tz,
+                raw.as_mut_ptr(),
+                count,
+            )
+        };
+        let n = written.clamp(0, count) as usize;
+        raw[..n]
+            .iter()
+            .filter_map(|p| {
+                let vc = (p.vert_count as usize).min(6);
+                (vc >= 3).then(|| NavMeshPoly {
+                    verts: p.verts[..vc].to_vec(),
+                    area: p.area,
+                    poly_ref: p.poly_ref,
+                })
             })
             .collect()
     }

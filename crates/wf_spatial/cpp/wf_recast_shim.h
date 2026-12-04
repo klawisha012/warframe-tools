@@ -40,6 +40,13 @@ typedef struct WfBorderEdge {
     uint64_t poly_ref;
 } WfBorderEdge;
 
+typedef struct WfNavPoly {
+    float verts[6][3];
+    uint8_t vert_count;
+    uint8_t area;
+    uint64_t poly_ref;
+} WfNavPoly;
+
 typedef struct WfStraightPathStep {
     float pos[3];
     uint8_t is_offmesh_link;
@@ -105,6 +112,14 @@ int32_t wf_navmesh_export_tile_borders(
     int32_t tx,
     int32_t tz,
     WfBorderEdge* out_edges,
+    int32_t cap
+);
+
+int32_t wf_navmesh_export_tile_polys(
+    const WfNavMesh* nav,
+    int32_t tx,
+    int32_t tz,
+    WfNavPoly* out_polys,
     int32_t cap
 );
 

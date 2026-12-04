@@ -99,3 +99,24 @@ pub trait NavMeshQueryBackend: Send + Sync {
 
 /// Dynamic pricing function signature shared between `offmesh_links` and `router`.
 pub type ParkourLinkPricer = fn(&ParkourLinkSpec, &ReachabilityTable) -> Option<f32>;
+
+/// Exported convex polygon from a baked `Indoor NavMesh` tile (for 3D visualization in `wf-replay`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct NavMeshPoly {
+    pub verts: Vec<[f32; 3]>,
+    pub area: u8,
+    pub poly_ref: u64,
+}
+
+/// Complete debug snapshot of a baked `Indoor NavMesh` for 3D rendering in `wf-replay`.
+#[derive(Clone, Debug, Default)]
+pub struct NavMeshDebugSnapshot {
+    pub origin: [f32; 3],
+    pub tile_size_m: f32,
+    pub total_tiles: usize,
+    pub baked_tiles: usize,
+    pub tiles: Vec<TileCoord>,
+    pub polys: Vec<NavMeshPoly>,
+    pub borders: Vec<BorderEdge>,
+    pub links: Vec<ParkourLinkSpec>,
+}

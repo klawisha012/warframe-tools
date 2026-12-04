@@ -178,6 +178,34 @@ impl IndoorNavMesh {
             inner.mesh.mark_box_area(lo, hi, AREA_PIT);
         }
     }
+
+    /// Exports all currently mounted polygons, tile coords, border edges, and parkour links
+    /// for 3D visualization in `wf-replay`.
+    pub fn debug_snapshot(&self, total_tiles: usize) -> NavMeshDebugSnapshot {
+        let inner = self.inner.read().unwrap();
+        let mut tiles: Vec<TileCoord> = inner.borders.keys().copied().collect();
+        tiles.sort_by_key(|c| (c.tx, c.tz));
+        let mut polys = Vec::new();
+        let mut borders = Vec::new();
+        for &coord in &tiles {
+            polys.extend(inner.mesh.export_tile_polys(coord.tx, coord.tz));
+            if let Some(b) = inner.borders.get(&coord) {
+                borders.extend_from_slice(b);
+            }
+        }
+        let mut links: Vec<ParkourLinkSpec> = inner.links.values().copied().collect();
+        links.sort_by_key(|l| l.user_id);
+        NavMeshDebugSnapshot {
+            origin: self.origin,
+            tile_size_m: self.cfg.tile_size_m,
+            total_tiles: total_tiles.max(tiles.len()),
+            baked_tiles: tiles.len(),
+            tiles,
+            polys,
+            borders,
+            links,
+        }
+    }
 }
 
 impl NavMeshQueryBackend for IndoorNavMesh {

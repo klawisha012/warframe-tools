@@ -64,11 +64,12 @@ pub struct Viewport3DState {
     pub ceiling_cut: bool,
     pub ceiling_cut_height: f32,
     pub inspected: Option<InspectedShape>,
+    pub navmesh_overlay: crate::navmesh_overlay::NavMeshOverlayState,
     follow_current_dist: Option<f32>,
     free_initialized: bool,
     cached_world_key: (usize, u32),
     cached_level: LevelGeometry,
-    cached_collision_geom: Option<Geometry>,
+    cached_collision_geom: Option<Arc<Geometry>>,
     cached_buf_key: (LayerVisibility, Option<i32>),
     cached_col_tris: Vec<f32>,
     cached_col_wire: Vec<f32>,
@@ -96,6 +97,7 @@ impl Default for Viewport3DState {
             ceiling_cut: false,
             ceiling_cut_height: 4.5,
             inspected: None,
+            navmesh_overlay: crate::navmesh_overlay::NavMeshOverlayState::default(),
             follow_current_dist: None,
             free_initialized: false,
             cached_world_key: (0, u32::MAX),
@@ -115,6 +117,7 @@ impl Default for Viewport3DState {
 impl Viewport3DState {
     pub fn reset_for_new_replay(&mut self) {
         self.inspected = None;
+        self.navmesh_overlay.reset();
         self.follow_current_dist = None;
         self.free_initialized = false;
     }
@@ -170,7 +173,7 @@ impl Viewport3DState {
                 self.cached_collision_geom = world
                     .collision
                     .as_ref()
-                    .map(|g| Geometry::from_snap_simulation(g.clone()));
+                    .map(|g| Arc::new(Geometry::from_snap_simulation(g.clone())));
             } else {
                 self.cached_level = LevelGeometry::default();
             }
@@ -1609,6 +1612,19 @@ pub fn draw_3d_viewport(
         CollisionDisplay::Off => {}
     }
 
+    let nav_cut_y = state.ceiling_cut.then_some(frame.player[1] + state.ceiling_cut_height);
+    state.navmesh_overlay.update_and_append(
+        state.cached_world_key,
+        state.cached_collision_geom.as_ref(),
+        frame,
+        nav_cut_y,
+        &mut tris_alpha,
+        &mut lines,
+    );
+    if state.navmesh_overlay.is_baking() {
+        ui.ctx().request_repaint_after(std::time::Duration::from_millis(120));
+    }
+
     append_player_geometry(&mut lines, frame);
 
     let current_route = session.current_route();
@@ -1627,7 +1643,7 @@ pub fn draw_3d_viewport(
                 {
                     let classes = analyze_path_clearance(
                         &r.pts,
-                        state.cached_collision_geom.as_ref(),
+                        state.cached_collision_geom.as_deref(),
                         &frame.dynamic_obstacles,
                     );
                     state.cached_route_clearance =
@@ -1654,7 +1670,7 @@ pub fn draw_3d_viewport(
                 let pts: Vec<[f32; 3]> = trail_slice.iter().map(|f| f.player).collect();
                 let classes = analyze_path_clearance(
                     &pts,
-                    state.cached_collision_geom.as_ref(),
+                    state.cached_collision_geom.as_deref(),
                     &frame.dynamic_obstacles,
                 );
                 state.cached_trail_clearance =
@@ -1772,7 +1788,7 @@ fn handle_camera_input(
                 state.free_pitch = (state.free_pitch - d.y * 0.006).clamp(-1.50, 1.50);
             }
             let wall_geom = (state.camera_collision && !state.ceiling_cut)
-                .then_some(state.cached_collision_geom.as_ref())
+                .then_some(state.cached_collision_geom.as_deref())
                 .flatten();
             if resp.hovered() {
                 let scroll = ui.input(|i| i.smooth_scroll_delta.y);
@@ -2292,7 +2308,7 @@ mod tests {
         assert!(state.fov_deg > 60.0, "default FOV should be wider than 60°");
         state.follow_pitch = 0.0;
         state.follow_dist = 8.0;
-        state.cached_collision_geom = Some(wall);
+        state.cached_collision_geom = Some(Arc::new(wall));
 
         // With camera_collision enabled, Follow eye stays strictly in front of wall (z > -2.0)
         let (eye_clamped, vp_wide) = compute_camera_vp(&state, &frame, 16.0 / 9.0);
@@ -2316,7 +2332,7 @@ mod tests {
         assert!((c_wide[0] / c_wide[3]).abs() < (c_narrow[0] / c_narrow[3]).abs());
 
         // FreeFly stops in front of wall and slides along X instead of passing through z = -2.0
-        let geom = state.cached_collision_geom.as_ref();
+        let geom = state.cached_collision_geom.as_deref();
         let next = move_free_camera(geom, [0.0, 1.0, -1.0], [2.0, 0.0, -4.0]);
         assert!(
             next[2] > -2.0 + 0.25,
