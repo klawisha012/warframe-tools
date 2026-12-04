@@ -1279,16 +1279,41 @@ fn build_scene_dump(
     })
 }
 
+const POST_ESCAPE_SUPPRESS_WINDOW: Duration = Duration::from_millis(600);
+
+#[inline]
+fn allow_transference_queue(
+    allow_operator: bool,
+    in_operator: bool,
+    require_in_operator: bool,
+) -> bool {
+    allow_operator && (!require_in_operator || in_operator)
+}
+
+#[inline]
+fn should_suppress_ballistic_impulse(
+    close_capture_combat: bool,
+    last_close_combat_at: Option<Instant>,
+    last_escape_at: Option<Instant>,
+    now: Instant,
+) -> bool {
+    let post_combat_settle = last_close_combat_at
+        .is_some_and(|t| now.saturating_duration_since(t) < Duration::from_millis(350));
+    let post_escape_settle = last_escape_at
+        .is_some_and(|t| now.saturating_duration_since(t) < POST_ESCAPE_SUPPRESS_WINDOW);
+    close_capture_combat || post_combat_settle || post_escape_settle
+}
+
 fn apply_guard_action_policy(
     action: TasAction,
     move_dir: [f32; 3],
     guard_release_all: bool,
     guard_sprint_only: bool,
-    in_operator: bool,
+    _in_operator: bool,
     allow_operator: bool,
 ) -> Option<TasAction> {
     if guard_release_all
-        || (matches!(action, TasAction::TransferenceToggle) && !in_operator && !allow_operator)
+        || (matches!(action, TasAction::TransferenceToggle) && !allow_operator)
     {
         return None;
     }
@@ -1440,6 +1465,7 @@ fn start_arbiter_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
 
             let action_for_tick = if dir.interact_gate == InteractGate::None
                 && PENDING_TRANSFERENCE.swap(false, Ordering::AcqRel)
+                && CONFIG.lock().unwrap().locomotion.allow_operator
             {
                 Some(TasAction::TransferenceToggle)
             } else {
@@ -1580,6 +1606,7 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
         let mut navmesh_worker: Option<crate::runtime::NavMeshWorker<crate::runtime::IndoorNavMeshDriver>> = None;
         let mut last_navmesh_geom_ptr: usize = 0;
         let mut last_close_combat_at: Option<Instant> = None;
+        let mut last_escape_at: Option<Instant> = None;
         let mut modal_incident_logged = false;
         let keybinds = std::fs::read_to_string("config/keybinds.toml")
             .map(|s| wf_proto::KeybindsConfig::parse_toml_subset(&s))
@@ -2332,12 +2359,16 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
             let combat_stop = dir_combat_stop;
             planner.mpc_cfg.combat_stop = combat_stop;
             let close_capture_combat = combat_stop.is_some_and(|c| d3(player, c) <= 12.0);
+            let now_suppress = Instant::now();
             if close_capture_combat {
-                last_close_combat_at = Some(Instant::now());
+                last_close_combat_at = Some(now_suppress);
             }
-            let post_combat_settle = last_close_combat_at
-                .is_some_and(|t| t.elapsed() < Duration::from_millis(350));
-            planner.mpc_cfg.suppress_ballistic_impulse = close_capture_combat || post_combat_settle;
+            planner.mpc_cfg.suppress_ballistic_impulse = should_suppress_ballistic_impulse(
+                close_capture_combat,
+                last_close_combat_at,
+                last_escape_at,
+                now_suppress,
+            );
             let same_floor_goal = (goal_pos[1] - player[1]).abs() <= 3.5;
             let near_combat_live = wf_autopilot::mpc::is_near_combat(player, combat_stop, coll.as_deref());
             // Warframe drops `[5]` Transference exit when pressed mid-VoidSling Ctrl-lead/charge/dash;
@@ -2551,13 +2582,14 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
                     base_profile
                 };
                 if cap_plan.action == TasAction::TransferenceToggle {
-                    // Only force-exit Operator via CapabilityModel when Operator is disallowed,
-                    // carrying an item, or approaching an interact/cave; normal Operator entry/exit
-                    // is owned exclusively by 3D MPC so CapabilityModel and MPC never `[5]` ping-pong.
-                    let force_exit_op = snap.in_operator
-                        && (!cfg.locomotion.allow_operator
-                            || cap_snap.carrying_item
-                            || approaching_cave_or_interact);
+                    // Only force-exit Operator via CapabilityModel when Operator is allowed and
+                    // carrying an item or approaching an interact/cave; when `allow_operator == false`,
+                    // never queue `[5]` (a false `in_operator` heuristic tick would ENTER Operator).
+                    let force_exit_op = allow_transference_queue(
+                        cfg.locomotion.allow_operator,
+                        snap.in_operator,
+                        true,
+                    ) && (cap_snap.carrying_item || approaching_cave_or_interact);
                     if force_exit_op && persisted_agent.transference_cd_s <= 0.0 {
                         PENDING_TRANSFERENCE.store(true, Ordering::Release);
                         persisted_agent.transference_cd_s = 0.62;
@@ -2692,7 +2724,11 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
                     last_upward_cmd_at = Instant::now();
                 }
                 TasAction::TransferenceToggle => {
-                    if snap.in_operator || cfg.locomotion.allow_operator {
+                    if allow_transference_queue(
+                        cfg.locomotion.allow_operator,
+                        snap.in_operator,
+                        false,
+                    ) {
                         PENDING_TRANSFERENCE.store(true, Ordering::Release);
                         // EE.log verified: Operator->Warframe swap + AvatarTracker confirmation takes
                         // ~500-700 ms; use 0.85 s retry guard so a slow exit NEVER double-toggles [5]
@@ -2988,9 +3024,13 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
                     }
                     GuardOverrideAction::ExitFlightOrOperator => {
                         guard_clear_hold = true;
-                        if snap.in_operator {
+                        if allow_transference_queue(
+                            cfg.locomotion.allow_operator,
+                            snap.in_operator,
+                            true,
+                        ) {
                             PENDING_TRANSFERENCE.store(true, Ordering::Release);
-                        } else {
+                        } else if !snap.in_operator {
                             effective_interact_gate = InteractGate::ExitFlightForInteract;
                         }
                     }
@@ -3197,8 +3237,13 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
                 c.chosen
                     && (c.reject_reason == "stuck_escape"
                         || c.reject_reason == "vertical_pit_escape"
+                        || c.reject_reason == "crouch_overhang_escape"
+                        || c.reject_reason == "shaft_lip_exit"
                         || c.name.contains('@'))
             });
+            if escape_active {
+                last_escape_at = Some(Instant::now());
+            }
             // Update telemetry & counters.
             let keys_wasd = {
                 let mut t = TELEMETRY.write().unwrap();
@@ -3924,5 +3969,82 @@ mod tests {
         );
         assert!(tight.close_block, "min_clearance=0.44 must set close_block (< 0.45)");
         assert!(!clear.close_block, "min_clearance=0.45 must not set close_block");
+    }
+
+    #[test]
+    fn disallow_operator_blocks_transference_toggle_even_when_in_operator() {
+        assert_eq!(
+            apply_guard_action_policy(
+                TasAction::TransferenceToggle,
+                [0.0, 0.0, 1.0],
+                false,
+                false,
+                true,
+                false,
+            ),
+            None,
+            "allow_operator=false must block TransferenceToggle even when snap.in_operator=true"
+        );
+        assert_eq!(
+            apply_guard_action_policy(
+                TasAction::TransferenceToggle,
+                [0.0, 0.0, 1.0],
+                false,
+                false,
+                false,
+                false,
+            ),
+            None
+        );
+        assert_eq!(
+            apply_guard_action_policy(
+                TasAction::TransferenceToggle,
+                [0.0, 0.0, 1.0],
+                false,
+                false,
+                true,
+                true,
+            ),
+            Some(TasAction::TransferenceToggle)
+        );
+        assert!(
+            !allow_transference_queue(false, true, true),
+            "force_exit_op must never queue TransferenceToggle when allow_operator=false"
+        );
+        assert!(
+            !allow_transference_queue(false, true, false),
+            "PENDING_TRANSFERENCE must never queue TransferenceToggle when allow_operator=false"
+        );
+        assert!(allow_transference_queue(true, true, true));
+        assert!(allow_transference_queue(true, false, false));
+        assert!(!allow_transference_queue(true, false, true));
+    }
+
+    #[test]
+    fn post_escape_window_suppresses_ballistic_impulse_for_600ms() {
+        let t0 = Instant::now();
+        assert!(!should_suppress_ballistic_impulse(false, None, None, t0));
+        assert!(
+            should_suppress_ballistic_impulse(false, None, Some(t0), t0),
+            "immediately after EscapeSolver finishes, suppress_ballistic_impulse must be true"
+        );
+        assert!(
+            should_suppress_ballistic_impulse(
+                false,
+                None,
+                Some(t0),
+                t0 + Duration::from_millis(599),
+            ),
+            "within 0.60 s post-escape window, suppress_ballistic_impulse must remain true"
+        );
+        assert!(
+            !should_suppress_ballistic_impulse(
+                false,
+                None,
+                Some(t0),
+                t0 + Duration::from_millis(600),
+            ),
+            "at 0.60 s after EscapeSolver finishes, post-escape suppression must expire"
+        );
     }
 }
