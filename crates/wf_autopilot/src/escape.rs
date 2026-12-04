@@ -90,6 +90,8 @@ const HIGH_BJ_PITCH_DEG: f32 = 42.0;
 const BACKSTEP_SLIDE_M: f32 = 1.8;
 const LATERAL_SPRINT_M: f32 = 1.6;
 const ROLL_DODGE_M: f32 = 3.0;
+const TIGHT_AIR_ROLL_CLEARANCE_M: f32 = 0.65;
+const TARGET_WALL_CLEARANCE_M: f32 = 0.60;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum EscapeManeuverKind {
@@ -314,6 +316,8 @@ impl EscapeSolver {
         let base_goal_dist = d3(state.pos, goal);
         let base_field_cost = air_field.map(|af| af.cost_to_go(state.pos));
         let v_nom = profile.air_speed_m_s().max(10.0);
+        let (start_wall_clr, nearest_wall_away) =
+            measure_horizontal_wall_clearance(state.pos, 2.0, 16, world);
 
         let mut candidates = Vec::with_capacity(ESCAPE_AZIMUTH_COUNT * 4);
         let mut arc_probes = Vec::new();
@@ -360,6 +364,7 @@ impl EscapeSolver {
                     air_field,
                     sweep_r,
                     min_req,
+                    start_wall_clr,
                     physics,
                     world,
                 );
@@ -498,12 +503,33 @@ impl EscapeSolver {
                         } else {
                             0.0
                         };
+                        let wall_away_bonus = if start_wall_clr < TIGHT_AIR_ROLL_CLEARANCE_M {
+                            let traj_wall_clr = measure_trajectory_wall_clearance(&traj, 2.0, world);
+                            let dx = landing_pos[0] - state.pos[0];
+                            let dz = landing_pos[2] - state.pos[2];
+                            let dl = dx.hypot(dz);
+                            let away_wall_dot = if dl > 1e-4 {
+                                nearest_wall_away
+                                    .map_or(0.0, |wn| (dx * wn[0] + dz * wn[1]) / dl)
+                            } else {
+                                0.0
+                            };
+                            let clr_term = if traj_wall_clr >= TARGET_WALL_CLEARANCE_M {
+                                3.0 + (traj_wall_clr.min(1.6) - TARGET_WALL_CLEARANCE_M) * 2.5
+                            } else {
+                                -(TARGET_WALL_CLEARANCE_M - traj_wall_clr) * 14.0
+                            };
+                            away_wall_dot * 4.0 + clr_term
+                        } else {
+                            0.0
+                        };
                         let score = progress_m.clamp(-8.0, 8.0) * 1.15
                             + min_clr.min(1.8) * 2.4
                             + away_align * 0.65
                             + kind_bias
                             + retry_backout_bonus
                             + ground_retry_bonus
+                            + wall_away_bonus
                             - sideways_bj_pen
                             - retry_pen;
 
@@ -580,8 +606,12 @@ impl EscapeSolver {
                         .is_none()
                     });
                     if chest_clear {
-                        let act = if state.air_roll_ok {
+                        let act = if state.air_roll_ok
+                            && start_wall_clr >= TIGHT_AIR_ROLL_CLEARANCE_M
+                        {
                             TasAction::AirRoll { yaw: g_yaw }
+                        } else if state.air_jumps > 0 {
+                            TasAction::DoubleJump { dir: g_dir }
                         } else {
                             TasAction::BulletJump { yaw: g_yaw, pitch: 20.0f32.to_radians() }
                         };
@@ -777,6 +807,7 @@ impl EscapeSolver {
         air_field: Option<&crate::air_field::AirField>,
         sweep_r: f32,
         min_req: f32,
+        start_wall_clr: f32,
         physics: &TasPhysics,
         world: &TasWorldRef<'_>,
     ) -> Result<(TasAction, Vec<[f32; 3]>, [f32; 3], f32), (&'static str, Vec<[f32; 3]>, Option<[f32; 3]>)> {
@@ -882,6 +913,9 @@ impl EscapeSolver {
                 if !state.grounded && !state.air_roll_ok {
                     return Err(("air_roll_spent", vec![state.pos], None));
                 }
+                if !state.grounded && start_wall_clr < TIGHT_AIR_ROLL_CLEARANCE_M {
+                    return Err(("tight_air_roll", vec![state.pos], None));
+                }
                 let p0 = state.pos;
                 let mut pts = Vec::with_capacity(4);
                 pts.push(p0);
@@ -924,6 +958,12 @@ impl EscapeSolver {
                 let min_clr = measure_trajectory_clearance(&pts, sweep_r, world);
                 if min_clr < min_req {
                     return Err(("clearance_margin", pts, Some(landed)));
+                }
+                if !state.grounded
+                    && measure_trajectory_wall_clearance(&pts, 2.0, world)
+                        < TIGHT_AIR_ROLL_CLEARANCE_M
+                {
+                    return Err(("tight_air_roll", pts, Some(landed)));
                 }
                 let act = if state.grounded {
                     TasAction::GroundRoll { dir }
@@ -1212,6 +1252,86 @@ fn measure_trajectory_clearance(
         min_d = min_d.min(d);
     }
     min_d.max(guaranteed_floor)
+}
+
+/// Measures horizontal distance to the nearest vertical wall/obstacle at chest height (`+0.80 m`)
+/// and returns `(min_wall_dist, Some(outward_wall_normal_xz))` pointing away from the wall.
+fn measure_horizontal_wall_clearance(
+    pos: [f32; 3],
+    max_r: f32,
+    rays: usize,
+    world: &TasWorldRef<'_>,
+) -> (f32, Option<[f32; 2]>) {
+    let mut min_d = max_r;
+    let mut wall_away: Option<[f32; 2]> = None;
+    let origin = [pos[0], pos[1] + 0.80, pos[2]];
+
+    if let Some(g) = world.geom {
+        for i in 0..rays {
+            let a = (i as f32) * (std::f32::consts::TAU / rays as f32);
+            let u = [a.sin(), a.cos()];
+            let end = [origin[0] + u[0] * max_r, origin[1], origin[2] + u[1] * max_r];
+            if let Some((t, n)) = g.raycast_normal(origin, end) {
+                if n[1].abs() < 0.55 {
+                    let d = t * max_r;
+                    if d < min_d {
+                        min_d = d;
+                        let nlen = n[0].hypot(n[2]);
+                        let away = if nlen > 1e-4 {
+                            let mut nh = [n[0] / nlen, n[2] / nlen];
+                            if nh[0] * (-u[0]) + nh[1] * (-u[1]) < 0.0 {
+                                nh = [-nh[0], -nh[1]];
+                            }
+                            nh
+                        } else {
+                            [-u[0], -u[1]]
+                        };
+                        wall_away = Some(away);
+                    }
+                }
+            }
+        }
+    }
+
+    for obs in world.dynamics {
+        if !matches!(
+            obs.kind,
+            DynamicObstacleKind::PopUpBarrier
+                | DynamicObstacleKind::TallPillar
+                | DynamicObstacleKind::DoorLeaf
+        ) {
+            continue;
+        }
+        if origin[1] < obs.lo[1] || origin[1] > obs.hi[1] {
+            continue;
+        }
+        let cx = origin[0].clamp(obs.lo[0], obs.hi[0]);
+        let cz = origin[2].clamp(obs.lo[2], obs.hi[2]);
+        let dx = origin[0] - cx;
+        let dz = origin[2] - cz;
+        let d = dx.hypot(dz);
+        if d < min_d {
+            min_d = d;
+            if d > 1e-4 {
+                wall_away = Some([dx / d, dz / d]);
+            }
+        }
+    }
+
+    (min_d, wall_away)
+}
+
+fn measure_trajectory_wall_clearance(
+    pts: &[[f32; 3]],
+    max_r: f32,
+    world: &TasWorldRef<'_>,
+) -> f32 {
+    let mut min_d = max_r;
+    for p in pts.iter().skip(1) {
+        let (d, _) = measure_horizontal_wall_clearance(*p, max_r, 8, world);
+        min_d = min_d.min(d);
+    }
+    min_d
 }
 
 #[cfg(test)]
@@ -1669,6 +1789,74 @@ mod tests {
             matches!(sol.action, TasAction::AirRoll { .. } | TasAction::DoubleJump { .. }),
             "airborne escape must pick AirRoll or DoubleJump instead of airborne Sprint, got {:?}",
             sol.action
+        );
+    }
+
+    #[test]
+    fn tight_wall_contact_avoids_air_roll() {
+        // Player airborne (air_jumps spent) 0.50 m from a vertical wall at x = +0.50 (< 0.65 m).
+        let mut b = wf_spatial::landscape::LandscapeGeometryBuilder::new();
+        b.add_static_box([-10.0, -0.5, -10.0], [10.0, 0.0, 14.0]);
+        b.add_static_box([0.50, 0.0, -10.0], [1.2, 5.0, 14.0]);
+        let geom = b.build();
+        let world = TasWorldRef {
+            geom: Some(&geom),
+            dynamics: &[],
+            pits: &[],
+        };
+        let mut st = AgentState::new_grounded([0.0, 0.8, 0.0]);
+        st.grounded = false;
+        st.air_jumps = 0;
+        st.air_roll_ok = true;
+        let mut solver = EscapeSolver::new();
+        let sol = solver
+            .solve(
+                &st,
+                [0.0, 0.0, 1.0],
+                [0.0, 0.8, 12.0],
+                MovementProfile::UniversalParkour,
+                &TasPhysics::default(),
+                &world,
+            )
+            .expect("must find non-AirRoll escape in tight wall contact");
+        assert!(
+            !matches!(sol.action, TasAction::AirRoll { .. }),
+            "must NOT emit AirRoll when wall clearance < 0.65 m, got {:?}",
+            sol.action
+        );
+    }
+
+    #[test]
+    fn tight_wall_contact_biases_escape_away_from_wall_toward_higher_clearance() {
+        // Grounded player pressed 0.48 m from a vertical wall at x = +0.48, goal angled behind
+        // the wall at (2.0, 0, 10). Escape must step away (-X) to achieve >= 0.60 m wall clearance
+        // instead of hugging the wall at ~0.48 m and triggering consecutive wall_hits.
+        let mut b = wf_spatial::landscape::LandscapeGeometryBuilder::new();
+        b.add_static_box([-10.0, -0.5, -10.0], [10.0, 0.0, 14.0]);
+        b.add_static_box([0.48, 0.0, -10.0], [1.2, 4.0, 14.0]);
+        let geom = b.build();
+        let world = TasWorldRef {
+            geom: Some(&geom),
+            dynamics: &[],
+            pits: &[],
+        };
+        let st = AgentState::new_grounded([0.0, 0.0, 0.0]);
+        let mut solver = EscapeSolver::new();
+        let sol = solver
+            .solve(
+                &st,
+                [0.0, 0.0, 1.0],
+                [2.0, 0.0, 10.0],
+                MovementProfile::UniversalParkour,
+                &TasPhysics::default(),
+                &world,
+            )
+            .expect("must find wall-away escape");
+        let wall_dist = 0.48 - sol.landing_pos[0];
+        assert!(
+            wall_dist >= 0.60,
+            "escape from 0.48 m wall contact must move away to >= 0.60 m clearance, landed at {:?} (wall_dist={wall_dist:.2}m)",
+            sol.landing_pos
         );
     }
 }
