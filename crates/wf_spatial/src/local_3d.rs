@@ -661,7 +661,7 @@ pub fn plan_local_3d_with_reachability(
         }
 
         if expanded >= cfg.max_expansions
-            || (expanded & 63 == 0 && t0.elapsed().as_micros() >= 75_000)
+            || (expanded & 63 == 0 && t0.elapsed().as_micros() >= 30_000)
         {
             break;
         }
@@ -831,12 +831,14 @@ pub fn plan_local_3d_with_reachability(
                 (max_top, high_top.max(min_bot)),
             ];
 
+            let goal_above = eff_goal[1] > u_pos[1] + 1.5;
+            let active_bands: &[(f32, f32)] = if goal_above { &bands } else { &bands[..2] };
+
             for (dir_idx, &(dx, dz)) in DIRS8.iter().enumerate() {
-                let max_mult = if walked_dirs8[dir_idx] && u_pos[1] >= eff_goal[1] - 1.5 {
-                    2
-                } else {
-                    4
-                };
+                if !goal_above && dir_idx >= 4 {
+                    continue;
+                }
+                let max_mult = if !goal_above { 2 } else { 4 };
                 for mult in 1i32..=max_mult {
                     let vx = start_pos[0] + (cur.key.0 + dx * mult) as f32 * cell_xz;
                     let vz = start_pos[2] + (cur.key.2 + dz * mult) as f32 * cell_xz;
@@ -881,7 +883,7 @@ pub fn plan_local_3d_with_reachability(
                         push_neighbor(v_pos, cost, true, &mut nodes, &mut open);
                     };
 
-                    for (probe_top, probe_bot) in bands {
+                    for &(probe_top, probe_bot) in active_bands {
                         if probe_top <= probe_bot + 0.1 {
                             continue;
                         }
@@ -921,6 +923,29 @@ pub fn plan_local_3d_with_reachability(
                 }
                 let dir_len = (dx as f32).hypot(dz as f32).max(1.0);
                 let (ux, uz) = (dx as f32 / dir_len, dz as f32 / dir_len);
+                // Fast pre-screen: skip sealed corridor walls (> 4.5 m tall) in 1–2 raycasts
+                // before scanning 3–12 m Vault / Gap-Leap landings.
+                let waist_a = [u_pos[0], u_pos[1] + 0.90, u_pos[2]];
+                let short_b = [u_pos[0] + ux * 2.5, u_pos[1] + 0.90, u_pos[2] + uz * 2.5];
+                let pre_bar_top = if let Some(t_hit) = geom.raycast(waist_a, short_b) {
+                    let hx = waist_a[0] + ux * (2.5 * t_hit + 0.25);
+                    let hz = waist_a[2] + uz * (2.5 * t_hit + 0.25);
+                    let probe_top = u_pos[1] + 4.8;
+                    let probe_bot = u_pos[1] + 0.4;
+                    let Some(td) = geom.raycast([hx, probe_top, hz], [hx, probe_bot, hz]) else {
+                        continue;
+                    };
+                    if td <= 1e-4 {
+                        continue;
+                    }
+                    let bar_top = probe_top + (probe_bot - probe_top) * td;
+                    if bar_top > u_pos[1] + 4.5 {
+                        continue;
+                    }
+                    Some(bar_top)
+                } else {
+                    None
+                };
                 for mult in 2i32..=8 {
                     let vx = start_pos[0] + (cur.key.0 + dx * mult) as f32 * cell_xz;
                     let vz = start_pos[2] + (cur.key.2 + dz * mult) as f32 * cell_xz;
@@ -948,39 +973,45 @@ pub fn plan_local_3d_with_reachability(
                     {
                         continue;
                     }
-                    // Measure barrier height along the waist ray; clear ray implies a chasm/gap.
+                    // Reuse pre-measured barrier top or measure distant barrier along waist ray.
                     let base_y = u_pos[1].max(vy);
-                    let waist_a = [u_pos[0], u_pos[1] + 0.90, u_pos[2]];
-                    let waist_b = [v_pos[0], v_pos[1] + 0.90, v_pos[2]];
-                    let apex_y = if let Some(t_hit) = geom.raycast(waist_a, waist_b) {
-                        let hx = waist_a[0] + (waist_b[0] - waist_a[0]) * t_hit + ux * 0.25;
-                        let hz = waist_a[2] + (waist_b[2] - waist_a[2]) * t_hit + uz * 0.25;
-                        let probe_top = base_y + 4.8;
-                        let probe_bot = base_y + 0.4;
-                        let Some(td) =
-                            geom.raycast([hx, probe_top, hz], [hx, probe_bot, hz])
-                        else {
-                            continue;
-                        };
-                        if td <= 1e-4 {
-                            // Solid barrier taller than 4.5 m (sealed wall) — cannot vault.
-                            break;
-                        }
-                        let bar_top = probe_top + (probe_bot - probe_top) * td;
-                        if bar_top > base_y + 4.5 {
-                            break;
-                        }
+                    let apex_y = if let Some(bar_top) = pre_bar_top {
                         let a = (bar_top + 0.45).min(ceil_cap);
                         if a < bar_top + 0.10 {
                             continue;
                         }
                         a
                     } else {
-                        let a = (base_y + 0.55).min(ceil_cap);
-                        if a < base_y + 0.10 {
-                            continue;
+                        let waist_b = [v_pos[0], v_pos[1] + 0.90, v_pos[2]];
+                        if let Some(t_hit) = geom.raycast(waist_a, waist_b) {
+                            let hx = waist_a[0] + (waist_b[0] - waist_a[0]) * t_hit + ux * 0.25;
+                            let hz = waist_a[2] + (waist_b[2] - waist_a[2]) * t_hit + uz * 0.25;
+                            let probe_top = base_y + 4.8;
+                            let probe_bot = base_y + 0.4;
+                            let Some(td) =
+                                geom.raycast([hx, probe_top, hz], [hx, probe_bot, hz])
+                            else {
+                                continue;
+                            };
+                            if td <= 1e-4 {
+                                break;
+                            }
+                            let bar_top = probe_top + (probe_bot - probe_top) * td;
+                            if bar_top > base_y + 4.5 {
+                                break;
+                            }
+                            let a = (bar_top + 0.45).min(ceil_cap);
+                            if a < bar_top + 0.10 {
+                                continue;
+                            }
+                            a
+                        } else {
+                            let a = (base_y + 0.55).min(ceil_cap);
+                            if a < base_y + 0.10 {
+                                continue;
+                            }
+                            a
                         }
-                        a
                     };
 
                     let h_up = (apex_y - u_pos[1]).max(0.0);
