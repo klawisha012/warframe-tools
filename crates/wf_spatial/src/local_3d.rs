@@ -660,8 +660,9 @@ pub fn plan_local_3d_with_reachability(
             }
         }
 
+        let time_budget_us: u128 = if cfg!(debug_assertions) { 75_000 } else { 20_000 };
         if expanded >= cfg.max_expansions
-            || (expanded & 63 == 0 && t0.elapsed().as_micros() >= 30_000)
+            || (expanded & 15 == 0 && t0.elapsed().as_micros() >= time_budget_us)
         {
             break;
         }
@@ -917,12 +918,20 @@ pub fn plan_local_3d_with_reachability(
         // direction is blocked by a `<= 4.5 m` barrier/partition or chasm (allowed under lower ceilings too).
         if ceil_y - u_pos[1] >= cap.height + 0.30 {
             let ceil_cap = ceil_y - cap.height - 0.05;
+            let gx = eff_goal[0] - u_pos[0];
+            let gz = eff_goal[2] - u_pos[2];
+            let g_len = gx.hypot(gz);
+            let (gux, guz) = if g_len > 1e-3 { (gx / g_len, gz / g_len) } else { (0.0, 0.0) };
             for (dir_idx, &(dx, dz)) in DIRS8.iter().enumerate() {
                 if walked_dirs8[dir_idx] {
                     continue;
                 }
                 let dir_len = (dx as f32).hypot(dz as f32).max(1.0);
                 let (ux, uz) = (dx as f32 / dir_len, dz as f32 / dir_len);
+                // Never waste raycasts probing Vault / Gap-Leap edges strictly backwards away from goal.
+                if g_len > 3.0 && ux * gux + uz * guz < -0.25 {
+                    continue;
+                }
                 // Fast pre-screen: skip sealed corridor walls (> 4.5 m tall) in 1–2 raycasts
                 // before scanning 3–12 m Vault / Gap-Leap landings.
                 let waist_a = [u_pos[0], u_pos[1] + 0.90, u_pos[2]];
