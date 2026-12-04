@@ -144,9 +144,13 @@ impl EeLogParser {
         let sent_key = self.state.pending_skip_key;
         self.skip_attempts = self.skip_attempts.saturating_add(1);
         let is_intro = matches!(self.scene, Some((Scene::Approach | Scene::Landing, _)));
-        if sent_key == Some("space") && is_intro && self.skip_attempts < MAX_INTRO_SKIP_ATTEMPTS {
-            // Keep retrying `space` across Warframe's intro fade-in until `Cinematic Stop` or `TennoInputFilter`.
-            self.state.pending_skip_key = Some("space");
+        if is_intro && self.skip_attempts < MAX_INTRO_SKIP_ATTEMPTS {
+            // Skip intro cinematics with `esc` + `space` (never LMB) until `Cinematic Stop` or `TennoInputFilter`.
+            self.state.pending_skip_key = match sent_key {
+                Some("esc") => Some("space"),
+                Some("space") => Some("esc"),
+                _ => None,
+            };
         } else {
             self.state.pending_skip_key = None;
         }
@@ -184,7 +188,7 @@ impl EeLogParser {
                 self.scene = Some((scene, id.to_owned()));
                 self.skip_attempts = 0;
                 self.state.pending_skip_key = match scene {
-                    Scene::Approach | Scene::Landing => Some("space"),
+                    Scene::Approach | Scene::Landing => Some("esc"),
                     Scene::Extraction => None,
                 };
                 self.state.seq = self.state.seq.wrapping_add(1);
@@ -217,9 +221,9 @@ impl EeLogParser {
             } else if msg.ends_with("/LotusCinematicInputFilter")
                 && matches!(self.scene, Some((Scene::Approach | Scene::Landing, _)))
                 && self.skip_attempts < MAX_INTRO_SKIP_ATTEMPTS
-                && self.state.pending_skip_key != Some("enter")
+                && self.state.pending_skip_key != Some("space")
             {
-                self.state.pending_skip_key = Some("space");
+                self.state.pending_skip_key = Some("esc");
                 self.state.seq = self.state.seq.wrapping_add(1);
             }
             return events;
@@ -231,7 +235,7 @@ impl EeLogParser {
                 && (msg.contains("description=ПРОПУСТИТЬ ВИДЕО?,")
                     || msg.to_ascii_lowercase().contains("description=skip cinematic?,"))
             {
-                self.state.pending_skip_key = Some("enter");
+                self.state.pending_skip_key = Some("space");
             }
             self.state.seq = self.state.seq.wrapping_add(1);
             return events;
@@ -453,7 +457,7 @@ pub fn start(shared: Arc<RwLock<Shared>>) {
                                     parser.mark_skip_sent();
                                     state_slot().store(parser.state().clone());
                                 }
-                                let retry_ms = if key == "space" { 350 } else { 180 };
+                                let retry_ms = if key == "esc" { 180 } else { 320 };
                                 key_due = Instant::now() + Duration::from_millis(retry_ms);
                             } else {
                                 parser.clear_skip_key();
@@ -514,7 +518,7 @@ mod tests {
         ] {
             c.observe(line);
         }
-        assert_eq!(c.state().pending_skip_key, Some("enter"));
+        assert_eq!(c.state().pending_skip_key, Some("space"));
         for line in [
             "3 Sys [Info]: Cinematic /ship Stop(stopFromSkipped=1)",
             "3 Input [Info]: InitMapping filter /TennoInputFilter",
@@ -629,16 +633,18 @@ mod tests {
         // ShipApproach + LotusCinematicInputFilter with NO Skip dialog opening on the first early tap.
         p.observe("17856.285 Sys [Info]: Cinematic /Layer40/Prefab1/Cinematic4 Start, 1 scene(s), first: /Lotus/Animations/ShipApproachCorpusLargeC_cin.fbx");
         p.observe("17857.938 Input [Info]: InitMapping for all devices with bindings /Configs/EE.cfg/LotusWindows_KeyBindings and filter /Lotus/Types/Game/InputFilters/LotusCinematicInputFilter");
-        assert_eq!(p.state().pending_skip_key, Some("space"));
+        assert_eq!(p.state().pending_skip_key, Some("esc"));
 
-        // First tap eaten by fade-in -> must keep retrying (up to bounded limit) instead of giving up.
+        // First `esc` is followed immediately by `space` (and alternates `esc` -> `space` until stopped).
         p.mark_skip_sent();
         assert_eq!(p.state().pending_skip_key, Some("space"));
+        p.mark_skip_sent();
+        assert_eq!(p.state().pending_skip_key, Some("esc"));
 
-        // Second intro clip (OrokinSpawn_cin.fbx) resets retry budget and also skips with space.
+        // Second intro clip (OrokinSpawn_cin.fbx) resets retry budget and starts with `esc` -> `space`.
         p.observe("17861.955 Sys [Info]: Cinematic /Layer0/Prefab5/OrokinLotusCinematic0 Start, 1 scene(s), first: /Lotus/Animations/Cinematics/OrokinSpawn_cin.fbx");
         p.observe("17861.955 Input [Info]: InitMapping for all devices with bindings /Configs/EE.cfg/LotusWindows_KeyBindings and filter /Lotus/Types/Game/InputFilters/LotusCinematicInputFilter");
-        assert_eq!(p.state().pending_skip_key, Some("space"));
+        assert_eq!(p.state().pending_skip_key, Some("esc"));
         p.mark_skip_sent();
         assert_eq!(p.state().pending_skip_key, Some("space"));
 

@@ -623,6 +623,7 @@ mod tests {
             cam_right: Some([1.0, 0.0]),
             radar_on: false,
             aim_on: true,
+            auto_aim_on: false,
             autofire_on: true,
             loadout: LoadoutPolicyDto::default(),
             scenario: ScenarioInfo {
