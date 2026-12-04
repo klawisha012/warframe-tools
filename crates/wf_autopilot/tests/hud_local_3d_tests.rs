@@ -665,3 +665,60 @@ fn escape_solver_waits_for_1s_ignores_early_triggers_and_forces_post_escape_rebu
         "EscapeSolver failed_picks rotation must not repeat identical candidate ({first_chosen})"
     );
 }
+
+#[test]
+fn second_floor_sealed_elevator_commits_drop_ledge_instead_of_pingpong() {
+    // 2nd-floor balcony (`y = 2.4 m`, x in [-8, +12], z in [-5, +5]) with a sealed elevator wall
+    // at `z = +5.0` hiding `goal = [0.0, 3.8, 9.0]`, a `1.1 m` railing along the open drop edge
+    // at `x = -8.0`, and a solid 1st-floor deck below at `y = -10.0 m` (`x in [-24, +12]`).
+    let mut b = LandscapeGeometryBuilder::new();
+    b.add_static_box([-24.0, -10.5, -12.0], [16.0, -10.0, 12.0]); // 1st floor
+    b.add_static_box([-8.0, 2.0, -5.0], [12.0, 2.4, 5.0]);        // 2nd floor balcony
+    b.add_static_box([-8.0, 2.4, 4.8], [12.0, 7.0, 5.4]);         // sealed elevator wall (north)
+    b.add_static_box([-8.0, 2.4, -5.4], [12.0, 7.0, -4.8]);       // back wall (south)
+    b.add_static_box([11.6, 2.4, -5.0], [12.2, 7.0, 5.0]);        // east wall
+    b.add_static_box([-8.1, 2.4, -5.0], [-7.8, 3.5, 5.0]);        // 1.1 m balcony railing (west drop edge)
+    let geom = b.build();
+
+    let world = TasWorldRef {
+        geom: Some(&geom),
+        dynamics: &[],
+        pits: &[],
+    };
+    let mut planner = TasPlanner::new(MovementProfile::UniversalParkour, TasPhysics::default());
+    planner.mpc_cfg.allow_operator = false;
+    let phys = TasPhysics::default();
+
+    let mut st = AgentState::new_grounded([6.0, 2.4, 0.0]);
+    let goal = [0.0, 3.8, 9.0];
+    let mut min_y = st.pos[1];
+    for _ in 0..100 {
+        let plan = planner.plan_step_dt(&st, goal, 0.05, &world);
+        let res = phys.step_action(&st, plan.action, 0.05, 0.36, planner.profile, &world, false);
+        st = res.state;
+        min_y = min_y.min(st.pos[1]);
+        if st.pos[1] < -4.0 {
+            break;
+        }
+    }
+    assert!(
+        min_y < -4.0,
+        "bot must drop off the 2nd-floor balcony onto the 1st floor when elevator wall is sealed (min_y={min_y:.1})"
+    );
+
+    // Conversely, when actively interacting with an elevator console (`interact_stop = Some`),
+    // drop-off detour MUST NOT hijack the console stop.
+    let mut planner_elev = TasPlanner::new(MovementProfile::UniversalParkour, TasPhysics::default());
+    planner_elev.mpc_cfg.interact_stop = Some([4.0, 2.4, 3.5]);
+    let st_elev = AgentState::new_grounded([4.0, 2.4, 3.5]);
+    for _ in 0..20 {
+        let _ = planner_elev.plan_step_dt(&st_elev, [4.0, 2.4, 3.5], 0.05, &world);
+    }
+    assert!(
+        planner_elev
+            .last_local_3d_path()
+            .and_then(|p| p.pts.last().copied())
+            .is_none_or(|end| end[1] > 0.0),
+        "active elevator interact_stop must not be hijacked by drop-off detour"
+    );
+}
