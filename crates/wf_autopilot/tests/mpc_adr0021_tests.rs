@@ -178,9 +178,9 @@ fn plan_mpc_does_not_suppress_parkour_impulses_before_door_leaf() {
     assert!(
         matches!(
             close_plan.action,
-            TasAction::BulletJump { .. } | TasAction::GroundRoll { .. } | TasAction::Slide { .. }
+            TasAction::Sprint { .. } | TasAction::Slide { .. }
         ),
-        "DoorLeaf must never suppress parkour impulses, got {:?}",
+        "DoorLeaf within 6 m must prefer controlled Sprint/Slide over parkour impulses (#132), got {:?}",
         close_plan.action
     );
 }

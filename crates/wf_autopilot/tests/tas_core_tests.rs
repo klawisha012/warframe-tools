@@ -758,7 +758,8 @@ fn transference_settle_blocks_leaked_bj_and_clears_on_swap() {
         interact_gate: InteractGate::None,
     };
 
-    // 1. Trigger Transference [5] while in Warframe.
+    // 1. Trigger Transference [5] while in Warframe (Operator explicitly enabled).
+    arb.set_allow_operator(true);
     let f0 = arb.step(&base_inp(100, 1, false, Some(TasAction::TransferenceToggle)));
     assert!(f0.is_down(SCAN_5), "Transference must press [5]");
 

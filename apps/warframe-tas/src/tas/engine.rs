@@ -662,6 +662,7 @@ struct PlannerDirective {
     combat: CombatDirective,
     allow_combat_aim: bool,
     allow_combat_fire: bool,
+    allow_operator: bool,
     interact_gate: InteractGate,
     cursor_mode: wf_proto::CursorMode,
     one_shot_scan: Option<u16>,
@@ -1463,9 +1464,11 @@ fn start_arbiter_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
             };
             let grounded = TELEMETRY.read().unwrap().grounded;
 
+            let allow_operator = dir.allow_operator;
+            arbiter.set_allow_operator(allow_operator);
             let action_for_tick = if dir.interact_gate == InteractGate::None
                 && PENDING_TRANSFERENCE.swap(false, Ordering::AcqRel)
-                && CONFIG.lock().unwrap().locomotion.allow_operator
+                && allow_operator
             {
                 Some(TasAction::TransferenceToggle)
             } else {
@@ -2096,6 +2099,7 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
                     combat: CombatDirective::default(),
                     allow_combat_aim: false,
                     allow_combat_fire: false,
+                    allow_operator: false,
                     interact_gate: InteractGate::None,
                     cursor_mode: modal_cursor,
                     one_shot_scan: modal_scan,
@@ -3157,6 +3161,7 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
                 combat: combat_dir,
                 allow_combat_aim: cfg.auto_aim,
                 allow_combat_fire: cfg.autofire,
+                allow_operator: cfg.locomotion.allow_operator,
                 interact_gate: effective_interact_gate,
                 cursor_mode: wf_proto::CursorMode::Relative3DCamera,
                 one_shot_scan,
@@ -3241,7 +3246,13 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
                         || c.reject_reason == "shaft_lip_exit"
                         || c.name.contains('@'))
             });
-            if escape_active {
+            let horiz_escape_active = plan.candidates.iter().any(|c| {
+                c.chosen
+                    && (c.reject_reason == "stuck_escape"
+                        || c.reject_reason == "crouch_overhang_escape"
+                        || c.name.contains('@'))
+            });
+            if horiz_escape_active {
                 last_escape_at = Some(Instant::now());
             }
             // Update telemetry & counters.

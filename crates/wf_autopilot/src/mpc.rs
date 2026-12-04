@@ -411,36 +411,44 @@ fn is_horiz_parkour_impulse(act: TasAction, climb_dy: f32) -> bool {
 }
 
 /// Suppresses horizontal parkour impulses inside passage zones or when a continuous
-/// `r = 0.52 m` capsule sweep clips a thin doorframe; preserves vertical climbs (`dy > 1.5 m`).
+/// `r = 0.52 m` capsule sweep clips a thin doorframe; preserves vertical climbs (`dy > 1.5 m`)
+/// and planned chasm crossings (`over_chasm`).
+#[allow(clippy::too_many_arguments)]
 fn horiz_impulse_passage_penalty(
     act: TasAction,
     start_pos: [f32; 3],
     res: &StepResult,
     local_goal: [f32; 3],
     in_passage: bool,
+    over_chasm: bool,
+    sweep_thin_frame: bool,
     world: &TasWorldRef<'_>,
 ) -> f32 {
+    if over_chasm || res.hit_wall {
+        return 0.0;
+    }
     let climb_dy = local_goal[1] - start_pos[1];
     if !is_horiz_parkour_impulse(act, climb_dy) {
         return 0.0;
     }
     let tight_frame = in_passage
         || res.min_clearance < 0.52
-        || world.geom.is_some_and(|g| {
-            let cap = wf_spatial::physx::Capsule { radius: 0.52, height: 1.15 };
-            let mid = if res.points.len() >= 3 {
-                res.points[res.points.len() / 2]
-            } else {
-                [
-                    0.5 * (start_pos[0] + res.state.pos[0]),
-                    0.5 * (start_pos[1] + res.state.pos[1]),
-                    0.5 * (start_pos[2] + res.state.pos[2]),
-                ]
-            };
-            let lift = |p: [f32; 3]| [p[0], p[1] + 0.40, p[2]];
-            g.capsule_sweep(lift(start_pos), lift(mid), cap).is_some()
-                || g.capsule_sweep(lift(mid), lift(res.state.pos), cap).is_some()
-        });
+        || (sweep_thin_frame
+            && world.geom.is_some_and(|g| {
+                let cap = wf_spatial::physx::Capsule { radius: 0.52, height: 1.15 };
+                let mid = if res.points.len() >= 3 {
+                    res.points[res.points.len() / 2]
+                } else {
+                    [
+                        0.5 * (start_pos[0] + res.state.pos[0]),
+                        0.5 * (start_pos[1] + res.state.pos[1]),
+                        0.5 * (start_pos[2] + res.state.pos[2]),
+                    ]
+                };
+                let lift = |p: [f32; 3]| [p[0], p[1] + 0.40, p[2]];
+                g.capsule_sweep(lift(start_pos), lift(mid), cap).is_some()
+                    || g.capsule_sweep(lift(mid), lift(res.state.pos), cap).is_some()
+            }));
     if tight_frame { 4.0 } else { 0.0 }
 }
 
@@ -834,12 +842,15 @@ pub fn plan_mpc_with_reachability(
         if suppress_impulse && is_ballistic_impulse {
             barrier_pen += 20.0;
         }
+        let root_over_chasm = air_field.is_jump_segment(root_state.pos);
         barrier_pen += horiz_impulse_passage_penalty(
             act,
             root_state.pos,
             &res,
             local_goal,
             tight_or_sharp_ahead,
+            root_over_chasm,
+            true,
             world,
         );
         let chasm_pen = if goal_has_floor {
@@ -1080,6 +1091,8 @@ pub fn plan_mpc_with_reachability(
                     &res,
                     local_goal,
                     passage_node,
+                    root_jump_seg || air_field.is_jump_segment(node.state.pos),
+                    false,
                     world,
                 );
                 let eff_step_energy = if res.state.mode == MoveMode::OperatorSling {
