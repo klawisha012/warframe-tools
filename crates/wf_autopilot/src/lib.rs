@@ -118,6 +118,9 @@ pub struct TasPlanner {
     pub nav_mode: NavigationMode,
     pub hud_waypoint: HudWaypointStabilizer,
     pub local_3d_cfg: wf_spatial::local_3d::Local3DConfig,
+    /// A/B feature flag (ADR-0024): route `Indoor` corridors via `IndoorNavMesh` when ready.
+    pub use_indoor_navmesh: bool,
+    indoor_navmesh: Option<std::sync::Arc<wf_spatial::navmesh::IndoorNavMesh>>,
     reachability: wf_spatial::reachability::ReachabilityTable,
     last_local_3d_path: Option<wf_spatial::local_3d::Local3DPath>,
     last_local_3d_target: Option<[f32; 3]>,
@@ -157,6 +160,10 @@ pub struct TasPlanner {
     stall_best_goal: Option<[f32; 3]>,
     stall_best_y: f32,
     stall_no_progress_s: f32,
+    /// Tracks repeated arrivals at the same unreachable `partial` corridor dead-end (e.g. closed
+    /// elevator wall on a 2nd-floor balcony) and commits a verified drop-off detour when available.
+    partial_dead_end: Option<([f32; 3], u8)>,
+    drop_detour: Option<([f32; 3], [f32; 3], f32, f32)>,
 }
 
 fn polyline_xz_dy(p: [f32; 3], pts: &[[f32; 3]]) -> (f32, f32) {
@@ -297,6 +304,8 @@ impl TasPlanner {
             nav_mode: NavigationMode::HudWaypointLocal3D,
             hud_waypoint: HudWaypointStabilizer::default(),
             local_3d_cfg: wf_spatial::local_3d::Local3DConfig::default(),
+            use_indoor_navmesh: false,
+            indoor_navmesh: None,
             reachability: wf_spatial::reachability::ReachabilityTable::build(
                 &physics.model,
                 wf_spatial::reachability::ReachabilityCapabilities {
@@ -332,7 +341,17 @@ impl TasPlanner {
             stall_best_goal: None,
             stall_best_y: 0.0,
             stall_no_progress_s: 0.0,
+            partial_dead_end: None,
+            drop_detour: None,
         }
+    }
+
+    /// Injects the latest background-baked `IndoorNavMesh` snapshot (ADR-0024).
+    pub fn set_indoor_navmesh(
+        &mut self,
+        nav: Option<std::sync::Arc<wf_spatial::navmesh::IndoorNavMesh>>,
+    ) {
+        self.indoor_navmesh = nav;
     }
 
     /// Forces the local `AirField` to rebuild on the next tick (e.g. after profile or topology change).
@@ -355,6 +374,8 @@ impl TasPlanner {
         self.stall_best_goal_dist = f32::INFINITY;
         self.stall_best_goal = None;
         self.stall_no_progress_s = 0.0;
+        self.partial_dead_end = None;
+        self.drop_detour = None;
         self.escape_solver.reset();
     }
 
@@ -368,6 +389,8 @@ impl TasPlanner {
         self.stall_best_goal_dist = f32::INFINITY;
         self.stall_best_goal = None;
         self.stall_no_progress_s = 0.0;
+        self.partial_dead_end = None;
+        self.drop_detour = None;
         self.escape_solver.reset();
     }
 
@@ -719,10 +742,124 @@ impl TasPlanner {
             self.escape_cooldown_s = (self.escape_cooldown_s - dt).max(0.0);
         }
 
+/// Probes `Static World Collision` radially from `pos` for a verified safe drop-off ledge
+/// (`3.5..24.0 m` vertical drop onto a solid lower floor outside all `RespawnPit`s).
+/// Used when a `partial` corridor stalls at a dead-end (e.g. closed 2nd-floor elevator wall)
+/// so the bot drops directly to the lower floor instead of ping-ponging back and forth.
+fn find_safe_drop_ledge(
+    geom: &Geometry,
+    pos: [f32; 3],
+    goal: [f32; 3],
+    pits: &[RespawnPit],
+) -> Option<[f32; 3]> {
+    let gdx = goal[0] - pos[0];
+    let gdz = goal[2] - pos[2];
+    let glen = gdx.hypot(gdz).max(1e-3);
+    let gux = gdx / glen;
+    let guz = gdz / glen;
+
+    let mut best: Option<(f32, [f32; 3])> = None;
+    const RAYS: usize = 16;
+    for r_idx in 0..RAYS {
+        let ang = (r_idx as f32) * std::f32::consts::TAU / (RAYS as f32);
+        let dx = ang.cos();
+        let dz = ang.sin();
+        // Probe at +1.65 m so 1.1 m balcony railings don't hide genuine multi-floor drop-offs
+        // while solid walls and low ceilings still block the ray.
+        let mut prev_pt = [pos[0], pos[1] + 1.65, pos[2]];
+        for step in 2..=18 {
+            let dist = step as f32 * 2.0;
+            let px = pos[0] + dx * dist;
+            let pz = pos[2] + dz * dist;
+            let eye = [px, pos[1] + 1.65, pz];
+            if geom.raycast(prev_pt, eye).is_some() {
+                break;
+            }
+            prev_pt = eye;
+
+            // Check floor height beneath `(px, pz)`.
+            let top = [px, pos[1] + 1.20, pz];
+            let bot = [px, pos[1] - 24.0, pz];
+            if let Some(t) = geom.raycast(top, bot) {
+                let floor_y = top[1] + (bot[1] - top[1]) * t;
+                let drop_dy = pos[1] - floor_y;
+                if (4.5..=23.5).contains(&drop_dy) {
+                    let landing = [px, floor_y, pz];
+                    if pits.iter().any(|pit| pit.contains(landing)) {
+                        break;
+                    }
+                    // Step 2.5 m past the ledge lip so the corridor pulls cleanly over any railing.
+                    let target = [px + dx * 2.5, floor_y, pz + dz * 2.5];
+                    let dot_goal = dx * gux + dz * guz;
+                    let score = dist - 1.2 * drop_dy - 6.0 * dot_goal;
+                    if best.is_none_or(|(bs, _)| score < bs) {
+                        best = Some((score, target));
+                    }
+                    break;
+                }
+            } else {
+                // Bottomless chasm — do not drop here.
+                break;
+            }
+        }
+    }
+    best.map(|(_, pt)| pt)
+}
+
         // Pure 3D `Static World Collision` local PhysX router (`plan_local_3d`) -> polyline `NavigationCorridor`.
         // Rebuilds strictly on ADR-0021 events (`Initial`, `TargetShifted`, `OffPath`,
         // `NearPartialEnd`, `DynBlocked`, `PostEscape`) or `NoGeom` fallback.
-        let local_target = goal;
+        if let Some((detour_pt, orig_goal, start_y, mut ttl_s)) = self.drop_detour {
+            ttl_s -= dt;
+            let done = self.mpc_cfg.interact_stop.is_some()
+                || state.pos[1] <= start_y - 3.5
+                || d3(goal, orig_goal) > 10.0
+                || ttl_s <= 0.0;
+            if done {
+                self.drop_detour = None;
+                self.partial_dead_end = None;
+                self.air_field = None;
+                self.last_local_3d_path = None;
+            } else {
+                self.drop_detour = Some((detour_pt, orig_goal, start_y, ttl_s));
+            }
+        }
+        if self.drop_detour.is_none() && self.mpc_cfg.interact_stop.is_none() {
+            if let (Some(g), Some(p)) = (world.geom, self.last_local_3d_path.as_ref()) {
+                if p.partial {
+                    if let Some(&end_pt) = p.pts.last() {
+                        let end_far_from_goal = d3(end_pt, goal) > 1.0;
+                        let at_dead_end = (state.pos[0] - end_pt[0]).hypot(state.pos[2] - end_pt[2]) <= 8.0
+                            && (state.pos[1] - end_pt[1]).abs() <= 3.5;
+                        if end_far_from_goal && at_dead_end {
+                            let visits = match self.partial_dead_end {
+                                Some((prev_end, n))
+                                    if (prev_end[0] - end_pt[0]).hypot(prev_end[2] - end_pt[2]) <= 8.0 =>
+                                {
+                                    n.saturating_add(1)
+                                }
+                                _ => 1,
+                            };
+                            self.partial_dead_end = Some((end_pt, visits));
+                            // After lingering or overshooting past the same unreachable `partial`
+                            // dead-end (`>= 4` ticks / ~0.2 s), immediately commit a verified safe
+                            // drop-off ledge if one exists instead of ping-ponging at a closed elevator.
+                            if visits >= 4 {
+                                if let Some(drop_pt) =
+                                    find_safe_drop_ledge(g, state.pos, goal, world.pits)
+                                {
+                                    self.drop_detour = Some((drop_pt, goal, state.pos[1], 6.0));
+                                    self.partial_dead_end = None;
+                                    self.air_field = None;
+                                    self.last_local_3d_path = None;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        let local_target = self.drop_detour.map_or(goal, |(pt, _, _, _)| pt);
         let locked_goal = if let Some(g) = world.geom {
             if self.target_shifted_cooldown_s > 0.0 {
                 self.target_shifted_cooldown_s = (self.target_shifted_cooldown_s - dt).max(0.0);
@@ -839,15 +976,37 @@ impl TasPlanner {
                 if !can_fly_3d {
                     local_cfg.max_parkour_up_m = local_cfg.max_parkour_up_m.min(7.8);
                 }
-                let mut path = wf_spatial::local_3d::plan_local_3d_with_reachability(
-                    g,
-                    state.pos,
-                    local_target,
-                    world.dynamics,
-                    &pit_aabbs,
-                    &local_cfg,
-                    &self.reachability,
-                );
+                let mut path = if self.use_indoor_navmesh {
+                    self.indoor_navmesh.as_deref().and_then(|nav| {
+                        use wf_spatial::navmesh::NavMeshQueryBackend;
+                        if !nav.has_tile_at(state.pos) {
+                            return None;
+                        }
+                        nav.mark_pits(&pit_aabbs);
+                        wf_spatial::navmesh::plan_indoor_navmesh_with_pricer(
+                            nav,
+                            g,
+                            state.pos,
+                            local_target,
+                            &self.reachability,
+                            wf_spatial::navmesh::price_parkour_link,
+                            can_fly_3d,
+                        )
+                    })
+                } else {
+                    None
+                };
+                if path.is_none() {
+                    path = wf_spatial::local_3d::plan_local_3d_with_reachability(
+                        g,
+                        state.pos,
+                        local_target,
+                        world.dynamics,
+                        &pit_aabbs,
+                        &local_cfg,
+                        &self.reachability,
+                    );
+                }
                 // If no stairs or <= 7.8 m intermediate ledges reach an overhead goal (`dy > 6.5 m`),
                 // retry once with full wall-hop climb reach so genuine sheer shafts remain solvable.
                 if !can_fly_3d

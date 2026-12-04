@@ -1,0 +1,322 @@
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+use wf_spatial::navmesh::ffi::{bake_tile, DetourNavMesh};
+use wf_spatial::navmesh::{
+    NavMeshBakeConfig, ParkourLinkKind, ParkourLinkSpec, TileCoord, TriangleSoup, AREA_PIT,
+};
+
+/// Appends an axis-aligned solid box `[lo, hi]` with outward-facing CCW triangles (Recast Y-up).
+fn push_box(soup: &mut TriangleSoup, lo: [f32; 3], hi: [f32; 3]) {
+    let base = soup.verts.len() as u32;
+    let [x0, y0, z0] = lo;
+    let [x1, y1, z1] = hi;
+    soup.verts.extend_from_slice(&[
+        [x0, y0, z0], // 0
+        [x1, y0, z0], // 1
+        [x1, y0, z1], // 2
+        [x0, y0, z1], // 3
+        [x0, y1, z0], // 4
+        [x1, y1, z0], // 5
+        [x1, y1, z1], // 6
+        [x0, y1, z1], // 7
+    ]);
+    let tris: [[u32; 3]; 12] = [
+        // Top (+Y)
+        [4, 7, 6],
+        [4, 6, 5],
+        // Bottom (-Y)
+        [0, 1, 2],
+        [0, 2, 3],
+        // Front (+Z)
+        [3, 2, 6],
+        [3, 6, 7],
+        // Back (-Z)
+        [1, 0, 4],
+        [1, 4, 5],
+        // Right (+X)
+        [2, 1, 5],
+        [2, 5, 6],
+        // Left (-X)
+        [0, 3, 7],
+        [0, 7, 4],
+    ];
+    for [a, b, c] in tris {
+        soup.indices.push([base + a, base + b, base + c]);
+    }
+}
+
+/// Appends a walkable ramp sloping up from `(x0..x1, y0, z0)` to `(x0..x1, y1, z1)`.
+fn push_ramp_z(soup: &mut TriangleSoup, x0: f32, x1: f32, y0: f32, y1: f32, z0: f32, z1: f32) {
+    let base = soup.verts.len() as u32;
+    soup.verts.extend_from_slice(&[
+        [x0, y0, z0],
+        [x1, y0, z0],
+        [x1, y1, z1],
+        [x0, y1, z1],
+    ]);
+    // Outward normal points +Y / -Z (CCW when viewed from above)
+    soup.indices.push([base, base + 3, base + 2]);
+    soup.indices.push([base, base + 2, base + 1]);
+}
+
+#[test]
+fn synthetic_scene_floor_ramp_two_floors_narrow_doorway_and_low_vent() {
+    let cfg = NavMeshBakeConfig::default();
+    let origin = [0.0, -2.0, 0.0];
+    let bounds_lo = [0.0, -2.0, 0.0];
+    let bounds_hi = [20.0, 8.0, 20.0];
+
+    // 1) Floor + ramp + 2nd floor + partition wall with a narrow 1.0 m doorway (x in [4.0, 5.0])
+    let mut soup_door = TriangleSoup::default();
+    push_box(&mut soup_door, [1.0, -0.5, 1.0], [19.0, 0.0, 19.0]); // ground floor
+    // Partition wall at z in [9.8, 10.2] spanning x in [1, 19], leaving ONLY x in [4.0, 5.0] open (1.0 m doorway)
+    push_box(&mut soup_door, [1.0, 0.0, 9.8], [4.0, 3.0, 10.2]);
+    push_box(&mut soup_door, [5.0, 0.0, 9.8], [19.0, 3.0, 10.2]);
+    // Ramp on the north side (z = 11 -> 16) climbing to 2nd floor at y = 3.0 (x in [12, 18], z in [16, 19])
+    push_ramp_z(&mut soup_door, 12.5, 17.5, 0.0, 3.0, 11.0, 16.0);
+    push_box(&mut soup_door, [12.0, 2.5, 16.0], [18.5, 3.0, 19.0]);
+
+    let tile = bake_tile(
+        TileCoord { tx: 0, tz: 0 },
+        bounds_lo,
+        bounds_hi,
+        &soup_door,
+        &cfg,
+        &[],
+    )
+    .expect("tile bake should succeed for synthetic doorway + 2-floor scene");
+
+    let mut nav = DetourNavMesh::new(origin, cfg.tile_size_m, 16, 4096)
+        .expect("DetourNavMesh::new should succeed");
+    assert!(nav.add_tile(tile));
+    assert!(nav.has_tile_at([4.5, 0.0, 4.0]));
+
+    // Border edge export must produce outward unit normals
+    let borders = nav.export_tile_borders(0, 0);
+    assert!(
+        !borders.is_empty(),
+        "baked tile must export non-empty border edges"
+    );
+    for e in &borders {
+        let norm_len = (e.outward_xz[0].powi(2) + e.outward_xz[1].powi(2)).sqrt();
+        assert!(
+            (norm_len - 1.0).abs() < 1e-3,
+            "outward_xz must be unit length, got {norm_len}"
+        );
+        assert_ne!(e.poly_ref, 0, "poly_ref must be non-zero");
+    }
+
+    // Path through the 1.0 m doorway (south -> north)
+    let cost_fn = |_uid: u32, dist: f32| dist;
+    let (door_steps, door_reached) = nav
+        .find_straight_path([4.5, 0.0, 4.0], [4.5, 0.0, 14.0], &cost_fn)
+        .expect("should find path through 1.0 m doorway");
+    assert!(
+        door_reached,
+        "path should pass through 1.0 m doorway, got {door_steps:?}"
+    );
+
+    // Path through the 1.0 m doorway and up the ramp to the 2nd floor
+    let (steps, reached) = nav
+        .find_straight_path([4.5, 0.0, 4.0], [15.0, 3.0, 17.5], &cost_fn)
+        .expect("should find path through 1.0 m doorway and up ramp to 2nd floor");
+    assert!(
+        reached,
+        "path should reach 2nd floor goal, got {steps:?}"
+    );
+    assert!(steps.len() >= 2);
+    assert!(
+        (steps.last().unwrap().pos[1] - 3.0).abs() < 0.5,
+        "final step should be on 2nd floor y≈3.0, got {:?}",
+        steps.last()
+    );
+
+    // 2) Low 1.0 m crouch vent (wall spanning full width with 1.0 m high opening at x in [8.0, 11.0])
+    let mut soup_vent = TriangleSoup::default();
+    push_box(&mut soup_vent, [1.0, -0.5, 1.0], [19.0, 0.0, 19.0]);
+    push_box(&mut soup_vent, [1.0, 0.0, 9.8], [8.0, 3.0, 10.2]);
+    push_box(&mut soup_vent, [11.0, 0.0, 9.8], [19.0, 3.0, 10.2]);
+    // Lintel at y = 1.00 .. 3.00 over the vent opening
+    push_box(&mut soup_vent, [8.0, 1.0, 9.8], [11.0, 3.0, 10.2]);
+
+    let vent_tile = bake_tile(
+        TileCoord { tx: 0, tz: 0 },
+        bounds_lo,
+        bounds_hi,
+        &soup_vent,
+        &cfg,
+        &[],
+    )
+    .expect("tile bake should succeed for low 1.0 m vent");
+    assert!(nav.add_tile(vent_tile));
+
+    let (vent_steps, vent_reached) = nav
+        .find_straight_path([9.5, 0.0, 4.0], [9.5, 0.0, 15.0], &cost_fn)
+        .expect("should find path through 1.0 m low crouch vent");
+    assert!(vent_reached, "path must pass under 1.0 m crouch vent");
+    assert!(vent_steps.len() >= 2);
+}
+
+#[test]
+fn offmesh_parkour_link_dynamic_cost_switches_route() {
+    let cfg = NavMeshBakeConfig::default();
+    let origin = [0.0, -2.0, 0.0];
+    let bounds_lo = [0.0, -2.0, 0.0];
+    let bounds_hi = [20.0, 6.0, 20.0];
+
+    // Floor with a central wall at x in [9.6, 10.4], z in [1.0, 15.0].
+    // Walkable detour goes around z = 17.0 (~28 m).
+    // Off-mesh parkour link vaults directly across the wall at z = 4.0 (~4 m).
+    let mut soup = TriangleSoup::default();
+    push_box(&mut soup, [1.0, -0.5, 1.0], [19.0, 0.0, 19.0]);
+    push_box(&mut soup, [9.6, 0.0, 1.0], [10.4, 2.5, 15.0]);
+
+    const LINK_ID: u32 = 42;
+    let link = ParkourLinkSpec {
+        start: [8.0, 0.0, 4.0],
+        end: [12.0, 0.0, 4.0],
+        dy: 0.0,
+        dxz: 4.0,
+        kind: ParkourLinkKind::Vault,
+        bidirectional: true,
+        user_id: LINK_ID,
+    };
+
+    let tile = bake_tile(
+        TileCoord { tx: 0, tz: 0 },
+        bounds_lo,
+        bounds_hi,
+        &soup,
+        &cfg,
+        &[link],
+    )
+    .expect("bake with off-mesh link should succeed");
+
+    let mut nav = DetourNavMesh::new(origin, cfg.tile_size_m, 16, 4096).unwrap();
+    assert!(nav.add_tile(tile));
+
+    let start = [4.0, 0.0, 4.0];
+    let goal = [16.0, 0.0, 4.0];
+
+    // Cheap link -> must take off-mesh parkour shortcut
+    let cb_hits = AtomicUsize::new(0);
+    let cheap_cost = |uid: u32, _dist: f32| {
+        if uid == LINK_ID {
+            cb_hits.fetch_add(1, Ordering::Relaxed);
+            1.0
+        } else {
+            100.0
+        }
+    };
+    let (cheap_steps, cheap_reached) = nav
+        .find_straight_path(start, goal, &cheap_cost)
+        .expect("cheap-link query should succeed");
+    assert!(cheap_reached);
+    assert!(
+        cb_hits.load(Ordering::Relaxed) > 0,
+        "custom dtQueryFilter::getCost must invoke Rust LinkCostFn"
+    );
+    assert!(
+        cheap_steps
+            .iter()
+            .any(|s| s.is_offmesh_link && s.link_user_id == LINK_ID),
+        "cheap link must be selected in straight path, got {cheap_steps:?}"
+    );
+
+    // Expensive link (same mounted tile, no rebuild!) -> must detour around wall
+    let expensive_cost = |uid: u32, dist: f32| if uid == LINK_ID { 500.0 } else { dist };
+    let (detour_steps, detour_reached) = nav
+        .find_straight_path(start, goal, &expensive_cost)
+        .expect("expensive-link query should succeed via walkable detour");
+    assert!(detour_reached);
+    assert!(
+        !detour_steps.iter().any(|s| s.is_offmesh_link),
+        "expensive link must be avoided in favor of walkable detour, got {detour_steps:?}"
+    );
+    assert!(
+        detour_steps.iter().any(|s| s.pos[2] > 14.5),
+        "walkable detour must go around the wall at z > 14.5, got {detour_steps:?}"
+    );
+}
+
+#[test]
+fn mark_box_area_pit_excludes_polygons_without_tile_rebuild() {
+    let cfg = NavMeshBakeConfig::default();
+    let origin = [0.0, -2.0, 0.0];
+    let bounds_lo = [0.0, -2.0, 0.0];
+    let bounds_hi = [20.0, 4.0, 20.0];
+
+    // Open floor with small pillars/ribs or plain floor subdivided by polygons
+    let mut soup = TriangleSoup::default();
+    push_box(&mut soup, [1.0, -0.5, 1.0], [19.0, 0.0, 19.0]);
+    // Place two small pillars at z = 6 and z = 14 so Detour creates distinct polygons
+    // across the central corridor (z in [7, 13]) and side corridors (z < 6, z > 14).
+    push_box(&mut soup, [9.5, 0.0, 5.5], [10.5, 2.0, 6.5]);
+    push_box(&mut soup, [9.5, 0.0, 13.5], [10.5, 2.0, 14.5]);
+
+    let tile = bake_tile(
+        TileCoord { tx: 0, tz: 0 },
+        bounds_lo,
+        bounds_hi,
+        &soup,
+        &cfg,
+        &[],
+    )
+    .expect("floor bake should succeed");
+
+    let mut nav = DetourNavMesh::new(origin, cfg.tile_size_m, 16, 4096).unwrap();
+    assert!(nav.add_tile(tile));
+
+    let start = [3.0, 0.0, 10.0];
+    let goal = [17.0, 0.0, 10.0];
+    let cost_fn = |_uid: u32, dist: f32| dist;
+
+    // Before marking pit: straight line across z ≈ 10
+    let (before_steps, before_reached) = nav
+        .find_straight_path(start, goal, &cost_fn)
+        .expect("baseline path should succeed");
+    assert!(before_reached);
+    assert!(
+        before_steps.iter().all(|s| (s.pos[2] - 10.0).abs() < 1.5),
+        "baseline path should go straight through center, got {before_steps:?}"
+    );
+
+    // Mark central box as AREA_PIT without rebuilding the tile
+    nav.mark_box_area([8.5, -1.0, 7.5], [11.5, 2.0, 12.5], AREA_PIT);
+
+    let (after_steps, after_reached) = nav
+        .find_straight_path(start, goal, &cost_fn)
+        .expect("path should still reach goal by detouring around pit");
+    assert!(after_reached);
+    assert!(
+        after_steps.iter().any(|s| (s.pos[2] - 10.0).abs() > 2.5),
+        "path after AREA_PIT marking must detour around central pit, got {after_steps:?}"
+    );
+}
+
+#[test]
+fn navmesh_is_send_sync_and_supports_tile_remove() {
+    fn assert_send_sync<T: Send + Sync>() {}
+    assert_send_sync::<DetourNavMesh>();
+
+    let cfg = NavMeshBakeConfig::default();
+    let mut soup = TriangleSoup::default();
+    push_box(&mut soup, [1.0, -0.5, 1.0], [19.0, 0.0, 19.0]);
+
+    let tile = bake_tile(
+        TileCoord { tx: 0, tz: 0 },
+        [0.0, -2.0, 0.0],
+        [20.0, 4.0, 20.0],
+        &soup,
+        &cfg,
+        &[],
+    )
+    .unwrap();
+
+    let mut nav = DetourNavMesh::new([0.0, -2.0, 0.0], cfg.tile_size_m, 8, 2048).unwrap();
+    assert!(!nav.has_tile_at([10.0, 0.0, 10.0]));
+    assert!(nav.add_tile(tile));
+    assert!(nav.has_tile_at([10.0, 0.0, 10.0]));
+    assert!(nav.remove_tile(TileCoord { tx: 0, tz: 0 }));
+    assert!(!nav.has_tile_at([10.0, 0.0, 10.0]));
+}

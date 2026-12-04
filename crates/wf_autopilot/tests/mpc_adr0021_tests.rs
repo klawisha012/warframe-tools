@@ -178,9 +178,9 @@ fn plan_mpc_does_not_suppress_parkour_impulses_before_door_leaf() {
     assert!(
         matches!(
             close_plan.action,
-            TasAction::BulletJump { .. } | TasAction::GroundRoll { .. } | TasAction::Slide { .. }
+            TasAction::Sprint { .. } | TasAction::Slide { .. }
         ),
-        "DoorLeaf must never suppress parkour impulses, got {:?}",
+        "DoorLeaf within 6 m must prefer controlled Sprint/Slide over parkour impulses (#132), got {:?}",
         close_plan.action
     );
 }
@@ -938,6 +938,54 @@ fn adaptive_tapered_beam_triggers_on_chasm_and_setup_actions() {
         "preserved setup action (AbilityCast) must trigger adaptive depth = 3 (adaptive={}, d2={})",
         setup_adaptive.eval_branches,
         setup_d2.eval_branches
+    );
+}
+
+#[test]
+fn repro_doorway_lintel_smash_from_11m_flat_corridor() {
+    // Flat Orokin hallway with a 2.4 m tall doorway lintel at z = 11.0..12.0 (matching images 6, 8, 10).
+    let mut b = LandscapeGeometryBuilder::new();
+    b.add_static_box([-4.0, -0.5, -2.0], [4.0, 0.0, 22.0]);  // floor
+    b.add_static_box([-4.0, 6.0, -2.0], [4.0, 6.5, 22.0]);   // high hall ceiling (6 m)
+    b.add_static_box([-4.0, 0.0, 11.0], [-1.2, 6.0, 12.0]);  // left doorframe
+    b.add_static_box([1.2, 0.0, 11.0], [4.0, 6.0, 12.0]);    // right doorframe
+    b.add_static_box([-1.2, 2.4, 11.0], [1.2, 6.0, 12.0]);   // 2.4 m doorway lintel/arch
+    let geom = b.build();
+
+    let world = TasWorldRef {
+        geom: Some(&geom),
+        dynamics: &[],
+        pits: &[],
+    };
+    let af = NavigationCorridor::from_pts(
+        vec![[0.0, 0.0, 0.0], [0.0, 0.0, 11.5], [0.0, 0.0, 20.0]],
+        [0.0, 0.0, 20.0],
+        MovementProfile::UniversalParkour,
+        0,
+    );
+    let mut st = AgentState::new_grounded([0.0, 0.0, 0.0]);
+    st.grounded_ticks = 3;
+    let phys = TasPhysics::default();
+    let cfg = TasMpcConfig {
+        tau_lag_s: 0.0,
+        ..TasMpcConfig::default_const()
+    };
+
+    let plan = plan_mpc(
+        &st,
+        MovementProfile::UniversalParkour,
+        &phys,
+        &af,
+        &world,
+        None,
+        &cfg,
+    );
+    // In live Warframe, a flat BulletJump rises +3.5..+4.5 m over 10-13 m and smashes straight
+    // into a 2.4 m doorway lintel (images 6, 8, 10); MPC must choose low-profile Slide/Sprint/GroundRoll.
+    assert!(
+        !matches!(plan.action, TasAction::BulletJump { .. }),
+        "must not fire BulletJump toward a 2.4 m doorway lintel 11 m ahead, got {:?}",
+        plan.action
     );
 }
 

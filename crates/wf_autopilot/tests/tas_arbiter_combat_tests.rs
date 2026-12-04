@@ -532,8 +532,9 @@ fn revive_and_capture_interact_gates() {
     assert!(!f_alive.is_down(SCAN_X));
     assert!(f_alive.is_down(SCAN_W));
 
-    // 2. Capture [X] interact: while in Operator, first presses [5] (NOT [X]); once grounded Warframe, taps [X] with zero WASD.
+    // 2. Capture [X] interact: while in Operator (when enabled), first presses [5] (NOT [X]); once grounded Warframe, taps [X] with zero WASD.
     let mut arb_cap = TasInputArbiter::new();
+    arb_cap.set_allow_operator(true);
     let mut cap_op = base_tick(5000, 1, 0.0, 0.0);
     cap_op.in_operator = true;
     cap_op.grounded = true;

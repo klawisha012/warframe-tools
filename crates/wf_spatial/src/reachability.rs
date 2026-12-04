@@ -375,6 +375,10 @@ impl ReachabilityTable {
             .map(|e| e.pitch_rad.clamp(0.0, MAX_PITCH_RAD))
     }
 
+    pub fn capabilities(&self) -> ReachabilityCapabilities {
+        self.caps
+    }
+
     pub fn max_climb_y(&self) -> f32 {
         self.max_climb
     }

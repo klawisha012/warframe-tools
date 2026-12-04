@@ -35,5 +35,6 @@ warframe_anticheat_evidence_runtime.json
 tools/dumper/__init__.py
 tools/dumper/layout_samples.json
 generated/offsets/
+crates/wf_spatial/vendor/
 *.toml
 *.excalidraw

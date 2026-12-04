@@ -6,3 +6,6 @@ edition = "2021"
 [dependencies]
 wf_proto = { path = "../wf_proto" }
 serde = { version = "1", features = ["derive"] }
+
+[build-dependencies]
+cc = "1"

@@ -256,9 +256,40 @@ pub fn generate(ctx: &PlanContext<'_>, out: &mut Vec<TasAction>) {
         && !need_high_arc
         && ctx.dist_interact.is_some_and(|d| d <= 14.5);
     let combat_bj_suppress = ctx.near_combat && !need_high_arc;
+    // In live Warframe, a flat BulletJump rises +3.0..+4.5 m over 6..13 m and smashes straight
+    // into 2.4 m Orokin doorway lintels/arches if launched from a tall hall; suppress flat BJ
+    // when a vertical lintel face (`|n.y| < 0.50`) sits at `y + 2.55 m` within 12.5 m ahead
+    // WITH open doorway space underneath at chest height (`y + 1.15 m`).
+    let lintel_ahead_bj = !need_high_arc
+        && !low_railing
+        && !near_dynamic
+        && ceil_h >= 3.2
+        && ctx.world.geom.is_some_and(|g| {
+            let ha = [st.pos[0], st.pos[1] + 2.55, st.pos[2]];
+            let hb = [
+                st.pos[0] + ctx.dir_xz[0] * 12.5,
+                st.pos[1] + 2.55,
+                st.pos[2] + ctx.dir_xz[1] * 12.5,
+            ];
+            let Some((t_hi, n)) = g.raycast_normal(ha, hb) else {
+                return false;
+            };
+            let d_hi = t_hi * 12.5;
+            if d_hi < 1.5 || n[1].abs() >= 0.50 {
+                return false;
+            }
+            let ca = [st.pos[0], st.pos[1] + 1.15, st.pos[2]];
+            let cb = [
+                st.pos[0] + ctx.dir_xz[0] * (d_hi + 0.6),
+                st.pos[1] + 1.15,
+                st.pos[2] + ctx.dir_xz[1] * (d_hi + 0.6),
+            ];
+            g.raycast(ca, cb).is_none()
+        });
     let allow_bj = confirmed_ground
         && (!ctx.is_root || st.action_lock_s <= 0.14)
         && !door_ahead_bj
+        && !lintel_ahead_bj
         && !under_balcony_backout
         && !ballistic_overshoot
         && !interact_bj_suppress
@@ -375,14 +406,6 @@ pub fn generate(ctx: &PlanContext<'_>, out: &mut Vec<TasAction>) {
             && ctx.local_clr >= 0.48
         {
             out.push(TasAction::GroundRoll { dir: ctx.dir_xz });
-            if ctx.local_clr < 0.75 {
-                // When brushing a doorframe or pillar, offer ±20 deg GroundRoll sidesteps so
-                // MPC rolls around the jamb at 18 m/s instead of hitting `wall_clip` and walking.
-                for &dy in &[-0.35f32, 0.35] {
-                    let y2 = ctx.yaw + dy;
-                    out.push(TasAction::GroundRoll { dir: [y2.sin(), y2.cos()] });
-                }
-            }
         }
         // Only offer Slide once moving (`>= 2.8 m/s`) so pressing Ctrl boosts slow walk/sprint
         // into 11-16 m/s Slide without triggering crouch-walk from a standstill.
@@ -409,12 +432,14 @@ pub fn generate(ctx: &PlanContext<'_>, out: &mut Vec<TasAction>) {
             }
         }
     } else {
-        if !ctx.skip_roll_for_op {
+        if !ctx.skip_roll_for_op && !near_interact_brake && ctx.local_clr >= 0.48 {
             out.push(TasAction::GroundRoll { dir: ctx.dir_xz });
         }
         if st.mode == MoveMode::SpeedSprint {
             out.push(TasAction::Slide { dir: ctx.goal_dir_xz });
-            out.push(TasAction::GroundRoll { dir: ctx.goal_dir_xz });
+            if !near_interact_brake && ctx.local_clr >= 0.48 {
+                out.push(TasAction::GroundRoll { dir: ctx.goal_dir_xz });
+            }
             out.push(TasAction::Sprint { dir: ctx.goal_dir_xz });
             let goal_yaw = ctx.goal_dir_xz[0].atan2(ctx.goal_dir_xz[1]);
             out.push(TasAction::BulletJump { yaw: goal_yaw, pitch: 0.24 });

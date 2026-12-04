@@ -410,6 +410,11 @@ impl KeySequencer {
         self.phases.iter().any(|ph| !ph.is_rmb && ph.scan == SCAN_5 && now_ms < ph.end_ms)
     }
 
+    fn cancel_transference(&mut self) {
+        self.phases.retain(|ph| ph.is_rmb || ph.scan != SCAN_5);
+        self.transference_settle_until_ms = 0;
+    }
+
     /// Schedules a `Ctrl -> Space` Bullet Jump with strict `phase_ms` overlap and a `110 ms`
     /// post-launch lockout so 200 FPS ticks never fire a second `Space` that burns `DoubleJump`.
     pub fn schedule_bullet_jump(&mut self, now_ms: u64) {
@@ -667,11 +672,26 @@ pub struct TasInputArbiter {
     /// Timestamp when `PreAlignGate` began holding `Ctrl`; capped at `220 ms` so the Warframe
     /// never stalls in a crouch if camera alignment takes longer or target shifts mid-turn.
     pre_align_crouch_since_ms: Option<u64>,
+    /// Whether Operator Transference (`SCAN_5`) is permitted by `LocomotionPolicy` (defaults to `false`).
+    allow_operator: bool,
 }
 
 impl TasInputArbiter {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Updates whether Operator Transference (`SCAN_5`) is permitted by `LocomotionPolicy`.
+    /// Defaults to `false`. When `false`, `step` and `apply_transition_gate` MUST NEVER emit `SCAN_5`.
+    pub fn set_allow_operator(&mut self, allow: bool) {
+        self.allow_operator = allow;
+        if !allow {
+            self.sequencer.cancel_transference();
+        }
+    }
+
+    pub fn allow_operator(&self) -> bool {
+        self.allow_operator
     }
 
     /// Resets S-curve camera velocity, acceleration & sub-pixel accumulators (e.g. on pause/UI handoff).
@@ -701,10 +721,24 @@ impl TasInputArbiter {
         now_ms: u64,
         frame: &mut TasInputFrame,
     ) -> TransitionStepOutput {
+        let effective_request = if !self.allow_operator
+            && matches!(request, Some(TransitionKind::Transference { .. }))
+        {
+            None
+        } else {
+            request
+        };
         let out = self
             .transition_gate
-            .step(request, pose, external_confirmed, now_ms);
+            .step(effective_request, pose, external_confirmed, now_ms);
         if let Some(scan) = out.key_down {
+            if scan == SCAN_5 && !self.allow_operator {
+                return TransitionStepOutput {
+                    status: TransitionStatus::Idle,
+                    key_down: None,
+                    attempts: 0,
+                };
+            }
             if let Some(held) = self.hold_ability_scan {
                 if held != scan {
                     frame.keys_down.retain(|&k| k != held);
@@ -828,7 +862,7 @@ impl TasInputArbiter {
                     self.sequencer.schedule_revive_hold(inp.now_ms);
                 }
                 InteractGate::CaptureTarget | InteractGate::ConsoleOrElevator => {
-                    if inp.in_operator {
+                    if inp.in_operator && self.allow_operator {
                         self.sequencer.schedule_transference_urgent(inp.now_ms);
                     } else if inp.grounded {
                         self.sequencer.schedule_interact_tap(inp.now_ms);
@@ -975,7 +1009,9 @@ impl TasInputArbiter {
         }
         if inp.combat.need_warframe_weapons {
             if inp.in_operator {
-                self.sequencer.schedule_transference_urgent(inp.now_ms);
+                if self.allow_operator {
+                    self.sequencer.schedule_transference_urgent(inp.now_ms);
+                }
             } else {
                 // Non-operator non-weapon mode (Wukong Cloud Walker): cancel via [2] to shoot objectives/grates.
                 self.sequencer.schedule_tap(SCAN_2, 17, inp.now_ms, None);
@@ -1394,7 +1430,9 @@ impl TasInputArbiter {
                 self.sequencer.schedule_tap(SCAN_E, 6, now_ms, None);
             }
             TasAction::TransferenceToggle => {
-                self.sequencer.schedule_transference(now_ms);
+                if self.allow_operator {
+                    self.sequencer.schedule_transference(now_ms);
+                }
             }
             TasAction::VoidSling { yaw, pitch, charge_s } => {
                 let hold = (charge_s.max(0.0) * 1000.0).round() as u64;
@@ -1645,6 +1683,7 @@ mod tests {
     #[test]
     fn step_with_transition_presses_confirms_and_suppresses_conflicting_keys() {
         let mut arb = TasInputArbiter::new();
+        arb.set_allow_operator(true);
         arb.hold_ability_scan = Some(SCAN_1);
 
         let mut pose = FastPose::default();
@@ -1687,5 +1726,110 @@ mod tests {
         assert_eq!(t3.status, TransitionStatus::Confirmed);
         assert_eq!(t3.key_down, None);
         assert!(!f3.is_down(SCAN_5));
+    }
+
+    #[test]
+    fn allow_operator_defaults_false_and_toggles() {
+        let mut arb = TasInputArbiter::default();
+        assert!(!arb.allow_operator(), "allow_operator must default to false");
+        arb.set_allow_operator(true);
+        assert!(arb.allow_operator());
+        arb.set_allow_operator(false);
+        assert!(!arb.allow_operator());
+    }
+
+    #[test]
+    fn disallow_operator_blocks_scan_5_on_interact_gates_and_taps_x_when_grounded() {
+        for gate in [InteractGate::CaptureTarget, InteractGate::ConsoleOrElevator] {
+            // Disallowed + grounded + false-positive in_operator -> direct [X], zero [5].
+            let mut arb = TasInputArbiter::new();
+            let mut inp = base_tick(100, 1);
+            inp.in_operator = true;
+            inp.grounded = true;
+            inp.interact_gate = gate;
+            let frame = arb.step(&inp);
+            assert!(!frame.is_down(SCAN_5), "must never emit SCAN_5 on {gate:?} when !allow_operator");
+            assert!(frame.is_down(SCAN_X), "must proceed directly to SCAN_X on grounded {gate:?}");
+
+            // Disallowed + airborne + false-positive in_operator -> zero [5], zero [X].
+            let mut arb_air = TasInputArbiter::new();
+            let mut inp_air = base_tick(100, 1);
+            inp_air.in_operator = true;
+            inp_air.grounded = false;
+            inp_air.interact_gate = gate;
+            let frame_air = arb_air.step(&inp_air);
+            assert!(!frame_air.is_down(SCAN_5));
+            assert!(!frame_air.is_down(SCAN_X));
+
+            // Allowed + in_operator -> preserves existing [5] exit behavior.
+            let mut arb_allow = TasInputArbiter::new();
+            arb_allow.set_allow_operator(true);
+            let frame_allow = arb_allow.step(&inp);
+            assert!(frame_allow.is_down(SCAN_5), "allow_operator=true must preserve SCAN_5 on {gate:?}");
+        }
+    }
+
+    #[test]
+    fn disallow_operator_blocks_scan_5_on_combat_need_warframe_weapons() {
+        let mut arb = TasInputArbiter::new();
+        let mut inp = base_tick(100, 1);
+        inp.in_operator = true;
+        inp.combat.need_warframe_weapons = true;
+        let frame = arb.step(&inp);
+        assert!(!frame.is_down(SCAN_5), "must never emit SCAN_5 on need_warframe_weapons when !allow_operator");
+        assert!(!frame.is_down(SCAN_2), "must not misroute false-positive in_operator to Cloud Walker SCAN_2");
+
+        let mut arb_allow = TasInputArbiter::new();
+        arb_allow.set_allow_operator(true);
+        let frame_allow = arb_allow.step(&inp);
+        assert!(frame_allow.is_down(SCAN_5), "allow_operator=true must preserve SCAN_5 on need_warframe_weapons");
+    }
+
+    #[test]
+    fn disallow_operator_blocks_scan_5_on_transference_toggle_action() {
+        for in_op in [false, true] {
+            let mut arb = TasInputArbiter::new();
+            let mut inp = base_tick(100, 1);
+            inp.in_operator = in_op;
+            inp.action = Some(TasAction::TransferenceToggle);
+            let frame = arb.step(&inp);
+            assert!(!frame.is_down(SCAN_5), "must never emit SCAN_5 on TransferenceToggle when !allow_operator");
+        }
+
+        let mut arb_allow = TasInputArbiter::new();
+        arb_allow.set_allow_operator(true);
+        let mut inp = base_tick(100, 1);
+        inp.action = Some(TasAction::TransferenceToggle);
+        let frame = arb_allow.step(&inp);
+        assert!(frame.is_down(SCAN_5), "allow_operator=true must preserve SCAN_5 on TransferenceToggle");
+    }
+
+    #[test]
+    fn disallow_operator_blocks_scan_5_in_apply_transition_gate() {
+        let mut arb = TasInputArbiter::new();
+        arb.hold_ability_scan = Some(SCAN_1);
+        let mut pose = FastPose::default();
+        pose.in_operator = false;
+
+        for target_in_operator in [true, false] {
+            pose.in_operator = !target_in_operator;
+            let mut frame = TasInputFrame {
+                keys_down: vec![SCAN_1],
+                rmb: true,
+                ..TasInputFrame::default()
+            };
+            let out = arb.apply_transition_gate(
+                Some(TransitionKind::Transference { target_in_operator }),
+                &pose,
+                false,
+                100,
+                &mut frame,
+            );
+            assert_eq!(out.status, TransitionStatus::Idle);
+            assert_eq!(out.key_down, None);
+            assert!(!frame.is_down(SCAN_5), "apply_transition_gate must never emit SCAN_5 when !allow_operator");
+            assert!(frame.is_down(SCAN_1), "blocked Transference must not suppress held ability");
+            assert!(frame.rmb, "blocked Transference must not clear rmb");
+        }
     }
 }
