@@ -472,7 +472,7 @@ impl Default for TasConfig {
             director_cfg: default_director_cfg(),
             auto_capabilities: true,
             nav_mode: wf_autopilot::NavigationMode::HudWaypointLocal3D,
-            use_indoor_navmesh: false,
+            use_indoor_navmesh: true,
         }
     }
 }
@@ -501,7 +501,7 @@ pub static CONFIG: Mutex<TasConfig> = Mutex::new(TasConfig {
     director_cfg: default_director_cfg(),
     auto_capabilities: true,
     nav_mode: wf_autopilot::NavigationMode::HudWaypointLocal3D,
-    use_indoor_navmesh: false,
+    use_indoor_navmesh: true,
 });
 
 #[derive(Clone, Debug, Default)]
