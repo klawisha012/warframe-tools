@@ -660,7 +660,7 @@ pub fn plan_local_3d_with_reachability(
             }
         }
 
-        let time_budget_us: u128 = if cfg!(debug_assertions) { 75_000 } else { 20_000 };
+        let time_budget_us: u128 = if cfg!(debug_assertions) { 75_000 } else { 30_000 };
         if expanded >= cfg.max_expansions
             || (expanded & 15 == 0 && t0.elapsed().as_micros() >= time_budget_us)
         {

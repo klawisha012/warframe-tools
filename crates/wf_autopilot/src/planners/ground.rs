@@ -92,17 +92,30 @@ pub fn generate(ctx: &PlanContext<'_>, out: &mut Vec<TasAction>) {
     // doorway header on a flat hallway just because a distant `local_goal` 50 m away sits higher.
     let need_high_arc = ctx.desc[1] > 0.24
         || ((ctx.lg[1] - st.pos[1]) > 1.8 && d3(st.pos, ctx.lg) <= 14.0);
-    // Never fire a steep upward BulletJump while nose-pinned against a wall (`local_clr < 0.22`)
-    // or directly underneath a `< 2.5 m` balcony overhang — step out into open headroom first.
-    let has_climb_headroom = !ctx.is_root
-        || (ctx.local_clr >= 0.22
-            && ctx.world.geom.map_or(true, |g| {
-                g.raycast(
-                    [st.pos[0], st.pos[1] + 0.5, st.pos[2]],
-                    [st.pos[0], st.pos[1] + 2.5, st.pos[2]],
-                )
-                .is_none()
-            }));
+    // Measure overhead ceiling clearance up to 6.5 m (at feet and 1.0 m forward) so we never
+    // launch a steep 75–85 deg BulletJump straight into a 2.6 m balcony overhang.
+    let ceil_h = if !ctx.is_root {
+        6.5f32
+    } else {
+        ctx.world.geom.map_or(6.5, |g| {
+            let probe = |x: f32, z: f32| {
+                let y0 = st.pos[1] + 0.5;
+                let y1 = st.pos[1] + 6.5;
+                g.raycast([x, y0, z], [x, y1, z])
+                    .map_or(6.5, |t| 0.5 + 6.0 * t)
+            };
+            probe(st.pos[0], st.pos[2])
+                .min(probe(st.pos[0] + ctx.dir_xz[0] * 1.0, st.pos[2] + ctx.dir_xz[1] * 1.0))
+        })
+    };
+    let has_climb_headroom = !ctx.is_root || (ctx.local_clr >= 0.22 && ceil_h >= 2.8);
+    let max_climb_pitch = if ceil_h >= 6.4 {
+        1.48f32
+    } else {
+        let usable_h = (ceil_h - 1.35).max(0.4);
+        let vy_max = (2.0 * 19.6 * usable_h).sqrt();
+        ((vy_max - 5.2) / 9.0).clamp(0.0, 1.0).asin().clamp(0.24, 1.48)
+    };
     let g_spd = st.speed_xz();
     let g_align = if g_spd > 1.0 {
         (st.vel[0] * ctx.dir_xz[0] + st.vel[2] * ctx.dir_xz[1]) / g_spd
@@ -219,15 +232,15 @@ pub fn generate(ctx: &PlanContext<'_>, out: &mut Vec<TasAction>) {
                 .reachability
                 .best_pitch_for(target_dy, target_dxz, 1.2)
                 .or_else(|| ctx.reachability.best_pitch_for(target_dy, target_dxz, 0.45))
-                .unwrap_or_else(|| ctx.pitch.clamp(0.24, 1.48))
-                .clamp(0.24, 1.48);
+                .unwrap_or_else(|| ctx.pitch.clamp(0.24, max_climb_pitch))
+                .clamp(0.24, max_climb_pitch);
             out.push(TasAction::BulletJump {
                 yaw: ctx.yaw,
                 pitch: opt_pitch,
             });
             out.push(TasAction::BulletJump {
                 yaw: ctx.yaw,
-                pitch: (opt_pitch + 0.15).min(1.48),
+                pitch: (opt_pitch + 0.15).min(max_climb_pitch),
             });
         } else {
             let base_p = ctx.pitch.clamp(0.0, 0.04);
