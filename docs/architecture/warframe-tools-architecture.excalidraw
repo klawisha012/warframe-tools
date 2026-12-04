@@ -13675,13 +13675,13 @@
       "updated": 1,
       "link": null,
       "locked": false,
-      "text": "Pure 3D: Navigation Corridor (4 триггера,\nLOS lookahead) + TerrainSkyRouter",
+      "text": "Pure 3D: Navigation Corridor (Indoor NavMesh\n+ Parkour Off-Mesh Link*) + TerrainSkyRouter",
       "fontSize": 14,
       "fontFamily": 1,
       "textAlign": "left",
       "verticalAlign": "top",
       "containerId": null,
-      "originalText": "Pure 3D: Navigation Corridor (4 триггера,\nLOS lookahead) + TerrainSkyRouter",
+      "originalText": "Pure 3D: Navigation Corridor (Indoor NavMesh\n+ Parkour Off-Mesh Link*) + TerrainSkyRouter",
       "lineHeight": 1.25
     },
     {

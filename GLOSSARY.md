@@ -45,6 +45,14 @@ _Avoid_: Margin, gap
 **Local 3D PhysX Router**:
 Алгоритм локального 3D-поиска пути для закрытых миссий поверх **Static World Collision**, **Dynamic Obstacle** и **Respawn Pit**.
 
+**Indoor NavMesh**:
+Тайловый полигональный граф проходимых поверхностей закрытой миссии, строящийся в оперативной памяти поверх **Static World Collision** для построения **Navigation Corridor**.
+_Avoid_: игровой Navigation Mesh, TileCache
+
+**Parkour Off-Mesh Link**:
+Направленная внеполигональная связь между поверхностями **Indoor NavMesh** (подъём через перила, спрыгивание, перелёт через пропасть, вертикальный подъём в шахте), проверенная по **Static World Collision** и динамически оцениваемая по **Kinodynamic Reachability Table**.
+_Avoid_: jump edge, portal
+
 **Navigation Corridor**:
 Единая 3D-полилиния маршрута для закрытых миссий с событийным перестроением и видимым упреждением без срезания углов.
 _Avoid_: AirField, MacroCorridor
