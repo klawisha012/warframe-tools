@@ -91,7 +91,8 @@ pub fn generate(ctx: &PlanContext<'_>, out: &mut Vec<TasAction>) {
     // or a raised goal is right ahead (`dy > 1.8 m` within `<= 14 m`); never launch 45 deg into a
     // doorway header on a flat hallway just because a distant `local_goal` 50 m away sits higher.
     let need_high_arc = ctx.desc[1] > 0.24
-        || ((ctx.lg[1] - st.pos[1]) > 1.8 && d3(st.pos, ctx.lg) <= 14.0);
+        || ((ctx.lg[1] - st.pos[1]) > 1.8 && d3(st.pos, ctx.lg) <= 14.0)
+        || (ctx.air_field.is_jump_segment(st.pos) && (ctx.lg[1] - st.pos[1]) > 1.0);
     // Measure overhead ceiling clearance up to 6.5 m (at feet and 1.0 m forward) so we never
     // launch a steep 75–85 deg BulletJump straight into a 2.6 m balcony overhang.
     let ceil_h = if !ctx.is_root {
