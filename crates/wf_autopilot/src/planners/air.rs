@@ -93,7 +93,10 @@ pub fn generate(ctx: &PlanContext<'_>, out: &mut Vec<TasAction>) {
         if climb_dj_ok || over_chasm || low_flat_dj {
             out.push(TasAction::DoubleJump { dir: ctx.dir_xz });
         }
-        if (ctx.is_root && vel_xz_spd > 9.5 && (vel_align < 0.50 || d3(st.pos, ctx.lg) < 7.0))
+        if (ctx.is_root
+            && (!climbing_ledge || over_chasm || st.vel[1] <= 2.5)
+            && vel_xz_spd > 9.5
+            && (vel_align < 0.50 || d3(st.pos, ctx.lg) < 7.0))
             || (climbing_ledge && st.vel[1] <= 2.5)
         {
             out.push(TasAction::BrakeDoubleJump);
