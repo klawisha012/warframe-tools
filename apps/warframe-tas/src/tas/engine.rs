@@ -1480,7 +1480,7 @@ fn start_arbiter_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
                 camera_matrix: matrix,
                 player_pos,
                 grounded,
-                in_operator: snap.in_operator,
+                in_operator: snap.in_operator && allow_operator,
                 hp,
                 action: action_for_tick,
                 move_dir: dir.move_dir,
@@ -1761,7 +1761,7 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
             planner.mpc_cfg.allow_melee_slam = cfg.loadout.allow_melee || cfg.mpc_cfg.allow_melee_slam;
 
             let snap = shared.read().unwrap().snapshot.clone();
-            let Some(snap) = snap else {
+            let Some(mut snap) = snap else {
                 // If run was explicitly stopped (`!cfg.on`, e.g. mission_complete extraction cutscene),
                 // finalize immediately even while `snap` is None; otherwise keep a 10 s Attach Gap grace window.
                 if active_run_id.is_some() {
@@ -1809,6 +1809,12 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
                 continue;
             };
             detached_since = None;
+            // When Operator is disabled by Locomotion Policy, ignore heuristic `in_operator`
+            // flickers from `wf_mem` so the planner never enters `MoveMode::OperatorSling` or
+            // stalls in a blocked `TasAction::TransferenceToggle` loop.
+            if !cfg.locomotion.allow_operator {
+                snap.in_operator = false;
+            }
 
             let now = Instant::now();
             let dt = now.duration_since(prev_t).as_secs_f32().clamp(0.004, 0.2);
