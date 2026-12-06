@@ -114,7 +114,10 @@ pub fn classify_post_node_click(
         return PostNodeClick::Confirm(confirm.center, confirm.text);
     }
 
-    let has_special_variant = find_ui_label(post_boxes, SPECIAL_VARIANT_MARKERS).is_some();
+    let on_pause_menu = find_ui_label(post_boxes, NAV_MENU_LABELS)
+        .is_some_and(|b| b.center[0] < 0.35 && b.center[1] < 0.55);
+    let has_special_variant = !on_pause_menu
+        && find_ui_label(post_boxes, SPECIAL_VARIANT_MARKERS).is_some();
     if has_special_variant {
         let normal_only: Vec<OcrTextBox> = post_boxes
             .iter()
@@ -446,6 +449,17 @@ mod tests {
         ];
         assert_eq!(
             classify_post_node_click(&ru_launch_bar, "ukko"),
+            PostNodeClick::Launched
+        );
+
+        // Pause menu with Kuva weapon in loadout + Nightwave "урон" must never trigger PickVariant.
+        let pause_menu_with_kuva = vec![
+            box_at("Огрис Кува [40]", 0.11, 0.16),
+            box_at("ЗВЁЗДНАЯ КАРТА", 0.21, 0.32),
+            box_at("ионный урон.", 0.06, 0.68),
+        ];
+        assert_eq!(
+            classify_post_node_click(&pause_menu_with_kuva, "ukko"),
             PostNodeClick::Launched
         );
     }
