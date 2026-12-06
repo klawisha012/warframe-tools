@@ -1365,7 +1365,7 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
         let mut zero_speed_s: f32 = 0.0;
         let mut smoothed_move_dir: Option<[f32; 3]> = None;
         let mut prev_cam_fwd: Option<[f32; 3]> = None;
-        let mut prev_cam_vel: f32 = 0.0;
+        let mut prev_cam_vel: Option<f32> = None;
         let mut prev_cap_pos: Option<[f32; 3]> = None;
         let mut cap_vel_ema: [f32; 3] = [0.0; 3];
         let mut cap_interact_s: f32 = 0.0;
@@ -2421,7 +2421,7 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
                         && op_elapsed_s >= 0.34
                         && cur_speed < 22.0
                         && !holding_space
-                        && prev_cam_vel <= 4.5
+                        && prev_cam_vel.unwrap_or(0.0) <= 4.5
                     {
                         op_dry_sling_s += dt;
                     }
@@ -2474,38 +2474,16 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
             // Measure live camera angular velocity (rad/s) and acceleration (rad/s²) for trace telemetry.
             // Reset finite-diff state during `[X]` interact animations (e.g. Capture kneeling) or
             // Transference swaps so Warframe's scripted camera snap isn't attributed to Camera Arbiter.
+            let suppress_cam_kin = effective_interact_gate != InteractGate::None
+                || persisted_agent.transference_cd_s > 0.18;
             let (cam_vel_now, cam_accel_now, cam_vel_yaw_now, cam_vel_pitch_now) =
-                if effective_interact_gate != InteractGate::None
-                    || persisted_agent.transference_cd_s > 0.18
-                {
-                    prev_cam_fwd = None;
-                    prev_cam_vel = 0.0;
-                    (0.0, 0.0, 0.0, 0.0)
-                } else if let Some(basis) = wf_autopilot::tas_arbiter::camera_basis_from_matrix(&matrix) {
-                    let (v, vyaw, vpitch) = if let Some(pf) = prev_cam_fwd {
-                        let dot = (pf[0] * basis.fwd3[0] + pf[1] * basis.fwd3[1] + pf[2] * basis.fwd3[2])
-                            .clamp(-1.0, 1.0);
-                        let prev_pitch = pf[1].clamp(-1.0, 1.0).asin();
-                        let cur_pitch = basis.fwd3[1].clamp(-1.0, 1.0).asin();
-                        let prev_yaw = pf[0].atan2(pf[2]);
-                        let cur_yaw = basis.fwd3[0].atan2(basis.fwd3[2]);
-                        let mut dyaw = cur_yaw - prev_yaw;
-                        if dyaw > std::f32::consts::PI {
-                            dyaw -= std::f32::consts::TAU;
-                        } else if dyaw < -std::f32::consts::PI {
-                            dyaw += std::f32::consts::TAU;
-                        }
-                        (dot.acos() / dt, dyaw / dt, (cur_pitch - prev_pitch) / dt)
-                    } else {
-                        (0.0, 0.0, 0.0)
-                    };
-                    let a = ((v - prev_cam_vel) / dt).abs();
-                    prev_cam_fwd = Some(basis.fwd3);
-                    prev_cam_vel = v;
-                    (v, a, vyaw, vpitch)
-                } else {
-                    (0.0, 0.0, 0.0, 0.0)
-                };
+                sample_camera_kinematics(
+                    &mut prev_cam_fwd,
+                    &mut prev_cam_vel,
+                    wf_autopilot::tas_arbiter::camera_basis_from_matrix(&matrix),
+                    dt,
+                    suppress_cam_kin,
+                );
 
             // Corridor-stable forward camera look direction:
             // Derive from AirField gradient + local_goal instead of transient 1-tick trajectory bounces,
@@ -3129,6 +3107,47 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
     .expect("spawn tas-planner")
 }
 
+/// Finite-difference camera angular kinematics `(vel, accel, vel_yaw, vel_pitch)` with clean
+/// two-sample warmup after `suppress` resets (`InteractGate` / `Transference`) so the first
+/// resumed velocity sample never produces a synthetic `v / dt` acceleration spike.
+fn sample_camera_kinematics(
+    prev_fwd: &mut Option<[f32; 3]>,
+    prev_vel: &mut Option<f32>,
+    basis: Option<wf_autopilot::tas_arbiter::CameraBasis>,
+    dt: f32,
+    suppress: bool,
+) -> (f32, f32, f32, f32) {
+    if suppress {
+        *prev_fwd = None;
+        *prev_vel = None;
+        return (0.0, 0.0, 0.0, 0.0);
+    }
+    let Some(basis) = basis else {
+        return (0.0, 0.0, 0.0, 0.0);
+    };
+    let Some(pf) = *prev_fwd else {
+        *prev_fwd = Some(basis.fwd3);
+        *prev_vel = None;
+        return (0.0, 0.0, 0.0, 0.0);
+    };
+    let dot = (pf[0] * basis.fwd3[0] + pf[1] * basis.fwd3[1] + pf[2] * basis.fwd3[2]).clamp(-1.0, 1.0);
+    let prev_pitch = pf[1].clamp(-1.0, 1.0).asin();
+    let cur_pitch = basis.fwd3[1].clamp(-1.0, 1.0).asin();
+    let prev_yaw = pf[0].atan2(pf[2]);
+    let cur_yaw = basis.fwd3[0].atan2(basis.fwd3[2]);
+    let mut dyaw = cur_yaw - prev_yaw;
+    if dyaw > std::f32::consts::PI {
+        dyaw -= std::f32::consts::TAU;
+    } else if dyaw < -std::f32::consts::PI {
+        dyaw += std::f32::consts::TAU;
+    }
+    let v = dot.acos() / dt;
+    let a = prev_vel.map_or(0.0, |pv| ((v - pv) / dt).abs());
+    *prev_fwd = Some(basis.fwd3);
+    *prev_vel = Some(v);
+    (v, a, dyaw / dt, (cur_pitch - prev_pitch) / dt)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3299,6 +3318,34 @@ mod tests {
         assert_eq!(wp.source, "test_hud");
 
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn sample_camera_kinematics_has_zero_spike_after_reset() {
+        use wf_autopilot::tas_arbiter::{camera_basis_from_matrix, matrix_from_yaw_pitch};
+        let mut prev_fwd = None;
+        let mut prev_vel = None;
+        let dt = 0.05;
+
+        // Suppressed during InteractGate / Transference.
+        let b0 = camera_basis_from_matrix(&matrix_from_yaw_pitch(0.0, 0.0));
+        assert_eq!(sample_camera_kinematics(&mut prev_fwd, &mut prev_vel, b0, dt, true), (0.0, 0.0, 0.0, 0.0));
+
+        // First resumed tick captures baseline forward; second computes constant-speed 9.0 rad/s
+        // with zero synthetic acceleration spike; third confirms steady 0.0 rad/s².
+        let b1 = camera_basis_from_matrix(&matrix_from_yaw_pitch(0.45, 0.0));
+        let (v1, a1, _, _) = sample_camera_kinematics(&mut prev_fwd, &mut prev_vel, b1, dt, false);
+        assert_eq!((v1, a1), (0.0, 0.0));
+
+        let b2 = camera_basis_from_matrix(&matrix_from_yaw_pitch(0.90, 0.0));
+        let (v2, a2, _, _) = sample_camera_kinematics(&mut prev_fwd, &mut prev_vel, b2, dt, false);
+        assert!((v2 - 9.0).abs() < 0.05, "expected ~9 rad/s, got {v2}");
+        assert_eq!(a2, 0.0, "first velocity sample after reset must not emit synthetic v/dt spike");
+
+        let b3 = camera_basis_from_matrix(&matrix_from_yaw_pitch(1.35, 0.0));
+        let (v3, a3, _, _) = sample_camera_kinematics(&mut prev_fwd, &mut prev_vel, b3, dt, false);
+        assert!((v3 - 9.0).abs() < 0.05);
+        assert!(a3 < 1e-2, "constant speed must report ~0 accel, got {a3}");
     }
 
     #[test]

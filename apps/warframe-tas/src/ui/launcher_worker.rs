@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use crate::ui_vision::{find_ui_label, resolve_mission_planet, OcrTextBox};
 
-pub const DEFAULT_MAX_STEPS: usize = 7;
+pub const DEFAULT_MAX_STEPS: usize = 9;
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum PostNodeClick {
@@ -153,7 +153,7 @@ impl StarChartLauncherWorker {
         let (planet_aliases, node_label) = resolve_mission_planet(mission);
         let mut trace = Vec::new();
         let mut esc_sent = false;
-        let mut just_clicked_planet = false;
+        let mut planet_wait_remaining: u8 = 0;
         let mut node_click_attempts = 0u8;
 
         for step in 0..DEFAULT_MAX_STEPS {
@@ -308,8 +308,8 @@ impl StarChartLauncherWorker {
 
             // 3. Zoomed into a different planet -> click "УМЕНЬШИТЬ МАСШТАБ" / "ZOOM OUT".
             if let Some(zoom_out) = find_ui_label(&boxes, ZOOM_OUT_LABELS) {
-                if just_clicked_planet {
-                    just_clicked_planet = false;
+                if planet_wait_remaining > 0 {
+                    planet_wait_remaining -= 1;
                     trace.push(format!("step{step}:wait_planet_nodes"));
                     sleep(Duration::from_millis(1200));
                     continue;
@@ -326,7 +326,7 @@ impl StarChartLauncherWorker {
                 sleep(Duration::from_millis(1400));
                 continue;
             }
-            just_clicked_planet = false;
+            planet_wait_remaining = 0;
 
             // 4. Solar System view -> click target planet if known.
             if let Some(ref p_aliases) = planet_aliases {
@@ -341,7 +341,7 @@ impl StarChartLauncherWorker {
                         "step{step}:click_planet('{}'@{:.3},{:.3})",
                         p_box.text, p_box.center[0], p_box.center[1]
                     ));
-                    just_clicked_planet = true;
+                    planet_wait_remaining = 2;
                     sleep(Duration::from_millis(2200));
                     continue;
                 }
@@ -593,5 +593,36 @@ mod tests {
         )
         .expect_err("must fail after 3 ineffective node clicks");
         assert!(err.contains("после 3 кликов"), "err={err}");
+    }
+
+    #[test]
+    fn launcher_waits_two_planet_scans_before_zooming_out() {
+        let mut scans = VecDeque::from(vec![
+            // Step 0: Solar system showing Void
+            vec![box_at("ОБЕЗДНА", 0.13, 0.46)],
+            // Step 1: Zoomed into Void, nodes still fading in (1st wait)
+            vec![box_at("УМЕНЬШИТЬ МАСШТАБ", 0.87, 0.93)],
+            // Step 2: Still settling (2nd wait — must NOT zoom out yet!)
+            vec![box_at("УМЕНЬШИТЬ МАСШТАБ", 0.87, 0.93)],
+            // Step 3: UKKO appears
+            vec![
+                box_at("• UKKO", 0.384, 0.711),
+                box_at("УМЕНЬШИТЬ МАСШТАБ", 0.87, 0.93),
+            ],
+            // Post-click verification: countdown visible
+            vec![box_at("ОТМЕНА", 0.20, 0.12)],
+        ]);
+        let res = StarChartLauncherWorker::launch_with(
+            "ukko",
+            || Ok(scans.pop_front().unwrap_or_default()),
+            |_| Ok(()),
+            |_| {},
+        );
+        let trace = res.expect("must wait 2 scans for planet nodes instead of zooming back out");
+        assert!(
+            !trace.contains("zoom_out"),
+            "must not click zoom_out while planet nodes are fading in: {trace}"
+        );
+        assert!(trace.contains("click_node"), "must click UKKO once visible: {trace}");
     }
 }

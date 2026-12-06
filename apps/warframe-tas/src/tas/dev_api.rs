@@ -1536,7 +1536,22 @@ fn execute_ui_ocr(
         let img_name = format!("ocr_{ts_ms}_{seq:04}.png");
         let (out_path, logged_name) = save_ocr_image(log_dir, &img_name, &img)?;
         saved_image = logged_name;
-        crate::ui_vision::ocr_scan_image_path(&out_path, LANGS)
+        let hc_path = std::env::temp_dir().join(format!("warframe-tas-ocr-hc-{ts_ms}-{seq}.png"));
+        let hc_ok = crate::ui_vision::build_high_contrast_ocr_image(&img)
+            .save(&hc_path)
+            .is_ok();
+        let scan_res = if hc_ok {
+            crate::ui_vision::ocr_scan_image_paths(&[
+                (&out_path, LANGS),
+                (&hc_path, &["en-US"]),
+            ])
+        } else {
+            crate::ui_vision::ocr_scan_image_path(&out_path, LANGS)
+        };
+        if hc_ok {
+            let _ = std::fs::remove_file(&hc_path);
+        }
+        scan_res
     })();
 
     append_ocr_log(

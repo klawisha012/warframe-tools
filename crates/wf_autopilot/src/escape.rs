@@ -343,7 +343,12 @@ impl EscapeSolver {
                 for &cand_use_sling in sling_variants {
                 let name = format!("{}@{az_idx}", kind.label(cand_use_sling));
                 if self.suppress_bullet_jump
-                    && matches!(kind, EscapeManeuverKind::LowBulletJump | EscapeManeuverKind::HighBulletJump)
+                    && matches!(
+                        kind,
+                        EscapeManeuverKind::LowBulletJump
+                            | EscapeManeuverKind::HighBulletJump
+                            | EscapeManeuverKind::RollDodge
+                    )
                 {
                     candidates.push(ManeuverCandidate {
                         name,
@@ -1899,6 +1904,48 @@ mod tests {
             MovementProfile::UniversalParkour,
             &TasPhysics::default(),
             &world,
+        );
+    }
+
+    #[test]
+    fn suppress_bullet_jump_near_interact_also_suppresses_roll_dodge() {
+        let mut b = wf_spatial::landscape::LandscapeGeometryBuilder::new();
+        b.add_static_box([-12.0, -0.5, -12.0], [12.0, 0.0, 16.0]);
+        let geom = b.build();
+        let world = TasWorldRef {
+            geom: Some(&geom),
+            dynamics: &[],
+            pits: &[],
+        };
+        let st = AgentState::new_grounded([0.0, 0.0, 0.0]);
+        let mut solver = EscapeSolver::new();
+        solver.suppress_bullet_jump = true;
+        let sol = solver
+            .solve(
+                &st,
+                [0.0, 0.0, 1.0],
+                [0.0, 0.0, 9.0],
+                MovementProfile::UniversalParkour,
+                &TasPhysics::default(),
+                &world,
+            )
+            .expect("controlled BackstepSlide escape must still exist");
+        assert!(
+            !matches!(
+                sol.action,
+                TasAction::GroundRoll { .. }
+                    | TasAction::BulletJump { .. }
+                    | TasAction::VoidSling { .. }
+            ),
+            "near_interact escape must suppress RollDodge and jumps to avoid overshooting downed [X] target, got {:?}",
+            sol.action
+        );
+        assert!(
+            sol.candidates
+                .iter()
+                .filter(|c| c.name.starts_with("RollDodge@"))
+                .all(|c| !c.feasible && c.reject_reason == "near_interact"),
+            "all RollDodge candidates must be rejected with near_interact"
         );
     }
 }

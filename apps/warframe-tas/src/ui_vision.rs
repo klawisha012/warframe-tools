@@ -606,18 +606,52 @@ pub fn resolve_mission_planet(mission: &str) -> (Option<Vec<String>>, String) {
     (planet, trimmed.to_owned())
 }
 
+/// Builds a 2× dark-on-white high-contrast bitmap isolating bright UI glyphs (`luma > 165`)
+/// so `Windows.Media.Ocr` reliably reads small white Star Chart node names (`UKKO`, `ATEN`, etc.)
+/// even when glowing nebula wisps pass behind them.
+pub fn build_high_contrast_ocr_image(img: &image::RgbImage) -> image::GrayImage {
+    let (w, h) = img.dimensions();
+    let mut mask = image::GrayImage::new(w, h);
+    for (p, dst) in img.pixels().zip(mask.pixels_mut()) {
+        // Rec.601 luma approximation (`(77R + 150G + 29B) >> 8`).
+        let luma = ((p[0] as u32 * 77 + p[1] as u32 * 150 + p[2] as u32 * 29) >> 8) as u8;
+        dst[0] = if luma > 165 { 0 } else { 255 };
+    }
+    image::imageops::resize(
+        &mask,
+        w.saturating_mul(2).max(1),
+        h.saturating_mul(2).max(1),
+        image::imageops::FilterType::CatmullRom,
+    )
+}
+
 /// Runs built-in `Windows.Media.Ocr` over an image file on disk (`en-US`, `ru-RU`, etc.),
 /// returning normalized `[0..1]` text bounding boxes without external crates or hardcoded coordinates.
 pub fn ocr_scan_image_path(path: &std::path::Path, langs: &[&str]) -> Result<Vec<OcrTextBox>, String> {
+    ocr_scan_image_paths(&[(path, langs)])
+}
+
+/// Runs built-in `Windows.Media.Ocr` over one or more `(image_path, langs)` passes in a single
+/// PowerShell invocation, merging all normalized `[0..1]` text bounding boxes.
+pub fn ocr_scan_image_paths(passes: &[(&std::path::Path, &[&str])]) -> Result<Vec<OcrTextBox>, String> {
     use std::os::windows::process::CommandExt;
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
-    let path_escaped = path.to_string_lossy().replace('\'', "''");
-    let langs_ps = langs
-        .iter()
-        .map(|l| format!("'{}'", l.replace('\'', "''")))
-        .collect::<Vec<_>>()
-        .join(",");
+    if passes.is_empty() {
+        return Ok(Vec::new());
+    }
+
+    let mut pass_entries = Vec::with_capacity(passes.len());
+    for &(path, langs) in passes {
+        let path_escaped = path.to_string_lossy().replace('\'', "''");
+        let langs_ps = langs
+            .iter()
+            .map(|l| format!("'{}'", l.replace('\'', "''")))
+            .collect::<Vec<_>>()
+            .join(",");
+        pass_entries.push(format!("@{{ Path = '{path_escaped}'; Langs = @({langs_ps}) }}"));
+    }
+    let passes_ps = pass_entries.join(", ");
 
     let script = format!(
         r#"
@@ -629,30 +663,37 @@ $null = [Windows.Media.Ocr.OcrEngine, Windows.Foundation, ContentType=WindowsRun
 $null = [Windows.Globalization.Language, Windows.Globalization, ContentType=WindowsRuntime]
 $asTask = ([System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object {{ $_.Name -eq 'AsTask' -and $_.IsGenericMethod -and $_.GetParameters().Count -eq 1 -and $_.GetParameters()[0].ParameterType.Name -like 'IAsyncOperation*' }})[0]
 function Await($op, $type) {{ $m = $asTask.MakeGenericMethod($type); $t = $m.Invoke($null, @($op)); $t.Wait(); $t.Result }}
-$file = Await ([Windows.Storage.StorageFile]::GetFileFromPathAsync('{path_escaped}')) ([Windows.Storage.StorageFile])
-$stream = Await ($file.OpenAsync([Windows.Storage.FileAccessMode]::Read)) ([Windows.Storage.Streams.IRandomAccessStream])
-$decoder = Await ([Windows.Graphics.Imaging.BitmapDecoder]::CreateAsync($stream)) ([Windows.Graphics.Imaging.BitmapDecoder])
-$bmp = Await ($decoder.GetSoftwareBitmapAsync()) ([Windows.Graphics.Imaging.SoftwareBitmap])
-$pw = [double]$bmp.PixelWidth; $ph = [double]$bmp.PixelHeight
 $inv = [System.Globalization.CultureInfo]::InvariantCulture
-foreach ($lang in @({langs_ps})) {{
-  $eng = [Windows.Media.Ocr.OcrEngine]::TryCreateFromLanguage([Windows.Globalization.Language]::new($lang))
-  if ($null -eq $eng) {{ continue }}
-  $res = Await ($eng.RecognizeAsync($bmp)) ([Windows.Media.Ocr.OcrResult])
-  foreach ($line in $res.Lines) {{
-    $minX = 1e9; $minY = 1e9; $maxX = 0.0; $maxY = 0.0
-    foreach ($w in $line.Words) {{
-      $r = $w.BoundingRect
-      if ($r.X -lt $minX) {{ $minX = $r.X }}
-      if ($r.Y -lt $minY) {{ $minY = $r.Y }}
-      if (($r.X + $r.Width) -gt $maxX) {{ $maxX = $r.X + $r.Width }}
-      if (($r.Y + $r.Height) -gt $maxY) {{ $maxY = $r.Y + $r.Height }}
+$engines = @{{}}
+foreach ($p in @({passes_ps})) {{
+  $file = Await ([Windows.Storage.StorageFile]::GetFileFromPathAsync($p.Path)) ([Windows.Storage.StorageFile])
+  $stream = Await ($file.OpenAsync([Windows.Storage.FileAccessMode]::Read)) ([Windows.Storage.Streams.IRandomAccessStream])
+  $decoder = Await ([Windows.Graphics.Imaging.BitmapDecoder]::CreateAsync($stream)) ([Windows.Graphics.Imaging.BitmapDecoder])
+  $bmp = Await ($decoder.GetSoftwareBitmapAsync()) ([Windows.Graphics.Imaging.SoftwareBitmap])
+  $pw = [double]$bmp.PixelWidth; $ph = [double]$bmp.PixelHeight
+  foreach ($lang in $p.Langs) {{
+    if (-not $engines.ContainsKey($lang)) {{
+      $engines[$lang] = [Windows.Media.Ocr.OcrEngine]::TryCreateFromLanguage([Windows.Globalization.Language]::new($lang))
     }}
-    $txt = ($line.Text -replace "[\r\n\t]+", " ").Trim()
-    if ($txt.Length -gt 0) {{
-      [Console]::WriteLine(($minX/$pw).ToString('F4',$inv) + "`t" + ($minY/$ph).ToString('F4',$inv) + "`t" + ($maxX/$pw).ToString('F4',$inv) + "`t" + ($maxY/$ph).ToString('F4',$inv) + "`t" + $txt)
+    $eng = $engines[$lang]
+    if ($null -eq $eng) {{ continue }}
+    $res = Await ($eng.RecognizeAsync($bmp)) ([Windows.Media.Ocr.OcrResult])
+    foreach ($line in $res.Lines) {{
+      $minX = 1e9; $minY = 1e9; $maxX = 0.0; $maxY = 0.0
+      foreach ($w in $line.Words) {{
+        $r = $w.BoundingRect
+        if ($r.X -lt $minX) {{ $minX = $r.X }}
+        if ($r.Y -lt $minY) {{ $minY = $r.Y }}
+        if (($r.X + $r.Width) -gt $maxX) {{ $maxX = $r.X + $r.Width }}
+        if (($r.Y + $r.Height) -gt $maxY) {{ $maxY = $r.Y + $r.Height }}
+      }}
+      $txt = ($line.Text -replace "[\r\n\t]+", " ").Trim()
+      if ($txt.Length -gt 0) {{
+        [Console]::WriteLine(($minX/$pw).ToString('F4',$inv) + "`t" + ($minY/$ph).ToString('F4',$inv) + "`t" + ($maxX/$pw).ToString('F4',$inv) + "`t" + ($maxY/$ph).ToString('F4',$inv) + "`t" + $txt)
+      }}
     }}
   }}
+  $stream.Dispose()
 }}
 "#
     );
@@ -1026,5 +1067,18 @@ mod tests {
         let (custom_aliases, node3) = resolve_mission_planet("земля/mantle");
         assert_eq!(node3, "mantle");
         assert!(custom_aliases.unwrap().iter().any(|s| s == "ЗЕМЛЯ"));
+    }
+
+    #[test]
+    fn build_high_contrast_ocr_image_upscales_2x_and_isolates_bright_white_glyphs() {
+        let mut img = image::RgbImage::from_pixel(16, 8, image::Rgb([70, 95, 110]));
+        for x in 4..12 {
+            img.put_pixel(x, 4, image::Rgb([235, 240, 245]));
+        }
+        let hc = build_high_contrast_ocr_image(&img);
+        assert_eq!(hc.dimensions(), (32, 16));
+        // Background stays white (255); bright white UI glyph becomes dark (< 40).
+        assert_eq!(hc.get_pixel(0, 0)[0], 255);
+        assert!(hc.get_pixel(14, 8)[0] < 40, "bright glyph center must map to dark ink");
     }
 }

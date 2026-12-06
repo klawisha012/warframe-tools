@@ -542,3 +542,59 @@ fn plan_indoor_corridor_rejects_wall_clipping_navmesh_and_falls_back_zero_clips(
         path.pts
     );
 }
+
+#[test]
+fn plan_indoor_corridor_rejects_navmesh_clipping_dynamic_tall_pillar() {
+    // Open room where baked IndoorNavMesh routes straight along z = 0.
+    let mut b = LandscapeGeometryBuilder::new();
+    b.add_static_box([-2.0, -0.5, -8.0], [20.0, 0.0, 8.0]);
+    let geom = b.build();
+    let reach = ReachabilityTable::default_calibrated();
+    let nav = IndoorNavMesh::bake_all(&geom, NavMeshBakeConfig::default(), reach)
+        .expect("open floor navmesh must bake");
+
+    // Live TallPillar rises directly across z = -2.5..2.5 at x = 8.5..10.5.
+    let dynamics = [DynamicObstacle {
+        lo: [8.5, 0.0, -2.5],
+        hi: [10.5, 4.0, 2.5],
+        kind: DynamicObstacleKind::TallPillar,
+        pose: None,
+        shape: None,
+    }];
+
+    let path = plan_indoor_corridor(&IndoorCorridorQuery {
+        geom: &geom,
+        navmesh: Some(&nav),
+        start: [1.0, 0.0, 0.0],
+        goal: [17.0, 0.0, 0.0],
+        dynamics: &dynamics,
+        pits: &[],
+        reach,
+        allow_flight_los: false,
+        sheer_climb_max_dy: 14.0,
+    })
+    .expect("must fall back to local_3d around dynamic TallPillar");
+
+    assert!(path.reached_goal && !path.partial);
+    // Verify no segment passes through the TallPillar footprint x=[8.5..10.5], z=[-2.5..2.5].
+    for (idx, w) in path.pts.windows(2).enumerate() {
+        if path.jumps.get(idx).copied().unwrap_or(false) {
+            continue;
+        }
+        let mut hit = false;
+        for s in 0..=20 {
+            let t = s as f32 / 20.0;
+            let x = w[0][0] + (w[1][0] - w[0][0]) * t;
+            let z = w[0][2] + (w[1][2] - w[0][2]) * t;
+            if (8.5..=10.5).contains(&x) && (-2.5..=2.5).contains(&z) {
+                hit = true;
+                break;
+            }
+        }
+        assert!(
+            !hit,
+            "corridor segment {idx} {:?} -> {:?} clipped dynamic TallPillar (full path {:?})",
+            w[0], w[1], path.pts
+        );
+    }
+}

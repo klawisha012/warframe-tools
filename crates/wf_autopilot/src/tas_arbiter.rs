@@ -1183,6 +1183,7 @@ impl TasInputArbiter {
                                 camera_owner = CameraOwner::CombatFreeFrame;
                                 if ang_err < FLICK_CONFIRM_ERR_RAD {
                                     // Already on target: fire immediately.
+                                    self.scurve.reset_3d_state();
                                     self.firing_started_ms = inp.now_ms;
                                     self.flick_state = FlickState::Firing {
                                         target: aim_point,
@@ -1228,6 +1229,7 @@ impl TasInputArbiter {
                             let (ey, ep) = angular_error_to_dir(&b, to_tgt);
                             let err = ey.hypot(ep);
                             if err < FLICK_CONFIRM_ERR_RAD {
+                                self.scurve.reset_3d_state();
                                 self.firing_started_ms = inp.now_ms;
                                 self.flick_state = FlickState::Firing {
                                     target,
@@ -1502,9 +1504,13 @@ impl TasInputArbiter {
         let Some(dir) = calm_move_dir(raw_move_dir) else {
             let (vy, vp) = self.scurve.omega();
             if vy.hypot(vp) > 0.05 {
-                let dt = self
-                    .last_slew_ms
-                    .map_or(0.016, |prev| (now_ms.saturating_sub(prev) as f32 / 1000.0).clamp(0.004, 0.032));
+                let elapsed_ms = self.last_slew_ms.map(|prev| now_ms.saturating_sub(prev));
+                if elapsed_ms.is_some_and(|ms| ms >= 50) {
+                    self.scurve.reset_3d_state();
+                    self.last_slew_ms = Some(now_ms);
+                    return;
+                }
+                let dt = elapsed_ms.map_or(0.016, |ms| (ms as f32 / 1000.0).clamp(0.004, 0.020));
                 self.last_slew_ms = Some(now_ms);
                 self.scurve.set_px_per_rad(self.calibrator.px_per_rad_x, self.calibrator.px_per_rad_y);
                 self.scurve.set_limits(IDLE_MAX_VEL_YAW, IDLE_MAX_ACCEL, MOVE_IDLE_DEADZONE_RAD);
@@ -1541,9 +1547,14 @@ impl TasInputArbiter {
         deadzone: f32,
     ) {
         let (ey, ep) = angular_error_to_dir(&b, target_dir);
-        let dt = self
-            .last_slew_ms
-            .map_or(0.016, |prev| (now_ms.saturating_sub(prev) as f32 / 1000.0).clamp(0.004, 0.032));
+        let elapsed_ms = self.last_slew_ms.map(|prev| now_ms.saturating_sub(prev));
+        // If no mouse delta was emitted for >= 50 ms (frame hitch / deadzone / stall), the real
+        // camera already stopped; reset stale S-curve velocity and cap per-send dt to 20 ms so a
+        // single discrete `SendInput` packet never dumps a multi-frame angular backlog.
+        if elapsed_ms.is_some_and(|ms| ms >= 50) {
+            self.scurve.reset_3d_state();
+        }
+        let dt = elapsed_ms.map_or(0.016, |ms| (ms as f32 / 1000.0).clamp(0.004, 0.020));
         self.last_slew_ms = Some(now_ms);
 
         let pitch_scale = if max_vel_yaw > 1e-3 {
@@ -1871,5 +1882,46 @@ mod tests {
             assert!(frame.is_down(SCAN_1), "blocked Transference must not suppress held ability");
             assert!(frame.rmb, "blocked Transference must not clear rmb");
         }
+    }
+
+    #[test]
+    fn idle_slew_after_gap_does_not_inject_single_frame_backlog_spike() {
+        let mut arb = TasInputArbiter::new();
+        let mut yaw = 0.0f32;
+        let mut now_ms = 100u64;
+        let mut seq = 1u64;
+
+        // Ramp Idle slew up to cruise speed (`~9.8 rad/s`) by keeping target 90° ahead.
+        for _ in 0..16 {
+            let mut inp = base_tick(now_ms, seq);
+            inp.camera_matrix = matrix_from_yaw_pitch(yaw, 0.0);
+            let target_yaw = yaw + 1.5;
+            inp.move_dir = [target_yaw.sin(), 0.0, target_yaw.cos()];
+            let frame = arb.step(&inp);
+            yaw += frame.mouse_dx as f32 / arb.calibrator.px_per_rad_x;
+            now_ms += 16;
+            seq += 1;
+        }
+        assert!(
+            arb.scurve.omega().0.abs() > 7.0,
+            "expected idle slew to reach high velocity before gap, got {:?}",
+            arb.scurve.omega()
+        );
+
+        // Simulate a 60 ms frame hitch where no mouse deltas were emitted (real camera stopped).
+        now_ms += 60;
+        seq += 1;
+        let mut inp = base_tick(now_ms, seq);
+        inp.camera_matrix = matrix_from_yaw_pitch(yaw, 0.0);
+        let target_yaw = yaw + 1.5;
+        inp.move_dir = [target_yaw.sin(), 0.0, target_yaw.cos()];
+        let frame = arb.step(&inp);
+        let step_rad = (frame.mouse_dx as f32 / arb.calibrator.px_per_rad_x).abs();
+        assert!(
+            step_rad <= 0.12,
+            "idle slew after 60 ms gap must not dump stale-velocity backlog in 1 frame; emitted {:.3} rad ({} px)",
+            step_rad,
+            frame.mouse_dx
+        );
     }
 }

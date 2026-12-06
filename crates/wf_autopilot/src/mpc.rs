@@ -203,6 +203,7 @@ fn clamped_action_dt(
     act: TasAction,
     profile: MovementProfile,
     pos: [f32; 3],
+    grounded: bool,
     eval_goal: [f32; 3],
     local_goal: [f32; 3],
     direct_interact_target: Option<[f32; 3]>,
@@ -210,7 +211,7 @@ fn clamped_action_dt(
     cfg: &TasMpcConfig,
 ) -> f32 {
     let mut act_dt = action_dt(act, profile, cfg);
-    if matches!(act, TasAction::Sprint { .. } | TasAction::Slide { .. }) {
+    if grounded && matches!(act, TasAction::Sprint { .. } | TasAction::Slide { .. }) {
         let target = direct_interact_target.unwrap_or(eval_goal);
         let eff_spd = if direct_interact_target.is_some() {
             8.5
@@ -298,7 +299,6 @@ fn is_horiz_parkour_impulse(act: TasAction, climb_dy: f32) -> bool {
     match act {
         TasAction::BulletJump { pitch, .. } => climb_dy <= 1.5 && pitch <= 0.35,
         TasAction::DoubleJump { .. }
-        | TasAction::BrakeDoubleJump
         | TasAction::AirRoll { .. }
         | TasAction::GlideRoll { .. }
         | TasAction::GroundRoll { .. } => climb_dy <= 1.5,
@@ -711,7 +711,7 @@ pub fn plan_mpc_with_reachability(
     }
     for &act in &cands {
         eval_branches += 1;
-        let act_dt = clamped_action_dt(act, profile, root_state.pos, eval_goal, local_goal, direct_interact_target, physics, cfg);
+        let act_dt = clamped_action_dt(act, profile, root_state.pos, root_state.grounded, eval_goal, local_goal, direct_interact_target, physics, cfg);
         let (res, veh_pen) = step_mpc_branch(
             physics,
             &root_state,
@@ -966,7 +966,7 @@ pub fn plan_mpc_with_reachability(
                 node_safety.near_interact_precision || cfg.suppress_ballistic_impulse;
             for &act in &cands {
                 eval_branches += 1;
-                let act_dt = clamped_action_dt(act, profile, node.state.pos, eval_goal, local_goal, direct_interact_target, physics, cfg);
+                let act_dt = clamped_action_dt(act, profile, node.state.pos, node.state.grounded, eval_goal, local_goal, direct_interact_target, physics, cfg);
                 let (res, veh_pen) = step_mpc_branch(
                     physics,
                     &node.state,
@@ -1178,7 +1178,7 @@ pub fn plan_mpc_with_reachability(
     let mut cur = root_state;
     traj.push(cur.pos);
     for i in 0..best.depth {
-        let act_dt = clamped_action_dt(best.actions[i], profile, cur.pos, eval_goal, local_goal, direct_interact_target, physics, cfg);
+        let act_dt = clamped_action_dt(best.actions[i], profile, cur.pos, cur.grounded, eval_goal, local_goal, direct_interact_target, physics, cfg);
         let res = physics.step_action(&cur, best.actions[i], act_dt, r_eff, profile, world, true);
         if res.points.len() > 1 {
             traj.extend_from_slice(&res.points[1..]);
@@ -1544,6 +1544,64 @@ mod tests {
             ),
             "airborne approach to 0.96 m doorway must suppress AirRoll/GlideRoll/DoubleJump, got {:?}",
             plan_air.action
+        );
+    }
+
+    #[test]
+    fn brake_double_jump_not_penalized_as_horizontal_parkour_impulse_near_interact() {
+        // High-speed airborne approach inside a narrow passage right before a downed [X] target
+        // perched near a -4 m drop-off (mirroring `tas_1796578382473` at 25.08 s): BrakeDoubleJump
+        // cuts horizontal carry to stay on the upper platform instead of overshooting into the pit,
+        // so it must NEVER incur `horiz_impulse_passage_penalty`.
+        let mut b = wf_spatial::landscape::LandscapeGeometryBuilder::new();
+        b.add_static_box([-3.0, -0.5, -2.0], [3.0, 0.0, 4.5]);    // upper target platform
+        b.add_static_box([-3.0, -4.5, 4.5], [3.0, -4.0, 16.0]);   // lower -4 m pit past target
+        b.add_static_box([-3.0, -4.0, -2.0], [-0.95, 5.0, 16.0]); // left wall (tight passage)
+        b.add_static_box([0.95, -4.0, -2.0], [3.0, 5.0, 16.0]);   // right wall
+        let geom = b.build();
+
+        let physics = TasPhysics::default();
+        let stop = [0.0, 0.0, 1.8];
+        let af = NavigationCorridor::from_pts(
+            vec![[0.0, 0.0, 0.0], stop],
+            stop,
+            MovementProfile::UniversalParkour,
+            0,
+        );
+        let world = TasWorldRef {
+            geom: Some(&geom),
+            dynamics: &[],
+            pits: &[],
+        };
+        let cfg = TasMpcConfig {
+            interact_stop: Some(stop),
+            ..TasMpcConfig::default()
+        };
+        let st = AgentState {
+            pos: [0.0, 0.5, 0.0],
+            vel: [0.0, 2.0, 24.0],
+            grounded: false,
+            grounded_ticks: 0,
+            mode: MoveMode::ParkourAir,
+            air_jumps: 1,
+            air_roll_ok: false,
+            ..AgentState::default()
+        };
+        let plan = plan_mpc(
+            &st,
+            MovementProfile::UniversalParkour,
+            &physics,
+            &af,
+            &world,
+            None,
+            &cfg,
+        );
+        assert_eq!(
+            plan.action,
+            TasAction::BrakeDoubleJump,
+            "high-speed overshoot approaching interact_stop in narrow passage must pick BrakeDoubleJump over Sprint, got {:?} (cands={:?})",
+            plan.action,
+            plan.candidates
         );
     }
 

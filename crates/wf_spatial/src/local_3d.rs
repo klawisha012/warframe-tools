@@ -370,6 +370,23 @@ fn seg_hits_blocking_dynamic(
     false
 }
 
+/// Returns `true` if any non-jump segment of a corridor intersects a hard-blocking dynamic
+/// obstacle (`TallPillar` or `MovingPlatform`) at `radius`.
+pub(crate) fn corridor_hits_blocking_dynamic(
+    pts: &[[f32; 3]],
+    jumps: &[bool],
+    dynamics: &[DynamicObstacle],
+    radius: f32,
+) -> bool {
+    if dynamics.is_empty() || pts.len() < 2 {
+        return false;
+    }
+    pts.windows(2).enumerate().any(|(i, w)| {
+        !jumps.get(i).copied().unwrap_or(false)
+            && seg_hits_blocking_dynamic(w[0], w[1], dynamics, radius)
+    })
+}
+
 #[inline]
 fn combo_risk_margin_s(combo: ReachCombo) -> f32 {
     match combo {
