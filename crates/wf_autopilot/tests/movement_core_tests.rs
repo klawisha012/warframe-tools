@@ -1,8 +1,8 @@
 use wf_autopilot::guards::{GuardOverrideAction, GuardVerdict};
 use wf_autopilot::tas_arbiter::SCAN_5;
 use wf_autopilot::{
-    MoveMode, MovementCore, MovementProfile, MovementTickInput, RespawnPit, TasAction, TasPhysics,
-    TasWorldRef,
+    commitment_duration_s, AgentState, MoveMode, MovementCore, MovementProfile, MovementTickInput,
+    RespawnPit, TasAction, TasPhysics, TasPlanner, TasWorldRef,
 };
 use wf_proto::{FastPose, LocomotionPolicy};
 use wf_spatial::landscape::LandscapeGeometryBuilder;
@@ -565,5 +565,220 @@ fn elevator_ride_holds_position_inside_cabin_without_drifting_out() {
          ride_ticks={ride_ticks}, violations ({}): {:?}",
         wasd_or_shift_during_ride.len(),
         &wasd_or_shift_during_ride[..wasd_or_shift_during_ride.len().min(5)]
+    );
+}
+
+#[test]
+fn ballistic_parkour_commits_across_50ms_ticks_until_window_expires() {
+    let geom = open_corridor_geom();
+    let world = TasWorldRef {
+        geom: Some(&geom),
+        dynamics: &[],
+        pits: &[],
+    };
+    let mut planner = TasPlanner::new(MovementProfile::UniversalParkour, TasPhysics::default());
+    let goal = [0.0, 0.0, 60.0];
+
+    let mut st = AgentState::new_grounded([0.0, 0.0, 0.0]);
+    let p0 = planner.plan_step_dt(&st, goal, 0.05, &world);
+    assert!(
+        is_ballistic_impulse(Some(p0.action)) || matches!(p0.action, TasAction::Slide { .. }),
+        "open corridor should start a ballistic parkour maneuver, got {:?}",
+        p0.action
+    );
+    assert!(p0.eval_branches > 0, "initial tick must evaluate MPC");
+
+    let expected_commit_s = commitment_duration_s(p0.action) * planner.mpc_cfg.commit_scale;
+    assert!(
+        (planner.commitment_remaining_s() - expected_commit_s).abs() < 1e-4,
+        "expected commitment_remaining_s={expected_commit_s}, got {}",
+        planner.commitment_remaining_s()
+    );
+
+    // Subsequent 50 ms ticks within the commitment window must hold the started action
+    // without re-evaluating MPC every tick.
+    let hold_ticks = ((expected_commit_s / 0.05).floor() as usize).saturating_sub(1).max(1);
+    for tick in 1..=hold_ticks {
+        st.pos[2] = tick as f32 * 0.6;
+        let p = planner.plan_step_dt(&st, goal, 0.05, &world);
+        assert_eq!(
+            p.action, p0.action,
+            "tick {tick}: committed ballistic maneuver must persist without flapping"
+        );
+        assert_eq!(
+            p.eval_branches, 0,
+            "tick {tick}: committed tick must serve cached plan"
+        );
+        assert!(
+            planner.commitment_remaining_s() > 0.0,
+            "tick {tick}: commitment must remain active"
+        );
+    }
+
+    // Advance past the commitment window: MPC must re-evaluate fresh.
+    let mut reevaluated = false;
+    for extra in 1..=4 {
+        st.pos[2] += 0.6;
+        let p = planner.plan_step_dt(&st, goal, 0.05, &world);
+        if p.eval_branches > 0 {
+            reevaluated = true;
+            break;
+        }
+        assert!(extra < 4, "commitment should expire within expected window");
+    }
+    assert!(
+        reevaluated,
+        "MPC must re-evaluate once commitment window expires"
+    );
+}
+
+#[test]
+fn ballistic_commitment_aborts_immediately_on_close_block_and_wall_hit() {
+    // 1. `close_block`: side wall at x in [4.0, 4.5] leaves forward +Z open, so moving within
+    //    < 0.45 m of the side wall tests pure `close_block` abort.
+    let mut b_side = LandscapeGeometryBuilder::new();
+    b_side.add_static_box([-10.0, -0.5, -10.0], [10.0, 0.0, 120.0]);
+    b_side.add_static_box([4.0, 0.0, -10.0], [4.5, 4.0, 120.0]);
+    let geom_side = b_side.build();
+    let world_side = TasWorldRef {
+        geom: Some(&geom_side),
+        dynamics: &[],
+        pits: &[],
+    };
+    let mut planner_cb = TasPlanner::new(MovementProfile::UniversalParkour, TasPhysics::default());
+    let p0 = planner_cb.plan_step_dt(&AgentState::new_grounded([0.0, 0.0, 0.0]), [0.0, 0.0, 60.0], 0.05, &world_side);
+    assert!(
+        is_ballistic_impulse(Some(p0.action)) || matches!(p0.action, TasAction::Slide { .. }),
+        "expected ballistic commitment on open corridor, got {:?}",
+        p0.action
+    );
+    assert!(planner_cb.commitment_remaining_s() > 0.0);
+
+    let p_cb = planner_cb.plan_step_dt(
+        &AgentState::new_grounded([3.70, 0.0, 0.6]),
+        [0.0, 0.0, 60.0],
+        0.05,
+        &world_side,
+    );
+    assert!(
+        p_cb.eval_branches > 0,
+        "close_block (local_clr < 0.45 m) must abort ballistic commitment immediately"
+    );
+
+    // 2. `wall_hit`: wall across z in [12.0, 12.5]; at z = 11.0, local_clr = 1.0 m (>= 0.45 m,
+    //    not close_block) but forward sweep along committed heading hits the wall.
+    let mut b_front = LandscapeGeometryBuilder::new();
+    b_front.add_static_box([-10.0, -0.5, -10.0], [10.0, 0.0, 120.0]);
+    b_front.add_static_box([-10.0, 0.0, 12.0], [10.0, 4.0, 12.5]);
+    let geom_front = b_front.build();
+    let world_front = TasWorldRef {
+        geom: Some(&geom_front),
+        dynamics: &[],
+        pits: &[],
+    };
+    let open_geom = open_corridor_geom();
+    let open_world = TasWorldRef {
+        geom: Some(&open_geom),
+        dynamics: &[],
+        pits: &[],
+    };
+    let mut planner_wh = TasPlanner::new(MovementProfile::UniversalParkour, TasPhysics::default());
+    let p_open = planner_wh.plan_step_dt(
+        &AgentState::new_grounded([0.0, 0.0, 0.0]),
+        [0.0, 0.0, 60.0],
+        0.05,
+        &open_world,
+    );
+    assert!(
+        is_ballistic_impulse(Some(p_open.action)) || matches!(p_open.action, TasAction::Slide { .. }),
+        "expected ballistic commitment on open corridor, got {:?}",
+        p_open.action
+    );
+    assert!(planner_wh.commitment_remaining_s() > 0.0);
+
+    let p_wh = planner_wh.plan_step_dt(
+        &AgentState::new_grounded([0.0, 0.0, 11.0]),
+        [0.0, 0.0, 60.0],
+        0.05,
+        &world_front,
+    );
+    assert!(
+        p_wh.eval_branches > 0,
+        "forward wall_hit along committed maneuver heading must abort commitment immediately"
+    );
+}
+
+#[test]
+fn ballistic_commitment_aborts_on_medium_grounded_mismatch_and_interact_stop_shift() {
+    let geom = open_corridor_geom();
+    let world = TasWorldRef {
+        geom: Some(&geom),
+        dynamics: &[],
+        pits: &[],
+    };
+    let goal = [0.0, 0.0, 60.0];
+
+    // 1. Medium / grounded mismatch (Ground -> Air) aborts immediately.
+    let mut planner_med = TasPlanner::new(MovementProfile::UniversalParkour, TasPhysics::default());
+    let st_g = AgentState::new_grounded([0.0, 0.0, 0.0]);
+    let p0 = planner_med.plan_step_dt(&st_g, goal, 0.05, &world);
+    assert!(
+        is_ballistic_impulse(Some(p0.action)) || matches!(p0.action, TasAction::Slide { .. }),
+        "expected ballistic commitment, got {:?}",
+        p0.action
+    );
+    assert!(planner_med.commitment_remaining_s() > 0.0);
+
+    let mut st_air = st_g;
+    st_air.pos[2] = 0.6;
+    st_air.pos[1] = 1.2;
+    st_air.grounded = false;
+    st_air.mode = MoveMode::ParkourAir;
+    let p_air = planner_med.plan_step_dt(&st_air, goal, 0.05, &world);
+    assert!(
+        p_air.eval_branches > 0,
+        "medium/grounded mismatch (Ground -> Air) must abort ballistic commitment immediately"
+    );
+
+    // 2. `interact_stop` shift (None -> Some) aborts immediately.
+    let mut planner_int = TasPlanner::new(MovementProfile::UniversalParkour, TasPhysics::default());
+    let _ = planner_int.plan_step_dt(&st_g, goal, 0.05, &world);
+    assert!(planner_int.commitment_remaining_s() > 0.0);
+
+    planner_int.mpc_cfg.interact_stop = Some([0.0, 0.0, 5.0]);
+    let p_int = planner_int.plan_step_dt(
+        &AgentState::new_grounded([0.0, 0.0, 0.6]),
+        goal,
+        0.05,
+        &world,
+    );
+    assert!(
+        p_int.eval_branches > 0,
+        "interact_stop change must abort ballistic commitment immediately"
+    );
+
+    // 3. Confirmed sharp goal shift aborts commitment before its 323 ms window expires
+    //    (HudWaypointStabilizer confirms a forward jump after 3 ticks = 150 ms).
+    let mut planner_goal = TasPlanner::new(MovementProfile::UniversalParkour, TasPhysics::default());
+    let _ = planner_goal.plan_step_dt(&st_g, goal, 0.05, &world);
+    let initial_rem = planner_goal.commitment_remaining_s();
+    assert!(initial_rem >= 0.25);
+
+    let mut aborted_early = false;
+    for tick in 1..=3u32 {
+        let p_goal = planner_goal.plan_step_dt(
+            &AgentState::new_grounded([0.0, 0.0, tick as f32 * 0.4]),
+            [60.0, 0.0, 0.0],
+            0.05,
+            &world,
+        );
+        if p_goal.eval_branches > 0 {
+            aborted_early = true;
+            break;
+        }
+    }
+    assert!(
+        aborted_early,
+        "confirmed sharp goal shift must abort ballistic commitment before window expiry"
     );
 }

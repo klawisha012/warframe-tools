@@ -107,6 +107,67 @@ pub fn commitment_duration_s(act: TasAction) -> f32 {
     }
 }
 
+/// Ballistic parkour actions eligible for short **Maneuver Commitment** (ADR-0025).
+#[inline]
+fn is_committable_ballistic(act: TasAction) -> bool {
+    matches!(
+        act,
+        TasAction::BulletJump { .. }
+            | TasAction::GroundRoll { .. }
+            | TasAction::AirRoll { .. }
+            | TasAction::GlideRoll { .. }
+            | TasAction::Slide { .. }
+    )
+}
+
+const CLOSE_BLOCK_CLEARANCE_M: f32 = 0.45;
+const COMMIT_WALL_HIT_LOOKAHEAD_M: f32 = 1.5;
+
+#[inline]
+fn ballistic_action_dir_xz(act: TasAction) -> Option<[f32; 2]> {
+    match act {
+        TasAction::BulletJump { yaw, .. }
+        | TasAction::AirRoll { yaw }
+        | TasAction::GlideRoll { yaw } => Some([yaw.sin(), yaw.cos()]),
+        TasAction::GroundRoll { dir } | TasAction::Slide { dir } => {
+            let len = dir[0].hypot(dir[1]);
+            (len > 1e-4).then_some([dir[0] / len, dir[1] / len])
+        }
+        _ => None,
+    }
+}
+
+#[inline]
+fn ballistic_wall_hit(
+    act: TasAction,
+    state: &AgentState,
+    profile: MovementProfile,
+    titania_radius: f32,
+    world: &TasWorldRef<'_>,
+) -> bool {
+    ballistic_action_dir_xz(act).is_some_and(|[ux, uz]| {
+        let cap = profile.capsule_for(state.grounded, state.mode, titania_radius);
+        let end = [
+            state.pos[0] + ux * COMMIT_WALL_HIT_LOOKAHEAD_M,
+            state.pos[1],
+            state.pos[2] + uz * COMMIT_WALL_HIT_LOOKAHEAD_M,
+        ];
+        TasPhysics::sweep_segment(state.pos, end, cap.radius, cap.height, state.grounded, world)
+            .is_some()
+    })
+}
+
+#[inline]
+fn ballistic_grounded_mismatch(act: TasAction, grounded: bool) -> bool {
+    match act {
+        TasAction::BulletJump { .. } | TasAction::GroundRoll { .. } | TasAction::Slide { .. } => {
+            !grounded
+        }
+        TasAction::AirRoll { .. } | TasAction::GlideRoll { .. } => grounded,
+        _ => false,
+    }
+}
+
 /// High-level facade owning cached 3D `AirField`, `TerrainSkyRouter`, `CaveTransitionDetector`,
 /// `EscapeSolver`, `CapabilityModel`, `TasPhysics`, `SpeedCalibrator`, and **Maneuver Commitment**.
 pub struct TasPlanner {
@@ -731,13 +792,14 @@ impl TasPlanner {
         // arm the `1.5 s` post-escape cooldown when it finishes.
         const ESCAPE_COMMITMENT_S: f32 = 0.55;
         const POST_ESCAPE_COOLDOWN_S: f32 = 1.5;
-        if let Some(mut c) = self.commitment.take() {
+        let close_block = local_clr < CLOSE_BLOCK_CLEARANCE_M;
+        if self.commitment.as_ref().is_some_and(|c| c.is_escape) {
+            let mut c = self.commitment.take().unwrap();
             c.remaining_s -= dt;
             let goal_interrupt_tol = (d3(state.pos, goal) * 0.22).clamp(3.5, 18.0);
             let escaped_dist = (state.grounded || c.remaining_s <= 0.15)
                 && (state.pos[0] - c.origin_pos[0]).hypot(state.pos[2] - c.origin_pos[2]) >= 1.8;
-            let interrupted = !c.is_escape
-                || escaped_dist
+            let interrupted = escaped_dist
                 || c.medium != medium
                 || c.dynamics_sig != dyn_sig
                 || d3(goal, c.goal_snapshot) > goal_interrupt_tol
@@ -750,12 +812,11 @@ impl TasPlanner {
                 self.commitment = Some(c);
                 return held;
             }
-            if c.is_escape {
-                self.escape_cooldown_s = POST_ESCAPE_COOLDOWN_S;
-            }
+            self.escape_cooldown_s = POST_ESCAPE_COOLDOWN_S;
         } else if self.escape_cooldown_s > 0.0 {
             self.escape_cooldown_s = (self.escape_cooldown_s - dt).max(0.0);
         }
+        let gen_before_layer1 = self.air_field_gen;
 
 /// Probes `Static World Collision` radially from `pos` for a verified safe drop-off ledge
 /// (`3.5..24.0 m` vertical drop onto a solid lower floor outside all `RespawnPit`s).
@@ -1323,6 +1384,38 @@ fn find_safe_drop_ledge(
             return fallback_plan;
         }
 
+        // Honor an active normal ballistic parkour commitment (ADR-0025) after Layer 1 corridor
+        // maintenance and EscapeSolver checks, aborting immediately on any safety or state shift.
+        let corridor_rebuilt = self.air_field_gen != gen_before_layer1;
+        if let Some(mut c) = self.commitment.take() {
+            c.remaining_s -= dt;
+            let goal_interrupt_tol = (d3(state.pos, goal) * 0.22).clamp(3.5, 18.0);
+            let interrupted = corridor_rebuilt
+                || close_block
+                || ballistic_grounded_mismatch(c.action, state.grounded)
+                || ballistic_wall_hit(
+                    c.action,
+                    state,
+                    self.profile,
+                    self.physics.abilities.titania_capsule_radius,
+                    world,
+                )
+                || self.mpc_cfg.suppress_ballistic_impulse
+                || near_goal
+                || c.medium != medium
+                || c.dynamics_sig != dyn_sig
+                || d3(goal, c.goal_snapshot) > goal_interrupt_tol
+                || c.interact_stop != self.mpc_cfg.interact_stop;
+            if !interrupted && c.remaining_s > 0.0 {
+                let mut held = c.plan_cache.clone();
+                held.compute_us = 0;
+                held.eval_branches = 0;
+                held.min_clearance = local_clr;
+                self.commitment = Some(c);
+                return held;
+            }
+        }
+
         let plan = mpc::plan_mpc_with_reachability(
             state,
             self.profile,
@@ -1334,6 +1427,33 @@ fn find_safe_drop_ledge(
             &self.reachability,
         );
         self.last_action = Some(plan.action);
+        let commit_s = commitment_duration_s(plan.action) * self.mpc_cfg.commit_scale;
+        if is_committable_ballistic(plan.action)
+            && commit_s > 0.0
+            && !self.mpc_cfg.suppress_ballistic_impulse
+            && !near_goal
+            && !close_block
+            && plan.min_clearance >= CLOSE_BLOCK_CLEARANCE_M
+            && !ballistic_wall_hit(
+                plan.action,
+                state,
+                self.profile,
+                self.physics.abilities.titania_capsule_radius,
+                world,
+            )
+        {
+            self.commitment = Some(CommitmentState {
+                action: plan.action,
+                medium,
+                remaining_s: commit_s,
+                origin_pos: state.pos,
+                goal_snapshot: goal,
+                interact_stop: self.mpc_cfg.interact_stop,
+                dynamics_sig: dyn_sig,
+                is_escape: false,
+                plan_cache: plan.clone(),
+            });
+        }
         plan
     }
 
@@ -1417,19 +1537,32 @@ mod tests {
     }
 
     #[test]
-    fn normal_mpc_re_evaluates_each_tick_without_stale_commitment() {
+    fn ballistic_mpc_commits_while_sprint_re_evaluates_each_tick() {
         let world = TasWorldRef { geom: None, dynamics: &[], pits: &[] };
         let mut planner = TasPlanner::new(MovementProfile::UniversalParkour, TasPhysics::default());
         let mut st = AgentState::new_grounded([0.0, 0.0, 0.0]);
         let goal = [40.0, 0.0, 0.0];
 
+        // 1. Ballistic parkour action commits for `commitment_duration_s * commit_scale` (ADR-0025).
         let p1 = planner.plan_step_dt(&st, goal, 0.05, &world);
         assert!(p1.eval_branches > 0);
-        assert_eq!(planner.commitment_remaining_s(), 0.0);
+        assert!(is_committable_ballistic(p1.action));
+        assert!(planner.commitment_remaining_s() > 0.0);
 
         st.pos[0] = 2.0;
         let p2 = planner.plan_step_dt(&st, goal, 0.05, &world);
-        assert!(p2.eval_branches > 0, "normal 20 Hz MPC must evaluate fresh without dead committed frames");
+        assert_eq!(p2.action, p1.action, "committed ballistic action must hold across 50 ms tick");
+        assert_eq!(p2.eval_branches, 0);
+
+        // 2. Non-ballistic Sprint (e.g. during ballistic suppression) re-evaluates fresh each tick.
+        let mut sprint_planner = TasPlanner::new(MovementProfile::UniversalParkour, TasPhysics::default());
+        sprint_planner.mpc_cfg.suppress_ballistic_impulse = true;
+        let s1 = sprint_planner.plan_step_dt(&st, goal, 0.05, &world);
+        assert!(s1.eval_branches > 0);
+        assert_eq!(sprint_planner.commitment_remaining_s(), 0.0);
+        st.pos[0] = 4.0;
+        let s2 = sprint_planner.plan_step_dt(&st, goal, 0.05, &world);
+        assert!(s2.eval_branches > 0, "non-ballistic Sprint must evaluate fresh each tick");
     }
 
     #[test]
@@ -1456,10 +1589,11 @@ mod tests {
         let p1 = planner.plan_step_dt(&st, [80.0, 0.0, 0.0], 0.05, &world);
         let g1 = planner.air_field_gen();
         assert!(p1.eval_branches > 0);
-        // CaptureTarget runs 5 m further away at 85 m distance: must NOT rebuild AirField.
+        // CaptureTarget runs 5 m further away at 85 m distance: must NOT rebuild AirField or thrash commitment.
         let p2 = planner.plan_step_dt(&st, [85.0, 0.0, 0.0], 0.05, &world);
         assert_eq!(planner.air_field_gen(), g1, "distant moving goal must not trigger AirField rebuild storm");
-        assert!(p2.eval_branches > 0);
+        assert_eq!(p2.action, p1.action, "distant moving goal must preserve active ballistic commitment");
+        assert!(planner.commitment_remaining_s() > 0.0);
     }
 
     #[test]
