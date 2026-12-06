@@ -116,7 +116,6 @@ fn is_committable_ballistic(act: TasAction) -> bool {
             | TasAction::GroundRoll { .. }
             | TasAction::AirRoll { .. }
             | TasAction::GlideRoll { .. }
-            | TasAction::Slide { .. }
     )
 }
 
@@ -1589,7 +1588,7 @@ mod tests {
         let p1 = planner.plan_step_dt(&st, [80.0, 0.0, 0.0], 0.05, &world);
         let g1 = planner.air_field_gen();
         assert!(p1.eval_branches > 0);
-        // CaptureTarget runs 5 m further away at 85 m distance: must NOT rebuild AirField or thrash commitment.
+        // CaptureTarget runs 5 m further away at 85 m distance: must NOT rebuild Navigation Corridor or thrash commitment.
         let p2 = planner.plan_step_dt(&st, [85.0, 0.0, 0.0], 0.05, &world);
         assert_eq!(planner.air_field_gen(), g1, "distant moving goal must not trigger AirField rebuild storm");
         assert_eq!(p2.action, p1.action, "distant moving goal must preserve active ballistic commitment");

@@ -204,10 +204,11 @@ fn corridor_hazard_in_band(
             ]
         };
         if let Some((seg, proj)) = proj_opt {
-            if has_dir0 {
-                let p1 = sample_polyline(pts, seg, proj, s + 1.5);
-                let dx = p1[0] - p0[0];
-                let dz = p1[2] - p0[2];
+            let s_prev = (s - 0.5).max(0.0);
+            if has_dir0 && s - s_prev > 0.25 {
+                let p_prev = sample_polyline(pts, seg, proj, s_prev);
+                let dx = p0[0] - p_prev[0];
+                let dz = p0[2] - p_prev[2];
                 let len = dx.hypot(dz);
                 if len > 0.25 && (dir0_xz[0] * dx + dir0_xz[1] * dz) / len < PASSAGE_SHARP_TURN_COS {
                     return true;

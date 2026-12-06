@@ -366,7 +366,7 @@ struct PlannerDirective {
     one_shot_scan: Option<u16>,
     hold_ability_scan: Option<u16>,
     tap_id: u64,
-    local_clearance_m: f32,
+    local_clearance_m: Option<f32>,
     close_wall_ahead: bool,
 }
 
@@ -1122,7 +1122,7 @@ fn start_arbiter_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
 
             arbiter.hold_ability_scan = dir.hold_ability_scan;
             arbiter.set_pre_align_context(
-                if dir.local_clearance_m > 0.0 { dir.local_clearance_m } else { 2.0 },
+                dir.local_clearance_m.unwrap_or(2.0),
                 dir.close_wall_ahead,
             );
             let lease_owner = if dir.cursor_mode != wf_proto::CursorMode::Relative3DCamera {
@@ -1748,7 +1748,7 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
                     one_shot_scan: modal_scan,
                     hold_ability_scan: None,
                     tap_id,
-                    local_clearance_m: 2.0,
+                    local_clearance_m: None,
                     close_wall_ahead: false,
                 });
                 if let Ok(mut t) = TELEMETRY.write() {
@@ -2831,7 +2831,7 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
                     .then_some(hold_ability_scan)
                     .flatten(),
                 tap_id,
-                local_clearance_m: local_clr,
+                local_clearance_m: Some(local_clr),
                 close_wall_ahead,
             });
 
