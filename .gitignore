@@ -15,6 +15,9 @@ graphify-out/.html_stale
 graphify-out/needs_update
 graphify-out/graph.html
 graphify-out/GRAPH_TREE.html
+graphify-out/20??-??-??/
+graphify-out/.*.tmp
+graphify-out/*.tmp
 
 # Ephemeral agent runtime state
 .agents/.cache/
