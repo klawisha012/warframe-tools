@@ -46,6 +46,7 @@ pub fn configured_port() -> u16 {
 
 pub fn start(shared: Arc<RwLock<Shared>>) {
     cinematics::start(shared.clone());
+    std::thread::spawn(|| crate::ui::ocr_worker::PaddleOcrWorker::global().warmup());
     let port = configured_port();
     std::thread::spawn(move || {
         let listener = loop {

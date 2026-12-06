@@ -272,6 +272,11 @@ def _emit(payload: dict[str, Any]) -> None:
 def main() -> None:
     ocr: RapidOCR | None = None
     active_provider = "none"
+    # Eagerly initialize CUDA/ONNX on worker startup so background warmup absorbs cold-start latency.
+    try:
+        ocr, active_provider = _init_engine()
+    except Exception as exc:
+        print(f"ocr worker init failed (will retry on request): {exc}", file=sys.stderr, flush=True)
 
     for raw_line in sys.stdin:
         line = raw_line.strip()

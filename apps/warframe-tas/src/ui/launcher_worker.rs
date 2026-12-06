@@ -91,7 +91,15 @@ const NORMAL_MISSION_LABELS: &[&str] = &[
 ];
 
 const ZOOM_OUT_LABELS: &[&str] = &["уменьшить масштаб", "zoom out"];
-const COUNTDOWN_LABELS: &[&str] = &["отмена", "cancel", "ожидание", "starting", "выбор миссии"];
+const COUNTDOWN_LABELS: &[&str] = &[
+    "отмена",
+    "cancel",
+    "ожидание",
+    "starting",
+    "выбор миссии",
+    "запуск",
+    "launching",
+];
 const NAV_MENU_LABELS: &[&str] = &["звездная карта", "навигация", "navigation", "star chart"];
 
 /// Classifies the screen state after clicking a Star Chart mission node.
@@ -428,6 +436,16 @@ mod tests {
         ];
         assert_eq!(
             classify_post_node_click(&countdown_boxes, "УККО"),
+            PostNodeClick::Launched
+        );
+
+        let ru_launch_bar = vec![
+            box_at("Запуск Ukko (Бездна)", 0.20, 0.06),
+            box_at("UKKO", 0.38, 0.71),
+            box_at("УМЕНЬШИТЬ МАСШТАБ", 0.87, 0.93),
+        ];
+        assert_eq!(
+            classify_post_node_click(&ru_launch_bar, "ukko"),
             PostNodeClick::Launched
         );
     }

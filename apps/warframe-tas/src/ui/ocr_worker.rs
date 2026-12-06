@@ -141,6 +141,17 @@ impl PaddleOcrWorker {
         Ok(line)
     }
 
+    /// Pre-spawns the persistent worker so Python/ONNX/CUDA init completes before the first OCR call.
+    pub fn warmup(&self) {
+        let mut guard = self.process.lock().unwrap_or_else(|e| e.into_inner());
+        if guard.is_none() {
+            match self.spawn() {
+                Ok(proc) => *guard = Some(proc),
+                Err(e) => eprintln!("[warframe-tas] ocr worker warmup failed: {e}"),
+            }
+        }
+    }
+
     pub fn scan(&self, req: &OcrWorkerRequest<'_>) -> Result<OcrWorkerResponse, String> {
         let wire_req = WireRequest {
             raw_path: req.raw_path.to_string_lossy(),
