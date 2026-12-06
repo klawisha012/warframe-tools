@@ -8,15 +8,11 @@ use std::io::{BufRead, BufReader, Seek, SeekFrom};
 use std::sync::{Arc, Mutex, OnceLock, RwLock};
 use std::time::{Duration, Instant};
 
-static ARMED: Mutex<Option<(Instant, u32)>> = Mutex::new(None);
-static CONTROL: Mutex<Option<Instant>> = Mutex::new(None);
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum MissionOutcome {
     Succeeded(Option<f64>),
     Failed,
 }
-
-static FINISH: Mutex<Option<(Instant, MissionOutcome)>> = Mutex::new(None);
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum EeLogEvent {
@@ -74,12 +70,17 @@ fn state_slot() -> &'static ArcSlot<EeLogState> {
     SLOT.get_or_init(ArcSlot::default)
 }
 
+fn session() -> &'static Mutex<EeLogSession> {
+    static SESSION: OnceLock<Mutex<EeLogSession>> = OnceLock::new();
+    SESSION.get_or_init(|| Mutex::new(EeLogSession::new()))
+}
+
 pub fn latest_state() -> Arc<EeLogState> {
     state_slot().load()
 }
 
 pub fn arm(pid: u32) {
-    *ARMED.lock().unwrap() = Some((Instant::now(), pid));
+    session().lock().unwrap().arm(Instant::now(), pid);
 }
 
 pub fn ready() -> bool {
@@ -87,18 +88,11 @@ pub fn ready() -> bool {
     if st.control_ready && st.outcome.is_none() {
         return true;
     }
-    let armed = *ARMED.lock().unwrap();
-    armed
-        .zip(*CONTROL.lock().unwrap())
-        .is_some_and(|((start, _), control)| control >= start)
+    session().lock().unwrap().is_ready()
 }
 
 pub fn finish_since(start: Instant) -> Option<MissionOutcome> {
-    FINISH
-        .lock()
-        .unwrap()
-        .filter(|(when, _)| *when >= start)
-        .map(|(_, outcome)| outcome)
+    session().lock().unwrap().finish_since(start)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -453,6 +447,138 @@ impl EeLogParser {
 }
 
 const CINEMATIC_SKIP_TTL: Duration = Duration::from_millis(500);
+const ARMED_WINDOW: Duration = Duration::from_secs(420);
+const PAUSE_DISMISS_DELAY: Duration = Duration::from_millis(220);
+/// Wait > Warframe's ~250 ms EE.log flush latency so Dialog::CreateOkCancel /
+/// SendResult lands before we ever alternate back to a second `esc`.
+const SKIP_RETRY_DELAY: Duration = Duration::from_millis(320);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SkipAction {
+    pub key: &'static str,
+}
+
+#[derive(Default)]
+pub struct EeLogSession {
+    parser: EeLogParser,
+    armed: Option<(Instant, Instant, u32)>,
+    control_ready_at: Option<Instant>,
+    finish: Option<(Instant, MissionOutcome)>,
+    key_due: Option<Instant>,
+}
+
+impl EeLogSession {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn arm(&mut self, now: Instant, pid: u32) {
+        self.armed = Some((now, now + ARMED_WINDOW, pid));
+    }
+
+    pub fn state(&self) -> &EeLogState {
+        self.parser.state()
+    }
+
+    pub fn is_ready(&self) -> bool {
+        let st = self.parser.state();
+        if st.control_ready && st.outcome.is_none() {
+            return true;
+        }
+        self.armed
+            .zip(self.control_ready_at)
+            .is_some_and(|((start, _, _), control)| control >= start)
+    }
+
+    pub fn finish_since(&self, start: Instant) -> Option<MissionOutcome> {
+        self.finish
+            .filter(|(when, _)| *when >= start)
+            .map(|(_, outcome)| outcome)
+    }
+
+    fn armed_pid(&self, now: Instant) -> Option<u32> {
+        self.armed
+            .filter(|&(start, until, _)| now >= start && now < until)
+            .map(|(_, _, pid)| pid)
+    }
+
+    fn defer_retry(&mut self, now: Instant) {
+        self.key_due = Some(now + SKIP_RETRY_DELAY);
+    }
+
+    fn reset_parser(&mut self) {
+        self.parser = EeLogParser::default();
+        self.key_due = None;
+    }
+
+    pub fn step(
+        &mut self,
+        now: Instant,
+        focused: bool,
+        walk_active: bool,
+        line: Option<&str>,
+    ) -> Option<SkipAction> {
+        if let Some(line) = line {
+            let key_before = self.parser.state().pending_skip_key;
+            for ev in self.parser.observe(line) {
+                match ev {
+                    EeLogEvent::MissionControlReady { .. } => {
+                        self.control_ready_at = Some(now);
+                    }
+                    EeLogEvent::MissionOutcome(outcome) => {
+                        self.finish = Some((now, outcome));
+                    }
+                    _ => {}
+                }
+            }
+            if let Some(key) = self
+                .parser
+                .state()
+                .pending_skip_key
+                .filter(|_| self.parser.state().pending_skip_key != key_before)
+            {
+                let delay = if self.parser.pause_menu_open {
+                    PAUSE_DISMISS_DELAY
+                } else if key == "esc" {
+                    Duration::from_millis(80)
+                } else if key == "enter" {
+                    Duration::from_millis(160)
+                } else {
+                    Duration::from_millis(180)
+                };
+                self.key_due = Some(now + delay);
+            } else if self.parser.state().pending_skip_key.is_none() {
+                self.key_due = None;
+            }
+        }
+
+        let can_dispatch = self.armed_pid(now).is_some() || walk_active;
+        if can_dispatch && self.parser.arm_pause_dismiss_if_needed() {
+            self.key_due = Some(now + PAUSE_DISMISS_DELAY);
+        }
+
+        let key = self
+            .parser
+            .state()
+            .pending_skip_key
+            .filter(|_| self.key_due.is_none_or(|due| now >= due))?;
+
+        if !can_dispatch {
+            self.parser.clear_skip_key();
+            self.key_due = None;
+            return None;
+        }
+
+        focused.then_some(SkipAction { key })
+    }
+
+    pub fn mark_dispatched(&mut self, now: Instant, action: SkipAction) {
+        if self.parser.state().pending_skip_key == Some(action.key) {
+            self.parser.mark_skip_sent();
+        }
+        self.key_due = Some(now + SKIP_RETRY_DELAY);
+    }
+}
 
 fn dispatch_cinematic_skip_key<B: InputBackend, F: FnOnce(Duration)>(
     lease: &Mutex<InputLeaseManager<B>>,
@@ -495,96 +621,65 @@ pub fn start(shared: Arc<RwLock<Shared>>) {
                 return;
             };
             let mut reader = BufReader::new(file);
-            let mut parser = EeLogParser::default();
             let mut bytes = Vec::new();
-            let mut key_due = Instant::now();
+            session().lock().unwrap().reset_parser();
             loop {
-                // Dispatch due cinematic-skip keys on every iteration (not only at EOF `Ok(0)`),
-                // so heavy mission-load logging bursts never starve `esc` / `space` during ShipApproach.
-                let armed = ARMED
-                    .lock()
-                    .unwrap()
-                    .filter(|(t, _)| t.elapsed() < Duration::from_secs(420));
-                let can_dispatch = armed.is_some() || crate::walk::active();
-                if can_dispatch && parser.arm_pause_dismiss_if_needed() {
-                    state_slot().store(parser.state().clone());
-                    key_due = Instant::now() + Duration::from_millis(220);
-                }
-                if let Some(key) = parser
-                    .state()
-                    .pending_skip_key
-                    .filter(|_| Instant::now() >= key_due)
-                {
-                    let current_pid =
-                        shared.read().unwrap().snapshot.as_ref().map(|s| s.pid);
-                    let pid = current_pid.or(armed.map(|(_, pid)| pid));
-                    if can_dispatch {
-                        if pid.is_some_and(crate::aim::game_focused)
-                            && dispatch_cinematic_skip_key(
-                                global_input_lease(),
-                                key,
-                                std::thread::sleep,
-                            )
-                        {
-                            parser.mark_skip_sent();
-                            state_slot().store(parser.state().clone());
-                        }
-                        // Wait > Warframe's ~250 ms EE.log flush latency so Dialog::CreateOkCancel /
-                        // SendResult lands before we ever alternate back to a second `esc`.
-                        let retry_ms = 320;
-                        key_due = Instant::now() + Duration::from_millis(retry_ms);
-                    } else {
-                        parser.clear_skip_key();
-                        state_slot().store(parser.state().clone());
-                    }
-                }
-                match reader.read_until(b'\n', &mut bytes) {
+                let mut eof = false;
+                let line = match reader.read_until(b'\n', &mut bytes) {
                     Ok(0) => {
                         if reader.get_ref().metadata().map_or(true, |m| m.len() < pos) {
                             break;
                         }
-                        std::thread::sleep(Duration::from_millis(40));
+                        eof = true;
+                        None
                     }
                     Ok(n) => {
                         pos += n as u64;
                         if bytes.last() == Some(&b'\n') {
-                            let seq_before = parser.state().seq;
-                            let key_before = parser.state().pending_skip_key;
-                            let events = parser.observe(&String::from_utf8_lossy(&bytes));
-                            for ev in events {
-                                match ev {
-                                    EeLogEvent::MissionControlReady { .. } => {
-                                        *CONTROL.lock().unwrap() = Some(Instant::now());
-                                    }
-                                    EeLogEvent::MissionOutcome(outcome) => {
-                                        *FINISH.lock().unwrap() = Some((Instant::now(), outcome));
-                                    }
-                                    _ => {}
-                                }
-                            }
-                            if let Some(key) = parser
-                                .state()
-                                .pending_skip_key
-                                .filter(|_| parser.state().pending_skip_key != key_before)
-                            {
-                                let delay_ms = if parser.pause_menu_open {
-                                    220
-                                } else if key == "esc" {
-                                    80
-                                } else if key == "enter" {
-                                    160
-                                } else {
-                                    180
-                                };
-                                key_due = Instant::now() + Duration::from_millis(delay_ms);
-                            }
-                            if parser.state().seq != seq_before {
-                                state_slot().store(parser.state().clone());
-                            }
+                            let s = String::from_utf8_lossy(&bytes).into_owned();
                             bytes.clear();
+                            Some(s)
+                        } else {
+                            None
                         }
                     }
                     Err(_) => break,
+                };
+
+                // Step on every iteration (not only at EOF), so heavy mission-load logging bursts
+                // never starve `esc` / `space` during ShipApproach.
+                let now = Instant::now();
+                let walk_active = crate::walk::active();
+                let current_pid = shared.read().unwrap().snapshot.as_ref().map(|s| s.pid);
+                let pid = current_pid.or_else(|| session().lock().unwrap().armed_pid(now));
+                let focused = pid.is_some_and(crate::aim::game_focused);
+
+                let action = {
+                    let mut s = session().lock().unwrap();
+                    let before = (s.state().seq, s.state().pending_skip_key);
+                    let act = s.step(now, focused, walk_active, line.as_deref());
+                    if (s.state().seq, s.state().pending_skip_key) != before {
+                        state_slot().store(s.state().clone());
+                    }
+                    act
+                };
+
+                if let Some(action) = action {
+                    if dispatch_cinematic_skip_key(
+                        global_input_lease(),
+                        action.key,
+                        std::thread::sleep,
+                    ) {
+                        let mut s = session().lock().unwrap();
+                        s.mark_dispatched(Instant::now(), action);
+                        state_slot().store(s.state().clone());
+                    } else {
+                        session().lock().unwrap().defer_retry(Instant::now());
+                    }
+                }
+
+                if eof {
+                    std::thread::sleep(Duration::from_millis(40));
                 }
             }
         }
@@ -832,5 +927,184 @@ mod tests {
         // Returning to TennoInputFilter clears pause_menu_open cleanly.
         p.observe("11866.000 Input [Info]: InitMapping for all devices with bindings /Configs/EE.cfg/LotusWindows_KeyBindings and filter /Lotus/Types/Player/TennoInputFilter");
         assert!(!p.arm_pause_dismiss_if_needed());
+    }
+
+    #[test]
+    fn session_full_mission_flow_handles_flush_lag_pause_self_heal_and_extraction() {
+        let mut session = EeLogSession::new();
+        let lease = Mutex::new(InputLeaseManager::with_backend(RecordingBackend::default()));
+        let t0 = Instant::now();
+        let at = |ms: u64| t0 + Duration::from_millis(ms);
+
+        session.arm(t0, 4242);
+
+        // 1. ShipApproach starts -> `esc` delayed 80 ms.
+        assert_eq!(
+            session.step(
+                at(0),
+                true,
+                false,
+                Some("100.000 Sys [Info]: Cinematic /Layer60/Prefab1/Cinematic6 Start, 1 scene(s), first: /Lotus/Animations/ShipApproachCorpusLargeD_cin.fbx"),
+            ),
+            None
+        );
+        assert_eq!(session.step(at(79), true, false, None), None);
+        let esc = session
+            .step(at(80), true, false, None)
+            .expect("esc due at 80 ms");
+        assert_eq!(esc, SkipAction { key: "esc" });
+        assert!(dispatch_cinematic_skip_key(&lease, esc.key, |_| {}));
+        session.mark_dispatched(at(80), esc);
+
+        // 2. 250 ms EE.log flush-lag window: no premature second key before +320 ms (at 400 ms).
+        assert_eq!(session.step(at(200), true, false, None), None);
+        assert_eq!(session.step(at(329), true, false, None), None);
+
+        // 3. Dialog::CreateOkCancel lands at +250 ms (330 ms) -> `space` fires at 400 ms, never `esc`.
+        assert_eq!(
+            session.step(
+                at(330),
+                true,
+                false,
+                Some("100.330 Script [Info]: Dialog.lua: Dialog::CreateOkCancel(description=ПРОПУСТИТЬ ВИДЕО?, title=)"),
+            ),
+            None
+        );
+        let space = session
+            .step(at(400), true, false, None)
+            .expect("space due after flush-lag retry window");
+        assert_eq!(space, SkipAction { key: "space" });
+        assert!(dispatch_cinematic_skip_key(&lease, space.key, |_| {}));
+        session.mark_dispatched(at(400), space);
+
+        // 4. Dialog::SendResult + trailing LotusCinematicInputFilter + auto-skipped Spawn_cin -> zero trailing `esc`.
+        for (ms, line) in [
+            (460, "100.460 Script [Info]: Dialog.lua: Dialog::SendResult(4)"),
+            (490, "100.490 Input [Info]: InitMapping for all devices with bindings /Configs/EE.cfg/LotusWindows_KeyBindings and filter /Lotus/Types/Game/InputFilters/LotusCinematicInputFilter"),
+            (494, "100.494 Sys [Info]: Cinematic /Layer60/Prefab1/Cinematic6 Stop(stopFromSkipped=1)"),
+            (498, "100.498 Sys [Info]: Cinematic /Layer0/Prefab1/OrokinLotusCinematic0 Start, 1 scene(s), first: /Lotus/Animations/Cinematics/OrokinSpawn_cin.fbx"),
+            (505, "100.505 Sys [Info]: Cinematic /Layer0/Prefab1/OrokinLotusCinematic0 Stop(stopFromSkipped=1)"),
+            (510, "100.510 Input [Info]: InitMapping for all devices with bindings /Configs/EE.cfg/LotusWindows_KeyBindings and filter /Lotus/Types/Player/TennoInputFilter"),
+        ] {
+            assert_eq!(session.step(at(ms), true, false, Some(line)), None);
+        }
+        assert!(session.state().control_ready);
+        assert!(session.is_ready());
+        assert_eq!(session.step(at(1000), true, false, None), None);
+
+        // 5. Unarmed launch-to-walk gap (>420 s arm window, walk_active = false):
+        //    CmdShowPauseMenu + TopMenu.swf arrive, pending key clears without dropping self-heal.
+        let t_gap = t0 + Duration::from_secs(425);
+        assert_eq!(
+            session.step(
+                t_gap,
+                true,
+                false,
+                Some("525.000 Sys [Info]: Executing command: /EE/Editor/ToolMenus/Commands/CmdShowPauseMenu"),
+            ),
+            None
+        );
+        assert_eq!(
+            session.step(
+                t_gap + Duration::from_millis(5),
+                true,
+                false,
+                Some("525.005 Input [Info]: Subscribing for /Lotus/Interface/TopMenu.swf with input filter /EE/Types/Input/MenuInputFilter"),
+            ),
+            None
+        );
+        assert_eq!(
+            session.step(t_gap + Duration::from_millis(220), true, false, None),
+            None
+        );
+        assert_eq!(session.state().pending_skip_key, None);
+
+        // 6. Once walk_active becomes true, pause-menu self-heal re-arms and fires `esc` once after 220 ms.
+        let t_walk = t_gap + Duration::from_millis(300);
+        assert_eq!(session.step(t_walk, true, true, None), None);
+        assert_eq!(session.state().pending_skip_key, Some("esc"));
+        assert_eq!(
+            session.step(t_walk + Duration::from_millis(219), true, true, None),
+            None
+        );
+        let heal = session
+            .step(t_walk + Duration::from_millis(220), true, true, None)
+            .expect("pause self-heal esc due");
+        assert_eq!(heal, SkipAction { key: "esc" });
+        assert!(dispatch_cinematic_skip_key(&lease, heal.key, |_| {}));
+        session.mark_dispatched(t_walk + Duration::from_millis(220), heal);
+        assert_eq!(
+            session.step(t_walk + Duration::from_millis(700), true, true, None),
+            None,
+            "must not double-toggle pause menu"
+        );
+
+        // 7. Extraction + Mission Succeeded.
+        let t_ext = t_walk + Duration::from_secs(2);
+        assert_eq!(
+            session.step(
+                t_ext,
+                true,
+                true,
+                Some("560.000 Sys [Info]: Cinematic /exit Start, 1 scene(s), first: /LotusDemoOutro_cin.fbx"),
+            ),
+            None
+        );
+        assert_eq!(
+            session.step(
+                t_ext + Duration::from_millis(50),
+                true,
+                true,
+                Some("560.050 Script [Info]: EndOfMatch.lua: Mission Succeeded"),
+            ),
+            None
+        );
+        assert_eq!(
+            session.finish_since(t0),
+            Some(MissionOutcome::Succeeded(Some(460.0)))
+        );
+        assert_eq!(
+            session.state().outcome,
+            Some(MissionOutcome::Succeeded(Some(460.0)))
+        );
+
+        let mgr = lease.lock().unwrap();
+        assert_eq!(
+            mgr.backend().keys.as_slice(),
+            &[
+                (0x01, true),
+                (0x01, false),
+                (0x39, true),
+                (0x39, false),
+                (0x01, true),
+                (0x01, false),
+            ]
+        );
+    }
+
+    #[test]
+    fn session_unfocused_defers_dispatch_without_losing_skip_key() {
+        let mut session = EeLogSession::new();
+        let t0 = Instant::now();
+        session.arm(t0, 77);
+
+        assert_eq!(
+            session.step(
+                t0,
+                false,
+                false,
+                Some("10.0 Sys [Info]: Cinematic /ship Start, 1 scene(s), first: /ShipApproachA_cin.fbx"),
+            ),
+            None
+        );
+        assert_eq!(
+            session.step(t0 + Duration::from_millis(100), false, false, None),
+            None
+        );
+        assert_eq!(session.state().pending_skip_key, Some("esc"));
+        assert_eq!(
+            session.step(t0 + Duration::from_millis(100), true, false, None),
+            Some(SkipAction { key: "esc" })
+        );
     }
 }
