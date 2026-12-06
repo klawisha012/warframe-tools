@@ -606,20 +606,41 @@ fn dispatch_cinematic_skip_key<B: InputBackend, F: FnOnce(Duration)>(
     true
 }
 
+fn should_reopen_eelog(path: &std::path::Path, handle: &File, pos: u64) -> bool {
+    // Read disk path length BEFORE handle length: for the same monotonically growing file
+    // `handle_len >= disk_len >= pos` holds, whereas truncation (`< pos`) or replace/recreate
+    // (`disk_len > handle_len`) cleanly triggers a reopen.
+    let Ok(disk_len) = std::fs::metadata(path).map(|m| m.len()) else {
+        return true;
+    };
+    let Ok(handle_len) = handle.metadata().map(|m| m.len()) else {
+        return true;
+    };
+    disk_len < pos || handle_len < pos || disk_len > handle_len
+}
+
 pub fn start(shared: Arc<RwLock<Shared>>) {
     std::thread::spawn(move || {
         let Some(local) = std::env::var_os("LOCALAPPDATA") else {
             return;
         };
         let path = std::path::PathBuf::from(local).join("Warframe/EE.log");
+        let mut first_open = true;
         loop {
             let Ok(mut file) = File::open(&path) else {
                 std::thread::sleep(Duration::from_secs(1));
                 continue;
             };
-            let Ok(mut pos) = file.seek(SeekFrom::End(0)) else {
-                return;
+            let seek_res = if first_open {
+                file.seek(SeekFrom::End(0))
+            } else {
+                file.seek(SeekFrom::Start(0))
             };
+            let Ok(mut pos) = seek_res else {
+                std::thread::sleep(Duration::from_millis(200));
+                continue;
+            };
+            first_open = false;
             let mut reader = BufReader::new(file);
             let mut bytes = Vec::new();
             session().lock().unwrap().reset_parser();
@@ -627,7 +648,7 @@ pub fn start(shared: Arc<RwLock<Shared>>) {
                 let mut eof = false;
                 let line = match reader.read_until(b'\n', &mut bytes) {
                     Ok(0) => {
-                        if reader.get_ref().metadata().map_or(true, |m| m.len() < pos) {
+                        if should_reopen_eelog(&path, reader.get_ref(), pos) {
                             break;
                         }
                         eof = true;
@@ -1106,5 +1127,42 @@ mod tests {
             session.step(t0 + Duration::from_millis(100), true, false, None),
             Some(SkipAction { key: "esc" })
         );
+    }
+
+    #[test]
+    fn eelog_reopen_detects_file_replacement_even_when_new_file_is_larger() {
+        let dir = std::env::temp_dir().join(format!(
+            "wf_eelog_rotate_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_millis()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("EE.log");
+        let rotated = dir.join("EE.log.old");
+        std::fs::write(&path, "1.0 Sys [Info]: old session\r\n").unwrap();
+
+        let mut old_file = File::open(&path).unwrap();
+        let pos = old_file.seek(SeekFrom::End(0)).unwrap();
+        assert!(!should_reopen_eelog(&path, &old_file, pos), "unchanged file must not reopen");
+
+        // Simulate Warframe restarting while warframe-tas holds the old handle: rename/replace EE.log
+        // with a new file that is larger than the old pos (and contains Mission Succeeded).
+        std::fs::rename(&path, &rotated).unwrap();
+        std::fs::write(
+            &path,
+            "88.127 Sys [Info]: Cinematic /c Start, 1 scene(s), first: /Lotus/Animations/ShipApproachCorpusLargeC_cin.fbx\r\n\
+             215.724 Script [Info]: EndOfMatch.lua: Mission Succeeded\r\n",
+        )
+        .unwrap();
+
+        assert!(
+            should_reopen_eelog(&path, &old_file, pos),
+            "replaced EE.log must trigger reopen even when new file length >= old pos"
+        );
+        drop(old_file);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

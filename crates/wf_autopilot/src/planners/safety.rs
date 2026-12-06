@@ -30,6 +30,8 @@ pub(crate) const DOOR_LEAF_MIN_HEIGHT_M: f32 = 1.2;
 pub(crate) const LINTEL_LOOKAHEAD_M: f32 = 12.5;
 /// Ray height (m) above feet for detecting `2.4 m` doorway lintel faces.
 pub(crate) const LINTEL_RAY_HEIGHT_M: f32 = 2.55;
+/// Secondary ray height (m) above feet for detecting tall `3.2 m` Orokin doorway headers.
+pub(crate) const LINTEL_HIGH_RAY_HEIGHT_M: f32 = 3.45;
 /// Minimum local ceiling height (m) for tall-hall-to-2.4m-lintel transition check.
 pub(crate) const LINTEL_MIN_CEIL_H_M: f32 = 3.2;
 /// Minimum immediate overhead ceiling clearance (m) for flat `BulletJump`.
@@ -370,28 +372,32 @@ impl CorridorSafetyEnvelope {
 
         let lintel_ahead = ceil_h >= LINTEL_MIN_CEIL_H_M
             && world.geom.is_some_and(|g| {
-                let ha = [pos[0], pos[1] + LINTEL_RAY_HEIGHT_M, pos[2]];
-                let hb = [
-                    pos[0] + dir_xz[0] * LINTEL_LOOKAHEAD_M,
-                    pos[1] + LINTEL_RAY_HEIGHT_M,
-                    pos[2] + dir_xz[1] * LINTEL_LOOKAHEAD_M,
-                ];
-                let Some((t_hi, n)) = g.raycast_normal(ha, hb) else {
-                    return false;
+                let check_lintel = |ray_h: f32| -> bool {
+                    let ha = [pos[0], pos[1] + ray_h, pos[2]];
+                    let hb = [
+                        pos[0] + dir_xz[0] * LINTEL_LOOKAHEAD_M,
+                        pos[1] + ray_h,
+                        pos[2] + dir_xz[1] * LINTEL_LOOKAHEAD_M,
+                    ];
+                    let Some((t_hi, n)) = g.raycast_normal(ha, hb) else {
+                        return false;
+                    };
+                    let d_hi = t_hi * LINTEL_LOOKAHEAD_M;
+                    // Ignore upward-facing ramps/floors (`n[1] >= 0.50`), but catch both vertical
+                    // doorway headers and downward-facing vaulted arches/sloped ceilings (`n[1] < 0.50`).
+                    if d_hi < 1.5 || n[1] >= 0.50 {
+                        return false;
+                    }
+                    let ca = [pos[0], pos[1] + 1.15, pos[2]];
+                    let cb = [
+                        pos[0] + dir_xz[0] * (d_hi + 0.6),
+                        pos[1] + 1.15,
+                        pos[2] + dir_xz[1] * (d_hi + 0.6),
+                    ];
+                    g.raycast(ca, cb).is_none()
                 };
-                let d_hi = t_hi * LINTEL_LOOKAHEAD_M;
-                // Ignore upward-facing ramps/floors (`n[1] >= 0.50`), but catch both vertical
-                // doorway headers and downward-facing vaulted arches/sloped ceilings (`n[1] < 0.50`).
-                if d_hi < 1.5 || n[1] >= 0.50 {
-                    return false;
-                }
-                let ca = [pos[0], pos[1] + 1.15, pos[2]];
-                let cb = [
-                    pos[0] + dir_xz[0] * (d_hi + 0.6),
-                    pos[1] + 1.15,
-                    pos[2] + dir_xz[1] * (d_hi + 0.6),
-                ];
-                g.raycast(ca, cb).is_none()
+                check_lintel(LINTEL_RAY_HEIGHT_M)
+                    || (ceil_h >= 3.8 && check_lintel(LINTEL_HIGH_RAY_HEIGHT_M))
             });
 
         let near_interact_precision = cfg.interact_stop.is_some_and(|stop| {
@@ -765,6 +771,36 @@ mod tests {
         assert!(
             !cands3.iter().any(|a| matches!(a, TasAction::DoubleJump { .. } | TasAction::BrakeDoubleJump | TasAction::WallHop { .. })),
             "1.72 m overhead ceiling must suppress DoubleJump, BrakeDoubleJump, and WallHop; got {cands3:?}"
+        );
+    }
+
+    #[test]
+    fn lintel_3_2m_orokin_doorway_suppresses_flat_bullet_jump() {
+        // Repro of `tas_1796576907391` t=77.33s: 6 m hall narrowing to a 3.2 m tall Orokin
+        // doorway header 11.4 m ahead (previously missed by the single 2.55 m lintel ray).
+        let mut b = LandscapeGeometryBuilder::new();
+        b.add_static_box([-4.0, -0.5, -2.0], [4.0, 0.0, 24.0]);
+        b.add_static_box([-4.0, 6.0, -2.0], [4.0, 6.5, 24.0]);
+        b.add_static_box([-4.0, 3.2, 11.0], [4.0, 6.0, 12.0]);
+        let geom = b.build();
+        let world = TasWorldRef { geom: Some(&geom), dynamics: &[], pits: &[] };
+        let goal = [0.0, 0.0, 20.0];
+        let af = NavigationCorridor::from_pts(
+            vec![[0.0, 0.0, 0.0], goal],
+            goal,
+            MovementProfile::UniversalParkour,
+            0,
+        );
+        let cfg = TasMpcConfig::default();
+        let env = CorridorSafetyEnvelope::evaluate([0.0, 0.0, 0.0], [0.0, 0.0, 1.0], [0.0, 1.0], &af, &world, &cfg);
+        assert!(env.lintel_ahead, "3.2 m Orokin doorway header 11 m ahead must set lintel_ahead");
+
+        let st = AgentState::new_grounded([0.0, 0.0, 0.0]);
+        let mut cands = Vec::new();
+        generate_for_medium(&st, MovementProfile::UniversalParkour, &AbilityBuildParams::default(), &af, &world, &cfg, 0.35, true, &mut cands);
+        assert!(
+            !cands.iter().any(|a| matches!(a, TasAction::BulletJump { .. })),
+            "3.2 m Orokin doorway header must suppress flat BulletJump; got {cands:?}"
         );
     }
 }
