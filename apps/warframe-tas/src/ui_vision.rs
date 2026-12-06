@@ -453,16 +453,41 @@ pub struct OcrTextBox {
     pub center: [f32; 2],
 }
 
+fn fold_homoglyph(c: char) -> char {
+    match c {
+        'а' => 'a',
+        'в' => 'b',
+        'е' | 'ё' => 'e',
+        'к' => 'k',
+        'м' => 'm',
+        'н' => 'h',
+        'о' => 'o',
+        'р' => 'p',
+        'с' => 'c',
+        'т' => 't',
+        'у' => 'y',
+        'х' => 'x',
+        _ => c,
+    }
+}
+
 fn normalize_ui_token(s: &str) -> String {
-    s.chars()
-        .map(|c| match c {
-            'ё' | 'Ё' => 'е',
-            _ => c,
-        })
-        .flat_map(|c| c.to_lowercase())
+    let cleaned: String = s
+        .chars()
+        .flat_map(char::to_lowercase)
         .filter(|c| c.is_alphanumeric() || c.is_whitespace())
-        .collect::<String>()
+        .collect();
+    cleaned
         .split_whitespace()
+        .map(|word| {
+            let has_alpha = word.chars().any(char::is_alphabetic);
+            word.chars()
+                .map(|c| match c {
+                    '3' if has_alpha => 'з',
+                    _ => fold_homoglyph(c),
+                })
+                .collect::<String>()
+        })
         .collect::<Vec<_>>()
         .join(" ")
 }
@@ -484,12 +509,16 @@ fn edit_distance(a: &str, b: &str) -> usize {
 }
 
 /// Finds the best matching OCR label among `boxes` for any of `aliases` (case-insensitive,
-/// exact token > substring > bounded Levenshtein fuzzy match).
+/// homoglyph-folded, exact token > substring > bounded Levenshtein fuzzy match).
 pub fn find_ui_label(boxes: &[OcrTextBox], aliases: &[&str]) -> Option<OcrTextBox> {
-    let norm_aliases: Vec<String> = aliases
+    let norm_aliases: Vec<(String, Option<String>)> = aliases
         .iter()
         .map(|a| normalize_ui_token(a))
         .filter(|a| !a.is_empty())
+        .map(|a| {
+            let compact = a.contains(' ').then(|| a.replace(' ', ""));
+            (a, compact)
+        })
         .collect();
     if norm_aliases.is_empty() {
         return None;
@@ -501,13 +530,28 @@ pub fn find_ui_label(boxes: &[OcrTextBox], aliases: &[&str]) -> Option<OcrTextBo
         if nb.is_empty() {
             continue;
         }
+        let nb_compact = nb.replace(' ', "");
         let words: Vec<&str> = nb.split_whitespace().collect();
-        for alias in &norm_aliases {
+        for (alias, alias_compact) in &norm_aliases {
             let a_len = alias.chars().count();
-            let candidate = if nb == *alias || words.iter().any(|w| *w == alias.as_str()) {
+            let candidate = if nb == *alias
+                || words.iter().any(|w| *w == alias.as_str())
+                || alias_compact.as_deref().is_some_and(|ac| nb_compact == ac)
+            {
                 Some((0u8, 0usize))
             } else if a_len >= 4 && nb.contains(alias.as_str()) {
                 Some((1u8, nb.chars().count().saturating_sub(a_len)))
+            } else if let Some(ac) = alias_compact
+                .as_deref()
+                .filter(|ac| ac.chars().count() >= 4 && nb_compact.contains(*ac))
+            {
+                Some((
+                    1u8,
+                    nb_compact
+                        .chars()
+                        .count()
+                        .saturating_sub(ac.chars().count()),
+                ))
             } else {
                 let max_d = if a_len >= 8 {
                     2
@@ -523,7 +567,11 @@ pub fn find_ui_label(boxes: &[OcrTextBox], aliases: &[&str]) -> Option<OcrTextBo
                         .map(|w| edit_distance(w, alias))
                         .min()
                         .unwrap_or(usize::MAX);
-                    let d = d_line.min(d_word);
+                    let d_compact = alias_compact
+                        .as_deref()
+                        .map(|ac| edit_distance(&nb_compact, ac))
+                        .unwrap_or(usize::MAX);
+                    let d = d_line.min(d_word).min(d_compact);
                     (d <= max_d).then_some((2u8, d))
                 } else {
                     None
@@ -587,7 +635,7 @@ pub fn resolve_mission_planet(mission: &str) -> (Option<Vec<String>>, String) {
     let lookup_planet = |key: &str| -> Option<Vec<String>> {
         let nk = normalize_ui_token(key);
         for &(keys, labels) in PLANET_ALIASES {
-            if keys.iter().any(|k| *k == nk) {
+            if keys.iter().any(|k| normalize_ui_token(k) == nk) {
                 return Some(labels.iter().map(|s| (*s).to_owned()).collect());
             }
         }
@@ -601,7 +649,7 @@ pub fn resolve_mission_planet(mission: &str) -> (Option<Vec<String>>, String) {
     let n_node = normalize_ui_token(trimmed);
     let planet = KNOWN_NODE_PLANETS
         .iter()
-        .find(|(n, _)| *n == n_node)
+        .find(|(n, _)| normalize_ui_token(n) == n_node)
         .and_then(|(_, p)| lookup_planet(p));
     (planet, trimmed.to_owned())
 }
@@ -1026,5 +1074,150 @@ mod tests {
         let (custom_aliases, node3) = resolve_mission_planet("земля/mantle");
         assert_eq!(node3, "mantle");
         assert!(custom_aliases.unwrap().iter().any(|s| s == "ЗЕМЛЯ"));
+    }
+
+    fn test_ocr_box(text: &str, cx: f32, cy: f32) -> OcrTextBox {
+        OcrTextBox {
+            text: text.to_owned(),
+            min_x: cx - 0.03,
+            min_y: cy - 0.015,
+            max_x: cx + 0.03,
+            max_y: cy + 0.015,
+            center: [cx, cy],
+        }
+    }
+
+    #[test]
+    fn ui_vision_find_label_folds_cyrillic_latin_homoglyphs() {
+        let cases = [
+            ("MAPC", "МАРС"),
+            ("CATYPH", "САТУРН"),
+            ("HEПTYH", "НЕПТУН"),
+            ("мOT", "MOT"),
+            ("ЛYA", "ЛУА"),
+            ("YPAH", "УРАН"),
+            ("МЕPКУPИЙ", "МЕРКУРИЙ"),
+            ("BЕНЕРА", "ВЕНЕРА"),
+        ];
+        for (ocr_text, alias) in cases {
+            let boxes = vec![
+                test_ocr_box("НЕИЗВЕСТНО", 0.1, 0.1),
+                test_ocr_box(ocr_text, 0.5, 0.5),
+            ];
+            let matched = find_ui_label(&boxes, &[alias]);
+            assert_eq!(
+                matched.as_ref().map(|b| b.text.as_str()),
+                Some(ocr_text),
+                "expected `{ocr_text}` to match `{alias}`"
+            );
+        }
+
+        // Homoglyph-folded exact match must outrank a 1-edit fuzzy distractor (tier 0 vs tier 2).
+        let boxes = vec![
+            test_ocr_box("МАРШ", 0.2, 0.2),
+            test_ocr_box("MAPC", 0.6, 0.6),
+        ];
+        assert_eq!(find_ui_label(&boxes, &["МАРС"]).unwrap().center, [0.6, 0.6]);
+    }
+
+    #[test]
+    fn ui_vision_find_label_folds_digit_three_only_in_alphabetic_tokens() {
+        for (ocr_text, alias) in [
+            ("BЕ3ДНА", "БЕЗДНА"),
+            ("БЕ3ДНА", "БЕЗДНА"),
+            ("МАГА3ИH", "МАГАЗИН"),
+        ] {
+            let boxes = vec![
+                test_ocr_box("ЗЕМЛЯ", 0.1, 0.1),
+                test_ocr_box(ocr_text, 0.5, 0.5),
+            ];
+            let matched = find_ui_label(&boxes, &[alias]);
+            assert_eq!(
+                matched.as_ref().map(|b| b.text.as_str()),
+                Some(ocr_text),
+                "expected `{ocr_text}` to match `{alias}`"
+            );
+        }
+
+        // `БЕ3ДНА` folds to exact `БЕЗДНА` (tier 0), beating a 1-edit distractor.
+        let boxes = vec![
+            test_ocr_box("БЕЗДН", 0.2, 0.2),
+            test_ocr_box("БЕ3ДНА", 0.7, 0.7),
+        ];
+        assert_eq!(find_ui_label(&boxes, &["БЕЗДНА"]).unwrap().center, [0.7, 0.7]);
+
+        // Pure numeric tokens `"30"` and `"3"` must not fold `'3'` into `'з'`.
+        let numeric_boxes = vec![
+            test_ocr_box("30", 0.2, 0.2),
+            test_ocr_box("3", 0.4, 0.4),
+            test_ocr_box("УРОВЕНЬ 30", 0.6, 0.6),
+        ];
+        assert_eq!(find_ui_label(&numeric_boxes, &["30"]).unwrap().center, [0.2, 0.2]);
+        assert_eq!(find_ui_label(&numeric_boxes, &["3"]).unwrap().center, [0.4, 0.4]);
+        assert_eq!(find_ui_label(&numeric_boxes, &["уровень 30"]).unwrap().center, [0.6, 0.6]);
+        assert_eq!(find_ui_label(&numeric_boxes, &["з0"]), None);
+        assert_eq!(find_ui_label(&numeric_boxes, &["зо"]), None);
+        assert_eq!(find_ui_label(&numeric_boxes, &["з"]), None);
+        assert_eq!(
+            find_ui_label(&[test_ocr_box("УРОВЕНЬ 30", 0.6, 0.6)], &["30"])
+                .unwrap()
+                .center,
+            [0.6, 0.6]
+        );
+        assert_eq!(
+            find_ui_label(&[test_ocr_box("УРОВЕНЬ 30", 0.6, 0.6)], &["з0"]),
+            None
+        );
+
+        // Unrelated labels must return `None`.
+        let unrelated = vec![
+            test_ocr_box("ЗЕМЛЯ", 0.1, 0.1),
+            test_ocr_box("30", 0.2, 0.2),
+            test_ocr_box("3", 0.3, 0.3),
+            test_ocr_box("MAPC", 0.4, 0.4),
+        ];
+        assert_eq!(find_ui_label(&unrelated, &["БЕЗДНА"]), None);
+        assert_eq!(find_ui_label(&unrelated, &["МАГАЗИН"]), None);
+    }
+
+    #[test]
+    fn ui_vision_find_label_matches_space_collapsed_multi_word_aliases() {
+        // Space-collapsed exact match (tier 0) must beat a substring match (tier 1).
+        let zoom_boxes = vec![
+            test_ocr_box("[ПКМ] УМЕНЬШИТЬ МАСШТАБ", 0.2, 0.2),
+            test_ocr_box("УМЕНЬШИТЬМАСШТАБ", 0.872, 0.933),
+        ];
+        assert_eq!(
+            find_ui_label(&zoom_boxes, &["УМЕНЬШИТЬ МАСШТАБ"]).unwrap().center,
+            [0.872, 0.933]
+        );
+
+        let phobos_boxes = vec![
+            test_ocr_box("УЗЕЛ К ФОБОСУ", 0.2, 0.2),
+            test_ocr_box("КФОБОСУ", 0.61, 0.44),
+        ];
+        assert_eq!(
+            find_ui_label(&phobos_boxes, &["к фобосу"]).unwrap().center,
+            [0.61, 0.44]
+        );
+
+        // Merged multi-word token embedded inside a longer label matches at tier 1 (substring).
+        let embedded = vec![
+            test_ocr_box("[ПКМ] УМЕНЬШИТЬМАСШТАБ", 0.85, 0.92),
+            test_ocr_box("УЗЕЛ КФОБОСУ", 0.42, 0.31),
+        ];
+        assert_eq!(
+            find_ui_label(&embedded, &["уменьшить масштаб"]).unwrap().center,
+            [0.85, 0.92]
+        );
+        assert_eq!(
+            find_ui_label(&embedded, &["к фобосу"]).unwrap().center,
+            [0.42, 0.31]
+        );
+
+        // Single-word aliases must not match across word boundaries via space collapsing.
+        let boundary = vec![test_ocr_box("STAR ESCAPE", 0.5, 0.5)];
+        assert_eq!(find_ui_label(&boundary, &["ares"]), None);
+        assert_eq!(find_ui_label(&embedded, &["к юпитеру"]), None);
     }
 }
