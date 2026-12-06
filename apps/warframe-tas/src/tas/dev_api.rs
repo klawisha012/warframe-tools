@@ -11,9 +11,9 @@ use crate::runtime::eelog as cinematics;
 use std::collections::BTreeMap;
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, RwLock};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use wf_spatial::d3;
 
@@ -25,7 +25,9 @@ use crate::ui::launcher_worker::{LauncherInput, StarChartLauncherWorker};
 use crate::{aim, router, Shared, LIVE, LIVE_PLAYER};
 
 pub const DEFAULT_TAS_PORT: u16 = 17845;
+const OCR_LOG_DIR: &str = r"C:\Users\zwarder\Pictures\warframe-issues";
 static CANCEL_RUN: AtomicBool = AtomicBool::new(false);
+static OCR_LOG_SEQ: AtomicU64 = AtomicU64::new(0);
 
 pub fn configured_port() -> u16 {
     if let Some(p) = std::env::args()
@@ -186,7 +188,7 @@ fn route_request(method: &str, path: &str, query_str: &str, body: &str, shared: 
             Ok(r) => (200, serde_json::to_string(&r).unwrap()),
             Err(e) => (500, format!(r#"{{"error":"{e}"}}"#)),
         },
-        ("GET", "/ui/ocr") => match execute_ui_ocr(shared) {
+        ("GET", "/ui/ocr") => match execute_ui_ocr(shared, "ui_ocr") {
             Ok(boxes) => (200, serde_json::to_string(&boxes).unwrap()),
             Err(e) => (500, format!(r#"{{"error":"{e}"}}"#)),
         },
@@ -1456,19 +1458,102 @@ fn execute_screenshot(shared: &RwLock<Shared>, q: &BTreeMap<String, String>) -> 
     })
 }
 
-fn execute_ui_ocr(shared: &RwLock<Shared>) -> Result<Vec<crate::ui_vision::OcrTextBox>, String> {
-    let snap = shared.read().unwrap().snapshot.clone().ok_or("нет активного снимка игры")?;
-    if snap.hidden {
-        return Err("окно Warframe скрыто или свёрнуто".into());
+#[derive(serde::Serialize)]
+struct OcrLogEntry<'a> {
+    ts_ms: u128,
+    seq: u64,
+    source: &'a str,
+    window_rect: Option<[i32; 4]>,
+    image: Option<&'a str>,
+    langs: &'a [&'a str],
+    elapsed_ms: u64,
+    boxes: Option<&'a [crate::ui_vision::OcrTextBox]>,
+    error: Option<&'a str>,
+}
+
+// shortcut: no rotation/retention cap on OCR PNGs and ocr.jsonl; add pruning if warframe-issues grows large.
+fn save_ocr_image(
+    log_dir: &std::path::Path,
+    img_name: &str,
+    img: &image::RgbImage,
+) -> Result<(std::path::PathBuf, Option<String>), String> {
+    if std::fs::create_dir_all(log_dir).is_ok() {
+        let p = log_dir.join(img_name);
+        if img.save(&p).is_ok() {
+            return Ok((p, Some(img_name.to_owned())));
+        }
     }
-    let [ox, oy, rw, rh] = snap.rect;
-    if rw <= 0 || rh <= 0 {
-        return Err("нулевой размер окна Warframe".into());
+    let fallback = std::env::temp_dir().join("warframe-tas-ocr.png");
+    img.save(&fallback).map_err(|e| format!("save ocr png: {e}"))?;
+    Ok((fallback, None))
+}
+
+fn append_ocr_log(log_dir: &std::path::Path, entry: &OcrLogEntry<'_>) {
+    if let Err(e) = std::fs::create_dir_all(log_dir) {
+        eprintln!("[warframe-tas] ocr log mkdir {}: {e}", log_dir.display());
+        return;
     }
-    let img = capture_screen_region(ox, oy, rw as u32, rh as u32)?;
-    let out_path = std::env::temp_dir().join("warframe-tas-ocr.png");
-    img.save(&out_path).map_err(|e| format!("save ocr png: {e}"))?;
-    crate::ui_vision::ocr_scan_image_path(&out_path, &["en-US", "ru-RU"])
+    let log_path = log_dir.join("ocr.jsonl");
+    match std::fs::OpenOptions::new().create(true).append(true).open(&log_path) {
+        Ok(mut f) => {
+            if let Ok(line) = serde_json::to_string(entry) {
+                if let Err(e) = writeln!(f, "{line}") {
+                    eprintln!("[warframe-tas] ocr log write {}: {e}", log_path.display());
+                }
+            }
+        }
+        Err(e) => eprintln!("[warframe-tas] ocr log open {}: {e}", log_path.display()),
+    }
+}
+
+fn execute_ui_ocr(
+    shared: &RwLock<Shared>,
+    source: &str,
+) -> Result<Vec<crate::ui_vision::OcrTextBox>, String> {
+    const LANGS: &[&str] = &["en-US", "ru-RU"];
+    let started = Instant::now();
+    let ts_ms = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis();
+    let seq = OCR_LOG_SEQ.fetch_add(1, Ordering::Relaxed) + 1;
+    let log_dir = std::path::Path::new(OCR_LOG_DIR);
+
+    let mut window_rect = None;
+    let mut saved_image = None;
+
+    let res = (|| -> Result<Vec<crate::ui_vision::OcrTextBox>, String> {
+        let snap = shared.read().unwrap().snapshot.clone().ok_or("нет активного снимка игры")?;
+        if snap.hidden {
+            return Err("окно Warframe скрыто или свёрнуто".into());
+        }
+        let [ox, oy, rw, rh] = snap.rect;
+        window_rect = Some(snap.rect);
+        if rw <= 0 || rh <= 0 {
+            return Err("нулевой размер окна Warframe".into());
+        }
+        let img = capture_screen_region(ox, oy, rw as u32, rh as u32)?;
+        let img_name = format!("ocr_{ts_ms}_{seq:04}.png");
+        let (out_path, logged_name) = save_ocr_image(log_dir, &img_name, &img)?;
+        saved_image = logged_name;
+        crate::ui_vision::ocr_scan_image_path(&out_path, LANGS)
+    })();
+
+    append_ocr_log(
+        log_dir,
+        &OcrLogEntry {
+            ts_ms,
+            seq,
+            source,
+            window_rect,
+            image: saved_image.as_deref(),
+            langs: LANGS,
+            elapsed_ms: started.elapsed().as_millis() as u64,
+            boxes: res.as_ref().ok().map(Vec::as_slice),
+            error: res.as_ref().err().map(String::as_str),
+        },
+    );
+    res
 }
 
 fn execute_launch_vision(shared: &RwLock<Shared>, body: &str) -> Result<String, String> {
@@ -1499,9 +1584,10 @@ fn execute_launch_vision(shared: &RwLock<Shared>, body: &str) -> Result<String, 
     }
     let _guard = LeaseGuard(InputLeaseOwner::DevApiOrLauncher);
 
+    let ocr_source = format!("launch_vision:{mission}");
     StarChartLauncherWorker::launch_with(
         mission,
-        || execute_ui_ocr(shared),
+        || execute_ui_ocr(shared, &ocr_source),
         |cmd| {
             // Renew lease TTL on each launcher step so multi-step Star Chart runs never expire.
             let _ = global_input_lease()
@@ -2184,5 +2270,70 @@ mod tests {
             sum.wall_clips_seen, 1,
             "rejected wall_clip candidate on a clear frame must not increment wall_clips_seen"
         );
+    }
+
+    #[test]
+    fn ocr_logging_writes_png_and_appends_ok_and_error_jsonl_records() {
+        let dir = std::env::temp_dir().join(format!(
+            "wf-tas-ocr-log-test-{}",
+            SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_nanos()
+        ));
+        let img = image::RgbImage::from_pixel(8, 8, image::Rgb([12, 34, 56]));
+        let (img_path, saved_name) = save_ocr_image(&dir, "ocr_100_0001.png", &img).expect("save png");
+        assert_eq!(saved_name.as_deref(), Some("ocr_100_0001.png"));
+        assert!(img_path.is_file());
+
+        let boxes = vec![crate::ui_vision::OcrTextBox {
+            text: "UKKO".to_owned(),
+            min_x: 0.3,
+            min_y: 0.6,
+            max_x: 0.4,
+            max_y: 0.65,
+            center: [0.35, 0.625],
+        }];
+        append_ocr_log(
+            &dir,
+            &OcrLogEntry {
+                ts_ms: 100,
+                seq: 1,
+                source: "launch_vision:ukko",
+                window_rect: Some([0, 0, 1920, 1080]),
+                image: saved_name.as_deref(),
+                langs: &["en-US", "ru-RU"],
+                elapsed_ms: 42,
+                boxes: Some(&boxes),
+                error: None,
+            },
+        );
+        append_ocr_log(
+            &dir,
+            &OcrLogEntry {
+                ts_ms: 200,
+                seq: 2,
+                source: "ui_ocr",
+                window_rect: None,
+                image: None,
+                langs: &["en-US", "ru-RU"],
+                elapsed_ms: 1,
+                boxes: None,
+                error: Some("окно Warframe скрыто"),
+            },
+        );
+
+        let text = std::fs::read_to_string(dir.join("ocr.jsonl")).expect("read ocr.jsonl");
+        let lines: Vec<serde_json::Value> = text
+            .lines()
+            .map(|l| serde_json::from_str(l).expect("valid jsonl line"))
+            .collect();
+        assert_eq!(lines.len(), 2);
+        assert_eq!(lines[0]["source"], "launch_vision:ukko");
+        assert_eq!(lines[0]["image"], "ocr_100_0001.png");
+        assert_eq!(lines[0]["boxes"][0]["text"], "UKKO");
+        assert!(lines[0]["error"].is_null());
+        assert_eq!(lines[1]["source"], "ui_ocr");
+        assert!(lines[1]["image"].is_null());
+        assert_eq!(lines[1]["error"], "окно Warframe скрыто");
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
