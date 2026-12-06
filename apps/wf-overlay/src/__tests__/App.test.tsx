@@ -310,4 +310,29 @@ describe("App overlay UI", () => {
       body: {},
     });
   });
+
+  it("toggles collapsible dashboard sidebar and updates top breadcrumb on navigation", async () => {
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(
+      new Response(JSON.stringify(makeLiveState()), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      }),
+    );
+
+    const { getByTestId } = render(() => (
+      <App initialExpanded={true} pollIntervalMs={60_000} />
+    ));
+
+    const toggleBtn = getByTestId("sidebar-toggle-btn");
+    expect(toggleBtn.getAttribute("aria-expanded")).toBe("true");
+    expect(getByTestId("active-breadcrumb").textContent).toContain("Локомоция");
+
+    fireEvent.click(getByTestId("tab-btn-combat"));
+    expect(getByTestId("active-breadcrumb").textContent).toContain("Бой");
+
+    fireEvent.click(toggleBtn);
+    expect(toggleBtn.getAttribute("aria-expanded")).toBe("false");
+    fireEvent.click(toggleBtn);
+    expect(toggleBtn.getAttribute("aria-expanded")).toBe("true");
+  });
 });

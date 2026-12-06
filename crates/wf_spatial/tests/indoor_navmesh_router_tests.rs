@@ -4,11 +4,13 @@ use std::sync::Mutex;
 use wf_spatial::landscape::LandscapeGeometryBuilder;
 use wf_spatial::local_3d::{audit_corridor_clips, SMOOTH_CLEARANCE_MIN_M};
 use wf_spatial::navmesh::{
-    mark_respawn_pits, plan_indoor_navmesh, plan_indoor_navmesh_with_pricer, LinkCostFn,
-    NavMeshQueryBackend, ParkourLinkKind, ParkourLinkSpec, StraightPathStep, AREA_PIT,
-    DISALLOWED_LINK_COST,
+    mark_respawn_pits, plan_indoor_corridor, plan_indoor_navmesh, plan_indoor_navmesh_with_pricer,
+    IndoorCorridorQuery, IndoorNavMesh, LinkCostFn, NavMeshBakeConfig, NavMeshQueryBackend,
+    ParkourLinkKind, ParkourLinkSpec, StraightPathStep, AREA_PIT, DISALLOWED_LINK_COST,
 };
-use wf_spatial::reachability::ReachabilityTable;
+use wf_spatial::physics::PhysicsModel;
+use wf_spatial::physx::{DynamicObstacle, DynamicObstacleKind};
+use wf_spatial::reachability::{ReachabilityCapabilities, ReachabilityTable};
 
 struct FakeBackend {
     steps: Vec<StraightPathStep>,
@@ -269,4 +271,235 @@ fn repro_angled_doorway_entry_centers_away_from_jamb() {
             );
         }
     }
+}
+
+#[test]
+fn corner_start_separation_rejects_wall_clipping_sep() {
+    // Narrow lane between north wall (z = 4.0) and a pillar (x in [0.6, 1.2], z in [2.2, 3.10]).
+    // Start at z = 3.58 has 0.42 m clearance (< 0.50 m trigger, >= 0.36 m tight capsule), so the
+    // raw lane pts[0] -> pts[1] is clear (0.42 m to wall, 0.48 m to pillar), while pushing `sep`
+    // in -Z to z = 3.20 makes `sep -> pts[1]` clip the pillar at (0.6, 3.10).
+    let mut b = LandscapeGeometryBuilder::new();
+    b.add_static_box([-4.0, -0.5, -4.0], [12.0, 0.0, 6.0]); // floor
+    b.add_static_box([-4.0, 0.0, 4.0], [12.0, 4.0, 5.0]);   // north wall at z = 4.0
+    b.add_static_box([0.6, 0.0, 2.2], [1.2, 4.0, 3.10]);    // pillar flanking the lane
+    let geom = b.build();
+
+    let steps = vec![
+        StraightPathStep { pos: [0.0, 0.0, 3.58], is_offmesh_link: false, link_user_id: 0 },
+        StraightPathStep { pos: [2.0, 0.0, 3.58], is_offmesh_link: false, link_user_id: 0 },
+        StraightPathStep { pos: [6.0, 0.0, 3.58], is_offmesh_link: false, link_user_id: 0 },
+    ];
+    let backend = FakeBackend::new(steps, true);
+    let reach = ReachabilityTable::default_calibrated();
+
+    let path = plan_indoor_navmesh(&backend, &geom, [0.0, 0.0, 3.58], [6.0, 0.0, 3.58], reach, false)
+        .expect("must return corridor");
+
+    let clips = audit_corridor_clips(&geom, &path.pts, &path.jumps);
+    assert!(
+        clips.is_empty(),
+        "corner-start separation must not introduce wall clips; clips={:?}, pts={:?}",
+        clips,
+        path.pts
+    );
+}
+
+#[test]
+fn plan_indoor_corridor_uses_baked_navmesh_primary_with_zero_clips() {
+    let mut b = LandscapeGeometryBuilder::new();
+    b.add_static_box([-2.0, -0.5, -4.0], [18.0, 0.0, 4.0]); // floor
+    b.add_static_box([-2.0, 0.0, -4.0], [18.0, 4.0, -3.0]); // south wall
+    b.add_static_box([-2.0, 0.0, 3.0], [18.0, 4.0, 4.0]);   // north wall
+    let geom = b.build();
+
+    let reach = ReachabilityTable::default_calibrated();
+    let nav = IndoorNavMesh::bake_all(&geom, NavMeshBakeConfig::default(), reach)
+        .expect("bake indoor navmesh");
+    assert!(nav.baked_tile_count() > 0);
+
+    let path = plan_indoor_corridor(&IndoorCorridorQuery {
+        geom: &geom,
+        navmesh: Some(&nav),
+        start: [1.0, 0.0, 0.0],
+        goal: [15.0, 0.0, 0.0],
+        dynamics: &[],
+        pits: &[],
+        reach,
+        allow_flight_los: false,
+        sheer_climb_max_dy: 14.0,
+    })
+    .expect("baked navmesh must return corridor");
+
+    assert!(path.reached_goal && !path.partial, "expected full navmesh corridor: {:?}", path);
+    assert!(path.pts.len() >= 2);
+    assert!(audit_corridor_clips(&geom, &path.pts, &path.jumps).is_empty());
+}
+
+#[test]
+fn plan_indoor_corridor_falls_back_to_local_3d_when_navmesh_none_or_unbaked() {
+    let mut b = LandscapeGeometryBuilder::new();
+    b.add_static_box([-2.0, -0.5, -4.0], [18.0, 0.0, 4.0]); // floor
+    b.add_static_box([-2.0, 0.0, -4.0], [18.0, 4.0, -3.0]); // south wall
+    b.add_static_box([-2.0, 0.0, 3.0], [18.0, 4.0, 4.0]);   // north wall
+    let geom = b.build();
+
+    let reach = ReachabilityTable::default_calibrated();
+
+    let path_none = plan_indoor_corridor(&IndoorCorridorQuery {
+        geom: &geom,
+        navmesh: None,
+        start: [1.0, 0.0, 0.0],
+        goal: [15.0, 0.0, 0.0],
+        dynamics: &[],
+        pits: &[],
+        reach,
+        allow_flight_los: false,
+        sheer_climb_max_dy: 14.0,
+    })
+    .expect("None navmesh must fall back to Local 3D PhysX Router");
+    assert!(path_none.reached_goal && !path_none.partial);
+    assert!(audit_corridor_clips(&geom, &path_none.pts, &path_none.jumps).is_empty());
+
+    let unbaked_nav = IndoorNavMesh::new(&geom, NavMeshBakeConfig::default())
+        .expect("empty unbaked navmesh");
+    assert_eq!(unbaked_nav.baked_tile_count(), 0);
+
+    let path_unbaked = plan_indoor_corridor(&IndoorCorridorQuery {
+        geom: &geom,
+        navmesh: Some(&unbaked_nav),
+        start: [1.0, 0.0, 0.0],
+        goal: [15.0, 0.0, 0.0],
+        dynamics: &[],
+        pits: &[],
+        reach,
+        allow_flight_los: false,
+        sheer_climb_max_dy: 14.0,
+    })
+    .expect("unbaked navmesh must fall back to Local 3D PhysX Router");
+    assert!(path_unbaked.reached_goal && !path_unbaked.partial);
+    assert!(audit_corridor_clips(&geom, &path_unbaked.pts, &path_unbaked.jumps).is_empty());
+}
+
+#[test]
+fn plan_indoor_corridor_retries_sheer_shaft_climb_when_above_ground_cap() {
+    // Lower floor at y = 0.0, upper balcony at y = 9.0 (dy = 9.0 > 7.8 m ground parkour cap).
+    let mut b = LandscapeGeometryBuilder::new();
+    b.add_static_box([-4.0, -0.5, -4.0], [10.0, 0.0, 4.0]); // lower floor
+    b.add_static_box([3.0, 8.5, -4.0], [10.0, 9.0, 4.0]);   // upper balcony at y = 9.0
+    let geom = b.build();
+
+    let reach = ReachabilityTable::build(
+        &PhysicsModel::default(),
+        ReachabilityCapabilities {
+            allow_void_sling: true,
+            ..ReachabilityCapabilities::default()
+        },
+    );
+
+    let capped = plan_indoor_corridor(&IndoorCorridorQuery {
+        geom: &geom,
+        navmesh: None,
+        start: [0.0, 0.0, 0.0],
+        goal: [6.0, 9.0, 0.0],
+        dynamics: &[],
+        pits: &[],
+        reach: &reach,
+        allow_flight_los: false,
+        sheer_climb_max_dy: 7.8,
+    });
+    assert!(
+        capped.as_ref().is_none_or(|p| p.partial),
+        "with sheer_climb_max_dy=7.8, a +9m sheer shaft should not be reached in one hop: {:?}",
+        capped
+    );
+
+    let climbed = plan_indoor_corridor(&IndoorCorridorQuery {
+        geom: &geom,
+        navmesh: None,
+        start: [0.0, 0.0, 0.0],
+        goal: [6.0, 9.0, 0.0],
+        dynamics: &[],
+        pits: &[],
+        reach: &reach,
+        allow_flight_los: false,
+        sheer_climb_max_dy: 14.0,
+    })
+    .expect("sheer-shaft retry with sheer_climb_max_dy=14.0 must reach balcony");
+    assert!(
+        climbed.reached_goal && !climbed.partial,
+        "expected full sheer-shaft climb corridor: {:?}",
+        climbed
+    );
+    assert!(climbed.jumps.iter().any(|&j| j), "sheer climb must mark jump segment");
+}
+
+#[test]
+fn plan_indoor_corridor_relaxes_pits_when_pit_seals_only_exit() {
+    // Single 4 m wide corridor sealed across its full width by a RespawnPit AABB.
+    let mut b = LandscapeGeometryBuilder::new();
+    b.add_static_box([-2.0, -0.5, -3.0], [16.0, 0.0, 3.0]); // floor
+    b.add_static_box([-2.0, 0.0, -3.0], [16.0, 4.0, -2.0]); // south wall
+    b.add_static_box([-2.0, 0.0, 2.0], [16.0, 4.0, 3.0]);   // north wall
+    let geom = b.build();
+
+    let pits = [([6.0, -1.0, -2.5], [8.5, 3.0, 2.5])];
+    let reach = ReachabilityTable::default_calibrated();
+
+    let path = plan_indoor_corridor(&IndoorCorridorQuery {
+        geom: &geom,
+        navmesh: None,
+        start: [1.0, 0.0, 0.0],
+        goal: [13.0, 0.0, 0.0],
+        dynamics: &[],
+        pits: &pits,
+        reach,
+        allow_flight_los: false,
+        sheer_climb_max_dy: 14.0,
+    })
+    .expect("pit-relaxed retry must return corridor");
+
+    assert!(
+        path.reached_goal && !path.partial,
+        "pit covering the only exit must not seal room into partial path: {:?}",
+        path
+    );
+}
+
+#[test]
+fn plan_indoor_corridor_relaxes_dynamics_when_tall_pillar_seals_only_exit() {
+    // Single 3 m wide corridor sealed across its full width by a dynamic TallPillar.
+    let mut b = LandscapeGeometryBuilder::new();
+    b.add_static_box([-2.0, -0.5, -2.5], [16.0, 0.0, 2.5]); // floor
+    b.add_static_box([-2.0, 0.0, -2.5], [16.0, 4.0, -1.5]); // south wall
+    b.add_static_box([-2.0, 0.0, 1.5], [16.0, 4.0, 2.5]);   // north wall
+    let geom = b.build();
+
+    let dynamics = [DynamicObstacle {
+        lo: [6.0, 0.0, -2.0],
+        hi: [8.0, 4.0, 2.0],
+        kind: DynamicObstacleKind::TallPillar,
+        pose: None,
+        shape: None,
+    }];
+    let reach = ReachabilityTable::default_calibrated();
+
+    let path = plan_indoor_corridor(&IndoorCorridorQuery {
+        geom: &geom,
+        navmesh: None,
+        start: [1.0, 0.0, 0.0],
+        goal: [13.0, 0.0, 0.0],
+        dynamics: &dynamics,
+        pits: &[],
+        reach,
+        allow_flight_los: false,
+        sheer_climb_max_dy: 14.0,
+    })
+    .expect("dynamic-relaxed retry must return corridor");
+
+    assert!(
+        path.reached_goal && !path.partial,
+        "dynamic TallPillar sealing the only exit must trigger static retry: {:?}",
+        path
+    );
 }

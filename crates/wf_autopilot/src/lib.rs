@@ -10,6 +10,7 @@ pub mod abilities;
 pub mod air_field;
 pub mod guards;
 pub mod hud_waypoint;
+pub mod movement_core;
 pub mod mpc;
 pub mod physics;
 pub mod planners;
@@ -21,6 +22,7 @@ pub use air_field::{AirField, NavigationCorridor, RespawnPit};
 pub use hud_waypoint::{
     HudWaypointConfig, HudWaypointStabilizer, PortalPassthrough, StabilizedWaypoint,
 };
+pub use movement_core::{MovementCore, MovementTickDirective, MovementTickInput};
 pub use mpc::{plan_mpc, TasMpcConfig, TasMpcPlan};
 pub use physics::{StepResult, TasPhysics, TasWorldRef};
 pub use planners::{detect_medium, LocomotionMedium};
@@ -425,10 +427,10 @@ impl TasPlanner {
         // hysteresis so the corridor snaps immediately instead of holding a pre-kill waypoint.
         if let (Some(_), Some(wp)) = (self.mpc_cfg.interact_stop, raw_hud_waypoint) {
             self.hud_waypoint.reset();
-            return self.plan_step_dt_inner(state, wp, dt, world);
+            return self.plan_step_dt_inner(state, wp, dt, world, None);
         }
         if let Some(stab) = self.hud_waypoint.update(raw_hud_waypoint, state.pos, dt) {
-            let mut plan = self.plan_step_dt_inner(state, stab.pos, dt, world);
+            let mut plan = self.plan_step_dt_inner(state, stab.pos, dt, world, None);
             if stab.holding_inertia {
                 if let Some(first) = plan.candidates.first_mut() {
                     if first.reject_reason.is_empty() {
@@ -494,10 +496,22 @@ impl TasPlanner {
         dt_s: f32,
         world: &TasWorldRef<'_>,
     ) -> TasMpcPlan {
+        self.plan_step_dt_with_navmesh(state, goal, dt_s, world, None)
+    }
+
+    /// Runs one Layer 1 + Layer 2 planning step with an optional borrowed `IndoorNavMesh` override.
+    pub fn plan_step_dt_with_navmesh(
+        &mut self,
+        state: &AgentState,
+        goal: [f32; 3],
+        dt_s: f32,
+        world: &TasWorldRef<'_>,
+        navmesh: Option<&wf_spatial::navmesh::IndoorNavMesh>,
+    ) -> TasMpcPlan {
         let dt = dt_s.clamp(0.005, 0.25);
         let pre_stab = self.hud_waypoint.update(Some(goal), state.pos, dt);
         let eff_goal = pre_stab.map_or(goal, |s| s.pos);
-        self.plan_step_dt_inner(state, eff_goal, dt, world)
+        self.plan_step_dt_inner(state, eff_goal, dt, world, navmesh)
     }
 
     fn plan_step_dt_inner(
@@ -506,6 +520,7 @@ impl TasPlanner {
         goal: [f32; 3],
         dt: f32,
         world: &TasWorldRef<'_>,
+        navmesh_override: Option<&wf_spatial::navmesh::IndoorNavMesh>,
     ) -> TasMpcPlan {
         self.last_arc_probes.clear();
         self.physics.speed_scale = self.calibrator.speed_scale;
@@ -961,11 +976,6 @@ fn find_safe_drop_ledge(
                 let post_escape = reason == CorridorRebuildReason::PostEscape;
                 let pit_aabbs: Vec<([f32; 3], [f32; 3])> =
                     world.pits.iter().map(|p| (p.lo, p.hi)).collect();
-                // Match `max_parkour_up_m` to the active locomotion family's real physical reach:
-                // grounded Warframe parkour (BulletJump + DoubleJump) reaches ~7.8 m in one hop, so
-                // capping at 7.8 m guarantees multi-level rooms route via real stairs or two-tier
-                // ledges instead of planning impossible +11.5 m open-air jumps!
-                let mut local_cfg = self.local_3d_cfg;
                 let can_fly_3d = matches!(
                     self.profile,
                     MovementProfile::Flight3D
@@ -973,94 +983,25 @@ fn find_safe_drop_ledge(
                         | MovementProfile::WukongCloud
                         | MovementProfile::NovaPortal
                 ) || state.mode == MoveMode::Flight3D;
-                if !can_fly_3d {
-                    local_cfg.max_parkour_up_m = local_cfg.max_parkour_up_m.min(7.8);
-                }
-                let mut path = if self.use_indoor_navmesh {
-                    self.indoor_navmesh.as_deref().and_then(|nav| {
-                        use wf_spatial::navmesh::NavMeshQueryBackend;
-                        if !nav.has_tile_at(state.pos) {
-                            return None;
-                        }
-                        nav.mark_pits(&pit_aabbs);
-                        wf_spatial::navmesh::plan_indoor_navmesh_with_pricer(
-                            nav,
-                            g,
-                            state.pos,
-                            local_target,
-                            &self.reachability,
-                            wf_spatial::navmesh::price_parkour_link,
-                            can_fly_3d,
-                        )
-                    })
-                } else {
-                    None
-                };
-                if path.is_none() {
-                    path = wf_spatial::local_3d::plan_local_3d_with_reachability(
-                        g,
-                        state.pos,
-                        local_target,
-                        world.dynamics,
-                        &pit_aabbs,
-                        &local_cfg,
-                        &self.reachability,
-                    );
-                }
-                // If no stairs or <= 7.8 m intermediate ledges reach an overhead goal (`dy > 6.5 m`),
-                // retry once with full wall-hop climb reach so genuine sheer shafts remain solvable.
-                if !can_fly_3d
-                    && local_target[1] > state.pos[1] + 6.5
-                    && path.as_ref().is_none_or(|p| p.partial)
-                {
-                    let mut sheer_cfg = self.local_3d_cfg;
-                    sheer_cfg.max_parkour_up_m = sheer_cfg.max_parkour_up_m.max(14.0);
-                    let retry = wf_spatial::local_3d::plan_local_3d_with_reachability(
-                        g,
-                        state.pos,
-                        local_target,
-                        world.dynamics,
-                        &pit_aabbs,
-                        &sheer_cfg,
-                        &self.reachability,
-                    );
-                    if retry.as_ref().is_some_and(|p| !p.partial) {
-                        path = retry;
-                    }
-                }
-                // In-session RespawnPit exclusions must NEVER seal a room into a dead-end `partial`
-                // route; if pits blocked the only exit, fall back to pit-free 3D PhysX routing.
-                if !pit_aabbs.is_empty() && path.as_ref().is_none_or(|p| p.partial) {
-                    let retry = wf_spatial::local_3d::plan_local_3d_with_reachability(
-                        g,
-                        state.pos,
-                        local_target,
-                        world.dynamics,
-                        &[],
-                        &local_cfg,
-                        &self.reachability,
-                    );
-                    if retry.as_ref().is_some_and(|p| !p.partial) {
-                        path = retry;
-                    }
-                }
-                // Dynamic room props (rotating Void laser orbs / moving panels) must also NEVER
-                // seal a room into a dead-end `partial` route; if dynamics blocked every exit,
-                // retry once on static geometry so `TasMpc` can dodge/vault around them live.
-                if !world.dynamics.is_empty() && path.as_ref().is_none_or(|p| p.partial) {
-                    let retry = wf_spatial::local_3d::plan_local_3d_with_reachability(
-                        g,
-                        state.pos,
-                        local_target,
-                        &[],
-                        &pit_aabbs,
-                        &local_cfg,
-                        &self.reachability,
-                    );
-                    if retry.as_ref().is_some_and(|p| !p.partial) {
-                        path = retry;
-                    }
-                }
+                let active_navmesh = navmesh_override.or_else(|| {
+                    self.use_indoor_navmesh
+                        .then(|| self.indoor_navmesh.as_deref())
+                        .flatten()
+                });
+                let path = wf_spatial::navmesh::plan_indoor_corridor_with_cfg(
+                    &wf_spatial::navmesh::IndoorCorridorQuery {
+                        geom: g,
+                        navmesh: active_navmesh,
+                        start: state.pos,
+                        goal: local_target,
+                        dynamics: world.dynamics,
+                        pits: &pit_aabbs,
+                        reach: &self.reachability,
+                        allow_flight_los: can_fly_3d,
+                        sheer_climb_max_dy: self.local_3d_cfg.max_parkour_up_m.max(14.0),
+                    },
+                    self.local_3d_cfg,
+                );
                 // Anti-detour & anti-reversal stability guard: when we already have an unobstructed
                 // route within 3.0 m for the same target and are not post-escape/stuck, never
                 // overwrite it with a `partial` path, a >=1.45x+12 m backwards detour, OR a 180-deg
