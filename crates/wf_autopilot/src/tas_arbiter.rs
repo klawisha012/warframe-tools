@@ -11,6 +11,7 @@ pub use crate::arbiter_scurve::{
     CursorModeStepOutput, DirectionalImpulse, PreAlignDecision, PreAlignGate, PreAlignState,
     SCurveCameraArbiter, SCurveConfig, SCurveStepOutput, TransitionGate, TransitionKind,
     TransitionStatus, TransitionStepOutput, DEFAULT_PRE_ALIGN_CONE_RAD, HARD_MAX_ACCEL_RAD_S2,
+    NARROW_CORRIDOR_CLEARANCE_M, NARROW_PRE_ALIGN_CONE_RAD,
 };
 use crate::state::TasAction;
 use crate::tas_combat::{CombatAction, CombatDirective, FireMode, EYE_HEIGHT_M};
@@ -676,6 +677,10 @@ pub struct TasInputArbiter {
     pre_align_crouch_since_ms: Option<u64>,
     /// Whether Operator Transference (`SCAN_5`) is permitted by `LocomotionPolicy` (defaults to `false`).
     allow_operator: bool,
+    /// Tightens flat `BulletJump` pre-align yaw cone from `±9°` to `±6°` when `local_clearance_m < 1.1 m`.
+    pre_align_narrow_corridor: bool,
+    /// When `true` during `PreAligning`, releases both `WASD` and `Shift` together to avoid sprinting into a close wall.
+    pre_align_close_wall_ahead: bool,
 }
 
 impl TasInputArbiter {
@@ -696,6 +701,18 @@ impl TasInputArbiter {
         self.allow_operator
     }
 
+    /// Updates corridor clearance and close-wall context for `PreAlignGate` and `PreAligning` motion.
+    pub fn set_pre_align_context(&mut self, local_clearance_m: f32, close_wall_ahead: bool) {
+        let narrow = local_clearance_m.is_finite() && local_clearance_m < NARROW_CORRIDOR_CLEARANCE_M;
+        self.pre_align_narrow_corridor = narrow;
+        self.pre_align_close_wall_ahead = close_wall_ahead;
+        self.pre_align_gate.set_cone_rad(if narrow {
+            NARROW_PRE_ALIGN_CONE_RAD
+        } else {
+            DEFAULT_PRE_ALIGN_CONE_RAD
+        });
+    }
+
     /// Resets S-curve camera velocity, acceleration & sub-pixel accumulators (e.g. on pause/UI handoff).
     pub fn reset_camera_state(&mut self) {
         self.scurve.reset_3d_state();
@@ -710,6 +727,8 @@ impl TasInputArbiter {
         self.pending_base_basis = None;
         self.active_sling_aim = None;
         self.pre_align_crouch_since_ms = None;
+        self.pre_align_narrow_corridor = false;
+        self.pre_align_close_wall_ahead = false;
     }
 
     /// Executes one tick of [`TransitionGate`] against live [`wf_proto::FastPose`] confirmation,
@@ -944,14 +963,14 @@ impl TasInputArbiter {
                             }))
                 }));
 
-        // Pre-Align Gate (`<= 10°` / `0.1745 rad` cone) for directional launch impulses
-        // (`BulletJump`, `VoidSling`, `WormholeCast`). Holds preparatory crouch/charge while
-        // slewing camera into the launch cone, suppressing the jump/cast pulse until aligned.
-        let (impulse_aligned, pre_align_crouch, pre_align_charge) = if close_priority_combat
+        // Pre-Align Gate (`<= 9°` / `0.157 rad` cone; `<= 6°` in narrow corridors `< 1.1 m`) for
+        // directional launch impulses (`BulletJump`, `VoidSling`, `WormholeCast`). Holds preparatory
+        // crouch/charge while slewing camera into the launch cone, suppressing the jump/cast pulse until aligned.
+        let (impulse_aligned, pre_align_crouch, pre_align_charge, is_pre_aligning) = if close_priority_combat
             && matches!(inp.action, Some(TasAction::BulletJump { .. } | TasAction::VoidSling { .. }))
         {
             self.pre_align_crouch_since_ms = None;
-            (false, false, false)
+            (false, false, false, false)
         } else {
             let dir_imp = if in_tf_settle {
                 None
@@ -964,28 +983,43 @@ impl TasInputArbiter {
                 Some(TasAction::VoidSling { .. }) => Some(0.26),
                 _ => None,
             };
+            let flat_bj_yaw_cone = if self.pre_align_narrow_corridor {
+                NARROW_PRE_ALIGN_CONE_RAD
+            } else {
+                DEFAULT_PRE_ALIGN_CONE_RAD
+            };
             let bj_ok = match (inp.action, basis) {
                 (Some(TasAction::BulletJump { yaw, pitch }), Some(b)) if pitch <= 0.15 => {
-                    // Flat corridor BulletJump: allow ±15 deg yaw, <= +8 deg above target pitch
-                    // (lintel safety) and up to -16 deg below target pitch (`ep > 0`: looking slightly
-                    // down still launches flat forward in Warframe without waiting for pitch slew).
+                    // Flat corridor BulletJump: allow ±9 deg yaw (±6 deg in narrow corridors < 1.1 m),
+                    // <= +8 deg above target pitch (lintel safety) and up to -16 deg below target pitch
+                    // (`ep > 0`: looking slightly down still launches flat forward in Warframe without
+                    // waiting for pitch slew).
                     let (sy, cy) = yaw.sin_cos();
                     let (sp, cp) = pitch.clamp(-1.45, 1.45).sin_cos();
                     let (ey, ep) = angular_error_to_dir(&b, [sy * cp, sp, cy * cp]);
-                    ey.abs() <= 0.26 && ep >= -0.14 && ep <= 0.28
+                    ey.abs() <= flat_bj_yaw_cone && ep >= -0.14 && ep <= 0.28
                 }
                 (Some(TasAction::BulletJump { .. }), _) => dec.angular_error_rad <= 0.24,
                 _ => false,
             };
-            let allow_fire = dec.allow_fire
-                || sling_cone.is_some_and(|c| dec.angular_error_rad <= c)
-                || bj_ok;
-            // Only hold preparatory crouch right before entering the launch cone (`<= 20 deg`) for
+            let allow_fire = match inp.action {
+                Some(TasAction::BulletJump { pitch, .. }) if pitch <= 0.15 => bj_ok,
+                _ => {
+                    dec.allow_fire
+                        || sling_cone.is_some_and(|c| dec.angular_error_rad <= c)
+                        || bj_ok
+                }
+            };
+            // Only hold preparatory crouch right before entering the launch cone (`~5°` lead) for
             // BulletJump — NEVER for VoidSling, where premature `Ctrl` activates Void Mode for 60 ms,
             // drains Operator energy, and drops `Ctrl` right before `schedule_void_sling` fires.
+            let crouch_lead_rad = match inp.action {
+                Some(TasAction::BulletJump { pitch, .. }) if pitch <= 0.15 => flat_bj_yaw_cone + 0.09,
+                _ => 0.35,
+            };
             let mut hold_crouch = !allow_fire
                 && dec.hold_crouch
-                && dec.angular_error_rad <= 0.35
+                && dec.angular_error_rad <= crouch_lead_rad
                 && !matches!(inp.action, Some(TasAction::VoidSling { .. }));
             if hold_crouch {
                 let since = *self.pre_align_crouch_since_ms.get_or_insert(inp.now_ms);
@@ -997,7 +1031,7 @@ impl TasInputArbiter {
             }
             // Never hold Space (`pre_align_charge`) while unaligned for VoidSling: premature Space
             // starts charging an orb in the wrong direction and locks out `schedule_void_sling`.
-            (allow_fire, hold_crouch, false)
+            (allow_fire, hold_crouch, false, dir_imp.is_some() && !allow_fire)
         };
 
         // 3. Schedule movement keyboard combos and non-weapon drop-back / reload / swap.
@@ -1319,6 +1353,10 @@ impl TasInputArbiter {
                 && held_sling_dir.is_none()
                 && !sling_combo_active
                 && matches!(inp.action, Some(TasAction::VoidSling { pitch, .. }) if pitch > 0.40);
+            let pause_for_close_wall = is_pre_aligning
+                && self.pre_align_close_wall_ahead
+                && held_sling_dir.is_none()
+                && !sling_combo_active;
             if sling_combo_active {
                 // Warframe's directional Void Sling steers by held WASD relative to camera; while
                 // a VoidSling Space combo is in flight, hold pure W (never A/S/D) so the orb
@@ -1328,7 +1366,7 @@ impl TasInputArbiter {
                     frame.keys_down.push(SCAN_SHIFT);
                 }
             } else {
-                let desired_xz = if pause_for_vertical_sling {
+                let desired_xz = if pause_for_vertical_sling || pause_for_close_wall {
                     None
                 } else {
                     action_ground_dir_xz(inp.action, inp.move_dir)
