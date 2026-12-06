@@ -441,7 +441,7 @@ pub fn analyze_modal_frame(
     }
 }
 
-// ── Universal Star Chart / Menu UI Vision (Windows.Media.Ocr, zero hardcoded coordinates) ───────
+// ── Universal Star Chart / Menu UI Vision (PaddleOCR PP-OCRv5, zero hardcoded coordinates) ───────
 
 #[derive(Clone, Debug, PartialEq, serde::Serialize)]
 pub struct OcrTextBox {
@@ -451,18 +451,44 @@ pub struct OcrTextBox {
     pub max_x: f32,
     pub max_y: f32,
     pub center: [f32; 2],
+    pub score: f32,
+}
+
+fn fold_homoglyph(c: char) -> char {
+    match c {
+        'а' => 'a',
+        'в' => 'b',
+        'е' | 'ё' => 'e',
+        'к' => 'k',
+        'м' => 'm',
+        'н' => 'h',
+        'о' => 'o',
+        'р' => 'p',
+        'с' => 'c',
+        'т' => 't',
+        'у' => 'y',
+        'х' => 'x',
+        _ => c,
+    }
 }
 
 fn normalize_ui_token(s: &str) -> String {
-    s.chars()
-        .map(|c| match c {
-            'ё' | 'Ё' => 'е',
-            _ => c,
-        })
-        .flat_map(|c| c.to_lowercase())
+    let cleaned: String = s
+        .chars()
+        .flat_map(char::to_lowercase)
         .filter(|c| c.is_alphanumeric() || c.is_whitespace())
-        .collect::<String>()
+        .collect();
+    cleaned
         .split_whitespace()
+        .map(|word| {
+            let has_alpha = word.chars().any(char::is_alphabetic);
+            word.chars()
+                .map(|c| match c {
+                    '3' if has_alpha => 'з',
+                    _ => fold_homoglyph(c),
+                })
+                .collect::<String>()
+        })
         .collect::<Vec<_>>()
         .join(" ")
 }
@@ -484,12 +510,16 @@ fn edit_distance(a: &str, b: &str) -> usize {
 }
 
 /// Finds the best matching OCR label among `boxes` for any of `aliases` (case-insensitive,
-/// exact token > substring > bounded Levenshtein fuzzy match).
+/// homoglyph-folded, exact token > substring > bounded Levenshtein fuzzy match).
 pub fn find_ui_label(boxes: &[OcrTextBox], aliases: &[&str]) -> Option<OcrTextBox> {
-    let norm_aliases: Vec<String> = aliases
+    let norm_aliases: Vec<(String, Option<String>)> = aliases
         .iter()
         .map(|a| normalize_ui_token(a))
         .filter(|a| !a.is_empty())
+        .map(|a| {
+            let compact = a.contains(' ').then(|| a.replace(' ', ""));
+            (a, compact)
+        })
         .collect();
     if norm_aliases.is_empty() {
         return None;
@@ -501,13 +531,28 @@ pub fn find_ui_label(boxes: &[OcrTextBox], aliases: &[&str]) -> Option<OcrTextBo
         if nb.is_empty() {
             continue;
         }
+        let nb_compact = nb.replace(' ', "");
         let words: Vec<&str> = nb.split_whitespace().collect();
-        for alias in &norm_aliases {
+        for (alias, alias_compact) in &norm_aliases {
             let a_len = alias.chars().count();
-            let candidate = if nb == *alias || words.iter().any(|w| *w == alias.as_str()) {
+            let candidate = if nb == *alias
+                || words.iter().any(|w| *w == alias.as_str())
+                || alias_compact.as_deref().is_some_and(|ac| nb_compact == ac)
+            {
                 Some((0u8, 0usize))
             } else if a_len >= 4 && nb.contains(alias.as_str()) {
                 Some((1u8, nb.chars().count().saturating_sub(a_len)))
+            } else if let Some(ac) = alias_compact
+                .as_deref()
+                .filter(|ac| ac.chars().count() >= 4 && nb_compact.contains(*ac))
+            {
+                Some((
+                    1u8,
+                    nb_compact
+                        .chars()
+                        .count()
+                        .saturating_sub(ac.chars().count()),
+                ))
             } else {
                 let max_d = if a_len >= 8 {
                     2
@@ -523,7 +568,11 @@ pub fn find_ui_label(boxes: &[OcrTextBox], aliases: &[&str]) -> Option<OcrTextBo
                         .map(|w| edit_distance(w, alias))
                         .min()
                         .unwrap_or(usize::MAX);
-                    let d = d_line.min(d_word);
+                    let d_compact = alias_compact
+                        .as_deref()
+                        .map(|ac| edit_distance(&nb_compact, ac))
+                        .unwrap_or(usize::MAX);
+                    let d = d_line.min(d_word).min(d_compact);
                     (d <= max_d).then_some((2u8, d))
                 } else {
                     None
@@ -587,7 +636,7 @@ pub fn resolve_mission_planet(mission: &str) -> (Option<Vec<String>>, String) {
     let lookup_planet = |key: &str| -> Option<Vec<String>> {
         let nk = normalize_ui_token(key);
         for &(keys, labels) in PLANET_ALIASES {
-            if keys.iter().any(|k| *k == nk) {
+            if keys.iter().any(|k| normalize_ui_token(k) == nk) {
                 return Some(labels.iter().map(|s| (*s).to_owned()).collect());
             }
         }
@@ -601,144 +650,9 @@ pub fn resolve_mission_planet(mission: &str) -> (Option<Vec<String>>, String) {
     let n_node = normalize_ui_token(trimmed);
     let planet = KNOWN_NODE_PLANETS
         .iter()
-        .find(|(n, _)| *n == n_node)
+        .find(|(n, _)| normalize_ui_token(n) == n_node)
         .and_then(|(_, p)| lookup_planet(p));
     (planet, trimmed.to_owned())
-}
-
-/// Builds a 2× dark-on-white high-contrast bitmap isolating bright UI glyphs (`luma > 165`)
-/// so `Windows.Media.Ocr` reliably reads small white Star Chart node names (`UKKO`, `ATEN`, etc.)
-/// even when glowing nebula wisps pass behind them.
-pub fn build_high_contrast_ocr_image(img: &image::RgbImage) -> image::GrayImage {
-    let (w, h) = img.dimensions();
-    let mut mask = image::GrayImage::new(w, h);
-    for (p, dst) in img.pixels().zip(mask.pixels_mut()) {
-        // Rec.601 luma approximation (`(77R + 150G + 29B) >> 8`).
-        let luma = ((p[0] as u32 * 77 + p[1] as u32 * 150 + p[2] as u32 * 29) >> 8) as u8;
-        dst[0] = if luma > 165 { 0 } else { 255 };
-    }
-    image::imageops::resize(
-        &mask,
-        w.saturating_mul(2).max(1),
-        h.saturating_mul(2).max(1),
-        image::imageops::FilterType::CatmullRom,
-    )
-}
-
-/// Runs built-in `Windows.Media.Ocr` over an image file on disk (`en-US`, `ru-RU`, etc.),
-/// returning normalized `[0..1]` text bounding boxes without external crates or hardcoded coordinates.
-pub fn ocr_scan_image_path(path: &std::path::Path, langs: &[&str]) -> Result<Vec<OcrTextBox>, String> {
-    ocr_scan_image_paths(&[(path, langs)])
-}
-
-/// Runs built-in `Windows.Media.Ocr` over one or more `(image_path, langs)` passes in a single
-/// PowerShell invocation, merging all normalized `[0..1]` text bounding boxes.
-pub fn ocr_scan_image_paths(passes: &[(&std::path::Path, &[&str])]) -> Result<Vec<OcrTextBox>, String> {
-    use std::os::windows::process::CommandExt;
-    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-
-    if passes.is_empty() {
-        return Ok(Vec::new());
-    }
-
-    let mut pass_entries = Vec::with_capacity(passes.len());
-    for &(path, langs) in passes {
-        let path_escaped = path.to_string_lossy().replace('\'', "''");
-        let langs_ps = langs
-            .iter()
-            .map(|l| format!("'{}'", l.replace('\'', "''")))
-            .collect::<Vec<_>>()
-            .join(",");
-        pass_entries.push(format!("@{{ Path = '{path_escaped}'; Langs = @({langs_ps}) }}"));
-    }
-    let passes_ps = pass_entries.join(", ");
-
-    let script = format!(
-        r#"
-[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
-Add-Type -AssemblyName System.Runtime.WindowsRuntime
-$null = [Windows.Storage.StorageFile, Windows.Storage, ContentType=WindowsRuntime]
-$null = [Windows.Graphics.Imaging.BitmapDecoder, Windows.Graphics.Imaging, ContentType=WindowsRuntime]
-$null = [Windows.Media.Ocr.OcrEngine, Windows.Foundation, ContentType=WindowsRuntime]
-$null = [Windows.Globalization.Language, Windows.Globalization, ContentType=WindowsRuntime]
-$asTask = ([System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object {{ $_.Name -eq 'AsTask' -and $_.IsGenericMethod -and $_.GetParameters().Count -eq 1 -and $_.GetParameters()[0].ParameterType.Name -like 'IAsyncOperation*' }})[0]
-function Await($op, $type) {{ $m = $asTask.MakeGenericMethod($type); $t = $m.Invoke($null, @($op)); $t.Wait(); $t.Result }}
-$inv = [System.Globalization.CultureInfo]::InvariantCulture
-$engines = @{{}}
-foreach ($p in @({passes_ps})) {{
-  $file = Await ([Windows.Storage.StorageFile]::GetFileFromPathAsync($p.Path)) ([Windows.Storage.StorageFile])
-  $stream = Await ($file.OpenAsync([Windows.Storage.FileAccessMode]::Read)) ([Windows.Storage.Streams.IRandomAccessStream])
-  $decoder = Await ([Windows.Graphics.Imaging.BitmapDecoder]::CreateAsync($stream)) ([Windows.Graphics.Imaging.BitmapDecoder])
-  $bmp = Await ($decoder.GetSoftwareBitmapAsync()) ([Windows.Graphics.Imaging.SoftwareBitmap])
-  $pw = [double]$bmp.PixelWidth; $ph = [double]$bmp.PixelHeight
-  foreach ($lang in $p.Langs) {{
-    if (-not $engines.ContainsKey($lang)) {{
-      $engines[$lang] = [Windows.Media.Ocr.OcrEngine]::TryCreateFromLanguage([Windows.Globalization.Language]::new($lang))
-    }}
-    $eng = $engines[$lang]
-    if ($null -eq $eng) {{ continue }}
-    $res = Await ($eng.RecognizeAsync($bmp)) ([Windows.Media.Ocr.OcrResult])
-    foreach ($line in $res.Lines) {{
-      $minX = 1e9; $minY = 1e9; $maxX = 0.0; $maxY = 0.0
-      foreach ($w in $line.Words) {{
-        $r = $w.BoundingRect
-        if ($r.X -lt $minX) {{ $minX = $r.X }}
-        if ($r.Y -lt $minY) {{ $minY = $r.Y }}
-        if (($r.X + $r.Width) -gt $maxX) {{ $maxX = $r.X + $r.Width }}
-        if (($r.Y + $r.Height) -gt $maxY) {{ $maxY = $r.Y + $r.Height }}
-      }}
-      $txt = ($line.Text -replace "[\r\n\t]+", " ").Trim()
-      if ($txt.Length -gt 0) {{
-        [Console]::WriteLine(($minX/$pw).ToString('F4',$inv) + "`t" + ($minY/$ph).ToString('F4',$inv) + "`t" + ($maxX/$pw).ToString('F4',$inv) + "`t" + ($maxY/$ph).ToString('F4',$inv) + "`t" + $txt)
-      }}
-    }}
-  }}
-  $stream.Dispose()
-}}
-"#
-    );
-
-    let out = std::process::Command::new("powershell")
-        .args(["-NoProfile", "-NonInteractive", "-Command", &script])
-        .creation_flags(CREATE_NO_WINDOW)
-        .output()
-        .map_err(|e| format!("powershell ocr spawn: {e}"))?;
-
-    if !out.status.success() {
-        let err = String::from_utf8_lossy(&out.stderr);
-        return Err(format!("ocr failed: {}", err.trim()));
-    }
-
-    let stdout = String::from_utf8_lossy(&out.stdout);
-    let mut boxes = Vec::new();
-    for line in stdout.lines() {
-        let mut parts = line.splitn(5, '\t');
-        let (Some(x0), Some(y0), Some(x1), Some(y1), Some(txt)) =
-            (parts.next(), parts.next(), parts.next(), parts.next(), parts.next())
-        else {
-            continue;
-        };
-        let (Ok(min_x), Ok(min_y), Ok(max_x), Ok(max_y)) = (
-            x0.trim().parse::<f32>(),
-            y0.trim().parse::<f32>(),
-            x1.trim().parse::<f32>(),
-            y1.trim().parse::<f32>(),
-        ) else {
-            continue;
-        };
-        let text = txt.trim().to_owned();
-        if !text.is_empty() && max_x > min_x && max_y > min_y {
-            boxes.push(OcrTextBox {
-                text,
-                min_x,
-                min_y,
-                max_x,
-                max_y,
-                center: [0.5 * (min_x + max_x), 0.5 * (min_y + max_y)],
-            });
-        }
-    }
-    Ok(boxes)
 }
 
 #[cfg(test)]
@@ -1035,6 +949,7 @@ mod tests {
             max_x: cx + 0.03,
             max_y: cy + 0.015,
             center: [cx, cy],
+            score: 1.0,
         };
         let boxes = vec![
             mk("ЗВЁЗДНАЯ КАРТА", 0.21, 0.32),
@@ -1069,16 +984,149 @@ mod tests {
         assert!(custom_aliases.unwrap().iter().any(|s| s == "ЗЕМЛЯ"));
     }
 
-    #[test]
-    fn build_high_contrast_ocr_image_upscales_2x_and_isolates_bright_white_glyphs() {
-        let mut img = image::RgbImage::from_pixel(16, 8, image::Rgb([70, 95, 110]));
-        for x in 4..12 {
-            img.put_pixel(x, 4, image::Rgb([235, 240, 245]));
+    fn test_ocr_box(text: &str, cx: f32, cy: f32) -> OcrTextBox {
+        OcrTextBox {
+            text: text.to_owned(),
+            min_x: cx - 0.03,
+            min_y: cy - 0.015,
+            max_x: cx + 0.03,
+            max_y: cy + 0.015,
+            center: [cx, cy],
+            score: 1.0,
         }
-        let hc = build_high_contrast_ocr_image(&img);
-        assert_eq!(hc.dimensions(), (32, 16));
-        // Background stays white (255); bright white UI glyph becomes dark (< 40).
-        assert_eq!(hc.get_pixel(0, 0)[0], 255);
-        assert!(hc.get_pixel(14, 8)[0] < 40, "bright glyph center must map to dark ink");
+    }
+
+    #[test]
+    fn ui_vision_find_label_folds_cyrillic_latin_homoglyphs() {
+        let cases = [
+            ("MAPC", "МАРС"),
+            ("CATYPH", "САТУРН"),
+            ("HEПTYH", "НЕПТУН"),
+            ("мOT", "MOT"),
+            ("ЛYA", "ЛУА"),
+            ("YPAH", "УРАН"),
+            ("МЕPКУPИЙ", "МЕРКУРИЙ"),
+            ("BЕНЕРА", "ВЕНЕРА"),
+        ];
+        for (ocr_text, alias) in cases {
+            let boxes = vec![
+                test_ocr_box("НЕИЗВЕСТНО", 0.1, 0.1),
+                test_ocr_box(ocr_text, 0.5, 0.5),
+            ];
+            let matched = find_ui_label(&boxes, &[alias]);
+            assert_eq!(
+                matched.as_ref().map(|b| b.text.as_str()),
+                Some(ocr_text),
+                "expected `{ocr_text}` to match `{alias}`"
+            );
+        }
+
+        // Homoglyph-folded exact match must outrank a 1-edit fuzzy distractor (tier 0 vs tier 2).
+        let boxes = vec![
+            test_ocr_box("МАРШ", 0.2, 0.2),
+            test_ocr_box("MAPC", 0.6, 0.6),
+        ];
+        assert_eq!(find_ui_label(&boxes, &["МАРС"]).unwrap().center, [0.6, 0.6]);
+    }
+
+    #[test]
+    fn ui_vision_find_label_folds_digit_three_only_in_alphabetic_tokens() {
+        for (ocr_text, alias) in [
+            ("BЕ3ДНА", "БЕЗДНА"),
+            ("БЕ3ДНА", "БЕЗДНА"),
+            ("МАГА3ИH", "МАГАЗИН"),
+        ] {
+            let boxes = vec![
+                test_ocr_box("ЗЕМЛЯ", 0.1, 0.1),
+                test_ocr_box(ocr_text, 0.5, 0.5),
+            ];
+            let matched = find_ui_label(&boxes, &[alias]);
+            assert_eq!(
+                matched.as_ref().map(|b| b.text.as_str()),
+                Some(ocr_text),
+                "expected `{ocr_text}` to match `{alias}`"
+            );
+        }
+
+        // `БЕ3ДНА` folds to exact `БЕЗДНА` (tier 0), beating a 1-edit distractor.
+        let boxes = vec![
+            test_ocr_box("БЕЗДН", 0.2, 0.2),
+            test_ocr_box("БЕ3ДНА", 0.7, 0.7),
+        ];
+        assert_eq!(find_ui_label(&boxes, &["БЕЗДНА"]).unwrap().center, [0.7, 0.7]);
+
+        // Pure numeric tokens `"30"` and `"3"` must not fold `'3'` into `'з'`.
+        let numeric_boxes = vec![
+            test_ocr_box("30", 0.2, 0.2),
+            test_ocr_box("3", 0.4, 0.4),
+            test_ocr_box("УРОВЕНЬ 30", 0.6, 0.6),
+        ];
+        assert_eq!(find_ui_label(&numeric_boxes, &["30"]).unwrap().center, [0.2, 0.2]);
+        assert_eq!(find_ui_label(&numeric_boxes, &["3"]).unwrap().center, [0.4, 0.4]);
+        assert_eq!(find_ui_label(&numeric_boxes, &["уровень 30"]).unwrap().center, [0.6, 0.6]);
+        assert_eq!(find_ui_label(&numeric_boxes, &["з0"]), None);
+        assert_eq!(find_ui_label(&numeric_boxes, &["зо"]), None);
+        assert_eq!(find_ui_label(&numeric_boxes, &["з"]), None);
+        assert_eq!(
+            find_ui_label(&[test_ocr_box("УРОВЕНЬ 30", 0.6, 0.6)], &["30"])
+                .unwrap()
+                .center,
+            [0.6, 0.6]
+        );
+        assert_eq!(
+            find_ui_label(&[test_ocr_box("УРОВЕНЬ 30", 0.6, 0.6)], &["з0"]),
+            None
+        );
+
+        // Unrelated labels must return `None`.
+        let unrelated = vec![
+            test_ocr_box("ЗЕМЛЯ", 0.1, 0.1),
+            test_ocr_box("30", 0.2, 0.2),
+            test_ocr_box("3", 0.3, 0.3),
+            test_ocr_box("MAPC", 0.4, 0.4),
+        ];
+        assert_eq!(find_ui_label(&unrelated, &["БЕЗДНА"]), None);
+        assert_eq!(find_ui_label(&unrelated, &["МАГАЗИН"]), None);
+    }
+
+    #[test]
+    fn ui_vision_find_label_matches_space_collapsed_multi_word_aliases() {
+        // Space-collapsed exact match (tier 0) must beat a substring match (tier 1).
+        let zoom_boxes = vec![
+            test_ocr_box("[ПКМ] УМЕНЬШИТЬ МАСШТАБ", 0.2, 0.2),
+            test_ocr_box("УМЕНЬШИТЬМАСШТАБ", 0.872, 0.933),
+        ];
+        assert_eq!(
+            find_ui_label(&zoom_boxes, &["УМЕНЬШИТЬ МАСШТАБ"]).unwrap().center,
+            [0.872, 0.933]
+        );
+
+        let phobos_boxes = vec![
+            test_ocr_box("УЗЕЛ К ФОБОСУ", 0.2, 0.2),
+            test_ocr_box("КФОБОСУ", 0.61, 0.44),
+        ];
+        assert_eq!(
+            find_ui_label(&phobos_boxes, &["к фобосу"]).unwrap().center,
+            [0.61, 0.44]
+        );
+
+        // Merged multi-word token embedded inside a longer label matches at tier 1 (substring).
+        let embedded = vec![
+            test_ocr_box("[ПКМ] УМЕНЬШИТЬМАСШТАБ", 0.85, 0.92),
+            test_ocr_box("УЗЕЛ КФОБОСУ", 0.42, 0.31),
+        ];
+        assert_eq!(
+            find_ui_label(&embedded, &["уменьшить масштаб"]).unwrap().center,
+            [0.85, 0.92]
+        );
+        assert_eq!(
+            find_ui_label(&embedded, &["к фобосу"]).unwrap().center,
+            [0.42, 0.31]
+        );
+
+        // Single-word aliases must not match across word boundaries via space collapsing.
+        let boundary = vec![test_ocr_box("STAR ESCAPE", 0.5, 0.5)];
+        assert_eq!(find_ui_label(&boundary, &["ares"]), None);
+        assert_eq!(find_ui_label(&embedded, &["к юпитеру"]), None);
     }
 }

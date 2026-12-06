@@ -377,6 +377,7 @@ mod tests {
             min_y: (cy - 0.015).clamp(0.0, 1.0),
             max_x: (cx + 0.04).clamp(0.0, 1.0),
             max_y: (cy + 0.015).clamp(0.0, 1.0),
+            score: 1.0,
         }
     }
 
