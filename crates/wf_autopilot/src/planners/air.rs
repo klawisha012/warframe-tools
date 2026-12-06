@@ -4,6 +4,7 @@ use wf_spatial::d3;
 
 use crate::abilities::find_wormhole_target;
 use crate::physics::{norm2, TasPhysics};
+use crate::planners::safety::ROLL_FORWARD_CLEAR_M;
 use crate::planners::PlanContext;
 use crate::state::{MovementProfile, TasAction};
 
@@ -73,67 +74,75 @@ pub fn generate(ctx: &PlanContext<'_>, out: &mut Vec<TasAction>) {
     let roll_apex_ok = !(climbing_ledge && !over_chasm)
         || st.vel[1] <= 1.5
         || st.pos[1] >= ctx.lg[1] + 0.2;
-    // High-speed AirRoll stacks on BulletJump to 27-38 m/s (~20 m flight): verify >= 10.5 m clear
-    // AND non-regressing cost along either the local corridor slope OR the 12.5 m capsule-verified
-    // LOS chord (`far_desc`), so grid kinks near doorways never starve AirRoll chaining.
+    // Mandatory forward clearance (`>= 5.5 m` at all speeds, `>= 10.5 m` + non-regressing cost at
+    // high speed `>= 14 m/s`) and carry horizon gating (`!ballistic_roll_blocked`) per ADR-0025.
     let far_desc_air = (ctx.is_root && !climbing_ledge)
         .then(|| ctx.air_field.descent_dir_los_range(st.pos, ctx.world.geom, 12.5));
-    let roll_forward_ok = over_chasm
-        || climbing_ledge
-        || (!ctx.is_root && ctx.safety.local_clr >= 0.70)
-        || (vel_xz_spd < 14.0 && ctx.safety.local_clr >= 0.70)
-        || ({
-            let check_lane = |dxz: [f32; 2], slope: f32| -> bool {
-                let clear = TasPhysics::bj_clear_dist(
-                    st.pos,
-                    [dxz[0], slope, dxz[1]],
-                    14.0,
-                    ctx.r_eff,
-                    ctx.world,
-                );
-                if clear < 10.5 {
-                    return false;
-                }
-                let p_mid = [
-                    st.pos[0] + dxz[0] * 6.0,
-                    st.pos[1] + slope * 6.0,
-                    st.pos[2] + dxz[1] * 6.0,
-                ];
-                let p_far = [
-                    st.pos[0] + dxz[0] * 12.0,
-                    st.pos[1] + slope * 12.0,
-                    st.pos[2] + dxz[1] * 12.0,
-                ];
-                let dist_lg = d3(st.pos, ctx.lg);
-                let straight_ok = (dist_lg >= 11.0
-                    && ctx.air_field.cost_to_go(p_far) <= ctx.air_field.cost_to_go(p_mid) + 0.22)
-                    || (dist_lg >= 9.0 && clear >= 12.5);
-                straight_ok
-            };
-            let local_ok = check_lane(ctx.dir_xz, ctx.desc[1].clamp(-0.22, 0.25));
-            let far_ok = far_desc_air.is_some_and(|fd| {
-                check_lane(norm2([fd[0], fd[2]]), fd[1].clamp(-0.22, 0.25))
-            });
-            local_ok || far_ok
-        });
+    let check_air_roll_lane = |dxz: [f32; 2], slope: f32| -> bool {
+        if over_chasm || climbing_ledge {
+            return true;
+        }
+        if ctx.safety.ballistic_roll_blocked {
+            return false;
+        }
+        let high_speed = ctx.is_root && vel_xz_spd >= 14.0;
+        let min_clear = if high_speed { 10.5 } else { ROLL_FORWARD_CLEAR_M };
+        let max_d = if high_speed { 14.0 } else { ROLL_FORWARD_CLEAR_M + 0.5 };
+        let clear = TasPhysics::bj_clear_dist(
+            st.pos,
+            [dxz[0], slope, dxz[1]],
+            max_d,
+            ctx.r_eff,
+            ctx.world,
+        );
+        if clear < min_clear {
+            return false;
+        }
+        if !high_speed {
+            return true;
+        }
+        let p_mid = [
+            st.pos[0] + dxz[0] * 6.0,
+            st.pos[1] + slope * 6.0,
+            st.pos[2] + dxz[1] * 6.0,
+        ];
+        let p_far = [
+            st.pos[0] + dxz[0] * 12.0,
+            st.pos[1] + slope * 12.0,
+            st.pos[2] + dxz[1] * 12.0,
+        ];
+        let dist_lg = d3(st.pos, ctx.lg);
+        (dist_lg >= 11.0
+            && ctx.air_field.cost_to_go(p_far) <= ctx.air_field.cost_to_go(p_mid) + 0.22)
+            || (dist_lg >= 9.0 && clear >= 12.5)
+    };
+    let local_roll_ok = check_air_roll_lane(ctx.dir_xz, ctx.desc[1].clamp(-0.22, 0.25));
+    let far_roll_ok = far_desc_air.is_some_and(|fd| {
+        check_air_roll_lane(norm2([fd[0], fd[2]]), fd[1].clamp(-0.22, 0.25))
+    });
     if st.air_roll_ok
         && !ctx.safety.near_combat
         && !ctx.skip_roll_for_op
         && wall_safe_roll
         && roll_apex_ok
-        && roll_forward_ok
+        && (local_roll_ok || far_roll_ok)
         && (vel_xz_spd < 10.0 || vel_align >= 0.35 || over_chasm || climbing_ledge)
     {
-        out.push(TasAction::AirRoll { yaw: ctx.yaw });
-        if let Some(far_desc) = far_desc_air {
-            let far_xz = norm2([far_desc[0], far_desc[2]]);
-            if (ctx.dir_xz[0] * far_xz[0] + ctx.dir_xz[1] * far_xz[1]) < 0.997 {
-                out.push(TasAction::AirRoll { yaw: far_xz[0].atan2(far_xz[1]) });
+        if local_roll_ok {
+            out.push(TasAction::AirRoll { yaw: ctx.yaw });
+        }
+        if far_roll_ok {
+            if let Some(far_desc) = far_desc_air {
+                let far_xz = norm2([far_desc[0], far_desc[2]]);
+                if (ctx.dir_xz[0] * far_xz[0] + ctx.dir_xz[1] * far_xz[1]) < 0.997 {
+                    out.push(TasAction::AirRoll { yaw: far_xz[0].atan2(far_xz[1]) });
+                }
             }
         }
         // Restrict floaty GlideRoll (0.21x gravity) to chasm crossings, ledge climbs, or slow
         // post-climb lip vaults (`vel_xz < 10 m/s`) so high-speed flat BJ rockets stay crisp.
-        if (over_chasm || climbing_ledge || vel_xz_spd < 10.0)
+        if local_roll_ok
+            && (over_chasm || climbing_ledge || vel_xz_spd < 10.0)
             && vel_xz_spd >= 3.0
             && (vel_xz_spd < 8.0 || vel_align >= 0.45 || over_chasm)
         {

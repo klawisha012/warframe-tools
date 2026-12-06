@@ -10,6 +10,7 @@ use wf_spatial::d3;
 
 use crate::abilities::find_wormhole_target;
 use crate::physics::{norm2, TasPhysics};
+use crate::planners::safety::ROLL_FORWARD_CLEAR_M;
 use crate::planners::PlanContext;
 use crate::state::{MoveMode, MovementProfile, TasAction};
 
@@ -148,14 +149,12 @@ pub fn generate(ctx: &PlanContext<'_>, out: &mut Vec<TasAction>) {
     // Allow immediate BulletJump chaining on touchdown (including sharp 90-180 deg direction
     // changes: real Warframe BulletJump completely overwrites horizontal momentum!).
     let confirmed_ground = !ctx.is_root || st.grounded;
-    // Suppress flat ballistic BulletJump ONLY when flying 11 m straight along the corridor slope
-    // genuinely overshoots a sharp corner (`+0.22 s` cost regression); gentle hallway bends stay
-    // BJ-steerable mid-air via AirRoll/DoubleJump.
+    // Suppress flat ballistic BulletJump when flying 11 m straight along the corridor slope
+    // genuinely overshoots a sharp corner or short goal (`+0.22 s` cost regression).
     let bj_slope = ctx.desc[1].clamp(-0.18, 0.24);
     let ballistic_overshoot = !need_high_arc
         && !low_railing
         && !near_dynamic
-        && d3(st.pos, ctx.lg) >= 12.0
         && {
             let p_mid = [
                 st.pos[0] + ctx.dir_xz[0] * 6.0,
@@ -177,47 +176,45 @@ pub fn generate(ctx: &PlanContext<'_>, out: &mut Vec<TasAction>) {
         && (ctx.lg[1] - st.pos[1]).abs() > 2.5
         && (ctx.dir_xz[0] * ctx.goal_dir_xz[0] + ctx.dir_xz[1] * ctx.goal_dir_xz[1]) < -0.50;
     let door_ahead_bj = !need_high_arc && ctx.safety.door_leaf_ahead;
-    // Enforce `bj_forward_clear` across ALL MPC depths along the actual corridor slope OR the
-    // 12.5 m capsule-verified LOS chord (`far_desc`), so a single grid-hugging ray grazing a
-    // doorway jamb never kills all 6 BulletJump candidates (including clear `far_yaw` & ±14 deg fan).
     let far_desc_opt = (ctx.is_root && !need_high_arc)
         .then(|| ctx.air_field.descent_dir_los_range(st.pos, ctx.world.geom, 12.5));
-    let bj_forward_clear = if need_high_arc || low_railing || near_dynamic {
-        true
-    } else {
-        let sweep_y = if bj_slope.abs() > 0.06 { bj_slope } else { 0.08 };
-        let fwd3 = [ctx.dir_xz[0], sweep_y, ctx.dir_xz[1]];
+    let bj_dir_clear = |dxz: [f32; 2], slope: f32| -> bool {
+        if need_high_arc || low_railing || near_dynamic {
+            return true;
+        }
+        let sy = if slope.abs() > 0.06 { slope } else { 0.08 };
         let max_d = (ctx.cfg.bj_min_clear + 1.5).max(8.0);
-        let dir_clear = TasPhysics::bj_clear_dist(st.pos, fwd3, max_d, ctx.r_eff, ctx.world)
-            >= ctx.cfg.bj_min_clear;
-        dir_clear
-            || far_desc_opt.is_some_and(|fd| {
-                let fxz = norm2([fd[0], fd[2]]);
-                let f_slope = fd[1].clamp(-0.18, 0.24);
-                let fy = if f_slope.abs() > 0.06 { f_slope } else { 0.08 };
-                TasPhysics::bj_clear_dist(st.pos, [fxz[0], fy, fxz[1]], max_d, ctx.r_eff, ctx.world)
-                    >= ctx.cfg.bj_min_clear
-            })
-            || (ctx.is_root
-                && ctx.safety.local_clr >= 0.42
-                && [-0.24f32, 0.24].iter().any(|&dy| {
-                    let y2 = ctx.yaw + dy;
-                    TasPhysics::bj_clear_dist(
-                        st.pos,
-                        [y2.sin(), sweep_y, y2.cos()],
-                        max_d,
-                        ctx.r_eff,
-                        ctx.world,
-                    ) >= ctx.cfg.bj_min_clear
-                }))
+        TasPhysics::bj_clear_dist(st.pos, [dxz[0], sy, dxz[1]], max_d, ctx.r_eff, ctx.world)
+            >= ctx.cfg.bj_min_clear
     };
+    let dir_clear = bj_dir_clear(ctx.dir_xz, bj_slope);
+    let far_clear = far_desc_opt.is_some_and(|fd| {
+        bj_dir_clear(norm2([fd[0], fd[2]]), fd[1].clamp(-0.18, 0.24))
+    });
+    let fan_pos_clear = ctx.is_root
+        && !need_high_arc
+        && ctx.safety.local_clr >= 0.42
+        && {
+            let y2 = ctx.yaw + 0.24;
+            bj_dir_clear([y2.sin(), y2.cos()], bj_slope)
+        };
+    let fan_neg_clear = ctx.is_root
+        && !need_high_arc
+        && ctx.safety.local_clr >= 0.42
+        && {
+            let y2 = ctx.yaw - 0.24;
+            bj_dir_clear([y2.sin(), y2.cos()], bj_slope)
+        };
+    let bj_forward_clear = dir_clear || far_clear || fan_pos_clear || fan_neg_clear;
     let interact_bj_suppress = !need_high_arc && ctx.safety.near_interact_precision;
     let combat_bj_suppress = ctx.safety.near_combat && !need_high_arc;
     let lintel_ahead_bj = !need_high_arc && !low_railing && !near_dynamic && ctx.safety.lintel_ahead;
+    let carry_blocked_bj = !need_high_arc && !low_railing && !near_dynamic && ctx.safety.ballistic_bj_blocked;
     let allow_bj = confirmed_ground
         && (!ctx.is_root || st.action_lock_s <= 0.14)
         && !door_ahead_bj
         && !lintel_ahead_bj
+        && !carry_blocked_bj
         && !under_balcony_backout
         && !ballistic_overshoot
         && !interact_bj_suppress
@@ -260,7 +257,7 @@ pub fn generate(ctx: &PlanContext<'_>, out: &mut Vec<TasAction>) {
                 yaw: ctx.yaw,
                 pitch: (opt_pitch + 0.15).min(max_climb_pitch),
             });
-        } else {
+        } else if dir_clear {
             // Keep flat/ramp corridor BulletJumps low (`0.0..0.14 rad`) so flat rooms stay below
             // 2.4 m doorway lintels while gentle uphill ramps/stairs ride cleanly over steps.
             let base_p = ctx.pitch.clamp(0.0, 0.14);
@@ -274,24 +271,31 @@ pub fn generate(ctx: &PlanContext<'_>, out: &mut Vec<TasAction>) {
             });
         }
         if ctx.is_root {
-            out.push(TasAction::BulletJump { yaw: ctx.yaw, pitch: 0.0 });
-            if let Some(far_desc) = far_desc_opt {
-                // Aim down long straight rooms/doorways using a 12.5 m capsule-verified LOS chord
-                // instead of hugging 6 m A* grid kinks.
-                let far_xz = norm2([far_desc[0], far_desc[2]]);
-                if (ctx.dir_xz[0] * far_xz[0] + ctx.dir_xz[1] * far_xz[1]) < 0.997 {
-                    let far_yaw = far_xz[0].atan2(far_xz[1]);
-                    out.push(TasAction::BulletJump { yaw: far_yaw, pitch: 0.0 });
+            if dir_clear {
+                out.push(TasAction::BulletJump { yaw: ctx.yaw, pitch: 0.0 });
+            }
+            if far_clear {
+                if let Some(far_desc) = far_desc_opt {
+                    // Aim down long straight rooms/doorways using a 12.5 m capsule-verified LOS chord
+                    // instead of hugging 6 m A* grid kinks.
+                    let far_xz = norm2([far_desc[0], far_desc[2]]);
+                    if (ctx.dir_xz[0] * far_xz[0] + ctx.dir_xz[1] * far_xz[1]) < 0.997 {
+                        let far_yaw = far_xz[0].atan2(far_xz[1]);
+                        out.push(TasAction::BulletJump { yaw: far_yaw, pitch: 0.0 });
+                    }
                 }
             }
-            if !need_high_arc && ctx.safety.local_clr >= 0.42 {
-                // Slight ±14 deg flat BJ fan steers cleanly around mid-corridor pillars & door jambs.
+            if fan_pos_clear {
                 out.push(TasAction::BulletJump { yaw: ctx.yaw + 0.24, pitch: 0.0 });
+            }
+            if fan_neg_clear {
                 out.push(TasAction::BulletJump { yaw: ctx.yaw - 0.24, pitch: 0.0 });
             }
             if !need_high_arc && (ctx.lg[1] - st.pos[1]).abs() <= 2.2 {
                 let goal_yaw = ctx.goal_dir_xz[0].atan2(ctx.goal_dir_xz[1]);
-                if (ctx.dir_xz[0] * ctx.goal_dir_xz[0] + ctx.dir_xz[1] * ctx.goal_dir_xz[1]) < 0.985 {
+                if (ctx.dir_xz[0] * ctx.goal_dir_xz[0] + ctx.dir_xz[1] * ctx.goal_dir_xz[1]) < 0.985
+                    && bj_dir_clear(ctx.goal_dir_xz, bj_slope)
+                {
                     out.push(TasAction::BulletJump { yaw: goal_yaw, pitch: 0.02 });
                 }
             }
@@ -322,16 +326,27 @@ pub fn generate(ctx: &PlanContext<'_>, out: &mut Vec<TasAction>) {
     }
 
     let near_interact_brake = ctx.safety.near_interact_precision;
+    let ground_roll_clear = |dxz: [f32; 2]| -> bool {
+        let sy = if bj_slope.abs() > 0.06 { bj_slope } else { 0.05 };
+        TasPhysics::bj_clear_dist(
+            st.pos,
+            [dxz[0], sy, dxz[1]],
+            ROLL_FORWARD_CLEAR_M + 0.5,
+            ctx.r_eff,
+            ctx.world,
+        ) >= ROLL_FORWARD_CLEAR_M
+    };
     if ctx.is_root {
-        // Gate GroundRoll on `local_clr >= 0.48` so short rooms & sharp corners roll at 14-22 m/s
-        // without rolling directly into a 0.38 m doorframe jamb and pinning against the wall.
+        // Gate GroundRoll on `local_clr >= 0.48`, carry horizon, and mandatory `5.5 m` forward clearance.
         let allow_combat_close_roll = ctx.safety.near_combat
             && ctx.cfg.combat_stop.is_some_and(|c| d3(st.pos, c) > 11.0);
         if (!ctx.skip_roll_for_op || (!allow_bj && !ctx.can_enter_op_now))
             && !(ctx.can_enter_op_now && allow_bj)
             && !near_interact_brake
+            && !ctx.safety.ballistic_roll_blocked
             && (!ctx.safety.near_combat || allow_combat_close_roll)
             && ctx.safety.local_clr >= 0.48
+            && ground_roll_clear(ctx.dir_xz)
         {
             out.push(TasAction::GroundRoll { dir: ctx.dir_xz });
         }
@@ -360,16 +375,29 @@ pub fn generate(ctx: &PlanContext<'_>, out: &mut Vec<TasAction>) {
             }
         }
     } else {
-        if !ctx.skip_roll_for_op && !near_interact_brake && ctx.safety.local_clr >= 0.48 {
+        if !ctx.skip_roll_for_op
+            && !near_interact_brake
+            && !ctx.safety.ballistic_roll_blocked
+            && ctx.safety.local_clr >= 0.48
+            && ground_roll_clear(ctx.dir_xz)
+        {
             out.push(TasAction::GroundRoll { dir: ctx.dir_xz });
         }
         if st.mode == MoveMode::SpeedSprint {
             out.push(TasAction::Slide { dir: ctx.goal_dir_xz });
-            if !near_interact_brake && ctx.safety.local_clr >= 0.48 {
+            if !near_interact_brake
+                && !ctx.safety.ballistic_roll_blocked
+                && ctx.safety.local_clr >= 0.48
+                && ground_roll_clear(ctx.goal_dir_xz)
+            {
                 out.push(TasAction::GroundRoll { dir: ctx.goal_dir_xz });
             }
             out.push(TasAction::Sprint { dir: ctx.goal_dir_xz });
-            if !ctx.safety.lintel_ahead && !ctx.safety.door_leaf_ahead && !near_interact_brake {
+            if !ctx.safety.lintel_ahead
+                && !ctx.safety.door_leaf_ahead
+                && !ctx.safety.ballistic_bj_blocked
+                && !near_interact_brake
+            {
                 let goal_yaw = ctx.goal_dir_xz[0].atan2(ctx.goal_dir_xz[1]);
                 out.push(TasAction::BulletJump { yaw: goal_yaw, pitch: 0.24 });
             }
