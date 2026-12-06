@@ -228,7 +228,13 @@ pub struct FinishContext {
 pub fn is_anomaly_run(stop_reason: &str, phases: &[&str]) -> bool {
     let bad_stop = matches!(
         stop_reason,
-        "timeout" | "stuck_timeout" | "mission_failed" | "detached" | "snapshot_lost" | "crashed/incomplete"
+        "timeout"
+            | "stuck_timeout"
+            | "planner_panic"
+            | "mission_failed"
+            | "detached"
+            | "snapshot_lost"
+            | "crashed/incomplete"
     );
     let saw_capture = phases.iter().any(|p| p.contains("Захват"));
     let switched_exterm = saw_capture && phases.iter().any(|p| p.contains("Зачистка"));

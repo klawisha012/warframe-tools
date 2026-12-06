@@ -1316,10 +1316,12 @@ fn vertex_clearance_with_dynamics(
         }
     }
     for obs in dynamics {
-        if !matches!(
-            obs.kind,
-            DynamicObstacleKind::PopUpBarrier | DynamicObstacleKind::TallPillar
-        ) {
+        if !obs.has_valid_bounds()
+            || !matches!(
+                obs.kind,
+                DynamicObstacleKind::PopUpBarrier | DynamicObstacleKind::TallPillar
+            )
+        {
             continue;
         }
         if obs.hi[1] < p[1] + 0.15 || obs.lo[1] > p[1] + 1.80 {

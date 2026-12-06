@@ -1174,12 +1174,14 @@ fn sweep_escape_segment(
     world: &TasWorldRef<'_>,
 ) -> Option<[f32; 3]> {
     for obs in world.dynamics {
-        if !matches!(
-            obs.kind,
-            DynamicObstacleKind::PopUpBarrier
-                | DynamicObstacleKind::TallPillar
-                | DynamicObstacleKind::DoorLeaf
-        ) {
+        if !obs.has_valid_bounds()
+            || !matches!(
+                obs.kind,
+                DynamicObstacleKind::PopUpBarrier
+                    | DynamicObstacleKind::TallPillar
+                    | DynamicObstacleKind::DoorLeaf
+            )
+        {
             continue;
         }
         let lo = [obs.lo[0] - r_sweep, obs.lo[1] - cap_h, obs.lo[2] - r_sweep];
@@ -1294,12 +1296,14 @@ fn measure_horizontal_wall_clearance(
     }
 
     for obs in world.dynamics {
-        if !matches!(
-            obs.kind,
-            DynamicObstacleKind::PopUpBarrier
-                | DynamicObstacleKind::TallPillar
-                | DynamicObstacleKind::DoorLeaf
-        ) {
+        if !obs.has_valid_bounds()
+            || !matches!(
+                obs.kind,
+                DynamicObstacleKind::PopUpBarrier
+                    | DynamicObstacleKind::TallPillar
+                    | DynamicObstacleKind::DoorLeaf
+            )
+        {
             continue;
         }
         if origin[1] < obs.lo[1] || origin[1] > obs.hi[1] {
@@ -1857,6 +1861,44 @@ mod tests {
             wall_dist >= 0.60,
             "escape from 0.48 m wall contact must move away to >= 0.60 m clearance, landed at {:?} (wall_dist={wall_dist:.2}m)",
             sol.landing_pos
+        );
+    }
+
+    #[test]
+    fn malformed_dynamic_obstacle_bounds_do_not_panic_escape_solver() {
+        let mut b = wf_spatial::landscape::LandscapeGeometryBuilder::new();
+        b.add_static_box([-10.0, -0.5, -10.0], [10.0, 0.0, 10.0]);
+        let geom = b.build();
+        let bad_dyn = [
+            wf_spatial::physx::DynamicObstacle {
+                lo: [2.0, 0.0, 0.0],
+                hi: [1.0, 3.0, 1.0],
+                kind: DynamicObstacleKind::TallPillar,
+                pose: None,
+                shape: None,
+            },
+            wf_spatial::physx::DynamicObstacle {
+                lo: [0.0, 0.0, f32::NAN],
+                hi: [1.0, 3.0, 1.0],
+                kind: DynamicObstacleKind::DoorLeaf,
+                pose: None,
+                shape: None,
+            },
+        ];
+        let world = TasWorldRef {
+            geom: Some(&geom),
+            dynamics: &bad_dyn,
+            pits: &[],
+        };
+        let st = AgentState::new_grounded([0.0, 0.0, 0.0]);
+        let mut solver = EscapeSolver::new();
+        let _ = solver.solve(
+            &st,
+            [0.0, 0.0, 1.0],
+            [0.0, 0.0, 8.0],
+            MovementProfile::UniversalParkour,
+            &TasPhysics::default(),
+            &world,
         );
     }
 }

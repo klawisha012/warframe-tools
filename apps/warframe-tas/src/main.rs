@@ -120,7 +120,59 @@ fn cli_arg_value(flag: &str) -> Option<String> {
     std::env::args().skip_while(|a| a != flag).nth(1)
 }
 
+fn install_panic_hook() {
+    thread_local! {
+        static IN_PANIC_HOOK: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    }
+    let default_hook = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        let reentrant = IN_PANIC_HOOK.with(|flag| {
+            let was = flag.get();
+            flag.set(true);
+            was
+        });
+        if !reentrant {
+            let thread = std::thread::current();
+            let name = thread.name().unwrap_or("<unnamed>");
+            let loc = info
+                .location()
+                .map(|l| format!("{}:{}:{}", l.file(), l.line(), l.column()))
+                .unwrap_or_else(|| "<unknown>".to_owned());
+            let payload = info
+                .payload()
+                .downcast_ref::<&str>()
+                .copied()
+                .or_else(|| info.payload().downcast_ref::<String>().map(String::as_str))
+                .unwrap_or("<non-string panic>");
+            let bt = std::backtrace::Backtrace::force_capture();
+            let entry = format!(
+                "[{}] thread={name} panic at {loc}: {payload}\n{bt}\n",
+                replay::now_unix_ms()
+            );
+            if let Some(dir) = replay::replays_root().parent() {
+                let _ = std::fs::create_dir_all(dir);
+                if let Ok(mut f) = std::fs::OpenOptions::new()
+                    .create(true)
+                    .append(true)
+                    .open(dir.join("panic.log"))
+                {
+                    use std::io::Write;
+                    let _ = f.write_all(entry.as_bytes());
+                }
+            }
+            // Write stderr fallibly: headless Windows daemons may have no attached stderr handle.
+            let _ = std::io::Write::write_all(
+                &mut std::io::stderr(),
+                format!("[warframe-tas] {entry}").as_bytes(),
+            );
+            IN_PANIC_HOOK.with(|flag| flag.set(false));
+        }
+        default_hook(info);
+    }));
+}
+
 fn main() {
+    install_panic_hook();
     unsafe {
         SetProcessDpiAwarenessContext(-4);
         timeBeginPeriod(1);

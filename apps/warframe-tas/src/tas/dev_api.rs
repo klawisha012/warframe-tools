@@ -643,6 +643,9 @@ fn execute_run(shared: &RwLock<Shared>, req: &RunRequest) -> RunResponse {
         if !focused && start.elapsed() > Duration::from_millis(1200) {
             break "focus_lost".to_owned();
         }
+        if engine::planner_panicked() {
+            break "planner_panic".to_owned();
+        }
         if !engine::is_active() {
             break "stopped_manually".to_owned();
         }

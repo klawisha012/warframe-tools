@@ -346,9 +346,52 @@ pub fn current_or_last_replay_id() -> Option<String> {
 /// Ring buffer of recent `TraceSample`s for `wf-dev trace summary` and `POST /run`.
 pub static TRACE_SAMPLES: Mutex<Vec<TraceSample>> = Mutex::new(Vec::new());
 pub static TRACE_RECORDING: AtomicBool = AtomicBool::new(false);
+static PLANNER_PANICKED: AtomicBool = AtomicBool::new(false);
 const MAX_TRACE_SAMPLES: usize = 36_000;
 /// Minimum plan clearance (m) below which telemetry flags `close_block`.
 const CLOSE_BLOCK_CLEARANCE_M: f32 = 0.45;
+
+pub fn planner_panicked() -> bool {
+    PLANNER_PANICKED.load(Ordering::Acquire)
+}
+
+/// Ensures an unexpected unwind in `tas-planner` never leaves stale `active_replay_id`,
+/// held keys, or a 60 s silent `stuck_timeout` in `dev_api::execute_run`.
+struct PlannerPanicGuard {
+    replay_tx: wf_replay::async_writer::ReplaySender,
+}
+
+impl Drop for PlannerPanicGuard {
+    fn drop(&mut self) {
+        if !std::thread::panicking() {
+            return;
+        }
+        PLANNER_PANICKED.store(true, Ordering::Release);
+        release_all();
+        let active_id = TELEMETRY
+            .write()
+            .ok()
+            .and_then(|mut t| {
+                let id = t.active_replay_id.take();
+                if let Some(ref rid) = id {
+                    t.last_replay_id = Some(rid.clone());
+                }
+                t.status = "ошибка: planner_panic".to_owned();
+                id
+            });
+        if active_id.is_some() {
+            let mission = RUN_MISSION.lock().ok().and_then(|g| g.clone());
+            let _ = self.replay_tx.try_send(ReplayEvent::FinishRun {
+                stop_reason: "planner_panic".to_owned(),
+                ctx: replay::FinishContext {
+                    mission,
+                    anomaly: Some(true),
+                    ..Default::default()
+                },
+            });
+        }
+    }
+}
 
 /// Latest planner directive consumed lock-free by the 250 Hz `TasInputArbiter` thread.
 #[derive(Clone, Debug, Default)]
@@ -1018,7 +1061,9 @@ pub fn start(shared: Arc<RwLock<Shared>>) -> EngineHandles {
 }
 
 fn start_arbiter_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<()> {
-    std::thread::spawn(move || {
+    std::thread::Builder::new()
+        .name("tas-arbiter".to_owned())
+        .spawn(move || {
         let mut arbiter = TasInputArbiter::new();
         let mut last_matrix_bits: Option<[u32; 16]> = None;
         let mut matrix_seq: u64 = 0;
@@ -1227,10 +1272,14 @@ fn start_arbiter_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
             }
         }
     })
+    .expect("spawn tas-arbiter")
 }
 
 fn start_planner_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<()> {
-    std::thread::spawn(move || {
+    PLANNER_PANICKED.store(false, Ordering::Release);
+    std::thread::Builder::new()
+        .name("tas-planner".to_owned())
+        .spawn(move || {
         let mut planner = TasPlanner::new(MovementProfile::UniversalParkour, TasPhysics::default());
         // Require 1.2 s (24 ticks @ 20 Hz) to accept a 180 deg HUD waypoint back-flip during live
         // runs so Orokin two-door rooms never ping-pong the bot back and forth across the midline.
@@ -1256,6 +1305,9 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
         // Dedicated non-blocking SPSC/MPSC `AsyncReplayWriter` (#60): 0 filesystem I/O in control loop!
         let async_replay = AsyncReplayWriter::new(replay::replays_root());
         let replay_tx = async_replay.sender();
+        let _panic_guard = PlannerPanicGuard {
+            replay_tx: replay_tx.clone(),
+        };
         let mut active_run_id: Option<(String, String)> = None;
 
         // Background worker for `SceneDump` (`export_snap`): guarantees 0 mesh clones and 0 `std::fs`
@@ -1970,7 +2022,8 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
                     // Advance `op_no_burst_s` only when settled (`op_elapsed_s >= 0.22`), NOT
                     // actively holding Space to charge the next orb, and not waiting on a DoorLeaf.
                     let near_door_leaf = dynamics.iter().any(|d| {
-                        d.kind == wf_spatial::physx::DynamicObstacleKind::DoorLeaf
+                        d.has_valid_bounds()
+                            && d.kind == wf_spatial::physx::DynamicObstacleKind::DoorLeaf
                             && (d.hi[1] - d.lo[1]) >= 1.2
                             && {
                                 let cx = player[0].clamp(d.lo[0], d.hi[0]);
@@ -3073,12 +3126,69 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
             }
         }
     })
+    .expect("spawn tas-planner")
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::replay::{ReplayStore, ReplayWriter};
+
+    #[test]
+    fn planner_panic_guard_finalizes_replay_and_flags_panic() {
+        struct RestoreGlobals {
+            prev_active: Option<String>,
+            prev_last: Option<String>,
+            prev_status: String,
+        }
+        impl Drop for RestoreGlobals {
+            fn drop(&mut self) {
+                PLANNER_PANICKED.store(false, Ordering::Release);
+                if let Ok(mut t) = TELEMETRY.write() {
+                    t.active_replay_id = self.prev_active.clone();
+                    t.last_replay_id = self.prev_last.clone();
+                    t.status = self.prev_status.clone();
+                }
+            }
+        }
+        let _restore = {
+            let t = TELEMETRY.read().unwrap();
+            RestoreGlobals {
+                prev_active: t.active_replay_id.clone(),
+                prev_last: t.last_replay_id.clone(),
+                prev_status: t.status.clone(),
+            }
+        };
+
+        let tmp = std::env::temp_dir().join(format!(
+            "wf_tas_panic_guard_{}_{}",
+            std::process::id(),
+            replay::now_unix_ms()
+        ));
+        let _ = std::fs::remove_dir_all(&tmp);
+        PLANNER_PANICKED.store(false, Ordering::Release);
+        let rid = "tas_panic_guard_01".to_owned();
+        let writer = AsyncReplayWriter::new(tmp.clone());
+        let tx = writer.sender();
+        assert!(tx.start_run(&rid, "TAS PanicTest", "tas"));
+        TELEMETRY.write().unwrap().active_replay_id = Some(rid.clone());
+
+        let handle = std::thread::spawn(move || {
+            let _guard = PlannerPanicGuard { replay_tx: tx };
+            panic!("synthetic planner panic");
+        });
+        assert!(handle.join().is_err());
+        let _ = writer.shutdown();
+
+        assert!(planner_panicked());
+        assert_eq!(TELEMETRY.read().unwrap().active_replay_id, None);
+        let loaded = ReplayStore::load(&tmp.join(&rid)).expect("finalized panic replay");
+        assert!(loaded.meta.finalized);
+        assert_eq!(loaded.meta.stop_reason, "planner_panic");
+        assert!(loaded.meta.anomaly);
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
 
     #[test]
     fn wfs3_replay_round_trip_from_tas_plan() {

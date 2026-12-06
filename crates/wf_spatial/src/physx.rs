@@ -74,6 +74,19 @@ pub struct DynamicObstacle {
     pub shape: Option<DynamicShape>,
 }
 
+impl DynamicObstacle {
+    /// True when all AABB coordinates are finite and `lo[k] <= hi[k]` on every axis (safe for `clamp`).
+    #[inline]
+    pub fn bounds_valid(lo: [f32; 3], hi: [f32; 3]) -> bool {
+        (0..3).all(|k| lo[k].is_finite() && hi[k].is_finite() && lo[k] <= hi[k])
+    }
+
+    #[inline]
+    pub fn has_valid_bounds(&self) -> bool {
+        Self::bounds_valid(self.lo, self.hi)
+    }
+}
+
 /// Отбирает только реальные твёрдые динамические преграды окружения, отсекая view-меши, триггеры и NPC/ragdoll капсулы.
 pub fn is_dynamic_obstacle(s: &ShapeInfo) -> bool {
     s.dynamic
@@ -1597,8 +1610,11 @@ impl Geometry {
                 let w = s.pose.apply(v);
                 for k in 0..3 { lo[k] = lo[k].min(w[k]); hi[k] = hi[k].max(w[k]); }
             }
+            if !DynamicObstacle::bounds_valid(lo, hi) {
+                continue;
+            }
             let ext = (hi[0] - lo[0]).max(hi[1] - lo[1]).max(hi[2] - lo[2]);
-            if ext < DYN_MIN_EXTENT || ext > 12.0 { continue; }
+            if !ext.is_finite() || ext < DYN_MIN_EXTENT || ext > 12.0 { continue; }
             let mid = [0.5 * (lo[0] + hi[0]), 0.5 * (lo[1] + hi[1]), 0.5 * (lo[2] + hi[2])];
             if exclude_positions.iter().any(|&ep| (ep[0] - mid[0]).hypot(ep[2] - mid[2]) < 0.85 && (ep[1] + 0.9 - mid[1]).abs() < 1.3) {
                 continue;
@@ -2032,5 +2048,20 @@ mod tests {
         let g = Geometry::from_shapes(vec![huge, nan_shape], 0);
         assert_eq!(g.shape_count(), 2);
         assert_eq!(g.big.len(), 2);
+    }
+
+    #[test]
+    fn dynamic_obstacle_bounds_rejects_inverted_and_non_finite() {
+        let mk = |lo: [f32; 3], hi: [f32; 3]| DynamicObstacle {
+            lo,
+            hi,
+            kind: DynamicObstacleKind::TallPillar,
+            pose: None,
+            shape: None,
+        };
+        assert!(mk([0.0, 0.0, 0.0], [1.0, 2.0, 1.0]).has_valid_bounds());
+        assert!(!mk([2.0, 0.0, 0.0], [1.0, 2.0, 1.0]).has_valid_bounds());
+        assert!(!mk([f32::NAN, 0.0, 0.0], [1.0, 2.0, 1.0]).has_valid_bounds());
+        assert!(!mk([0.0, f32::MAX, 0.0], [1.0, f32::MIN, 1.0]).has_valid_bounds());
     }
 }
