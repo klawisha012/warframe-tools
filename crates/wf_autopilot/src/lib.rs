@@ -228,6 +228,8 @@ pub struct TasPlanner {
     drop_detour: Option<([f32; 3], [f32; 3], f32, f32)>,
     /// Updraft / vertical airflow detection & lateral air-escape state.
     prev_vel_y: f32,
+    self_jump_grace_s: f32,
+    updraft_consec_ticks: u8,
     updraft_escape_s: f32,
     updraft_escape_dir: [f32; 2],
     session_updrafts: Vec<RespawnPit>,
@@ -411,6 +413,8 @@ impl TasPlanner {
             partial_dead_end: None,
             drop_detour: None,
             prev_vel_y: 0.0,
+            self_jump_grace_s: 0.0,
+            updraft_consec_ticks: 0,
             updraft_escape_s: 0.0,
             updraft_escape_dir: [0.0, 1.0],
             session_updrafts: Vec::new(),
@@ -438,6 +442,8 @@ impl TasPlanner {
         self.stuck_anchor = None;
         self.escape_anchor = None;
         self.prev_vel_y = 0.0;
+        self.self_jump_grace_s = 0.0;
+        self.updraft_consec_ticks = 0;
         self.updraft_escape_s = 0.0;
         self.session_updrafts.clear();
         self.stuck_s = 0.0;
@@ -458,6 +464,8 @@ impl TasPlanner {
         self.stuck_anchor = None;
         self.escape_anchor = None;
         self.prev_vel_y = 0.0;
+        self.self_jump_grace_s = 0.0;
+        self.updraft_consec_ticks = 0;
         self.updraft_escape_s = 0.0;
         self.session_updrafts.clear();
         self.stuck_s = 0.0;
@@ -732,7 +740,7 @@ impl TasPlanner {
         if self.updraft_escape_s > 0.0 {
             self.updraft_escape_s = (self.updraft_escape_s - dt).max(0.0);
         }
-        let self_jump = matches!(
+        if matches!(
             self.last_action,
             Some(
                 TasAction::BulletJump { .. }
@@ -741,12 +749,22 @@ impl TasPlanner {
                     | TasAction::VoidSling { .. }
                     | TasAction::FlightThrust3D { .. }
             )
-        );
+        ) {
+            self.self_jump_grace_s = 0.45;
+        } else if self.self_jump_grace_s > 0.0 {
+            self.self_jump_grace_s = (self.self_jump_grace_s - dt).max(0.0);
+        }
         let ay = (state.vel[1] - prev_vy) / dt.max(0.02);
+        if !state.grounded && state.vel[1] > 8.0 && state.vel[1] <= 38.0 && ay > 25.0 && self.self_jump_grace_s <= 0.0 {
+            self.updraft_consec_ticks = self.updraft_consec_ticks.saturating_add(1);
+        } else {
+            self.updraft_consec_ticks = 0;
+        }
         let in_recorded_updraft = self.session_updrafts.iter().any(|u| u.contains(state.pos));
         let updraft_surge = !state.grounded
             && state.vel[1] <= 38.0
-            && ((state.vel[1] > 10.0 && ay > 35.0 && !self_jump) || state.vel[1] > 21.5);
+            && (self.updraft_consec_ticks >= 2
+                || (state.vel[1] > 22.5 && self.self_jump_grace_s <= 0.0));
         let low_ceiling = world.geom.is_some_and(|g| {
             g.raycast(
                 [state.pos[0], state.pos[1] + 0.9, state.pos[2]],
