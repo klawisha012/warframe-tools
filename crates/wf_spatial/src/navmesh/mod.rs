@@ -24,7 +24,6 @@ pub use types::*;
 
 struct IndoorNavMeshInner {
     mesh: DetourNavMesh,
-    links: HashMap<u32, ParkourLinkSpec>,
     borders: HashMap<TileCoord, Vec<BorderEdge>>,
     baked_tiles: usize,
 }
@@ -36,6 +35,9 @@ pub struct IndoorNavMesh {
     level_y: (f32, f32),
     cfg: NavMeshBakeConfig,
     inner: RwLock<IndoorNavMeshInner>,
+    // Separate from `inner` so `link_meta` inside Detour's `find_straight_path` callback never
+    // re-enters `inner.read()` (which deadlocks Windows SRWLOCK when a writer waits on `inner`).
+    links: RwLock<HashMap<u32, ParkourLinkSpec>>,
 }
 
 impl IndoorNavMesh {
@@ -53,10 +55,10 @@ impl IndoorNavMesh {
             cfg,
             inner: RwLock::new(IndoorNavMeshInner {
                 mesh,
-                links: HashMap::new(),
                 borders: HashMap::new(),
                 baked_tiles: 0,
             }),
+            links: RwLock::new(HashMap::new()),
         })
     }
 
@@ -146,12 +148,15 @@ impl IndoorNavMesh {
         if !links.is_empty() {
             if let Some(linked_tile) = bake_tile(coord, tile_lo, tile_hi, &soup, &self.cfg, &links)
             {
-                let mut inner = self.inner.write().unwrap();
-                if inner.mesh.add_tile(linked_tile) {
+                // Populate link metadata before mounting the tile and without nesting `links` inside `inner`.
+                {
+                    let mut link_map = self.links.write().unwrap();
                     for link in links {
-                        inner.links.insert(link.user_id, link);
+                        link_map.insert(link.user_id, link);
                     }
                 }
+                let mut inner = self.inner.write().unwrap();
+                let _ = inner.mesh.add_tile(linked_tile);
             }
         }
         true
@@ -184,18 +189,21 @@ impl IndoorNavMesh {
     /// Exports all currently mounted polygons, tile coords, border edges, and parkour links
     /// for 3D visualization in `wf-replay`.
     pub fn debug_snapshot(&self, total_tiles: usize) -> NavMeshDebugSnapshot {
-        let inner = self.inner.read().unwrap();
-        let mut tiles: Vec<TileCoord> = inner.borders.keys().copied().collect();
-        tiles.sort_by_key(|c| (c.tx, c.tz));
-        let mut polys = Vec::new();
-        let mut borders = Vec::new();
-        for &coord in &tiles {
-            polys.extend(inner.mesh.export_tile_polys(coord.tx, coord.tz));
-            if let Some(b) = inner.borders.get(&coord) {
-                borders.extend_from_slice(b);
+        let (tiles, polys, borders) = {
+            let inner = self.inner.read().unwrap();
+            let mut tiles: Vec<TileCoord> = inner.borders.keys().copied().collect();
+            tiles.sort_by_key(|c| (c.tx, c.tz));
+            let mut polys = Vec::new();
+            let mut borders = Vec::new();
+            for &coord in &tiles {
+                polys.extend(inner.mesh.export_tile_polys(coord.tx, coord.tz));
+                if let Some(b) = inner.borders.get(&coord) {
+                    borders.extend_from_slice(b);
+                }
             }
-        }
-        let mut links: Vec<ParkourLinkSpec> = inner.links.values().copied().collect();
+            (tiles, polys, borders)
+        };
+        let mut links: Vec<ParkourLinkSpec> = self.links.read().unwrap().values().copied().collect();
         links.sort_by_key(|l| l.user_id);
         NavMeshDebugSnapshot {
             origin: self.origin,
@@ -233,6 +241,6 @@ impl NavMeshQueryBackend for IndoorNavMesh {
     }
 
     fn link_meta(&self, user_id: u32) -> Option<ParkourLinkSpec> {
-        self.inner.read().unwrap().links.get(&user_id).copied()
+        self.links.read().unwrap().get(&user_id).copied()
     }
 }

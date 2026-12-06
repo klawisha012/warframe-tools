@@ -598,3 +598,54 @@ fn plan_indoor_corridor_rejects_navmesh_clipping_dynamic_tall_pillar() {
         );
     }
 }
+
+#[test]
+fn indoor_navmesh_link_meta_callback_does_not_deadlock_with_concurrent_writer() {
+    use std::sync::{
+        atomic::{AtomicBool, Ordering},
+        mpsc, Arc,
+    };
+    use std::time::Duration;
+
+    // Two-level ledge scene so bake_all generates off-mesh parkour links and Detour invokes cost_fn.
+    let mut b = LandscapeGeometryBuilder::new();
+    b.add_static_box([-4.0, -0.5, -4.0], [4.0, 0.0, 4.0]); // lower floor
+    b.add_static_box([5.0, 2.5, -4.0], [12.0, 3.0, 4.0]); // upper ledge
+    let geom = b.build();
+    let reach = ReachabilityTable::default_calibrated();
+    let nav = Arc::new(
+        IndoorNavMesh::bake_all(&geom, NavMeshBakeConfig::default(), reach)
+            .expect("two-ledge navmesh must bake"),
+    );
+
+    let (cb_entered_tx, cb_entered_rx) = mpsc::channel::<()>();
+    let (done_tx, done_rx) = mpsc::channel::<()>();
+    let fired = Arc::new(AtomicBool::new(false));
+
+    let nav_w = Arc::clone(&nav);
+    std::thread::spawn(move || {
+        if cb_entered_rx.recv().is_ok() {
+            nav_w.mark_pits(&[([100.0, -1.0, 100.0], [101.0, 1.0, 101.0])]);
+        }
+    });
+
+    let nav_r = Arc::clone(&nav);
+    let fired_r = Arc::clone(&fired);
+    std::thread::spawn(move || {
+        let _ = nav_r.find_straight_path([0.0, 0.0, 0.0], [8.0, 3.0, 0.0], &|uid, _| {
+            if !fired_r.swap(true, Ordering::AcqRel) {
+                let _ = cb_entered_tx.send(());
+                // Give writer thread time to block on `inner.write()` before re-entering `link_meta`.
+                std::thread::sleep(Duration::from_millis(40));
+            }
+            let _ = nav_r.link_meta(uid);
+            1.0
+        });
+        let _ = done_tx.send(());
+    });
+
+    done_rx
+        .recv_timeout(Duration::from_secs(2))
+        .expect("DEADLOCK: link_meta inside find_straight_path callback blocked on concurrent writer");
+    assert!(fired.load(Ordering::Acquire), "expected Detour to invoke off-mesh link cost callback");
+}
