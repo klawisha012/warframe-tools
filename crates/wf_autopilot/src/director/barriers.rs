@@ -194,17 +194,19 @@ impl WorldBarrierWorker {
             }
             self.riding_elevator = Some(ride);
             let hold_pos = [ride.panel_pos[0], world.player_pos[1], ride.panel_pos[2]];
-            let retry_press_gate = if !ride.moved && elapsed < 0.85 {
-                InteractGate::ConsoleOrElevator
+            let retry_press = !ride.moved && elapsed < 0.85;
+            let (ride_gate, ride_radius) = if retry_press {
+                (InteractGate::ConsoleOrElevator, Some(1.65))
             } else {
-                InteractGate::None
+                // Keep movement/Shift suppressed while riding the cabin without re-tapping `[X]`.
+                (InteractGate::HoldPosition, Some(2.5))
             };
             return BarrierEvaluation {
                 blocking: Some(BarrierAction {
                     pos: hold_pos,
-                    interact_radius_m: (!ride.moved && elapsed < 0.85).then_some(1.65),
+                    interact_radius_m: ride_radius,
                     phase_label: "Лифт: поездка",
-                    interact_gate: retry_press_gate,
+                    interact_gate: ride_gate,
                     interact_stop: Some(hold_pos),
                 }),
                 active_barrier: Some(InteractiveBarrier {
@@ -282,12 +284,14 @@ impl WorldBarrierWorker {
                                     settled_since_s: None,
                                 });
                                 let hold_pos = [elev.pos[0], world.player_pos[1], elev.pos[2]];
+                                // Keep `ConsoleOrElevator` on tick 0 so a 1-tick `InteractGate::None`
+                                // gap never taps `WASD+Shift` and triggers Warframe's `DoDodgeRoll`.
                                 return BarrierEvaluation {
                                     blocking: Some(BarrierAction {
                                         pos: hold_pos,
-                                        interact_radius_m: None,
+                                        interact_radius_m: Some(1.65),
                                         phase_label: "Лифт: поездка",
-                                        interact_gate: InteractGate::None,
+                                        interact_gate: InteractGate::ConsoleOrElevator,
                                         interact_stop: Some(hold_pos),
                                     }),
                                     active_barrier: Some(InteractiveBarrier {

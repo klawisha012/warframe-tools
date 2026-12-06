@@ -752,19 +752,22 @@ fn nearby_elevator_door_control_console_triggers_interact_with_cooldown() {
         TaskAtomKind::EmergencyUnblock,
         "stepping inside elevator cabin must keep inner [X] button latched even after hud_wp jumps upstairs"
     );
-    // Walk to button, hold [X] for >= 0.7 s -> enters vertical elevator ride hold (`InteractGate::None`)
-    // so Warframe stays inside the cabin instead of BulletJumping out of the shaft before lift-off.
+    // Walk to button, hold [X] for >= 0.7 s -> enters vertical elevator ride (`ConsoleOrElevator`
+    // during the initial 0.85 s retry window, then `HoldPosition` once moving) so Warframe stays
+    // still inside the cabin without tapping Shift/WASD (which would trigger a Warframe roll).
     inner_elev.now_s = 41.5;
     inner_elev.player_pos = [23.8, -11.4, -10.0];
     assert_eq!(dir.evaluate(&inner_elev, &cfg).directive.atom, TaskAtomKind::EmergencyUnblock);
     inner_elev.now_s = 42.3;
     let d_ride = dir.evaluate(&inner_elev, &cfg);
     assert_eq!(d_ride.directive.atom, TaskAtomKind::EmergencyUnblock);
-    assert_eq!(d_ride.interact_gate, InteractGate::None);
-    // Elevator rises to upper floor (`y = +10.0`) and settles for >= 0.4 s -> releases to Extract.
+    assert_eq!(d_ride.interact_gate, InteractGate::ConsoleOrElevator);
+    // Elevator rises to upper floor (`y = +10.0`) -> switches to `HoldPosition`, then settles >= 0.4 s -> Extract.
     inner_elev.now_s = 44.0;
     inner_elev.player_pos = [23.8, 0.0, -10.0];
-    assert_eq!(dir.evaluate(&inner_elev, &cfg).directive.atom, TaskAtomKind::EmergencyUnblock);
+    let d_rising = dir.evaluate(&inner_elev, &cfg);
+    assert_eq!(d_rising.directive.atom, TaskAtomKind::EmergencyUnblock);
+    assert_eq!(d_rising.interact_gate, InteractGate::HoldPosition);
     inner_elev.now_s = 46.0;
     inner_elev.player_pos = [23.8, 10.0, -10.0];
     assert_eq!(dir.evaluate(&inner_elev, &cfg).directive.atom, TaskAtomKind::EmergencyUnblock);

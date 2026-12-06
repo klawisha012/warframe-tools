@@ -117,6 +117,8 @@ pub enum InteractGate {
     ConsoleOrElevator,
     /// `TitaniaFlight` hovering near an interact stop: toggle `[4]` and block `[X]` until grounded.
     ExitFlightForInteract,
+    /// Hold still without pressing movement or `[X]` (e.g. riding a moving vertical elevator cabin).
+    HoldPosition,
 }
 
 /// Extracted orthonormal camera basis from Warframe's `LIVE` `[f32; 16]` camera matrix.
@@ -872,7 +874,7 @@ impl TasInputArbiter {
                     // Toggle Razorwing [4] off and block [X] until grounded == true.
                     self.sequencer.schedule_tap(SCAN_4, 13, inp.now_ms, None);
                 }
-                InteractGate::None => {}
+                InteractGate::None | InteractGate::HoldPosition => {}
             }
             self.sequencer.sample(inp.now_ms, &mut frame.keys_down, &mut frame.rmb);
             frame.keys_down.sort_unstable();

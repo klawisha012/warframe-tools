@@ -428,3 +428,142 @@ fn vertical_pit_escape_does_not_arm_600ms_horizontal_suppression() {
         dir_after.action
     );
 }
+
+#[test]
+fn elevator_ride_holds_position_inside_cabin_without_drifting_out() {
+    use wf_autopilot::director::{DirectorConfig, DirectorObservation, MissionDirector, SensedEntity};
+    use wf_autopilot::tas_arbiter::{
+        matrix_from_yaw_pitch, ArbiterTickInput, InteractGate, TasInputArbiter, SCAN_A, SCAN_D,
+        SCAN_S, SCAN_SHIFT, SCAN_W,
+    };
+    use wf_autopilot::tas_combat::CombatDirective;
+
+    let mut b = LandscapeGeometryBuilder::new();
+    // Elevator cabin + surrounding floor at y = -13.35 (matches `tas_1796558374703`).
+    b.add_static_box([5.0, -13.85, 25.0], [30.0, -13.35, 55.0]);
+    let geom = b.build();
+    let world = TasWorldRef {
+        geom: Some(&geom),
+        dynamics: &[],
+        pits: &[],
+    };
+
+    let panel_pos = [16.85f32, -13.35, 39.45];
+    let upper_panel_pos = [16.85f32, 10.0, 39.45];
+    let player_pos = [16.62f32, -13.35, 40.44];
+
+    let mut dir = MissionDirector::new();
+    let dir_cfg = DirectorConfig::default();
+    let mut core = MovementCore::new(MovementProfile::UniversalParkour, TasPhysics::default());
+    let mut arbiter = TasInputArbiter::default();
+    let cam_mat = matrix_from_yaw_pitch(0.0, 0.0);
+
+    let mut entered_ride = false;
+    let mut ride_ticks = 0usize;
+    let mut wasd_or_shift_during_ride: Vec<(u64, Vec<u16>, Option<TasAction>, InteractGate)> =
+        Vec::new();
+
+    for tick in 0..50u64 {
+        let now_ms = 81_000 + tick * 50;
+        let now_s = now_ms as f64 / 1000.0;
+        let obs = DirectorObservation {
+            level_id: 777,
+            now_s,
+            player_pos,
+            extraction_unlocked: true,
+            hud_waypoint: Some([11.30, -11.75, 33.45]),
+            entities: vec![
+                SensedEntity {
+                    kind: "ReplicatedHitSwitch".to_owned(),
+                    pos: panel_pos,
+                    categories: vec!["door_control".to_owned()],
+                    ..SensedEntity::default()
+                },
+                SensedEntity {
+                    kind: "ReplicatedHitSwitch".to_owned(),
+                    pos: upper_panel_pos,
+                    categories: vec!["door_control".to_owned()],
+                    ..SensedEntity::default()
+                },
+                SensedEntity {
+                    kind: "ExitMarkerInfo".to_owned(),
+                    pos: [11.30, -11.75, 33.45],
+                    categories: vec!["exit_pad".to_owned(), "objectives".to_owned()],
+                    ..SensedEntity::default()
+                },
+            ],
+            ..DirectorObservation::default()
+        };
+
+        let dec = dir.evaluate(&obs, &dir_cfg);
+        let in_ride = dec.directive.phase_label == "Лифт: поездка";
+        if in_ride {
+            entered_ride = true;
+            ride_ticks += 1;
+        }
+
+        // Exact `active_gate` logic from `apps/warframe-tas/src/tas/engine.rs:781-793`.
+        let active_gate = match (
+            dec.interact_gate,
+            dec.directive.goal_pos,
+            dec.directive.interact_radius_m,
+        ) {
+            (InteractGate::None, _, _) => InteractGate::None,
+            (gate, Some(gp), Some(r)) => {
+                let dxz_m = (player_pos[0] - gp[0]).hypot(player_pos[2] - gp[2]);
+                let dy_m = (player_pos[1] - gp[1]).abs();
+                if dxz_m <= r && dy_m <= 2.2 {
+                    gate
+                } else {
+                    InteractGate::None
+                }
+            }
+            (gate, _, _) => gate,
+        };
+
+        let goal = dec.directive.goal_pos.unwrap_or(panel_pos);
+        let mut inp = default_input(now_ms, player_pos, goal, world);
+        inp.pose.camera_matrix = cam_mat;
+        inp.interact_stop = dec.interact_stop;
+        let mdir = core.tick(inp);
+
+        let frame = arbiter.step(&ArbiterTickInput {
+            now_ms,
+            matrix_seq: tick + 1,
+            camera_matrix: cam_mat,
+            player_pos,
+            grounded: true,
+            in_operator: false,
+            hp: 100.0,
+            action: mdir.action,
+            move_dir: mdir.move_dir,
+            next_impulse_in_ms: mdir.next_impulse_in_ms,
+            combat: CombatDirective::default(),
+            interact_gate: active_gate,
+        });
+
+        let has_move_or_shift = frame.is_down(SCAN_W)
+            || frame.is_down(SCAN_A)
+            || frame.is_down(SCAN_S)
+            || frame.is_down(SCAN_D)
+            || frame.is_down(SCAN_SHIFT);
+        if in_ride && has_move_or_shift {
+            wasd_or_shift_during_ride.push((
+                now_ms,
+                frame.keys_down.clone(),
+                mdir.action,
+                active_gate,
+            ));
+        }
+    }
+
+    assert!(entered_ride, "must enter 'Лифт: поездка' after pressing [X] for >= 0.7 s");
+    assert!(
+        wasd_or_shift_during_ride.is_empty(),
+        "must NEVER press WASD/Shift while standing inside cabin during 'Лифт: поездка' \
+         (1-tick Shift tap triggers a 6m Warframe Roll out of the shaft!); \
+         ride_ticks={ride_ticks}, violations ({}): {:?}",
+        wasd_or_shift_during_ride.len(),
+        &wasd_or_shift_during_ride[..wasd_or_shift_during_ride.len().min(5)]
+    );
+}
