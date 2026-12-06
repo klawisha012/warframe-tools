@@ -10,6 +10,7 @@ pub mod abilities;
 pub mod air_field;
 pub mod guards;
 pub mod hud_waypoint;
+pub mod movement_core;
 pub mod mpc;
 pub mod physics;
 pub mod planners;
@@ -21,6 +22,7 @@ pub use air_field::{AirField, NavigationCorridor, RespawnPit};
 pub use hud_waypoint::{
     HudWaypointConfig, HudWaypointStabilizer, PortalPassthrough, StabilizedWaypoint,
 };
+pub use movement_core::{MovementCore, MovementTickDirective, MovementTickInput};
 pub use mpc::{plan_mpc, TasMpcConfig, TasMpcPlan};
 pub use physics::{StepResult, TasPhysics, TasWorldRef};
 pub use planners::{detect_medium, LocomotionMedium};
