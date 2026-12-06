@@ -1566,7 +1566,8 @@ fn execute_ui_ocr(
     shared: &RwLock<Shared>,
     source: &str,
 ) -> Result<Vec<crate::ui_vision::OcrTextBox>, String> {
-    const LANGS: &[&str] = &["en-US", "ru-RU"];
+    use crate::ui::ocr_worker::{OcrWorkerRequest, PaddleOcrWorker, OCR_ENGINE_NAME};
+
     let started = Instant::now();
     let ts_ms = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -1576,7 +1577,11 @@ fn execute_ui_ocr(
     let log_dir = std::path::Path::new(OCR_LOG_DIR);
 
     let mut window_rect = None;
-    let mut raw_image = None;
+    let mut engine_name = OCR_ENGINE_NAME.to_owned();
+    let mut provider: Option<String> = None;
+    let mut raw_image: Option<String> = None;
+    let mut prep_image: Option<String> = None;
+    let mut boxes_image: Option<String> = None;
 
     let res = (|| -> Result<Vec<crate::ui_vision::OcrTextBox>, String> {
         let snap = shared.read().unwrap().snapshot.clone().ok_or("нет активного снимка игры")?;
@@ -1589,10 +1594,42 @@ fn execute_ui_ocr(
             return Err("нулевой размер окна Warframe".into());
         }
         let img = capture_screen_region(ox, oy, rw as u32, rh as u32)?;
-        let (raw_name, _prep_name, _boxes_name) = ocr_triplet_names(ts_ms, seq);
+        let (raw_name, prep_name, boxes_name) = ocr_triplet_names(ts_ms, seq);
         let (out_path, logged_raw) = save_ocr_image(log_dir, &raw_name, &img)?;
         raw_image = logged_raw;
-        crate::ui_vision::ocr_scan_image_path(&out_path, LANGS)
+
+        let (prep_path, boxes_path) = if raw_image.is_some() {
+            (Some(log_dir.join(&prep_name)), Some(log_dir.join(&boxes_name)))
+        } else {
+            (None, None)
+        };
+
+        let worker_resp = PaddleOcrWorker::global().scan(&OcrWorkerRequest {
+            raw_path: &out_path,
+            prep_path: prep_path.as_deref(),
+            boxes_path: boxes_path.as_deref(),
+        })?;
+        engine_name = worker_resp.engine;
+        provider = Some(worker_resp.provider);
+        if prep_path.as_deref().is_some_and(|p| p.is_file()) {
+            prep_image = Some(prep_name);
+        }
+        if boxes_path.as_deref().is_some_and(|p| p.is_file()) {
+            boxes_image = Some(boxes_name);
+        }
+        Ok(worker_resp
+            .boxes
+            .into_iter()
+            .map(|b| crate::ui_vision::OcrTextBox {
+                text: b.text,
+                min_x: b.min_x,
+                min_y: b.min_y,
+                max_x: b.max_x,
+                max_y: b.max_y,
+                center: b.center,
+                score: b.score,
+            })
+            .collect())
     })();
 
     append_ocr_log(
@@ -1601,12 +1638,12 @@ fn execute_ui_ocr(
             ts_ms,
             seq,
             source,
-            engine: "windows-media-ocr",
-            provider: None,
+            engine: &engine_name,
+            provider: provider.as_deref(),
             window_rect,
             raw_image: raw_image.as_deref(),
-            prep_image: None,
-            boxes_image: None,
+            prep_image: prep_image.as_deref(),
+            boxes_image: boxes_image.as_deref(),
             elapsed_ms: started.elapsed().as_millis() as u64,
             boxes: res.as_ref().ok().map(Vec::as_slice),
             error: res.as_ref().err().map(String::as_str),
@@ -2268,6 +2305,7 @@ mod tests {
             max_x: cx + 0.03,
             max_y: cy + 0.01,
             center: [cx, cy],
+            score: 1.0,
         };
 
         // 1. Hover-only (`NodeRollOver`): node + ZOOM OUT still visible -> RetryNode (never false Ok).
@@ -2351,6 +2389,7 @@ mod tests {
             max_x: 0.4,
             max_y: 0.65,
             center: [0.35, 0.625],
+            score: 0.99,
         }];
         append_ocr_log(
             &dir,

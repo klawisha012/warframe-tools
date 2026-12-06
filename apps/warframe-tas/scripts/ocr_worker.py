@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import importlib.util
 import json
 import logging
+import os
+import site
 import sys
 from pathlib import Path
 from typing import Any
@@ -18,6 +21,41 @@ if hasattr(sys.stdin, "reconfigure"):
 if hasattr(sys.stderr, "reconfigure"):
     sys.stderr.reconfigure(encoding="utf-8", errors="replace")
 sys.stdout = sys.stderr
+
+
+def _register_cuda_dll_dirs() -> None:
+    """Expose bundled cuDNN/CUDA DLLs (e.g. torch/lib or nvidia/*/bin) to onnxruntime-gpu on Windows."""
+    if os.name != "nt":
+        return
+    candidates: list[Path] = []
+    torch_spec = importlib.util.find_spec("torch")
+    if torch_spec and torch_spec.submodule_search_locations:
+        for loc in torch_spec.submodule_search_locations:
+            candidates.append(Path(loc) / "lib")
+    for sp in site.getsitepackages():
+        nvidia_dir = Path(sp) / "nvidia"
+        if nvidia_dir.is_dir():
+            for sub in ("cudnn", "cublas", "cuda_runtime"):
+                candidates.append(nvidia_dir / sub / "bin")
+    path_parts = os.environ.get("PATH", "").split(os.pathsep)
+    seen = {p.lower() for p in path_parts if p}
+    added: list[str] = []
+    for d in candidates:
+        if d.is_dir():
+            ds = str(d)
+            if hasattr(os, "add_dll_directory"):
+                try:
+                    os.add_dll_directory(ds)
+                except OSError:
+                    pass
+            if ds.lower() not in seen:
+                seen.add(ds.lower())
+                added.append(ds)
+    if added:
+        os.environ["PATH"] = os.pathsep.join(added + path_parts)
+
+
+_register_cuda_dll_dirs()
 
 import cv2
 import numpy as np

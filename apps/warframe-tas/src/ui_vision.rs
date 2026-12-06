@@ -441,7 +441,7 @@ pub fn analyze_modal_frame(
     }
 }
 
-// ── Universal Star Chart / Menu UI Vision (Windows.Media.Ocr, zero hardcoded coordinates) ───────
+// ── Universal Star Chart / Menu UI Vision (PaddleOCR PP-OCRv5, zero hardcoded coordinates) ───────
 
 #[derive(Clone, Debug, PartialEq, serde::Serialize)]
 pub struct OcrTextBox {
@@ -451,6 +451,7 @@ pub struct OcrTextBox {
     pub max_x: f32,
     pub max_y: f32,
     pub center: [f32; 2],
+    pub score: f32,
 }
 
 fn fold_homoglyph(c: char) -> char {
@@ -652,100 +653,6 @@ pub fn resolve_mission_planet(mission: &str) -> (Option<Vec<String>>, String) {
         .find(|(n, _)| normalize_ui_token(n) == n_node)
         .and_then(|(_, p)| lookup_planet(p));
     (planet, trimmed.to_owned())
-}
-
-/// Runs built-in `Windows.Media.Ocr` over an image file on disk (`en-US`, `ru-RU`, etc.),
-/// returning normalized `[0..1]` text bounding boxes without external crates or hardcoded coordinates.
-pub fn ocr_scan_image_path(path: &std::path::Path, langs: &[&str]) -> Result<Vec<OcrTextBox>, String> {
-    use std::os::windows::process::CommandExt;
-    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-
-    let path_escaped = path.to_string_lossy().replace('\'', "''");
-    let langs_ps = langs
-        .iter()
-        .map(|l| format!("'{}'", l.replace('\'', "''")))
-        .collect::<Vec<_>>()
-        .join(",");
-
-    let script = format!(
-        r#"
-[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
-Add-Type -AssemblyName System.Runtime.WindowsRuntime
-$null = [Windows.Storage.StorageFile, Windows.Storage, ContentType=WindowsRuntime]
-$null = [Windows.Graphics.Imaging.BitmapDecoder, Windows.Graphics.Imaging, ContentType=WindowsRuntime]
-$null = [Windows.Media.Ocr.OcrEngine, Windows.Foundation, ContentType=WindowsRuntime]
-$null = [Windows.Globalization.Language, Windows.Globalization, ContentType=WindowsRuntime]
-$asTask = ([System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object {{ $_.Name -eq 'AsTask' -and $_.IsGenericMethod -and $_.GetParameters().Count -eq 1 -and $_.GetParameters()[0].ParameterType.Name -like 'IAsyncOperation*' }})[0]
-function Await($op, $type) {{ $m = $asTask.MakeGenericMethod($type); $t = $m.Invoke($null, @($op)); $t.Wait(); $t.Result }}
-$file = Await ([Windows.Storage.StorageFile]::GetFileFromPathAsync('{path_escaped}')) ([Windows.Storage.StorageFile])
-$stream = Await ($file.OpenAsync([Windows.Storage.FileAccessMode]::Read)) ([Windows.Storage.Streams.IRandomAccessStream])
-$decoder = Await ([Windows.Graphics.Imaging.BitmapDecoder]::CreateAsync($stream)) ([Windows.Graphics.Imaging.BitmapDecoder])
-$bmp = Await ($decoder.GetSoftwareBitmapAsync()) ([Windows.Graphics.Imaging.SoftwareBitmap])
-$pw = [double]$bmp.PixelWidth; $ph = [double]$bmp.PixelHeight
-$inv = [System.Globalization.CultureInfo]::InvariantCulture
-foreach ($lang in @({langs_ps})) {{
-  $eng = [Windows.Media.Ocr.OcrEngine]::TryCreateFromLanguage([Windows.Globalization.Language]::new($lang))
-  if ($null -eq $eng) {{ continue }}
-  $res = Await ($eng.RecognizeAsync($bmp)) ([Windows.Media.Ocr.OcrResult])
-  foreach ($line in $res.Lines) {{
-    $minX = 1e9; $minY = 1e9; $maxX = 0.0; $maxY = 0.0
-    foreach ($w in $line.Words) {{
-      $r = $w.BoundingRect
-      if ($r.X -lt $minX) {{ $minX = $r.X }}
-      if ($r.Y -lt $minY) {{ $minY = $r.Y }}
-      if (($r.X + $r.Width) -gt $maxX) {{ $maxX = $r.X + $r.Width }}
-      if (($r.Y + $r.Height) -gt $maxY) {{ $maxY = $r.Y + $r.Height }}
-    }}
-    $txt = ($line.Text -replace "[\r\n\t]+", " ").Trim()
-    if ($txt.Length -gt 0) {{
-      [Console]::WriteLine(($minX/$pw).ToString('F4',$inv) + "`t" + ($minY/$ph).ToString('F4',$inv) + "`t" + ($maxX/$pw).ToString('F4',$inv) + "`t" + ($maxY/$ph).ToString('F4',$inv) + "`t" + $txt)
-    }}
-  }}
-}}
-"#
-    );
-
-    let out = std::process::Command::new("powershell")
-        .args(["-NoProfile", "-NonInteractive", "-Command", &script])
-        .creation_flags(CREATE_NO_WINDOW)
-        .output()
-        .map_err(|e| format!("powershell ocr spawn: {e}"))?;
-
-    if !out.status.success() {
-        let err = String::from_utf8_lossy(&out.stderr);
-        return Err(format!("ocr failed: {}", err.trim()));
-    }
-
-    let stdout = String::from_utf8_lossy(&out.stdout);
-    let mut boxes = Vec::new();
-    for line in stdout.lines() {
-        let mut parts = line.splitn(5, '\t');
-        let (Some(x0), Some(y0), Some(x1), Some(y1), Some(txt)) =
-            (parts.next(), parts.next(), parts.next(), parts.next(), parts.next())
-        else {
-            continue;
-        };
-        let (Ok(min_x), Ok(min_y), Ok(max_x), Ok(max_y)) = (
-            x0.trim().parse::<f32>(),
-            y0.trim().parse::<f32>(),
-            x1.trim().parse::<f32>(),
-            y1.trim().parse::<f32>(),
-        ) else {
-            continue;
-        };
-        let text = txt.trim().to_owned();
-        if !text.is_empty() && max_x > min_x && max_y > min_y {
-            boxes.push(OcrTextBox {
-                text,
-                min_x,
-                min_y,
-                max_x,
-                max_y,
-                center: [0.5 * (min_x + max_x), 0.5 * (min_y + max_y)],
-            });
-        }
-    }
-    Ok(boxes)
 }
 
 #[cfg(test)]
@@ -1042,6 +949,7 @@ mod tests {
             max_x: cx + 0.03,
             max_y: cy + 0.015,
             center: [cx, cy],
+            score: 1.0,
         };
         let boxes = vec![
             mk("ЗВЁЗДНАЯ КАРТА", 0.21, 0.32),
@@ -1084,6 +992,7 @@ mod tests {
             max_x: cx + 0.03,
             max_y: cy + 0.015,
             center: [cx, cy],
+            score: 1.0,
         }
     }
 
