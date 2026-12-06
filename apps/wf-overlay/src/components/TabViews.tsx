@@ -308,9 +308,14 @@ export const AutorunTab: Component<AutorunTabProps> = (props) => {
       <section class="wf-surface-card rounded-lg p-3 space-y-2.5">
         <div class="flex items-center justify-between gap-2">
           <div>
-            <h2 class="text-xs font-semibold text-[var(--wf-ink)]">Сценарий миссии</h2>
+            <h2 class="text-xs font-semibold text-[var(--wf-ink)]">MissionDirector</h2>
             <p class="mt-0.5 text-[11px] text-[var(--wf-muted)]">
-              Автомат фаз, целей, взлома и эвакуации
+              <Show
+                when={props.snapshot.directorEnabled}
+                fallback="Выключен: автоход идёт только по HUD-маркеру без целей миссии и модалок"
+              >
+                Автомат фаз, целей миссии, взлома, модалок и эвакуации
+              </Show>
             </p>
           </div>
           <button
@@ -542,7 +547,12 @@ export const CombatTab: Component<CombatTabProps> = (props) => {
           <div>
             <h2 class="text-xs font-semibold text-[var(--wf-ink)]">Бой и наведение</h2>
             <p class="mt-0.5 text-[11px] text-[var(--wf-muted)]">
-              Автобой включает поиск целей; наведение и огонь можно переключать раздельно
+              <Show
+                when={props.snapshot.aimOn}
+                fallback="Автобой — главный переключатель: пока он выключен, наведение, огонь и снос решёток неактивны"
+              >
+                Автобой активен: наведение и огонь можно переключать раздельно
+              </Show>
             </p>
           </div>
           <span class="wf-mono shrink-0 text-[11px] text-[var(--wf-muted)]">
@@ -1051,7 +1061,7 @@ export const LiveInspector: Component<LiveInspectorProps> = (props) => {
             <div class="wf-mono text-xs font-semibold text-[var(--wf-ink)]">
               {props.snapshot.counters.backtracks}
             </div>
-            <div class="text-[11px] text-[var(--wf-subtle)]">Backtrack</div>
+            <div class="text-[11px] text-[var(--wf-subtle)]">Escapes</div>
           </div>
         </div>
       </section>

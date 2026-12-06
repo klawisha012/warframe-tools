@@ -61,7 +61,7 @@
 | `wf_mem [mod]` | Rust / Win32 RO Adapter | `crates/wf_mem/` | `src/{lib,offsets,reader,hud_waypoint,capability_reader,vitals,names,world_shims}.rs` |
 | `wf_replay [mod]` | Rust / Async WFR1 + WFS3 | `crates/wf_replay/` | `src/{lib,scene,replay,async_writer,geometry_audit,root_cause}.rs` |
 | `warframe-tas [svc]` | Rust / Headless Runtime | `apps/warframe-tas/` | `src/main.rs`, `src/runtime/{mod,arc_slot,eelog,input_lease,navmesh_worker}.rs`, `src/tas/{mod,config,engine,dev_api}.rs`, `src/ui/{mod,capture,modal_worker,launcher_worker}.rs`, `src/ui_vision.rs` |
-| `wf-overlay [svc]` | Tauri v2 + SolidJS / Web Overlay | `apps/wf-overlay/` | `package.json`, `src/{App.tsx,api.ts,types.ts}`, `src/components/{ControlPanel,HudBadge,TabViews,Icons}.tsx`, `src-tauri/src/{main,lib}.rs`, `src-tauri/tauri.conf.json` |
+| `wf-overlay [svc]` | Tauri v2 + SolidJS / WF Overlay | `apps/wf-overlay/` | `package.json`, `src/{App.tsx,api.ts,types.ts}`, `src/components/{ControlPanel,HudBadge,TabViews,Icons}.tsx`, `src-tauri/src/{main,lib}.rs`, `src-tauri/tauri.conf.json` |
 | `wf-replay [svc]` | Rust / 3D Replay GUI | `apps/wf-replay/` | `src/{main,replay_3d,replay_inspector,navmesh_overlay}.rs` |
 | `wf-dev [svc]` | Rust / Agent CLI | `apps/wf-dev/` | `src/{main,live,replay_cmd,replay_geo,compare}.rs` |
 | `tools/dumper [svc]` | Python / RE Suite | `tools/dumper/` | `wfmem.py`, `entity_dump.py`, `hud_waypoint_probe.py` и вспомогательные скрипты дампа |
