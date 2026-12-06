@@ -1580,8 +1580,8 @@ fn execute_ui_ocr(
     let mut engine_name = OCR_ENGINE_NAME.to_owned();
     let mut provider: Option<String> = None;
     let mut raw_image: Option<String> = None;
-    let mut prep_image: Option<String> = None;
-    let mut boxes_image: Option<String> = None;
+    let mut prep_candidate: Option<(std::path::PathBuf, String)> = None;
+    let mut boxes_candidate: Option<(std::path::PathBuf, String)> = None;
 
     let res = (|| -> Result<Vec<crate::ui_vision::OcrTextBox>, String> {
         let snap = shared.read().unwrap().snapshot.clone().ok_or("нет активного снимка игры")?;
@@ -1598,25 +1598,18 @@ fn execute_ui_ocr(
         let (out_path, logged_raw) = save_ocr_image(log_dir, &raw_name, &img)?;
         raw_image = logged_raw;
 
-        let (prep_path, boxes_path) = if raw_image.is_some() {
-            (Some(log_dir.join(&prep_name)), Some(log_dir.join(&boxes_name)))
-        } else {
-            (None, None)
-        };
+        if raw_image.is_some() {
+            prep_candidate = Some((log_dir.join(&prep_name), prep_name));
+            boxes_candidate = Some((log_dir.join(&boxes_name), boxes_name));
+        }
 
         let worker_resp = PaddleOcrWorker::global().scan(&OcrWorkerRequest {
             raw_path: &out_path,
-            prep_path: prep_path.as_deref(),
-            boxes_path: boxes_path.as_deref(),
+            prep_path: prep_candidate.as_ref().map(|(p, _)| p.as_path()),
+            boxes_path: boxes_candidate.as_ref().map(|(p, _)| p.as_path()),
         })?;
         engine_name = worker_resp.engine;
         provider = Some(worker_resp.provider);
-        if prep_path.as_deref().is_some_and(|p| p.is_file()) {
-            prep_image = Some(prep_name);
-        }
-        if boxes_path.as_deref().is_some_and(|p| p.is_file()) {
-            boxes_image = Some(boxes_name);
-        }
         Ok(worker_resp
             .boxes
             .into_iter()
@@ -1631,6 +1624,13 @@ fn execute_ui_ocr(
             })
             .collect())
     })();
+
+    let prep_image = prep_candidate
+        .filter(|(p, _)| p.is_file())
+        .map(|(_, name)| name);
+    let boxes_image = boxes_candidate
+        .filter(|(p, _)| p.is_file())
+        .map(|(_, name)| name);
 
     append_ocr_log(
         log_dir,

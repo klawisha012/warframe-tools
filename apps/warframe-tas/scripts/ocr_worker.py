@@ -83,17 +83,18 @@ def _redirect_loggers_to_stderr() -> None:
 
 def _select_ort_config() -> tuple[dict[str, Any], str]:
     available = ort.get_available_providers()
+    # Keep 8-thread CPU config active even when GPU is requested so an ORT runtime fallback stays fast.
+    cfg: dict[str, Any] = {
+        "EngineConfig.onnxruntime.intra_op_num_threads": 8,
+        "EngineConfig.onnxruntime.inter_op_num_threads": 1,
+    }
     if "CUDAExecutionProvider" in available:
-        return {"EngineConfig.onnxruntime.use_cuda": True}, "CUDAExecutionProvider"
+        cfg["EngineConfig.onnxruntime.use_cuda"] = True
+        return cfg, "CUDAExecutionProvider"
     if "DmlExecutionProvider" in available:
-        return {"EngineConfig.onnxruntime.use_dml": True}, "DmlExecutionProvider"
-    return (
-        {
-            "EngineConfig.onnxruntime.intra_op_num_threads": 8,
-            "EngineConfig.onnxruntime.inter_op_num_threads": 1,
-        },
-        "CPUExecutionProvider",
-    )
+        cfg["EngineConfig.onnxruntime.use_dml"] = True
+        return cfg, "DmlExecutionProvider"
+    return cfg, "CPUExecutionProvider"
 
 
 def _probe_active_provider(ocr: Any, fallback: str) -> str:
@@ -271,28 +272,27 @@ def _emit(payload: dict[str, Any]) -> None:
 def main() -> None:
     ocr: RapidOCR | None = None
     active_provider = "none"
-    init_error: str | None = None
-    try:
-        ocr, active_provider = _init_engine()
-    except Exception as exc:
-        init_error = f"ocr worker init failed: {exc}"
-        print(init_error, file=sys.stderr, flush=True)
 
     for raw_line in sys.stdin:
         line = raw_line.strip()
         if not line:
             continue
         if ocr is None:
-            _emit(
-                {
-                    "ok": False,
-                    "engine": ENGINE_NAME,
-                    "provider": active_provider,
-                    "boxes": [],
-                    "error": init_error or "ocr engine unavailable",
-                }
-            )
-            continue
+            try:
+                ocr, active_provider = _init_engine()
+            except Exception as exc:
+                init_error = f"ocr worker init failed: {exc}"
+                print(init_error, file=sys.stderr, flush=True)
+                _emit(
+                    {
+                        "ok": False,
+                        "engine": ENGINE_NAME,
+                        "provider": active_provider,
+                        "boxes": [],
+                        "error": init_error,
+                    }
+                )
+                continue
         try:
             req = json.loads(line)
             if not isinstance(req, dict):
