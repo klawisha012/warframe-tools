@@ -226,6 +226,11 @@ pub struct TasPlanner {
     /// elevator wall on a 2nd-floor balcony) and commits a verified drop-off detour when available.
     partial_dead_end: Option<([f32; 3], u8)>,
     drop_detour: Option<([f32; 3], [f32; 3], f32, f32)>,
+    /// Updraft / vertical airflow detection & lateral air-escape state.
+    prev_vel_y: f32,
+    updraft_escape_s: f32,
+    updraft_escape_dir: [f32; 2],
+    session_updrafts: Vec<RespawnPit>,
 }
 
 fn polyline_xz_dy(p: [f32; 3], pts: &[[f32; 3]]) -> (f32, f32) {
@@ -405,6 +410,10 @@ impl TasPlanner {
             stall_no_progress_s: 0.0,
             partial_dead_end: None,
             drop_detour: None,
+            prev_vel_y: 0.0,
+            updraft_escape_s: 0.0,
+            updraft_escape_dir: [0.0, 1.0],
+            session_updrafts: Vec::new(),
         }
     }
 
@@ -428,6 +437,9 @@ impl TasPlanner {
         self.commitment = None;
         self.stuck_anchor = None;
         self.escape_anchor = None;
+        self.prev_vel_y = 0.0;
+        self.updraft_escape_s = 0.0;
+        self.session_updrafts.clear();
         self.stuck_s = 0.0;
         self.escape_cooldown_s = 0.0;
         self.partial_rebuild_cooldown_s = 0.0;
@@ -445,6 +457,9 @@ impl TasPlanner {
     pub fn reset_stuck_timer(&mut self) {
         self.stuck_anchor = None;
         self.escape_anchor = None;
+        self.prev_vel_y = 0.0;
+        self.updraft_escape_s = 0.0;
+        self.session_updrafts.clear();
         self.stuck_s = 0.0;
         self.escape_cooldown_s = 0.0;
         self.commitment = None;
@@ -707,6 +722,131 @@ impl TasPlanner {
             }
         }
         self.sky_field = None;
+
+        // Adversarial updraft / vertical airflow detection (e.g. Orokin Void fan vents that launch
+        // the Warframe at vy up to +30 m/s into the ceiling): detect uncommanded upward surges,
+        // steer laterally out of the shaft toward the clearest horizontal exit, and record an
+        // in-session exclusion column so Local3D routes around it instead of re-entering.
+        let prev_vy = self.prev_vel_y;
+        self.prev_vel_y = state.vel[1];
+        if self.updraft_escape_s > 0.0 {
+            self.updraft_escape_s = (self.updraft_escape_s - dt).max(0.0);
+        }
+        let self_jump = matches!(
+            self.last_action,
+            Some(
+                TasAction::BulletJump { .. }
+                    | TasAction::DoubleJump { .. }
+                    | TasAction::WallHop { .. }
+                    | TasAction::VoidSling { .. }
+                    | TasAction::FlightThrust3D { .. }
+            )
+        );
+        let ay = (state.vel[1] - prev_vy) / dt.max(0.02);
+        let in_recorded_updraft = self.session_updrafts.iter().any(|u| u.contains(state.pos));
+        let updraft_surge = !state.grounded
+            && state.vel[1] <= 38.0
+            && ((state.vel[1] > 10.0 && ay > 35.0 && !self_jump) || state.vel[1] > 21.5);
+        let low_ceiling = world.geom.is_some_and(|g| {
+            g.raycast(
+                [state.pos[0], state.pos[1] + 0.9, state.pos[2]],
+                [state.pos[0], state.pos[1] + 3.8, state.pos[2]],
+            )
+            .is_some()
+        });
+        let adversarial_updraft = goal[1] <= state.pos[1] + 3.0 || low_ceiling;
+        if (updraft_surge || (in_recorded_updraft && !state.grounded && state.vel[1] > 1.0))
+            && adversarial_updraft
+            && self.mpc_cfg.interact_stop.is_none()
+        {
+            if updraft_surge {
+                let dup = self.session_updrafts.iter().any(|u| {
+                    let cx = 0.5 * (u.lo[0] + u.hi[0]);
+                    let cz = 0.5 * (u.lo[2] + u.hi[2]);
+                    (cx - state.pos[0]).hypot(cz - state.pos[2]) < 4.5
+                });
+                if !dup && self.session_updrafts.len() < 16 {
+                    let r = 3.2f32;
+                    self.session_updrafts.push(RespawnPit {
+                        lo: [state.pos[0] - r, state.pos[1] - 6.0, state.pos[2] - r],
+                        hi: [state.pos[0] + r, state.pos[1] + 12.0, state.pos[2] + r],
+                    });
+                    self.air_field = None;
+                    self.last_local_3d_path = None;
+                }
+            }
+            self.updraft_escape_s = 0.85;
+        }
+        if self.updraft_escape_s > 0.0 && (!state.grounded || in_recorded_updraft) {
+            if let Some(g) = world.geom {
+                self.commitment = None;
+                let gdx = goal[0] - state.pos[0];
+                let gdz = goal[2] - state.pos[2];
+                let gl = gdx.hypot(gdz).max(1e-4);
+                let g_ux = gdx / gl;
+                let g_uz = gdz / gl;
+                let mut best_dir = self.updraft_escape_dir;
+                let mut best_clear = 0.0f32;
+                let mut best_score = f32::NEG_INFINITY;
+                for i in 0..16 {
+                    let ang = (i as f32) * std::f32::consts::TAU / 16.0;
+                    let (dx, dz) = (ang.sin(), ang.cos());
+                    let max_d = 12.0f32;
+                    let mut clear = max_d;
+                    for dy in [0.45f32, 0.95] {
+                        let o = [state.pos[0], state.pos[1] + dy, state.pos[2]];
+                        let e = [o[0] + dx * max_d, o[1], o[2] + dz * max_d];
+                        if let Some(t) = g.raycast(o, e) {
+                            clear = clear.min(t * max_d);
+                        }
+                    }
+                    let probe = [
+                        state.pos[0] + dx * clear.min(4.5),
+                        state.pos[1],
+                        state.pos[2] + dz * clear.min(4.5),
+                    ];
+                    let exits_updraft = !self.session_updrafts.iter().any(|u| u.contains(probe));
+                    let goal_align = dx * g_ux + dz * g_uz;
+                    let sc = clear
+                        + if exits_updraft { 6.0 } else { 0.0 }
+                        + goal_align * 1.5;
+                    if sc > best_score {
+                        best_score = sc;
+                        best_clear = clear;
+                        best_dir = [dx, dz];
+                    }
+                }
+                self.updraft_escape_dir = best_dir;
+                let yaw = best_dir[0].atan2(best_dir[1]);
+                let act = if !state.grounded && state.air_roll_ok && best_clear >= 3.5 {
+                    TasAction::AirRoll { yaw }
+                } else {
+                    TasAction::Sprint { dir: best_dir }
+                };
+                self.last_action = Some(act);
+                let end_pt = [
+                    state.pos[0] + best_dir[0] * best_clear.min(4.0),
+                    state.pos[1],
+                    state.pos[2] + best_dir[1] * best_clear.min(4.0),
+                ];
+                return TasMpcPlan {
+                    action: act,
+                    trajectory: vec![state.pos, end_pt],
+                    compute_us: 0,
+                    eval_branches: 16,
+                    min_clearance: local_clr,
+                    mode: state.mode,
+                    best_cost: 0.0,
+                    candidates: vec![wf_spatial::telemetry::ManeuverCandidate {
+                        name: act.short_name().to_owned(),
+                        feasible: true,
+                        reject_reason: "updraft_escape".into(),
+                        progress_rate: 12.0,
+                        chosen: true,
+                    }],
+                };
+            }
+        }
 
         let dyn_sig = dynamics_signature(world.dynamics, state.pos);
         let medium = detect_medium(state, self.profile);
@@ -1034,8 +1174,13 @@ fn find_safe_drop_ledge(
                     self.partial_rebuild_cooldown_s = 0.85;
                 }
                 let post_escape = reason == CorridorRebuildReason::PostEscape;
-                let pit_aabbs: Vec<([f32; 3], [f32; 3])> =
+                let mut pit_aabbs: Vec<([f32; 3], [f32; 3])> =
                     world.pits.iter().map(|p| (p.lo, p.hi)).collect();
+                for u in &self.session_updrafts {
+                    if !u.contains(local_target) {
+                        pit_aabbs.push((u.lo, u.hi));
+                    }
+                }
                 let can_fly_3d = matches!(
                     self.profile,
                     MovementProfile::Flight3D
@@ -1924,6 +2069,67 @@ mod tests {
         assert!(
             far_planner.commitment_remaining_s() > 0.0,
             "goal > 3.8 m away must still allow EscapeSolver"
+        );
+    }
+
+    #[test]
+    fn updraft_column_triggers_lateral_escape_and_avoids_ceiling_pin() {
+        // Synthetic Orokin Void updraft shaft: goal is behind the -Z shaft wall (`z = -16`),
+        // while the open exit out of the shaft is in +Z (`z > 2.5`) wrapping around a side
+        // hallway back to -Z (matches `tas_1796595341193` t=53..68s).
+        let mut b = wf_spatial::landscape::LandscapeGeometryBuilder::new();
+        b.add_static_box([-4.0, -0.5, -20.0], [12.0, 0.0, 10.0]); // floor
+        b.add_static_box([-4.0, 10.0, -20.0], [12.0, 10.5, 10.0]); // ceiling
+        b.add_static_box([-3.0, 0.0, -4.0], [-2.5, 10.5, 10.0]); // -X wall
+        b.add_static_box([2.5, 0.0, -20.0], [3.0, 10.5, 3.0]); // inner divider wall (+X of shaft)
+        b.add_static_box([-3.0, 0.0, -3.0], [3.0, 10.5, -2.5]); // -Z wall blocking direct path to goal
+        b.add_static_box([11.5, 0.0, -20.0], [12.0, 10.5, 10.0]); // outer +X wall
+        b.add_static_box([-4.0, 0.0, 9.5], [12.0, 10.5, 10.0]); // outer +Z wall
+        let geom = b.build();
+
+        let world = TasWorldRef {
+            geom: Some(&geom),
+            dynamics: &[],
+            pits: &[],
+        };
+        let mut planner = TasPlanner::new(MovementProfile::UniversalParkour, TasPhysics::default());
+        planner.mpc_cfg.allow_operator = false;
+        let phys = TasPhysics::default();
+        let goal = [7.0, 0.0, -14.0];
+        let mut st = AgentState::new_grounded([0.0, 2.0, 0.0]);
+        st.grounded = false;
+        st.vel = [0.0, -2.0, 0.0];
+        let dt = 0.05f32;
+        let mut escaped = false;
+        let mut ceiling_ticks = 0usize;
+        for _ in 0..160 {
+            if st.pos[2] >= 4.0 || st.pos[0] >= 4.0 {
+                escaped = true;
+                break;
+            }
+            let plan = planner.plan_step_dt(&st, goal, dt, &world);
+            let mut res = phys.step_action(&st, plan.action, dt, 0.36, planner.profile, &world, false);
+            // Active updraft column inside x in [-2.2, 2.2], z in [-2.2, 2.2].
+            if res.state.pos[0].abs() <= 2.2 && res.state.pos[2].abs() <= 2.2 {
+                res.state.vel[1] = (res.state.vel[1] + 105.0 * dt).min(30.0);
+                res.state.grounded = false;
+            }
+            if res.state.pos[1] > 8.0 {
+                ceiling_ticks += 1;
+            }
+            if res.state.grounded {
+                res.state.grounded_ticks = st.grounded_ticks.saturating_add(1);
+                res.state.air_jumps = 1;
+                res.state.air_roll_ok = true;
+            } else {
+                res.state.grounded_ticks = 0;
+            }
+            st = res.state;
+        }
+        assert!(
+            escaped && ceiling_ticks <= 25,
+            "planner must escape adversarial updraft column laterally instead of pinning to ceiling (escaped={escaped}, ceiling_ticks={ceiling_ticks}, end_pos={:?})",
+            st.pos
         );
     }
 }

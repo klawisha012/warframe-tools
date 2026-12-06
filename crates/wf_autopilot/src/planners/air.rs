@@ -193,9 +193,11 @@ pub fn generate(ctx: &PlanContext<'_>, out: &mut Vec<TasAction>) {
     }
 
     // Priority 5: Normal-gravity air fall so Warframe lands cleanly for the next ground burst.
+    // Offer lateral air-strafe candidates whenever close to walls (`local_clr < 0.85 m`) or
+    // stalled so the Warframe steers around pillars/buttresses instead of scraping into them.
     out.push(TasAction::Sprint { dir: ctx.dir_xz });
-    if ctx.is_root && st.speed_3d() < 3.0 {
-        for &dy in &[-0.75f32, 0.75, -1.45, 1.45, std::f32::consts::PI] {
+    if ctx.is_root && (st.speed_3d() < 3.0 || ctx.safety.local_clr < 0.85) {
+        for &dy in &[-0.40f32, 0.40, -0.85, 0.85, -1.45, 1.45, std::f32::consts::PI] {
             let y2 = ctx.yaw + dy;
             out.push(TasAction::Sprint { dir: [y2.sin(), y2.cos()] });
         }

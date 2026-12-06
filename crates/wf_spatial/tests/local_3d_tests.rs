@@ -582,3 +582,36 @@ fn local_3d_does_not_detour_sideways_via_sub_walking_vault_edges() {
         path.pts
     );
 }
+
+#[test]
+fn slanted_buttress_and_narrow_lane_centering_avoids_clip() {
+    use wf_spatial::level_render::{analyze_path_clearance, ClearanceClass};
+
+    // Corridor with Orokin-style low knee-height buttresses (y in 0.15..0.65) and high shoulder
+    // ribs (y in 1.25..1.85) jutting out 0.65 m from the z=2.0 wall — invisible to a waist-only
+    // (y+0.90) clearance probe!
+    let mut b = LandscapeGeometryBuilder::new();
+    b.add_static_box([-2.0, -0.5, -2.5], [22.0, 0.0, 2.5]); // floor
+    b.add_static_box([-2.0, 0.0, -2.5], [22.0, 3.5, -2.0]); // -Z wall
+    b.add_static_box([-2.0, 0.0, 2.0], [22.0, 3.5, 2.5]); // +Z wall
+    // Protruding knee-height & shoulder-height wall ribs at x=5..15, z=1.15..2.0
+    b.add_static_box([4.0, 0.15, 1.15], [16.0, 0.65, 2.0]);
+    b.add_static_box([4.0, 1.25, 1.15], [16.0, 1.85, 2.0]);
+    let geom = b.build();
+
+    let cfg = Local3DConfig::default();
+    let path = plan_local_3d(&geom, [0.5, 0.0, 1.55], [19.5, 0.0, 1.55], &[], &[], &cfg)
+        .expect("must route down buttressed corridor");
+    assert!(path.reached_goal, "must reach goal, pts={:?}", path.pts);
+    let cls = analyze_path_clearance(&path.pts, Some(&geom), &[]);
+    let interior_clips = cls
+        .iter()
+        .enumerate()
+        .filter(|&(i, &c)| i > 0 && i + 1 < cls.len() && c == ClearanceClass::Clip)
+        .count();
+    assert_eq!(
+        interior_clips, 0,
+        "interior waypoints must clear knee/shoulder buttresses (0 Clip), got {interior_clips}, pts={:?}, cls={:?}",
+        path.pts, cls
+    );
+}

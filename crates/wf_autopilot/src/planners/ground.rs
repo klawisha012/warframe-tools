@@ -359,9 +359,9 @@ pub fn generate(ctx: &PlanContext<'_>, out: &mut Vec<TasAction>) {
         {
             out.push(TasAction::GroundRoll { dir: ctx.dir_xz });
         }
-        // Only offer Slide once moving (`>= 2.8 m/s`) so pressing Ctrl boosts slow walk/sprint
-        // into 11-16 m/s Slide without triggering crouch-walk from a standstill.
-        if !near_interact_brake && !ctx.safety.near_combat && g_spd >= 2.8 {
+        // Only offer Slide once moving (`>= 2.8 m/s`) with safe lateral clearance (`>= 0.50 m`)
+        // so pressing Ctrl boosts open-corridor movement without sliding head-first into walls.
+        if !near_interact_brake && !ctx.safety.near_combat && g_spd >= 2.8 && ctx.safety.local_clr >= 0.50 {
             out.push(TasAction::Slide { dir: ctx.dir_xz });
         }
         // When fighting an alive CaptureTarget at point-blank (`< 3.2 m`) with ranged weapons
@@ -378,7 +378,7 @@ pub fn generate(ctx: &PlanContext<'_>, out: &mut Vec<TasAction>) {
             }
         } else {
             out.push(TasAction::Sprint { dir: ctx.dir_xz });
-            for &dy in &[-0.75f32, 0.75, -1.45, 1.45, std::f32::consts::PI] {
+            for &dy in &[-0.35f32, 0.35, -0.75, 0.75, -1.45, 1.45, std::f32::consts::PI] {
                 let y2 = ctx.yaw + dy;
                 out.push(TasAction::Sprint { dir: [y2.sin(), y2.cos()] });
             }

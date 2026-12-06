@@ -1325,14 +1325,16 @@ fn vertex_clearance_with_dynamics(
         [-D, D],
         [-D, -D],
     ];
-    let o = [p[0], p[1] + 1.05, p[2]];
     let mut best = max_dist;
-    for [dx, dz] in RAYS8 {
-        let end = [o[0] + dx * best, o[1], o[2] + dz * best];
-        if let Some(t) = geom.raycast(o, end) {
-            best *= t;
-            if best <= 1e-3 {
-                return 0.0;
+    for dy in [0.45f32, 0.90, 1.40] {
+        let o = [p[0], p[1] + dy, p[2]];
+        for [dx, dz] in RAYS8 {
+            let end = [o[0] + dx * best, o[1], o[2] + dz * best];
+            if let Some(t) = geom.raycast(o, end) {
+                best *= t;
+                if best <= 1e-3 {
+                    return 0.0;
+                }
             }
         }
     }
@@ -1552,7 +1554,7 @@ fn relax_and_center_walk_run(
             let mut best_pos = cur;
             let mut best_score = eval_score(cur, cur_seg_clr);
 
-            let mut cands: [[f32; 2]; 9] = [[0.0; 2]; 9];
+            let mut cands: [[f32; 2]; 12] = [[0.0; 2]; 12];
             let mut nc = 0usize;
             // 1. Laplacian relaxation pulls jagged zig-zag kinks straight.
             cands[nc] = [
@@ -1562,7 +1564,7 @@ fn relax_and_center_walk_run(
             nc += 1;
             // 2. Lateral corridor centering pushes pillar-/wall-/barrier-hugging corners into open space.
             if cur_seg_clr < 1.35 {
-                for &s in &[-0.80f32, 0.80, -1.55, 1.55, -2.25, 2.25] {
+                for &s in &[-0.40f32, 0.40, -0.80, 0.80, -1.55, 1.55, -2.25, 2.25] {
                     cands[nc] = [cur[0] + perp[0] * s, cur[2] + perp[1] * s];
                     nc += 1;
                 }
@@ -1570,7 +1572,7 @@ fn relax_and_center_walk_run(
                 let gl = g[0].hypot(g[1]);
                 if gl > 1e-4 {
                     let (ux, uz) = (g[0] / gl, g[1] / gl);
-                    for &d in &[0.85f32, 1.55] {
+                    for &d in &[0.45f32, 0.85, 1.55] {
                         if nc < cands.len() {
                             cands[nc] = [cur[0] + ux * d, cur[2] + uz * d];
                             nc += 1;
@@ -1727,6 +1729,60 @@ fn smooth_walking_runs(
             out_jumps.push(false);
         }
         i = run_end;
+    }
+
+    // Final clearance nudge on any interior vertex (including jump/drop boundaries) still < 0.50 m
+    // from a wall or slanted buttress.
+    let tight_r = cfg.capsule_radius_m.max(0.50);
+    for k in 1..out_pts.len().saturating_sub(1) {
+        let cur = out_pts[k];
+        let cur_clr = vertex_clearance_with_dynamics(geom, dynamics, cur, 1.4);
+        if cur_clr >= 0.50 {
+            continue;
+        }
+        let g = geom.clearance_gradient_xz([cur[0], cur[1] + 0.90, cur[2]], 1.8);
+        let gl = g[0].hypot(g[1]);
+        if gl <= 1e-4 {
+            continue;
+        }
+        let (ux, uz) = (g[0] / gl, g[1] / gl);
+        let prev = out_pts[k - 1];
+        let next = out_pts[k + 1];
+        let prev_jump = out_jumps[k - 1];
+        let next_jump = out_jumps[k];
+        let mut best_p = cur;
+        let mut best_clr = cur_clr;
+        for &d in &[0.35f32, 0.65, 1.0] {
+            let cx = cur[0] + ux * d;
+            let cz = cur[2] + uz * d;
+            let cy = if prev_jump && next_jump {
+                cur[1]
+            } else if let Some(fy) = snap_floor(geom, cx, cur[1] + 0.85, cur[1] - 0.95, cz) {
+                fy
+            } else {
+                continue;
+            };
+            let cand = [cx, cy, cz];
+            let clr = vertex_clearance_with_dynamics(geom, dynamics, cand, 1.4);
+            if clr <= best_clr + 0.04 {
+                continue;
+            }
+            let prev_ok = if prev_jump {
+                geom.raycast([prev[0], prev[1] + 0.9, prev[2]], [cand[0], cand[1] + 0.9, cand[2]]).is_none()
+            } else {
+                walk_shortcut_clear(geom, prev, cand, dynamics, pit_aabbs, cfg, tight_r)
+            };
+            let next_ok = if next_jump {
+                geom.raycast([cand[0], cand[1] + 0.9, cand[2]], [next[0], next[1] + 0.9, next[2]]).is_none()
+            } else {
+                walk_shortcut_clear(geom, cand, next, dynamics, pit_aabbs, cfg, tight_r)
+            };
+            if prev_ok && next_ok {
+                best_p = cand;
+                best_clr = clr;
+            }
+        }
+        out_pts[k] = best_p;
     }
 
     *pts = out_pts;
