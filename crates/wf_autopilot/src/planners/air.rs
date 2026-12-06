@@ -27,7 +27,7 @@ pub fn generate(ctx: &PlanContext<'_>, out: &mut Vec<TasAction>) {
     }
 
     // Precision airborne approach when nearing a downed CaptureTarget / console (`<= 10.5 m`).
-    if ctx.approach_interact && (ctx.lg[1] - st.pos[1]) <= 5.5 {
+    if ctx.safety.near_interact_precision && (ctx.lg[1] - st.pos[1]) <= 5.5 {
         let ap_dir = ctx
             .cfg
             .interact_stop
@@ -36,7 +36,7 @@ pub fn generate(ctx: &PlanContext<'_>, out: &mut Vec<TasAction>) {
         if st.air_jumps > 0 && st.speed_xz() > 4.0 {
             out.push(TasAction::BrakeDoubleJump);
         }
-        if ctx.dist_interact.is_some_and(|d| d <= 10.0) && st.vel[1] < -2.0 {
+        if st.vel[1] < -2.0 {
             out.push(TasAction::LandingCancel { dir: ap_dir });
         }
         out.push(TasAction::Sprint { dir: ap_dir });
@@ -69,7 +69,7 @@ pub fn generate(ctx: &PlanContext<'_>, out: &mut Vec<TasAction>) {
     let descending_door = ctx.desc[1] < -0.22 || (ctx.lg[1] - st.pos[1]) < -2.2;
     let climbing_ledge = ctx.desc[1] > 0.25
         || ((ctx.lg[1] - st.pos[1]) > 1.5 && d3(st.pos, ctx.lg) <= 14.0);
-    let wall_safe_roll = ctx.local_clr >= 0.70 || over_chasm || climbing_ledge;
+    let wall_safe_roll = ctx.safety.local_clr >= 0.70 || over_chasm || climbing_ledge;
     let roll_apex_ok = !(climbing_ledge && !over_chasm)
         || st.vel[1] <= 1.5
         || st.pos[1] >= ctx.lg[1] + 0.2;
@@ -80,8 +80,8 @@ pub fn generate(ctx: &PlanContext<'_>, out: &mut Vec<TasAction>) {
         .then(|| ctx.air_field.descent_dir_los_range(st.pos, ctx.world.geom, 12.5));
     let roll_forward_ok = over_chasm
         || climbing_ledge
-        || (!ctx.is_root && ctx.local_clr >= 0.70)
-        || (vel_xz_spd < 14.0 && ctx.local_clr >= 0.70)
+        || (!ctx.is_root && ctx.safety.local_clr >= 0.70)
+        || (vel_xz_spd < 14.0 && ctx.safety.local_clr >= 0.70)
         || ({
             let check_lane = |dxz: [f32; 2], slope: f32| -> bool {
                 let clear = TasPhysics::bj_clear_dist(
@@ -117,9 +117,8 @@ pub fn generate(ctx: &PlanContext<'_>, out: &mut Vec<TasAction>) {
             local_ok || far_ok
         });
     if st.air_roll_ok
-        && !ctx.near_combat
+        && !ctx.safety.near_combat
         && !ctx.skip_roll_for_op
-        && !ctx.skip_air_roll_for_op
         && wall_safe_roll
         && roll_apex_ok
         && roll_forward_ok
@@ -202,7 +201,7 @@ pub fn generate(ctx: &PlanContext<'_>, out: &mut Vec<TasAction>) {
         && wall_hop_allowed
         && st.wall_hop_cd_s <= 0.0
         && (vel_xz_spd < 11.0 || climbing_wall)
-        && (ctx.is_root || ctx.local_clr < 1.35 || climbing_wall)
+        && (ctx.is_root || ctx.safety.local_clr < 1.35 || climbing_wall)
     {
         if let Some(normal) = TasPhysics::find_wall_hop_normal(st.pos, ctx.world.geom, 1.35) {
             // Allow side-wall hops during cruise AND front-wall climb hops whenever climbing a ledge.

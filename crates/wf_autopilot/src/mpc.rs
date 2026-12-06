@@ -10,8 +10,9 @@ use crate::abilities::{
     clear_los_range_m, should_cancel_gauss_rush, step_archwing_6dof, step_kdrive_turn,
     AbilityBuildParams,
 };
-use crate::air_field::{AirField, NavigationCorridor};
+use crate::air_field::AirField;
 use crate::physics::{norm2, norm3, StepResult, TasPhysics, TasWorldRef};
+use crate::planners::safety::{CorridorSafetyEnvelope, POPUP_BARRIER_GROUND_PEN};
 use crate::state::{AgentState, MoveMode, MovementProfile, TasAction};
 
 /// Hyperparameters for the receding-horizon beam-search MPC.
@@ -295,108 +296,6 @@ fn interact_penalty(
     }
 }
 
-/// Maximum waist-ray lookahead (m) for penalizing grounded moves before a `PopUpBarrier`.
-const POPUP_BARRIER_VAULT_DIST_M: f32 = 2.5;
-/// Lateral padding (m) around `PopUpBarrier` AABBs (matches Warframe capsule radius).
-const POPUP_BARRIER_AABB_PAD_M: f32 = 0.35;
-/// Score penalty applied to grounded `Sprint`/`GroundRoll`/`Slide` when a `PopUpBarrier`
-/// sits within `2.5 m` ahead along the corridor so `TasMpc` proactively vaults over it.
-const POPUP_BARRIER_GROUND_PEN: f32 = 2.5;
-
-/// True when any dynamic obstacle matching `pred` (padded by `pad_xz` / `pad_y`) intersects
-/// a ray of length `dist_m` starting at `pos + (0, ray_y_offset, 0)` along the 3D corridor descent.
-fn dynamic_obstacle_ahead(
-    pos: [f32; 3],
-    corridor: &NavigationCorridor,
-    world: &TasWorldRef<'_>,
-    ray_y_offset: f32,
-    dist_m: f32,
-    pad_xz: f32,
-    pad_y: f32,
-    pred: impl Fn(&wf_spatial::physx::DynamicObstacle) -> bool,
-) -> bool {
-    let desc = corridor.descent_dir_los(pos, world.geom);
-    let len3 = (desc[0] * desc[0] + desc[1] * desc[1] + desc[2] * desc[2]).sqrt();
-    if len3 <= 1e-4 {
-        return false;
-    }
-    let dir = [desc[0] / len3, desc[1] / len3, desc[2] / len3];
-    let ray_a = [pos[0], pos[1] + ray_y_offset, pos[2]];
-    let ray_b = [
-        ray_a[0] + dir[0] * dist_m,
-        ray_a[1] + dir[1] * dist_m,
-        ray_a[2] + dir[2] * dist_m,
-    ];
-    world.dynamics.iter().any(|d| {
-        if !pred(d) {
-            return false;
-        }
-        let lo = [d.lo[0] - pad_xz, d.lo[1] - pad_y, d.lo[2] - pad_xz];
-        let hi = [d.hi[0] + pad_xz, d.hi[1] + pad_y, d.hi[2] + pad_xz];
-        crate::air_field::seg_aabb_hit(ray_a, ray_b, lo, hi).is_some()
-    })
-}
-
-/// True when a `PopUpBarrier` blocks a `<= 2.5 m` waist-height ray along the 3D corridor descent.
-fn popup_barrier_ahead(
-    pos: [f32; 3],
-    corridor: &NavigationCorridor,
-    world: &TasWorldRef<'_>,
-) -> bool {
-    dynamic_obstacle_ahead(
-        pos,
-        corridor,
-        world,
-        0.75,
-        POPUP_BARRIER_VAULT_DIST_M,
-        POPUP_BARRIER_AABB_PAD_M,
-        0.15,
-        |d| d.kind == wf_spatial::physx::DynamicObstacleKind::PopUpBarrier,
-    )
-}
-
-/// True when a narrow static doorway (`Wall Clearance < 0.70 m`), a dynamic `DoorLeaf`, or a
-/// sharp corridor turn (`> 35 deg`) sits within `6 m` ahead along the navigation corridor.
-fn passage_ahead(
-    pos: [f32; 3],
-    corridor: &NavigationCorridor,
-    world: &TasWorldRef<'_>,
-) -> bool {
-    let dir_near = corridor.descent_dir_los_range(pos, world.geom, 2.5);
-    let dir_far = corridor.descent_dir_los_range(pos, world.geom, 6.0);
-    let nl = dir_near[0].hypot(dir_near[2]);
-    let fl = dir_far[0].hypot(dir_far[2]);
-    let sharp_turn = nl > 1e-3
-        && fl > 1e-3
-        && ((dir_near[0] * dir_far[0] + dir_near[2] * dir_far[2]) / (nl * fl)) < 0.819;
-    if sharp_turn {
-        return true;
-    }
-    let tight_static = world.geom.is_some_and(|g| {
-        [1.5f32, 3.0, 4.5, 5.8].iter().any(|&dist| {
-            let p = [
-                pos[0] + dir_near[0] * dist,
-                pos[1] + dir_near[1] * dist + 1.15,
-                pos[2] + dir_near[2] * dist,
-            ];
-            g.point_distance(p, 1.0) < 0.70
-        })
-    });
-    if tight_static {
-        return true;
-    }
-    dynamic_obstacle_ahead(
-        pos,
-        corridor,
-        world,
-        1.0,
-        6.0,
-        0.55,
-        0.25,
-        |d| d.kind == wf_spatial::physx::DynamicObstacleKind::DoorLeaf,
-    )
-}
-
 #[inline]
 fn is_horiz_parkour_impulse(act: TasAction, climb_dy: f32) -> bool {
     match act {
@@ -410,16 +309,16 @@ fn is_horiz_parkour_impulse(act: TasAction, climb_dy: f32) -> bool {
     }
 }
 
-/// Suppresses horizontal parkour impulses inside passage zones or when a continuous
-/// `r = 0.52 m` capsule sweep clips a thin doorframe; preserves vertical climbs (`dy > 1.5 m`)
-/// and planned chasm crossings (`over_chasm`).
+/// Suppresses horizontal parkour impulses inside passage zones, flat `BulletJump` before `2.4 m`
+/// doorway lintels, or when a continuous `r = 0.52 m` capsule sweep clips a thin doorframe;
+/// preserves vertical climbs (`dy > 1.5 m`) and planned chasm crossings (`over_chasm`).
 #[allow(clippy::too_many_arguments)]
 fn horiz_impulse_passage_penalty(
     act: TasAction,
     start_pos: [f32; 3],
     res: &StepResult,
     local_goal: [f32; 3],
-    in_passage: bool,
+    safety: &CorridorSafetyEnvelope,
     over_chasm: bool,
     sweep_thin_frame: bool,
     world: &TasWorldRef<'_>,
@@ -431,7 +330,10 @@ fn horiz_impulse_passage_penalty(
     if !is_horiz_parkour_impulse(act, climb_dy) {
         return 0.0;
     }
-    let tight_frame = in_passage
+    let lintel_flat_bj = safety.lintel_ahead
+        && matches!(act, TasAction::BulletJump { pitch, .. } if climb_dy <= 1.5 && pitch <= 0.35);
+    let tight_frame = safety.in_passage
+        || lintel_flat_bj
         || res.min_clearance < 0.52
         || (sweep_thin_frame
             && world.geom.is_some_and(|g| {
@@ -738,14 +640,15 @@ pub fn plan_mpc_with_reachability(
             air_field.cost_to_go(p)
         }
     };
-    let popup_barrier_root = root_state.grounded && popup_barrier_ahead(root_state.pos, air_field, world);
+    let root_desc = air_field.descent_dir_los(root_state.pos, world.geom);
+    let root_dir_xz = norm2([root_desc[0], root_desc[2]]);
+    let root_safety =
+        CorridorSafetyEnvelope::evaluate(root_state.pos, root_dir_xz, air_field, world, cfg);
+    let popup_barrier_root = root_state.grounded && root_safety.popup_barrier_ahead;
     let gauss_cancel_root = profile == MovementProfile::GaussRush
         && gauss_needs_pre_turn_cancel(&root_state, local_goal, air_field, world, &physics.abilities);
-    let tight_or_sharp_ahead = passage_ahead(root_state.pos, air_field, world);
-    let near_interact_precision = cfg.interact_stop.is_some_and(|stop| {
-        d3(root_state.pos, stop) <= 10.0 && (stop[1] - root_state.pos[1]).abs() <= 2.5
-    });
-    let suppress_impulse = near_interact_precision || cfg.suppress_ballistic_impulse;
+    let suppress_ballistic_root =
+        root_safety.near_interact_precision || cfg.suppress_ballistic_impulse;
     // Only apply chasm-landing avoidance when the level actually has floor geometry beneath `local_goal`.
     let goal_has_floor = world.geom.is_some_and(|g| {
         g.raycast(
@@ -762,7 +665,7 @@ pub fn plan_mpc_with_reachability(
 
     // Depth 0 expansion from lag-compensated root with exact Tube-MPC `r_eff`
     // (no capsule-shrinking retry and no 8-ray `wedged_in_contact` fallback, ADR-0021).
-    crate::planners::generate_for_medium_with_reachability(
+    crate::planners::generate_for_medium_with_safety(
         &root_state,
         profile,
         &physics.abilities,
@@ -772,6 +675,8 @@ pub fn plan_mpc_with_reachability(
         r_eff,
         true,
         reachability,
+        root_desc,
+        root_safety,
         &mut cands,
     );
     if cfg.active_vehicle == VehicleKind::Archwing && cfg.archwing_blink_ready {
@@ -839,7 +744,7 @@ pub fn plan_mpc_with_reachability(
                 | TasAction::GlideRoll { .. }
                 | TasAction::GroundRoll { .. }
         );
-        if suppress_impulse && is_ballistic_impulse {
+        if suppress_ballistic_root && is_ballistic_impulse {
             barrier_pen += 20.0;
         }
         let root_over_chasm = air_field.is_jump_segment(root_state.pos);
@@ -848,7 +753,7 @@ pub fn plan_mpc_with_reachability(
             root_state.pos,
             &res,
             local_goal,
-            tight_or_sharp_ahead,
+            &root_safety,
             root_over_chasm,
             true,
             world,
@@ -916,9 +821,8 @@ pub fn plan_mpc_with_reachability(
         };
         let sprint_procrast_pen = if root_state.grounded
             && cfg.interact_stop.is_none()
-            && !suppress_impulse
-            && !tight_or_sharp_ahead
-            && !is_near_combat(root_state.pos, cfg.combat_stop, world.geom)
+            && !root_safety.suppress_horiz_impulses
+            && !root_safety.near_combat
             && matches!(act, TasAction::Sprint { .. })
             && d3(root_state.pos, eval_goal) > 4.5
             && climb_dy <= 1.8
@@ -981,7 +885,6 @@ pub fn plan_mpc_with_reachability(
     let root_over_chasm = !root_state.grounded
         && world.geom.is_some()
         && TasPhysics::find_floor_below(root_state.pos, world.geom, 0.4, 6.5).is_none();
-    let root_desc = air_field.descent_dir_los(root_state.pos, world.geom);
     let root_jump_seg = air_field.is_jump_segment(root_state.pos);
     // Expand to `adaptive_depth_max` on grounded climbs/jump segments (`BJ -> DJ -> AirRoll` = 3 steps),
     // airborne chasm crossings, or setup actions; airborne climbs only have 2 air impulses left.
@@ -1023,7 +926,11 @@ pub fn plan_mpc_with_reachability(
                 continue;
             }
             cands.clear();
-            crate::planners::generate_for_medium_with_reachability(
+            let node_desc = air_field.descent_dir_los(node.state.pos, world.geom);
+            let node_dir_xz = norm2([node_desc[0], node_desc[2]]);
+            let node_safety =
+                CorridorSafetyEnvelope::evaluate(node.state.pos, node_dir_xz, air_field, world, cfg);
+            crate::planners::generate_for_medium_with_safety(
                 &node.state,
                 profile,
                 &physics.abilities,
@@ -1033,10 +940,13 @@ pub fn plan_mpc_with_reachability(
                 r_eff,
                 false,
                 reachability,
+                node_desc,
+                node_safety,
                 &mut cands,
             );
-            let popup_barrier_node = node.state.grounded && popup_barrier_ahead(node.state.pos, air_field, world);
-            let passage_node = passage_ahead(node.state.pos, air_field, world);
+            let popup_barrier_node = node.state.grounded && node_safety.popup_barrier_ahead;
+            let suppress_ballistic_node =
+                node_safety.near_interact_precision || cfg.suppress_ballistic_impulse;
             for &act in &cands {
                 eval_branches += 1;
                 let act_dt = clamped_action_dt(act, profile, node.state.pos, eval_goal, local_goal, direct_interact_target, physics, cfg);
@@ -1074,7 +984,7 @@ pub fn plan_mpc_with_reachability(
                     } else {
                         0.0
                     };
-                if suppress_impulse
+                if suppress_ballistic_node
                     && matches!(
                         act,
                         TasAction::BulletJump { .. }
@@ -1090,7 +1000,7 @@ pub fn plan_mpc_with_reachability(
                     node.state.pos,
                     &res,
                     local_goal,
-                    passage_node,
+                    &node_safety,
                     root_jump_seg || air_field.is_jump_segment(node.state.pos),
                     false,
                     world,
@@ -1349,27 +1259,13 @@ pub fn is_near_combat(
     combat_stop: Option<[f32; 3]>,
     geom: Option<&wf_spatial::physx::Geometry>,
 ) -> bool {
-    let Some(stop) = combat_stop else { return false };
-    let dist = d3(pos, stop);
-    if dist > 16.0 {
-        return false;
-    }
-    let dy = (stop[1] - pos[1]).abs();
-    let same_floor = dy <= 3.5;
-    if dist <= 9.0 && same_floor {
-        return true;
-    }
-    if dy > 8.0 {
-        return false;
-    }
-    let eye = [pos[0], pos[1] + 1.45, pos[2]];
-    let tgt = [stop[0], stop[1] + 1.15, stop[2]];
-    geom.map_or(same_floor, |g| g.raycast(eye, tgt).is_none())
+    crate::planners::safety::is_near_combat(pos, combat_stop, geom)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::air_field::NavigationCorridor;
 
     #[test]
     fn fly_through_doorway_prefers_bullet_jump_while_interact_stop_brakes() {

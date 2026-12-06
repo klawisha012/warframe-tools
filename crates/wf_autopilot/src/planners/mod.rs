@@ -9,6 +9,7 @@
 pub mod air;
 pub mod ground;
 pub mod operator;
+pub(crate) mod safety;
 pub mod water_flight;
 
 use serde::{Deserialize, Serialize};
@@ -17,8 +18,11 @@ use wf_spatial::reachability::ReachabilityTable;
 
 use crate::abilities::AbilityBuildParams;
 use crate::air_field::AirField;
-use crate::mpc::{is_near_combat, TasMpcConfig};
+use crate::mpc::TasMpcConfig;
 use crate::physics::{norm2, norm3, TasPhysics, TasWorldRef};
+use crate::planners::safety::{
+    CorridorSafetyEnvelope, INTERACT_NEAR_DIST_M, INTERACT_SAME_FLOOR_DY_M,
+};
 use crate::state::{AgentState, MoveMode, MovementProfile, TasAction};
 
 /// Physical movement domain determining which specialized planner generates candidates (ADR-0016).
@@ -76,17 +80,22 @@ pub struct PlanContext<'a> {
     pub dir_xz: [f32; 2],
     pub yaw: f32,
     pub pitch: f32,
-    pub local_clr: f32,
     pub dist_interact: Option<f32>,
-    pub interact_same_floor: bool,
     pub near_interact: bool,
-    pub approach_interact: bool,
-    pub near_combat: bool,
+    pub(crate) safety: CorridorSafetyEnvelope,
     pub op_allowed: bool,
     pub skip_roll_for_op: bool,
-    pub skip_air_roll_for_op: bool,
     pub can_enter_op_now: bool,
     pub reachability: &'a ReachabilityTable,
+}
+
+impl PlanContext<'_> {
+    #[inline]
+    pub(crate) fn interact_same_floor(&self) -> bool {
+        self.cfg
+            .interact_stop
+            .is_some_and(|stop| (stop[1] - self.st.pos[1]).abs() <= INTERACT_SAME_FLOOR_DY_M)
+    }
 }
 
 pub fn default_parkour_reachability() -> &'static ReachabilityTable {
@@ -135,20 +144,54 @@ pub fn generate_for_medium_with_reachability(
     out: &mut Vec<TasAction>,
 ) {
     let desc = air_field.descent_dir_los(st.pos, world.geom);
+    let dir_xz = norm2([desc[0], desc[2]]);
+    let safety = CorridorSafetyEnvelope::evaluate(st.pos, dir_xz, air_field, world, cfg);
+    generate_for_medium_with_safety(
+        st,
+        profile,
+        ab,
+        air_field,
+        world,
+        cfg,
+        r_eff,
+        is_root,
+        reachability,
+        desc,
+        safety,
+        out,
+    );
+}
+
+/// Internal entry point sharing a precomputed [`CorridorSafetyEnvelope`] with `mpc.rs`.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn generate_for_medium_with_safety(
+    st: &AgentState,
+    profile: MovementProfile,
+    ab: &AbilityBuildParams,
+    air_field: &AirField,
+    world: &TasWorldRef<'_>,
+    cfg: &TasMpcConfig,
+    r_eff: f32,
+    is_root: bool,
+    reachability: &ReachabilityTable,
+    desc: [f32; 3],
+    safety: CorridorSafetyEnvelope,
+    out: &mut Vec<TasAction>,
+) {
     let lg = air_field.local_goal();
     let goal_dir = norm3([lg[0] - st.pos[0], lg[1] - st.pos[1], lg[2] - st.pos[2]]);
     let goal_dir_xz = norm2([lg[0] - st.pos[0], lg[2] - st.pos[2]]);
     let dir_xz = norm2([desc[0], desc[2]]);
     let yaw = dir_xz[0].atan2(dir_xz[1]);
     let pitch = desc[1].clamp(-0.999, 0.999).asin();
-    let local_clr = TasPhysics::sample_clearance(st.pos, world);
 
-    let interact_need_climb = cfg.interact_stop.is_some_and(|stop| (stop[1] - st.pos[1]) > 2.2);
-    let interact_same_floor = cfg.interact_stop.is_some_and(|stop| (stop[1] - st.pos[1]).abs() <= 2.2);
+    let interact_need_climb =
+        cfg.interact_stop.is_some_and(|stop| (stop[1] - st.pos[1]) > INTERACT_SAME_FLOOR_DY_M);
+    let interact_same_floor =
+        cfg.interact_stop.is_some_and(|stop| (stop[1] - st.pos[1]).abs() <= INTERACT_SAME_FLOOR_DY_M);
     let dist_interact = cfg.interact_stop.map(|stop| d3(st.pos, stop));
-    let near_interact = !interact_need_climb && dist_interact.is_some_and(|d| d <= 5.5);
-    let approach_interact = !interact_need_climb && dist_interact.is_some_and(|d| d <= 10.5);
-    let near_combat = is_near_combat(st.pos, cfg.combat_stop, world.geom);
+    let near_interact =
+        !interact_need_climb && dist_interact.is_some_and(|d| d <= INTERACT_NEAR_DIST_M);
     let op_allowed = cfg.allow_operator && allows_operator_profile(profile);
 
     let offer_operator_base = match profile {
@@ -162,10 +205,10 @@ pub fn generate_for_medium_with_reachability(
     let (op_corridor_ready, op_long_hall) = if is_root
         && op_allowed
         && offer_operator_base
-        && !approach_interact
+        && !safety.near_interact_precision
         && !(interact_same_floor && dist_interact.is_some_and(|d| d <= 20.0))
-        && !near_combat
-        && local_clr >= 0.48
+        && !safety.near_combat
+        && safety.local_clr >= 0.48
     {
         let climbing_entry = (lg[1] - st.pos[1]) > 3.2;
         let min_energy = if climbing_entry { 35.0 } else { 78.0 };
@@ -199,7 +242,6 @@ pub fn generate_for_medium_with_reachability(
     let reserve_roll_for_op = op_long_hall && st.sling_energy >= 78.0;
     let skip_roll_for_op =
         profile == MovementProfile::OperatorParkour && reserve_roll_for_op;
-    let skip_air_roll_for_op = false;
 
     let ctx = PlanContext {
         st,
@@ -217,15 +259,11 @@ pub fn generate_for_medium_with_reachability(
         dir_xz,
         yaw,
         pitch,
-        local_clr,
         dist_interact,
-        interact_same_floor,
         near_interact,
-        approach_interact,
-        near_combat,
+        safety,
         op_allowed,
         skip_roll_for_op,
-        skip_air_roll_for_op,
         can_enter_op_now,
         reachability,
     };
