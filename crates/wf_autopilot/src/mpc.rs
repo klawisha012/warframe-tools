@@ -181,12 +181,9 @@ fn action_dt(act: TasAction, profile: MovementProfile, cfg: &TasMpcConfig) -> f3
     match act {
         TasAction::TransferenceToggle => 0.22,
         TasAction::VoidSling { charge_s, .. } => (0.24 + charge_s.clamp(0.0, 0.35) * 0.50).clamp(0.24, 0.42),
-        // On open parkour corridors (no `[X]` interact brake and non-flight frame), match flat/ramp
-        // Warframe parkour step durations to real impulse/turn cadence so a 0.45 s `step_dt` never
-        // stretches `BulletJump -> AirRoll` to 25+ m and causes `Sprint(D0) -> BulletJump(D1)`
-        // horizon procrastination on standard 12-22 m Void rooms. Keep full `cfg.step_dt` on steep
-        // climbs (`pitch > 0.28`, full apex reach) and near `[X]` stops (full overshoot lookahead).
-        TasAction::BulletJump { pitch, .. } if fast_parkour && pitch <= 0.28 => cfg.step_dt.min(0.30),
+        // Flat/ramp BulletJump rollout (~0.50 s) covers real 11-15 m carry so MPC sees walls/corners
+        // before committing instead of cutting simulation off at 0.30 s (~6.3 m) (ADR-0025).
+        TasAction::BulletJump { pitch, .. } if fast_parkour && pitch <= 0.28 => cfg.step_dt.max(0.50),
         TasAction::AirRoll { .. } | TasAction::GlideRoll { .. } if fast_parkour => cfg.step_dt.min(0.36),
         TasAction::DoubleJump { .. } | TasAction::BrakeDoubleJump if fast_parkour => cfg.step_dt.min(0.32),
         TasAction::GroundRoll { .. } => cfg.step_dt.min(0.34),
@@ -330,10 +327,16 @@ fn horiz_impulse_passage_penalty(
     if !is_horiz_parkour_impulse(act, climb_dy) {
         return 0.0;
     }
-    let lintel_flat_bj = safety.lintel_ahead
+    let blocked_flat_bj = (safety.lintel_ahead || safety.ballistic_bj_blocked)
         && matches!(act, TasAction::BulletJump { pitch, .. } if climb_dy <= 1.5 && pitch <= 0.35);
+    let blocked_roll = safety.ballistic_roll_blocked
+        && matches!(
+            act,
+            TasAction::GroundRoll { .. } | TasAction::AirRoll { .. } | TasAction::GlideRoll { .. }
+        );
     let tight_frame = safety.in_passage
-        || lintel_flat_bj
+        || blocked_flat_bj
+        || blocked_roll
         || res.min_clearance < 0.52
         || (sweep_thin_frame
             && world.geom.is_some_and(|g| {
@@ -828,6 +831,8 @@ pub fn plan_mpc_with_reachability(
         let sprint_procrast_pen = if root_state.grounded
             && cfg.interact_stop.is_none()
             && !root_safety.suppress_horiz_impulses
+            && !root_safety.ballistic_bj_blocked
+            && !root_safety.lintel_ahead
             && !root_safety.near_combat
             && matches!(act, TasAction::Sprint { .. })
             && d3(root_state.pos, eval_goal) > 4.5

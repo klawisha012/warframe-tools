@@ -989,4 +989,206 @@ fn repro_doorway_lintel_smash_from_11m_flat_corridor() {
     );
 }
 
+#[test]
+fn ballistic_carry_horizon_suppresses_flat_bullet_jump_before_corner_and_narrowing() {
+    let phys = TasPhysics::default();
+    let cfg = TasMpcConfig {
+        tau_lag_s: 0.0,
+        ..TasMpcConfig::default_const()
+    };
+
+    // Case A: 90 deg corner 10 m ahead (inside 7..13 m BJ carry horizon, outside 6 m in_passage).
+    let mut b_corner = LandscapeGeometryBuilder::new();
+    b_corner.add_static_box([-4.0, -0.5, -2.0], [24.0, 0.0, 14.0]); // floor
+    b_corner.add_static_box([-4.0, 0.0, 12.2], [24.0, 4.0, 13.0]); // far wall closing L-turn
+    let geom_corner = b_corner.build();
+    let world_corner = TasWorldRef {
+        geom: Some(&geom_corner),
+        dynamics: &[],
+        pits: &[],
+    };
+    let af_corner = NavigationCorridor::from_pts(
+        vec![[0.0, 0.0, 0.0], [0.0, 0.0, 10.0], [20.0, 0.0, 10.0]],
+        [20.0, 0.0, 10.0],
+        MovementProfile::UniversalParkour,
+        0,
+    );
+    let mut st = AgentState::new_grounded([0.0, 0.0, 0.0]);
+    st.grounded_ticks = 3;
+    let plan_corner = plan_mpc(
+        &st,
+        MovementProfile::UniversalParkour,
+        &phys,
+        &af_corner,
+        &world_corner,
+        None,
+        &cfg,
+    );
+    assert!(
+        !matches!(plan_corner.action, TasAction::BulletJump { .. }),
+        "90 deg corner 10 m ahead (within 13 m BJ carry horizon) must suppress flat BulletJump, got {:?}",
+        plan_corner.action
+    );
+
+    // Case B: < 0.70 m static narrowing 10 m ahead (clearance 0.60 m at z = 10.0..10.6).
+    let mut b_narrow = LandscapeGeometryBuilder::new();
+    b_narrow.add_static_box([-5.0, -0.5, -2.0], [5.0, 0.0, 26.0]);
+    b_narrow.add_static_box([-5.0, 0.0, 10.0], [-0.60, 4.0, 10.6]);
+    b_narrow.add_static_box([0.60, 0.0, 10.0], [5.0, 4.0, 10.6]);
+    let geom_narrow = b_narrow.build();
+    let world_narrow = TasWorldRef {
+        geom: Some(&geom_narrow),
+        dynamics: &[],
+        pits: &[],
+    };
+    let af_narrow = NavigationCorridor::from_pts(
+        vec![[0.0, 0.0, 0.0], [0.0, 0.0, 10.3], [0.0, 0.0, 24.0]],
+        [0.0, 0.0, 24.0],
+        MovementProfile::UniversalParkour,
+        0,
+    );
+    let plan_narrow = plan_mpc(
+        &st,
+        MovementProfile::UniversalParkour,
+        &phys,
+        &af_narrow,
+        &world_narrow,
+        None,
+        &cfg,
+    );
+    assert!(
+        !matches!(plan_narrow.action, TasAction::BulletJump { .. }),
+        "< 0.70 m narrowing 10 m ahead (within 13 m BJ carry horizon) must suppress flat BulletJump, got {:?}",
+        plan_narrow.action
+    );
+
+    // Case C: Short-goal corner (`d3(pos, lg) < 12 m`) must not slip through the `< 12 m` loophole,
+    // and `sprint_procrast_pen` must be 0.0 (no +0.26 surcharge when carry horizon is blocked).
+    let af_short_corner = NavigationCorridor::from_pts(
+        vec![[0.0, 0.0, 0.0], [0.0, 0.0, 8.0], [4.0, 0.0, 8.0]],
+        [4.0, 0.0, 8.0],
+        MovementProfile::UniversalParkour,
+        0,
+    );
+    let plan_short = plan_mpc(
+        &st,
+        MovementProfile::UniversalParkour,
+        &phys,
+        &af_short_corner,
+        &world_corner,
+        None,
+        &cfg,
+    );
+    assert!(
+        !matches!(plan_short.action, TasAction::BulletJump { .. }),
+        "8 m corner with d3(pos, lg) < 12 m must suppress flat BulletJump, got {:?}",
+        plan_short.action
+    );
+    let cfg_d1 = TasMpcConfig {
+        depth: 1,
+        ..cfg
+    };
+    let plan_d1 = plan_mpc(
+        &st,
+        MovementProfile::UniversalParkour,
+        &phys,
+        &af_narrow,
+        &world_narrow,
+        None,
+        &cfg_d1,
+    );
+    let expected_no_procrast = 0.35 + af_narrow.cost_to_go(*plan_d1.trajectory.last().unwrap());
+    assert!(
+        plan_d1.best_cost <= expected_no_procrast + 0.05,
+        "carry-blocked corridor must drop +0.26 sprint_procrast_pen (best_cost={:.3}, expected<={:.3}, action={:?})",
+        plan_d1.best_cost,
+        expected_no_procrast + 0.05,
+        plan_d1.action
+    );
+}
+
+#[test]
+fn roll_forward_clearance_rejects_ground_roll_and_low_speed_air_roll_under_5_5m() {
+    // Wide corridor (`local_clr >= 2.0 m`) with a solid wall 4.8 m ahead (`< 5.5 m` ROLL_FORWARD_CLEAR_M),
+    // beyond a single 0.36 s low-speed step so the MPC rollout alone won't collide, proving the
+    // mandatory 5.5 m forward clearance gate itself rejects GroundRoll and low-speed AirRoll.
+    let mut b = LandscapeGeometryBuilder::new();
+    b.add_static_box([-6.0, -0.5, -2.0], [6.0, 0.0, 14.0]); // floor
+    b.add_static_box([-1.0, 0.0, 4.8], [1.0, 3.0, 5.3]);    // pillar blocking forward 4.8 m ahead
+    let geom = b.build();
+    let world = TasWorldRef {
+        geom: Some(&geom),
+        dynamics: &[],
+        pits: &[],
+    };
+    let af = NavigationCorridor::from_pts(
+        vec![[0.0, 0.0, 0.0], [0.0, 0.0, 12.0]],
+        [0.0, 0.0, 12.0],
+        MovementProfile::UniversalParkour,
+        0,
+    );
+    let phys = TasPhysics::default();
+    let cfg = TasMpcConfig {
+        depth: 1,
+        tau_lag_s: 0.0,
+        ..TasMpcConfig::default_const()
+    };
+
+    // Case A: Grounded with 4.8 m forward clearance must NOT pick or emit GroundRoll.
+    let mut st_ground = AgentState::new_grounded([0.0, 0.0, 0.0]);
+    st_ground.grounded_ticks = 3;
+    let plan_ground = plan_mpc(
+        &st_ground,
+        MovementProfile::UniversalParkour,
+        &phys,
+        &af,
+        &world,
+        None,
+        &cfg,
+    );
+    assert!(
+        !matches!(plan_ground.action, TasAction::GroundRoll { .. }),
+        "GroundRoll must be rejected when forward clearance < 5.5 m, got {:?}",
+        plan_ground.action
+    );
+    assert!(
+        !plan_ground.candidates.iter().any(|c| c.name == "GroundRoll"),
+        "GroundRoll must not be emitted when forward clearance < 5.5 m, got candidates={:?}",
+        plan_ground.candidates
+    );
+
+    // Case B: Airborne with low horizontal speed (`vel_xz = 4.0 < 14.0`) and 4.8 m forward clearance
+    // must NOT bypass forward clearance check and must reject AirRoll.
+    let st_air = AgentState {
+        pos: [0.0, 0.8, 0.0],
+        vel: [0.0, 0.0, 4.0],
+        mode: MoveMode::ParkourAir,
+        grounded: false,
+        air_roll_ok: true,
+        air_jumps: 0,
+        ..AgentState::default()
+    };
+    let plan_air = plan_mpc(
+        &st_air,
+        MovementProfile::UniversalParkour,
+        &phys,
+        &af,
+        &world,
+        None,
+        &cfg,
+    );
+    assert!(
+        !matches!(plan_air.action, TasAction::AirRoll { .. } | TasAction::GlideRoll { .. }),
+        "AirRoll must be rejected when forward clearance < 5.5 m even at vel_xz < 14.0, got {:?}",
+        plan_air.action
+    );
+    assert!(
+        !plan_air.candidates.iter().any(|c| c.name == "AirRoll" || c.name == "GlideRoll"),
+        "AirRoll/GlideRoll must not be emitted when forward clearance < 5.5 m at vel_xz < 14.0, got candidates={:?}",
+        plan_air.candidates
+    );
+}
+
+
+
 

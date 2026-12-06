@@ -4,7 +4,9 @@ use wf_autopilot::arbiter_scurve::{
     DirectionalImpulse, PreAlignGate, PreAlignState, SCurveCameraArbiter, SCurveConfig,
     TransitionGate, TransitionKind, TransitionStatus, HARD_MAX_ACCEL_RAD_S2,
 };
-use wf_autopilot::tas_arbiter::{SCAN_5, SCAN_CTRL, SCAN_SPACE, SCAN_X};
+use wf_autopilot::tas_arbiter::{
+    SCAN_5, SCAN_A, SCAN_CTRL, SCAN_D, SCAN_S, SCAN_SHIFT, SCAN_SPACE, SCAN_W, SCAN_X,
+};
 use wf_autopilot::{
     matrix_from_yaw_pitch, ArbiterTickInput, CombatDirective, InteractGate, TasAction,
     TasInputArbiter,
@@ -459,4 +461,116 @@ fn tas_arbiter_continuous_slew_and_cursor_mode_obey_75_rad_s2() {
     assert_eq!(back_frame.mouse_dy, 0);
     assert_eq!(arb.scurve.omega(), (0.0, 0.0));
 }
+
+#[test]
+fn flat_bullet_jump_pre_align_cone_tightens_to_9_deg_and_6_deg_in_narrow_corridor() {
+    let make_inp = |now_ms: u64, matrix_seq: u64, cam_yaw: f32| ArbiterTickInput {
+        now_ms,
+        matrix_seq,
+        camera_matrix: matrix_from_yaw_pitch(cam_yaw, 0.05),
+        player_pos: [0.0, 0.0, 0.0],
+        grounded: true,
+        in_operator: false,
+        hp: 300.0,
+        action: Some(TasAction::BulletJump { yaw: 0.0, pitch: 0.05 }),
+        move_dir: [0.0, 0.0, 1.0],
+        next_impulse_in_ms: 0.0,
+        combat: CombatDirective::default(),
+        interact_gate: InteractGate::None,
+    };
+
+    // Open corridor: holds in PreAligning at 12 deg yaw error, fires at 8 deg (<= 9 deg).
+    let mut arb_open = TasInputArbiter::new();
+    arb_open.set_pre_align_context(2.0, false);
+    let _ = arb_open.step(&make_inp(100, 1, 12.0_f32.to_radians()));
+    let f_12 = arb_open.step(&make_inp(135, 2, 12.0_f32.to_radians()));
+    assert_eq!(arb_open.pre_align_gate.state(), PreAlignState::PreAligning);
+    assert!(
+        !f_12.is_down(SCAN_SPACE),
+        "flat BulletJump must hold in PreAligning at 12 deg yaw error"
+    );
+
+    let _ = arb_open.step(&make_inp(200, 3, 8.0_f32.to_radians()));
+    let f_8 = arb_open.step(&make_inp(235, 4, 8.0_f32.to_radians()));
+    assert_eq!(arb_open.pre_align_gate.state(), PreAlignState::Aligned);
+    assert!(
+        f_8.is_down(SCAN_SPACE),
+        "flat BulletJump must fire within 9 deg yaw cone in open corridor"
+    );
+
+    // Narrow corridor (local_clearance_m < 1.1 m): holds at 7.5 deg, fires at 5 deg (<= 6 deg).
+    let mut arb_narrow = TasInputArbiter::new();
+    arb_narrow.set_pre_align_context(0.9, false);
+    let _ = arb_narrow.step(&make_inp(100, 1, 7.5_f32.to_radians()));
+    let f_7_5 = arb_narrow.step(&make_inp(135, 2, 7.5_f32.to_radians()));
+    assert_eq!(arb_narrow.pre_align_gate.state(), PreAlignState::PreAligning);
+    assert!(
+        !f_7_5.is_down(SCAN_SPACE),
+        "flat BulletJump must hold in PreAligning at 7.5 deg in narrow corridor (< 1.1 m)"
+    );
+
+    let _ = arb_narrow.step(&make_inp(200, 3, 5.0_f32.to_radians()));
+    let f_5 = arb_narrow.step(&make_inp(235, 4, 5.0_f32.to_radians()));
+    assert_eq!(arb_narrow.pre_align_gate.state(), PreAlignState::Aligned);
+    assert!(
+        f_5.is_down(SCAN_SPACE),
+        "flat BulletJump must fire within 6 deg yaw cone in narrow corridor"
+    );
+}
+
+#[test]
+fn pre_aligning_keeps_wasd_and_shift_on_open_ground_and_releases_both_at_close_wall() {
+    let any_wasd = |f: &wf_autopilot::TasInputFrame| {
+        f.is_down(SCAN_W) || f.is_down(SCAN_A) || f.is_down(SCAN_S) || f.is_down(SCAN_D)
+    };
+    let make_inp = |now_ms: u64, matrix_seq: u64, cam_yaw: f32| ArbiterTickInput {
+        now_ms,
+        matrix_seq,
+        camera_matrix: matrix_from_yaw_pitch(cam_yaw, 0.05),
+        player_pos: [0.0, 0.0, 0.0],
+        grounded: true,
+        in_operator: false,
+        hp: 300.0,
+        action: Some(TasAction::BulletJump { yaw: 0.0, pitch: 0.05 }),
+        move_dir: [0.0, 0.0, 1.0],
+        next_impulse_in_ms: 0.0,
+        combat: CombatDirective::default(),
+        interact_gate: InteractGate::None,
+    };
+
+    // Open ground (close_wall_ahead == false): WASD + Shift stay held continuously while PreAligning.
+    let mut arb = TasInputArbiter::new();
+    arb.set_pre_align_context(2.0, false);
+    for i in 0..4_u64 {
+        let f = arb.step(&make_inp(100 + i * 16, 1 + i, 20.0_f32.to_radians()));
+        assert_eq!(arb.pre_align_gate.state(), PreAlignState::PreAligning);
+        assert!(!f.is_down(SCAN_SPACE));
+        assert!(any_wasd(&f), "open-ground PreAligning must keep WASD held on tick {i}");
+        assert!(
+            f.is_down(SCAN_SHIFT),
+            "open-ground PreAligning must keep Shift held continuously on tick {i}"
+        );
+    }
+
+    // Close wall ahead (close_wall_ahead == true): both WASD and Shift are released together.
+    arb.set_pre_align_context(2.0, true);
+    let f_wall = arb.step(&make_inp(200, 10, 20.0_f32.to_radians()));
+    assert_eq!(arb.pre_align_gate.state(), PreAlignState::PreAligning);
+    assert!(!f_wall.is_down(SCAN_SPACE));
+    assert!(
+        !any_wasd(&f_wall),
+        "close-wall PreAligning must release WASD instead of sprinting into wall"
+    );
+    assert!(
+        !f_wall.is_down(SCAN_SHIFT),
+        "close-wall PreAligning must release Shift together with WASD"
+    );
+
+    // Once aligned, WASD + Shift and BulletJump launch resume cleanly.
+    let f_aligned = arb.step(&make_inp(240, 11, 0.0));
+    assert_eq!(arb.pre_align_gate.state(), PreAlignState::Aligned);
+    assert!(any_wasd(&f_aligned));
+    assert!(f_aligned.is_down(SCAN_SHIFT));
+}
+
 

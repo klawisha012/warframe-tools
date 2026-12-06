@@ -366,6 +366,8 @@ struct PlannerDirective {
     one_shot_scan: Option<u16>,
     hold_ability_scan: Option<u16>,
     tap_id: u64,
+    local_clearance_m: Option<f32>,
+    close_wall_ahead: bool,
 }
 
 fn directive_slot() -> &'static ArcSlot<PlannerDirective> {
@@ -1119,6 +1121,10 @@ fn start_arbiter_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
             };
 
             arbiter.hold_ability_scan = dir.hold_ability_scan;
+            arbiter.set_pre_align_context(
+                dir.local_clearance_m.unwrap_or(2.0),
+                dir.close_wall_ahead,
+            );
             let lease_owner = if dir.cursor_mode != wf_proto::CursorMode::Relative3DCamera {
                 InputLeaseOwner::UiModalOrConsole
             } else if dir.interact_gate == InteractGate::ReviveDowned {
@@ -1742,6 +1748,8 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
                     one_shot_scan: modal_scan,
                     hold_ability_scan: None,
                     tap_id,
+                    local_clearance_m: None,
+                    close_wall_ahead: false,
                 });
                 if let Ok(mut t) = TELEMETRY.write() {
                     t.phase = phase.to_owned();
@@ -2792,6 +2800,19 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
                 0
             };
 
+            let move_xz_len = move_dir[0].hypot(move_dir[2]);
+            let wall_ahead_lt_1_5m = move_xz_len > 1e-3 && {
+                let probe_end = [
+                    player[0] + move_dir[0] / move_xz_len * 1.5,
+                    player[1],
+                    player[2] + move_dir[2] / move_xz_len * 1.5,
+                ];
+                TasPhysics::sweep_segment(player, probe_end, 0.36, 1.15, true, &world_ref).is_some()
+            };
+            let close_wall_ahead = local_clr < CLOSE_BLOCK_CLEARANCE_M
+                || plan.min_clearance < CLOSE_BLOCK_CLEARANCE_M
+                || wall_ahead_lt_1_5m;
+
             directive_slot().store(PlannerDirective {
                 active: !guard_release_all,
                 action: directive_action,
@@ -2810,6 +2831,8 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
                     .then_some(hold_ability_scan)
                     .flatten(),
                 tap_id,
+                local_clearance_m: Some(local_clr),
+                close_wall_ahead,
             });
 
             let arb = *ARBITER_TEL.read().unwrap();

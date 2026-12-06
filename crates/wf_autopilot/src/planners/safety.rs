@@ -16,6 +16,12 @@ use crate::physics::{TasPhysics, TasWorldRef};
 pub(crate) const PASSAGE_CLEARANCE_M: f32 = 0.70;
 /// `cos(35 deg)` threshold for sharp corridor turns ahead.
 pub(crate) const PASSAGE_SHARP_TURN_COS: f32 = 0.819;
+/// Lookahead carry horizon (m) for flat `BulletJump` turn/narrowing suppression (ADR-0025).
+pub(crate) const BJ_CARRY_HORIZON_M: f32 = 13.0;
+/// Lookahead carry horizon (m) for `GroundRoll`/`AirRoll` turn/narrowing suppression (ADR-0025).
+pub(crate) const ROLL_CARRY_HORIZON_M: f32 = 6.5;
+/// Mandatory forward sweep clearance (m) for `GroundRoll`/`AirRoll` (ADR-0025).
+pub(crate) const ROLL_FORWARD_CLEAR_M: f32 = 5.5;
 /// Unified lookahead distance (m) for dynamic `DoorLeaf` obstacles.
 pub(crate) const DOOR_LEAF_LOOKAHEAD_M: f32 = 6.0;
 /// Minimum height (m) for a `DoorLeaf` obstacle to count as a doorway leaf.
@@ -105,6 +111,123 @@ fn dynamic_obstacle_ahead(
     })
 }
 
+/// Projects `pos` onto `pts` and returns `(seg_idx, closest_point)`.
+fn project_polyline(pts: &[[f32; 3]], pos: [f32; 3]) -> (usize, [f32; 3]) {
+    let mut best_seg = 0usize;
+    let mut best_pt = pts[0];
+    let mut best_d2 = f32::INFINITY;
+    for i in 0..pts.len() - 1 {
+        let a = pts[i];
+        let b = pts[i + 1];
+        let ab = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
+        let len2 = ab[0] * ab[0] + ab[1] * ab[1] + ab[2] * ab[2];
+        let t = if len2 > 1e-6 {
+            (((pos[0] - a[0]) * ab[0] + (pos[1] - a[1]) * ab[1] + (pos[2] - a[2]) * ab[2]) / len2)
+                .clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let p = [a[0] + ab[0] * t, a[1] + ab[1] * t, a[2] + ab[2] * t];
+        let dx = pos[0] - p[0];
+        let dy = pos[1] - p[1];
+        let dz = pos[2] - p[2];
+        let d2 = dx * dx + dy * dy + dz * dz;
+        if d2 < best_d2 {
+            best_d2 = d2;
+            best_seg = i;
+            best_pt = p;
+        }
+    }
+    (best_seg, best_pt)
+}
+
+/// Samples a point `dist_m` forward along `pts` starting from `(seg, proj)`.
+fn sample_polyline(pts: &[[f32; 3]], seg: usize, proj: [f32; 3], dist_m: f32) -> [f32; 3] {
+    let mut rem = dist_m.max(0.0);
+    let mut cur = proj;
+    for &next in &pts[(seg + 1)..] {
+        let seg_len = d3(cur, next);
+        if seg_len >= rem && seg_len > 1e-4 {
+            let k = rem / seg_len;
+            return [
+                cur[0] + (next[0] - cur[0]) * k,
+                cur[1] + (next[1] - cur[1]) * k,
+                cur[2] + (next[2] - cur[2]) * k,
+            ];
+        }
+        rem -= seg_len;
+        cur = next;
+    }
+    *pts.last().unwrap_or(&proj)
+}
+
+/// True when a `> 35 deg` corridor corner or `< 0.70 m` static narrowing lies in `[start_m, horizon_m]`.
+fn corridor_hazard_in_band(
+    pos: [f32; 3],
+    dir_near: [f32; 3],
+    corridor: &NavigationCorridor,
+    geom: Option<&Geometry>,
+    start_m: f32,
+    horizon_m: f32,
+) -> bool {
+    let pts = corridor.pts();
+    let proj_opt = (pts.len() >= 2).then(|| project_polyline(pts, pos));
+    // Measure corridor curvature against the corridor's own initial tangent (not an off-path
+    // rejoin vector) so being laterally offset from a straight hallway never triggers a false turn.
+    let dir0_xz = if let Some((seg, proj)) = proj_opt {
+        let q0 = sample_polyline(pts, seg, proj, 0.0);
+        let q1 = sample_polyline(pts, seg, proj, 1.5);
+        let qx = q1[0] - q0[0];
+        let qz = q1[2] - q0[2];
+        let ql = qx.hypot(qz);
+        if ql > 0.25 {
+            [qx / ql, qz / ql]
+        } else {
+            let nl = dir_near[0].hypot(dir_near[2]);
+            if nl > 1e-3 { [dir_near[0] / nl, dir_near[2] / nl] } else { [0.0, 0.0] }
+        }
+    } else {
+        let nl = dir_near[0].hypot(dir_near[2]);
+        if nl > 1e-3 { [dir_near[0] / nl, dir_near[2] / nl] } else { [0.0, 0.0] }
+    };
+    let has_dir0 = dir0_xz[0].hypot(dir0_xz[1]) > 0.5;
+
+    let mut s = start_m.max(1.0);
+    loop {
+        let p0 = if let Some((seg, proj)) = proj_opt {
+            sample_polyline(pts, seg, proj, s)
+        } else {
+            [
+                pos[0] + dir_near[0] * s,
+                pos[1] + dir_near[1] * s,
+                pos[2] + dir_near[2] * s,
+            ]
+        };
+        if let Some((seg, proj)) = proj_opt {
+            let s_prev = (s - 0.5).max(0.0);
+            if has_dir0 && s - s_prev > 0.25 {
+                let p_prev = sample_polyline(pts, seg, proj, s_prev);
+                let dx = p0[0] - p_prev[0];
+                let dz = p0[2] - p_prev[2];
+                let len = dx.hypot(dz);
+                if len > 0.25 && (dir0_xz[0] * dx + dir0_xz[1] * dz) / len < PASSAGE_SHARP_TURN_COS {
+                    return true;
+                }
+            }
+        }
+        if let Some(g) = geom {
+            if g.point_distance([p0[0], p0[1] + 1.15, p0[2]], 1.0) < PASSAGE_CLEARANCE_M {
+                return true;
+            }
+        }
+        if s >= horizon_m - 1e-3 {
+            break;
+        }
+        s = (s + 1.0).min(horizon_m);
+    }
+    false
+}
+
 /// Precomputed per-node safety predicates shared by candidate generators and MPC scoring.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct CorridorSafetyEnvelope {
@@ -115,6 +238,8 @@ pub(crate) struct CorridorSafetyEnvelope {
     pub near_interact_precision: bool,
     pub near_combat: bool,
     pub suppress_horiz_impulses: bool,
+    pub ballistic_bj_blocked: bool,
+    pub ballistic_roll_blocked: bool,
     pub local_clr: f32,
     pub ceil_h: f32,
 }
@@ -174,16 +299,33 @@ impl CorridorSafetyEnvelope {
         let tight_static = !sharp_turn
             && !door_leaf_ahead
             && world.geom.is_some_and(|g| {
+                let pts = corridor.pts();
+                let proj_opt = (pts.len() >= 2).then(|| project_polyline(pts, pos));
                 [1.5f32, 3.0, 4.5, 5.8].iter().any(|&dist| {
-                    let p = [
-                        pos[0] + dir_near[0] * dist,
-                        pos[1] + dir_near[1] * dist + 1.15,
-                        pos[2] + dir_near[2] * dist,
-                    ];
-                    g.point_distance(p, 1.0) < PASSAGE_CLEARANCE_M
+                    let p0 = if let Some((seg, proj)) = proj_opt {
+                        sample_polyline(pts, seg, proj, dist)
+                    } else {
+                        [
+                            pos[0] + dir_near[0] * dist,
+                            pos[1] + dir_near[1] * dist,
+                            pos[2] + dir_near[2] * dist,
+                        ]
+                    };
+                    g.point_distance([p0[0], p0[1] + 1.15, p0[2]], 1.0) < PASSAGE_CLEARANCE_M
                 })
             });
         let in_passage = sharp_turn || tight_static || door_leaf_ahead;
+        let ballistic_roll_blocked = in_passage
+            || corridor_hazard_in_band(pos, dir_near, corridor, world.geom, 1.5, ROLL_CARRY_HORIZON_M);
+        let ballistic_bj_blocked = ballistic_roll_blocked
+            || corridor_hazard_in_band(
+                pos,
+                dir_near,
+                corridor,
+                world.geom,
+                ROLL_CARRY_HORIZON_M,
+                BJ_CARRY_HORIZON_M,
+            );
 
         let lintel_ahead = ceil_h >= LINTEL_MIN_CEIL_H_M
             && world.geom.is_some_and(|g| {
@@ -226,6 +368,8 @@ impl CorridorSafetyEnvelope {
             near_interact_precision,
             near_combat,
             suppress_horiz_impulses,
+            ballistic_bj_blocked,
+            ballistic_roll_blocked,
             local_clr,
             ceil_h,
         }
@@ -466,5 +610,47 @@ mod tests {
         let cfg_combat = TasMpcConfig { combat_stop: Some([0.0, 0.0, 8.0]), ..TasMpcConfig::default() };
         let env_combat = CorridorSafetyEnvelope::evaluate([0.0, 0.0, 0.0], [0.0, 0.0, 1.0], [0.0, 1.0], &af, &world_open, &cfg_combat);
         assert!(env_combat.near_combat, "same-floor combat_stop at 8 m must set near_combat");
+    }
+
+    #[test]
+    fn carry_horizon_separates_roll_6_5m_and_bj_13m_bands() {
+        let mut b = LandscapeGeometryBuilder::new();
+        b.add_static_box([-6.0, -0.5, -2.0], [26.0, 0.0, 26.0]);
+        let geom = b.build();
+        let world = TasWorldRef { geom: Some(&geom), dynamics: &[], pits: &[] };
+        let cfg = TasMpcConfig::default();
+
+        // 10 m corner: inside 13 m BJ carry horizon, outside 6.5 m Roll carry horizon.
+        let af_10m = NavigationCorridor::from_pts(
+            vec![[0.0, 0.0, 0.0], [0.0, 0.0, 10.0], [20.0, 0.0, 10.0]],
+            [20.0, 0.0, 10.0],
+            MovementProfile::UniversalParkour,
+            0,
+        );
+        let env_10m = CorridorSafetyEnvelope::evaluate([0.0, 0.0, 0.0], [0.0, 0.0, 1.0], [0.0, 1.0], &af_10m, &world, &cfg);
+        assert!(env_10m.ballistic_bj_blocked, "10 m corner must set ballistic_bj_blocked");
+        assert!(!env_10m.ballistic_roll_blocked, "10 m corner must NOT set ballistic_roll_blocked");
+
+        // 6.2 m corner: inside both 6.5 m Roll and 13 m BJ carry horizons.
+        let af_6m = NavigationCorridor::from_pts(
+            vec![[0.0, 0.0, 0.0], [0.0, 0.0, 6.2], [20.0, 0.0, 6.2]],
+            [20.0, 0.0, 6.2],
+            MovementProfile::UniversalParkour,
+            0,
+        );
+        let env_6m = CorridorSafetyEnvelope::evaluate([0.0, 0.0, 0.0], [0.0, 0.0, 1.0], [0.0, 1.0], &af_6m, &world, &cfg);
+        assert!(env_6m.ballistic_roll_blocked, "6.2 m corner must set ballistic_roll_blocked");
+        assert!(env_6m.ballistic_bj_blocked, "6.2 m corner must set ballistic_bj_blocked");
+
+        // 16 m corner: outside both carry horizons.
+        let af_16m = NavigationCorridor::from_pts(
+            vec![[0.0, 0.0, 0.0], [0.0, 0.0, 16.0], [26.0, 0.0, 16.0]],
+            [26.0, 0.0, 16.0],
+            MovementProfile::UniversalParkour,
+            0,
+        );
+        let env_16m = CorridorSafetyEnvelope::evaluate([0.0, 0.0, 0.0], [0.0, 0.0, 1.0], [0.0, 1.0], &af_16m, &world, &cfg);
+        assert!(!env_16m.ballistic_roll_blocked, "16 m corner must not block Roll");
+        assert!(!env_16m.ballistic_bj_blocked, "16 m corner must not block BJ");
     }
 }
