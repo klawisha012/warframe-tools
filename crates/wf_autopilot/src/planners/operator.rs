@@ -8,7 +8,11 @@ use crate::state::TasAction;
 
 pub fn generate(ctx: &PlanContext<'_>, out: &mut Vec<TasAction>) {
     let st = ctx.st;
-    if !ctx.op_allowed || ctx.approach_interact || ctx.near_combat || st.sling_energy < 25.0 {
+    if !ctx.op_allowed
+        || ctx.safety.near_interact_precision
+        || ctx.safety.near_combat
+        || st.sling_energy < 25.0
+    {
         if st.transference_cd_s <= 0.0 {
             out.push(TasAction::TransferenceToggle);
             return;
@@ -165,27 +169,9 @@ pub fn generate(ctx: &PlanContext<'_>, out: &mut Vec<TasAction>) {
     }
 
     if !added_sling {
-        // When an automatic `DoorLeaf` right ahead (`<= 4.5 m`) is still sliding open (~0.25 s),
+        // When an automatic `DoorLeaf` ahead is still sliding open (~0.25 s),
         // stay in Operator and step through instead of burning 0.50 s exit + 0.90 s cooldown.
-        let door_opening_ahead = {
-            let ray_a = [st.pos[0], st.pos[1] + 0.90, st.pos[2]];
-            let ray_b = [
-                st.pos[0] + ctx.dir_xz[0] * 4.5,
-                st.pos[1] + 0.90,
-                st.pos[2] + ctx.dir_xz[1] * 4.5,
-            ];
-            ctx.world.dynamics.iter().any(|d| {
-                d.kind == wf_spatial::physx::DynamicObstacleKind::DoorLeaf
-                    && (d.hi[1] - d.lo[1]) >= 1.2
-                    && crate::air_field::seg_aabb_hit(
-                        ray_a,
-                        ray_b,
-                        [d.lo[0] - 0.25, d.lo[1] - 0.20, d.lo[2] - 0.25],
-                        [d.hi[0] + 0.25, d.hi[1] + 0.20, d.hi[2] + 0.25],
-                    )
-                    .is_some()
-            })
-        };
+        let door_opening_ahead = ctx.safety.door_leaf_ahead;
         // Multi-room Operator chaining: if landing 1-2 m before a doorway or 90-deg corner with
         // >= 45 energy (2+ slings) remaining and stepping 2.2 m along the corridor opens a >= 9 m
         // VoidSling runway, stay in Operator for that brief step instead of paying a 1.0 s exit
