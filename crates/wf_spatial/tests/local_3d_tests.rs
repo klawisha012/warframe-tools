@@ -547,3 +547,38 @@ fn elastic_corridor_centering_eliminates_pillar_barrier_zigzag_and_smooths_ramp(
         spath.pts
     );
 }
+
+#[test]
+fn local_3d_does_not_detour_sideways_via_sub_walking_vault_edges() {
+    // Repro from Ukko replay tas_1796592268736 route v15 (z=76.5 -> 49.5):
+    // Wide open hall where walking straight down x = 1.5 m is completely clear, while a thin
+    // center post at x = 0 blocks the fast direct-line shortcut and a low 1.0 m curb at
+    // x = -1.5..0.0 blocks the diagonal-left walk step (triggering 2c. Vault / Gap-Leap).
+    // Pricing Vault edges at airborne BulletJump speed (~21 m/s) while pricing walking at ground
+    // speed (~10 m/s) makes a 7+ m diagonal Vault detour cheaper than walking straight!
+    let mut b = LandscapeGeometryBuilder::new();
+    // Wide hall floor with an open side pit on the left (x in [-5.5, -0.8], z in [2.5, 8.5])
+    // and a thin center post at x = 0 blocking only the fast direct-line shortcut.
+    b.add_static_box([-0.8, -0.5, -2.0], [14.0, 0.0, 32.0]);  // main straight corridor (14.8 m wide!)
+    b.add_static_box([-14.0, -0.5, -2.0], [-5.5, 0.0, 32.0]); // left walkway beyond side pit
+    b.add_static_box([-5.5, -0.5, -2.0], [-0.8, 0.0, 2.5]);   // floor before pit
+    b.add_static_box([-5.5, -0.5, 8.5], [-0.8, 0.0, 32.0]);   // floor after pit
+    b.add_static_box([-0.3, 0.0, 14.0], [0.3, 2.5, 15.0]);    // thin post blocking direct-line
+    let geom = b.build();
+
+    let cfg = Local3DConfig::default();
+    let path = plan_local_3d(&geom, [0.0, 0.0, 1.5], [0.0, 0.0, 28.0], &[], &[], &cfg)
+        .expect("must route straight through hall");
+    assert!(path.reached_goal, "must reach goal, pts={:?}", path.pts);
+    let max_abs_x = path
+        .pts
+        .iter()
+        .map(|p| p[0].abs())
+        .fold(0.0f32, f32::max);
+    assert!(
+        max_abs_x <= 3.5,
+        "must not detour sideways via cheap Vault edges (max |x|={:.2} m > 3.5 m), pts={:?}",
+        max_abs_x,
+        path.pts
+    );
+}

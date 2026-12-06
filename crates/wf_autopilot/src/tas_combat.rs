@@ -11,6 +11,8 @@ use crate::state::MoveMode;
 
 /// Standard Warframe camera/eye height above feet (meters).
 pub const EYE_HEIGHT_M: f32 = 1.45;
+/// Approximate Warframe weapon muzzle / chest height above feet (meters).
+pub const MUZZLE_HEIGHT_M: f32 = 1.00;
 /// Default melee engagement radius (meters).
 pub const DEFAULT_MELEE_RANGE_M: f32 = 2.6;
 /// Default forward distance to auto-break `DestructibleGrate` barriers (meters).
@@ -135,6 +137,8 @@ pub struct CombatEvalInput<'a> {
     /// True while Wukong Cloud Walker (`[2]`) is active (non-weapon ghost flight).
     pub in_wukong_cloud: bool,
     pub sight_geom: Option<&'a Geometry>,
+    /// Static world collision geometry (fences, railings, walls) for muzzle/eye occlusion.
+    pub coll_geom: Option<&'a Geometry>,
     pub weapon: WeaponState,
     pub candidates: &'a [CombatCandidate],
     /// True during Free Frames / between rooms when topping up a partial magazine is safe.
@@ -191,6 +195,7 @@ impl TasCombat {
     pub fn evaluate(&self, inp: &CombatEvalInput<'_>) -> CombatDirective {
         let mut out = CombatDirective::default();
         let eye = [inp.player_pos[0], inp.player_pos[1] + EYE_HEIGHT_M, inp.player_pos[2]];
+        let muzzle = [inp.player_pos[0], inp.player_pos[1] + MUZZLE_HEIGHT_M, inp.player_pos[2]];
         let non_weapon_mode = inp.mode == MoveMode::OperatorSling || inp.in_wukong_cloud;
 
         let active_spec = self.policy.spec_for(inp.weapon.active_slot);
@@ -249,9 +254,16 @@ impl TasCombat {
                 }
             }
 
-            // Multi-point LOS check (head + center-mass torso + low torso) so enemies behind low
-            // railings or with non-humanoid rigs (drones/ospreys/crawlers) are never skipped.
-            let Some(clear_aim) = select_clear_aim_point(inp.sight_geom, eye, c, base_aim) else {
+            // Multi-point LOS check (head + center-mass torso + low torso) from both eye and muzzle
+            // so we neither skip enemies behind low cover nor fire into balcony railings/fences.
+            let Some(clear_aim) = select_clear_aim_point(
+                inp.sight_geom,
+                inp.coll_geom,
+                eye,
+                muzzle,
+                c,
+                base_aim,
+            ) else {
                 continue;
             };
 
@@ -347,17 +359,36 @@ fn grate_blocks_trajectory(eye: [f32; 3], grate: [f32; 3], dir: Option<[f32; 3]>
     (px * px + py * py + pz * pz).sqrt() <= GRATE_CORRIDOR_HALF_W_M
 }
 
-fn los_clear(sight_geom: Option<&Geometry>, eye: [f32; 3], target: [f32; 3]) -> bool {
-    sight_geom.map_or(true, |g| !g.blocked(eye, target))
+fn los_clear(
+    sight_geom: Option<&Geometry>,
+    coll_geom: Option<&Geometry>,
+    kind: TargetKind,
+    eye: [f32; 3],
+    muzzle: [f32; 3],
+    target: [f32; 3],
+) -> bool {
+    if sight_geom.is_some_and(|g| g.blocked(eye, target)) {
+        return false;
+    }
+    // DestructibleGrate itself has a collider in Static World Collision; only check coll_geom
+    // (eye + muzzle rays) for live targets so fences/railings below eye level block fire.
+    if !matches!(kind, TargetKind::DestructibleGrate)
+        && coll_geom.is_some_and(|g| g.blocked(eye, target) || g.blocked(muzzle, target))
+    {
+        return false;
+    }
+    true
 }
 
 fn select_clear_aim_point(
     sight_geom: Option<&Geometry>,
+    coll_geom: Option<&Geometry>,
     eye: [f32; 3],
+    muzzle: [f32; 3],
     c: &CombatCandidate,
     base_aim: [f32; 3],
 ) -> Option<[f32; 3]> {
-    if los_clear(sight_geom, eye, base_aim) {
+    if los_clear(sight_geom, coll_geom, c.kind, eye, muzzle, base_aim) {
         return Some(base_aim);
     }
     if matches!(c.kind, TargetKind::DestructibleGrate) {
@@ -370,7 +401,7 @@ fn select_clear_aim_point(
     ];
     fallbacks
         .into_iter()
-        .find(|&pt| los_clear(sight_geom, eye, pt))
+        .find(|&pt| los_clear(sight_geom, coll_geom, c.kind, eye, muzzle, pt))
 }
 
 fn normalize3_or(primary: [f32; 3], fallback: [f32; 3]) -> Option<[f32; 3]> {

@@ -64,12 +64,20 @@ pub fn plan_indoor_navmesh_with_pricer<B: NavMeshQueryBackend>(
 ) -> Option<Local3DPath> {
     let t0 = Instant::now();
     let v_ground = reach.ground_speed_eff().max(4.0);
-    let cost_fn = |user_id: u32, _dist: f32| -> f32 {
+    let cost_fn = |user_id: u32, dist: f32| -> f32 {
         backend
             .link_meta(user_id)
-            .and_then(|spec| pricer(&spec, reach))
-            .filter(|c| c.is_finite() && *c > 0.0)
-            .map(|sec| sec * v_ground)
+            .and_then(|spec| {
+                let sec = pricer(&spec, reach)?;
+                if !sec.is_finite() || sec <= 0.0 {
+                    return None;
+                }
+                let link_dist = dist.max(d3(spec.start, spec.end));
+                // Never price an off-mesh parkour link below its Euclidean walking distance + margin:
+                // keeps Detour's Euclidean heuristic admissible and prevents sideways detours off
+                // open corridors just to chain sub-Euclidean off-mesh links.
+                Some((sec * v_ground).max(link_dist + 0.15 * v_ground))
+            })
             .unwrap_or(DISALLOWED_LINK_COST)
     };
 

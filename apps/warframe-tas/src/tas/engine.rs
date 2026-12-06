@@ -2589,6 +2589,7 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
                     mode: current_mode,
                     in_wukong_cloud,
                     sight_geom: sight.as_deref(),
+                    coll_geom: coll.as_deref(),
                     weapon: weapon_state,
                     candidates: &candidates,
                     allow_idle_reload: !plan.action.needs_camera_impulse(),

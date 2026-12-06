@@ -649,3 +649,47 @@ fn indoor_navmesh_link_meta_callback_does_not_deadlock_with_concurrent_writer() 
         .expect("DEADLOCK: link_meta inside find_straight_path callback blocked on concurrent writer");
     assert!(fired.load(Ordering::Acquire), "expected Detour to invoke off-mesh link cost callback");
 }
+
+#[test]
+fn indoor_navmesh_offmesh_link_cost_is_never_sub_euclidean() {
+    // Repro from Ukko replay tas_1796592268736 route v14:
+    // Off-mesh Vault/GapLeap links priced at airborne BulletJump speed (~21 m/s) multiplied by
+    // ground_speed_eff (~10 m/s) produced meter-equivalent costs < Euclidean distance (e.g. 8 m
+    // for a 14 m link), violating Detour's heuristic admissibility and pulling routes 14 m sideways
+    // into side balconies just to chain off-mesh links instead of walking straight.
+    let mut b = LandscapeGeometryBuilder::new();
+    b.add_static_box([-4.0, -0.5, -4.0], [20.0, 0.0, 4.0]);
+    let geom = b.build();
+
+    let steps = vec![
+        StraightPathStep { pos: [0.0, 0.0, 0.0], is_offmesh_link: true, link_user_id: 77 },
+        StraightPathStep { pos: [14.0, 0.0, 0.0], is_offmesh_link: false, link_user_id: 0 },
+    ];
+    let mut backend = FakeBackend::new(steps, true);
+    backend.links.insert(
+        77,
+        ParkourLinkSpec {
+            start: [0.0, 0.0, 0.0],
+            end: [14.0, 0.0, 0.0],
+            dy: 0.0,
+            dxz: 14.0,
+            kind: ParkourLinkKind::Vault,
+            bidirectional: false,
+            user_id: 77,
+        },
+    );
+    let reach = ReachabilityTable::default_calibrated();
+    let _ = plan_indoor_navmesh(&backend, &geom, [0.0, 0.0, 0.0], [14.0, 0.0, 0.0], reach, false)
+        .expect("must return corridor");
+
+    let recorded = backend.observed_link_costs.lock().unwrap();
+    let &(_, cost) = recorded
+        .iter()
+        .find(|&&(id, _)| id == 77)
+        .expect("must query cost for link 77");
+    assert!(
+        cost >= 14.0,
+        "14 m off-mesh Vault link must never cost less than its Euclidean distance (got {:.2} m < 14.0 m)",
+        cost
+    );
+}

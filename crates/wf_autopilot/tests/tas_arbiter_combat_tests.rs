@@ -349,6 +349,7 @@ fn combat_priority_and_non_weapon_mode_suppression() {
         mode: MoveMode::ParkourAir,
         in_wukong_cloud: false,
         sight_geom: Some(&sight),
+        coll_geom: None,
         weapon: weapon_ok,
         candidates: &[moving_enemy, capture, grate],
         allow_idle_reload: false,
@@ -363,6 +364,7 @@ fn combat_priority_and_non_weapon_mode_suppression() {
         mode: MoveMode::ParkourAir,
         in_wukong_cloud: false,
         sight_geom: Some(&sight),
+        coll_geom: None,
         weapon: weapon_ok,
         candidates: &[moving_enemy, capture],
         allow_idle_reload: false,
@@ -377,6 +379,7 @@ fn combat_priority_and_non_weapon_mode_suppression() {
         mode: MoveMode::ParkourGround,
         in_wukong_cloud: false,
         sight_geom: Some(&sight),
+        coll_geom: None,
         weapon: weapon_ok,
         candidates: &[hidden_enemy, moving_enemy],
         allow_idle_reload: false,
@@ -397,6 +400,7 @@ fn combat_priority_and_non_weapon_mode_suppression() {
         mode: MoveMode::OperatorSling,
         in_wukong_cloud: false,
         sight_geom: Some(&sight),
+        coll_geom: None,
         weapon: weapon_ok,
         candidates: &[moving_enemy],
         allow_idle_reload: false,
@@ -411,6 +415,7 @@ fn combat_priority_and_non_weapon_mode_suppression() {
         mode: MoveMode::Flight3D,
         in_wukong_cloud: true,
         sight_geom: Some(&sight),
+        coll_geom: None,
         weapon: weapon_ok,
         candidates: &[moving_enemy, capture],
         allow_idle_reload: false,
@@ -429,6 +434,7 @@ fn combat_priority_and_non_weapon_mode_suppression() {
         mode: MoveMode::ParkourGround,
         in_wukong_cloud: false,
         sight_geom: None,
+        coll_geom: None,
         weapon: WeaponState { active_slot: WeaponSlot::Primary, ammo_in_clip: 0, clip_size: 30, reserve_ammo: 0 },
         candidates: &[close_enemy],
         allow_idle_reload: false,
@@ -443,6 +449,7 @@ fn combat_priority_and_non_weapon_mode_suppression() {
         mode: MoveMode::ParkourGround,
         in_wukong_cloud: false,
         sight_geom: None,
+        coll_geom: None,
         weapon: WeaponState { active_slot: WeaponSlot::Melee, ammo_in_clip: 0, clip_size: 0, reserve_ammo: 0 },
         candidates: &[close_enemy],
         allow_idle_reload: false,
@@ -458,6 +465,7 @@ fn combat_priority_and_non_weapon_mode_suppression() {
         mode: MoveMode::ParkourGround,
         in_wukong_cloud: false,
         sight_geom: None,
+        coll_geom: None,
         weapon: WeaponState { active_slot: WeaponSlot::Primary, ammo_in_clip: 0, clip_size: 30, reserve_ammo: 0 },
         candidates: &[close_enemy],
         allow_idle_reload: false,
@@ -628,4 +636,75 @@ fn exterminate_objective_npc_uses_sustained_360_priority_tracking_and_fires() {
         "Exterminate objective NPC 120 deg off camera must be tracked smoothly and fired upon!"
     );
 }
+
+#[test]
+fn combat_does_not_shoot_through_balcony_fence_in_coll_geom() {
+    // Repro from live Ukko replay tas_1796592268736 (t=19.07..22.35s):
+    // Player stands on a balcony at y=5.1 shooting down at CaptureTarget at y=1.8, z=20.
+    // A railing at z=4.8..5.2, y=4.8..5.50 in Static World Collision (`coll_geom`) sits below
+    // eye LOS (y=5.54..5.70 at z=5) but blocks the weapon muzzle ray (y=5.20..5.36 at z=5).
+    let railing_coll = Geometry::from_tris(box_tris([-5.0, 4.8, 4.8], [5.0, 5.50, 5.2]));
+    let combat = TasCombat::new(LoadoutPolicy::default());
+    let weapon_ok = WeaponState {
+        active_slot: WeaponSlot::Primary,
+        ammo_in_clip: 20,
+        clip_size: 30,
+        reserve_ammo: 100,
+    };
+    let capture = CombatCandidate {
+        id: 77,
+        kind: TargetKind::CaptureTarget,
+        pos: [0.0, 1.8, 20.0],
+        head: Some([0.0, 3.3, 20.0]),
+        vel: [0.0; 3],
+        alive: true,
+    };
+
+    // 1. Eye ray clears the railing, muzzle ray hits coll_geom -> must NOT shoot into fence.
+    let d_railing = combat.evaluate(&CombatEvalInput {
+        player_pos: [0.0, 5.1, 0.0],
+        player_vel: [0.0; 3],
+        move_dir: [0.0, 0.0, 1.0],
+        mode: MoveMode::ParkourGround,
+        in_wukong_cloud: false,
+        sight_geom: None,
+        coll_geom: Some(&railing_coll),
+        weapon: weapon_ok,
+        candidates: &[capture],
+        allow_idle_reload: false,
+    });
+    assert_eq!(
+        d_railing.action,
+        CombatAction::None,
+        "must not shoot CaptureTarget when balcony railing in coll_geom blocks muzzle ray"
+    );
+
+    // 2. DestructibleGrate whose own collider lives in coll_geom must still be shot.
+    let grate_coll = Geometry::from_tris(box_tris([-1.0, 0.5, 9.8], [1.0, 2.5, 10.2]));
+    let grate = CombatCandidate {
+        id: 88,
+        kind: TargetKind::DestructibleGrate,
+        pos: [0.0, 1.5, 10.0],
+        head: None,
+        vel: [0.0; 3],
+        alive: true,
+    };
+    let d_grate = combat.evaluate(&CombatEvalInput {
+        player_pos: [0.0; 3],
+        player_vel: [0.0, 0.0, 10.0],
+        move_dir: [0.0, 0.0, 1.0],
+        mode: MoveMode::ParkourGround,
+        in_wukong_cloud: false,
+        sight_geom: None,
+        coll_geom: Some(&grate_coll),
+        weapon: weapon_ok,
+        candidates: &[grate],
+        allow_idle_reload: false,
+    });
+    assert!(
+        matches!(d_grate.action, CombatAction::Shoot { target_id: 88, kind: TargetKind::DestructibleGrate, .. }),
+        "DestructibleGrate must still be shot even when its own collider is in coll_geom"
+    );
+}
+
 

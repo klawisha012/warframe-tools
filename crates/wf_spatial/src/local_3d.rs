@@ -940,7 +940,9 @@ pub fn plan_local_3d_with_reachability(
                         let Some(entry) = reach.lookup(dy, horiz) else {
                             return;
                         };
-                        let min_cost = entry.min_time_s + combo_risk_margin_s(entry.combo);
+                        let walk_floor_s = d3(u_pos, v_pos) / v_ground_eff;
+                        let min_cost =
+                            entry.min_time_s.max(walk_floor_s) + combo_risk_margin_s(entry.combo);
                         if nodes
                             .get(&key_for(v_pos))
                             .is_some_and(|n| n.closed || cur.g + min_cost >= n.g - 1e-4)
@@ -966,7 +968,8 @@ pub fn plan_local_3d_with_reachability(
                         } else {
                             entry
                         };
-                        let cost = chosen.min_time_s + combo_risk_margin_s(chosen.combo);
+                        let cost = chosen.min_time_s.max(walk_floor_s)
+                            + combo_risk_margin_s(chosen.combo);
                         push_neighbor(v_pos, cost, true, &mut nodes, &mut open);
                     };
 
@@ -1130,7 +1133,8 @@ pub fn plan_local_3d_with_reachability(
                     let h_down = (apex_y - vy).max(0.0);
                     let t_ballistic =
                         (2.0 * h_up / 19.6).sqrt() + (2.0 * h_down / 19.6).sqrt();
-                    let cost = land_entry.min_time_s.max(t_ballistic)
+                    let walk_floor_s = d3(u_pos, v_pos) / v_ground_eff;
+                    let cost = (walk_floor_s + 0.5 * t_ballistic).max(land_entry.min_time_s)
                         + combo_risk_margin_s(combo);
                     if nodes
                         .get(&key_for(v_pos))
