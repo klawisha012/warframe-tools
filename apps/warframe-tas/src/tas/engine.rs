@@ -1245,6 +1245,7 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
             .unwrap_or_default();
 
         let mut prev_escape_active = false;
+        let mut pending_transference = false;
 
         // Dedicated non-blocking SPSC/MPSC `AsyncReplayWriter` (#60): 0 filesystem I/O in control loop!
         let async_replay = AsyncReplayWriter::new(replay::replays_root());
@@ -1613,6 +1614,7 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
                 since_sling_s = 5.0;
                 prev_urgent_exit_op = false;
                 prev_in_operator = false;
+                pending_transference = false;
                 hud_missing_s = 0.0;
                 updraft_sustained_s = 0.0;
                 updraft_blocks.clear();
@@ -1929,6 +1931,7 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
             // latched `[5]` pulse and drop the retry timeout down to a 250 ms settle guard so we
             // NEVER bounce back AND never stay trapped in slow Operator walk for 0.65 s after 1 sling.
             if snap.in_operator != prev_in_operator {
+                pending_transference = false;
                 // Release action_lock immediately once Warframe confirms the avatar swap so
                 // Warframe can launch BulletJump on frame 1 out of Operator (no 250 ms slow walk).
                 persisted_agent.action_lock_s = 0.0;
@@ -2140,8 +2143,10 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
             }
 
             // Auto-adapt locomotion profile, abilities, and Open-World vehicles via `CapabilityModel` (#65, #92).
+            if !cfg.locomotion.allow_operator {
+                pending_transference = false;
+            }
             let mut vehicle_scan_tap: Option<u16> = None;
-            let mut force_transference = false;
             let mut non_blocking_buff_cast = false;
             let effective_frame = cfg.locomotion.effective_frame(cap_snap.frame);
             let mut active_family_name = "UniversalParkour".to_owned();
@@ -2231,13 +2236,13 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
                         true,
                     ) && (cap_snap.carrying_item || approaching_cave_or_interact);
                     if force_exit_op && persisted_agent.transference_cd_s <= 0.0 {
-                        force_transference = true;
+                        pending_transference = true;
                         persisted_agent.transference_cd_s = 0.62;
                         persisted_agent.action_lock_s = 0.25;
                     }
                 } else if let Some(ref hk) = cap_plan.hotkey {
                     let block_frame_buff =
-                        cap_plan.non_blocking_cast && (snap.in_operator || force_transference);
+                        cap_plan.non_blocking_cast && (snap.in_operator || pending_transference);
                     if cfg.on
                         && !block_frame_buff
                         && (one_shot_cd_s <= 0.0 || last_one_shot_key.as_deref() != Some(hk.as_str()))
@@ -2668,7 +2673,7 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
                             snap.in_operator,
                             true,
                         ) {
-                            force_transference = true;
+                            pending_transference = true;
                         } else if !snap.in_operator {
                             effective_interact_gate = InteractGate::ExitFlightForInteract;
                         }
@@ -2737,7 +2742,8 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
                 .map(|mut l| l.current_owner())
                 .unwrap_or(InputLeaseOwner::None);
 
-            let raw_action = if force_transference && effective_interact_gate == InteractGate::None {
+            let raw_action = if pending_transference && effective_interact_gate == InteractGate::None {
+                pending_transference = false;
                 TasAction::TransferenceToggle
             } else {
                 plan.action
@@ -3475,7 +3481,7 @@ mod tests {
     #[test]
     fn toml_config_overrides_keybinds_hack_mode_and_runtime_fields() {
         let mut cfg = TasConfig::default();
-        cfg.apply_toml_subset(
+        cfg.apply_toml_str(
             r#"
             # headless config
             toggle_autopilot = "F8"
@@ -3556,7 +3562,7 @@ mod tests {
         assert!(saved.contains("combat_on = false"));
 
         let mut reloaded = TasConfig::default();
-        reloaded.apply_toml_subset(&saved);
+        reloaded.apply_toml_str(&saved);
         assert_eq!(reloaded.hotkey, 0x77);
         assert_eq!(
             reloaded.director_cfg.hack_mode,

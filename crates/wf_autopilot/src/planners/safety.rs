@@ -70,10 +70,10 @@ pub(crate) fn is_near_combat(
 }
 
 /// True when any dynamic obstacle matching `pred` intersects a ray of length `dist_m`
-/// starting at `pos + (0, ray_y_offset, 0)` along the 3D corridor descent.
+/// starting at `pos + (0, ray_y_offset, 0)` along the precomputed 3D corridor descent `desc`.
 fn dynamic_obstacle_ahead(
     pos: [f32; 3],
-    corridor: &NavigationCorridor,
+    desc: [f32; 3],
     world: &TasWorldRef<'_>,
     ray_y_offset: f32,
     dist_m: f32,
@@ -81,7 +81,9 @@ fn dynamic_obstacle_ahead(
     pad_y: f32,
     pred: impl Fn(&DynamicObstacle) -> bool,
 ) -> bool {
-    let desc = corridor.descent_dir_los(pos, world.geom);
+    if world.dynamics.is_empty() {
+        return false;
+    }
     let len3 = (desc[0] * desc[0] + desc[1] * desc[1] + desc[2] * desc[2]).sqrt();
     if len3 <= 1e-4 {
         return false;
@@ -120,6 +122,7 @@ pub(crate) struct CorridorSafetyEnvelope {
 impl CorridorSafetyEnvelope {
     pub(crate) fn evaluate(
         pos: [f32; 3],
+        desc: [f32; 3],
         dir_xz: [f32; 2],
         corridor: &NavigationCorridor,
         world: &TasWorldRef<'_>,
@@ -140,7 +143,7 @@ impl CorridorSafetyEnvelope {
 
         let door_leaf_ahead = dynamic_obstacle_ahead(
             pos,
-            corridor,
+            desc,
             world,
             1.0,
             DOOR_LEAF_LOOKAHEAD_M,
@@ -151,7 +154,7 @@ impl CorridorSafetyEnvelope {
 
         let popup_barrier_ahead = dynamic_obstacle_ahead(
             pos,
-            corridor,
+            desc,
             world,
             0.75,
             POPUP_BARRIER_VAULT_DIST_M,
@@ -265,7 +268,7 @@ mod tests {
             pits: &[],
         };
         let cfg = TasMpcConfig::default();
-        let env = CorridorSafetyEnvelope::evaluate([0.0, 0.0, 0.0], [0.0, 1.0], &af, &world, &cfg);
+        let env = CorridorSafetyEnvelope::evaluate([0.0, 0.0, 0.0], [0.0, 0.0, 1.0], [0.0, 1.0], &af, &world, &cfg);
         assert!(env.door_leaf_ahead, "DoorLeaf at 4.5 m must set door_leaf_ahead");
         assert!(env.in_passage, "DoorLeaf at 4.5 m must set in_passage");
 
@@ -319,7 +322,7 @@ mod tests {
             0,
         );
         let cfg = TasMpcConfig::default();
-        let env = CorridorSafetyEnvelope::evaluate([0.0, 0.0, 0.0], [0.0, 1.0], &af, &world, &cfg);
+        let env = CorridorSafetyEnvelope::evaluate([0.0, 0.0, 0.0], [0.0, 0.0, 1.0], [0.0, 1.0], &af, &world, &cfg);
         assert!(env.lintel_ahead, "2.4 m doorway lintel 6 m ahead must set lintel_ahead");
 
         let st = AgentState::new_grounded([0.0, 0.0, 0.0]);
@@ -357,7 +360,7 @@ mod tests {
             0,
         );
         let cfg_near = TasMpcConfig { interact_stop: Some(stop_near), ..TasMpcConfig::default() };
-        let env_near = CorridorSafetyEnvelope::evaluate([0.0, 0.0, 0.0], [0.0, 1.0], &af_near, &world, &cfg_near);
+        let env_near = CorridorSafetyEnvelope::evaluate([0.0, 0.0, 0.0], [0.0, 0.0, 1.0], [0.0, 1.0], &af_near, &world, &cfg_near);
         assert!(env_near.near_interact_precision, "12.0 m must be inside 14.5 m interact precision zone");
         assert!(env_near.suppress_horiz_impulses, "interact precision zone must set suppress_horiz_impulses");
 
@@ -390,7 +393,7 @@ mod tests {
             0,
         );
         let cfg_far = TasMpcConfig { interact_stop: Some(stop_far), ..TasMpcConfig::default() };
-        let env_far = CorridorSafetyEnvelope::evaluate([0.0, 0.0, 0.0], [0.0, 1.0], &af_far, &world, &cfg_far);
+        let env_far = CorridorSafetyEnvelope::evaluate([0.0, 0.0, 0.0], [0.0, 0.0, 1.0], [0.0, 1.0], &af_far, &world, &cfg_far);
         assert!(!env_far.near_interact_precision, "16.5 m must be outside 14.5 m interact precision zone");
         let mut cands_far = Vec::new();
         generate_for_medium(
@@ -435,7 +438,7 @@ mod tests {
             pits: &[],
         };
         let cfg = TasMpcConfig::default();
-        let env_barrier = CorridorSafetyEnvelope::evaluate([0.0, 0.0, 0.0], [0.0, 1.0], &af, &world_barrier, &cfg);
+        let env_barrier = CorridorSafetyEnvelope::evaluate([0.0, 0.0, 0.0], [0.0, 0.0, 1.0], [0.0, 1.0], &af, &world_barrier, &cfg);
         assert!(env_barrier.popup_barrier_ahead, "PopUpBarrier at 2.0 m must set popup_barrier_ahead");
 
         // 2. Narrow static passage (< 0.70 m clearance) ahead.
@@ -445,7 +448,7 @@ mod tests {
         b_narrow.add_static_box([0.60, 0.0, 2.8], [4.0, 3.5, 3.2]);
         let geom_narrow = b_narrow.build();
         let world_narrow = TasWorldRef { geom: Some(&geom_narrow), dynamics: &[], pits: &[] };
-        let env_narrow = CorridorSafetyEnvelope::evaluate([0.0, 0.0, 0.0], [0.0, 1.0], &af, &world_narrow, &cfg);
+        let env_narrow = CorridorSafetyEnvelope::evaluate([0.0, 0.0, 0.0], [0.0, 0.0, 1.0], [0.0, 1.0], &af, &world_narrow, &cfg);
         assert!(env_narrow.in_passage, "0.60 m clearance doorway ahead must set in_passage");
 
         // 3. Sharp 90 deg corridor turn within 6 m.
@@ -456,12 +459,12 @@ mod tests {
             0,
         );
         let world_open = TasWorldRef { geom: Some(&geom), dynamics: &[], pits: &[] };
-        let env_turn = CorridorSafetyEnvelope::evaluate([0.0, 0.0, 0.0], [0.0, 1.0], &af_turn, &world_open, &cfg);
+        let env_turn = CorridorSafetyEnvelope::evaluate([0.0, 0.0, 0.0], [0.0, 0.0, 1.0], [0.0, 1.0], &af_turn, &world_open, &cfg);
         assert!(env_turn.in_passage, "90 deg turn within 6 m must set in_passage");
 
         // 4. Combat stop within shooting reach on same floor.
         let cfg_combat = TasMpcConfig { combat_stop: Some([0.0, 0.0, 8.0]), ..TasMpcConfig::default() };
-        let env_combat = CorridorSafetyEnvelope::evaluate([0.0, 0.0, 0.0], [0.0, 1.0], &af, &world_open, &cfg_combat);
+        let env_combat = CorridorSafetyEnvelope::evaluate([0.0, 0.0, 0.0], [0.0, 0.0, 1.0], [0.0, 1.0], &af, &world_open, &cfg_combat);
         assert!(env_combat.near_combat, "same-floor combat_stop at 8 m must set near_combat");
     }
 }

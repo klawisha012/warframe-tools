@@ -642,8 +642,14 @@ pub fn plan_mpc_with_reachability(
     };
     let root_desc = air_field.descent_dir_los(root_state.pos, world.geom);
     let root_dir_xz = norm2([root_desc[0], root_desc[2]]);
-    let root_safety =
-        CorridorSafetyEnvelope::evaluate(root_state.pos, root_dir_xz, air_field, world, cfg);
+    let root_safety = CorridorSafetyEnvelope::evaluate(
+        root_state.pos,
+        root_desc,
+        root_dir_xz,
+        air_field,
+        world,
+        cfg,
+    );
     let popup_barrier_root = root_state.grounded && root_safety.popup_barrier_ahead;
     let gauss_cancel_root = profile == MovementProfile::GaussRush
         && gauss_needs_pre_turn_cancel(&root_state, local_goal, air_field, world, &physics.abilities);
@@ -928,8 +934,14 @@ pub fn plan_mpc_with_reachability(
             cands.clear();
             let node_desc = air_field.descent_dir_los(node.state.pos, world.geom);
             let node_dir_xz = norm2([node_desc[0], node_desc[2]]);
-            let node_safety =
-                CorridorSafetyEnvelope::evaluate(node.state.pos, node_dir_xz, air_field, world, cfg);
+            let node_safety = CorridorSafetyEnvelope::evaluate(
+                node.state.pos,
+                node_desc,
+                node_dir_xz,
+                air_field,
+                world,
+                cfg,
+            );
             crate::planners::generate_for_medium_with_safety(
                 &node.state,
                 profile,

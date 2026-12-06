@@ -110,11 +110,6 @@ impl UnifiedTasConfig {
         }
     }
 
-    /// Backward-compatible alias for [`Self::apply_toml_str`].
-    pub fn apply_toml_subset(&mut self, src: &str) {
-        self.apply_toml_str(src);
-    }
-
     /// Applies a JSON `/tune` patch using the same canonical schema and clamping bounds as TOML.
     /// Returns the list of keys that were accepted and applied.
     pub fn apply_tune_json(&mut self, patch: &Map<String, Value>) -> Vec<String> {

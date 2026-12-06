@@ -145,7 +145,7 @@ pub fn generate_for_medium_with_reachability(
 ) {
     let desc = air_field.descent_dir_los(st.pos, world.geom);
     let dir_xz = norm2([desc[0], desc[2]]);
-    let safety = CorridorSafetyEnvelope::evaluate(st.pos, dir_xz, air_field, world, cfg);
+    let safety = CorridorSafetyEnvelope::evaluate(st.pos, desc, dir_xz, air_field, world, cfg);
     generate_for_medium_with_safety(
         st,
         profile,
