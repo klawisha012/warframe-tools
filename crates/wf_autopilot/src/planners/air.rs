@@ -4,7 +4,7 @@ use wf_spatial::d3;
 
 use crate::abilities::find_wormhole_target;
 use crate::physics::{norm2, TasPhysics};
-use crate::planners::safety::ROLL_FORWARD_CLEAR_M;
+use crate::planners::safety::{DJ_MIN_CEIL_H_M, ROLL_FORWARD_CLEAR_M};
 use crate::planners::PlanContext;
 use crate::state::{MovementProfile, TasAction};
 
@@ -151,10 +151,16 @@ pub fn generate(ctx: &PlanContext<'_>, out: &mut Vec<TasAction>) {
     }
 
     // Priority 3: DoubleJump / BrakeDoubleJump on vertical climbs, chasm recovery, sharp turns,
-    // or low-altitude air spans. Never skyrocket > 2 m above flat hallways into doorway lintels,
-    // and on climbs wait until near apex (`vy <= 2.5`) so DoubleJump adds its full `+1.55 m`.
-    if st.air_jumps > 0 && (st.vel[1] < 5.5 || climbing_ledge || over_chasm) && (!descending_door || over_chasm) {
-        let low_flat_dj = st.vel[1] <= 1.5
+    // or low-altitude air spans. Always verify overhead ceiling clearance so airborne jumps never
+    // slam into low ceilings, vaulted arches, or doorway lintels.
+    let dj_ceil_ok = ctx.safety.ceil_h >= if over_chasm { 2.15 } else { DJ_MIN_CEIL_H_M };
+    if st.air_jumps > 0
+        && dj_ceil_ok
+        && (st.vel[1] < 5.5 || climbing_ledge || over_chasm)
+        && (!descending_door || over_chasm)
+    {
+        let low_flat_dj = ctx.safety.arc_ceil_h >= DJ_MIN_CEIL_H_M
+            && st.vel[1] <= 1.5
             && dist_to_floor.is_none_or(|h| h <= 2.0)
             && (vel_xz_spd < 13.0
                 || vel_align < 0.65
@@ -203,8 +209,10 @@ pub fn generate(ctx: &PlanContext<'_>, out: &mut Vec<TasAction>) {
     let climbing_wall = (ctx.desc[1] > 0.42 && st.pos[1] < ctx.lg[1] - 0.5)
         || ((ctx.lg[1] - st.pos[1]) > 2.2 && d3(st.pos, ctx.lg) <= 12.0);
     let near_interact_any_y = ctx.dist_interact.is_some_and(|d| d <= 8.0);
-    let wall_hop_allowed = over_chasm
-        || (climbing_wall && (vel_xz_spd >= 1.5 || ctx.desc[1] > 0.55));
+    let wall_hop_ceil_ok = ctx.safety.ceil_h >= DJ_MIN_CEIL_H_M
+        && (climbing_wall || over_chasm || !ctx.safety.low_ceiling_for_flat_bj());
+    let wall_hop_allowed = wall_hop_ceil_ok
+        && (over_chasm || (climbing_wall && (vel_xz_spd >= 1.5 || ctx.desc[1] > 0.55)));
     if !descending_door
         && !near_interact_any_y
         && wall_hop_allowed

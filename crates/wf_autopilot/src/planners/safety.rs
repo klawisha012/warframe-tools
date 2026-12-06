@@ -32,6 +32,15 @@ pub(crate) const LINTEL_LOOKAHEAD_M: f32 = 12.5;
 pub(crate) const LINTEL_RAY_HEIGHT_M: f32 = 2.55;
 /// Minimum local ceiling height (m) for tall-hall-to-2.4m-lintel transition check.
 pub(crate) const LINTEL_MIN_CEIL_H_M: f32 = 3.2;
+/// Minimum immediate overhead ceiling clearance (m) for flat `BulletJump`.
+pub(crate) const BJ_MIN_CEIL_H_M: f32 = 2.85;
+/// Minimum forward arc ceiling clearance (m) along `0..5.8 m` for flat `BulletJump` / flat `DoubleJump`.
+pub(crate) const BJ_ARC_CEIL_H_M: f32 = 3.10;
+/// Hard minimum ceiling clearance (m) even for `low_railing` / `PopUpBarrier` vault `BulletJump`.
+pub(crate) const VAULT_MIN_CEIL_H_M: f32 = 2.60;
+/// Minimum overhead ceiling clearance (m) above current `pos.y` for `DoubleJump`, `BrakeDoubleJump`, and `WallHop`
+/// (`double_jump_vv = 7.8 m/s` -> `+1.55 m` rise + `1.15 m` airborne capsule = `2.70 m`).
+pub(crate) const DJ_MIN_CEIL_H_M: f32 = 2.75;
 /// Maximum waist-ray lookahead (m) for proactively vaulting a `PopUpBarrier`.
 pub(crate) const POPUP_BARRIER_VAULT_DIST_M: f32 = 5.5;
 /// Lateral padding (m) around `PopUpBarrier` AABBs (matches Warframe capsule radius).
@@ -242,9 +251,17 @@ pub(crate) struct CorridorSafetyEnvelope {
     pub ballistic_roll_blocked: bool,
     pub local_clr: f32,
     pub ceil_h: f32,
+    /// Minimum vertical ceiling clearance (m) along `0..5.8 m` forward along the corridor.
+    pub arc_ceil_h: f32,
 }
 
 impl CorridorSafetyEnvelope {
+    /// True when immediate ceiling, forward arc ceiling, or a doorway lintel ahead blocks flat `BulletJump`.
+    #[inline]
+    pub(crate) fn low_ceiling_for_flat_bj(&self) -> bool {
+        self.lintel_ahead || self.ceil_h < BJ_MIN_CEIL_H_M || self.arc_ceil_h < BJ_ARC_CEIL_H_M
+    }
+
     pub(crate) fn evaluate(
         pos: [f32; 3],
         desc: [f32; 3],
@@ -254,16 +271,40 @@ impl CorridorSafetyEnvelope {
         cfg: &TasMpcConfig,
     ) -> Self {
         let local_clr = TasPhysics::sample_clearance(pos, world);
-        let ceil_h = world.geom.map_or(6.5, |g| {
-            let probe = |x: f32, z: f32| {
-                let y0 = pos[1] + 0.5;
-                let y1 = pos[1] + 6.5;
+        let pts = corridor.pts();
+        let proj_opt = (pts.len() >= 2).then(|| project_polyline(pts, pos));
+        let (ceil_h, arc_ceil_h) = world.geom.map_or((6.5, 6.5), |g| {
+            let probe = |x: f32, base_y: f32, z: f32| {
+                let y0 = base_y + 0.5;
+                let y1 = base_y + 6.5;
                 g.raycast([x, y0, z], [x, y1, z])
                     .map_or(6.5, |t| 0.5 + 6.0 * t)
             };
-            let c0 = probe(pos[0], pos[2]);
-            let c1 = probe(pos[0] + dir_xz[0] * 1.1, pos[2] + dir_xz[1] * 1.1);
-            c0.min(c1)
+            let c0 = probe(pos[0], pos[1], pos[2]);
+            let c1 = probe(pos[0] + dir_xz[0] * 1.1, pos[1], pos[2] + dir_xz[1] * 1.1);
+            let immediate = c0.min(c1);
+            let mut arc = immediate;
+            let mut prev_chest = [pos[0], pos[1] + 1.15, pos[2]];
+            for &dist in &[2.4f32, 4.0, 5.8] {
+                let p0 = if let Some((seg, proj)) = proj_opt {
+                    sample_polyline(pts, seg, proj, dist)
+                } else {
+                    [
+                        pos[0] + dir_xz[0] * dist,
+                        pos[1],
+                        pos[2] + dir_xz[1] * dist,
+                    ]
+                };
+                let next_chest = [p0[0], p0[1].max(pos[1]) + 1.15, p0[2]];
+                // Stop forward ceiling sampling at solid walls so we never probe into adjacent rooms.
+                if g.raycast(prev_chest, next_chest).is_some() {
+                    break;
+                }
+                prev_chest = next_chest;
+                let ref_y = p0[1].max(pos[1]);
+                arc = arc.min(probe(p0[0], ref_y, p0[2]));
+            }
+            (immediate, arc)
         });
 
         let door_leaf_ahead = dynamic_obstacle_ahead(
@@ -339,7 +380,9 @@ impl CorridorSafetyEnvelope {
                     return false;
                 };
                 let d_hi = t_hi * LINTEL_LOOKAHEAD_M;
-                if d_hi < 1.5 || n[1].abs() >= 0.50 {
+                // Ignore upward-facing ramps/floors (`n[1] >= 0.50`), but catch both vertical
+                // doorway headers and downward-facing vaulted arches/sloped ceilings (`n[1] < 0.50`).
+                if d_hi < 1.5 || n[1] >= 0.50 {
                     return false;
                 }
                 let ca = [pos[0], pos[1] + 1.15, pos[2]];
@@ -372,6 +415,7 @@ impl CorridorSafetyEnvelope {
             ballistic_roll_blocked,
             local_clr,
             ceil_h,
+            arc_ceil_h,
         }
     }
 }
@@ -652,5 +696,75 @@ mod tests {
         let env_16m = CorridorSafetyEnvelope::evaluate([0.0, 0.0, 0.0], [0.0, 0.0, 1.0], [0.0, 1.0], &af_16m, &world, &cfg);
         assert!(!env_16m.ballistic_roll_blocked, "16 m corner must not block Roll");
         assert!(!env_16m.ballistic_bj_blocked, "16 m corner must not block BJ");
+    }
+
+    #[test]
+    fn low_ceiling_and_forward_overhang_suppress_flat_bj_double_jump_and_wall_hop() {
+        let cfg = TasMpcConfig::default();
+        let goal = [0.0, 0.0, 18.0];
+        let af = NavigationCorridor::from_pts(
+            vec![[0.0, 0.0, 0.0], goal],
+            goal,
+            MovementProfile::UniversalParkour,
+            0,
+        );
+
+        // 1. Directly under a 2.5 m ceiling with a low 0.7 m curb ahead (`low_railing` must NOT bypass ceiling!).
+        let mut b1 = LandscapeGeometryBuilder::new();
+        b1.add_static_box([-4.0, -0.5, -2.0], [4.0, 0.0, 22.0]);
+        b1.add_static_box([-4.0, 2.5, -2.0], [4.0, 3.0, 22.0]);
+        b1.add_static_box([-4.0, 0.0, 1.0], [4.0, 0.7, 1.2]);
+        let g1 = b1.build();
+        let w1 = TasWorldRef { geom: Some(&g1), dynamics: &[], pits: &[] };
+        let env1 = CorridorSafetyEnvelope::evaluate([0.0, 0.0, 0.0], [0.0, 0.0, 1.0], [0.0, 1.0], &af, &w1, &cfg);
+        assert!(env1.low_ceiling_for_flat_bj(), "2.5 m overhead ceiling must block flat BJ");
+        let st_g1 = AgentState::new_grounded([0.0, 0.0, 0.0]);
+        let mut cands1 = Vec::new();
+        generate_for_medium(&st_g1, MovementProfile::UniversalParkour, &AbilityBuildParams::default(), &af, &w1, &cfg, 0.35, true, &mut cands1);
+        assert!(
+            !cands1.iter().any(|a| matches!(a, TasAction::BulletJump { .. })),
+            "2.5 m ceiling must suppress BulletJump even with low curb ahead; got {cands1:?}"
+        );
+
+        // 2. Standing in a 6 m hall with a 2.7 m ceiling overhang 4 m ahead -> `arc_ceil_h` catches it.
+        let mut b2 = LandscapeGeometryBuilder::new();
+        b2.add_static_box([-4.0, -0.5, -2.0], [4.0, 0.0, 22.0]);
+        b2.add_static_box([-4.0, 2.7, 3.5], [4.0, 4.0, 10.0]);
+        let g2 = b2.build();
+        let w2 = TasWorldRef { geom: Some(&g2), dynamics: &[], pits: &[] };
+        let env2 = CorridorSafetyEnvelope::evaluate([0.0, 0.0, 0.0], [0.0, 0.0, 1.0], [0.0, 1.0], &af, &w2, &cfg);
+        assert!(env2.ceil_h > 5.0 && env2.arc_ceil_h <= 2.75, "arc_ceil_h must detect 2.7 m overhang 4 m ahead: ceil={} arc={}", env2.ceil_h, env2.arc_ceil_h);
+        assert!(env2.low_ceiling_for_flat_bj());
+        let mut cands2 = Vec::new();
+        generate_for_medium(&st_g1, MovementProfile::UniversalParkour, &AbilityBuildParams::default(), &af, &w2, &cfg, 0.35, true, &mut cands2);
+        assert!(
+            !cands2.iter().any(|a| matches!(a, TasAction::BulletJump { .. })),
+            "forward 2.7 m overhang at 4 m must suppress flat BulletJump; got {cands2:?}"
+        );
+
+        // 3. Airborne under 1.72 m ceiling next to a wall (Hotspot #4 repro): suppress DoubleJump and WallHop.
+        let mut b3 = LandscapeGeometryBuilder::new();
+        b3.add_static_box([-4.0, -0.5, -2.0], [4.0, 0.0, 22.0]);
+        b3.add_static_box([-4.0, 2.22, -2.0], [4.0, 3.0, 22.0]); // 1.72 m above airborne pos y=0.5
+        b3.add_static_box([0.8, 0.0, -2.0], [1.4, 3.0, 22.0]);   // adjacent wall for WallHop
+        let g3 = b3.build();
+        let w3 = TasWorldRef { geom: Some(&g3), dynamics: &[], pits: &[] };
+        let mut st_air = AgentState::new_grounded([0.0, 0.5, 0.0]);
+        st_air.grounded = false;
+        st_air.vel = [0.0, 0.5, 4.0];
+        st_air.air_jumps = 1;
+        let climb_goal = [0.0, 4.0, 6.0];
+        let af_climb = NavigationCorridor::from_pts(
+            vec![[0.0, 0.5, 0.0], climb_goal],
+            climb_goal,
+            MovementProfile::UniversalParkour,
+            0,
+        );
+        let mut cands3 = Vec::new();
+        generate_for_medium(&st_air, MovementProfile::UniversalParkour, &AbilityBuildParams::default(), &af_climb, &w3, &cfg, 0.35, true, &mut cands3);
+        assert!(
+            !cands3.iter().any(|a| matches!(a, TasAction::DoubleJump { .. } | TasAction::BrakeDoubleJump | TasAction::WallHop { .. })),
+            "1.72 m overhead ceiling must suppress DoubleJump, BrakeDoubleJump, and WallHop; got {cands3:?}"
+        );
     }
 }

@@ -3,7 +3,7 @@
 //! Hides primary `Indoor NavMesh` querying, `Local 3D PhysX Router` fallback for unbaked/partial
 //! tiles, and sheer-shaft / pit-relaxed / dynamic-relaxed retries behind [`plan_indoor_corridor`].
 
-use crate::local_3d::{plan_local_3d_with_reachability, Local3DConfig, Local3DPath};
+use crate::local_3d::{audit_corridor_clips, plan_local_3d_with_reachability, Local3DConfig, Local3DPath};
 use crate::navmesh::offmesh_links::price_parkour_link;
 use crate::navmesh::router::plan_indoor_navmesh_with_pricer;
 use crate::navmesh::types::NavMeshQueryBackend;
@@ -45,7 +45,7 @@ pub fn plan_indoor_corridor_with_cfg(
         local_cfg.max_parkour_up_m = local_cfg.max_parkour_up_m.min(GROUND_PARKOUR_MAX_UP_M);
     }
 
-    let mut path = q.navmesh.and_then(|nav| {
+    let raw_nav = q.navmesh.and_then(|nav| {
         if !nav.has_tile_at(q.start) {
             return None;
         }
@@ -60,6 +60,12 @@ pub fn plan_indoor_corridor_with_cfg(
             q.allow_flight_los,
         )
     });
+    // Reject wall-clipping NavMesh paths against live PhysX `Static World Collision` so
+    // unbaked/voxelized walls never loop `post_escape` rebuilds through solid geometry.
+    let (mut path, clipped_nav_backup) = match raw_nav {
+        Some(p) if !audit_corridor_clips(q.geom, &p.pts, &p.jumps).is_empty() => (None, Some(p)),
+        other => (other, None),
+    };
 
     if path.as_ref().is_none_or(|p| p.partial) {
         let fb = plan_local_3d_with_reachability(
@@ -127,5 +133,5 @@ pub fn plan_indoor_corridor_with_cfg(
         }
     }
 
-    path
+    path.or(clipped_nav_backup)
 }

@@ -503,3 +503,42 @@ fn plan_indoor_corridor_relaxes_dynamics_when_tall_pillar_seals_only_exit() {
         path
     );
 }
+
+#[test]
+fn plan_indoor_corridor_rejects_wall_clipping_navmesh_and_falls_back_zero_clips() {
+    // Bake navmesh over an open room so Detour routes straight across z=0...
+    let mut b_open = LandscapeGeometryBuilder::new();
+    b_open.add_static_box([-2.0, -0.5, -8.0], [20.0, 0.0, 8.0]);
+    let geom_open = b_open.build();
+    let reach = ReachabilityTable::default_calibrated();
+    let nav = IndoorNavMesh::bake_all(&geom_open, NavMeshBakeConfig::default(), reach)
+        .expect("open floor navmesh must bake");
+
+    // ...then query against live PhysX collision that has a solid partition wall at x=9..10 (z=-6..3)
+    // with a wide open doorway around it at z=3..8.
+    let mut b_wall = LandscapeGeometryBuilder::new();
+    b_wall.add_static_box([-2.0, -0.5, -8.0], [20.0, 0.0, 8.0]);
+    b_wall.add_static_box([9.0, 0.0, -6.0], [10.0, 4.0, 3.0]);
+    let geom_wall = b_wall.build();
+
+    let path = plan_indoor_corridor(&IndoorCorridorQuery {
+        geom: &geom_wall,
+        navmesh: Some(&nav),
+        start: [1.0, 0.0, 0.0],
+        goal: [17.0, 0.0, 0.0],
+        dynamics: &[],
+        pits: &[],
+        reach,
+        allow_flight_los: false,
+        sheer_climb_max_dy: 14.0,
+    })
+    .expect("must fall back to local_3d around wall");
+
+    assert!(path.reached_goal && !path.partial);
+    let clips = audit_corridor_clips(&geom_wall, &path.pts, &path.jumps);
+    assert!(
+        clips.is_empty(),
+        "plan_indoor_corridor must reject clipped navmesh and produce 0 wall_clips, got {clips:?} on {:?}",
+        path.pts
+    );
+}

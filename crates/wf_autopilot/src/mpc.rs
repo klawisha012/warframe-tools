@@ -327,7 +327,7 @@ fn horiz_impulse_passage_penalty(
     if !is_horiz_parkour_impulse(act, climb_dy) {
         return 0.0;
     }
-    let blocked_flat_bj = (safety.lintel_ahead || safety.ballistic_bj_blocked)
+    let blocked_flat_bj = (safety.low_ceiling_for_flat_bj() || safety.ballistic_bj_blocked)
         && matches!(act, TasAction::BulletJump { pitch, .. } if climb_dy <= 1.5 && pitch <= 0.35);
     let blocked_roll = safety.ballistic_roll_blocked
         && matches!(
@@ -832,7 +832,7 @@ pub fn plan_mpc_with_reachability(
             && cfg.interact_stop.is_none()
             && !root_safety.suppress_horiz_impulses
             && !root_safety.ballistic_bj_blocked
-            && !root_safety.lintel_ahead
+            && !root_safety.low_ceiling_for_flat_bj()
             && !root_safety.near_combat
             && matches!(act, TasAction::Sprint { .. })
             && d3(root_state.pos, eval_goal) > 4.5

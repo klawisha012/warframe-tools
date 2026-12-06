@@ -10,7 +10,7 @@ use wf_spatial::d3;
 
 use crate::abilities::find_wormhole_target;
 use crate::physics::{norm2, TasPhysics};
-use crate::planners::safety::ROLL_FORWARD_CLEAR_M;
+use crate::planners::safety::{ROLL_FORWARD_CLEAR_M, VAULT_MIN_CEIL_H_M};
 use crate::planners::PlanContext;
 use crate::state::{MoveMode, MovementProfile, TasAction};
 
@@ -124,27 +124,35 @@ pub fn generate(ctx: &PlanContext<'_>, out: &mut Vec<TasAction>) {
     let max_climb_pitch = if ceil_h >= 6.4 {
         1.48f32
     } else {
-        let usable_h = (ceil_h - 1.35).max(0.4);
+        // Reserve 1.55 m head clearance above feet so steep climb arcs stay below low balconies/arches.
+        let usable_h = (ceil_h - 1.55).max(0.4);
         let vy_max = (2.0 * 19.6 * usable_h).sqrt();
         ((vy_max - 5.2) / 9.0).clamp(0.0, 1.0).asin().clamp(0.24, 1.48)
     };
     let g_spd = st.speed_xz();
 
     // Detect ankle/waist-high Void curbs/railings or a PopUpBarrier ahead needing a vault BulletJump.
-    let low_railing = ctx.is_root && st.speed_3d() < 4.5 && {
-        let ankle = [st.pos[0], st.pos[1] + 0.28, st.pos[2]];
-        let knee = [st.pos[0], st.pos[1] + 0.45, st.pos[2]];
-        let chest = [st.pos[0], st.pos[1] + 1.35, st.pos[2]];
-        ctx.world.geom.is_some_and(|g| {
-            let k_end = [knee[0] + ctx.dir_xz[0] * 1.6, knee[1], knee[2] + ctx.dir_xz[1] * 1.6];
-            let a_end = [ankle[0] + ctx.dir_xz[0] * 1.4, ankle[1], ankle[2] + ctx.dir_xz[1] * 1.4];
-            let c_end = [chest[0] + ctx.dir_xz[0] * 2.2, chest[1], chest[2] + ctx.dir_xz[1] * 2.2];
-            let low_hit = g.raycast(knee, k_end).is_some()
-                || (st.speed_3d() < 1.5 && g.raycast(ankle, a_end).is_some());
-            low_hit && g.raycast(chest, c_end).is_none()
-        })
-    };
-    let near_dynamic = ctx.safety.popup_barrier_ahead;
+    // Always enforce `VAULT_MIN_CEIL_H_M` and `local_clr >= 0.22` so low overhangs (e.g. 1.08 m)
+    // or tight corner wedges never bypass safety and spam BulletJump into the ceiling.
+    let has_vault_headroom = ctx.safety.ceil_h >= VAULT_MIN_CEIL_H_M;
+    let low_railing = ctx.is_root
+        && has_vault_headroom
+        && ctx.safety.local_clr >= 0.22
+        && st.speed_3d() < 4.5
+        && {
+            let ankle = [st.pos[0], st.pos[1] + 0.28, st.pos[2]];
+            let knee = [st.pos[0], st.pos[1] + 0.45, st.pos[2]];
+            let chest = [st.pos[0], st.pos[1] + 1.35, st.pos[2]];
+            ctx.world.geom.is_some_and(|g| {
+                let k_end = [knee[0] + ctx.dir_xz[0] * 1.6, knee[1], knee[2] + ctx.dir_xz[1] * 1.6];
+                let a_end = [ankle[0] + ctx.dir_xz[0] * 1.4, ankle[1], ankle[2] + ctx.dir_xz[1] * 1.4];
+                let c_end = [chest[0] + ctx.dir_xz[0] * 2.2, chest[1], chest[2] + ctx.dir_xz[1] * 2.2];
+                let low_hit = g.raycast(knee, k_end).is_some()
+                    || (st.speed_3d() < 1.5 && g.raycast(ankle, a_end).is_some());
+                low_hit && g.raycast(chest, c_end).is_none()
+            })
+        };
+    let near_dynamic = ctx.safety.popup_barrier_ahead && has_vault_headroom;
 
     // Allow immediate BulletJump chaining on touchdown (including sharp 90-180 deg direction
     // changes: real Warframe BulletJump completely overwrites horizontal momentum!).
@@ -208,7 +216,8 @@ pub fn generate(ctx: &PlanContext<'_>, out: &mut Vec<TasAction>) {
     let bj_forward_clear = dir_clear || far_clear || fan_pos_clear || fan_neg_clear;
     let interact_bj_suppress = !need_high_arc && ctx.safety.near_interact_precision;
     let combat_bj_suppress = ctx.safety.near_combat && !need_high_arc;
-    let lintel_ahead_bj = !need_high_arc && !low_railing && !near_dynamic && ctx.safety.lintel_ahead;
+    let lintel_ahead_bj =
+        !need_high_arc && !low_railing && !near_dynamic && ctx.safety.low_ceiling_for_flat_bj();
     let carry_blocked_bj = !need_high_arc && !low_railing && !near_dynamic && ctx.safety.ballistic_bj_blocked;
     let allow_bj = confirmed_ground
         && (!ctx.is_root || st.action_lock_s <= 0.14)
@@ -393,7 +402,7 @@ pub fn generate(ctx: &PlanContext<'_>, out: &mut Vec<TasAction>) {
                 out.push(TasAction::GroundRoll { dir: ctx.goal_dir_xz });
             }
             out.push(TasAction::Sprint { dir: ctx.goal_dir_xz });
-            if !ctx.safety.lintel_ahead
+            if !ctx.safety.low_ceiling_for_flat_bj()
                 && !ctx.safety.door_leaf_ahead
                 && !ctx.safety.ballistic_bj_blocked
                 && !near_interact_brake
