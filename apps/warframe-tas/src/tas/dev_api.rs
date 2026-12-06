@@ -25,7 +25,8 @@ use crate::ui::launcher_worker::{LauncherInput, StarChartLauncherWorker};
 use crate::{aim, router, Shared, LIVE, LIVE_PLAYER};
 
 pub const DEFAULT_TAS_PORT: u16 = 17845;
-const OCR_LOG_DIR: &str = r"C:\Users\zwarder\Pictures\warframe-issues";
+const OCR_LOG_DIR: &str = r"C:\Users\zwarder\Pictures\warframe-issues\ocr";
+const OCR_MAX_RETAINED_CALLS: usize = 100;
 static CANCEL_RUN: AtomicBool = AtomicBool::new(false);
 static OCR_LOG_SEQ: AtomicU64 = AtomicU64::new(0);
 
@@ -1463,15 +1464,25 @@ struct OcrLogEntry<'a> {
     ts_ms: u128,
     seq: u64,
     source: &'a str,
+    engine: &'a str,
+    provider: Option<&'a str>,
     window_rect: Option<[i32; 4]>,
-    image: Option<&'a str>,
-    langs: &'a [&'a str],
+    raw_image: Option<&'a str>,
+    prep_image: Option<&'a str>,
+    boxes_image: Option<&'a str>,
     elapsed_ms: u64,
     boxes: Option<&'a [crate::ui_vision::OcrTextBox]>,
     error: Option<&'a str>,
 }
 
-// shortcut: no rotation/retention cap on OCR PNGs and ocr.jsonl; add pruning if warframe-issues grows large.
+fn ocr_triplet_names(ts_ms: u128, seq: u64) -> (String, String, String) {
+    (
+        format!("ocr_{ts_ms}_{seq:04}_raw.png"),
+        format!("ocr_{ts_ms}_{seq:04}_prep.png"),
+        format!("ocr_{ts_ms}_{seq:04}_boxes.png"),
+    )
+}
+
 fn save_ocr_image(
     log_dir: &std::path::Path,
     img_name: &str,
@@ -1506,6 +1517,51 @@ fn append_ocr_log(log_dir: &std::path::Path, entry: &OcrLogEntry<'_>) {
     }
 }
 
+fn prune_old_ocr_triplets(log_dir: &std::path::Path, max_keep: usize) {
+    let Ok(entries) = std::fs::read_dir(log_dir) else {
+        return;
+    };
+    let mut groups: BTreeMap<(u128, u64), Vec<std::path::PathBuf>> = BTreeMap::new();
+    for entry in entries.flatten() {
+        if !entry.file_type().is_ok_and(|t| t.is_file()) {
+            continue;
+        }
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else {
+            continue;
+        };
+        let Some(stem) = name.strip_prefix("ocr_").and_then(|s| s.strip_suffix(".png")) else {
+            continue;
+        };
+        let mut parts = stem.split('_');
+        let (Some(ts_s), Some(seq_s)) = (parts.next(), parts.next()) else {
+            continue;
+        };
+        let valid_tail = matches!(
+            (parts.next(), parts.next()),
+            (None, None) | (Some("raw" | "prep" | "boxes"), None)
+        );
+        if !valid_tail
+            || ts_s.is_empty()
+            || seq_s.is_empty()
+            || !ts_s.bytes().all(|b| b.is_ascii_digit())
+            || !seq_s.bytes().all(|b| b.is_ascii_digit())
+        {
+            continue;
+        }
+        let (Ok(ts_ms), Ok(seq)) = (ts_s.parse::<u128>(), seq_s.parse::<u64>()) else {
+            continue;
+        };
+        groups.entry((ts_ms, seq)).or_default().push(entry.path());
+    }
+    let excess = groups.len().saturating_sub(max_keep);
+    for paths in groups.into_values().take(excess) {
+        for path in paths {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+}
+
 fn execute_ui_ocr(
     shared: &RwLock<Shared>,
     source: &str,
@@ -1520,7 +1576,7 @@ fn execute_ui_ocr(
     let log_dir = std::path::Path::new(OCR_LOG_DIR);
 
     let mut window_rect = None;
-    let mut saved_image = None;
+    let mut raw_image = None;
 
     let res = (|| -> Result<Vec<crate::ui_vision::OcrTextBox>, String> {
         let snap = shared.read().unwrap().snapshot.clone().ok_or("нет активного снимка игры")?;
@@ -1533,9 +1589,9 @@ fn execute_ui_ocr(
             return Err("нулевой размер окна Warframe".into());
         }
         let img = capture_screen_region(ox, oy, rw as u32, rh as u32)?;
-        let img_name = format!("ocr_{ts_ms}_{seq:04}.png");
-        let (out_path, logged_name) = save_ocr_image(log_dir, &img_name, &img)?;
-        saved_image = logged_name;
+        let (raw_name, _prep_name, _boxes_name) = ocr_triplet_names(ts_ms, seq);
+        let (out_path, logged_raw) = save_ocr_image(log_dir, &raw_name, &img)?;
+        raw_image = logged_raw;
         crate::ui_vision::ocr_scan_image_path(&out_path, LANGS)
     })();
 
@@ -1545,14 +1601,18 @@ fn execute_ui_ocr(
             ts_ms,
             seq,
             source,
+            engine: "windows-media-ocr",
+            provider: None,
             window_rect,
-            image: saved_image.as_deref(),
-            langs: LANGS,
+            raw_image: raw_image.as_deref(),
+            prep_image: None,
+            boxes_image: None,
             elapsed_ms: started.elapsed().as_millis() as u64,
             boxes: res.as_ref().ok().map(Vec::as_slice),
             error: res.as_ref().err().map(String::as_str),
         },
     );
+    prune_old_ocr_triplets(log_dir, OCR_MAX_RETAINED_CALLS);
     res
 }
 
@@ -2278,9 +2338,10 @@ mod tests {
             "wf-tas-ocr-log-test-{}",
             SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_nanos()
         ));
+        let (raw_name, prep_name, boxes_name) = ocr_triplet_names(100, 1);
         let img = image::RgbImage::from_pixel(8, 8, image::Rgb([12, 34, 56]));
-        let (img_path, saved_name) = save_ocr_image(&dir, "ocr_100_0001.png", &img).expect("save png");
-        assert_eq!(saved_name.as_deref(), Some("ocr_100_0001.png"));
+        let (img_path, saved_raw) = save_ocr_image(&dir, &raw_name, &img).expect("save png");
+        assert_eq!(saved_raw.as_deref(), Some("ocr_100_0001_raw.png"));
         assert!(img_path.is_file());
 
         let boxes = vec![crate::ui_vision::OcrTextBox {
@@ -2297,9 +2358,12 @@ mod tests {
                 ts_ms: 100,
                 seq: 1,
                 source: "launch_vision:ukko",
+                engine: "paddleocr-ppocrv5",
+                provider: Some("CUDAExecutionProvider"),
                 window_rect: Some([0, 0, 1920, 1080]),
-                image: saved_name.as_deref(),
-                langs: &["en-US", "ru-RU"],
+                raw_image: saved_raw.as_deref(),
+                prep_image: Some(&prep_name),
+                boxes_image: Some(&boxes_name),
                 elapsed_ms: 42,
                 boxes: Some(&boxes),
                 error: None,
@@ -2311,9 +2375,12 @@ mod tests {
                 ts_ms: 200,
                 seq: 2,
                 source: "ui_ocr",
+                engine: "paddleocr-ppocrv5",
+                provider: None,
                 window_rect: None,
-                image: None,
-                langs: &["en-US", "ru-RU"],
+                raw_image: None,
+                prep_image: None,
+                boxes_image: None,
                 elapsed_ms: 1,
                 boxes: None,
                 error: Some("окно Warframe скрыто"),
@@ -2327,12 +2394,114 @@ mod tests {
             .collect();
         assert_eq!(lines.len(), 2);
         assert_eq!(lines[0]["source"], "launch_vision:ukko");
-        assert_eq!(lines[0]["image"], "ocr_100_0001.png");
+        assert_eq!(lines[0]["engine"], "paddleocr-ppocrv5");
+        assert_eq!(lines[0]["provider"], "CUDAExecutionProvider");
+        assert_eq!(lines[0]["raw_image"], "ocr_100_0001_raw.png");
+        assert_eq!(lines[0]["prep_image"], "ocr_100_0001_prep.png");
+        assert_eq!(lines[0]["boxes_image"], "ocr_100_0001_boxes.png");
+        assert!(lines[0].get("image").is_none());
+        assert!(lines[0].get("langs").is_none());
         assert_eq!(lines[0]["boxes"][0]["text"], "UKKO");
         assert!(lines[0]["error"].is_null());
+
         assert_eq!(lines[1]["source"], "ui_ocr");
-        assert!(lines[1]["image"].is_null());
+        assert_eq!(lines[1]["engine"], "paddleocr-ppocrv5");
+        assert!(lines[1]["provider"].is_null());
+        assert!(lines[1]["raw_image"].is_null());
+        assert!(lines[1]["prep_image"].is_null());
+        assert!(lines[1]["boxes_image"].is_null());
         assert_eq!(lines[1]["error"], "окно Warframe скрыто");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn ocr_triplet_names_formats_raw_prep_and_boxes_filenames() {
+        assert_eq!(OCR_LOG_DIR, r"C:\Users\zwarder\Pictures\warframe-issues\ocr");
+        assert_eq!(OCR_MAX_RETAINED_CALLS, 100);
+        assert_eq!(
+            ocr_triplet_names(1_796_578_348_422, 3),
+            (
+                "ocr_1796578348422_0003_raw.png".to_owned(),
+                "ocr_1796578348422_0003_prep.png".to_owned(),
+                "ocr_1796578348422_0003_boxes.png".to_owned(),
+            )
+        );
+        assert_eq!(
+            ocr_triplet_names(42, 12_345),
+            (
+                "ocr_42_12345_raw.png".to_owned(),
+                "ocr_42_12345_prep.png".to_owned(),
+                "ocr_42_12345_boxes.png".to_owned(),
+            )
+        );
+    }
+
+    #[test]
+    fn prune_old_ocr_triplets_removes_oldest_calls_and_preserves_jsonl_and_other_files() {
+        let dir = std::env::temp_dir().join(format!(
+            "wf-tas-ocr-prune-test-{}",
+            SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_nanos()
+        ));
+        // Non-existent dir must be a silent no-op.
+        prune_old_ocr_triplets(&dir, 2);
+
+        std::fs::create_dir_all(&dir).expect("mkdir");
+        let touch = |name: &str, body: &str| {
+            std::fs::write(dir.join(name), body).expect("write test file");
+        };
+
+        // Call 1 (oldest numerically: ts=99 < ts=100, even though "99" > "100" lexicographically) — legacy single PNG
+        touch("ocr_99_0001.png", "legacy");
+        // Call 2: ts=100, seq=2 — full triplet
+        let (r2, p2, b2) = ocr_triplet_names(100, 2);
+        touch(&r2, "r2");
+        touch(&p2, "p2");
+        touch(&b2, "b2");
+        // Call 3: ts=100, seq=10 — partial triplet (e.g. errored call)
+        let (r3, _, _) = ocr_triplet_names(100, 10);
+        touch(&r3, "r3");
+        // Call 4 (newest): ts=1000, seq=1 — full triplet
+        let (r4, p4, b4) = ocr_triplet_names(1000, 1);
+        touch(&r4, "r4");
+        touch(&p4, "p4");
+        touch(&b4, "b4");
+
+        // Preserved non-OCR / metadata files and directory
+        touch("ocr.jsonl", "{\"seq\":1}\n{\"seq\":2}\n");
+        touch("notes.txt", "keep");
+        touch("screenshot.png", "keep");
+        touch("ocr_1_0001_extra.png", "keep");
+        touch("ocr_bad_0001_raw.png", "keep");
+        std::fs::create_dir_all(dir.join("ocr_1_0001_raw.png")).expect("mkdir decoy");
+
+        // Under limit: nothing removed.
+        prune_old_ocr_triplets(&dir, 4);
+        assert!(dir.join("ocr_99_0001.png").is_file());
+        assert!(dir.join(&r2).is_file());
+
+        // Cap to 2 newest calls: (99, 1) and (100, 2) deleted; (100, 10) and (1000, 1) kept.
+        prune_old_ocr_triplets(&dir, 2);
+
+        assert!(!dir.join("ocr_99_0001.png").exists());
+        assert!(!dir.join(&r2).exists());
+        assert!(!dir.join(&p2).exists());
+        assert!(!dir.join(&b2).exists());
+
+        assert!(dir.join(&r3).is_file());
+        assert!(dir.join(&r4).is_file());
+        assert!(dir.join(&p4).is_file());
+        assert!(dir.join(&b4).is_file());
+
+        assert_eq!(
+            std::fs::read_to_string(dir.join("ocr.jsonl")).expect("read jsonl"),
+            "{\"seq\":1}\n{\"seq\":2}\n"
+        );
+        assert!(dir.join("notes.txt").is_file());
+        assert!(dir.join("screenshot.png").is_file());
+        assert!(dir.join("ocr_1_0001_extra.png").is_file());
+        assert!(dir.join("ocr_bad_0001_raw.png").is_file());
+        assert!(dir.join("ocr_1_0001_raw.png").is_dir());
 
         let _ = std::fs::remove_dir_all(&dir);
     }
