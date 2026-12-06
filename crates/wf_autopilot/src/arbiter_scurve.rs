@@ -11,8 +11,12 @@ use crate::tas_combat::EYE_HEIGHT_M;
 pub const HARD_MAX_ACCEL_RAD_S2: f32 = 75.0;
 /// Default operating angular acceleration limit (`rad/s²`), leaving safety margin under `75.0`.
 pub const DEFAULT_MAX_ACCEL_RAD_S2: f32 = 72.0;
-/// Default pre-alignment cone (`10°` in radians, `<= 0.175 rad`) before firing directional impulses.
-pub const DEFAULT_PRE_ALIGN_CONE_RAD: f32 = 10.0 * std::f32::consts::PI / 180.0;
+/// Default pre-alignment cone (`9°` in radians, `<= 0.157 rad`) before firing directional impulses.
+pub const DEFAULT_PRE_ALIGN_CONE_RAD: f32 = 9.0 * std::f32::consts::PI / 180.0;
+/// Tightened pre-alignment cone (`6°` in radians, `<= 0.105 rad`) in narrow corridors (`< 1.1 m`).
+pub const NARROW_PRE_ALIGN_CONE_RAD: f32 = 6.0 * std::f32::consts::PI / 180.0;
+/// Corridor local clearance threshold (`m`) below which `PreAlignGate` uses [`NARROW_PRE_ALIGN_CONE_RAD`].
+pub const NARROW_CORRIDOR_CLEARANCE_M: f32 = 1.1;
 
 /// Kinematic configuration for [`SCurveCameraArbiter`].
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -504,7 +508,7 @@ pub struct PreAlignDecision {
 }
 
 /// Holds directional launch actions in `PreAligning` until live [`FastPose`] camera forward enters
-/// `pre_align_cone_rad` (`<= 0.175 rad` / `10°` by default).
+/// `pre_align_cone_rad` (`<= 0.157 rad` / `9°` by default).
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct PreAlignGate {
     pre_align_cone_rad: f32,
