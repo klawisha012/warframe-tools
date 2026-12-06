@@ -115,7 +115,7 @@ pub fn plan_indoor_navmesh_with_pricer<B: NavMeshQueryBackend>(
 
 /// Nudges interior walking corners away from walls up to [`SMOOTH_CLEARANCE_MIN_M`] (`0.70 m`)
 /// wherever local geometry allows, preserving narrow (`~1.0 m`) doorway passability.
-fn center_walking_corners(geom: &Geometry, pts: &mut Vec<[f32; 3]>, jumps: &mut Vec<bool>) {
+pub(crate) fn center_walking_corners(geom: &Geometry, pts: &mut Vec<[f32; 3]>, jumps: &mut Vec<bool>) {
     if pts.len() < 2 {
         return;
     }
@@ -146,21 +146,37 @@ fn center_walking_corners(geom: &Geometry, pts: &mut Vec<[f32; 3]>, jumps: &mut 
         return;
     }
     // If `pts[0]` starts in tight corner/wall contact (`< 0.50 m`), compute a wall-separated
-    // anchor (`~0.75 m` clearance) and insert it as `pts[1]` when clear so the corridor steps
-    // cleanly out of the corner pocket before turning into the center of a nearby doorway.
+    // anchor (`~0.75 m` clearance). Use it as `start_sweep_origin` when `pts[0]` itself is wedged
+    // inside the tight capsule so nearby doorway corners can center, then insert `sep` at `pts[1]`
+    // only after verifying `corridor_sweep(sep, next, TIGHT_CAPSULE_R).is_none()` so it never
+    // introduces wall clips.
     let start_eye = [pts[0][0], pts[0][1] + 0.90, pts[0][2]];
     let start_clr = geom.point_distance(start_eye, 1.0);
     let mut start_sweep_origin = pts[0];
+    let mut pending_sep: Option<[f32; 3]> = None;
     if start_clr < 0.50 && !jumps.first().copied().unwrap_or(false) {
         let g = geom.clearance_gradient_xz(start_eye, 1.5);
         let gl = g[0].hypot(g[1]);
         if gl > 1e-3 {
             let push = (SMOOTH_CLEARANCE_MIN_M - start_clr + 0.10).clamp(0.20, 0.55);
-            let sep = [pts[0][0] + (g[0] / gl) * push, pts[0][1], pts[0][2] + (g[1] / gl) * push];
-            if geom.point_distance([sep[0], sep[1] + 0.90, sep[2]], 1.5) > start_clr + 0.10 {
-                start_sweep_origin = sep;
-                pts.insert(1, sep);
-                jumps.insert(0, false);
+            let sep = [
+                pts[0][0] + (g[0] / gl) * push,
+                pts[0][1],
+                pts[0][2] + (g[1] / gl) * push,
+            ];
+            let sep_eye = [sep[0], sep[1] + 0.90, sep[2]];
+            if geom.point_distance(sep_eye, 1.5) > start_clr + 0.10
+                && geom.raycast(start_eye, sep_eye).is_none()
+            {
+                let start_to_sep_ok = geom
+                    .corridor_sweep(pts[0], sep, TIGHT_CAPSULE_R)
+                    .is_none_or(|t| t <= 1e-4 && start_clr < TIGHT_CAPSULE_R + 0.02);
+                if start_to_sep_ok {
+                    if start_clr < TIGHT_CAPSULE_R + 0.02 {
+                        start_sweep_origin = sep;
+                    }
+                    pending_sep = Some(sep);
+                }
             }
         }
     }
@@ -203,6 +219,13 @@ fn center_walking_corners(geom: &Geometry, pts: &mut Vec<[f32; 3]>, jumps: &mut 
                     break;
                 }
             }
+        }
+    }
+
+    if let Some(sep) = pending_sep {
+        if geom.corridor_sweep(sep, pts[1], TIGHT_CAPSULE_R).is_none() {
+            pts.insert(1, sep);
+            jumps.insert(0, false);
         }
     }
 }
