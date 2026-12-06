@@ -3,3 +3,4 @@
 pub mod capture;
 pub mod launcher_worker;
 pub mod modal_worker;
+pub mod ocr_worker;
