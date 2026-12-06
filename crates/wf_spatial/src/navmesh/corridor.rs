@@ -33,7 +33,14 @@ pub struct IndoorCorridorQuery<'a> {
 /// Plans an indoor 3D corridor, preferring `Indoor NavMesh` when baked and seamlessly falling back
 /// to `Local 3D PhysX Router` (with sheer-shaft, pit-relaxed, and dynamic-relaxed retries).
 pub fn plan_indoor_corridor(q: &IndoorCorridorQuery<'_>) -> Option<Local3DPath> {
-    let mut local_cfg = Local3DConfig::default();
+    plan_indoor_corridor_with_cfg(q, Local3DConfig::default())
+}
+
+/// Variant of [`plan_indoor_corridor`] accepting a caller-supplied [`Local3DConfig`] baseline.
+pub fn plan_indoor_corridor_with_cfg(
+    q: &IndoorCorridorQuery<'_>,
+    mut local_cfg: Local3DConfig,
+) -> Option<Local3DPath> {
     if !q.allow_flight_los {
         local_cfg.max_parkour_up_m = local_cfg.max_parkour_up_m.min(GROUND_PARKOUR_MAX_UP_M);
     }

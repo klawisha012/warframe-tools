@@ -13,7 +13,7 @@ pub mod router;
 pub mod triangulate;
 pub mod types;
 
-pub use corridor::{plan_indoor_corridor, IndoorCorridorQuery};
+pub use corridor::{plan_indoor_corridor, plan_indoor_corridor_with_cfg, IndoorCorridorQuery};
 pub use ffi::{bake_tile, DetourNavMesh, RawTileData};
 pub use offmesh_links::{generate_parkour_links, price_parkour_link};
 pub use router::{

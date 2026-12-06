@@ -113,7 +113,7 @@ _Avoid_: MovementProfile, MoveMode, LocomotionFamily как разрозненн
 ## 4. Движение, физика и управление
 
 **Movement Core**:
-Единый чистый 3D-контур планирования движения, объединяющий **Navigation Corridor**, **Maneuver Planner**, **Locomotion Coordinator** и **EscapeSolver**.
+Единый чистый 3D-контур планирования движения (`movement_core.rs`), объединяющий **Navigation Corridor**, **Maneuver Planner**, **Locomotion Coordinator**, **Guard Orchestrator**, **Locomotion Policy** и **EscapeSolver**.
 
 **PhysicsModel**:
 Детерминированный симулятор кинематики персонажа и транспорта с прямыми 3D-проверками к **Static World Collision** для предиктивных прогонов.
@@ -123,7 +123,7 @@ _Avoid_: MovementProfile, MoveMode, LocomotionFamily как разрозненн
 _Avoid_: jump cache, LUT map
 
 **Maneuver Planner**:
-Короткогоризонтный предиктивный планировщик, оценивающий кандидатов активного **Locomotion Worker** через **PhysicsModel**, **Kinodynamic Reachability Table** и **Ballistic Arc Check**.
+Короткогоризонтный предиктивный планировщик, оценивающий кандидатов активного **Locomotion Worker** через **PhysicsModel**, **Kinodynamic Reachability Table**, **Ballistic Arc Check** и единый `CorridorSafetyEnvelope` (`planners/safety.rs`).
 
 **Adaptive Tapered Beam**:
 Стратегия поиска в **Maneuver Planner**, расширяющая горизонт планирования на сложных участках (подъёмы, перепрыгивание перил, пропасти, активация способностей) с прогрессивным сужением ширины луча на глубоких слоях и жёстким лимитом времени вычисления.

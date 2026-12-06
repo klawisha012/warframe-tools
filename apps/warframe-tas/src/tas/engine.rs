@@ -10,12 +10,12 @@ use std::time::{Duration, Instant};
 
 use wf_spatial::d3;
 use wf_spatial::telemetry::ArcProbe;
-use wf_autopilot::abilities::{AbilityBuildParams, DesyncCorrection, DesyncObserver};
+use wf_autopilot::abilities::{DesyncCorrection, DesyncObserver};
 use wf_autopilot::{
     AgentState, ArbiterTelemetry, ArbiterTickInput, CameraOwner, CombatAction, CombatCandidate,
-    CombatDirective, CombatEvalInput, FireMode, FlickState, InteractGate, LoadoutPolicy, MoveMode,
+    CombatDirective, CombatEvalInput, FlickState, InteractGate, MoveMode, MovementCore,
     MovementProfile, TargetKind, TasAction, TasCombat, TasInputArbiter, TasMpcPlan,
-    TasPhysics, TasPlanner, TasWorldRef, WeaponSlot, WeaponSpec, WeaponState,
+    TasPhysics, TasPlanner, TasWorldRef, WeaponSlot, WeaponState,
 };
 
 use crate::dev_proto::{TraceSample, WalkCounters};
@@ -77,26 +77,7 @@ pub fn parse_profile(s: &str) -> Option<MovementProfile> {
 
 // ── Shared config & telemetry ────────────────────────────────────────────────────────────────────
 
-#[derive(Clone, Debug)]
-pub struct TasConfig {
-    pub on: bool,
-    pub hotkey: u32,
-    pub profile: MovementProfile,
-    pub abilities: AbilityBuildParams,
-    pub mpc_cfg: wf_autopilot::TasMpcConfig,
-    pub locomotion: wf_proto::LocomotionPolicy,
-    pub combat_on: bool,
-    pub auto_aim: bool,
-    pub autofire: bool,
-    pub loadout: LoadoutPolicy,
-    pub record_replay: bool,
-    pub director_enabled: bool,
-    pub director_cfg: DirectorConfig,
-    pub auto_capabilities: bool,
-    pub nav_mode: wf_autopilot::NavigationMode,
-    /// A/B toggle (ADR-0024): enable background `Indoor NavMesh` (Recast/Detour) routing for `Indoor`.
-    pub use_indoor_navmesh: bool,
-}
+pub type TasConfig = crate::tas::config::UnifiedTasConfig;
 
 pub const fn default_live_mpc_cfg() -> wf_autopilot::TasMpcConfig {
     let mut cfg = wf_autopilot::TasMpcConfig::default_const();
@@ -161,166 +142,6 @@ pub fn parse_vk_code(name: &str) -> Option<u32> {
     }
 }
 
-impl TasConfig {
-    /// Applies flat `key = value` TOML overrides (comments `# ...` ignored, unknown keys skipped).
-    pub fn apply_toml_subset(&mut self, src: &str) {
-        let parse_bool = |v: &str| match v.to_ascii_lowercase().as_str() {
-            "true" | "1" | "yes" => Some(true),
-            "false" | "0" | "no" => Some(false),
-            _ => None,
-        };
-        for raw in src.lines() {
-            let line = raw.split('#').next().unwrap_or("").trim();
-            let Some((k, v)) = line.split_once('=') else { continue };
-            let val = v.trim().trim_matches('"').trim_matches('\'');
-            if val.is_empty() {
-                continue;
-            }
-            match k.trim() {
-                "toggle_autopilot" | "hotkey" => {
-                    if let Some(vk) = parse_vk_code(val) {
-                        self.hotkey = vk;
-                    }
-                }
-                "profile" => {
-                    if let Some(p) = parse_profile(val) {
-                        self.profile = p;
-                    }
-                }
-                "use_indoor_navmesh" => {
-                    if let Some(b) = parse_bool(val) {
-                        self.use_indoor_navmesh = b;
-                    }
-                }
-                "hack_mode" => {
-                    if let Some(hm) = parse_hack_mode(val) {
-                        self.director_cfg.hack_mode = hm;
-                    }
-                }
-                "target_rotations" => {
-                    if let Ok(n) = val.parse::<u32>() {
-                        self.director_cfg.target_rotations = n.clamp(1, 20);
-                    }
-                }
-                "bounty_tier" => {
-                    if let Ok(n) = val.parse::<u8>() {
-                        self.director_cfg.bounty_tier = n.clamp(1, 5);
-                    }
-                }
-                "auto_accept_hub_bounty" => {
-                    if let Some(b) = parse_bool(val) {
-                        self.director_cfg.auto_accept_hub_bounty = b;
-                    }
-                }
-                "bounty_repeat" | "repeat_bounties" => {
-                    if let Some(b) = parse_bool(val) {
-                        self.director_cfg.bounty_repeat = b;
-                    }
-                }
-                "combat_on" => {
-                    if let Some(b) = parse_bool(val) {
-                        self.combat_on = b;
-                    }
-                }
-                "auto_aim" => {
-                    if let Some(b) = parse_bool(val) {
-                        self.auto_aim = b;
-                    }
-                }
-                "autofire" => {
-                    if let Some(b) = parse_bool(val) {
-                        self.autofire = b;
-                    }
-                }
-                "record_replay" => {
-                    if let Some(b) = parse_bool(val) {
-                        self.record_replay = b;
-                    }
-                }
-                "director_enabled" => {
-                    if let Some(b) = parse_bool(val) {
-                        self.director_enabled = b;
-                    }
-                }
-                "auto_capabilities" => {
-                    if let Some(b) = parse_bool(val) {
-                        self.auto_capabilities = b;
-                    }
-                }
-                "nav_mode" => {
-                    if let Some(nm) = parse_nav_mode(val) {
-                        self.nav_mode = nm;
-                    }
-                }
-                "allow_operator" => {
-                    if let Some(b) = parse_bool(val) {
-                        self.locomotion.allow_operator = b;
-                        self.mpc_cfg.allow_operator = b;
-                    }
-                }
-                "allow_archwing" => {
-                    if let Some(b) = parse_bool(val) {
-                        self.locomotion.allow_archwing = b;
-                    }
-                }
-                "allow_kdrive" => {
-                    if let Some(b) = parse_bool(val) {
-                        self.locomotion.allow_kdrive = b;
-                    }
-                }
-                "frame_source" => {
-                    if let Some(mode) = wf_proto::LocomotionPolicy::parse_frame_source(val) {
-                        self.locomotion.frame_source = mode;
-                    }
-                }
-                "allow_titania" => {
-                    if let Some(b) = parse_bool(val) {
-                        self.locomotion.frames.titania = b;
-                        self.mpc_cfg.allow_titania = b;
-                    }
-                }
-                "allow_wukong" => {
-                    if let Some(b) = parse_bool(val) {
-                        self.locomotion.frames.wukong = b;
-                        self.mpc_cfg.allow_wukong = b;
-                    }
-                }
-                "allow_nova" => {
-                    if let Some(b) = parse_bool(val) {
-                        self.locomotion.frames.nova = b;
-                        self.mpc_cfg.allow_nova = b;
-                    }
-                }
-                "allow_volt" => {
-                    if let Some(b) = parse_bool(val) {
-                        self.locomotion.frames.volt = b;
-                        self.mpc_cfg.allow_volt = b;
-                    }
-                }
-                "allow_gauss" => {
-                    if let Some(b) = parse_bool(val) {
-                        self.locomotion.frames.gauss = b;
-                        self.mpc_cfg.allow_gauss = b;
-                    }
-                }
-                "allow_zephyr" => {
-                    if let Some(b) = parse_bool(val) {
-                        self.locomotion.frames.zephyr = b;
-                        self.mpc_cfg.allow_zephyr = b;
-                    }
-                }
-                "allow_saryn" => {
-                    if let Some(b) = parse_bool(val) {
-                        self.locomotion.frames.saryn = b;
-                    }
-                }
-                _ => {}
-            }
-        }
-    }
-}
-
-static TOML_TMP_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 static TAS_TOML_OVERRIDE: Mutex<Option<std::path::PathBuf>> = Mutex::new(None);
 
 #[cfg(test)]
@@ -353,69 +174,10 @@ pub fn save_locomotion_to_toml(
     path: &std::path::Path,
     policy: &wf_proto::LocomotionPolicy,
 ) -> Result<(), String> {
-    let entries: [(&str, String); 11] = [
-        ("allow_operator", policy.allow_operator.to_string()),
-        ("allow_archwing", policy.allow_archwing.to_string()),
-        ("allow_kdrive", policy.allow_kdrive.to_string()),
-        (
-            "frame_source",
-            format!(
-                "\"{}\"",
-                wf_proto::LocomotionPolicy::format_frame_source(policy.frame_source)
-            ),
-        ),
-        ("allow_titania", policy.frames.titania.to_string()),
-        ("allow_wukong", policy.frames.wukong.to_string()),
-        ("allow_nova", policy.frames.nova.to_string()),
-        ("allow_volt", policy.frames.volt.to_string()),
-        ("allow_gauss", policy.frames.gauss.to_string()),
-        ("allow_zephyr", policy.frames.zephyr.to_string()),
-        ("allow_saryn", policy.frames.saryn.to_string()),
-    ];
-
-    let existing = std::fs::read_to_string(path).unwrap_or_default();
-    let mut written = [false; 11];
-    let mut out_lines: Vec<String> = Vec::new();
-    for raw in existing.lines() {
-        let code = raw.split('#').next().unwrap_or("").trim();
-        if let Some((k, _)) = code.split_once('=') {
-            let key = k.trim();
-            if let Some(idx) = entries.iter().position(|(ek, _)| *ek == key) {
-                if !written[idx] {
-                    out_lines.push(format!("{} = {}", entries[idx].0, entries[idx].1));
-                    written[idx] = true;
-                }
-                continue;
-            }
-        }
-        out_lines.push(raw.to_owned());
-    }
-    for (idx, (k, v)) in entries.iter().enumerate() {
-        if !written[idx] {
-            out_lines.push(format!("{k} = {v}"));
-        }
-    }
-    let mut content = out_lines.join("\n");
-    content.push('\n');
-
-    if let Some(parent) = path.parent() {
-        if !parent.as_os_str().is_empty() {
-            std::fs::create_dir_all(parent)
-                .map_err(|e| format!("create_dir_all {}: {e}", parent.display()))?;
-        }
-    }
-    let seq = TOML_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
-    let file_name = path
-        .file_name()
-        .and_then(|s| s.to_str())
-        .unwrap_or("tas.toml");
-    let tmp_path = path.with_file_name(format!("{file_name}.tmp.{}.{seq}", std::process::id()));
-    std::fs::write(&tmp_path, content)
-        .map_err(|e| format!("write {}: {e}", tmp_path.display()))?;
-    std::fs::rename(&tmp_path, path).map_err(|e| {
-        let _ = std::fs::remove_file(&tmp_path);
-        format!("rename {} -> {}: {e}", tmp_path.display(), path.display())
-    })
+    let mut cfg = TasConfig::default_const();
+    cfg.locomotion = *policy;
+    cfg.save_locomotion_atomic(path)
+        .map_err(|e| format!("save {}: {e}", path.display()))
 }
 
 pub fn save_default_tas_toml(policy: &wf_proto::LocomotionPolicy) -> Result<(), String> {
@@ -426,83 +188,19 @@ pub fn save_default_tas_toml(policy: &wf_proto::LocomotionPolicy) -> Result<(), 
 pub fn load_config_toml(extra_path: Option<&str>) {
     let mut cfg = CONFIG.lock().unwrap();
     if let Ok(src) = std::fs::read_to_string("config/keybinds.toml") {
-        cfg.apply_toml_subset(&src);
+        cfg.apply_toml_str(&src);
     }
     if let Ok(src) = std::fs::read_to_string(tas_toml_path()) {
-        cfg.apply_toml_subset(&src);
+        cfg.apply_toml_str(&src);
     }
     if let Some(path) = extra_path {
         if let Ok(src) = std::fs::read_to_string(path) {
-            cfg.apply_toml_subset(&src);
+            cfg.apply_toml_str(&src);
         }
     }
 }
 
-impl Default for TasConfig {
-    fn default() -> Self {
-        Self {
-            on: false,
-            hotkey: 0x75, // F6
-            profile: MovementProfile::UniversalParkour,
-            abilities: AbilityBuildParams::default_const(),
-            mpc_cfg: default_live_mpc_cfg(),
-            locomotion: wf_proto::LocomotionPolicy::default_const(),
-            combat_on: true,
-            auto_aim: true,
-            autofire: true,
-            loadout: LoadoutPolicy {
-                allow_primary: true,
-                allow_secondary: true,
-                allow_melee: false,
-                primary: WeaponSpec {
-                    fire_mode: FireMode::Semi,
-                    proj_speed_m_s: 110.0,
-                    range_m: 45.0,
-                },
-                secondary: WeaponSpec {
-                    fire_mode: FireMode::Auto,
-                    proj_speed_m_s: 0.0,
-                    range_m: 35.0,
-                },
-                melee_range_m: 2.6,
-                grate_range_m: 15.0,
-            },
-            record_replay: true,
-            director_enabled: true,
-            director_cfg: default_director_cfg(),
-            auto_capabilities: true,
-            nav_mode: wf_autopilot::NavigationMode::HudWaypointLocal3D,
-            use_indoor_navmesh: true,
-        }
-    }
-}
-
-pub static CONFIG: Mutex<TasConfig> = Mutex::new(TasConfig {
-    on: false,
-    hotkey: 0x75,
-    profile: MovementProfile::UniversalParkour,
-    abilities: AbilityBuildParams::default_const(),
-    mpc_cfg: default_live_mpc_cfg(),
-    locomotion: wf_proto::LocomotionPolicy::default_const(),
-    combat_on: true,
-    auto_aim: true,
-    autofire: true,
-    loadout: LoadoutPolicy {
-        allow_primary: true,
-        allow_secondary: true,
-        allow_melee: false,
-        primary: WeaponSpec { fire_mode: FireMode::Semi, proj_speed_m_s: 110.0, range_m: 45.0 },
-        secondary: WeaponSpec { fire_mode: FireMode::Auto, proj_speed_m_s: 0.0, range_m: 35.0 },
-        melee_range_m: 2.6,
-        grate_range_m: 15.0,
-    },
-    record_replay: true,
-    director_enabled: true,
-    director_cfg: default_director_cfg(),
-    auto_capabilities: true,
-    nav_mode: wf_autopilot::NavigationMode::HudWaypointLocal3D,
-    use_indoor_navmesh: true,
-});
+pub static CONFIG: Mutex<TasConfig> = Mutex::new(TasConfig::default_const());
 
 #[derive(Clone, Debug, Default)]
 pub struct TasTelemetry {
@@ -689,7 +387,6 @@ static ARBITER_TEL: RwLock<ArbiterTelemetry> = RwLock::new(ArbiterTelemetry {
 
 static RELEASE_REQUESTED: AtomicBool = AtomicBool::new(false);
 static HOLDING_ASCEND: AtomicBool = AtomicBool::new(false);
-static PENDING_TRANSFERENCE: AtomicBool = AtomicBool::new(false);
 static SHUTDOWN: AtomicBool = AtomicBool::new(false);
 
 pub fn is_active() -> bool {
@@ -1280,65 +977,6 @@ fn build_scene_dump(
     })
 }
 
-const POST_ESCAPE_SUPPRESS_WINDOW: Duration = Duration::from_millis(600);
-
-#[inline]
-fn allow_transference_queue(
-    allow_operator: bool,
-    in_operator: bool,
-    require_in_operator: bool,
-) -> bool {
-    allow_operator && (!require_in_operator || in_operator)
-}
-
-#[inline]
-fn should_suppress_ballistic_impulse(
-    close_capture_combat: bool,
-    last_close_combat_at: Option<Instant>,
-    last_escape_at: Option<Instant>,
-    now: Instant,
-) -> bool {
-    let post_combat_settle = last_close_combat_at
-        .is_some_and(|t| now.saturating_duration_since(t) < Duration::from_millis(350));
-    let post_escape_settle = last_escape_at
-        .is_some_and(|t| now.saturating_duration_since(t) < POST_ESCAPE_SUPPRESS_WINDOW);
-    close_capture_combat || post_combat_settle || post_escape_settle
-}
-
-fn apply_guard_action_policy(
-    action: TasAction,
-    move_dir: [f32; 3],
-    guard_release_all: bool,
-    guard_sprint_only: bool,
-    _in_operator: bool,
-    allow_operator: bool,
-) -> Option<TasAction> {
-    if guard_release_all
-        || (matches!(action, TasAction::TransferenceToggle) && !allow_operator)
-    {
-        return None;
-    }
-    if guard_sprint_only
-        && matches!(
-            action,
-            TasAction::BulletJump { .. }
-                | TasAction::GroundRoll { .. }
-                | TasAction::AirRoll { .. }
-                | TasAction::GlideRoll { .. }
-                | TasAction::Slide { .. }
-        )
-    {
-        let len = move_dir[0].hypot(move_dir[2]);
-        let dir = if len > 1e-4 {
-            [move_dir[0] / len, move_dir[2] / len]
-        } else {
-            [0.0, 1.0]
-        };
-        return Some(TasAction::Sprint { dir });
-    }
-    Some(action)
-}
-
 fn update_action_counters(c: &mut WalkCounters, prev: Option<u8>, act: TasAction) {
     let k = act.kind_id();
     if prev == Some(k) {
@@ -1402,7 +1040,6 @@ fn start_arbiter_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
             std::thread::sleep(Duration::from_millis(4));
 
             if RELEASE_REQUESTED.swap(false, Ordering::AcqRel) {
-                PENDING_TRANSFERENCE.store(false, Ordering::Release);
                 arbiter.sequencer.clear();
                 arbiter.flick_state = FlickState::Idle;
                 arbiter.reset_camera_state();
@@ -1466,14 +1103,6 @@ fn start_arbiter_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
 
             let allow_operator = dir.allow_operator;
             arbiter.set_allow_operator(allow_operator);
-            let action_for_tick = if dir.interact_gate == InteractGate::None
-                && PENDING_TRANSFERENCE.swap(false, Ordering::AcqRel)
-                && allow_operator
-            {
-                Some(TasAction::TransferenceToggle)
-            } else {
-                dir.action
-            };
             let tick_in = ArbiterTickInput {
                 now_ms: t0.elapsed().as_millis() as u64,
                 matrix_seq,
@@ -1482,7 +1111,7 @@ fn start_arbiter_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
                 grounded,
                 in_operator: snap.in_operator && allow_operator,
                 hp,
-                action: action_for_tick,
+                action: dir.action,
                 move_dir: dir.move_dir,
                 next_impulse_in_ms: dir.next_impulse_in_ms,
                 combat: dir.combat,
@@ -1608,8 +1237,8 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
         let mut modal_worker = ModalVisionWorker::start_live(DEFAULT_POLL_HZ);
         let mut navmesh_worker: Option<crate::runtime::NavMeshWorker<crate::runtime::IndoorNavMeshDriver>> = None;
         let mut last_navmesh_geom_ptr: usize = 0;
-        let mut last_close_combat_at: Option<Instant> = None;
-        let mut last_escape_at: Option<Instant> = None;
+        let mut last_close_combat_ms: Option<u64> = None;
+        let mut last_escape_ms: Option<u64> = None;
         let mut modal_incident_logged = false;
         let keybinds = std::fs::read_to_string("config/keybinds.toml")
             .map(|s| wf_proto::KeybindsConfig::parse_toml_subset(&s))
@@ -2300,7 +1929,6 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
             // latched `[5]` pulse and drop the retry timeout down to a 250 ms settle guard so we
             // NEVER bounce back AND never stay trapped in slow Operator walk for 0.65 s after 1 sling.
             if snap.in_operator != prev_in_operator {
-                PENDING_TRANSFERENCE.store(false, Ordering::Release);
                 // Release action_lock immediately once Warframe confirms the avatar swap so
                 // Warframe can launch BulletJump on frame 1 out of Operator (no 250 ms slow walk).
                 persisted_agent.action_lock_s = 0.0;
@@ -2369,16 +1997,17 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
             let combat_stop = dir_combat_stop;
             planner.mpc_cfg.combat_stop = combat_stop;
             let close_capture_combat = combat_stop.is_some_and(|c| d3(player, c) <= 12.0);
-            let now_suppress = Instant::now();
+            let now_ms = planner_t0.elapsed().as_millis() as u64;
             if close_capture_combat {
-                last_close_combat_at = Some(now_suppress);
+                last_close_combat_ms = Some(now_ms);
             }
-            planner.mpc_cfg.suppress_ballistic_impulse = should_suppress_ballistic_impulse(
-                close_capture_combat,
-                last_close_combat_at,
-                last_escape_at,
-                now_suppress,
-            );
+            planner.mpc_cfg.suppress_ballistic_impulse =
+                MovementCore::should_suppress_ballistic_impulse(
+                    close_capture_combat,
+                    last_close_combat_ms,
+                    last_escape_ms,
+                    now_ms,
+                );
             let same_floor_goal = (goal_pos[1] - player[1]).abs() <= 3.5;
             let near_combat_live = wf_autopilot::mpc::is_near_combat(player, combat_stop, coll.as_deref());
             // Warframe drops `[5]` Transference exit when pressed mid-VoidSling Ctrl-lead/charge/dash;
@@ -2512,6 +2141,7 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
 
             // Auto-adapt locomotion profile, abilities, and Open-World vehicles via `CapabilityModel` (#65, #92).
             let mut vehicle_scan_tap: Option<u16> = None;
+            let mut force_transference = false;
             let mut non_blocking_buff_cast = false;
             let effective_frame = cfg.locomotion.effective_frame(cap_snap.frame);
             let mut active_family_name = "UniversalParkour".to_owned();
@@ -2595,19 +2225,19 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
                     // Only force-exit Operator via CapabilityModel when Operator is allowed and
                     // carrying an item or approaching an interact/cave; when `allow_operator == false`,
                     // never queue `[5]` (a false `in_operator` heuristic tick would ENTER Operator).
-                    let force_exit_op = allow_transference_queue(
+                    let force_exit_op = MovementCore::allow_transference_toggle(
                         cfg.locomotion.allow_operator,
                         snap.in_operator,
                         true,
                     ) && (cap_snap.carrying_item || approaching_cave_or_interact);
                     if force_exit_op && persisted_agent.transference_cd_s <= 0.0 {
-                        PENDING_TRANSFERENCE.store(true, Ordering::Release);
+                        force_transference = true;
                         persisted_agent.transference_cd_s = 0.62;
                         persisted_agent.action_lock_s = 0.25;
                     }
                 } else if let Some(ref hk) = cap_plan.hotkey {
-                    let block_frame_buff = cap_plan.non_blocking_cast
-                        && (snap.in_operator || PENDING_TRANSFERENCE.load(Ordering::Relaxed));
+                    let block_frame_buff =
+                        cap_plan.non_blocking_cast && (snap.in_operator || force_transference);
                     if cfg.on
                         && !block_frame_buff
                         && (one_shot_cd_s <= 0.0 || last_one_shot_key.as_deref() != Some(hk.as_str()))
@@ -2734,12 +2364,11 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
                     last_upward_cmd_at = Instant::now();
                 }
                 TasAction::TransferenceToggle => {
-                    if allow_transference_queue(
+                    if MovementCore::allow_transference_toggle(
                         cfg.locomotion.allow_operator,
                         snap.in_operator,
                         false,
                     ) {
-                        PENDING_TRANSFERENCE.store(true, Ordering::Release);
                         // EE.log verified: Operator->Warframe swap + AvatarTracker confirmation takes
                         // ~500-700 ms; use 0.85 s retry guard so a slow exit NEVER double-toggles [5]
                         // back into Operator (swap confirmation immediately unlocks Warframe at L2253).
@@ -3034,12 +2663,12 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
                     }
                     GuardOverrideAction::ExitFlightOrOperator => {
                         guard_clear_hold = true;
-                        if allow_transference_queue(
+                        if MovementCore::allow_transference_toggle(
                             cfg.locomotion.allow_operator,
                             snap.in_operator,
                             true,
                         ) {
-                            PENDING_TRANSFERENCE.store(true, Ordering::Release);
+                            force_transference = true;
                         } else if !snap.in_operator {
                             effective_interact_gate = InteractGate::ExitFlightForInteract;
                         }
@@ -3108,12 +2737,16 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
                 .map(|mut l| l.current_owner())
                 .unwrap_or(InputLeaseOwner::None);
 
-            let directive_action = apply_guard_action_policy(
-                plan.action,
+            let raw_action = if force_transference && effective_interact_gate == InteractGate::None {
+                TasAction::TransferenceToggle
+            } else {
+                plan.action
+            };
+            let directive_action = MovementCore::enforce_action_policy(
+                raw_action,
                 move_dir,
                 guard_release_all,
                 guard_sprint_only,
-                snap.in_operator,
                 cfg.locomotion.allow_operator,
             );
             if !guard_release_all {
@@ -3139,18 +2772,12 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
                 prev_directive_kind = None;
             }
 
-            let one_shot_scan = if guard_release_all || guard_suppress_abilities {
-                None
-            } else {
-                // `TasMpc` + `PENDING_TRANSFERENCE` exclusively owns `[5]` Transference; filter
-                // `SCAN_5` out of `coord_out.transition_key_down` so `LocomotionCoordinator` and
-                // MPC never double-press `[5]` and ping-pong out of Operator mid-chain.
-                vehicle_scan_tap.or(
-                    coord_out
-                        .transition_key_down
-                        .filter(|&sc| sc != wf_autopilot::tas_arbiter::SCAN_5),
-                )
-            };
+            let one_shot_scan = MovementCore::filter_one_shot_scan(
+                guard_release_all,
+                guard_suppress_abilities,
+                vehicle_scan_tap,
+                coord_out.transition_key_down,
+            );
             let tap_id = if one_shot_scan.is_some() {
                 let id = next_tap_id;
                 next_tap_id = next_tap_id.wrapping_add(1);
@@ -3259,7 +2886,7 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
                         || c.name.contains('@'))
             });
             if horiz_escape_active {
-                last_escape_at = Some(Instant::now());
+                last_escape_ms = Some(planner_t0.elapsed().as_millis() as u64);
             }
             // Update telemetry & counters.
             let keys_wasd = {
@@ -3818,19 +3445,20 @@ mod tests {
     #[test]
     fn guard_deny_or_sprint_only_downgrades_ballistic_impulse_to_sprint() {
         let bj = TasAction::BulletJump { yaw: 0.0, pitch: 0.72 };
-        let downgraded = apply_guard_action_policy(bj, [0.6, 0.0, 0.8], false, true, false, false);
+        let downgraded =
+            MovementCore::enforce_action_policy(bj, [0.6, 0.0, 0.8], false, true, false);
         assert!(
             matches!(downgraded, Some(TasAction::Sprint { dir }) if (dir[0] - 0.6).abs() < 1e-3 && (dir[1] - 0.8).abs() < 1e-3),
             "GuardVerdict::Deny / sprint_only must downgrade BulletJump to Sprint, got {downgraded:?}"
         );
         // Normal Allow keeps BulletJump untouched.
         assert_eq!(
-            apply_guard_action_policy(bj, [0.6, 0.0, 0.8], false, false, false, false),
+            MovementCore::enforce_action_policy(bj, [0.6, 0.0, 0.8], false, false, false),
             Some(bj)
         );
         // ReleaseAll always returns None.
         assert_eq!(
-            apply_guard_action_policy(bj, [0.6, 0.0, 0.8], true, true, false, false),
+            MovementCore::enforce_action_policy(bj, [0.6, 0.0, 0.8], true, true, false),
             None
         );
     }
@@ -3991,76 +3619,55 @@ mod tests {
     #[test]
     fn disallow_operator_blocks_transference_toggle_even_when_in_operator() {
         assert_eq!(
-            apply_guard_action_policy(
+            MovementCore::enforce_action_policy(
                 TasAction::TransferenceToggle,
                 [0.0, 0.0, 1.0],
                 false,
                 false,
-                true,
                 false,
             ),
             None,
             "allow_operator=false must block TransferenceToggle even when snap.in_operator=true"
         );
         assert_eq!(
-            apply_guard_action_policy(
+            MovementCore::enforce_action_policy(
                 TasAction::TransferenceToggle,
                 [0.0, 0.0, 1.0],
                 false,
                 false,
-                false,
-                false,
-            ),
-            None
-        );
-        assert_eq!(
-            apply_guard_action_policy(
-                TasAction::TransferenceToggle,
-                [0.0, 0.0, 1.0],
-                false,
-                false,
-                true,
                 true,
             ),
             Some(TasAction::TransferenceToggle)
         );
         assert!(
-            !allow_transference_queue(false, true, true),
+            !MovementCore::allow_transference_toggle(false, true, true),
             "force_exit_op must never queue TransferenceToggle when allow_operator=false"
         );
         assert!(
-            !allow_transference_queue(false, true, false),
-            "PENDING_TRANSFERENCE must never queue TransferenceToggle when allow_operator=false"
+            !MovementCore::allow_transference_toggle(false, true, false),
+            "must never queue TransferenceToggle when allow_operator=false"
         );
-        assert!(allow_transference_queue(true, true, true));
-        assert!(allow_transference_queue(true, false, false));
-        assert!(!allow_transference_queue(true, false, true));
+        assert!(MovementCore::allow_transference_toggle(true, true, true));
+        assert!(MovementCore::allow_transference_toggle(true, false, false));
+        assert!(!MovementCore::allow_transference_toggle(true, false, true));
     }
 
     #[test]
     fn post_escape_window_suppresses_ballistic_impulse_for_600ms() {
-        let t0 = Instant::now();
-        assert!(!should_suppress_ballistic_impulse(false, None, None, t0));
+        let t0: u64 = 10_000;
+        assert!(!MovementCore::should_suppress_ballistic_impulse(
+            false, None, None, t0
+        ));
         assert!(
-            should_suppress_ballistic_impulse(false, None, Some(t0), t0),
+            MovementCore::should_suppress_ballistic_impulse(false, None, Some(t0), t0),
             "immediately after EscapeSolver finishes, suppress_ballistic_impulse must be true"
         );
         assert!(
-            should_suppress_ballistic_impulse(
-                false,
-                None,
-                Some(t0),
-                t0 + Duration::from_millis(599),
-            ),
+            MovementCore::should_suppress_ballistic_impulse(false, None, Some(t0), t0 + 599),
             "within 0.60 s post-escape window, suppress_ballistic_impulse must remain true"
         );
         assert!(
-            !should_suppress_ballistic_impulse(
-                false,
-                None,
-                Some(t0),
-                t0 + Duration::from_millis(600),
-            ),
+            !MovementCore::should_suppress_ballistic_impulse(false, None, Some(t0), t0 + 600),
             "at 0.60 s after EscapeSolver finishes, post-escape suppression must expire"
         );
     }

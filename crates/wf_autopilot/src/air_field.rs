@@ -5,8 +5,10 @@ use std::time::Instant;
 
 use serde::{Deserialize, Serialize};
 use wf_spatial::d3;
-use wf_spatial::local_3d::{plan_local_3d, Local3DConfig, Local3DPath};
+use wf_spatial::local_3d::Local3DPath;
+use wf_spatial::navmesh::{plan_indoor_corridor, IndoorCorridorQuery};
 use wf_spatial::physx::{Capsule, DynamicObstacle, DynamicObstacleKind, Geometry};
+use wf_spatial::reachability::ReachabilityTable;
 
 use crate::state::MovementProfile;
 
@@ -115,7 +117,7 @@ impl NavigationCorridor {
         }
     }
 
-    /// Builds an `AirField` directly via `plan_local_3d` over 3D `Static World Collision` (`geom`),
+    /// Builds an `AirField` via [`plan_indoor_corridor`] over 3D `Static World Collision` (`geom`),
     /// `DynamicObstacle`s, and in-session `RespawnPit` AABBs.
     pub fn build(
         start: [f32; 3],
@@ -128,27 +130,26 @@ impl NavigationCorridor {
         let t0 = Instant::now();
         if let Some(g) = geom {
             let pit_aabbs: Vec<([f32; 3], [f32; 3])> = pits.iter().map(|p| (p.lo, p.hi)).collect();
-            let cfg = Local3DConfig::default();
-            if let Some(path) = plan_local_3d(g, start, goal, dynamics, &pit_aabbs, &cfg) {
+            let allow_flight_los = matches!(
+                profile,
+                MovementProfile::Flight3D
+                    | MovementProfile::TitaniaFlight
+                    | MovementProfile::WukongCloud
+                    | MovementProfile::NovaPortal
+            );
+            if let Some(path) = plan_indoor_corridor(&IndoorCorridorQuery {
+                geom: g,
+                navmesh: None,
+                start,
+                goal,
+                dynamics,
+                pits: &pit_aabbs,
+                reach: ReachabilityTable::default_calibrated(),
+                allow_flight_los,
+                sheer_climb_max_dy: 14.0,
+            }) {
                 if path.pts.len() >= 2 {
                     return Self::from_local_3d(&path, goal, profile);
-                }
-            }
-            // If `start` is wedged in a wall corner (< 0.45 m clearance), step out along the
-            // PhysX away-from-wall gradient first so MPC immediately escapes the corner.
-            let eye = [start[0], start[1] + 0.9, start[2]];
-            if g.point_distance(eye, 1.5) < 0.45 {
-                let grad = g.clearance_gradient_xz(eye, 2.0);
-                let gl = grad[0].hypot(grad[1]);
-                if gl > 0.1 {
-                    let nudged = [start[0] + (grad[0] / gl) * 0.75, start[1], start[2] + (grad[1] / gl) * 0.75];
-                    let mut pts = vec![start, nudged];
-                    if let Some(path) = plan_local_3d(g, nudged, goal, dynamics, &pit_aabbs, &cfg) {
-                        pts.extend(path.pts.into_iter().skip(1));
-                    } else {
-                        pts.push(goal);
-                    }
-                    return Self::from_pts(pts, goal, profile, t0.elapsed().as_micros() as u64);
                 }
             }
         }

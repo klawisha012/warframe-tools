@@ -84,8 +84,6 @@ impl MovementCore {
 
     /// Evaluates one deterministic movement tick under `inp.policy` and `GuardOrchestrator`.
     pub fn tick(&mut self, inp: MovementTickInput<'_>) -> MovementTickDirective {
-        // shortcut: inp.navmesh forwarded when Integration Wiring connects plan_indoor_corridor
-        let _ = inp.navmesh;
         let dt = inp.dt_s.clamp(1e-3, 0.25);
 
         // 1. Mask heuristic `in_operator` whenever `policy.allow_operator == false`.
@@ -151,12 +149,6 @@ impl MovementCore {
         if inp.close_combat_active {
             self.last_close_combat_ms = Some(inp.now_ms);
         }
-        let post_combat_settle = self
-            .last_close_combat_ms
-            .is_some_and(|t| inp.now_ms.saturating_sub(t) < POST_COMBAT_SETTLE_MS);
-        let post_escape_settle = self
-            .last_horiz_escape_ms
-            .is_some_and(|t| inp.now_ms.saturating_sub(t) < POST_ESCAPE_SUPPRESS_MS);
 
         self.planner.mpc_cfg.allow_operator = inp.policy.allow_operator;
         self.planner.mpc_cfg.allow_titania = inp.policy.frame_ability_enabled(FrameKind::Titania);
@@ -168,13 +160,17 @@ impl MovementCore {
         self.planner.mpc_cfg.interact_stop = inp.interact_stop;
         self.planner.mpc_cfg.combat_stop = inp.combat_stop;
         self.planner.mpc_cfg.active_vehicle = active_vehicle;
-        self.planner.mpc_cfg.suppress_ballistic_impulse =
-            inp.close_combat_active || post_combat_settle || post_escape_settle;
+        self.planner.mpc_cfg.suppress_ballistic_impulse = Self::should_suppress_ballistic_impulse(
+            inp.close_combat_active,
+            self.last_close_combat_ms,
+            self.last_horiz_escape_ms,
+            inp.now_ms,
+        );
 
         // 4. Plan receding-horizon MPC / EscapeSolver step.
         let mut plan = self
             .planner
-            .plan_step_dt(&self.agent, inp.goal, dt, &inp.world);
+            .plan_step_dt_with_navmesh(&self.agent, inp.goal, dt, &inp.world, inp.navmesh);
 
         let move_dir = self
             .planner
@@ -341,7 +337,7 @@ impl MovementCore {
         let coord_out = self.coordinator.tick(&loco_ctx);
 
         // 7. Enforce guard overrides & policy on final directive outputs.
-        let directive_action = apply_guard_action_policy(
+        let directive_action = Self::enforce_action_policy(
             plan.action,
             move_dir,
             guard_release_all,
@@ -369,14 +365,12 @@ impl MovementCore {
             self.prev_directive_kind = None;
         }
 
-        let one_shot_scan = if guard_release_all || guard_suppress_abilities {
-            None
-        } else {
-            coord_out
-                .transition_key_down
-                .filter(|&sc| sc != SCAN_5 || inp.policy.allow_operator)
-                .filter(|&sc| sc != SCAN_5)
-        };
+        let one_shot_scan = Self::filter_one_shot_scan(
+            guard_release_all,
+            guard_suppress_abilities,
+            None,
+            coord_out.transition_key_down,
+        );
         let hold_ability_scan = (!guard_release_all
             && !guard_suppress_abilities
             && !guard_clear_hold)
@@ -399,6 +393,83 @@ impl MovementCore {
             hold_ability_scan,
             plan,
             guard_verdict,
+        }
+    }
+
+    /// Returns whether `[5]` Transference may be requested under `LocomotionPolicy`.
+    #[inline]
+    pub fn allow_transference_toggle(
+        allow_operator: bool,
+        in_operator: bool,
+        require_in_operator: bool,
+    ) -> bool {
+        allow_operator && (!require_in_operator || in_operator)
+    }
+
+    /// Returns whether ballistic parkour impulses must be suppressed during close combat,
+    /// the `350 ms` post-combat settle window, or the `600 ms` post-escape settle window.
+    #[inline]
+    pub fn should_suppress_ballistic_impulse(
+        close_combat_active: bool,
+        last_close_combat_ms: Option<u64>,
+        last_horiz_escape_ms: Option<u64>,
+        now_ms: u64,
+    ) -> bool {
+        let post_combat_settle = last_close_combat_ms
+            .is_some_and(|t| now_ms.saturating_sub(t) < POST_COMBAT_SETTLE_MS);
+        let post_escape_settle = last_horiz_escape_ms
+            .is_some_and(|t| now_ms.saturating_sub(t) < POST_ESCAPE_SUPPRESS_MS);
+        close_combat_active || post_combat_settle || post_escape_settle
+    }
+
+    /// Applies guard overrides (`ReleaseAll`, `sprint_only`) and `allow_operator` policy to an action.
+    pub fn enforce_action_policy(
+        action: TasAction,
+        move_dir: [f32; 3],
+        guard_release_all: bool,
+        guard_sprint_only: bool,
+        allow_operator: bool,
+    ) -> Option<TasAction> {
+        if guard_release_all
+            || (matches!(action, TasAction::TransferenceToggle) && !allow_operator)
+        {
+            return None;
+        }
+        if guard_sprint_only
+            && matches!(
+                action,
+                TasAction::BulletJump { .. }
+                    | TasAction::GroundRoll { .. }
+                    | TasAction::AirRoll { .. }
+                    | TasAction::GlideRoll { .. }
+                    | TasAction::Slide { .. }
+                    | TasAction::VoidSling { .. }
+            )
+        {
+            let len = move_dir[0].hypot(move_dir[2]);
+            let dir = if len > 1e-4 {
+                [move_dir[0] / len, move_dir[2] / len]
+            } else {
+                [0.0, 1.0]
+            };
+            return Some(TasAction::Sprint { dir });
+        }
+        Some(action)
+    }
+
+    /// Filters one-shot ability/transition scan taps under guard suppression and strips `SCAN_5`
+    /// so `LocomotionCoordinator` never double-toggles `[5]` Transference.
+    #[inline]
+    pub fn filter_one_shot_scan(
+        guard_release_all: bool,
+        guard_suppress_abilities: bool,
+        vehicle_scan_tap: Option<u16>,
+        transition_key_down: Option<u16>,
+    ) -> Option<u16> {
+        if guard_release_all || guard_suppress_abilities {
+            None
+        } else {
+            vehicle_scan_tap.or(transition_key_down.filter(|&sc| sc != SCAN_5))
         }
     }
 }
@@ -454,38 +525,4 @@ fn is_horizontal_escape(plan: &TasMpcPlan) -> bool {
                 || c.reject_reason == "crouch_overhang_escape"
                 || c.name.contains('@'))
     })
-}
-
-fn apply_guard_action_policy(
-    action: TasAction,
-    move_dir: [f32; 3],
-    guard_release_all: bool,
-    guard_sprint_only: bool,
-    allow_operator: bool,
-) -> Option<TasAction> {
-    if guard_release_all
-        || (matches!(action, TasAction::TransferenceToggle) && !allow_operator)
-    {
-        return None;
-    }
-    if guard_sprint_only
-        && matches!(
-            action,
-            TasAction::BulletJump { .. }
-                | TasAction::GroundRoll { .. }
-                | TasAction::AirRoll { .. }
-                | TasAction::GlideRoll { .. }
-                | TasAction::Slide { .. }
-                | TasAction::VoidSling { .. }
-        )
-    {
-        let len = move_dir[0].hypot(move_dir[2]);
-        let dir = if len > 1e-4 {
-            [move_dir[0] / len, move_dir[2] / len]
-        } else {
-            [0.0, 1.0]
-        };
-        return Some(TasAction::Sprint { dir });
-    }
-    Some(action)
 }

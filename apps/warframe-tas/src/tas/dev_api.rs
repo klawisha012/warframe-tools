@@ -1534,196 +1534,29 @@ fn execute_launch_vision(shared: &RwLock<Shared>, body: &str) -> Result<String, 
 }
 
 fn build_tune_map() -> serde_json::Value {
-    let cfg = engine::CONFIG.lock().unwrap().clone();
-    let m = cfg.mpc_cfg;
-    let l = cfg.locomotion;
-    let a = cfg.abilities;
-    let d = cfg.director_cfg;
-    let hack_str = match d.hack_mode {
-        wf_proto::HackMode::AutoCipherWithFallback => "auto",
-        wf_proto::HackMode::CipherOnly => "cipher",
-        wf_proto::HackMode::ManualSolverOnly => "manual",
-    };
-    serde_json::json!({
-        "depth": m.depth,
-        "step_dt": m.step_dt,
-        "beam_width": m.beam_width,
-        "tau_lag_s": m.tau_lag_s,
-        "r_comfort": m.r_comfort,
-        "w_clear": m.w_clear,
-        "w_energy": m.w_energy,
-        "w_switch": m.w_switch,
-        "hysteresis_bonus": m.hysteresis_bonus,
-        "allow_melee_slam": m.allow_melee_slam,
-        "allow_operator": l.allow_operator,
-        "allow_archwing": l.allow_archwing,
-        "allow_kdrive": l.allow_kdrive,
-        "frame_source": wf_proto::LocomotionPolicy::format_frame_source(l.frame_source),
-        "allow_titania": l.frames.titania,
-        "allow_wukong": l.frames.wukong,
-        "allow_volt": l.frames.volt,
-        "allow_gauss": l.frames.gauss,
-        "allow_nova": l.frames.nova,
-        "allow_zephyr": l.frames.zephyr,
-        "allow_saryn": l.frames.saryn,
-        "titania_energy_min": a.titania_energy_min,
-        "titania_capsule_radius": a.titania_capsule_radius,
-        "cloud_duration_s": a.cloud_duration_s,
-        "cloud_energy_cost": a.cloud_energy_cost,
-        "speed_duration_s": a.speed_duration_s,
-        "target_rotations": d.target_rotations,
-        "hack_mode": hack_str,
-        "bounty_tier": d.bounty_tier,
-        "auto_accept_hub_bounty": d.auto_accept_hub_bounty,
-        "bounty_repeat": d.bounty_repeat,
-        "auto_capabilities": cfg.auto_capabilities,
-        "nav_mode": match cfg.nav_mode {
-            wf_autopilot::NavigationMode::HudWaypointLocal3D => "hud_waypoint_local_3d",
-        },
-    })
+    engine::CONFIG.lock().unwrap().to_tune_json()
 }
 
 fn apply_tune_patch(body: &str) -> Result<serde_json::Value, String> {
-    let patch: BTreeMap<String, serde_json::Value> =
+    let patch: serde_json::Map<String, serde_json::Value> =
         serde_json::from_str(body).map_err(|e| format!("invalid tune json: {e}"))?;
     let mut locomotion_to_save: Option<wf_proto::LocomotionPolicy> = None;
     {
         let mut cfg = engine::CONFIG.lock().unwrap();
-        let mut locomotion_dirty = false;
-        let as_f32 = |k: &str, v: &serde_json::Value| -> Result<f32, String> {
-            v.as_f64().map(|x| x as f32).ok_or_else(|| format!("expected number for '{k}'"))
-        };
-        let as_usize = |k: &str, v: &serde_json::Value| -> Result<usize, String> {
-            v.as_u64().map(|x| x as usize).ok_or_else(|| format!("expected integer for '{k}'"))
-        };
-        let as_bool = |k: &str, v: &serde_json::Value| -> Result<bool, String> {
-            v.as_bool().ok_or_else(|| format!("expected bool for '{k}'"))
-        };
-        for (k, v) in &patch {
-            match k.as_str() {
-                "depth" => cfg.mpc_cfg.depth = as_usize(k, v)?.clamp(1, 4),
-                "step_dt" => cfg.mpc_cfg.step_dt = as_f32(k, v)?.clamp(0.15, 1.0),
-                "beam_width" => cfg.mpc_cfg.beam_width = as_usize(k, v)?.clamp(4, 32),
-                "tau_lag_s" => cfg.mpc_cfg.tau_lag_s = as_f32(k, v)?.clamp(0.0, 0.12),
-                "r_comfort" => cfg.mpc_cfg.r_comfort = as_f32(k, v)?.clamp(0.25, 1.5),
-                "w_clear" => cfg.mpc_cfg.w_clear = as_f32(k, v)?.clamp(0.0, 5.0),
-                "w_energy" => cfg.mpc_cfg.w_energy = as_f32(k, v)?.clamp(0.0, 1.0),
-                "w_switch" => cfg.mpc_cfg.w_switch = as_f32(k, v)?.clamp(0.0, 2.0),
-                "hysteresis_bonus" => cfg.mpc_cfg.hysteresis_bonus = as_f32(k, v)?.clamp(0.0, 1.0),
-                "allow_melee_slam" => {
-                    cfg.mpc_cfg.allow_melee_slam = as_bool(k, v)?;
-                }
-                "allow_operator" => {
-                    let b = as_bool(k, v)?;
-                    cfg.locomotion.allow_operator = b;
-                    cfg.mpc_cfg.allow_operator = b;
-                    locomotion_dirty = true;
-                }
-                "allow_archwing" => {
-                    cfg.locomotion.allow_archwing = as_bool(k, v)?;
-                    locomotion_dirty = true;
-                }
-                "allow_kdrive" => {
-                    cfg.locomotion.allow_kdrive = as_bool(k, v)?;
-                    locomotion_dirty = true;
-                }
-                "frame_source" => {
-                    let s = v.as_str().ok_or_else(|| format!("expected string for '{k}'"))?;
-                    cfg.locomotion.frame_source = wf_proto::LocomotionPolicy::parse_frame_source(s)
-                        .ok_or_else(|| {
-                            format!(
-                                "неизвестный frame_source '{s}' (ожидался auto|abilities_off|titania|wukong|nova|volt|gauss|zephyr)"
-                            )
-                        })?;
-                    locomotion_dirty = true;
-                }
-                "allow_titania" => {
-                    let b = as_bool(k, v)?;
-                    cfg.locomotion.frames.titania = b;
-                    cfg.mpc_cfg.allow_titania = b;
-                    locomotion_dirty = true;
-                }
-                "allow_wukong" => {
-                    let b = as_bool(k, v)?;
-                    cfg.locomotion.frames.wukong = b;
-                    cfg.mpc_cfg.allow_wukong = b;
-                    locomotion_dirty = true;
-                }
-                "allow_volt" => {
-                    let b = as_bool(k, v)?;
-                    cfg.locomotion.frames.volt = b;
-                    cfg.mpc_cfg.allow_volt = b;
-                    locomotion_dirty = true;
-                }
-                "allow_gauss" => {
-                    let b = as_bool(k, v)?;
-                    cfg.locomotion.frames.gauss = b;
-                    cfg.mpc_cfg.allow_gauss = b;
-                    locomotion_dirty = true;
-                }
-                "allow_nova" => {
-                    let b = as_bool(k, v)?;
-                    cfg.locomotion.frames.nova = b;
-                    cfg.mpc_cfg.allow_nova = b;
-                    locomotion_dirty = true;
-                }
-                "allow_zephyr" => {
-                    let b = as_bool(k, v)?;
-                    cfg.locomotion.frames.zephyr = b;
-                    cfg.mpc_cfg.allow_zephyr = b;
-                    locomotion_dirty = true;
-                }
-                "allow_saryn" => {
-                    let b = as_bool(k, v)?;
-                    cfg.locomotion.frames.saryn = b;
-                    locomotion_dirty = true;
-                }
-                "titania_energy_min" => cfg.abilities.titania_energy_min = as_f32(k, v)?.clamp(0.0, 300.0),
-                "titania_capsule_radius" => cfg.abilities.titania_capsule_radius = as_f32(k, v)?.clamp(0.15, 0.6),
-                "cloud_duration_s" => cfg.abilities.cloud_duration_s = as_f32(k, v)?.clamp(0.5, 15.0),
-                "cloud_energy_cost" => cfg.abilities.cloud_energy_cost = as_f32(k, v)?.clamp(1.0, 100.0),
-                "speed_duration_s" => cfg.abilities.speed_duration_s = as_f32(k, v)?.clamp(1.0, 60.0),
-                "target_rotations" => {
-                    let n = v
-                        .as_u64()
-                        .or_else(|| v.as_str().and_then(|s| s.parse::<u64>().ok()))
-                        .ok_or_else(|| format!("expected integer 1..=20 for '{k}'"))?;
-                    cfg.director_cfg.target_rotations = (n as u32).clamp(1, 20);
-                }
-                "hack_mode" => {
-                    let s = v.as_str().ok_or_else(|| format!("expected string for '{k}'"))?;
-                    cfg.director_cfg.hack_mode = engine::parse_hack_mode(s).ok_or_else(|| {
-                        format!("неизвестный hack_mode '{s}' (ожидался auto|cipher|manual)")
-                    })?;
-                }
-                "nav_mode" => {
-                    let s = v.as_str().ok_or_else(|| format!("expected string for '{k}'"))?;
-                    cfg.nav_mode = engine::parse_nav_mode(s).ok_or_else(|| {
-                        format!("неизвестный nav_mode '{s}' (ожидался hud_waypoint_local_3d)")
-                    })?;
-                }
-                "bounty_tier" => {
-                    let n = v
-                        .as_u64()
-                        .or_else(|| v.as_str().and_then(|s| s.parse::<u64>().ok()))
-                        .ok_or_else(|| format!("expected integer 1..=5 for '{k}'"))?;
-                    cfg.director_cfg.bounty_tier = (n as u8).clamp(1, 5);
-                }
-                "auto_accept_hub_bounty" => {
-                    cfg.director_cfg.auto_accept_hub_bounty = as_bool(k, v)?;
-                }
-                "bounty_repeat" | "repeat_bounties" => {
-                    cfg.director_cfg.bounty_repeat = as_bool(k, v)?;
-                }
-                "auto_capabilities" => {
-                    cfg.auto_capabilities = as_bool(k, v)?;
-                }
-                _ => return Err(format!("неизвестный параметр TAS tune: '{k}'")),
-            }
+        let mut draft = cfg.clone();
+        let applied = draft.apply_tune_json(&patch);
+        if applied.len() != patch.len() {
+            let bad_key = patch
+                .keys()
+                .find(|k| !applied.contains(k))
+                .map(String::as_str)
+                .unwrap_or("?");
+            return Err(format!("неизвестный или некорректный параметр TAS tune: '{bad_key}'"));
         }
-        if locomotion_dirty {
-            locomotion_to_save = Some(cfg.locomotion);
+        if applied.iter().any(|k| engine::TasConfig::is_locomotion_key(k)) {
+            locomotion_to_save = Some(draft.locomotion);
         }
+        *cfg = draft;
     }
     if let Some(policy) = locomotion_to_save {
         engine::save_default_tas_toml(&policy)?;
