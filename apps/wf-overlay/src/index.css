@@ -1,35 +1,37 @@
 @import "tailwindcss";
 
 :root {
-  --wf-bg: #0c0d10;
-  --wf-panel: #13151a;
-  --wf-panel-glass: rgba(19, 21, 26, 0.94);
-  --wf-surface: #1a1d25;
-  --wf-surface-hi: #222632;
-  --wf-border: #2a2f3b;
-  --wf-border-strong: #394052;
-  --wf-border-accent: rgba(212, 168, 83, 0.48);
+  --wf-bg: #09090b;
+  --wf-panel: #111114;
+  --wf-panel-glass: rgba(17, 17, 20, 0.94);
+  --wf-sidebar: #141418;
+  --wf-workspace: #0d0d10;
+  --wf-surface: #16161a;
+  --wf-surface-hi: #1f1f25;
+  --wf-border: rgba(255, 255, 255, 0.08);
+  --wf-border-strong: rgba(255, 255, 255, 0.16);
+  --wf-border-accent: rgba(212, 168, 83, 0.45);
 
   --wf-accent: #d4a853;
   --wf-accent-soft: rgba(212, 168, 83, 0.14);
   --wf-accent-hover: rgba(212, 168, 83, 0.22);
   --wf-accent-text: #f3d799;
 
-  --wf-ink: #eceff4;
-  --wf-muted: #9aa6ba;
-  --wf-subtle: #8d99af;
+  --wf-ink: #f4f4f5;
+  --wf-muted: #a1a1aa;
+  --wf-subtle: #71717a;
 
   --wf-ok: #34d399;
-  --wf-ok-soft: rgba(52, 211, 153, 0.14);
-  --wf-ok-border: rgba(52, 211, 153, 0.44);
+  --wf-ok-soft: rgba(52, 211, 153, 0.13);
+  --wf-ok-border: rgba(52, 211, 153, 0.4);
 
   --wf-warn: #f59e0b;
-  --wf-warn-soft: rgba(245, 158, 11, 0.14);
-  --wf-warn-border: rgba(245, 158, 11, 0.44);
+  --wf-warn-soft: rgba(245, 158, 11, 0.13);
+  --wf-warn-border: rgba(245, 158, 11, 0.4);
 
   --wf-err: #f43f5e;
-  --wf-err-soft: rgba(244, 63, 94, 0.15);
-  --wf-err-border: rgba(244, 63, 94, 0.45);
+  --wf-err-soft: rgba(244, 63, 94, 0.14);
+  --wf-err-border: rgba(244, 63, 94, 0.42);
 
   --wf-info: #60a5fa;
 
@@ -112,11 +114,12 @@ textarea {
   .wf-surface-panel {
     background: var(--wf-panel);
     border: 1px solid var(--wf-border);
+    box-shadow: 0 1px 0 rgba(255, 255, 255, 0.03) inset;
   }
 
   body[data-runtime="tauri"] .wf-surface-panel {
     background: var(--wf-panel-glass);
-    backdrop-filter: blur(12px);
+    backdrop-filter: blur(14px);
   }
 
   .wf-surface-card {
@@ -125,7 +128,38 @@ textarea {
   }
 
   .wf-well {
-    background: var(--wf-panel);
+    background: var(--wf-workspace);
+    border: 1px solid rgba(255, 255, 255, 0.04);
+  }
+
+  .wf-nav-item {
+    display: flex;
+    width: 100%;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.5rem;
+    border-radius: 0.375rem;
+    padding: 0.4375rem 0.625rem;
+    color: var(--wf-muted);
+    cursor: pointer;
+    transition:
+      background-color 150ms var(--ease-out),
+      color 150ms var(--ease-out);
+  }
+
+  .wf-nav-item:hover {
+    background: rgba(255, 255, 255, 0.05);
+    color: var(--wf-ink);
+  }
+
+  .wf-nav-item-active {
+    background: rgba(255, 255, 255, 0.09);
+    color: var(--wf-ink);
+    font-weight: 500;
+  }
+
+  .wf-nav-item-active:hover {
+    background: rgba(255, 255, 255, 0.11);
   }
 
   .wf-btn {

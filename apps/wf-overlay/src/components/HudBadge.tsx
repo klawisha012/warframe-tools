@@ -27,19 +27,22 @@ export const HudBadge: Component<HudBadgeProps> = (props) => {
   return (
     <div
       data-testid="hud-badge"
-      class="wf-surface-panel flex h-12 w-full items-center justify-between gap-2.5 rounded-xl px-3 text-xs text-[var(--wf-ink)]"
+      class="wf-surface-panel flex h-12 w-full items-center justify-between gap-2.5 rounded-xl px-3 text-xs text-[var(--wf-ink)] ring-1 ring-white/[0.04]"
     >
       <div class="flex min-w-0 items-center gap-2.5">
-        <span
-          data-testid="hud-connection-dot"
-          title={statusLabel()}
-          class="h-2.5 w-2.5 shrink-0 rounded-full"
-          classList={{
-            "bg-[var(--wf-ok)]": props.connected && props.snapshot.attached,
-            "bg-[var(--wf-info)]": props.connected && !props.snapshot.attached,
-            "bg-[var(--wf-warn)] wf-status-pulse": !props.connected,
-          }}
-        />
+        <div class="relative flex h-7 w-7 shrink-0 items-center justify-center rounded-[6px] bg-[var(--wf-ink)] text-[10px] font-bold tracking-tight text-[#09090b]">
+          WF
+          <span
+            data-testid="hud-connection-dot"
+            title={statusLabel()}
+            class="absolute -right-0.5 -bottom-0.5 h-2.5 w-2.5 rounded-full border-2 border-[var(--wf-panel)]"
+            classList={{
+              "bg-[var(--wf-ok)]": props.connected && props.snapshot.attached,
+              "bg-[var(--wf-info)]": props.connected && !props.snapshot.attached,
+              "bg-[var(--wf-warn)] wf-status-pulse": !props.connected,
+            }}
+          />
+        </div>
         <span class="sr-only">{statusLabel()}</span>
         <div class="min-w-0">
           <div class="flex items-center gap-1.5 truncate font-medium">

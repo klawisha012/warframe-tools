@@ -226,3 +226,37 @@ export const RadioIcon: Component<IconProps> = (props) => (
     <path d="M4.8 11.2a4.5 4.5 0 0 1 0-6.4M11.2 4.8a4.5 4.5 0 0 1 0 6.4" />
   </svg>
 );
+
+export const PanelLeftCloseIcon: Component<IconProps> = (props) => (
+  <svg
+    viewBox="0 0 16 16"
+    fill="none"
+    stroke="currentColor"
+    stroke-width="1.5"
+    stroke-linecap="round"
+    stroke-linejoin="round"
+    aria-hidden="true"
+    class={props.class ?? DEFAULT_ICON_CLASS}
+  >
+    <rect x="2" y="2.5" width="12" height="11" rx="2" />
+    <path d="M6 2.5v11" />
+    <path d="M10.5 6.2 8.7 8l1.8 1.8" />
+  </svg>
+);
+
+export const PanelLeftOpenIcon: Component<IconProps> = (props) => (
+  <svg
+    viewBox="0 0 16 16"
+    fill="none"
+    stroke="currentColor"
+    stroke-width="1.5"
+    stroke-linecap="round"
+    stroke-linejoin="round"
+    aria-hidden="true"
+    class={props.class ?? DEFAULT_ICON_CLASS}
+  >
+    <rect x="2" y="2.5" width="12" height="11" rx="2" />
+    <path d="M6 2.5v11" />
+    <path d="M8.7 6.2 10.5 8l-1.8 1.8" />
+  </svg>
+);
