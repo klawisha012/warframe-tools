@@ -247,7 +247,10 @@ impl ParabolicArcChecker for BallisticTubeArcChecker<'_> {
         model: &PhysicsModel,
         t_max_s: f32,
     ) -> bool {
-        sweep_parabolic_tube(start, yaw, pitch, model, t_max_s, self.geom, self.dynamics).clear
+        // Lift floor-snapped NavMesh station by 0.35 m (ankle clearance) so real Orokin floor
+        // ribs, tile seams, and gentle inclines never false-trigger capsule hits at t = 0.0.
+        let lifted = [start[0], start[1] + 0.35, start[2]];
+        sweep_parabolic_tube(lifted, yaw, pitch, model, t_max_s, self.geom, self.dynamics).clear
     }
 }
 

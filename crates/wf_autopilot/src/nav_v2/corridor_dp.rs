@@ -509,10 +509,13 @@ pub fn plan_parkour_chain(
             }
 
             // 4c. GroundRoll (i -> j): fast low-profile ground move; forbidden in LowVent.
+            // GroundRoll caps horizontal velocity to `ground_roll_speed` (does not preserve 22+ m/s
+            // airborne momentum) and carries a brief recovery cadence so BulletJump + AirRoll always
+            // wins on open straightaways while GroundRoll still wins under low lintels & tight turns.
             if !st_i.is_low_vent {
+                const GROUND_ROLL_RECOVERY_S: f32 = 0.08;
                 let roll_speed = model
                     .ground_roll_speed
-                    .max(v_in)
                     .max(model.sprint_speed);
                 let roll_dist = (roll_speed * roll_dur).max(2.5);
                 let min_d = roll_dist * 0.78;
@@ -534,7 +537,7 @@ pub fn plan_parkour_chain(
                     if roll_speed > stations[j].v_max + 1.5 {
                         continue;
                     }
-                    let dt = (ds / roll_speed).max(roll_dur * 0.85);
+                    let dt = (ds / roll_speed).max(roll_dur * 0.85) + GROUND_ROLL_RECOVERY_S;
                     let v_exit = roll_speed.min(stations[j].v_max);
                     relax(
                         &mut dp,
