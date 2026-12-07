@@ -1,16 +1,16 @@
 # Graph Report - warframe-tools  (2026-12-07)
 
 ## Corpus Check
-- 190 files · ~400,680 words
+- 190 files · ~400,835 words
 - Verdict: corpus is large enough that graph structure adds value.
 
 ## Summary
-- 4434 nodes · 12200 edges · 168 communities (159 shown, 9 thin omitted)
+- 4434 nodes · 12200 edges · 168 communities (158 shown, 10 thin omitted)
 - Extraction: 96% EXTRACTED · 4% INFERRED · 0% AMBIGUOUS · INFERRED: 494 edges (avg confidence: 0.85)
 - Token cost: 0 input · 0 output
 
 ## Graph Freshness
-- Built from commit: `9f9c361e`
+- Built from commit: `44878f5d`
 - Run `git rev-parse HEAD` and compare to check if the graph is stale.
 - Run `graphify update .` after code changes (no API cost).
 
@@ -26,7 +26,7 @@
 - Geometry
 - reader.rs
 - geometry_audit.rs
-- .step
+- KeySequencer
 - HudWaypointStabilizer
 - wf_mem/src/hud_waypoint.rs
 - layout_infer.py
@@ -55,7 +55,7 @@
 - devDependencies
 - live.rs
 - GuardContext
-- EeLogParser
+- eelog.rs
 - Local3DPath
 - modal_worker.rs
 - compilerOptions
@@ -96,7 +96,7 @@
 - Process
 - air_field.rs
 - InputLeaseOwner
-- eelog.rs
+- EeLogSession
 - workers.rs
 - WorldBarrierWorker
 - wf_recast_shim.cpp
@@ -202,7 +202,7 @@
 - 2-file cycle: `crates/wf_autopilot/src/lib.rs -> crates/wf_autopilot/src/movement_core.rs -> crates/wf_autopilot/src/lib.rs`
 - 2-file cycle: `crates/wf_spatial/src/navmesh/corridor.rs -> crates/wf_spatial/src/navmesh/mod.rs -> crates/wf_spatial/src/navmesh/corridor.rs`
 
-## Communities (168 total, 9 thin omitted)
+## Communities (168 total, 10 thin omitted)
 
 ### Community 0 - "level_render.rs"
 Cohesion: 0.09
@@ -248,10 +248,6 @@ Nodes (73): Name, all_types(), AvatarTracker, blocks_movement(), build_frame(), 
 Cohesion: 0.15
 Nodes (36): audit_detects_wall_clip_clear_route_dynamic_obstacle_and_hotspot_context(), audit_replay_dir(), audit_replay_geometry(), audit_skips_jump_segments_and_checks_walking_seg_zero(), audit_skips_popup_barrier_but_flags_tall_pillar(), box_tris(), ClearanceAcc, ClearanceCounts (+28 more)
 
-### Community 11 - ".step"
-Cohesion: 0.21
-Nodes (7): ability_scan(), action_ground_dir_xz(), impulse_direction(), KeySequencer, nonzero_dir(), Option, Vec
-
 ### Community 12 - "HudWaypointStabilizer"
 Cohesion: 0.18
 Nodes (11): back_flip_requires_ten_ticks_while_forward_jump_confirms_in_three(), HudWaypointConfig, HudWaypointStabilizer, is_reversed(), portal_passthrough_caches_projection_across_approach(), portal_passthrough_does_not_project_across_vertical_floors(), PortalPassthrough, Default (+3 more)
@@ -285,8 +281,8 @@ Cohesion: 0.10
 Nodes (17): CorridorRebuildEvent, direct_fallback_path(), GoalRouteInput, GoalRouter, GoalRouteUpdate, polyline_len(), project_polyline(), RebuildEventCounts (+9 more)
 
 ### Community 20 - "engine.rs"
-Cohesion: 0.04
-Nodes (79): adr0021_wiring_unifies_close_block_threshold_and_forwards_rebuild_reason(), build_nav_v2_replay_records(), build_replay_records(), build_scene_dump(), capture_chase_with_suppress_side_combat_still_targets_capture_npc(), collect_combat_candidates(), collect_dynamic_targets(), current_or_last_replay_id() (+71 more)
+Cohesion: 0.05
+Nodes (77): adr0021_wiring_unifies_close_block_threshold_and_forwards_rebuild_reason(), build_nav_v2_replay_records(), build_replay_records(), build_scene_dump(), capture_chase_with_suppress_side_combat_still_targets_capture_npc(), collect_combat_candidates(), collect_dynamic_targets(), current_or_last_replay_id() (+69 more)
 
 ### Community 21 - "OverlaySnapshot"
 Cohesion: 0.21
@@ -326,7 +322,7 @@ Nodes (15): airborne_escape_uses_double_jump_or_air_roll_instead_of_sprint(), do
 
 ### Community 30 - "TabViews.tsx"
 Cohesion: 0.09
-Nodes (37): FLAT_TABS, NAV_GROUPS, NavGroupDef, NavTabDef, CloseIcon(), CompassIcon(), CrosshairIcon(), FlameIcon() (+29 more)
+Nodes (38): ControlPanel(), FLAT_TABS, NAV_GROUPS, NavGroupDef, NavTabDef, CloseIcon(), CompassIcon(), CrosshairIcon() (+30 more)
 
 ### Community 31 - "TasAction"
 Cohesion: 0.08
@@ -364,9 +360,9 @@ Nodes (82): append_run_log(), best_logged_duration(), build_compare_report(), ha
 Cohesion: 0.22
 Nodes (5): GuardContext, Default, Option, GuardVerdict, String
 
-### Community 41 - "EeLogParser"
-Cohesion: 0.16
-Nodes (14): EeLogEvent, EeLogParser, EeLogState, finish_since(), intro_cinematic_retries_skip_with_space_until_stop_or_control_ready(), MissionOutcome, parse_u32_after_ci(), parser_emits_control_ready_endless_rotations_and_bounty_stages() (+6 more)
+### Community 41 - "eelog.rs"
+Cohesion: 0.14
+Nodes (23): arm(), eelog_reopen_detects_file_replacement_even_when_new_file_is_larger(), EeLogEvent, EeLogParser, EeLogState, finish_since(), intro_cinematic_retries_skip_with_space_until_stop_or_control_ready(), latest_state() (+15 more)
 
 ### Community 42 - "Local3DPath"
 Cohesion: 0.29
@@ -437,8 +433,8 @@ Cohesion: 0.14
 Nodes (20): AheadWindow, compensate_dj_momentum(), compute_look_and_preturn(), detect_curb_step(), dir3_from_xz_pitch(), dot2(), floor_distance_below(), NoopSkillExtension (+12 more)
 
 ### Community 60 - "App.tsx"
-Cohesion: 0.19
-Nodes (27): buildDaemonBaseUrl(), DEFAULT_DAEMON_PORT, fetchObjects(), fetchRouteAudit(), fetchState(), fetchTune(), finiteNumber(), normalizeTuneResponse() (+19 more)
+Cohesion: 0.20
+Nodes (26): buildDaemonBaseUrl(), DEFAULT_DAEMON_PORT, fetchObjects(), fetchRouteAudit(), fetchState(), fetchTune(), finiteNumber(), normalizeTuneResponse() (+18 more)
 
 ### Community 61 - "PreAlignGuard"
 Cohesion: 0.22
@@ -520,9 +516,9 @@ Nodes (6): dot3(), LandscapeGuidance, normalize3(), sky_ray_field_enforces_terra
 Cohesion: 0.23
 Nodes (4): InputLeaseManager<B>, Duration, Instant, InputLeaseOwner
 
-### Community 86 - "eelog.rs"
-Cohesion: 0.17
-Nodes (19): arm(), cinematic_skip_routes_through_input_lease_and_respects_priority(), eelog_reopen_detects_file_replacement_even_when_new_file_is_larger(), EeLogSession, latest_state(), ready(), Arc, File (+11 more)
+### Community 86 - "EeLogSession"
+Cohesion: 0.22
+Nodes (10): cinematic_skip_routes_through_input_lease_and_respects_priority(), EeLogSession, Arc, Instant, RwLock, Self, session_full_mission_flow_handles_flush_lag_pause_self_heal_and_extraction(), session_unfocused_defers_dispatch_without_losing_skip_key() (+2 more)
 
 ### Community 88 - "WorldBarrierWorker"
 Cohesion: 0.21
@@ -561,7 +557,7 @@ Cohesion: 0.31
 Nodes (12): archwing_and_sharkwing_6dof_workers_contract(), base_indoor_ctx(), base_landscape_ctx(), coordinator_runs_unified_pipeline_for_indoor_and_landscape_sources(), coordinator_transition_gate_confirms_then_backoff_falls_back_to_parkour_and_sharkwing(), gauss_modifier_holds_key_1_and_cancels_before_sharp_turn(), kdrive_worker_turns_jumps_and_dismounts_near_cave(), operator_worker_contract_entry_exit_and_void_sling() (+4 more)
 
 ### Community 97 - "PredictiveInputArbiter"
-Cohesion: 0.13
+Cohesion: 0.14
 Nodes (13): FlatInputOwner, is_impulse_aligned(), nonzero_dir3(), PredictiveArbiterInput, PredictiveArbiterInput<'static>, PredictiveArbiterOutput, PredictiveInputArbiter, Default (+5 more)
 
 ### Community 98 - "Issue tracker: GitHub"
@@ -574,7 +570,7 @@ Nodes (52): CipherSolverWorker, ConsoleHackingWorker, ConsoleSolverWorker, corpu
 
 ### Community 100 - "SCurveCameraArbiter"
 Cohesion: 0.08
-Nodes (19): CursorModeStepOutput, dir_from_yaw_pitch(), DirectionalImpulse, normalize3_or_z(), pose_basis_from_matrix(), PreAlignDecision, PreAlignGate, PreAlignState (+11 more)
+Nodes (21): PlannerDirective, CursorModeStepOutput, dir_from_yaw_pitch(), DirectionalImpulse, normalize3_or_z(), pose_basis_from_matrix(), PreAlignDecision, PreAlignGate (+13 more)
 
 ### Community 102 - "ocr_worker.py"
 Cohesion: 0.18
@@ -593,8 +589,8 @@ Cohesion: 0.06
 Nodes (55): arc_slot_tracks_sequence_and_shares_arc_without_deep_clone(), ArcSlot, ArcSlot<T>, Arc, AtomicU64, Default, Option, RwLock (+47 more)
 
 ### Community 107 - "input_lease.rs"
-Cohesion: 0.11
-Nodes (13): InputBackend, InputLeaseManager, key_to_scancode(), KeyIn, MockBackend, MockEvent, MouseIn, RawIn (+5 more)
+Cohesion: 0.12
+Nodes (9): InputBackend, KeyIn, MockBackend, MockEvent, MouseIn, RawIn, Send, Win32InputBackend (+1 more)
 
 ### Community 108 - "test_sig_scanner.py"
 Cohesion: 0.31
@@ -653,8 +649,8 @@ Cohesion: 0.15
 Nodes (18): dynamic_edge_penalty(), active_void_sling_locks_vertical_aim_against_next_tick_jitter(), air_field_builds_under_1ms_in_typical_room(), air_field_upper_window_beats_floor_stairs(), box_tris(), door_leaves_and_pillars_respect_dynamic_edge_penalties(), flight3d_navigates_3d_room_collision_free(), floor_quad() (+10 more)
 
 ### Community 129 - "tas_arbiter.rs"
-Cohesion: 0.12
-Nodes (19): allow_operator_defaults_false_and_toggles(), angular_error_to_dir(), ArbiterTickInput, base_tick(), calm_move_dir(), CameraBasis, disallow_operator_blocks_scan_5_in_apply_transition_gate(), disallow_operator_blocks_scan_5_on_combat_need_warframe_weapons() (+11 more)
+Cohesion: 0.10
+Nodes (25): ability_scan(), action_ground_dir_xz(), allow_operator_defaults_false_and_toggles(), angular_error_to_dir(), ArbiterTickInput, base_tick(), calm_move_dir(), CameraBasis (+17 more)
 
 ### Community 130 - "AbilityHotkey"
 Cohesion: 0.14
@@ -733,8 +729,8 @@ Cohesion: 0.29
 Nodes (7): WfCorridorPortal, area, is_offmesh_link, left, link_user_id, poly_ref, right
 
 ### Community 150 - "dispatch_cinematic_skip_key"
-Cohesion: 0.18
-Nodes (6): dispatch_cinematic_skip_key(), RecordingBackend, B, F, Mutex, Vec
+Cohesion: 0.14
+Nodes (10): dispatch_cinematic_skip_key(), RecordingBackend, B, F, Mutex, Vec, InputLeaseManager, key_to_scancode() (+2 more)
 
 ### Community 151 - "WfSolidConvex"
 Cohesion: 0.40
@@ -803,7 +799,7 @@ Nodes (3): build_l_corridor_geometry(), generate_for_medium_uses_los_lookahead_a
 ## Knowledge Gaps
 - **236 isolated node(s):** `MouseIn`, `KeyIn`, `WinRect`, `BitmapInfoHeader`, `LauncherInput` (+231 more)
   These have ≤1 connection - possible missing edges or undocumented components.
-- **9 thin communities (<3 nodes) omitted from report** — run `graphify query` to explore isolated nodes.
+- **10 thin communities (<3 nodes) omitted from report** — run `graphify query` to explore isolated nodes.
 
 ## Suggested Questions
 _Questions this graph is uniquely positioned to answer:_

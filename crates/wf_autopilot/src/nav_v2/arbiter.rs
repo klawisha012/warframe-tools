@@ -769,7 +769,7 @@ impl PredictiveInputArbiter {
 fn is_impulse_aligned(action: TasAction, err_yaw: f32, err_pitch: f32, total_err: f32) -> bool {
     match action {
         TasAction::BulletJump { pitch, .. } if pitch <= 0.15 => {
-            err_yaw.abs() <= DEFAULT_PRE_ALIGN_CONE_RAD && (-0.14..=0.28).contains(&err_pitch)
+            err_yaw.abs() <= 0.22 && (-0.14..=0.28).contains(&err_pitch)
         }
         TasAction::BulletJump { .. } => total_err <= 0.24,
         TasAction::VoidSling { pitch, .. } => {

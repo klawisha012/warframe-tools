@@ -14,9 +14,9 @@ use crate::physics::{TasPhysics, TasWorldRef};
 use crate::state::{AgentState, MoveMode, MovementProfile, TasAction};
 
 /// Minimum unbroken straight clearance (m) required for standard `ParkourLaunch` `BulletJump`.
-pub const BJ_MIN_STRAIGHT_M: f32 = 8.0;
+pub const BJ_MIN_STRAIGHT_M: f32 = 7.5;
 /// Reduced straight clearance (m) when launching cleanly through an open doorway exit.
-pub const BJ_DOORWAY_EXIT_STRAIGHT_M: f32 = 6.0;
+pub const BJ_DOORWAY_EXIT_STRAIGHT_M: f32 = 5.5;
 /// StopGoal distance (m) below which `ParkourLaunch` suppresses `BulletJump` (a low-pitch BJ covers ~14–16 m).
 pub const BJ_STOP_GOAL_GUARD_M: f32 = 14.5;
 /// Low-pitch `BulletJump` elevation bounds (`rad`), clearing `2.4 m` doorway lintels.
@@ -26,16 +26,16 @@ pub const BJ_PITCH_MAX_RAD: f32 = 0.08;
 /// Airborne time threshold (s) before chaining `AirRoll` after launch.
 pub const AIR_ROLL_MIN_T_AIR_S: f32 = 0.18;
 /// Minimum straight clearance (m) required to chain mid-air `AirRoll`.
-pub const AIR_ROLL_MIN_STRAIGHT_M: f32 = 8.0;
+pub const AIR_ROLL_MIN_STRAIGHT_M: f32 = 5.0;
 /// Turn angle (`30 deg`) triggering mid-air `DoubleJump` redirection.
 pub const AIR_DJ_TURN_RAD: f32 = 30.0 * std::f32::consts::PI / 180.0;
-/// Lateral drift threshold (m) triggering mid-air `DoubleJump` correction.
+/// Lateral drift threshold (m) triggering mid-air `DoubleJump` correction when not already converging.
 pub const AIR_DJ_LATERAL_ERR_M: f32 = 1.2;
 /// Velocity lookahead horizon (s) for imminent airborne wall-collision braking.
 pub const AIR_BRAKE_HORIZON_S: f32 = 0.24;
 /// Fast descent vertical speed (m/s) and floor height (m) for `LandingCancel` (`Ctrl`).
-pub const LANDING_CANCEL_VY_M_S: f32 = -5.0;
-pub const LANDING_CANCEL_FLOOR_M: f32 = 2.5;
+pub const LANDING_CANCEL_VY_M_S: f32 = -6.0;
+pub const LANDING_CANCEL_FLOOR_M: f32 = 1.8;
 
 /// Live ceiling height (m) required before releasing a latched low-vent `Slide`.
 pub const VENT_STAND_CLEAR_CEIL_M: f32 = 2.0;
@@ -230,11 +230,14 @@ impl TacticalSkillExecutor {
             self.low_speed_s = 0.0;
         }
 
-        if ahead.min_ceil_h < LOW_VENT_CEIL_H_M || live_ceil_h < LOW_VENT_CEIL_H_M {
+        if ahead.min_ceil_h < LOW_VENT_CEIL_H_M
+            || (live_ceil_h < LOW_VENT_CEIL_H_M && (self.crouch_latched || speed_xz >= 2.0))
+        {
             self.crouch_latched = true;
-        } else if self.crouch_latched
-            && live_ceil_h >= VENT_STAND_CLEAR_CEIL_M
-            && ahead.min_ceil_h >= LOW_VENT_CEIL_H_M
+        }
+        if self.crouch_latched
+            && ((live_ceil_h >= VENT_STAND_CLEAR_CEIL_M && ahead.min_ceil_h >= LOW_VENT_CEIL_H_M)
+                || (self.low_speed_s >= 0.75 && ahead.min_ceil_h >= LOW_VENT_CEIL_H_M))
         {
             self.crouch_latched = false;
         }
@@ -391,12 +394,13 @@ impl TacticalSkillExecutor {
             }
         }
 
-        // 2. Mid-air DoubleJump redirection (> 30 deg turn or |lateral_err| > 1.2 m).
+        // 2. Mid-air DoubleJump redirection for imminent corners (> 30 deg) or sharp velocity turns.
         if st.air_jumps > 0 {
             let vel_turn = vel_dir.map_or(0.0, |vd| angle_between_xz(vd, ahead.chord_dir_xz));
+            let corner_trigger_m = (speed_xz * 0.12).clamp(2.5, 3.6);
             let imminent_corner = match ahead.next_event {
                 CorridorEvent::Corner { angle_rad, dist_m }
-                    if angle_rad > AIR_DJ_TURN_RAD && dist_m <= 2.5 =>
+                    if angle_rad > AIR_DJ_TURN_RAD && dist_m <= corner_trigger_m =>
                 {
                     let post = ahead.post_corner_dir_xz;
                     // Verify lateral entry into post-corner leg is clear before snapping 90 deg.
@@ -436,28 +440,75 @@ impl TacticalSkillExecutor {
                     reason: "air_dj_vel_turn",
                 };
             }
-            if ahead.lateral_err_m.abs() > AIR_DJ_LATERAL_ERR_M {
-                return SkillDirective {
-                    state: SkillState::AirChain,
-                    action: TasAction::DoubleJump { dir: pursuit_dir },
-                    move_dir_xz: pursuit_dir,
-                    look_dir,
-                    pre_turn_camera: pre_turn,
-                    reason: "air_dj_lateral_correct",
-                };
-            }
         }
 
-        // 3. Imminent wall hit (when air_jumps == 0 and heading into a dead-end wall < 4.5 m
-        //    or flying > 45 deg off-corridor) or fast StopGoal < 10 m -> AimGlide brake.
-        //    Never air-brake while rising (`vy > 3.5`) or on open `>= 4.5 m` corridors so
-        //    high-speed BulletJump/AirRoll momentum is never killed by false RMB drag.
+        // 3. Mid-air AirRoll boost at t_air >= 0.18 s on clear >= 5 m straightaways (before
+        //    lateral-drift DoubleJump so BJ->AirRoll chains at ~30 m/s instead of popping up).
+        let aligned_with_chord =
+            vel_dir.is_none_or(|vd| angle_between_xz(vd, ahead.chord_dir_xz) <= 40.0_f32.to_radians());
+        if self.t_air_s >= AIR_ROLL_MIN_T_AIR_S
+            && ahead.straight_clear_m >= AIR_ROLL_MIN_STRAIGHT_M
+            && st.air_roll_ok
+            && aligned_with_chord
+            && stop_goal_dist.is_none_or(|d| d >= BJ_STOP_GOAL_GUARD_M)
+        {
+            let mut roll_dir = ahead.chord_dir_xz;
+            if ahead.lateral_err_m.abs() > 0.35 {
+                let aim_dist = ahead.straight_clear_m.clamp(5.0, 9.0);
+                let ax = ahead.projected_pt[0] + ahead.chord_dir_xz[0] * aim_dist - st.pos[0];
+                let az = ahead.projected_pt[2] + ahead.chord_dir_xz[1] * aim_dist - st.pos[2];
+                if let Some(centered) = norm_xz([ax, az]) {
+                    if angle_between_xz(centered, ahead.chord_dir_xz) <= 18.0_f32.to_radians() {
+                        roll_dir = centered;
+                    }
+                }
+            }
+            let yaw = yaw_from_xz(roll_dir);
+            return SkillDirective {
+                state: SkillState::AirChain,
+                action: TasAction::AirRoll { yaw },
+                move_dir_xz: roll_dir,
+                look_dir: dir3_from_xz_pitch(roll_dir, 0.03),
+                pre_turn_camera: false,
+                reason: "air_roll_straight",
+            };
+        }
+
+        // 4. Lateral drift correction via DoubleJump (> 1.2 m off centerline) only when NOT
+        //    already converging back to the centerline at high AirRoll cruise speed.
+        let right_xz = [ahead.chord_dir_xz[1], -ahead.chord_dir_xz[0]];
+        let lat_vel = st.vel[0] * right_xz[0] + st.vel[2] * right_xz[1];
+        let converging_to_center = ahead.lateral_err_m * lat_vel < -1.5;
+        if st.air_jumps > 0
+            && ahead.lateral_err_m.abs() > AIR_DJ_LATERAL_ERR_M
+            && !converging_to_center
+            && st.vel[1] <= 2.0
+            && speed_xz < 22.0
+        {
+            return SkillDirective {
+                state: SkillState::AirChain,
+                action: TasAction::DoubleJump { dir: pursuit_dir },
+                move_dir_xz: pursuit_dir,
+                look_dir,
+                pre_turn_camera: pre_turn,
+                reason: "air_dj_lateral_correct",
+            };
+        }
+
+        // 5. Imminent dead-end wall hit (no DoubleJump left OR approaching a sharp > 60 deg
+        //    corner wall <= 5 m at high speed) or fast StopGoal < 10 m -> AimGlide brake.
         let fast_stop_approach =
             stop_goal_dist.is_some_and(|d| d < 10.0) && speed_xz > 8.0;
+        let sharp_corner_wall = matches!(
+            ahead.next_event,
+            CorridorEvent::Corner { angle_rad, dist_m }
+                if angle_rad > 60.0_f32.to_radians() && dist_m <= 5.0
+        );
         let vel_diverges_hard = vel_dir
             .is_some_and(|vd| angle_between_xz(vd, ahead.chord_dir_xz) > 45.0_f32.to_radians());
-        let vel_wall_hit = st.vel[1] <= 3.5
-            && speed_xz > 4.0
+        let vel_wall_hit = (st.air_jumps == 0 || sharp_corner_wall)
+            && st.vel[1] <= 3.0
+            && speed_xz > 12.0
             && (ahead.straight_clear_m < 4.5 || vel_diverges_hard)
             && predicts_air_wall_hit(st, ahead.projected_pt[1], input.geom, input.dynamics);
         if vel_wall_hit || fast_stop_approach {
@@ -478,27 +529,7 @@ impl TacticalSkillExecutor {
             };
         }
 
-        // 4. Mid-air AirRoll boost at t_air >= 0.18 s on clear >= 10 m straightaways.
-        let aligned_with_chord =
-            vel_dir.is_none_or(|vd| angle_between_xz(vd, ahead.chord_dir_xz) <= 35.0_f32.to_radians());
-        if self.t_air_s >= AIR_ROLL_MIN_T_AIR_S
-            && ahead.straight_clear_m >= AIR_ROLL_MIN_STRAIGHT_M
-            && st.air_roll_ok
-            && aligned_with_chord
-            && stop_goal_dist.is_none_or(|d| d >= BJ_STOP_GOAL_GUARD_M)
-        {
-            let yaw = yaw_from_xz(ahead.chord_dir_xz);
-            return SkillDirective {
-                state: SkillState::AirChain,
-                action: TasAction::AirRoll { yaw },
-                move_dir_xz: ahead.chord_dir_xz,
-                look_dir: dir3_from_xz_pitch(ahead.chord_dir_xz, 0.03),
-                pre_turn_camera: false,
-                reason: "air_roll_straight",
-            };
-        }
-
-        // 5. Clean momentum-preserving air cruise (no RMB drag).
+        // 6. Clean momentum-preserving air cruise (no RMB drag).
         SkillDirective {
             state: SkillState::AirChain,
             action: TasAction::Sprint { dir: pursuit_dir },
@@ -552,15 +583,15 @@ impl TacticalSkillExecutor {
             };
         }
 
-        // 3. GroundRoll on aligned moderate clear runs (>= 6.8 m, ceil >= 1.5 m, live clearance >= 0.55 m).
+        // 3. GroundRoll on aligned moderate clear runs (>= 5.8 m, ceil >= 1.5 m, live clearance >= 0.50 m).
         //    A GroundRoll travels ~9-11 m; requiring centerline alignment prevents sideways ping-pong
         //    overshoots across narrow corridors when rejoining from off-axis.
         let aligned_for_roll = ahead.lateral_err_m.abs() <= 1.2
             && angle_between_xz(move_dir_xz, ahead.chord_dir_xz) <= 25.0_f32.to_radians();
-        if ahead.straight_clear_m >= 6.8
+        if ahead.straight_clear_m >= 5.8
             && ahead.min_ceil_h >= 1.5
             && live_ceil_h >= 1.5
-            && live_clr >= 0.55
+            && live_clr >= 0.50
             && aligned_for_roll
             && stop_goal_dist.is_none_or(|d| d >= 8.5)
         {
@@ -663,7 +694,7 @@ fn predicts_air_wall_hit(
     // linear-tangent false positives against 2.4 m doorway lintels while rising, and clamps
     // slightly above floor so descending cleanly toward open ground never counts as a wall hit.
     const GRAVITY_M_S2: f32 = 19.6;
-    const MAX_AIR_BRAKE_PROBE_M: f32 = 6.5;
+    const MAX_AIR_BRAKE_PROBE_M: f32 = 6.2;
     let speed_xz = st.vel[0].hypot(st.vel[2]);
     let dt_probe = if speed_xz > 1e-3 {
         AIR_BRAKE_HORIZON_S.min(MAX_AIR_BRAKE_PROBE_M / speed_xz)

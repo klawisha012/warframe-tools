@@ -2071,6 +2071,18 @@
       "source_location": "L19"
     },
     {
+      "id": "apps_wf_overlay_src_components_controlpanel_controlpanel",
+      "label": "ControlPanel()",
+      "_callable": true,
+      "_origin": "ast",
+      "community": 30,
+      "community_name": "TabViews.tsx",
+      "file_type": "code",
+      "norm_label": "controlpanel()",
+      "source_file": "apps/wf-overlay/src/components/ControlPanel.tsx",
+      "source_location": "L104"
+    },
+    {
       "id": "apps_wf_overlay_src_components_icons_closeicon",
       "label": "CloseIcon()",
       "_callable": true,
@@ -2777,18 +2789,6 @@
       "norm_label": "readstoredport()",
       "source_file": "apps/wf-overlay/src/App.tsx",
       "source_location": "L56"
-    },
-    {
-      "id": "apps_wf_overlay_src_components_controlpanel_controlpanel",
-      "label": "ControlPanel()",
-      "_callable": true,
-      "_origin": "ast",
-      "community": 60,
-      "community_name": "App.tsx",
-      "file_type": "code",
-      "norm_label": "controlpanel()",
-      "source_file": "apps/wf-overlay/src/components/ControlPanel.tsx",
-      "source_location": "L104"
     },
     {
       "id": "apps_wf_overlay_src_tauribridge_getdaemonport",
@@ -5352,6 +5352,17 @@
       "source_location": ""
     },
     {
+      "id": "apps_warframe_tas_src_tas_engine_plannerdirective",
+      "label": "PlannerDirective",
+      "_origin": "ast",
+      "community": 100,
+      "community_name": "SCurveCameraArbiter",
+      "file_type": "code",
+      "norm_label": "plannerdirective",
+      "source_file": "apps/warframe-tas/src/tas/engine.rs",
+      "source_location": "L423"
+    },
+    {
       "id": "crates_wf_autopilot_src_arbiter_scurve",
       "label": "arbiter_scurve.rs",
       "_origin": "ast",
@@ -5935,6 +5946,17 @@
       "source_location": "L656"
     },
     {
+      "id": "crates_wf_autopilot_src_minigames_corpusclick_to_cursor_mode",
+      "label": ".to_cursor_mode()",
+      "_origin": "ast",
+      "community": 100,
+      "community_name": "SCurveCameraArbiter",
+      "file_type": "code",
+      "norm_label": ".to_cursor_mode()",
+      "source_file": "crates/wf_autopilot/src/minigames.rs",
+      "source_location": "L288"
+    },
+    {
       "id": "crates_wf_autopilot_src_nav_v2_arbiter_predictiveinputarbiter_scurve",
       "label": ".scurve()",
       "_origin": "ast",
@@ -5966,6 +5988,17 @@
       "norm_label": ".step_with_transition()",
       "source_file": "crates/wf_autopilot/src/tas_arbiter.rs",
       "source_location": "L782"
+    },
+    {
+      "id": "crates_wf_proto_src_contracts_cursormode",
+      "label": "CursorMode",
+      "_origin": "ast",
+      "community": 100,
+      "community_name": "SCurveCameraArbiter",
+      "file_type": "code",
+      "norm_label": "cursormode",
+      "source_file": "crates/wf_proto/src/contracts.rs",
+      "source_location": "L312"
     },
     {
       "id": "crates_wf_proto_src_contracts_fastpose",
@@ -7547,28 +7580,6 @@
       "source_location": "L11"
     },
     {
-      "id": "apps_warframe_tas_src_runtime_input_lease_inputleasemanager",
-      "label": "InputLeaseManager",
-      "_origin": "ast",
-      "community": 107,
-      "community_name": "input_lease.rs",
-      "file_type": "code",
-      "norm_label": "inputleasemanager",
-      "source_file": "apps/warframe-tas/src/runtime/input_lease.rs",
-      "source_location": "L207"
-    },
-    {
-      "id": "apps_warframe_tas_src_runtime_input_lease_key_to_scancode",
-      "label": "key_to_scancode()",
-      "_origin": "ast",
-      "community": 107,
-      "community_name": "input_lease.rs",
-      "file_type": "code",
-      "norm_label": "key_to_scancode()",
-      "source_file": "apps/warframe-tas/src/runtime/input_lease.rs",
-      "source_location": "L166"
-    },
-    {
       "id": "apps_warframe_tas_src_runtime_input_lease_keyin",
       "label": "KeyIn",
       "_origin": "ast",
@@ -7668,17 +7679,6 @@
       "source_location": "L53"
     },
     {
-      "id": "apps_warframe_tas_src_runtime_input_lease_rs_option",
-      "label": "Option",
-      "_origin": "ast",
-      "community": 107,
-      "community_name": "input_lease.rs",
-      "file_type": "code",
-      "norm_label": "option",
-      "source_file": "",
-      "source_location": ""
-    },
-    {
       "id": "apps_warframe_tas_src_runtime_input_lease_rs_send",
       "label": "Send",
       "_origin": "ast",
@@ -7686,17 +7686,6 @@
       "community_name": "input_lease.rs",
       "file_type": "code",
       "norm_label": "send",
-      "source_file": "",
-      "source_location": ""
-    },
-    {
-      "id": "apps_warframe_tas_src_runtime_input_lease_rs_vec",
-      "label": "Vec",
-      "_origin": "ast",
-      "community": 107,
-      "community_name": "input_lease.rs",
-      "file_type": "code",
-      "norm_label": "vec",
       "source_file": "",
       "source_location": ""
     },
@@ -7836,88 +7825,33 @@
       "source_location": "L14"
     },
     {
-      "id": "crates_wf_autopilot_src_tas_arbiter_ability_scan",
-      "label": "ability_scan()",
+      "id": "crates_wf_autopilot_src_nav_v2_arbiter_predictiveinputarbiter_sequencer",
+      "label": ".sequencer()",
       "_origin": "ast",
       "community": 11,
-      "community_name": ".step",
+      "community_name": "KeySequencer",
       "file_type": "code",
-      "norm_label": "ability_scan()",
-      "source_file": "crates/wf_autopilot/src/tas_arbiter.rs",
-      "source_location": "L1611"
-    },
-    {
-      "id": "crates_wf_autopilot_src_tas_arbiter_action_ground_dir_xz",
-      "label": "action_ground_dir_xz()",
-      "_origin": "ast",
-      "community": 11,
-      "community_name": ".step",
-      "file_type": "code",
-      "norm_label": "action_ground_dir_xz()",
-      "source_file": "crates/wf_autopilot/src/tas_arbiter.rs",
-      "source_location": "L1638"
-    },
-    {
-      "id": "crates_wf_autopilot_src_tas_arbiter_impulse_direction",
-      "label": "impulse_direction()",
-      "_origin": "ast",
-      "community": 11,
-      "community_name": ".step",
-      "file_type": "code",
-      "norm_label": "impulse_direction()",
-      "source_file": "crates/wf_autopilot/src/tas_arbiter.rs",
-      "source_location": "L1621"
+      "norm_label": ".sequencer()",
+      "source_file": "crates/wf_autopilot/src/nav_v2/arbiter.rs",
+      "source_location": "L173"
     },
     {
       "id": "crates_wf_autopilot_src_tas_arbiter_keysequencer",
       "label": "KeySequencer",
       "_origin": "ast",
       "community": 11,
-      "community_name": ".step",
+      "community_name": "KeySequencer",
       "file_type": "code",
       "norm_label": "keysequencer",
       "source_file": "crates/wf_autopilot/src/tas_arbiter.rs",
       "source_location": "L319"
     },
     {
-      "id": "crates_wf_autopilot_src_tas_arbiter_keysequencer_finish_transference_settle",
-      "label": ".finish_transference_settle()",
-      "_origin": "ast",
-      "community": 11,
-      "community_name": ".step",
-      "file_type": "code",
-      "norm_label": ".finish_transference_settle()",
-      "source_file": "crates/wf_autopilot/src/tas_arbiter.rs",
-      "source_location": "L404"
-    },
-    {
-      "id": "crates_wf_autopilot_src_tas_arbiter_keysequencer_has_pending_transference",
-      "label": ".has_pending_transference()",
-      "_origin": "ast",
-      "community": 11,
-      "community_name": ".step",
-      "file_type": "code",
-      "norm_label": ".has_pending_transference()",
-      "source_file": "crates/wf_autopilot/src/tas_arbiter.rs",
-      "source_location": "L412"
-    },
-    {
-      "id": "crates_wf_autopilot_src_tas_arbiter_keysequencer_in_transference_settle",
-      "label": ".in_transference_settle()",
-      "_origin": "ast",
-      "community": 11,
-      "community_name": ".step",
-      "file_type": "code",
-      "norm_label": ".in_transference_settle()",
-      "source_file": "crates/wf_autopilot/src/tas_arbiter.rs",
-      "source_location": "L397"
-    },
-    {
       "id": "crates_wf_autopilot_src_tas_arbiter_keysequencer_is_combo_active",
       "label": ".is_combo_active()",
       "_origin": "ast",
       "community": 11,
-      "community_name": ".step",
+      "community_name": "KeySequencer",
       "file_type": "code",
       "norm_label": ".is_combo_active()",
       "source_file": "crates/wf_autopilot/src/tas_arbiter.rs",
@@ -7928,29 +7862,18 @@
       "label": ".mark_combo()",
       "_origin": "ast",
       "community": 11,
-      "community_name": ".step",
+      "community_name": "KeySequencer",
       "file_type": "code",
       "norm_label": ".mark_combo()",
       "source_file": "crates/wf_autopilot/src/tas_arbiter.rs",
       "source_location": "L385"
     },
     {
-      "id": "crates_wf_autopilot_src_tas_arbiter_keysequencer_observe_live_frame",
-      "label": ".observe_live_frame()",
-      "_origin": "ast",
-      "community": 11,
-      "community_name": ".step",
-      "file_type": "code",
-      "norm_label": ".observe_live_frame()",
-      "source_file": "crates/wf_autopilot/src/tas_arbiter.rs",
-      "source_location": "L352"
-    },
-    {
       "id": "crates_wf_autopilot_src_tas_arbiter_keysequencer_phase_ms",
       "label": ".phase_ms()",
       "_origin": "ast",
       "community": 11,
-      "community_name": ".step",
+      "community_name": "KeySequencer",
       "file_type": "code",
       "norm_label": ".phase_ms()",
       "source_file": "crates/wf_autopilot/src/tas_arbiter.rs",
@@ -7961,7 +7884,7 @@
       "label": ".phase_u64()",
       "_origin": "ast",
       "community": 11,
-      "community_name": ".step",
+      "community_name": "KeySequencer",
       "file_type": "code",
       "norm_label": ".phase_u64()",
       "source_file": "crates/wf_autopilot/src/tas_arbiter.rs",
@@ -7972,7 +7895,7 @@
       "label": ".push_key()",
       "_origin": "ast",
       "community": 11,
-      "community_name": ".step",
+      "community_name": "KeySequencer",
       "file_type": "code",
       "norm_label": ".push_key()",
       "source_file": "crates/wf_autopilot/src/tas_arbiter.rs",
@@ -7983,29 +7906,18 @@
       "label": ".push_rmb()",
       "_origin": "ast",
       "community": 11,
-      "community_name": ".step",
+      "community_name": "KeySequencer",
       "file_type": "code",
       "norm_label": ".push_rmb()",
       "source_file": "crates/wf_autopilot/src/tas_arbiter.rs",
       "source_location": "L574"
     },
     {
-      "id": "crates_wf_autopilot_src_tas_arbiter_keysequencer_sample",
-      "label": ".sample()",
-      "_origin": "ast",
-      "community": 11,
-      "community_name": ".step",
-      "file_type": "code",
-      "norm_label": ".sample()",
-      "source_file": "crates/wf_autopilot/src/tas_arbiter.rs",
-      "source_location": "L579"
-    },
-    {
       "id": "crates_wf_autopilot_src_tas_arbiter_keysequencer_schedule_bullet_jump",
       "label": ".schedule_bullet_jump()",
       "_origin": "ast",
       "community": 11,
-      "community_name": ".step",
+      "community_name": "KeySequencer",
       "file_type": "code",
       "norm_label": ".schedule_bullet_jump()",
       "source_file": "crates/wf_autopilot/src/tas_arbiter.rs",
@@ -8016,7 +7928,7 @@
       "label": ".schedule_glide_roll()",
       "_origin": "ast",
       "community": 11,
-      "community_name": ".step",
+      "community_name": "KeySequencer",
       "file_type": "code",
       "norm_label": ".schedule_glide_roll()",
       "source_file": "crates/wf_autopilot/src/tas_arbiter.rs",
@@ -8027,7 +7939,7 @@
       "label": ".schedule_interact_tap()",
       "_origin": "ast",
       "community": 11,
-      "community_name": ".step",
+      "community_name": "KeySequencer",
       "file_type": "code",
       "norm_label": ".schedule_interact_tap()",
       "source_file": "crates/wf_autopilot/src/tas_arbiter.rs",
@@ -8038,7 +7950,7 @@
       "label": ".schedule_reload()",
       "_origin": "ast",
       "community": 11,
-      "community_name": ".step",
+      "community_name": "KeySequencer",
       "file_type": "code",
       "norm_label": ".schedule_reload()",
       "source_file": "crates/wf_autopilot/src/tas_arbiter.rs",
@@ -8049,7 +7961,7 @@
       "label": ".schedule_revive_hold()",
       "_origin": "ast",
       "community": 11,
-      "community_name": ".step",
+      "community_name": "KeySequencer",
       "file_type": "code",
       "norm_label": ".schedule_revive_hold()",
       "source_file": "crates/wf_autopilot/src/tas_arbiter.rs",
@@ -8060,7 +7972,7 @@
       "label": ".schedule_roll_tap()",
       "_origin": "ast",
       "community": 11,
-      "community_name": ".step",
+      "community_name": "KeySequencer",
       "file_type": "code",
       "norm_label": ".schedule_roll_tap()",
       "source_file": "crates/wf_autopilot/src/tas_arbiter.rs",
@@ -8071,7 +7983,7 @@
       "label": ".schedule_tap()",
       "_origin": "ast",
       "community": 11,
-      "community_name": ".step",
+      "community_name": "KeySequencer",
       "file_type": "code",
       "norm_label": ".schedule_tap()",
       "source_file": "crates/wf_autopilot/src/tas_arbiter.rs",
@@ -8082,7 +7994,7 @@
       "label": ".schedule_transference()",
       "_origin": "ast",
       "community": 11,
-      "community_name": ".step",
+      "community_name": "KeySequencer",
       "file_type": "code",
       "norm_label": ".schedule_transference()",
       "source_file": "crates/wf_autopilot/src/tas_arbiter.rs",
@@ -8093,7 +8005,7 @@
       "label": ".schedule_transference_cd()",
       "_origin": "ast",
       "community": 11,
-      "community_name": ".step",
+      "community_name": "KeySequencer",
       "file_type": "code",
       "norm_label": ".schedule_transference_cd()",
       "source_file": "crates/wf_autopilot/src/tas_arbiter.rs",
@@ -8104,7 +8016,7 @@
       "label": ".schedule_transference_urgent()",
       "_origin": "ast",
       "community": 11,
-      "community_name": ".step",
+      "community_name": "KeySequencer",
       "file_type": "code",
       "norm_label": ".schedule_transference_urgent()",
       "source_file": "crates/wf_autopilot/src/tas_arbiter.rs",
@@ -8115,66 +8027,22 @@
       "label": ".schedule_void_sling()",
       "_origin": "ast",
       "community": 11,
-      "community_name": ".step",
+      "community_name": "KeySequencer",
       "file_type": "code",
       "norm_label": ".schedule_void_sling()",
       "source_file": "crates/wf_autopilot/src/tas_arbiter.rs",
       "source_location": "L525"
     },
     {
-      "id": "crates_wf_autopilot_src_tas_arbiter_nonzero_dir",
-      "label": "nonzero_dir()",
-      "_origin": "ast",
-      "community": 11,
-      "community_name": ".step",
-      "file_type": "code",
-      "norm_label": "nonzero_dir()",
-      "source_file": "crates/wf_autopilot/src/tas_arbiter.rs",
-      "source_location": "L1668"
-    },
-    {
-      "id": "crates_wf_autopilot_src_tas_arbiter_rs_option",
-      "label": "Option",
-      "_origin": "ast",
-      "community": 11,
-      "community_name": ".step",
-      "file_type": "code",
-      "norm_label": "option",
-      "source_file": "",
-      "source_location": ""
-    },
-    {
-      "id": "crates_wf_autopilot_src_tas_arbiter_rs_vec",
-      "label": "Vec",
-      "_origin": "ast",
-      "community": 11,
-      "community_name": ".step",
-      "file_type": "code",
-      "norm_label": "vec",
-      "source_file": "",
-      "source_location": ""
-    },
-    {
       "id": "crates_wf_autopilot_src_tas_arbiter_tasinputarbiter_schedule_movement_keys",
       "label": ".schedule_movement_keys()",
       "_origin": "ast",
       "community": 11,
-      "community_name": ".step",
+      "community_name": "KeySequencer",
       "file_type": "code",
       "norm_label": ".schedule_movement_keys()",
       "source_file": "crates/wf_autopilot/src/tas_arbiter.rs",
       "source_location": "L1441"
-    },
-    {
-      "id": "crates_wf_autopilot_src_tas_arbiter_tasinputarbiter_step",
-      "label": ".step()",
-      "_origin": "ast",
-      "community": 11,
-      "community_name": ".step",
-      "file_type": "code",
-      "norm_label": ".step()",
-      "source_file": "crates/wf_autopilot/src/tas_arbiter.rs",
-      "source_location": "L840"
     },
     {
       "id": "docs_rust_overlay_readme",
@@ -10954,6 +10822,28 @@
       "source_location": "L1"
     },
     {
+      "id": "crates_wf_autopilot_src_tas_arbiter_ability_scan",
+      "label": "ability_scan()",
+      "_origin": "ast",
+      "community": 129,
+      "community_name": "tas_arbiter.rs",
+      "file_type": "code",
+      "norm_label": "ability_scan()",
+      "source_file": "crates/wf_autopilot/src/tas_arbiter.rs",
+      "source_location": "L1611"
+    },
+    {
+      "id": "crates_wf_autopilot_src_tas_arbiter_action_ground_dir_xz",
+      "label": "action_ground_dir_xz()",
+      "_origin": "ast",
+      "community": 129,
+      "community_name": "tas_arbiter.rs",
+      "file_type": "code",
+      "norm_label": "action_ground_dir_xz()",
+      "source_file": "crates/wf_autopilot/src/tas_arbiter.rs",
+      "source_location": "L1638"
+    },
+    {
       "id": "crates_wf_autopilot_src_tas_arbiter_allow_operator_defaults_false_and_toggles",
       "label": "allow_operator_defaults_false_and_toggles()",
       "_origin": "ast",
@@ -11086,6 +10976,17 @@
       "source_location": "L1888"
     },
     {
+      "id": "crates_wf_autopilot_src_tas_arbiter_impulse_direction",
+      "label": "impulse_direction()",
+      "_origin": "ast",
+      "community": 129,
+      "community_name": "tas_arbiter.rs",
+      "file_type": "code",
+      "norm_label": "impulse_direction()",
+      "source_file": "crates/wf_autopilot/src/tas_arbiter.rs",
+      "source_location": "L1621"
+    },
+    {
       "id": "crates_wf_autopilot_src_tas_arbiter_keyphase",
       "label": "KeyPhase",
       "_origin": "ast",
@@ -11128,6 +11029,72 @@
       "norm_label": ".default()",
       "source_file": "crates/wf_autopilot/src/tas_arbiter.rs",
       "source_location": "L333"
+    },
+    {
+      "id": "crates_wf_autopilot_src_tas_arbiter_keysequencer_finish_transference_settle",
+      "label": ".finish_transference_settle()",
+      "_origin": "ast",
+      "community": 129,
+      "community_name": "tas_arbiter.rs",
+      "file_type": "code",
+      "norm_label": ".finish_transference_settle()",
+      "source_file": "crates/wf_autopilot/src/tas_arbiter.rs",
+      "source_location": "L404"
+    },
+    {
+      "id": "crates_wf_autopilot_src_tas_arbiter_keysequencer_has_pending_transference",
+      "label": ".has_pending_transference()",
+      "_origin": "ast",
+      "community": 129,
+      "community_name": "tas_arbiter.rs",
+      "file_type": "code",
+      "norm_label": ".has_pending_transference()",
+      "source_file": "crates/wf_autopilot/src/tas_arbiter.rs",
+      "source_location": "L412"
+    },
+    {
+      "id": "crates_wf_autopilot_src_tas_arbiter_keysequencer_in_transference_settle",
+      "label": ".in_transference_settle()",
+      "_origin": "ast",
+      "community": 129,
+      "community_name": "tas_arbiter.rs",
+      "file_type": "code",
+      "norm_label": ".in_transference_settle()",
+      "source_file": "crates/wf_autopilot/src/tas_arbiter.rs",
+      "source_location": "L397"
+    },
+    {
+      "id": "crates_wf_autopilot_src_tas_arbiter_keysequencer_observe_live_frame",
+      "label": ".observe_live_frame()",
+      "_origin": "ast",
+      "community": 129,
+      "community_name": "tas_arbiter.rs",
+      "file_type": "code",
+      "norm_label": ".observe_live_frame()",
+      "source_file": "crates/wf_autopilot/src/tas_arbiter.rs",
+      "source_location": "L352"
+    },
+    {
+      "id": "crates_wf_autopilot_src_tas_arbiter_keysequencer_sample",
+      "label": ".sample()",
+      "_origin": "ast",
+      "community": 129,
+      "community_name": "tas_arbiter.rs",
+      "file_type": "code",
+      "norm_label": ".sample()",
+      "source_file": "crates/wf_autopilot/src/tas_arbiter.rs",
+      "source_location": "L579"
+    },
+    {
+      "id": "crates_wf_autopilot_src_tas_arbiter_nonzero_dir",
+      "label": "nonzero_dir()",
+      "_origin": "ast",
+      "community": 129,
+      "community_name": "tas_arbiter.rs",
+      "file_type": "code",
+      "norm_label": "nonzero_dir()",
+      "source_file": "crates/wf_autopilot/src/tas_arbiter.rs",
+      "source_location": "L1668"
     },
     {
       "id": "crates_wf_autopilot_src_tas_arbiter_pxperradcalibrator",
@@ -11185,6 +11152,17 @@
       "source_location": ""
     },
     {
+      "id": "crates_wf_autopilot_src_tas_arbiter_rs_option",
+      "label": "Option",
+      "_origin": "ast",
+      "community": 129,
+      "community_name": "tas_arbiter.rs",
+      "file_type": "code",
+      "norm_label": "option",
+      "source_file": "",
+      "source_location": ""
+    },
+    {
       "id": "crates_wf_autopilot_src_tas_arbiter_rs_self",
       "label": "Self",
       "_origin": "ast",
@@ -11192,6 +11170,17 @@
       "community_name": "tas_arbiter.rs",
       "file_type": "code",
       "norm_label": "self",
+      "source_file": "",
+      "source_location": ""
+    },
+    {
+      "id": "crates_wf_autopilot_src_tas_arbiter_rs_vec",
+      "label": "Vec",
+      "_origin": "ast",
+      "community": 129,
+      "community_name": "tas_arbiter.rs",
+      "file_type": "code",
+      "norm_label": "vec",
       "source_file": "",
       "source_location": ""
     },
@@ -11315,6 +11304,17 @@
       "norm_label": ".steer_slew()",
       "source_file": "crates/wf_autopilot/src/tas_arbiter.rs",
       "source_location": "L1537"
+    },
+    {
+      "id": "crates_wf_autopilot_src_tas_arbiter_tasinputarbiter_step",
+      "label": ".step()",
+      "_origin": "ast",
+      "community": 129,
+      "community_name": "tas_arbiter.rs",
+      "file_type": "code",
+      "norm_label": ".step()",
+      "source_file": "crates/wf_autopilot/src/tas_arbiter.rs",
+      "source_location": "L840"
     },
     {
       "id": "crates_wf_autopilot_src_tas_arbiter_tasinputarbiter_step_cursor_mode",
@@ -17492,6 +17492,50 @@
       "source_location": ""
     },
     {
+      "id": "apps_warframe_tas_src_runtime_input_lease_inputleasemanager",
+      "label": "InputLeaseManager",
+      "_origin": "ast",
+      "community": 150,
+      "community_name": "dispatch_cinematic_skip_key",
+      "file_type": "code",
+      "norm_label": "inputleasemanager",
+      "source_file": "apps/warframe-tas/src/runtime/input_lease.rs",
+      "source_location": "L207"
+    },
+    {
+      "id": "apps_warframe_tas_src_runtime_input_lease_key_to_scancode",
+      "label": "key_to_scancode()",
+      "_origin": "ast",
+      "community": 150,
+      "community_name": "dispatch_cinematic_skip_key",
+      "file_type": "code",
+      "norm_label": "key_to_scancode()",
+      "source_file": "apps/warframe-tas/src/runtime/input_lease.rs",
+      "source_location": "L166"
+    },
+    {
+      "id": "apps_warframe_tas_src_runtime_input_lease_rs_option",
+      "label": "Option",
+      "_origin": "ast",
+      "community": 150,
+      "community_name": "dispatch_cinematic_skip_key",
+      "file_type": "code",
+      "norm_label": "option",
+      "source_file": "",
+      "source_location": ""
+    },
+    {
+      "id": "apps_warframe_tas_src_runtime_input_lease_rs_vec",
+      "label": "Vec",
+      "_origin": "ast",
+      "community": 150,
+      "community_name": "dispatch_cinematic_skip_key",
+      "file_type": "code",
+      "norm_label": "vec",
+      "source_file": "",
+      "source_location": ""
+    },
+    {
       "id": "crates_wf_spatial_cpp_wf_recast_shim_wfsolidconvex_aabb_hi",
       "label": "aabb_hi",
       "_origin": "ast",
@@ -23238,17 +23282,6 @@
       "source_location": "L379"
     },
     {
-      "id": "apps_warframe_tas_src_tas_engine_plannerdirective",
-      "label": "PlannerDirective",
-      "_origin": "ast",
-      "community": 20,
-      "community_name": "engine.rs",
-      "file_type": "code",
-      "norm_label": "plannerdirective",
-      "source_file": "apps/warframe-tas/src/tas/engine.rs",
-      "source_location": "L423"
-    },
-    {
       "id": "apps_warframe_tas_src_tas_engine_plannerpanicguard",
       "label": "PlannerPanicGuard",
       "_origin": "ast",
@@ -23788,17 +23821,6 @@
       "source_location": "L1"
     },
     {
-      "id": "crates_wf_autopilot_src_minigames_corpusclick_to_cursor_mode",
-      "label": ".to_cursor_mode()",
-      "_origin": "ast",
-      "community": 20,
-      "community_name": "engine.rs",
-      "file_type": "code",
-      "norm_label": ".to_cursor_mode()",
-      "source_file": "crates/wf_autopilot/src/minigames.rs",
-      "source_location": "L288"
-    },
-    {
       "id": "crates_wf_autopilot_src_nav_v2_pipeline_navv2tickoutput",
       "label": "NavV2TickOutput",
       "_origin": "ast",
@@ -23852,17 +23874,6 @@
       "norm_label": "flickstate",
       "source_file": "crates/wf_autopilot/src/tas_arbiter.rs",
       "source_location": "L86"
-    },
-    {
-      "id": "crates_wf_proto_src_contracts_cursormode",
-      "label": "CursorMode",
-      "_origin": "ast",
-      "community": 20,
-      "community_name": "engine.rs",
-      "file_type": "code",
-      "norm_label": "cursormode",
-      "source_file": "crates/wf_proto/src/contracts.rs",
-      "source_location": "L312"
     },
     {
       "id": "crates_wf_proto_src_contracts_taskatomkind",
@@ -31244,11 +31255,44 @@
       "source_location": ""
     },
     {
+      "id": "apps_warframe_tas_src_runtime_eelog",
+      "label": "eelog.rs",
+      "_origin": "ast",
+      "community": 41,
+      "community_name": "eelog.rs",
+      "file_type": "code",
+      "norm_label": "eelog.rs",
+      "source_file": "apps/warframe-tas/src/runtime/eelog.rs",
+      "source_location": "L1"
+    },
+    {
+      "id": "apps_warframe_tas_src_runtime_eelog_arm",
+      "label": "arm()",
+      "_origin": "ast",
+      "community": 41,
+      "community_name": "eelog.rs",
+      "file_type": "code",
+      "norm_label": "arm()",
+      "source_file": "apps/warframe-tas/src/runtime/eelog.rs",
+      "source_location": "L82"
+    },
+    {
+      "id": "apps_warframe_tas_src_runtime_eelog_eelog_reopen_detects_file_replacement_even_when_new_file_is_larger",
+      "label": "eelog_reopen_detects_file_replacement_even_when_new_file_is_larger()",
+      "_origin": "ast",
+      "community": 41,
+      "community_name": "eelog.rs",
+      "file_type": "code",
+      "norm_label": "eelog_reopen_detects_file_replacement_even_when_new_file_is_larger()",
+      "source_file": "apps/warframe-tas/src/runtime/eelog.rs",
+      "source_location": "L1133"
+    },
+    {
       "id": "apps_warframe_tas_src_runtime_eelog_eelogevent",
       "label": "EeLogEvent",
       "_origin": "ast",
       "community": 41,
-      "community_name": "EeLogParser",
+      "community_name": "eelog.rs",
       "file_type": "code",
       "norm_label": "eelogevent",
       "source_file": "apps/warframe-tas/src/runtime/eelog.rs",
@@ -31259,7 +31303,7 @@
       "label": "EeLogParser",
       "_origin": "ast",
       "community": 41,
-      "community_name": "EeLogParser",
+      "community_name": "eelog.rs",
       "file_type": "code",
       "norm_label": "eelogparser",
       "source_file": "apps/warframe-tas/src/runtime/eelog.rs",
@@ -31270,7 +31314,7 @@
       "label": ".arm_pause_dismiss_if_needed()",
       "_origin": "ast",
       "community": 41,
-      "community_name": "EeLogParser",
+      "community_name": "eelog.rs",
       "file_type": "code",
       "norm_label": ".arm_pause_dismiss_if_needed()",
       "source_file": "apps/warframe-tas/src/runtime/eelog.rs",
@@ -31281,7 +31325,7 @@
       "label": ".clear_skip_key()",
       "_origin": "ast",
       "community": 41,
-      "community_name": "EeLogParser",
+      "community_name": "eelog.rs",
       "file_type": "code",
       "norm_label": ".clear_skip_key()",
       "source_file": "apps/warframe-tas/src/runtime/eelog.rs",
@@ -31292,7 +31336,7 @@
       "label": ".gameplay_s()",
       "_origin": "ast",
       "community": 41,
-      "community_name": "EeLogParser",
+      "community_name": "eelog.rs",
       "file_type": "code",
       "norm_label": ".gameplay_s()",
       "source_file": "apps/warframe-tas/src/runtime/eelog.rs",
@@ -31303,7 +31347,7 @@
       "label": ".mark_skip_sent()",
       "_origin": "ast",
       "community": 41,
-      "community_name": "EeLogParser",
+      "community_name": "eelog.rs",
       "file_type": "code",
       "norm_label": ".mark_skip_sent()",
       "source_file": "apps/warframe-tas/src/runtime/eelog.rs",
@@ -31314,7 +31358,7 @@
       "label": ".observe()",
       "_origin": "ast",
       "community": 41,
-      "community_name": "EeLogParser",
+      "community_name": "eelog.rs",
       "file_type": "code",
       "norm_label": ".observe()",
       "source_file": "apps/warframe-tas/src/runtime/eelog.rs",
@@ -31325,7 +31369,7 @@
       "label": ".state()",
       "_origin": "ast",
       "community": 41,
-      "community_name": "EeLogParser",
+      "community_name": "eelog.rs",
       "file_type": "code",
       "norm_label": ".state()",
       "source_file": "apps/warframe-tas/src/runtime/eelog.rs",
@@ -31336,7 +31380,7 @@
       "label": ".finish_since()",
       "_origin": "ast",
       "community": 41,
-      "community_name": "EeLogParser",
+      "community_name": "eelog.rs",
       "file_type": "code",
       "norm_label": ".finish_since()",
       "source_file": "apps/warframe-tas/src/runtime/eelog.rs",
@@ -31347,7 +31391,7 @@
       "label": "EeLogState",
       "_origin": "ast",
       "community": 41,
-      "community_name": "EeLogParser",
+      "community_name": "eelog.rs",
       "file_type": "code",
       "norm_label": "eelogstate",
       "source_file": "apps/warframe-tas/src/runtime/eelog.rs",
@@ -31358,7 +31402,7 @@
       "label": ".ui_modal()",
       "_origin": "ast",
       "community": 41,
-      "community_name": "EeLogParser",
+      "community_name": "eelog.rs",
       "file_type": "code",
       "norm_label": ".ui_modal()",
       "source_file": "apps/warframe-tas/src/runtime/eelog.rs",
@@ -31369,7 +31413,7 @@
       "label": "finish_since()",
       "_origin": "ast",
       "community": 41,
-      "community_name": "EeLogParser",
+      "community_name": "eelog.rs",
       "file_type": "code",
       "norm_label": "finish_since()",
       "source_file": "apps/warframe-tas/src/runtime/eelog.rs",
@@ -31380,18 +31424,29 @@
       "label": "intro_cinematic_retries_skip_with_space_until_stop_or_control_ready()",
       "_origin": "ast",
       "community": 41,
-      "community_name": "EeLogParser",
+      "community_name": "eelog.rs",
       "file_type": "code",
       "norm_label": "intro_cinematic_retries_skip_with_space_until_stop_or_control_ready()",
       "source_file": "apps/warframe-tas/src/runtime/eelog.rs",
       "source_location": "L858"
     },
     {
+      "id": "apps_warframe_tas_src_runtime_eelog_latest_state",
+      "label": "latest_state()",
+      "_origin": "ast",
+      "community": 41,
+      "community_name": "eelog.rs",
+      "file_type": "code",
+      "norm_label": "latest_state()",
+      "source_file": "apps/warframe-tas/src/runtime/eelog.rs",
+      "source_location": "L78"
+    },
+    {
       "id": "apps_warframe_tas_src_runtime_eelog_missionoutcome",
       "label": "MissionOutcome",
       "_origin": "ast",
       "community": 41,
-      "community_name": "EeLogParser",
+      "community_name": "eelog.rs",
       "file_type": "code",
       "norm_label": "missionoutcome",
       "source_file": "apps/warframe-tas/src/runtime/eelog.rs",
@@ -31402,7 +31457,7 @@
       "label": "parse_u32_after_ci()",
       "_origin": "ast",
       "community": 41,
-      "community_name": "EeLogParser",
+      "community_name": "eelog.rs",
       "file_type": "code",
       "norm_label": "parse_u32_after_ci()",
       "source_file": "apps/warframe-tas/src/runtime/eelog.rs",
@@ -31413,7 +31468,7 @@
       "label": "parser_emits_control_ready_endless_rotations_and_bounty_stages()",
       "_origin": "ast",
       "community": 41,
-      "community_name": "EeLogParser",
+      "community_name": "eelog.rs",
       "file_type": "code",
       "norm_label": "parser_emits_control_ready_endless_rotations_and_bounty_stages()",
       "source_file": "apps/warframe-tas/src/runtime/eelog.rs",
@@ -31424,20 +31479,53 @@
       "label": "pause_menu_opened_between_launch_and_walk_still_self_heals_when_walk_starts()",
       "_origin": "ast",
       "community": 41,
-      "community_name": "EeLogParser",
+      "community_name": "eelog.rs",
       "file_type": "code",
       "norm_label": "pause_menu_opened_between_launch_and_walk_still_self_heals_when_walk_starts()",
       "source_file": "apps/warframe-tas/src/runtime/eelog.rs",
       "source_location": "L924"
     },
     {
+      "id": "apps_warframe_tas_src_runtime_eelog_ready",
+      "label": "ready()",
+      "_origin": "ast",
+      "community": 41,
+      "community_name": "eelog.rs",
+      "file_type": "code",
+      "norm_label": "ready()",
+      "source_file": "apps/warframe-tas/src/runtime/eelog.rs",
+      "source_location": "L86"
+    },
+    {
+      "id": "apps_warframe_tas_src_runtime_eelog_rs_file",
+      "label": "File",
+      "_origin": "ast",
+      "community": 41,
+      "community_name": "eelog.rs",
+      "file_type": "code",
+      "norm_label": "file",
+      "source_file": "",
+      "source_location": ""
+    },
+    {
       "id": "apps_warframe_tas_src_runtime_eelog_rs_option",
       "label": "Option",
       "_origin": "ast",
       "community": 41,
-      "community_name": "EeLogParser",
+      "community_name": "eelog.rs",
       "file_type": "code",
       "norm_label": "option",
+      "source_file": "",
+      "source_location": ""
+    },
+    {
+      "id": "apps_warframe_tas_src_runtime_eelog_rs_path",
+      "label": "Path",
+      "_origin": "ast",
+      "community": 41,
+      "community_name": "eelog.rs",
+      "file_type": "code",
+      "norm_label": "path",
       "source_file": "",
       "source_location": ""
     },
@@ -31446,7 +31534,7 @@
       "label": "String",
       "_origin": "ast",
       "community": 41,
-      "community_name": "EeLogParser",
+      "community_name": "eelog.rs",
       "file_type": "code",
       "norm_label": "string",
       "source_file": "",
@@ -31457,29 +31545,62 @@
       "label": "Scene",
       "_origin": "ast",
       "community": 41,
-      "community_name": "EeLogParser",
+      "community_name": "eelog.rs",
       "file_type": "code",
       "norm_label": "scene",
       "source_file": "apps/warframe-tas/src/runtime/eelog.rs",
       "source_location": "L99"
     },
     {
+      "id": "apps_warframe_tas_src_runtime_eelog_session",
+      "label": "session()",
+      "_origin": "ast",
+      "community": 41,
+      "community_name": "eelog.rs",
+      "file_type": "code",
+      "norm_label": "session()",
+      "source_file": "apps/warframe-tas/src/runtime/eelog.rs",
+      "source_location": "L73"
+    },
+    {
+      "id": "apps_warframe_tas_src_runtime_eelog_should_reopen_eelog",
+      "label": "should_reopen_eelog()",
+      "_origin": "ast",
+      "community": 41,
+      "community_name": "eelog.rs",
+      "file_type": "code",
+      "norm_label": "should_reopen_eelog()",
+      "source_file": "apps/warframe-tas/src/runtime/eelog.rs",
+      "source_location": "L609"
+    },
+    {
       "id": "apps_warframe_tas_src_runtime_eelog_skip_confirmed_prevents_trailing_esc_and_self_heals_pause_menu",
       "label": "skip_confirmed_prevents_trailing_esc_and_self_heals_pause_menu()",
       "_origin": "ast",
       "community": 41,
-      "community_name": "EeLogParser",
+      "community_name": "eelog.rs",
       "file_type": "code",
       "norm_label": "skip_confirmed_prevents_trailing_esc_and_self_heals_pause_menu()",
       "source_file": "apps/warframe-tas/src/runtime/eelog.rs",
       "source_location": "L834"
     },
     {
+      "id": "apps_warframe_tas_src_runtime_eelog_state_slot",
+      "label": "state_slot()",
+      "_origin": "ast",
+      "community": 41,
+      "community_name": "eelog.rs",
+      "file_type": "code",
+      "norm_label": "state_slot()",
+      "source_file": "apps/warframe-tas/src/runtime/eelog.rs",
+      "source_location": "L68"
+    },
+    {
       "id": "apps_warframe_tas_src_runtime_eelog_time_from_player_control_to_extraction_survives_two_intro_clips",
       "label": "time_from_player_control_to_extraction_survives_two_intro_clips()",
       "_origin": "ast",
       "community": 41,
-      "community_name": "EeLogParser",
+      "community_name": "eelog.rs",
       "file_type": "code",
       "norm_label": "time_from_player_control_to_extraction_survives_two_intro_clips()",
       "source_file": "apps/warframe-tas/src/runtime/eelog.rs",
@@ -38493,7 +38614,7 @@
       "file_type": "code",
       "norm_label": "compensate_dj_momentum()",
       "source_file": "crates/wf_autopilot/src/nav_v2/executor.rs",
-      "source_location": "L743"
+      "source_location": "L774"
     },
     {
       "id": "crates_wf_autopilot_src_nav_v2_executor_compute_look_and_preturn",
@@ -38504,7 +38625,7 @@
       "file_type": "code",
       "norm_label": "compute_look_and_preturn()",
       "source_file": "crates/wf_autopilot/src/nav_v2/executor.rs",
-      "source_location": "L724"
+      "source_location": "L755"
     },
     {
       "id": "crates_wf_autopilot_src_nav_v2_executor_detect_curb_step",
@@ -38515,7 +38636,7 @@
       "file_type": "code",
       "norm_label": "detect_curb_step()",
       "source_file": "crates/wf_autopilot/src/nav_v2/executor.rs",
-      "source_location": "L685"
+      "source_location": "L716"
     },
     {
       "id": "crates_wf_autopilot_src_nav_v2_executor_dir3_from_xz_pitch",
@@ -38526,7 +38647,7 @@
       "file_type": "code",
       "norm_label": "dir3_from_xz_pitch()",
       "source_file": "crates/wf_autopilot/src/nav_v2/executor.rs",
-      "source_location": "L762"
+      "source_location": "L793"
     },
     {
       "id": "crates_wf_autopilot_src_nav_v2_executor_dot2",
@@ -38537,7 +38658,7 @@
       "file_type": "code",
       "norm_label": "dot2()",
       "source_file": "crates/wf_autopilot/src/nav_v2/executor.rs",
-      "source_location": "L769"
+      "source_location": "L800"
     },
     {
       "id": "crates_wf_autopilot_src_nav_v2_executor_floor_distance_below",
@@ -38548,7 +38669,7 @@
       "file_type": "code",
       "norm_label": "floor_distance_below()",
       "source_file": "crates/wf_autopilot/src/nav_v2/executor.rs",
-      "source_location": "L643"
+      "source_location": "L674"
     },
     {
       "id": "crates_wf_autopilot_src_nav_v2_executor_noopskillextension",
@@ -38570,7 +38691,7 @@
       "file_type": "code",
       "norm_label": "norm3_or()",
       "source_file": "crates/wf_autopilot/src/nav_v2/executor.rs",
-      "source_location": "L774"
+      "source_location": "L805"
     },
     {
       "id": "crates_wf_autopilot_src_nav_v2_executor_predicts_air_wall_hit",
@@ -38581,7 +38702,7 @@
       "file_type": "code",
       "norm_label": "predicts_air_wall_hit()",
       "source_file": "crates/wf_autopilot/src/nav_v2/executor.rs",
-      "source_location": "L653"
+      "source_location": "L684"
     },
     {
       "id": "crates_wf_autopilot_src_nav_v2_executor_probe_live_ceiling_h",
@@ -38592,7 +38713,7 @@
       "file_type": "code",
       "norm_label": "probe_live_ceiling_h()",
       "source_file": "crates/wf_autopilot/src/nav_v2/executor.rs",
-      "source_location": "L631"
+      "source_location": "L662"
     },
     {
       "id": "crates_wf_autopilot_src_nav_v2_executor_resolve_stop_goal_dist",
@@ -38603,7 +38724,7 @@
       "file_type": "code",
       "norm_label": "resolve_stop_goal_dist()",
       "source_file": "crates/wf_autopilot/src/nav_v2/executor.rs",
-      "source_location": "L713"
+      "source_location": "L744"
     },
     {
       "id": "crates_wf_autopilot_src_nav_v2_executor_rs_default",
@@ -38691,7 +38812,7 @@
       "file_type": "code",
       "norm_label": ".compute_pursuit_dir_xz()",
       "source_file": "crates/wf_autopilot/src/nav_v2/executor.rs",
-      "source_location": "L605"
+      "source_location": "L636"
     },
     {
       "id": "crates_wf_autopilot_src_nav_v2_executor_tacticalskillexecutor_crouch_latched",
@@ -38724,7 +38845,7 @@
       "file_type": "code",
       "norm_label": ".eval_air_chain()",
       "source_file": "crates/wf_autopilot/src/nav_v2/executor.rs",
-      "source_location": "L367"
+      "source_location": "L370"
     },
     {
       "id": "crates_wf_autopilot_src_nav_v2_executor_tacticalskillexecutor_eval_corner_slide_roll",
@@ -38735,7 +38856,7 @@
       "file_type": "code",
       "norm_label": ".eval_corner_slide_roll()",
       "source_file": "crates/wf_autopilot/src/nav_v2/executor.rs",
-      "source_location": "L512"
+      "source_location": "L543"
     },
     {
       "id": "crates_wf_autopilot_src_nav_v2_executor_tacticalskillexecutor_last_ahead",
@@ -38834,7 +38955,7 @@
       "file_type": "code",
       "norm_label": ".try_parkour_launch()",
       "source_file": "crates/wf_autopilot/src/nav_v2/executor.rs",
-      "source_location": "L301"
+      "source_location": "L304"
     },
     {
       "id": "crates_wf_autopilot_src_nav_v2_executor_yaw_from_xz",
@@ -38845,7 +38966,7 @@
       "file_type": "code",
       "norm_label": "yaw_from_xz()",
       "source_file": "crates/wf_autopilot/src/nav_v2/executor.rs",
-      "source_location": "L757"
+      "source_location": "L788"
     },
     {
       "id": "apps_wf_overlay_src_tests_app_test",
@@ -44717,55 +44838,22 @@
       "source_location": "L32"
     },
     {
-      "id": "apps_warframe_tas_src_runtime_eelog",
-      "label": "eelog.rs",
-      "_origin": "ast",
-      "community": 86,
-      "community_name": "eelog.rs",
-      "file_type": "code",
-      "norm_label": "eelog.rs",
-      "source_file": "apps/warframe-tas/src/runtime/eelog.rs",
-      "source_location": "L1"
-    },
-    {
-      "id": "apps_warframe_tas_src_runtime_eelog_arm",
-      "label": "arm()",
-      "_origin": "ast",
-      "community": 86,
-      "community_name": "eelog.rs",
-      "file_type": "code",
-      "norm_label": "arm()",
-      "source_file": "apps/warframe-tas/src/runtime/eelog.rs",
-      "source_location": "L82"
-    },
-    {
       "id": "apps_warframe_tas_src_runtime_eelog_cinematic_skip_routes_through_input_lease_and_respects_priority",
       "label": "cinematic_skip_routes_through_input_lease_and_respects_priority()",
       "_origin": "ast",
       "community": 86,
-      "community_name": "eelog.rs",
+      "community_name": "EeLogSession",
       "file_type": "code",
       "norm_label": "cinematic_skip_routes_through_input_lease_and_respects_priority()",
       "source_file": "apps/warframe-tas/src/runtime/eelog.rs",
       "source_location": "L900"
     },
     {
-      "id": "apps_warframe_tas_src_runtime_eelog_eelog_reopen_detects_file_replacement_even_when_new_file_is_larger",
-      "label": "eelog_reopen_detects_file_replacement_even_when_new_file_is_larger()",
-      "_origin": "ast",
-      "community": 86,
-      "community_name": "eelog.rs",
-      "file_type": "code",
-      "norm_label": "eelog_reopen_detects_file_replacement_even_when_new_file_is_larger()",
-      "source_file": "apps/warframe-tas/src/runtime/eelog.rs",
-      "source_location": "L1133"
-    },
-    {
       "id": "apps_warframe_tas_src_runtime_eelog_eelogsession",
       "label": "EeLogSession",
       "_origin": "ast",
       "community": 86,
-      "community_name": "eelog.rs",
+      "community_name": "EeLogSession",
       "file_type": "code",
       "norm_label": "eelogsession",
       "source_file": "apps/warframe-tas/src/runtime/eelog.rs",
@@ -44776,7 +44864,7 @@
       "label": ".arm()",
       "_origin": "ast",
       "community": 86,
-      "community_name": "eelog.rs",
+      "community_name": "EeLogSession",
       "file_type": "code",
       "norm_label": ".arm()",
       "source_file": "apps/warframe-tas/src/runtime/eelog.rs",
@@ -44787,7 +44875,7 @@
       "label": ".armed_pid()",
       "_origin": "ast",
       "community": 86,
-      "community_name": "eelog.rs",
+      "community_name": "EeLogSession",
       "file_type": "code",
       "norm_label": ".armed_pid()",
       "source_file": "apps/warframe-tas/src/runtime/eelog.rs",
@@ -44798,7 +44886,7 @@
       "label": ".defer_retry()",
       "_origin": "ast",
       "community": 86,
-      "community_name": "eelog.rs",
+      "community_name": "EeLogSession",
       "file_type": "code",
       "norm_label": ".defer_retry()",
       "source_file": "apps/warframe-tas/src/runtime/eelog.rs",
@@ -44809,7 +44897,7 @@
       "label": ".is_ready()",
       "_origin": "ast",
       "community": 86,
-      "community_name": "eelog.rs",
+      "community_name": "EeLogSession",
       "file_type": "code",
       "norm_label": ".is_ready()",
       "source_file": "apps/warframe-tas/src/runtime/eelog.rs",
@@ -44820,7 +44908,7 @@
       "label": ".mark_dispatched()",
       "_origin": "ast",
       "community": 86,
-      "community_name": "eelog.rs",
+      "community_name": "EeLogSession",
       "file_type": "code",
       "norm_label": ".mark_dispatched()",
       "source_file": "apps/warframe-tas/src/runtime/eelog.rs",
@@ -44831,7 +44919,7 @@
       "label": ".new()",
       "_origin": "ast",
       "community": 86,
-      "community_name": "eelog.rs",
+      "community_name": "EeLogSession",
       "file_type": "code",
       "norm_label": ".new()",
       "source_file": "apps/warframe-tas/src/runtime/eelog.rs",
@@ -44842,7 +44930,7 @@
       "label": ".reset_parser()",
       "_origin": "ast",
       "community": 86,
-      "community_name": "eelog.rs",
+      "community_name": "EeLogSession",
       "file_type": "code",
       "norm_label": ".reset_parser()",
       "source_file": "apps/warframe-tas/src/runtime/eelog.rs",
@@ -44853,7 +44941,7 @@
       "label": ".state()",
       "_origin": "ast",
       "community": 86,
-      "community_name": "eelog.rs",
+      "community_name": "EeLogSession",
       "file_type": "code",
       "norm_label": ".state()",
       "source_file": "apps/warframe-tas/src/runtime/eelog.rs",
@@ -44864,53 +44952,20 @@
       "label": ".step()",
       "_origin": "ast",
       "community": 86,
-      "community_name": "eelog.rs",
+      "community_name": "EeLogSession",
       "file_type": "code",
       "norm_label": ".step()",
       "source_file": "apps/warframe-tas/src/runtime/eelog.rs",
       "source_location": "L514"
     },
     {
-      "id": "apps_warframe_tas_src_runtime_eelog_latest_state",
-      "label": "latest_state()",
-      "_origin": "ast",
-      "community": 86,
-      "community_name": "eelog.rs",
-      "file_type": "code",
-      "norm_label": "latest_state()",
-      "source_file": "apps/warframe-tas/src/runtime/eelog.rs",
-      "source_location": "L78"
-    },
-    {
-      "id": "apps_warframe_tas_src_runtime_eelog_ready",
-      "label": "ready()",
-      "_origin": "ast",
-      "community": 86,
-      "community_name": "eelog.rs",
-      "file_type": "code",
-      "norm_label": "ready()",
-      "source_file": "apps/warframe-tas/src/runtime/eelog.rs",
-      "source_location": "L86"
-    },
-    {
       "id": "apps_warframe_tas_src_runtime_eelog_rs_arc",
       "label": "Arc",
       "_origin": "ast",
       "community": 86,
-      "community_name": "eelog.rs",
+      "community_name": "EeLogSession",
       "file_type": "code",
       "norm_label": "arc",
-      "source_file": "",
-      "source_location": ""
-    },
-    {
-      "id": "apps_warframe_tas_src_runtime_eelog_rs_file",
-      "label": "File",
-      "_origin": "ast",
-      "community": 86,
-      "community_name": "eelog.rs",
-      "file_type": "code",
-      "norm_label": "file",
       "source_file": "",
       "source_location": ""
     },
@@ -44919,20 +44974,9 @@
       "label": "Instant",
       "_origin": "ast",
       "community": 86,
-      "community_name": "eelog.rs",
+      "community_name": "EeLogSession",
       "file_type": "code",
       "norm_label": "instant",
-      "source_file": "",
-      "source_location": ""
-    },
-    {
-      "id": "apps_warframe_tas_src_runtime_eelog_rs_path",
-      "label": "Path",
-      "_origin": "ast",
-      "community": 86,
-      "community_name": "eelog.rs",
-      "file_type": "code",
-      "norm_label": "path",
       "source_file": "",
       "source_location": ""
     },
@@ -44941,7 +44985,7 @@
       "label": "RwLock",
       "_origin": "ast",
       "community": 86,
-      "community_name": "eelog.rs",
+      "community_name": "EeLogSession",
       "file_type": "code",
       "norm_label": "rwlock",
       "source_file": "",
@@ -44952,29 +44996,18 @@
       "label": "Self",
       "_origin": "ast",
       "community": 86,
-      "community_name": "eelog.rs",
+      "community_name": "EeLogSession",
       "file_type": "code",
       "norm_label": "self",
       "source_file": "",
       "source_location": ""
     },
     {
-      "id": "apps_warframe_tas_src_runtime_eelog_session",
-      "label": "session()",
-      "_origin": "ast",
-      "community": 86,
-      "community_name": "eelog.rs",
-      "file_type": "code",
-      "norm_label": "session()",
-      "source_file": "apps/warframe-tas/src/runtime/eelog.rs",
-      "source_location": "L73"
-    },
-    {
       "id": "apps_warframe_tas_src_runtime_eelog_session_full_mission_flow_handles_flush_lag_pause_self_heal_and_extraction",
       "label": "session_full_mission_flow_handles_flush_lag_pause_self_heal_and_extraction()",
       "_origin": "ast",
       "community": 86,
-      "community_name": "eelog.rs",
+      "community_name": "EeLogSession",
       "file_type": "code",
       "norm_label": "session_full_mission_flow_handles_flush_lag_pause_self_heal_and_extraction()",
       "source_file": "apps/warframe-tas/src/runtime/eelog.rs",
@@ -44985,29 +45018,18 @@
       "label": "session_unfocused_defers_dispatch_without_losing_skip_key()",
       "_origin": "ast",
       "community": 86,
-      "community_name": "eelog.rs",
+      "community_name": "EeLogSession",
       "file_type": "code",
       "norm_label": "session_unfocused_defers_dispatch_without_losing_skip_key()",
       "source_file": "apps/warframe-tas/src/runtime/eelog.rs",
       "source_location": "L1107"
     },
     {
-      "id": "apps_warframe_tas_src_runtime_eelog_should_reopen_eelog",
-      "label": "should_reopen_eelog()",
-      "_origin": "ast",
-      "community": 86,
-      "community_name": "eelog.rs",
-      "file_type": "code",
-      "norm_label": "should_reopen_eelog()",
-      "source_file": "apps/warframe-tas/src/runtime/eelog.rs",
-      "source_location": "L609"
-    },
-    {
       "id": "apps_warframe_tas_src_runtime_eelog_skipaction",
       "label": "SkipAction",
       "_origin": "ast",
       "community": 86,
-      "community_name": "eelog.rs",
+      "community_name": "EeLogSession",
       "file_type": "code",
       "norm_label": "skipaction",
       "source_file": "apps/warframe-tas/src/runtime/eelog.rs",
@@ -45018,22 +45040,11 @@
       "label": "start()",
       "_origin": "ast",
       "community": 86,
-      "community_name": "eelog.rs",
+      "community_name": "EeLogSession",
       "file_type": "code",
       "norm_label": "start()",
       "source_file": "apps/warframe-tas/src/runtime/eelog.rs",
       "source_location": "L622"
-    },
-    {
-      "id": "apps_warframe_tas_src_runtime_eelog_state_slot",
-      "label": "state_slot()",
-      "_origin": "ast",
-      "community": 86,
-      "community_name": "eelog.rs",
-      "file_type": "code",
-      "norm_label": "state_slot()",
-      "source_file": "apps/warframe-tas/src/runtime/eelog.rs",
-      "source_location": "L68"
     },
     {
       "id": "crates_wf_proto_src_lib",
@@ -48037,17 +48048,6 @@
       "norm_label": ".reset()",
       "source_file": "crates/wf_autopilot/src/nav_v2/arbiter.rs",
       "source_location": "L159"
-    },
-    {
-      "id": "crates_wf_autopilot_src_nav_v2_arbiter_predictiveinputarbiter_sequencer",
-      "label": ".sequencer()",
-      "_origin": "ast",
-      "community": 97,
-      "community_name": "PredictiveInputArbiter",
-      "file_type": "code",
-      "norm_label": ".sequencer()",
-      "source_file": "crates/wf_autopilot/src/nav_v2/arbiter.rs",
-      "source_location": "L173"
     },
     {
       "id": "crates_wf_autopilot_src_nav_v2_arbiter_predictiveinputarbiter_set_allow_operator",
@@ -64459,7 +64459,7 @@
       "confidence_score": 1.0,
       "context": "call",
       "source_file": "crates/wf_autopilot/src/nav_v2/executor.rs",
-      "source_location": "L737",
+      "source_location": "L768",
       "weight": 1.0
     },
     {
@@ -64471,7 +64471,7 @@
       "confidence_score": 1.0,
       "context": "call",
       "source_file": "crates/wf_autopilot/src/nav_v2/executor.rs",
-      "source_location": "L612",
+      "source_location": "L643",
       "weight": 1.0
     },
     {
@@ -64495,7 +64495,7 @@
       "confidence_score": 1.0,
       "context": "call",
       "source_file": "crates/wf_autopilot/src/nav_v2/executor.rs",
-      "source_location": "L376",
+      "source_location": "L379",
       "weight": 1.0
     },
     {
@@ -64507,7 +64507,7 @@
       "confidence_score": 1.0,
       "context": "call",
       "source_file": "crates/wf_autopilot/src/nav_v2/executor.rs",
-      "source_location": "L377",
+      "source_location": "L380",
       "weight": 1.0
     },
     {
@@ -64519,7 +64519,7 @@
       "confidence_score": 1.0,
       "context": "call",
       "source_file": "crates/wf_autopilot/src/nav_v2/executor.rs",
-      "source_location": "L381",
+      "source_location": "L384",
       "weight": 1.0
     },
     {
@@ -64531,7 +64531,7 @@
       "confidence_score": 1.0,
       "context": "call",
       "source_file": "crates/wf_autopilot/src/nav_v2/executor.rs",
-      "source_location": "L418",
+      "source_location": "L422",
       "weight": 1.0
     },
     {
@@ -64543,19 +64543,7 @@
       "confidence_score": 1.0,
       "context": "call",
       "source_file": "crates/wf_autopilot/src/nav_v2/executor.rs",
-      "source_location": "L423",
-      "weight": 1.0
-    },
-    {
-      "source": "crates_wf_autopilot_src_nav_v2_executor_tacticalskillexecutor_eval_air_chain",
-      "target": "crates_wf_autopilot_src_nav_v2_executor_predicts_air_wall_hit",
-      "relation": "calls",
-      "_origin": "ast",
-      "confidence": "EXTRACTED",
-      "confidence_score": 1.0,
-      "context": "call",
-      "source_file": "crates/wf_autopilot/src/nav_v2/executor.rs",
-      "source_location": "L462",
+      "source_location": "L427",
       "weight": 1.0
     },
     {
@@ -64567,7 +64555,19 @@
       "confidence_score": 1.0,
       "context": "call",
       "source_file": "crates/wf_autopilot/src/nav_v2/executor.rs",
-      "source_location": "L490",
+      "source_location": "L466",
+      "weight": 1.0
+    },
+    {
+      "source": "crates_wf_autopilot_src_nav_v2_executor_tacticalskillexecutor_eval_air_chain",
+      "target": "crates_wf_autopilot_src_nav_v2_executor_predicts_air_wall_hit",
+      "relation": "calls",
+      "_origin": "ast",
+      "confidence": "EXTRACTED",
+      "confidence_score": 1.0,
+      "context": "call",
+      "source_file": "crates/wf_autopilot/src/nav_v2/executor.rs",
+      "source_location": "L513",
       "weight": 1.0
     },
     {
@@ -64579,7 +64579,7 @@
       "confidence_score": 1.0,
       "context": "call",
       "source_file": "crates/wf_autopilot/src/nav_v2/executor.rs",
-      "source_location": "L522",
+      "source_location": "L553",
       "weight": 1.0
     },
     {
@@ -64591,7 +64591,7 @@
       "confidence_score": 1.0,
       "context": "call",
       "source_file": "crates/wf_autopilot/src/nav_v2/executor.rs",
-      "source_location": "L523",
+      "source_location": "L554",
       "weight": 1.0
     },
     {
@@ -64603,7 +64603,7 @@
       "confidence_score": 1.0,
       "context": "call",
       "source_file": "crates/wf_autopilot/src/nav_v2/executor.rs",
-      "source_location": "L541",
+      "source_location": "L572",
       "weight": 1.0
     },
     {
@@ -64663,7 +64663,7 @@
       "confidence_score": 1.0,
       "context": "call",
       "source_file": "crates/wf_autopilot/src/nav_v2/executor.rs",
-      "source_location": "L264",
+      "source_location": "L267",
       "weight": 1.0
     },
     {
@@ -64675,7 +64675,7 @@
       "confidence_score": 1.0,
       "context": "call",
       "source_file": "crates/wf_autopilot/src/nav_v2/executor.rs",
-      "source_location": "L288",
+      "source_location": "L291",
       "weight": 1.0
     },
     {
@@ -64687,7 +64687,7 @@
       "confidence_score": 1.0,
       "context": "call",
       "source_file": "crates/wf_autopilot/src/nav_v2/executor.rs",
-      "source_location": "L290",
+      "source_location": "L293",
       "weight": 1.0
     },
     {
@@ -64699,7 +64699,7 @@
       "confidence_score": 1.0,
       "context": "call",
       "source_file": "crates/wf_autopilot/src/nav_v2/executor.rs",
-      "source_location": "L294",
+      "source_location": "L297",
       "weight": 1.0
     },
     {
@@ -64711,7 +64711,7 @@
       "confidence_score": 1.0,
       "context": "call",
       "source_file": "crates/wf_autopilot/src/nav_v2/executor.rs",
-      "source_location": "L339",
+      "source_location": "L342",
       "weight": 1.0
     },
     {
@@ -64723,7 +64723,7 @@
       "confidence_score": 1.0,
       "context": "call",
       "source_file": "crates/wf_autopilot/src/nav_v2/executor.rs",
-      "source_location": "L361",
+      "source_location": "L364",
       "weight": 1.0
     },
     {
@@ -101047,7 +101047,7 @@
       "confidence_score": 1.0,
       "context": "generic_arg",
       "source_file": "crates/wf_autopilot/src/nav_v2/executor.rs",
-      "source_location": "L685",
+      "source_location": "L716",
       "weight": 1.0
     },
     {
@@ -101059,7 +101059,7 @@
       "confidence_score": 1.0,
       "context": "generic_arg",
       "source_file": "crates/wf_autopilot/src/nav_v2/executor.rs",
-      "source_location": "L643",
+      "source_location": "L674",
       "weight": 1.0
     },
     {
@@ -101071,7 +101071,7 @@
       "confidence_score": 1.0,
       "context": "generic_arg",
       "source_file": "crates/wf_autopilot/src/nav_v2/executor.rs",
-      "source_location": "L653",
+      "source_location": "L684",
       "weight": 1.0
     },
     {
@@ -101083,7 +101083,7 @@
       "confidence_score": 1.0,
       "context": "generic_arg",
       "source_file": "crates/wf_autopilot/src/nav_v2/executor.rs",
-      "source_location": "L631",
+      "source_location": "L662",
       "weight": 1.0
     },
     {
@@ -101143,7 +101143,7 @@
       "confidence_score": 1.0,
       "context": "generic_arg",
       "source_file": "crates/wf_autopilot/src/nav_v2/executor.rs",
-      "source_location": "L301",
+      "source_location": "L304",
       "weight": 1.0
     },
     {
@@ -122791,7 +122791,7 @@
       "confidence_score": 1.0,
       "context": "parameter_type",
       "source_file": "crates/wf_autopilot/src/nav_v2/executor.rs",
-      "source_location": "L724",
+      "source_location": "L755",
       "weight": 1.0
     },
     {
@@ -122803,7 +122803,7 @@
       "confidence_score": 1.0,
       "context": "parameter_type",
       "source_file": "crates/wf_autopilot/src/nav_v2/executor.rs",
-      "source_location": "L685",
+      "source_location": "L716",
       "weight": 1.0
     },
     {
@@ -122815,7 +122815,7 @@
       "confidence_score": 1.0,
       "context": "parameter_type",
       "source_file": "crates/wf_autopilot/src/nav_v2/executor.rs",
-      "source_location": "L685",
+      "source_location": "L716",
       "weight": 1.0
     },
     {
@@ -122827,7 +122827,7 @@
       "confidence_score": 1.0,
       "context": "parameter_type",
       "source_file": "crates/wf_autopilot/src/nav_v2/executor.rs",
-      "source_location": "L643",
+      "source_location": "L674",
       "weight": 1.0
     },
     {
@@ -122839,7 +122839,7 @@
       "confidence_score": 1.0,
       "context": "parameter_type",
       "source_file": "crates/wf_autopilot/src/nav_v2/executor.rs",
-      "source_location": "L653",
+      "source_location": "L684",
       "weight": 1.0
     },
     {
@@ -122851,7 +122851,7 @@
       "confidence_score": 1.0,
       "context": "parameter_type",
       "source_file": "crates/wf_autopilot/src/nav_v2/executor.rs",
-      "source_location": "L653",
+      "source_location": "L684",
       "weight": 1.0
     },
     {
@@ -122863,7 +122863,7 @@
       "confidence_score": 1.0,
       "context": "parameter_type",
       "source_file": "crates/wf_autopilot/src/nav_v2/executor.rs",
-      "source_location": "L653",
+      "source_location": "L684",
       "weight": 1.0
     },
     {
@@ -122875,7 +122875,7 @@
       "confidence_score": 1.0,
       "context": "parameter_type",
       "source_file": "crates/wf_autopilot/src/nav_v2/executor.rs",
-      "source_location": "L631",
+      "source_location": "L662",
       "weight": 1.0
     },
     {
@@ -122887,7 +122887,7 @@
       "confidence_score": 1.0,
       "context": "parameter_type",
       "source_file": "crates/wf_autopilot/src/nav_v2/executor.rs",
-      "source_location": "L713",
+      "source_location": "L744",
       "weight": 1.0
     },
     {
@@ -122899,7 +122899,7 @@
       "confidence_score": 1.0,
       "context": "parameter_type",
       "source_file": "crates/wf_autopilot/src/nav_v2/executor.rs",
-      "source_location": "L605",
+      "source_location": "L636",
       "weight": 1.0
     },
     {
@@ -122911,7 +122911,7 @@
       "confidence_score": 1.0,
       "context": "parameter_type",
       "source_file": "crates/wf_autopilot/src/nav_v2/executor.rs",
-      "source_location": "L367",
+      "source_location": "L370",
       "weight": 1.0
     },
     {
@@ -122923,7 +122923,7 @@
       "confidence_score": 1.0,
       "context": "parameter_type",
       "source_file": "crates/wf_autopilot/src/nav_v2/executor.rs",
-      "source_location": "L367",
+      "source_location": "L370",
       "weight": 1.0
     },
     {
@@ -122935,7 +122935,7 @@
       "confidence_score": 1.0,
       "context": "parameter_type",
       "source_file": "crates/wf_autopilot/src/nav_v2/executor.rs",
-      "source_location": "L367",
+      "source_location": "L370",
       "weight": 1.0
     },
     {
@@ -122947,7 +122947,7 @@
       "confidence_score": 1.0,
       "context": "parameter_type",
       "source_file": "crates/wf_autopilot/src/nav_v2/executor.rs",
-      "source_location": "L512",
+      "source_location": "L543",
       "weight": 1.0
     },
     {
@@ -122959,7 +122959,7 @@
       "confidence_score": 1.0,
       "context": "parameter_type",
       "source_file": "crates/wf_autopilot/src/nav_v2/executor.rs",
-      "source_location": "L512",
+      "source_location": "L543",
       "weight": 1.0
     },
     {
@@ -122971,7 +122971,7 @@
       "confidence_score": 1.0,
       "context": "parameter_type",
       "source_file": "crates/wf_autopilot/src/nav_v2/executor.rs",
-      "source_location": "L512",
+      "source_location": "L543",
       "weight": 1.0
     },
     {
@@ -123019,7 +123019,7 @@
       "confidence_score": 1.0,
       "context": "parameter_type",
       "source_file": "crates/wf_autopilot/src/nav_v2/executor.rs",
-      "source_location": "L301",
+      "source_location": "L304",
       "weight": 1.0
     },
     {
@@ -123031,7 +123031,7 @@
       "confidence_score": 1.0,
       "context": "parameter_type",
       "source_file": "crates/wf_autopilot/src/nav_v2/executor.rs",
-      "source_location": "L301",
+      "source_location": "L304",
       "weight": 1.0
     },
     {
@@ -139411,7 +139411,7 @@
       "confidence_score": 1.0,
       "context": "return_type",
       "source_file": "crates/wf_autopilot/src/nav_v2/executor.rs",
-      "source_location": "L713",
+      "source_location": "L744",
       "weight": 1.0
     },
     {
@@ -139435,7 +139435,7 @@
       "confidence_score": 1.0,
       "context": "return_type",
       "source_file": "crates/wf_autopilot/src/nav_v2/executor.rs",
-      "source_location": "L367",
+      "source_location": "L370",
       "weight": 1.0
     },
     {
@@ -139447,7 +139447,7 @@
       "confidence_score": 1.0,
       "context": "return_type",
       "source_file": "crates/wf_autopilot/src/nav_v2/executor.rs",
-      "source_location": "L512",
+      "source_location": "L543",
       "weight": 1.0
     },
     {
@@ -139519,7 +139519,7 @@
       "confidence_score": 1.0,
       "context": "return_type",
       "source_file": "crates/wf_autopilot/src/nav_v2/executor.rs",
-      "source_location": "L301",
+      "source_location": "L304",
       "weight": 1.0
     },
     {
@@ -156846,7 +156846,7 @@
       "confidence": "EXTRACTED",
       "confidence_score": 1.0,
       "source_file": "crates/wf_autopilot/src/nav_v2/executor.rs",
-      "source_location": "L631",
+      "source_location": "L662",
       "weight": 1.0
     },
     {
@@ -156857,7 +156857,7 @@
       "confidence": "EXTRACTED",
       "confidence_score": 1.0,
       "source_file": "crates/wf_autopilot/src/nav_v2/executor.rs",
-      "source_location": "L643",
+      "source_location": "L674",
       "weight": 1.0
     },
     {
@@ -156868,18 +156868,7 @@
       "confidence": "EXTRACTED",
       "confidence_score": 1.0,
       "source_file": "crates/wf_autopilot/src/nav_v2/executor.rs",
-      "source_location": "L653",
-      "weight": 1.0
-    },
-    {
-      "source": "crates_wf_autopilot_src_nav_v2_executor",
-      "target": "crates_wf_autopilot_src_nav_v2_executor_detect_curb_step",
-      "relation": "contains",
-      "_origin": "ast",
-      "confidence": "EXTRACTED",
-      "confidence_score": 1.0,
-      "source_file": "crates/wf_autopilot/src/nav_v2/executor.rs",
-      "source_location": "L685",
+      "source_location": "L684",
       "weight": 1.0
     },
     {
@@ -156895,13 +156884,24 @@
     },
     {
       "source": "crates_wf_autopilot_src_nav_v2_executor",
+      "target": "crates_wf_autopilot_src_nav_v2_executor_detect_curb_step",
+      "relation": "contains",
+      "_origin": "ast",
+      "confidence": "EXTRACTED",
+      "confidence_score": 1.0,
+      "source_file": "crates/wf_autopilot/src/nav_v2/executor.rs",
+      "source_location": "L716",
+      "weight": 1.0
+    },
+    {
+      "source": "crates_wf_autopilot_src_nav_v2_executor",
       "target": "crates_wf_autopilot_src_nav_v2_executor_resolve_stop_goal_dist",
       "relation": "contains",
       "_origin": "ast",
       "confidence": "EXTRACTED",
       "confidence_score": 1.0,
       "source_file": "crates/wf_autopilot/src/nav_v2/executor.rs",
-      "source_location": "L713",
+      "source_location": "L744",
       "weight": 1.0
     },
     {
@@ -156912,7 +156912,7 @@
       "confidence": "EXTRACTED",
       "confidence_score": 1.0,
       "source_file": "crates/wf_autopilot/src/nav_v2/executor.rs",
-      "source_location": "L724",
+      "source_location": "L755",
       "weight": 1.0
     },
     {
@@ -156923,7 +156923,7 @@
       "confidence": "EXTRACTED",
       "confidence_score": 1.0,
       "source_file": "crates/wf_autopilot/src/nav_v2/executor.rs",
-      "source_location": "L743",
+      "source_location": "L774",
       "weight": 1.0
     },
     {
@@ -156934,7 +156934,7 @@
       "confidence": "EXTRACTED",
       "confidence_score": 1.0,
       "source_file": "crates/wf_autopilot/src/nav_v2/executor.rs",
-      "source_location": "L757",
+      "source_location": "L788",
       "weight": 1.0
     },
     {
@@ -156945,7 +156945,7 @@
       "confidence": "EXTRACTED",
       "confidence_score": 1.0,
       "source_file": "crates/wf_autopilot/src/nav_v2/executor.rs",
-      "source_location": "L762",
+      "source_location": "L793",
       "weight": 1.0
     },
     {
@@ -156956,7 +156956,7 @@
       "confidence": "EXTRACTED",
       "confidence_score": 1.0,
       "source_file": "crates/wf_autopilot/src/nav_v2/executor.rs",
-      "source_location": "L769",
+      "source_location": "L800",
       "weight": 1.0
     },
     {
@@ -156967,7 +156967,7 @@
       "confidence": "EXTRACTED",
       "confidence_score": 1.0,
       "source_file": "crates/wf_autopilot/src/nav_v2/executor.rs",
-      "source_location": "L774",
+      "source_location": "L805",
       "weight": 1.0
     },
     {
@@ -179649,7 +179649,7 @@
       "confidence": "EXTRACTED",
       "confidence_score": 1.0,
       "source_file": "crates/wf_autopilot/src/nav_v2/executor.rs",
-      "source_location": "L301",
+      "source_location": "L304",
       "weight": 1.0
     },
     {
@@ -179660,7 +179660,7 @@
       "confidence": "EXTRACTED",
       "confidence_score": 1.0,
       "source_file": "crates/wf_autopilot/src/nav_v2/executor.rs",
-      "source_location": "L367",
+      "source_location": "L370",
       "weight": 1.0
     },
     {
@@ -179671,7 +179671,7 @@
       "confidence": "EXTRACTED",
       "confidence_score": 1.0,
       "source_file": "crates/wf_autopilot/src/nav_v2/executor.rs",
-      "source_location": "L512",
+      "source_location": "L543",
       "weight": 1.0
     },
     {
@@ -179682,7 +179682,7 @@
       "confidence": "EXTRACTED",
       "confidence_score": 1.0,
       "source_file": "crates/wf_autopilot/src/nav_v2/executor.rs",
-      "source_location": "L605",
+      "source_location": "L636",
       "weight": 1.0
     },
     {
@@ -188260,7 +188260,7 @@
       "confidence_score": 0.85,
       "context": "call",
       "source_file": "crates/wf_autopilot/src/nav_v2/executor.rs",
-      "source_location": "L744",
+      "source_location": "L775",
       "weight": 1.0
     },
     {
@@ -188272,7 +188272,7 @@
       "confidence_score": 0.85,
       "context": "call",
       "source_file": "crates/wf_autopilot/src/nav_v2/executor.rs",
-      "source_location": "L750",
+      "source_location": "L781",
       "weight": 1.0
     },
     {
@@ -188284,7 +188284,7 @@
       "confidence_score": 0.85,
       "context": "call",
       "source_file": "crates/wf_autopilot/src/nav_v2/executor.rs",
-      "source_location": "L725",
+      "source_location": "L756",
       "weight": 1.0
     },
     {
@@ -188296,7 +188296,7 @@
       "confidence_score": 0.85,
       "context": "call",
       "source_file": "crates/wf_autopilot/src/nav_v2/executor.rs",
-      "source_location": "L735",
+      "source_location": "L766",
       "weight": 1.0
     },
     {
@@ -188308,7 +188308,7 @@
       "confidence_score": 0.85,
       "context": "call",
       "source_file": "crates/wf_autopilot/src/nav_v2/executor.rs",
-      "source_location": "L706",
+      "source_location": "L737",
       "weight": 1.0
     },
     {
@@ -188320,7 +188320,7 @@
       "confidence_score": 0.85,
       "context": "call",
       "source_file": "crates/wf_autopilot/src/nav_v2/executor.rs",
-      "source_location": "L763",
+      "source_location": "L794",
       "weight": 1.0
     },
     {
@@ -188332,7 +188332,7 @@
       "confidence_score": 0.85,
       "context": "call",
       "source_file": "crates/wf_autopilot/src/nav_v2/executor.rs",
-      "source_location": "L682",
+      "source_location": "L713",
       "weight": 1.0
     },
     {
@@ -188344,7 +188344,7 @@
       "confidence_score": 0.85,
       "context": "call",
       "source_file": "crates/wf_autopilot/src/nav_v2/executor.rs",
-      "source_location": "L606",
+      "source_location": "L637",
       "weight": 1.0
     },
     {
@@ -188356,7 +188356,7 @@
       "confidence_score": 0.85,
       "context": "call",
       "source_file": "crates/wf_autopilot/src/nav_v2/executor.rs",
-      "source_location": "L375",
+      "source_location": "L378",
       "weight": 1.0
     },
     {
@@ -188368,7 +188368,7 @@
       "confidence_score": 0.85,
       "context": "call",
       "source_file": "crates/wf_autopilot/src/nav_v2/executor.rs",
-      "source_location": "L396",
+      "source_location": "L399",
       "weight": 1.0
     },
     {
@@ -188380,7 +188380,7 @@
       "confidence_score": 0.85,
       "context": "call",
       "source_file": "crates/wf_autopilot/src/nav_v2/executor.rs",
-      "source_location": "L410",
+      "source_location": "L414",
       "weight": 1.0
     },
     {
@@ -188392,7 +188392,7 @@
       "confidence_score": 0.85,
       "context": "call",
       "source_file": "crates/wf_autopilot/src/nav_v2/executor.rs",
-      "source_location": "L559",
+      "source_location": "L590",
       "weight": 1.0
     },
     {
@@ -188404,7 +188404,7 @@
       "confidence_score": 0.85,
       "context": "call",
       "source_file": "crates/wf_autopilot/src/nav_v2/executor.rs",
-      "source_location": "L279",
+      "source_location": "L282",
       "weight": 1.0
     },
     {
@@ -188416,7 +188416,7 @@
       "confidence_score": 0.85,
       "context": "call",
       "source_file": "crates/wf_autopilot/src/nav_v2/executor.rs",
-      "source_location": "L333",
+      "source_location": "L336",
       "weight": 1.0
     },
     {
@@ -188428,7 +188428,7 @@
       "confidence_score": 0.85,
       "context": "call",
       "source_file": "crates/wf_autopilot/src/nav_v2/executor.rs",
-      "source_location": "L334",
+      "source_location": "L337",
       "weight": 1.0
     },
     {
@@ -191971,5 +191971,5 @@
     }
   ],
   "hyperedges": [],
-  "built_at_commit": "9f9c361e77844d68b76f11cab7e0557091bcd526"
+  "built_at_commit": "44878f5df9ecf2230a2cb4dc20f31147eaa47081"
 }
