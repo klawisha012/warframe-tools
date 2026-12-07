@@ -472,6 +472,11 @@ impl NavV2Pipeline {
             });
             (upd.path.clone(), upd.rebuilt)
         };
+        if route_rebuilt.is_some() {
+            // Drop any climb/drop latched to the previous corridor so we never sprint backwards
+            // toward an obsolete launch pad after GoalChanged / OffCorridor rebuilds.
+            self.vertical_recovery.clear_active_parkour();
+        }
 
         // 5. Measure live torso-height Wall Clearance and 30 m AheadWindow.
         let live_clearance_m = TelemetrySanitizer::live_clearance(st.pos, inp.geom);
@@ -548,8 +553,8 @@ impl NavV2Pipeline {
                 && !near_updraft
                 && !active_path.partial
                 && !self.goal_router.using_hud_fallback()
-                && ahead.lateral_err_m.abs() <= 5.0
-                && (st.pos[1] - ahead.projected_pt[1]).abs() <= 3.0;
+                && ahead.lateral_err_m.abs() <= 5.5
+                && (st.pos[1] - ahead.projected_pt[1]).abs() <= 4.5;
             if !duplicate_door_replan && !redundant_static_pin_replan {
                 if signals.needs_door_console_escalation {
                     self.last_locked_door_replan_center = signals.locked_door_center;
@@ -571,6 +576,9 @@ impl NavV2Pipeline {
                     });
                     active_path = upd.path.clone();
                     route_rebuilt = upd.rebuilt;
+                    if route_rebuilt.is_some() {
+                        self.vertical_recovery.clear_active_parkour();
+                    }
                     ahead = AheadWindow::compute(
                         st.pos,
                         &active_path,

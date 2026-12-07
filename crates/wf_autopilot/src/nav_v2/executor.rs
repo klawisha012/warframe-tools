@@ -24,9 +24,9 @@ pub const BJ_PITCH_MIN_RAD: f32 = 0.02;
 pub const BJ_PITCH_MAX_RAD: f32 = 0.08;
 
 /// Airborne time threshold (s) before chaining `AirRoll` after launch.
-pub const AIR_ROLL_MIN_T_AIR_S: f32 = 0.18;
+pub const AIR_ROLL_MIN_T_AIR_S: f32 = 0.21;
 /// Minimum straight clearance (m) required to chain mid-air `AirRoll`.
-pub const AIR_ROLL_MIN_STRAIGHT_M: f32 = 5.0;
+pub const AIR_ROLL_MIN_STRAIGHT_M: f32 = 6.5;
 /// Turn angle (`30 deg`) triggering mid-air `DoubleJump` redirection.
 pub const AIR_DJ_TURN_RAD: f32 = 30.0 * std::f32::consts::PI / 180.0;
 /// Lateral drift threshold (m) triggering mid-air `DoubleJump` correction when not already converging.
@@ -325,6 +325,14 @@ impl TacticalSkillExecutor {
         if ahead.straight_clear_m < min_straight {
             return None;
         }
+        // Approaching a low doorway lintel (0.9..=5.5 m ahead, lintel < 3.4 m): a BulletJump peaks
+        // ~2.8-3.4 m head height right into the doorframe header — let GroundRoll thread underneath
+        // at ~16 m/s instead, then launch out once inside/past the doorway (`dist_m < 0.9 m`).
+        if let CorridorEvent::Doorway { dist_m, lintel_h_m } = ahead.next_event {
+            if (0.9..=5.5).contains(&dist_m) && lintel_h_m < 3.4 {
+                return None;
+            }
+        }
 
         // Gently pull off-center launches back toward the corridor centerline (~10 m ahead)
         // so BulletJump threads cleanly through doorway openings instead of grazing jambs.
@@ -397,7 +405,7 @@ impl TacticalSkillExecutor {
         // 2. Mid-air DoubleJump redirection for imminent corners (> 30 deg) or sharp velocity turns.
         if st.air_jumps > 0 {
             let vel_turn = vel_dir.map_or(0.0, |vd| angle_between_xz(vd, ahead.chord_dir_xz));
-            let corner_trigger_m = (speed_xz * 0.12).clamp(2.5, 3.6);
+            let corner_trigger_m = (speed_xz * 0.22).clamp(3.0, 6.5);
             let imminent_corner = match ahead.next_event {
                 CorridorEvent::Corner { angle_rad, dist_m }
                     if angle_rad > AIR_DJ_TURN_RAD && dist_m <= corner_trigger_m =>
@@ -429,7 +437,9 @@ impl TacticalSkillExecutor {
                     reason: "air_dj_corner_redirect",
                 };
             }
-            if speed_xz > 2.5 && vel_turn > AIR_DJ_TURN_RAD {
+            // Avoid double-jumping upward while still rising briskly (`vy > 3.0`) after grazing
+            // a lintel/wall, which otherwise rockets onto upper doorframe overhangs.
+            if speed_xz > 2.5 && vel_turn > AIR_DJ_TURN_RAD && st.vel[1] <= 3.0 {
                 let dj_dir = compensate_dj_momentum(ahead.chord_dir_xz, [st.vel[0], st.vel[2]]);
                 return SkillDirective {
                     state: SkillState::AirChain,
@@ -442,14 +452,16 @@ impl TacticalSkillExecutor {
             }
         }
 
-        // 3. Mid-air AirRoll boost at t_air >= 0.18 s on clear >= 5 m straightaways (before
-        //    lateral-drift DoubleJump so BJ->AirRoll chains at ~30 m/s instead of popping up).
+        // 3. Mid-air AirRoll boost at t_air >= 0.21 s on clear >= 6.5 m straightaways (defer
+        //    briefly while rising steeply into a doorway arch so we stay flat below lintels).
         let aligned_with_chord =
             vel_dir.is_none_or(|vd| angle_between_xz(vd, ahead.chord_dir_xz) <= 40.0_f32.to_radians());
+        let doorway_rise_guard = ahead.doorway_ahead && st.vel[1] > 5.0;
         if self.t_air_s >= AIR_ROLL_MIN_T_AIR_S
             && ahead.straight_clear_m >= AIR_ROLL_MIN_STRAIGHT_M
             && st.air_roll_ok
             && aligned_with_chord
+            && !doorway_rise_guard
             && stop_goal_dist.is_none_or(|d| d >= BJ_STOP_GOAL_GUARD_M)
         {
             let mut roll_dir = ahead.chord_dir_xz;
@@ -483,6 +495,7 @@ impl TacticalSkillExecutor {
             && ahead.lateral_err_m.abs() > AIR_DJ_LATERAL_ERR_M
             && !converging_to_center
             && st.vel[1] <= 2.0
+            && speed_xz >= 3.0
             && speed_xz < 22.0
         {
             return SkillDirective {
@@ -583,17 +596,17 @@ impl TacticalSkillExecutor {
             };
         }
 
-        // 3. GroundRoll on aligned moderate clear runs (>= 5.8 m, ceil >= 1.5 m, live clearance >= 0.50 m).
-        //    A GroundRoll travels ~9-11 m; requiring centerline alignment prevents sideways ping-pong
-        //    overshoots across narrow corridors when rejoining from off-axis.
+        // 3. GroundRoll on aligned moderate clear runs (>= 4.5 m, ceil >= 1.5 m, live clearance >= 0.52 m).
+        //    Threads cleanly under low doorway lintels at ~16 m/s without upward bounce, while
+        //    centerline alignment prevents sideways ping-pong across narrow corridors.
         let aligned_for_roll = ahead.lateral_err_m.abs() <= 1.2
             && angle_between_xz(move_dir_xz, ahead.chord_dir_xz) <= 25.0_f32.to_radians();
-        if ahead.straight_clear_m >= 5.8
+        if ahead.straight_clear_m >= 4.5
             && ahead.min_ceil_h >= 1.5
             && live_ceil_h >= 1.5
-            && live_clr >= 0.50
+            && live_clr >= 0.52
             && aligned_for_roll
-            && stop_goal_dist.is_none_or(|d| d >= 8.5)
+            && stop_goal_dist.is_none_or(|d| d >= 6.5)
         {
             return SkillDirective {
                 state: SkillState::CornerSlideRoll,
@@ -759,7 +772,7 @@ fn compute_look_and_preturn(ahead: &AheadWindow, fallback_xz: [f32; 2]) -> ([f32
         _ => None,
     };
     let pre_turn = corner_turn > 20.0_f32.to_radians()
-        && corner_dist.map_or(ahead.straight_clear_m <= 10.0, |d| d <= 10.0);
+        && corner_dist.map_or(ahead.straight_clear_m <= 13.0, |d| d <= 13.0);
     let target_xz = if pre_turn {
         ahead.post_corner_dir_xz
     } else {

@@ -201,16 +201,16 @@ impl GoalRouter {
             let (path, target, using_hud_fallback, biased_by_hud) =
                 self.build_corridor(inp, nav_has_tile);
             // Never replace an already-valid full-mission corridor with a degraded partial/HUD
-            // dead-end (e.g. after overshooting onto an isolated decorative ceiling balcony).
+            // dead-end (e.g. after overshooting onto an isolated ledge or during a StaticPin
+            // step-out), unless we have drifted far (> 22 m) from the valid corridor.
             let reject_degraded_off_corridor = ev == CorridorRebuildEvent::OffCorridor
-                && !self.force_replan
                 && (!path.reached_goal || path.partial || using_hud_fallback)
                 && self.active_path.as_ref().is_some_and(|prev| {
                     prev.reached_goal
                         && !prev.partial
                         && !self.using_hud_fallback
                         && d3(self.cached_mission_goal, inp.mission_goal) <= GOAL_CHANGED_DIST_M
-                        && project_polyline(inp.pos, &prev.pts).2 <= 18.0
+                        && project_polyline(inp.pos, &prev.pts).2 <= 22.0
                 });
             if reject_degraded_off_corridor {
                 self.last_had_tile_at_start = nav_has_tile;
@@ -322,11 +322,13 @@ impl GoalRouter {
 
         // 3. OffCorridor: player deviated > 10 m XZ or > 4 m Y from the remaining corridor
         //    (relaxed while airborne so normal jumps/climbs/drops never spam 60 Hz rebuilds),
-        //    or recovery/link-penalty requested an immediate replan.
-        let in_place_cd = self
-            .last_rebuild_pos
-            .is_some_and(|p| d3(inp.pos, p) < 2.5)
-            && since_rebuild_s < 0.75;
+        //    or recovery/link-penalty requested an immediate replan. Suppress identical in-place
+        //    rebuilds within 3.0 m for 4.0 s when not explicitly forced by recovery/link penalty.
+        let in_place_cd = !self.force_replan
+            && self
+                .last_rebuild_pos
+                .is_some_and(|p| d3(inp.pos, p) < 3.0)
+            && since_rebuild_s < 4.0;
         let dxz_limit = if self.grounded { OFF_CORRIDOR_XZ_M } else { 14.0 };
         let dy_limit = if self.grounded { OFF_CORRIDOR_Y_M } else { 14.0 };
         if !in_place_cd && (dxz_off > dxz_limit || dy_off > dy_limit || self.force_replan) {

@@ -2354,8 +2354,8 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
                 && !air_roll_retried
                 && last_air_roll_cmd_at
                     .is_some_and(|t| t.elapsed() >= Duration::from_millis(200))
-                && vel[1] > 2.0
-                && cur_speed < 25.0
+                && vel[1] > -3.5
+                && cur_speed < 22.0
             {
                 persisted_agent.air_roll_ok = true;
                 air_roll_retried = true;
@@ -2560,10 +2560,11 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
                 })
                 .map(|w| w.pos);
 
-            // Defer AirRoll for ~180 ms after BulletJump takeoff so Warframe completes the BJ spin.
+            // Defer AirRoll for ~210 ms after BulletJump takeoff so Warframe clears the initial
+            // steep upward launch before rolling horizontally down the corridor.
             let mut plan_agent = persisted_agent;
             let defer_post_bj_roll = !grounded
-                && airborne_since_s < 0.18
+                && airborne_since_s < 0.21
                 && last_bj_plan_at.is_some_and(|t| t.elapsed() < Duration::from_millis(500));
             if defer_post_bj_roll {
                 plan_agent.air_roll_ok = false;

@@ -78,14 +78,17 @@ struct ActiveClimb {
     spec: ParkourLinkSpec,
     launched: bool,
     left_ground: bool,
+    started_grounded: bool,
     local_misses: u8,
     approach_s: f32,
+    air_s: f32,
 }
 
 #[derive(Clone, Copy, Debug)]
 struct ActiveDrop {
     spec: ParkourLinkSpec,
     lower_exit_dir_xz: [f32; 2],
+    elapsed_s: f32,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -103,6 +106,7 @@ pub struct VerticalAndRecoveryController {
     internal_now_s: f32,
     active_climb: Option<ActiveClimb>,
     active_drop: Option<ActiveDrop>,
+    last_completed_link: Option<(u32, f32)>,
     active_updraft_exit: Option<(u32, [f32; 2])>,
     active_static_recovery: Option<ActiveStaticRecovery>,
     pin_anchor: Option<([f32; 3], f32)>,
@@ -158,6 +162,13 @@ impl VerticalAndRecoveryController {
 
     pub fn reset(&mut self) {
         *self = Self::default();
+    }
+
+    /// Drops any latched climb/drop when the corridor is rebuilt so we never backtrack toward
+    /// a launch pad belonging to an obsolete route.
+    pub fn clear_active_parkour(&mut self) {
+        self.active_climb = None;
+        self.active_drop = None;
     }
 
     /// Binds this controller with per-tick world context for `TacticalSkillExecutor::tick_with_extension`.
@@ -326,10 +337,14 @@ impl VerticalAndRecoveryController {
         let opening_door_exempt =
             env.waiting_for_opening_door || (near_door && self.door_wait_s < STATIC_PIN_STALL_S);
 
+        // Only exempt horizontal high-speed flight; never reset StaticPin on vertical hops in place
+        // (`curb_step_auto_hop` / `air_dj_lateral_correct` bouncing at speed_xz ~ 0 against a wall).
+        let active_air_motion = !st.grounded && st.speed_xz() >= 8.0;
         if self.recovery_cooldown_s > 0.0
             || env.interact_active
             || at_stop_goal
             || opening_door_exempt
+            || active_air_motion
         {
             self.reset_pin_tracker();
             return None;
@@ -451,13 +466,50 @@ impl VerticalAndRecoveryController {
         env: &VerticalRecoveryContext<'_>,
     ) -> Option<SkillDirective> {
         let st = ctx.input.state;
+        let dt = sanitize_dt(ctx.input.dt_s);
 
         // Maintain, complete, or penalize any latched climb link first.
         if let Some(mut active) = self.active_climb {
-            if !st.grounded && active.launched {
-                active.left_ground = true;
+            if !st.grounded {
+                active.air_s += dt;
+                if active.launched || !active.started_grounded {
+                    active.left_ground = true;
+                }
+                let link_dir = norm_xz_or(
+                    [
+                        active.spec.end[0] - active.spec.start[0],
+                        active.spec.end[2] - active.spec.start[2],
+                    ],
+                    ctx.ahead.chord_dir_xz,
+                );
+                let along = (st.pos[0] - active.spec.start[0]) * link_dir[0]
+                    + (st.pos[2] - active.spec.start[2]) * link_dir[1];
+                // Already cleared past the far landing pad while airborne at/above landing height:
+                // hand back to AirChain immediately so high-speed parkour never stalls in climb steer.
+                let cleared_airborne = (!active.launched && along >= active.spec.dxz + 1.0)
+                    || (along >= active.spec.dxz + 4.0 && ctx.ahead.dist_to_goal_m > 6.0);
+                if active.left_ground && cleared_airborne && st.pos[1] >= active.spec.end[1] - 0.5
+                {
+                    if active.spec.user_id != 0 {
+                        self.last_completed_link = Some((active.spec.user_id, env.now_s));
+                    }
+                    self.active_climb = None;
+                    return None;
+                }
+                let max_air_s = if is_wall_hop_climb(&active.spec) {
+                    6.5
+                } else {
+                    2.6
+                };
+                if active.air_s >= max_air_s {
+                    self.active_climb = None;
+                    return None;
+                }
             }
             if is_climb_complete(st.pos, st.grounded, &active) {
+                if active.spec.user_id != 0 {
+                    self.last_completed_link = Some((active.spec.user_id, env.now_s));
+                }
                 self.active_climb = None;
                 return None;
             }
@@ -473,6 +525,9 @@ impl VerticalAndRecoveryController {
                 };
                 active.launched = false;
                 active.left_ground = false;
+                active.started_grounded = true;
+                active.approach_s = 0.0;
+                active.air_s = 0.0;
                 if misses >= CLIMB_MAX_MISSES {
                     if uid != 0 {
                         if let Some(nav) = env.navmesh {
@@ -503,8 +558,9 @@ impl VerticalAndRecoveryController {
                     reason: "guided_climb_miss_retry_reset",
                 });
             }
-            if st.grounded && !active.launched {
-                active.approach_s += sanitize_dt(ctx.input.dt_s);
+            if st.grounded {
+                active.approach_s += dt;
+                active.air_s = 0.0;
                 let end_still_on_path = ctx
                     .input
                     .path
@@ -539,20 +595,52 @@ impl VerticalAndRecoveryController {
         }
 
         // Maintain or finish any latched GuidedDrop first if active.
-        if let Some(drop) = self.active_drop {
+        if let Some(mut drop) = self.active_drop {
+            drop.elapsed_s += dt;
             if st.grounded && st.pos[1] <= drop.spec.end[1] + 0.8 {
+                if drop.spec.user_id != 0 {
+                    self.last_completed_link = Some((drop.spec.user_id, env.now_s));
+                }
+                self.active_drop = None;
+                return None;
+            }
+            let drop_end_on_path = ctx
+                .input
+                .path
+                .pts
+                .iter()
+                .skip(ctx.ahead.active_seg_idx)
+                .any(|&p| d3(p, drop.spec.end) <= 5.5);
+            if (st.grounded && drop.elapsed_s >= 2.2)
+                || (!st.grounded && drop.elapsed_s >= 3.2)
+                || (drop.spec.user_id != 0
+                    && !drop_end_on_path
+                    && dxz(st.pos, drop.spec.start) > 4.5)
+            {
                 self.active_drop = None;
                 return None;
             }
             if st.grounded && landing_hits_respawn_pit(drop.spec.start, drop.spec.end, env.hazards) {
                 return Some(self.abort_drop_into_pit(drop.spec, st.pos, ctx.ahead.chord_dir_xz, env));
             }
+            self.active_drop = Some(drop);
             return Some(step_guided_drop(ctx, &drop));
         }
 
         if self.active_climb.is_none() {
             if let Some((spec, seg_idx)) = self.detect_parkour_edge(ctx, env) {
+                let recently_completed = spec.user_id != 0
+                    && self
+                        .last_completed_link
+                        .is_some_and(|(id, t)| id == spec.user_id && (env.now_s - t).abs() < 1.5);
+                if recently_completed {
+                    return None;
+                }
                 if spec.kind == ParkourLinkKind::Drop {
+                    // Never hijack a rising high-speed BulletJump+AirRoll arc before reaching the drop lip.
+                    if !st.grounded && st.speed_xz() >= 18.0 && st.vel[1] > 2.0 {
+                        return None;
+                    }
                     if landing_hits_respawn_pit(spec.start, spec.end, env.hazards) {
                         return Some(self.abort_drop_into_pit(
                             spec,
@@ -565,16 +653,33 @@ impl VerticalAndRecoveryController {
                     let drop = ActiveDrop {
                         spec,
                         lower_exit_dir_xz,
+                        elapsed_s: 0.0,
                     };
                     self.active_drop = Some(drop);
                     return Some(step_guided_drop(ctx, &drop));
                 }
+                // Already flying fast over a flat Vault/GapLeap at/above landing height -> stay in AirChain.
+                let already_flying_over = !st.grounded
+                    && st.speed_xz() >= 10.0
+                    && spec.dy <= 1.2
+                    && st.pos[1] >= spec.end[1] - 0.3
+                    && matches!(spec.kind, ParkourLinkKind::Vault | ParkourLinkKind::GapLeap);
+                // Already standing on the landing pad of a synthesized/completed link.
+                let already_on_landing = st.grounded
+                    && st.pos[1] >= spec.end[1] - 0.5
+                    && dxz(st.pos, spec.end) <= 2.2
+                    && dxz(st.pos, spec.end) < dxz(st.pos, spec.start);
+                if already_flying_over || already_on_landing {
+                    return None;
+                }
                 self.active_climb = Some(ActiveClimb {
                     spec,
                     launched: false,
-                    left_ground: false,
+                    left_ground: !st.grounded,
+                    started_grounded: st.grounded,
                     local_misses: 0,
                     approach_s: 0.0,
+                    air_s: 0.0,
                 });
             }
         }
@@ -819,24 +924,24 @@ fn is_climb_complete(pos: [f32; 3], grounded: bool, active: &ActiveClimb) -> boo
         return false;
     }
     let spec = &active.spec;
+    let dir = norm_xz_or(
+        [spec.end[0] - spec.start[0], spec.end[2] - spec.start[2]],
+        [0.0, 1.0],
+    );
+    let along = (pos[0] - spec.start[0]) * dir[0] + (pos[2] - spec.start[2]) * dir[1];
+    let past_landing = along >= (spec.dxz - 0.5).max(1.0) && dxz(pos, spec.end) <= 12.0;
     match spec.kind {
         ParkourLinkKind::Vault | ParkourLinkKind::GapLeap => {
             if !active.left_ground {
                 return false;
             }
-            let dir = norm_xz_or(
-                [spec.end[0] - spec.start[0], spec.end[2] - spec.start[2]],
-                [0.0, 1.0],
-            );
-            let along = (pos[0] - spec.start[0]) * dir[0] + (pos[2] - spec.start[2]) * dir[1];
-            pos[1] >= spec.end[1] - 0.8
-                && (dxz(pos, spec.end) <= 2.2 || along >= (spec.dxz - 0.5).max(1.0))
+            pos[1] >= spec.end[1] - 0.8 && (dxz(pos, spec.end) <= 2.5 || past_landing)
         }
         _ => {
             let needs_air = spec.dy <= 1.2;
             (!needs_air || active.left_ground)
                 && pos[1] >= spec.end[1] - 0.8
-                && dxz(pos, spec.end) <= 3.5
+                && (dxz(pos, spec.end) <= 3.5 || past_landing)
         }
     }
 }
@@ -865,12 +970,22 @@ fn step_guided_climb(
 
     if st.grounded {
         let dist_to_launch = dxz(st.pos, spec.start);
+        let link_dir = norm_xz_or(
+            [spec.end[0] - spec.start[0], spec.end[2] - spec.start[2]],
+            ctx.ahead.chord_dir_xz,
+        );
+        let along =
+            (st.pos[0] - spec.start[0]) * link_dir[0] + (st.pos[2] - spec.start[2]) * link_dir[1];
         let launch_tol = if spec.kind == ParkourLinkKind::GapLeap && spec.dy <= 1.0 {
             2.2
         } else {
             CLIMB_LAUNCH_PAD_TOL_M
         };
-        if dist_to_launch > launch_tol {
+        let in_between_flat = spec.dy <= 1.5
+            && along > 0.0
+            && along < spec.dxz
+            && dist_to_launch <= 3.0;
+        if dist_to_launch > launch_tol && !in_between_flat {
             let to_start_xz = norm_xz_or(
                 [spec.start[0] - st.pos[0], spec.start[2] - st.pos[2]],
                 to_end_xz,
