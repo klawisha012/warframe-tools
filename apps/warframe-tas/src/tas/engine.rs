@@ -2671,6 +2671,24 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
             } else {
                 ArrivalTargetKind::InteractX
             };
+            // Tight physical settle radii for `PrecisionArrival` so we step directly onto Void
+            // `PressurePlate` pads (<= 0.45 m) and well inside Warframe's ~1.5 m `[X]` prompt
+            // radius for downed Capture targets & consoles, instead of halting 2.1 m short.
+            let cap_step_closer = effective_interact_gate == InteractGate::CaptureTarget
+                && cap_interact_s > 0.65
+                && (cap_interact_s % 1.00) > 0.65;
+            let arrival_interact_radius_m = match arrival_target_kind {
+                ArrivalTargetKind::PressurePlate => 0.45,
+                ArrivalTargetKind::InteractX => {
+                    if cap_step_closer {
+                        0.65
+                    } else {
+                        interact_radius_m.min(1.20)
+                    }
+                }
+                ArrivalTargetKind::Console => interact_radius_m.min(1.25),
+                ArrivalTargetKind::ExtractionPad => interact_radius_m.max(2.2),
+            };
 
             // Raw phase-matched HUD Waypoint branch tie-breaker (NO `PortalPassthrough`!).
             let hud_waypoint = wf_mem::latest_hud_waypoint()
@@ -2699,10 +2717,13 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
                 .iter()
                 .map(|p| (p.lo, p.hi))
                 .collect();
-            let scripted_cam_now = effective_interact_gate != InteractGate::None
+            let is_downed = vit.dead == Some(true) || vit.hp.is_some_and(|h| h <= 0);
+            let scripted_cam_now = is_downed
+                || effective_interact_gate != InteractGate::None
                 || persisted_agent.transference_cd_s > 0.18;
             if scripted_cam_now {
-                cam_suppress_until = Some(now + Duration::from_millis(300));
+                let grace_ms = if is_downed { 650 } else { 300 };
+                cam_suppress_until = Some(now + Duration::from_millis(grace_ms));
             }
             let suppress_cam_kin =
                 scripted_cam_now || cam_suppress_until.is_some_and(|until| now < until);
@@ -2712,7 +2733,7 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
                 hud_waypoint,
                 stop_goal,
                 arrival_target_kind,
-                interact_radius_m,
+                interact_radius_m: arrival_interact_radius_m,
                 combat_target: combat_target.or(eval.combat_stop),
                 combat_owns_camera,
                 camera_matrix: matrix,
@@ -2744,7 +2765,7 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
             // while keeping the 0.65 s step-closer fallback if railings block kneeling.
             if effective_interact_gate == InteractGate::CaptureTarget {
                 let settled_for_x = nav_out.ready_to_interact
-                    || (grounded && cur_speed <= 2.5 && d3(player, goal_pos) <= 2.4);
+                    || (grounded && cur_speed <= 2.5 && d3(player, goal_pos) <= 1.35);
                 if !settled_for_x {
                     effective_interact_gate = InteractGate::None;
                     cap_interact_s = 0.0;
@@ -2836,7 +2857,6 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
             }
 
             // Evaluate session-level `GuardOrchestrator` (Focus Guard, downed revive, nullifier, desync).
-            let is_downed = vit.dead == Some(true) || vit.hp.is_some_and(|h| h <= 0);
             let window_focused = !snap.hidden && aim::game_focused(snap.pid);
             if cur_speed < 0.5
                 && !eval_flags.hold_zone_exempt_stuck

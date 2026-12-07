@@ -65,7 +65,8 @@ impl ArrivalTargetKind {
     /// Default settle radius (m) when [`ArrivalInput::interact_radius_m`] is non-positive.
     pub const fn default_interact_radius_m(self) -> f32 {
         match self {
-            Self::InteractX | Self::Console | Self::PressurePlate => INTERACT_RADIUS_DEFAULT_M,
+            Self::InteractX | Self::Console => INTERACT_RADIUS_DEFAULT_M,
+            Self::PressurePlate => 0.45,
             Self::ExtractionPad => EXTRACTION_PAD_RADIUS_M,
         }
     }

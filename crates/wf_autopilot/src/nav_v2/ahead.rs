@@ -119,7 +119,7 @@ impl AheadWindow {
         );
 
         // Compute initial forward tangent and clearance-centered straight chord direction.
-        let base_dir_xz = first_nonzero_dir_xz(&path.pts, active_seg_idx, proj)
+        let base_dir_xz = initial_corridor_dir_xz(path, active_seg_idx, proj)
             .unwrap_or([0.0, 1.0]);
         let chord_dir_xz = compute_straight_chord_dir(path, active_seg_idx, proj, base_dir_xz);
 
@@ -181,15 +181,23 @@ impl AheadWindow {
             let seg_len = d3(cur_pt, next_pt);
             let meta = segment_meta(path, i);
 
-            let seg_dir = norm_xz([next_pt[0] - cur_pt[0], next_pt[2] - cur_pt[2]]);
-            let cum_angle = seg_dir.map_or(0.0, |d| angle_between_xz(chord_dir_xz, d));
-
             // Check segment-entry events & straight-clear blockers.
             let is_parkour = matches!(meta.edge_kind, CorridorEdgeKind::Parkour(_));
             let is_low_vent =
                 matches!(meta.edge_kind, CorridorEdgeKind::LowVent) || meta.ceiling_h_m < LOW_VENT_CEIL_H_M;
             let is_doorway = matches!(meta.edge_kind, CorridorEdgeKind::Doorway)
                 || (!is_parkour && !is_low_vent && meta.portal_width_m < DOORWAY_WIDTH_M);
+
+            let seg_dir = norm_xz([next_pt[0] - cur_pt[0], next_pt[2] - cur_pt[2]]);
+            let seg_horiz = (next_pt[0] - cur_pt[0]).hypot(next_pt[2] - cur_pt[2]);
+            let is_micro_jog = !is_parkour && seg_horiz < 0.90 && i + 1 < num_segs;
+            let cum_angle = if is_micro_jog {
+                let sustain = walk_lookahead(&path.pts, i + 1, next_pt, 2.0);
+                norm_xz([sustain[0] - cur_pt[0], sustain[2] - cur_pt[2]])
+                    .map_or(0.0, |d| angle_between_xz(chord_dir_xz, d))
+            } else {
+                seg_dir.map_or(0.0, |d| angle_between_xz(chord_dir_xz, d))
+            };
 
             if let CorridorEdgeKind::Parkour(kind) = meta.edge_kind {
                 offer_event(
@@ -263,13 +271,27 @@ impl AheadWindow {
 
             // Check corner turn at the end of segment `i` (into `i + 1`).
             if i + 1 < num_segs && frac >= 0.999 {
-                let turn_rad = seg_turn_angle(path, i, meta.turn_angle_rad);
-                let next_dir = norm_xz([
-                    path.pts[i + 2][0] - next_pt[0],
-                    path.pts[i + 2][2] - next_pt[2],
-                ]);
-                let next_cum = next_dir.map_or(0.0, |d| angle_between_xz(chord_dir_xz, d));
-                let eff_turn = turn_rad.max(next_cum);
+                let next_seg_p2 = path.pts[i + 2];
+                let next_horiz = (next_seg_p2[0] - next_pt[0]).hypot(next_seg_p2[2] - next_pt[2]);
+                let next_meta = segment_meta(path, i + 1);
+                let next_is_micro_jog = !matches!(next_meta.edge_kind, CorridorEdgeKind::Parkour(_))
+                    && next_horiz < 0.90
+                    && i + 2 < num_segs;
+                let eff_turn = if next_is_micro_jog {
+                    // Doorway-threshold micro-chamfer (< 0.9 m): only treat as a corner if the
+                    // sustained 2.0 m corridor heading past the bevel turns > 25 deg.
+                    let sustain = walk_lookahead(&path.pts, i + 1, next_pt, 2.0);
+                    norm_xz([sustain[0] - next_pt[0], sustain[2] - next_pt[2]])
+                        .map_or(0.0, |d| angle_between_xz(chord_dir_xz, d))
+                } else {
+                    let turn_rad = seg_turn_angle(path, i, meta.turn_angle_rad);
+                    let next_dir = norm_xz([
+                        next_seg_p2[0] - next_pt[0],
+                        next_seg_p2[2] - next_pt[2],
+                    ]);
+                    let next_cum = next_dir.map_or(0.0, |d| angle_between_xz(chord_dir_xz, d));
+                    turn_rad.max(next_cum)
+                };
                 if eff_turn > STRAIGHT_TURN_LIMIT_RAD {
                     offer_event(
                         traveled_m,
@@ -512,6 +534,36 @@ fn seg_turn_angle(path: &Local3DPath, idx: usize, meta_turn: f32) -> f32 {
     }
 }
 
+fn initial_corridor_dir_xz(
+    path: &Local3DPath,
+    start_seg: usize,
+    start_pt: [f32; 3],
+) -> Option<[f32; 2]> {
+    let num_segs = path.pts.len().saturating_sub(1);
+    let mut cur = start_pt;
+    let mut fallback = None;
+    for i in start_seg..num_segs {
+        let next = path.pts[i + 1];
+        let horiz = (next[0] - cur[0]).hypot(next[2] - cur[2]);
+        let meta = segment_meta(path, i);
+        let is_parkour = matches!(meta.edge_kind, CorridorEdgeKind::Parkour(_));
+        if let Some(d) = norm_xz([next[0] - cur[0], next[2] - cur[2]]) {
+            if fallback.is_none() {
+                fallback = Some(d);
+            }
+            // Skip tiny (< 0.85 m) funnel bevel micro-segments when starting on a doorway/corner
+            // jog so `chord_dir_xz` aligns with the true hall immediately beyond it.
+            let full_seg_horiz =
+                (path.pts[i + 1][0] - path.pts[i][0]).hypot(path.pts[i + 1][2] - path.pts[i][2]);
+            if is_parkour || full_seg_horiz >= 0.85 || horiz >= 0.85 || i + 1 == num_segs {
+                return Some(d);
+            }
+        }
+        cur = next;
+    }
+    fallback
+}
+
 fn first_nonzero_dir_xz(pts: &[[f32; 3]], start_seg: usize, start_pt: [f32; 3]) -> Option<[f32; 2]> {
     let mut cur = start_pt;
     for i in start_seg..pts.len() - 1 {
@@ -549,10 +601,17 @@ fn compute_straight_chord_dir(
             cur = next;
             continue;
         };
-        if i > start_seg && angle_between_xz(base_dir, seg_dir) > 15.0_f32.to_radians() {
+        let len = (next[0] - cur[0]).hypot(next[2] - cur[2]);
+        let is_micro_jog = len < 0.90 && i + 1 < num_segs;
+        let eff_dir = if is_micro_jog {
+            let sustain = walk_lookahead(&path.pts, i + 1, next, 2.0);
+            norm_xz([sustain[0] - cur[0], sustain[2] - cur[2]]).unwrap_or(seg_dir)
+        } else {
+            seg_dir
+        };
+        if i > start_seg && angle_between_xz(base_dir, eff_dir) > 15.0_f32.to_radians() {
             break;
         }
-        let len = (next[0] - cur[0]).hypot(next[2] - cur[2]);
         let take = len.min(12.0 - acc);
         let frac = if len > 1e-4 { take / len } else { 1.0 };
         end_pt = [
@@ -561,8 +620,21 @@ fn compute_straight_chord_dir(
             cur[2] + (next[2] - cur[2]) * frac,
         ];
         acc += take;
-        if acc >= 12.0 || seg_turn_angle(path, i, meta.turn_angle_rad) > STRAIGHT_TURN_LIMIT_RAD {
+        if acc >= 12.0 {
             break;
+        }
+        if !is_micro_jog && seg_turn_angle(path, i, meta.turn_angle_rad) > STRAIGHT_TURN_LIMIT_RAD {
+            let next_is_micro = i + 2 < path.pts.len()
+                && (path.pts[i + 2][0] - next[0]).hypot(path.pts[i + 2][2] - next[2]) < 0.90;
+            if !next_is_micro {
+                break;
+            }
+            let sustain = walk_lookahead(&path.pts, i + 1, next, 2.0);
+            if norm_xz([sustain[0] - next[0], sustain[2] - next[2]])
+                .is_some_and(|d| angle_between_xz(base_dir, d) > STRAIGHT_TURN_LIMIT_RAD)
+            {
+                break;
+            }
         }
         cur = next;
     }
