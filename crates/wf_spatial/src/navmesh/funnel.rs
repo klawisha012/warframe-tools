@@ -1042,7 +1042,17 @@ fn build_segment_metadata_cached(
         let b = pts[i + 1];
         let is_jump = jumps.get(i).copied().unwrap_or(false);
         let link_user_id = link_ids.get(i).copied().flatten();
-        let ceiling_h_m = probe_segment_ceiling_h(geom, a, b, vert_ceils[i], vert_ceils[i + 1]);
+        let link_spec = link_user_id.and_then(link_meta);
+        let mut ceiling_h_m = probe_segment_ceiling_h(geom, a, b, vert_ceils[i], vert_ceils[i + 1]);
+        if let Some(spec) = link_spec {
+            if matches!(
+                spec.kind,
+                ParkourLinkKind::WallHopShaft | ParkourLinkKind::HighClimbOrFlight
+            ) && spec.ceiling_h_m > ceiling_h_m
+            {
+                ceiling_h_m = spec.ceiling_h_m;
+            }
+        }
         let portal_width_m = portal_widths
             .get(i)
             .copied()
@@ -1068,8 +1078,7 @@ fn build_segment_metadata_cached(
         };
 
         let edge_kind = if is_jump || link_user_id.is_some() {
-            let kind = link_user_id
-                .and_then(link_meta)
+            let kind = link_spec
                 .map(|m| m.kind)
                 .unwrap_or_else(|| {
                     let dy = b[1] - a[1];
@@ -1247,23 +1256,42 @@ pub fn funnel_portal_corridor(
                             portal_widths.push(None);
                         }
                     } else if dy > 0.5 {
-                        let ceil_start = a[1] + 0.5;
-                        let ceil_top = landing[1] + 4.0;
-                        let ceil_y = geom
-                            .raycast([a[0], ceil_start, a[2]], [a[0], ceil_top, a[2]])
-                            .map(|t| ceil_start + (ceil_top - ceil_start) * t)
-                            .unwrap_or(ceil_top);
-                        let tier1 = (landing[1] + 0.45).min(ceil_y - 1.35);
-                        let apex_y = if geom
-                            .raycast([a[0], tier1 + 0.20, a[2]], [landing[0], tier1 + 0.20, landing[2]])
-                            .is_some()
+                        let spec_opt = link_uid.and_then(link_meta);
+                        let (apex_x, apex_y, apex_z, ceil_above_apex) = if let Some(spec) =
+                            spec_opt.filter(|s| s.apex_y_m > 0.0)
                         {
-                            (landing[1] + 1.45).min(ceil_y - 1.35).max(landing[1] + 0.10)
+                            let (ax, az) = if spec.kind == ParkourLinkKind::WallHopShaft {
+                                if let (Some(wp), Some(wn)) = (spec.wall_pos, spec.wall_normal_xz) {
+                                    (wp[0] + wn[0] * 0.55, wp[2] + wn[1] * 0.55)
+                                } else {
+                                    (a[0], a[2])
+                                }
+                            } else {
+                                (a[0], a[2])
+                            };
+                            let ay = (spec.start[1] + spec.apex_y_m).max(landing[1] + 0.10);
+                            let rem_ceil = (spec.start[1] + spec.ceiling_h_m - ay).max(0.2);
+                            (ax, ay, az, rem_ceil)
                         } else {
-                            tier1.max(landing[1] + 0.10)
+                            let ceil_start = a[1] + 0.5;
+                            let ceil_top = landing[1] + 4.0;
+                            let ceil_y = geom
+                                .raycast([a[0], ceil_start, a[2]], [a[0], ceil_top, a[2]])
+                                .map(|t| ceil_start + (ceil_top - ceil_start) * t)
+                                .unwrap_or(ceil_top);
+                            let tier1 = (landing[1] + 0.45).min(ceil_y - 1.35);
+                            let ay = if geom
+                                .raycast([a[0], tier1 + 0.20, a[2]], [landing[0], tier1 + 0.20, landing[2]])
+                                .is_some()
+                            {
+                                (landing[1] + 1.45).min(ceil_y - 1.35).max(landing[1] + 0.10)
+                            } else {
+                                tier1.max(landing[1] + 0.10)
+                            };
+                            (a[0], ay, a[2], (ceil_y - ay).max(0.2))
                         };
-                        pts.push([a[0], apex_y, a[2]]);
-                        vert_ceils.push((ceil_y - apex_y).max(0.2));
+                        pts.push([apex_x, apex_y, apex_z]);
+                        vert_ceils.push(ceil_above_apex);
                         jumps.push(true);
                         link_ids.push(link_uid);
                         portal_widths.push(None);

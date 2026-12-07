@@ -180,6 +180,11 @@ fn offmesh_parkour_link_dynamic_cost_switches_route() {
         kind: ParkourLinkKind::Vault,
         bidirectional: true,
         user_id: LINK_ID,
+        apex_y_m: 2.95,
+        ceiling_h_m: 6.0,
+        launch_pitch_rad: 0.6,
+        wall_pos: None,
+        wall_normal_xz: None,
     };
 
     let tile = bake_tile(
@@ -406,6 +411,11 @@ fn portal_corridor_exports_portals_offmesh_links_and_dynamic_cost_detour_without
         kind: ParkourLinkKind::Vault,
         bidirectional: true,
         user_id: LINK_ID,
+        apex_y_m: 2.95,
+        ceiling_h_m: 6.0,
+        launch_pitch_rad: 0.6,
+        wall_pos: None,
+        wall_normal_xz: None,
     };
     let tile_link = bake_tile(TileCoord { tx: 0, tz: 0 }, bounds_lo, bounds_hi, &soup_link, &cfg, &[link])
         .expect("bake linked tile");

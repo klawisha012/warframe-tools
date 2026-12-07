@@ -514,10 +514,61 @@ fn build_static_overlay_buffers(
                 ParkourLinkKind::Vault => [1.00, 0.68, 0.15, alpha],
                 ParkourLinkKind::GapLeap => [0.95, 0.30, 0.85, alpha],
                 ParkourLinkKind::HighClimbOrFlight => [0.65, 0.40, 1.00, alpha],
+                ParkourLinkKind::WallHopShaft => [1.00, 0.38, 0.22, alpha],
             };
-            append_parabolic_link(lines, link.start, link.end, col);
+            if link.kind == ParkourLinkKind::WallHopShaft {
+                append_wall_hop_shaft_link(lines, link, col);
+            } else {
+                append_parabolic_link(lines, link.start, link.end, col);
+            }
         }
     }
+}
+
+fn append_wall_hop_shaft_link(
+    lines: &mut Vec<f32>,
+    link: &wf_spatial::navmesh::ParkourLinkSpec,
+    col: [f32; 4],
+) {
+    let a = [link.start[0], link.start[1] + 0.15, link.start[2]];
+    let b = [link.end[0], link.end[1] + 0.15, link.end[2]];
+    let apex_y = if link.apex_y_m > 0.0 {
+        (link.start[1] + link.apex_y_m).max(link.end[1] + 0.25)
+    } else {
+        link.end[1] + 0.45
+    };
+    let (col_x, col_z, wn) = match (link.wall_pos, link.wall_normal_xz) {
+        (Some(wp), Some(wn)) => (wp[0] + wn[0] * 0.55, wp[2] + wn[1] * 0.55, wn),
+        _ => (a[0], a[2], [0.0, 0.0]),
+    };
+    let col_bot = [col_x, (link.start[1] + 1.2).min(apex_y), col_z];
+    let col_top = [col_x, apex_y, col_z];
+    push_line(lines, a, col_bot, col);
+    push_line(lines, col_bot, col_top, col);
+    push_line(lines, col_top, b, col);
+
+    // Wall-hop ladder rungs every ~2.5 m along the climb column pointing toward the wall face.
+    let rise = (col_top[1] - col_bot[1]).max(0.0);
+    let rungs = ((rise / 2.5).floor() as usize).clamp(1, 10);
+    let wall_dx = if wn[0] != 0.0 || wn[1] != 0.0 { -wn[0] * 0.48 } else { 0.35 };
+    let wall_dz = if wn[0] != 0.0 || wn[1] != 0.0 { -wn[1] * 0.48 } else { 0.0 };
+    for r in 0..=rungs {
+        let t = r as f32 / rungs as f32;
+        let ry = col_bot[1] + rise * t;
+        push_line(
+            lines,
+            [col_x, ry, col_z],
+            [col_x + wall_dx, ry, col_z + wall_dz],
+            col,
+        );
+    }
+    // Vertical landing tick at `end`.
+    push_line(
+        lines,
+        [link.end[0], link.end[1] + 0.05, link.end[2]],
+        [link.end[0], link.end[1] + 0.55, link.end[2]],
+        col,
+    );
 }
 
 fn append_parabolic_link(lines: &mut Vec<f32>, a: [f32; 3], b: [f32; 3], col: [f32; 4]) {
@@ -565,6 +616,8 @@ fn append_ab_route_geometry(
             || cls.get(i + 1).copied() == Some(ClearanceClass::Clip);
         let col = if is_clip && seg_kind != Some(CorridorEdgeKind::LowVent) {
             [1.0, 0.22, 0.22, 1.0]
+        } else if seg_kind == Some(CorridorEdgeKind::Parkour(ParkourLinkKind::WallHopShaft)) {
+            [1.0, 0.42, 0.20, 1.0]
         } else if is_jump {
             [1.0, 0.92, 0.22, 0.98]
         } else if seg_kind == Some(CorridorEdgeKind::LowVent) {
@@ -632,5 +685,41 @@ mod tests {
         build_static_overlay_buffers(&snap, &settings, reach, Some(-1.0), &mut tris_cut, &mut lines_cut);
         assert!(tris_cut.is_empty());
         assert!(lines_cut.is_empty());
+    }
+
+    #[test]
+    fn wall_hop_shaft_renders_distinct_color_and_vertical_ladder_geometry() {
+        let mut b = LandscapeGeometryBuilder::new();
+        b.add_static_box([-6.0, -0.5, -5.0], [5.0, 0.0, 5.0]);
+        b.add_static_box([4.0, 0.0, -5.0], [5.0, 14.0, 5.0]);
+        b.add_static_box([4.0, 13.5, -5.0], [14.0, 14.0, 5.0]);
+        let geom = b.build();
+        let reach = ReachabilityTable::default_calibrated();
+        let nav = IndoorNavMesh::bake_all(&geom, NavMeshBakeConfig::default(), reach)
+            .expect("bake walled shaft");
+        let snap = nav.debug_snapshot(1);
+        assert!(
+            snap.links.iter().any(|l| l.kind == ParkourLinkKind::WallHopShaft),
+            "walled +14 m shaft must emit WallHopShaft link for overlay rendering"
+        );
+
+        let settings = NavMeshOverlaySettings {
+            enabled: true,
+            show_polys: false,
+            show_tile_grid: false,
+            show_borders: false,
+            show_links: true,
+            ..NavMeshOverlaySettings::default()
+        };
+        let mut tris = Vec::new();
+        let mut lines = Vec::new();
+        build_static_overlay_buffers(&snap, &settings, reach, None, &mut tris, &mut lines);
+        assert!(!lines.is_empty(), "WallHopShaft must emit line vertices");
+
+        // Every vertex has 7 floats: [x, y, z, r, g, b, a]. Verify bright coral-orange WallHopShaft color is present.
+        let has_shaft_color = lines.chunks_exact(7).any(|v| {
+            (v[3] - 1.00).abs() < 0.02 && (v[4] - 0.38).abs() < 0.02 && (v[5] - 0.22).abs() < 0.02
+        });
+        assert!(has_shaft_color, "expected distinct coral-orange color for WallHopShaft links");
     }
 }

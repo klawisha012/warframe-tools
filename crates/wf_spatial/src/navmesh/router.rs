@@ -138,7 +138,14 @@ pub fn plan_indoor_navmesh_with_dynamics<B: NavMeshQueryBackend>(
                 // Never price an off-mesh parkour link below its Euclidean walking distance + margin:
                 // keeps Detour's Euclidean heuristic admissible and prevents sideways detours off
                 // open corridors just to chain sub-Euclidean off-mesh links.
-                Some((sec * v_ground).max(link_dist + 0.15 * v_ground))
+                let base = (sec * v_ground).max(link_dist + 0.15 * v_ground);
+                let mult = backend.link_penalty(user_id).max(1.0);
+                let cost = base * mult;
+                Some(if cost.is_finite() {
+                    cost.min(DISALLOWED_LINK_COST)
+                } else {
+                    DISALLOWED_LINK_COST
+                })
             })
             .unwrap_or(DISALLOWED_LINK_COST)
     };
