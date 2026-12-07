@@ -135,6 +135,7 @@ export interface StateResponse {
   weakpoint_only?: boolean;
   visible_only?: boolean;
   aim_smoothness?: number;
+  aim_fov_deg?: number;
   autofire_on: boolean;
   loadout?: LoadoutPolicyDto;
   scenario: ScenarioInfo;
@@ -162,6 +163,7 @@ export interface CtrlPayload {
   weakpoint_only?: boolean;
   visible_only?: boolean;
   aim_smoothness?: number;
+  aim_fov_deg?: number;
   autofire?: boolean;
   allow_primary?: boolean;
   allow_secondary?: boolean;
@@ -258,6 +260,7 @@ export interface OverlaySnapshot {
   weakpointOnly: boolean;
   visibleOnly: boolean;
   aimSmoothness: number;
+  aimFovDeg: number;
   autofireOn: boolean;
   directorEnabled: boolean;
   loadout: LoadoutPolicyDto;
@@ -405,6 +408,7 @@ export function defaultOverlaySnapshot(): OverlaySnapshot {
     weakpointOnly: false,
     visibleOnly: true,
     aimSmoothness: 0.25,
+    aimFovDeg: 100,
     autofireOn: false,
     directorEnabled: true,
     loadout: { primary: true, secondary: true, melee: true },

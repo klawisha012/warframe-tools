@@ -544,6 +544,7 @@ function aimSmoothnessLabel(smoothness: number): string {
 export const CombatTab: Component<CombatTabProps> = (props) => {
   const smoothnessPct = () =>
     Math.round(Math.min(1, Math.max(0, props.snapshot.aimSmoothness)) * 100);
+  const fovDeg = () => Math.round(Math.min(360, Math.max(0, props.snapshot.aimFovDeg)));
 
   return (
     <div
@@ -619,6 +620,35 @@ export const CombatTab: Component<CombatTabProps> = (props) => {
             <span>Моментальная</span>
             <span>Средняя</span>
             <span>Очень плавная</span>
+          </div>
+        </div>
+
+        <div class="rounded-md px-2 py-1.5 space-y-1">
+          <div class="flex items-center justify-between text-[11px]">
+            <span>FOV наводки</span>
+            <span class="wf-mono text-[var(--wf-accent)]" data-testid="aim-fov-label">
+              {fovDeg() >= 360 ? "360° (вокруг)" : `${fovDeg()}°`}
+            </span>
+          </div>
+          <input
+            type="range"
+            min="0"
+            max="360"
+            step="5"
+            disabled={!props.connected}
+            data-testid="slider-aim-fov"
+            value={fovDeg()}
+            onInput={(e) =>
+              props.onCtrl({
+                aim_fov_deg: Number(e.currentTarget.value),
+              })
+            }
+            class="w-full accent-[var(--wf-accent)]"
+          />
+          <div class="flex justify-between text-[10px] text-[var(--wf-muted)]">
+            <span>0°</span>
+            <span>180°</span>
+            <span>360°</span>
           </div>
         </div>
 

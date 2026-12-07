@@ -382,6 +382,11 @@ fn apply_ctrl(req: &CtrlRequest) {
                 cfg.aim_smoothness = sm.clamp(0.0, 1.0);
             }
         }
+        if let Some(fov) = req.aim_fov_deg {
+            if fov.is_finite() {
+                cfg.aim_fov_deg = fov.clamp(0.0, 360.0);
+            }
+        }
         if let Some(af) = req.autofire {
             cfg.autofire = af;
         }
@@ -464,6 +469,7 @@ fn build_state(shared: &RwLock<Shared>) -> StateResponse {
         weakpoint_only: cfg.weakpoint_only,
         visible_only: cfg.visible_only,
         aim_smoothness: cfg.aim_smoothness,
+        aim_fov_deg: cfg.aim_fov_deg,
         autofire_on: cfg.autofire,
         loadout: LoadoutPolicyDto {
             primary: cfg.loadout.allow_primary,
@@ -625,6 +631,7 @@ fn execute_run(shared: &RwLock<Shared>, req: &RunRequest) -> RunResponse {
         weakpoint_only: req.weakpoint_only,
         visible_only: req.visible_only,
         aim_smoothness: req.aim_smoothness,
+        aim_fov_deg: req.aim_fov_deg,
         autofire: req.autofire,
         allow_primary: req.allow_primary,
         allow_secondary: req.allow_secondary,

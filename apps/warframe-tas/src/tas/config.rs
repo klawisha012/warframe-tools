@@ -41,6 +41,7 @@ pub struct UnifiedTasConfig {
     pub weakpoint_only: bool,
     pub visible_only: bool,
     pub aim_smoothness: f32,
+    pub aim_fov_deg: f32,
     pub autofire: bool,
     pub loadout: LoadoutPolicy,
     pub record_replay: bool,
@@ -62,6 +63,7 @@ impl UnifiedTasConfig {
             weakpoint_only: false,
             visible_only: true,
             aim_smoothness: 0.25,
+            aim_fov_deg: 100.0,
             autofire: true,
             loadout: LoadoutPolicy {
                 allow_primary: true,
@@ -347,6 +349,10 @@ impl UnifiedTasConfig {
             "aim_smoothness" => {
                 let Some(f) = val.as_f32() else { return false };
                 self.aim_smoothness = f.clamp(0.0, 1.0);
+            }
+            "aim_fov_deg" => {
+                let Some(f) = val.as_f32() else { return false };
+                self.aim_fov_deg = f.clamp(0.0, 360.0);
             }
             "autofire" => {
                 let Some(b) = val.as_bool() else { return false };

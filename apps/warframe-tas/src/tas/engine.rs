@@ -19,7 +19,7 @@ use wf_autopilot::nav_v2::{
 };
 use wf_autopilot::session_hazards::{SessionHazard, SessionHazardKind};
 use wf_autopilot::tas_arbiter::{
-    angular_error_to_dir, camera_basis_from_matrix, compute_ground_wasd, MAX_COMBAT_FLICK_RAD,
+    angular_error_to_dir, camera_basis_from_matrix, compute_ground_wasd,
     SCAN_2, SCAN_5, SCAN_A, SCAN_D, SCAN_E, SCAN_F, SCAN_R, SCAN_S, SCAN_SHIFT, SCAN_SPACE,
     SCAN_W,
 };
@@ -412,6 +412,7 @@ struct PlannerDirective {
     allow_combat_fire: bool,
     weakpoint_only: bool,
     aim_smoothness: f32,
+    aim_fov_deg: f32,
     allow_operator: bool,
     interact_gate: InteractGate,
     interact_scan: Option<u16>,
@@ -985,6 +986,8 @@ fn build_standalone_combat_directive(
     weapon: WeaponState,
 ) -> PlannerDirective {
     let cam_basis = camera_basis_from_matrix(cam_matrix);
+    let max_half_fov_rad = (cfg.aim_fov_deg.clamp(0.0, 360.0) * 0.5).to_radians();
+    let full_360 = cfg.aim_fov_deg >= 359.5;
     let candidates: Vec<CombatCandidate> = collect_combat_candidates(
         objects,
         [0.0; 3],
@@ -995,6 +998,12 @@ fn build_standalone_combat_directive(
     .into_iter()
     .filter(|c| !matches!(c.kind, TargetKind::DestructibleGrate))
     .filter(|c| {
+        if full_360 {
+            return true;
+        }
+        if max_half_fov_rad <= 1e-4 {
+            return false;
+        }
         let Some(b) = cam_basis else {
             return true;
         };
@@ -1008,7 +1017,7 @@ fn build_standalone_combat_directive(
             .unwrap_or([c.pos[0], c.pos[1] + 1.55, c.pos[2]]);
         let to = [aim[0] - cam_origin[0], aim[1] - cam_origin[1], aim[2] - cam_origin[2]];
         let (ey, ep) = angular_error_to_dir(&b, to);
-        ey.hypot(ep) <= MAX_COMBAT_FLICK_RAD
+        ey.hypot(ep) <= max_half_fov_rad
     })
     .collect();
     let combat_eval = TasCombat::new(cfg.loadout);
@@ -1036,6 +1045,7 @@ fn build_standalone_combat_directive(
         allow_combat_fire: cfg.autofire,
         weakpoint_only: cfg.weakpoint_only,
         aim_smoothness: cfg.aim_smoothness,
+        aim_fov_deg: cfg.aim_fov_deg,
         allow_operator: false,
         ..PlannerDirective::default()
     }
@@ -1372,10 +1382,10 @@ fn start_arbiter_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
                                         let (ey, ep) = angular_error_to_dir(&b, to_tgt);
                                         ey.hypot(ep)
                                     });
-                                    let allow_angle = if close_priority {
-                                        std::f32::consts::PI
+                                    let allow_angle = if close_priority || dir.aim_fov_deg >= 359.5 {
+                                        std::f32::consts::PI + 0.01
                                     } else {
-                                        MAX_COMBAT_FLICK_RAD
+                                        (dir.aim_fov_deg.clamp(0.0, 360.0) * 0.5).to_radians()
                                     };
                                     if ang_err <= allow_angle
                                         && (close_priority || !mov_impulse_active)
@@ -2265,6 +2275,7 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
                     allow_combat_fire: false,
                     weakpoint_only: false,
                     aim_smoothness: cfg.aim_smoothness,
+                    aim_fov_deg: cfg.aim_fov_deg,
                     allow_operator: false,
                     interact_gate: InteractGate::None,
                     interact_scan,
@@ -2987,6 +2998,7 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
                 allow_combat_fire: cfg.autofire,
                 weakpoint_only: cfg.weakpoint_only,
                 aim_smoothness: cfg.aim_smoothness,
+                aim_fov_deg: cfg.aim_fov_deg,
                 allow_operator: cfg.locomotion.allow_operator,
                 interact_gate: effective_interact_gate,
                 interact_scan,
@@ -3595,6 +3607,14 @@ mod tests {
                 ..
             }
         ));
+
+        // Full 360° FOV allows targeting the closer enemy behind the camera.
+        cfg.aim_fov_deg = 360.0;
+        let dir_360 = build_standalone_combat_directive(
+            &cfg, &objs, [0.0; 3], [0.0; 3], cam_origin, &cam_matrix, None, None, weapon,
+        );
+        assert!(matches!(dir_360.combat.action, CombatAction::Shoot { target_id: 1, .. }));
+        cfg.aim_fov_deg = 100.0;
 
         // Verify `visible_only` toggles LOS occlusion gating, and `aim_smoothness = 0.0` snaps faster than `1.0`.
         let wall = wf_mem::geometry::Geometry::from_tris(vec![

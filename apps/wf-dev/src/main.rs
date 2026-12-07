@@ -623,6 +623,7 @@ mod tests {
             weakpoint_only: false,
             visible_only: true,
             aim_smoothness: 0.25,
+            aim_fov_deg: 100.0,
             autofire_on: true,
             loadout: LoadoutPolicyDto::default(),
             scenario: ScenarioInfo {
