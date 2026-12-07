@@ -3,6 +3,7 @@
 
 pub mod ahead;
 pub mod arbiter;
+pub mod arrival;
 pub mod executor;
 
 pub use ahead::{
@@ -13,6 +14,7 @@ pub use arbiter::{
     FlatInputOwner, PredictiveArbiterInput, PredictiveArbiterOutput, PredictiveInputArbiter,
     HARD_CAM_ACCEL_RAD_S2, NOMINAL_CAM_ACCEL_RAD_S2,
 };
+pub use arrival::*;
 pub use executor::{
     NoopSkillExtension, SkillContext, SkillDirective, SkillExtension, SkillState, SkillTickInput,
     TacticalSkillExecutor,
