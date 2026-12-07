@@ -34,7 +34,7 @@ from graphify_guard import (
 )
 
 CODE_ROOTS = ("crates/", "apps/", "tools/dumper/")
-ARCH_EXACT_NAMES = frozenset({"Cargo.toml", "lib.rs", "mod.rs", "main.rs"})
+ARCH_EXACT_NAMES = frozenset({"Cargo.toml"})
 GLOSSARY_EXTS = frozenset({".rs", ".py"})
 EXCALIDRAW_PATH = "docs/architecture/warframe-tools-architecture.excalidraw"
 
@@ -177,9 +177,12 @@ def handle_post_tool_use(payload: dict[str, Any], root: Path) -> dict[str, Any]:
                 target = root / target
             rel = rel_posix(target, root)
             if rel:
-                is_new = tool_name in ("write_file", "write_to_file")
-                _record_path(state, rel, structural=is_new)
-                _save_state(root, conv_id, state)
+                # Only treat brand-new files (not overwrites of existing files or .cargo/config.toml) as structural.
+                is_overwrite = bool(args.get("Overwrite") or args.get("overwrite"))
+                is_new = tool_name in ("write_file", "write_to_file") and not is_overwrite
+                if not rel.endswith(".cargo/config.toml"):
+                    _record_path(state, rel, structural=is_new)
+                    _save_state(root, conv_id, state)
         return {}
 
     if tool_name == "run_command":
@@ -212,28 +215,24 @@ def handle_stop(payload: dict[str, Any], root: Path) -> dict[str, Any]:
     if isinstance(baseline, dict):
         current = _git_porcelain(root)
         for rel, status in current.items():
-            if baseline.get(rel) != status:
+            if baseline.get(rel) != status and not rel.endswith(".cargo/config.toml"):
                 structural = any(ch in status for ch in ("A", "D", "R", "?"))
                 _record_path(state, rel, structural=structural)
+        state["baseline"] = current
 
-    arch_triggers: list[str] = state.get("arch_triggers") or []
-    excalidraw_triggers: list[str] = state.get("excalidraw_triggers") or []
-    glossary_triggers: list[str] = state.get("glossary_triggers") or []
+    arch_triggers: list[str] = list(state.get("arch_triggers") or [])
+    excalidraw_triggers: list[str] = list(state.get("excalidraw_triggers") or [])
+    glossary_triggers: list[str] = list(state.get("glossary_triggers") or [])
     if not arch_triggers and not excalidraw_triggers and not glossary_triggers:
+        _save_state(root, conv_id, state)
         return {"decision": "allow"}
 
-    sig = json.dumps(
-        {
-            "a": sorted(arch_triggers),
-            "e": sorted(excalidraw_triggers),
-            "g": sorted(glossary_triggers),
-        },
-        sort_keys=True,
-    )
-    if state.get("reminded_sig") == sig:
-        return {"decision": "allow"}
-
-    state["reminded_sig"] = sig
+    # Clear pending triggers once reminded so confirming or updating a subset of docs never re-fires
+    # for already-acknowledged paths on subsequent turns.
+    state["arch_triggers"] = []
+    state["excalidraw_triggers"] = []
+    state["glossary_triggers"] = []
+    state["reminded_sig"] = ""
     _save_state(root, conv_id, state)
 
     parts: list[str] = []

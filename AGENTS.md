@@ -40,12 +40,12 @@ Before concluding any task that creates, edits, or deletes tracked files:
 
 ### Issue tracker
 
-GitHub Issues for `klawisha012/warframe-tools` via the `gh` CLI. Read `docs/agents/issue-tracker.md` before creating, listing, triaging, or linking issues.
+GitHub Issues (`klawisha012/warframe-tools` via `gh`, confirmed deletion after completion). See `docs/agents/issue-tracker.md`.
 
 ### Triage labels
 
-Default five-role vocabulary (`needs-triage`, `needs-info`, `ready-for-agent`, `ready-for-human`, `wontfix`). Read `docs/agents/triage-labels.md` when applying or querying triage labels.
+Default five-role vocabulary (`needs-triage`, `needs-info`, `ready-for-agent`, `ready-for-human`, `wontfix`). See `docs/agents/triage-labels.md`.
 
 ### Domain docs
 
-Single-context layout (`ARCHITECTURE.md` with inline ADR Index and `GLOSSARY.md` at the repo root). Read `docs/agents/domain.md` before exploring domain terms or architecture decisions.
+Single-context layout (`GLOSSARY.md`, `ARCHITECTURE.md`, `docs/adr/`). See `docs/agents/domain.md`.
