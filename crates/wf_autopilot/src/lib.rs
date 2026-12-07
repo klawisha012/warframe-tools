@@ -12,6 +12,7 @@ pub mod guards;
 pub mod hud_waypoint;
 pub mod movement_core;
 pub mod mpc;
+pub mod nav_v2;
 pub mod physics;
 pub mod planners;
 pub mod state;
