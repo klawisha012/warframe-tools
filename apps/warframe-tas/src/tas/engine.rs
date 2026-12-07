@@ -1361,8 +1361,13 @@ fn start_arbiter_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
                     });
 
                     // Resolve whether `CombatAim` claims the single flat input owner for this tick.
+                    // When auto-walk is active (`dir.directive.is_some()`) and only `autofire` is
+                    // enabled (`!dir.allow_combat_aim`), keep `Locomotion` in charge of camera &
+                    // parkour and trigger fire opportunistically when the crosshair crosses the target.
                     let combat_claim: Option<([f32; 3], f32, Option<([f32; 3], FireMode)>, bool)> =
-                        if dir.allow_combat_aim || dir.allow_combat_fire {
+                        if dir.allow_combat_aim
+                            || (dir.allow_combat_fire && dir.directive.is_none())
+                        {
                             match dir.combat.action {
                                 CombatAction::Shoot { kind, aim_point, fire_mode, .. } => {
                                     let to_tgt = [
@@ -1513,6 +1518,50 @@ fn start_arbiter_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
                             if let Some(hold_sc) = dir.hold_ability_scan {
                                 if allow_operator || hold_sc != SCAN_5 {
                                     out.frame.keys_down.push(hold_sc);
+                                }
+                            }
+                            // Pure autofire during auto-walk (without auto-aim): pull trigger/melee
+                            // whenever the natural locomotion crosshair crosses the target cone.
+                            if !dir.allow_combat_aim && dir.allow_combat_fire {
+                                match dir.combat.action {
+                                    CombatAction::Shoot { aim_point, fire_mode, .. } => {
+                                        let to_tgt = [
+                                            aim_point[0] - cam_origin[0],
+                                            aim_point[1] - cam_origin[1],
+                                            aim_point[2] - cam_origin[2],
+                                        ];
+                                        let dist = d3(eye, aim_point);
+                                        let ang_err = basis.map_or(f32::MAX, |b| {
+                                            let (ey, ep) = angular_error_to_dir(&b, to_tgt);
+                                            ey.hypot(ep)
+                                        });
+                                        let fire_cone = if dir.weakpoint_only {
+                                            (0.14 / dist.max(1.0)).clamp(0.015, 0.06)
+                                        } else if dist < 5.5 {
+                                            0.36
+                                        } else if dist < 10.0 {
+                                            0.24
+                                        } else if dist < 18.0 {
+                                            0.14
+                                        } else {
+                                            0.085
+                                        };
+                                        if ang_err <= fire_cone {
+                                            out.frame.lmb = match fire_mode {
+                                                FireMode::Auto => true,
+                                                FireMode::Semi | FireMode::Burst | FireMode::Charge => {
+                                                    (now_ms % SEMI_FIRE_CYCLE_MS) < SEMI_FIRE_HOLD_MS
+                                                }
+                                            };
+                                        }
+                                    }
+                                    CombatAction::Melee { .. }
+                                        if now_ms.saturating_sub(last_melee_ms) >= 140 =>
+                                    {
+                                        last_melee_ms = now_ms;
+                                        aux_tap = Some((SCAN_E, now_inst + Duration::from_millis(45)));
+                                    }
+                                    _ => {}
                                 }
                             }
                             if dir.combat.need_warframe_weapons
@@ -2570,13 +2619,55 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
                 && buff_remaining_s > 0.0;
             let weapon_state = map_weapon_state(*LIVE_WEAPON.read().unwrap());
             let mut combat_dir = if cfg.auto_aim || cfg.autofire {
-                let candidates = collect_combat_candidates(
+                let eye = [player[0], player[1] + EYE_HEIGHT_M, player[2]];
+                let cam_origin = wf_mem::LIVE_CAMERA_POS.read().unwrap().unwrap_or(eye);
+                let cam_basis = camera_basis_from_matrix(&matrix);
+                let max_half_fov_rad = (cfg.aim_fov_deg.clamp(0.0, 360.0) * 0.5).to_radians();
+                let full_360 = cfg.aim_fov_deg >= 359.5;
+                let candidates: Vec<CombatCandidate> = collect_combat_candidates(
                     &snap.objects,
                     cap_vel_ema,
                     eval_atom,
                     &eval_flags,
                     effective_interact_gate,
-                );
+                )
+                .into_iter()
+                .filter(|c| {
+                    let is_priority = matches!(
+                        c.kind,
+                        TargetKind::CaptureTarget
+                            | TargetKind::DestructibleGrate
+                            | TargetKind::HostileEnemy { is_objective: true }
+                    );
+                    let aim = c
+                        .weakpoints
+                        .iter()
+                        .flatten()
+                        .next()
+                        .map(|w| w.pos)
+                        .or(c.head)
+                        .unwrap_or([c.pos[0], c.pos[1] + 1.55, c.pos[2]]);
+                    if is_priority && d3(eye, aim) <= 12.0 {
+                        return true;
+                    }
+                    if full_360 {
+                        return true;
+                    }
+                    if max_half_fov_rad <= 1e-4 {
+                        return false;
+                    }
+                    let Some(b) = cam_basis else {
+                        return true;
+                    };
+                    let to = [
+                        aim[0] - cam_origin[0],
+                        aim[1] - cam_origin[1],
+                        aim[2] - cam_origin[2],
+                    ];
+                    let (ey, ep) = angular_error_to_dir(&b, to);
+                    ey.hypot(ep) <= max_half_fov_rad
+                })
+                .collect();
                 let combat_eval = TasCombat::new(cfg.loadout);
                 let mut evaluated = combat_eval.evaluate(&CombatEvalInput {
                     player_pos: player,
@@ -2606,13 +2697,23 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
                     combat_dir.need_warframe_weapons = false;
                 }
             }
+            // Only engage PrecisionArrival's 5..=8 m combat standoff for actual objective combat
+            // targets when `auto_aim` owns the camera — never brake/strafe for grates, autofire-only,
+            // or random side mobs while parkouring to Capture/Extraction.
             let combat_target = match combat_dir.action {
-                CombatAction::Shoot { aim_point, .. } | CombatAction::Melee { aim_point, .. } => {
-                    Some(aim_point)
+                CombatAction::Shoot {
+                    kind: TargetKind::CaptureTarget | TargetKind::HostileEnemy { is_objective: true },
+                    aim_point,
+                    ..
                 }
-                CombatAction::None => None,
+                | CombatAction::Melee {
+                    kind: TargetKind::CaptureTarget | TargetKind::HostileEnemy { is_objective: true },
+                    aim_point,
+                    ..
+                } => Some(aim_point),
+                _ => None,
             };
-            let combat_owns_camera = (cfg.auto_aim || cfg.autofire) && combat_target.is_some();
+            let combat_owns_camera = cfg.auto_aim && combat_target.is_some();
 
             // Map MissionDirector objective into NavV2 `stop_goal` + `ArrivalTargetKind`.
             let is_extraction_phase = eval_atom == wf_proto::TaskAtomKind::Extract;

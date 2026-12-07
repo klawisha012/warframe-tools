@@ -1000,3 +1000,56 @@ fn end_to_end_moving_capture_intercept_and_repeated_static_pin_detour() {
         pipeline.route_generation()
     );
 }
+
+#[test]
+fn combat_owns_camera_never_poisons_impulse_calibrator_with_ghost_samples() {
+    let mut b = LandscapeGeometryBuilder::new();
+    b.add_static_box([-2.0, -0.5, -5.0], [50.0, 0.0, 5.0]);
+    b.add_static_box([-2.0, 6.0, -5.0], [50.0, 6.5, 5.0]);
+    let geom = b.build();
+    let reach = ReachabilityTable::default_calibrated();
+    let nav = IndoorNavMesh::bake_all(&geom, NavMeshBakeConfig::default(), reach)
+        .expect("bake straight hall IndoorNavMesh");
+
+    let policy = LocomotionPolicy::default();
+    let caps = CapabilitySnapshot::default();
+    let cam = matrix_from_yaw_pitch(std::f32::consts::FRAC_PI_2, 0.0);
+    let mut pipeline = NavV2Pipeline::new();
+    let base_model = pipeline.calibrated_model();
+
+    // Airborne state where executor wants AirRoll/DoubleJump, but `combat_owns_camera = true`
+    // (meaning FlatInputOwner::CombatAim suppresses locomotion impulses in the arbiter).
+    let mut st = AgentState::new_grounded([5.0, 2.0, 0.0]);
+    st.grounded = false;
+    st.vel = [10.0, 0.5, 0.0];
+    st.air_jumps = 1;
+    st.air_roll_ok = true;
+
+    for tick in 0..20u64 {
+        let now_s = tick as f32 * (1.0 / 60.0);
+        let mut inp = make_base_input(
+            &st,
+            [45.0, 0.0, 0.0],
+            Some(&geom),
+            Some(&nav),
+            &[],
+            &policy,
+            &caps,
+            cam,
+            now_s,
+            1.0 / 60.0,
+        );
+        inp.combat_owns_camera = true;
+        inp.combat_target = Some([30.0, 1.5, 0.0]); // outside 14 m standoff so core AirChain runs
+        let _ = pipeline.tick(&inp);
+        st.pos[0] += st.vel[0] * (1.0 / 60.0);
+    }
+
+    assert_eq!(
+        pipeline.impulse_calibrator().sample_count(),
+        0,
+        "combat_owns_camera=true must never arm ghost ImpulseCalibrator samples"
+    );
+    assert_eq!(pipeline.calibrated_model().air_roll_boost, base_model.air_roll_boost);
+    assert_eq!(pipeline.calibrated_model().double_jump_vv, base_model.double_jump_vv);
+}

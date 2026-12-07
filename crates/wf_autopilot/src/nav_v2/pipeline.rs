@@ -786,7 +786,12 @@ impl NavV2Pipeline {
         }
 
         // 9. Advance expected vertical kinematics & desired direction for next tick's HazardDetector.
-        self.record_commanded_action(directive.action, st.grounded, inp.now_s);
+        self.record_commanded_action(
+            directive.action,
+            st.grounded,
+            inp.now_s,
+            inp.combat_owns_camera,
+        );
         self.last_move_dir_xz = directive.move_dir_xz;
 
         // 10. Compute sanitized telemetry via TelemetrySanitizer.
@@ -884,14 +889,23 @@ impl NavV2Pipeline {
         self.pending_impulse = Some(pending);
     }
 
-    fn record_commanded_action(&mut self, action: TasAction, grounded: bool, now_s: f32) {
+    fn record_commanded_action(
+        &mut self,
+        action: TasAction,
+        grounded: bool,
+        now_s: f32,
+        combat_owns_camera: bool,
+    ) {
+        // When `FlatInputOwner::CombatAim` owns the arbiter, locomotion impulses (`BulletJump`,
+        // `AirRoll`, `DoubleJump`) are not dispatched to the game — do not arm `PendingImpulse`
+        // or `ImpulseCalibrator` will ingest un-boosted coasting velocity as a slow impulse.
         match action {
             TasAction::BulletJump { pitch, .. } if grounded => {
                 let model_vy = self.physics_model.bj_launch([1.0, 0.0], pitch)[1];
                 let vy = model_vy.max(10.5 + 9.0 * pitch.clamp(0.0, 1.45).sin());
                 self.model_vy = self.model_vy.max(vy);
                 self.jump_expected_grace_s = 0.45;
-                if self.pending_impulse.is_none() {
+                if !combat_owns_camera && self.pending_impulse.is_none() {
                     self.pending_impulse = Some(PendingImpulse {
                         kind: ImpulseKind::BulletJump,
                         pitch_rad: pitch,
@@ -902,7 +916,7 @@ impl NavV2Pipeline {
                 }
             }
             TasAction::AirRoll { .. } if !grounded => {
-                if self.pending_impulse.is_none() {
+                if !combat_owns_camera && self.pending_impulse.is_none() {
                     self.pending_impulse = Some(PendingImpulse {
                         kind: ImpulseKind::AirRoll,
                         pitch_rad: 0.0,
@@ -915,7 +929,7 @@ impl NavV2Pipeline {
             TasAction::DoubleJump { .. } => {
                 self.model_vy = self.model_vy.max(self.physics_model.double_jump_vv.max(11.5));
                 self.jump_expected_grace_s = self.jump_expected_grace_s.max(0.35);
-                if !grounded && self.pending_impulse.is_none() {
+                if !grounded && !combat_owns_camera && self.pending_impulse.is_none() {
                     self.pending_impulse = Some(PendingImpulse {
                         kind: ImpulseKind::DoubleJump,
                         pitch_rad: 0.0,
