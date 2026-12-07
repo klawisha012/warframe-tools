@@ -16,6 +16,10 @@ type R<T> = Result<T, String>;
 
 const EXPECTED_SHA256: &str = "dae100202115919c89440c9ef320f691113ee8dcaf01205cbd180072c35aabdb";
 const CONTEXT_HANDLE_RVA: u64 = 0x2798870;
+/// Fallback client singleton pointer (`*(base + 0x270F0C8) + 0x68 -> RegionMgr handle`) that stays
+/// populated when `CONTEXT_HANDLE_RVA` points to the static null handle (e.g. Sanctuary Onslaught / client squad).
+const CLIENT_REGION_OWNER_RVA: u64 = 0x270F0C8;
+const CLIENT_REGION_HANDLE_OFFSET: u64 = 0x68;
 const CONTEXT_VTABLE_RVA: u64 = 0x219CD00;
 const REGION_VTABLE_RVA: u64 = 0x21A0A28;
 const INTERN_TABLE_RVA: u64 = 0x288E610;
@@ -591,13 +595,34 @@ fn categories(name: &str, h: &[String]) -> Vec<String> {
     c.into_iter().map(String::from).collect()
 }
 
-fn resolve_with(p: &Process, base: u64, rvas: &RuntimeRvas) -> R<(u64, u64, u64)> {
+fn resolve_via_context(p: &Process, base: u64, rvas: &RuntimeRvas) -> R<(u64, u64, u64)> {
     let cell = p.q(base + rvas.context_handle)?;
     let context = p.q(cell)?;
-    if p.q(context)? != base + rvas.context_vtable { return Err("current context is unavailable or has an unexpected vtable".into()); }
+    if p.q(context)? != base + rvas.context_vtable {
+        return Err("current context is unavailable or has an unexpected vtable".into());
+    }
     let region = p.q(p.q(context + 0x90)?)?;
-    if p.q(region)? != base + rvas.region_vtable { return Err("RegionMgr is unavailable or has an unexpected vtable".into()); }
+    if p.q(region)? != base + rvas.region_vtable {
+        return Err("RegionMgr is unavailable or has an unexpected vtable".into());
+    }
     Ok((cell, context, region))
+}
+
+fn resolve_via_client_owner(p: &Process, base: u64, rvas: &RuntimeRvas) -> R<(u64, u64, u64)> {
+    let owner = p.q(base + CLIENT_REGION_OWNER_RVA)?;
+    let reg_cell = p.q(owner + CLIENT_REGION_HANDLE_OFFSET)?;
+    let region = p.q(reg_cell)?;
+    if p.q(region)? != base + rvas.region_vtable {
+        return Err("client RegionMgr is unavailable or has an unexpected vtable".into());
+    }
+    Ok((reg_cell, owner, region))
+}
+
+fn resolve_with(p: &Process, base: u64, rvas: &RuntimeRvas) -> R<(u64, u64, u64)> {
+    match resolve_via_context(p, base, rvas) {
+        Ok(found) => Ok(found),
+        Err(primary_err) => resolve_via_client_owner(p, base, rvas).map_err(|_| primary_err),
+    }
 }
 
 fn header(p: &Process, region: u64) -> R<(u64, u32)> {
