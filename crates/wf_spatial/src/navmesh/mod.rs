@@ -28,6 +28,7 @@ impl Hasher for U32FastHasher {
 }
 
 type LinkMap = HashMap<u32, ParkourLinkSpec, BuildHasherDefault<U32FastHasher>>;
+type PenaltyMap = HashMap<u32, f32, BuildHasherDefault<U32FastHasher>>;
 
 use crate::d3;
 use crate::physx::Geometry;
@@ -226,6 +227,8 @@ pub struct IndoorNavMesh {
     // Separate from `inner` so `link_meta` inside Detour's `find_straight_path` callback never
     // re-enters `inner.read()` (which deadlocks Windows SRWLOCK when a writer waits on `inner`).
     links: RwLock<LinkMap>,
+    // Own RwLock (never nested inside `inner` writers) for O(1) dynamic per-link penalties (#159).
+    link_penalties: RwLock<PenaltyMap>,
 }
 
 impl IndoorNavMesh {
@@ -248,6 +251,7 @@ impl IndoorNavMesh {
                 baked_tiles: 0,
             }),
             links: RwLock::new(LinkMap::default()),
+            link_penalties: RwLock::new(PenaltyMap::default()),
         })
     }
 
@@ -357,7 +361,7 @@ impl IndoorNavMesh {
         };
 
         // Pass 2: generate parkour & vertical shaft links and serialize directly from `pmesh`.
-        let links = generate_parkour_links(geom, &cand_borders, &neighbor_borders, reach, 20.0);
+        let links = generate_parkour_links(geom, &cand_borders, &neighbor_borders, reach, 22.0);
         if !links.is_empty() {
             if let Some(linked_tile) = pmesh.build_tile_data(&links) {
                 {
@@ -679,7 +683,7 @@ impl IndoorNavMesh {
                                 src_slice,
                                 &targets,
                                 reach,
-                                20.0,
+                                22.0,
                             );
                             if !links.is_empty() {
                                 local.push((tile_i, links));
@@ -696,9 +700,25 @@ impl IndoorNavMesh {
             })
         };
 
+        // Route every generated link to the tile owning `link.start` (`DetourNavMeshBuilder`
+        // discards off-mesh connections whose `start` lies outside the serialized tile's bounds,
+        // which otherwise silently drops cross-tile reverse climbs & `WallHopShaft` links).
+        let coord_to_idx: HashMap<TileCoord, usize> = mounted_pass1
+            .iter()
+            .enumerate()
+            .map(|(i, (c, _, _))| (*c, i))
+            .collect();
         let mut links_per_tile: Vec<Vec<ParkourLinkSpec>> = vec![Vec::new(); mounted_count];
         for (tile_i, ls) in chunk_links {
-            links_per_tile[tile_i].extend(ls);
+            for link in ls {
+                let sx = ((link.start[0] - self.origin[0]) / self.cfg.tile_size_m).floor() as i32;
+                let sz = ((link.start[2] - self.origin[2]) / self.cfg.tile_size_m).floor() as i32;
+                let owner_i = coord_to_idx
+                    .get(&TileCoord { tx: sx, tz: sz })
+                    .copied()
+                    .unwrap_or(tile_i);
+                links_per_tile[owner_i].push(link);
+            }
         }
 
         // Deduplicate merged chunk links per tile & serialize Detour tiles in parallel (~0.05 ms/tile).
@@ -803,6 +823,41 @@ impl IndoorNavMesh {
         }
     }
 
+    /// Sets an O(1) dynamic cost multiplier on an off-mesh link without rebaking any tile.
+    /// Values `> 1.0` scale link traversal cost; `<= 0.0` or `+inf` applies `DISALLOWED_LINK_COST`;
+    /// `(0.0..=1.0]` clears the penalty back to `1.0`; `NaN` is ignored.
+    pub fn penalize_link(&self, user_id: u32, cost_mult: f32) {
+        if user_id == 0 || cost_mult.is_nan() {
+            return;
+        }
+        let mut map = self.link_penalties.write().unwrap();
+        if cost_mult <= 0.0 || (cost_mult.is_infinite() && cost_mult.is_sign_positive()) {
+            map.insert(user_id, DISALLOWED_LINK_COST);
+        } else if cost_mult <= 1.0 {
+            map.remove(&user_id);
+        } else {
+            map.insert(user_id, cost_mult);
+        }
+    }
+
+    /// Clears all dynamic per-link penalties in O(1).
+    pub fn clear_link_penalties(&self) {
+        self.link_penalties.write().unwrap().clear();
+    }
+
+    /// Returns the active cost multiplier for `user_id` (`1.0` when unpenalized).
+    pub fn link_penalty(&self, user_id: u32) -> f32 {
+        if user_id == 0 {
+            return 1.0;
+        }
+        self.link_penalties
+            .read()
+            .unwrap()
+            .get(&user_id)
+            .copied()
+            .unwrap_or(1.0)
+    }
+
     /// Exports all currently mounted polygons, tile coords, border edges, and parkour links
     /// for 3D visualization in `wf-replay`.
     pub fn debug_snapshot(&self, total_tiles: usize) -> NavMeshDebugSnapshot {
@@ -875,10 +930,12 @@ impl NavMeshQueryBackend for IndoorNavMesh {
         pricer: ParkourLinkPricer,
         dynamic_boxes: &[DynamicCostBox],
     ) -> Option<PortalCorridor> {
-        // Lock `inner` then `links` once per query (same read order as `find_straight_path`
-        // callback, never inverted by writers which never nest `inner` and `links`).
+        // Lock `inner` -> `links` -> `link_penalties` once per query (strict total read order;
+        // writers only ever acquire a single lock, so lock inversion / deadlock is impossible).
         let inner = self.inner.read().unwrap();
         let links = self.links.read().unwrap();
+        let penalties = self.link_penalties.read().unwrap();
+        let has_penalties = !penalties.is_empty();
         let v_ground = reach.ground_speed_eff().max(4.0);
         // Tiny direct-mapped stack cache avoids repeating HashMap + bilinear table lookup
         // when Detour re-evaluates the same off-mesh link during A*.
@@ -897,7 +954,18 @@ impl NavMeshQueryBackend for IndoorNavMesh {
                         return None;
                     }
                     let link_dist = dist.max(d3(spec.start, spec.end));
-                    Some((sec * v_ground).max(link_dist + 0.15 * v_ground))
+                    let base = (sec * v_ground).max(link_dist + 0.15 * v_ground);
+                    let mult = if has_penalties {
+                        penalties.get(&uid).copied().unwrap_or(1.0).max(1.0)
+                    } else {
+                        1.0
+                    };
+                    let scaled = base * mult;
+                    Some(if scaled.is_finite() {
+                        scaled.min(DISALLOWED_LINK_COST)
+                    } else {
+                        DISALLOWED_LINK_COST
+                    })
                 })
                 .unwrap_or(DISALLOWED_LINK_COST);
             if uid != 0 {
@@ -916,5 +984,9 @@ impl NavMeshQueryBackend for IndoorNavMesh {
 
     fn link_meta(&self, user_id: u32) -> Option<ParkourLinkSpec> {
         self.links.read().unwrap().get(&user_id).copied()
+    }
+
+    fn link_penalty(&self, user_id: u32) -> f32 {
+        IndoorNavMesh::link_penalty(self, user_id)
     }
 }

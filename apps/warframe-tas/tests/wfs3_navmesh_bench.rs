@@ -12,7 +12,12 @@ use wf_replay::scene::SceneDump;
 use wf_spatial::d3;
 use wf_spatial::level_render::{analyze_path_clearance, ClearanceClass};
 use wf_spatial::local_3d::{audit_corridor_clips, plan_local_3d, Local3DConfig, Local3DPath};
+use wf_spatial::navmesh::{
+    plan_indoor_navmesh_with_pricer, price_parkour_link, CorridorEdgeKind, NavMeshQueryBackend,
+    ParkourLinkKind, ParkourLinkSpec,
+};
 use wf_spatial::physx::Geometry;
+use wf_spatial::reachability::ReachabilityTable;
 
 /// Aggregated A/B metrics for a single router over one `WFS3` replay.
 #[derive(Clone, Debug, Default)]
@@ -331,4 +336,169 @@ fn wfs3_indoor_navmesh_ab_bench() {
             None => println!("[{id}] IndoorNavMesh  (bake failed)"),
         }
     }
+}
+
+fn pricer_without_wall_hop(spec: &ParkourLinkSpec, reach: &ReachabilityTable) -> Option<f32> {
+    if spec.kind == ParkourLinkKind::WallHopShaft {
+        return None;
+    }
+    price_parkour_link(spec, reach)
+}
+
+/// Nav v2 #159 vertical-stall benchmark across saved `WFS3` replays (including timeout/stuck_timeout
+/// runs): verifies typed `ParkourLinkSpec` metadata, `WallHopShaft` generation, and vertical-stall
+/// reduction (`Local3D` vs `IndoorNavMesh` without `WallHopShaft` vs with `WallHopShaft`).
+#[test]
+#[ignore]
+fn wfs3_wall_hop_shaft_vertical_stall_bench() {
+    let limit = std::env::var("WFS3_LIMIT")
+        .ok()
+        .and_then(|s| s.parse::<usize>().ok())
+        .unwrap_or(10);
+    let ids = discover_wfs3_ids(limit);
+    assert!(
+        !ids.is_empty(),
+        "no saved WFS3 replays found under {}",
+        replays_root().display()
+    );
+
+    let reach = ReachabilityTable::default_calibrated();
+    let mut tot_v_queries = 0usize;
+    let mut tot_l3d_vstalls = 0usize;
+    let mut tot_noshift_vstalls = 0usize;
+    let mut tot_nav_vstalls = 0usize;
+    let mut tot_shaft_links = 0usize;
+    let mut tot_shaft_routes = 0usize;
+
+    for id in ids {
+        let Some((_, loaded, geom)) = load_wfs3(&id) else {
+            continue;
+        };
+        let pairs = extract_route_pairs(&loaded);
+        let v_pairs: Vec<_> = pairs
+            .iter()
+            .copied()
+            .filter(|&(a, b)| b[1] - a[1] >= 4.0)
+            .collect();
+        if v_pairs.is_empty() {
+            continue;
+        }
+        let spawn = loaded.frames.first().map_or([0.0; 3], |f| f.player);
+        let l3d_stats = bench_local_3d_baseline(&geom, &v_pairs);
+        let Some((nav, nav_stats)) = bench_indoor_navmesh_candidate(&geom, spawn, &v_pairs) else {
+            continue;
+        };
+
+        let no_shaft_paths: Vec<Option<Local3DPath>> = v_pairs
+            .iter()
+            .map(|&(s, g)| {
+                plan_indoor_navmesh_with_pricer(
+                    &nav,
+                    &geom,
+                    s,
+                    g,
+                    reach,
+                    pricer_without_wall_hop,
+                    false,
+                )
+            })
+            .collect();
+        let nav_paths: Vec<Option<Local3DPath>> = v_pairs
+            .iter()
+            .map(|&(s, g)| wf_spatial::navmesh::plan_indoor_navmesh(&nav, &geom, s, g, reach, false))
+            .collect();
+        let count_grounded_stalls = |paths: &[Option<Local3DPath>],
+                                     pricer: fn(&ParkourLinkSpec, &ReachabilityTable) -> Option<f32>|
+         -> usize {
+            paths
+                .iter()
+                .filter(|p_opt| {
+                    let Some(p) = p_opt else {
+                        return true;
+                    };
+                    if p.partial {
+                        return true;
+                    }
+                    p.segments.iter().any(|seg| {
+                        seg.link_user_id.is_some_and(|uid| {
+                            nav.link_meta(uid)
+                                .is_none_or(|spec| pricer(&spec, reach).is_none())
+                        })
+                    })
+                })
+                .count()
+        };
+        let no_shaft_vstalls = count_grounded_stalls(&no_shaft_paths, pricer_without_wall_hop);
+        let nav_grounded_vstalls = count_grounded_stalls(&nav_paths, price_parkour_link);
+
+        let snap = nav.debug_snapshot(0);
+        let shaft_links = snap
+            .links
+            .iter()
+            .filter(|l| l.kind == ParkourLinkKind::WallHopShaft)
+            .count();
+        // Every emitted link must carry finite verified traversal metadata.
+        for l in &snap.links {
+            assert!(
+                l.apex_y_m.is_finite()
+                    && l.apex_y_m > 0.0
+                    && l.ceiling_h_m.is_finite()
+                    && l.ceiling_h_m >= 0.0
+                    && l.launch_pitch_rad.is_finite(),
+                "[{id}] invalid metadata on link {l:?}"
+            );
+            if l.kind == ParkourLinkKind::WallHopShaft {
+                assert!(
+                    l.wall_pos.is_some() && l.wall_normal_xz.is_some(),
+                    "[{id}] WallHopShaft missing wall metadata: {l:?}"
+                );
+            }
+        }
+        let shaft_routes = nav_paths
+            .iter()
+            .filter(|p_opt| {
+                p_opt.as_ref().is_some_and(|p| {
+                    !p.partial
+                        && p.segments.iter().any(|seg| {
+                            seg.edge_kind == CorridorEdgeKind::Parkour(ParkourLinkKind::WallHopShaft)
+                        })
+                })
+            })
+            .count();
+
+        tot_v_queries += v_pairs.len();
+        tot_l3d_vstalls += l3d_stats.vertical_stalls;
+        tot_noshift_vstalls += no_shaft_vstalls;
+        tot_nav_vstalls += nav_grounded_vstalls;
+        tot_shaft_links += shaft_links;
+        tot_shaft_routes += shaft_routes;
+
+        println!(
+            "[{id}] v_queries={:3} shaft_links={:3} shaft_routes={:2} | grounded_v_stall: Local3D={:3} -> NavMesh(no_shaft)={:3} -> NavMesh(+WallHopShaft)={:3} (partial={:2}, bake={:.1}ms)",
+            v_pairs.len(),
+            shaft_links,
+            shaft_routes,
+            l3d_stats.vertical_stalls,
+            no_shaft_vstalls,
+            nav_grounded_vstalls,
+            nav_stats.vertical_stalls,
+            nav_stats.bake_ms,
+        );
+    }
+
+    println!(
+        "[SUMMARY] v_queries={tot_v_queries} shaft_links={tot_shaft_links} shaft_routes={tot_shaft_routes} | v_stall: Local3D={tot_l3d_vstalls} -> NavMesh(no_shaft)={tot_noshift_vstalls} -> NavMesh(+WallHopShaft)={tot_nav_vstalls}"
+    );
+    assert!(
+        tot_shaft_links > 0,
+        "expected saved WFS3 missions to generate capsule-verified WallHopShaft links"
+    );
+    assert!(
+        tot_nav_vstalls <= tot_noshift_vstalls,
+        "enabling WallHopShaft must never regress vertical stalls ({tot_nav_vstalls} > {tot_noshift_vstalls})"
+    );
+    assert!(
+        tot_nav_vstalls <= tot_l3d_vstalls,
+        "IndoorNavMesh + WallHopShaft must reduce vertical stalls vs Local3D ({tot_nav_vstalls} > {tot_l3d_vstalls})"
+    );
 }

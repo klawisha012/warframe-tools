@@ -13,6 +13,11 @@ fn sample_link(kind: ParkourLinkKind, dy: f32, dxz: f32) -> ParkourLinkSpec {
         kind,
         bidirectional: false,
         user_id: 1,
+        apex_y_m: dy.max(0.0) + 0.45,
+        ceiling_h_m: dy.max(0.0) + 4.0,
+        launch_pitch_rad: 0.5,
+        wall_pos: None,
+        wall_normal_xz: None,
     }
 }
 

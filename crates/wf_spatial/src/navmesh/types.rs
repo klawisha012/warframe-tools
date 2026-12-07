@@ -90,6 +90,7 @@ pub enum ParkourLinkKind {
     Vault = 3,
     GapLeap = 4,
     HighClimbOrFlight = 5,
+    WallHopShaft = 6,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -101,6 +102,17 @@ pub struct ParkourLinkSpec {
     pub kind: ParkourLinkKind,
     pub bidirectional: bool,
     pub user_id: u32,
+    /// Verified required trajectory apex height above `start[1]` in meters (world apex Y is
+    /// `start[1] + apex_y_m`, matching `ReachEntry::apex_y_m`).
+    pub apex_y_m: f32,
+    /// Measured overhead ceiling clearance above `start[1]` in meters.
+    pub ceiling_h_m: f32,
+    /// Optimal launch pitch in radians derived from `ReachabilityTable::best_pitch_for`.
+    pub launch_pitch_rad: f32,
+    /// World-space contact anchor on the climbable vertical wall (`WallHopShaft` only).
+    pub wall_pos: Option<[f32; 3]>,
+    /// Unit horizontal XZ normal pointing away from the wall into open shaft airspace (`WallHopShaft` only).
+    pub wall_normal_xz: Option<[f32; 2]>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -210,7 +222,10 @@ pub trait NavMeshQueryBackend: Send + Sync {
                         return None;
                     }
                     let link_dist = dist.max(crate::d3(spec.start, spec.end));
-                    Some((sec * v_ground).max(link_dist + 0.15 * v_ground))
+                    let base = (sec * v_ground).max(link_dist + 0.15 * v_ground);
+                    let mult = self.link_penalty(uid).max(1.0);
+                    let cost = base * mult;
+                    Some(if cost.is_finite() { cost.min(1.0e6) } else { 1.0e6 })
                 })
                 .unwrap_or(1.0e6)
         };
@@ -218,6 +233,10 @@ pub trait NavMeshQueryBackend: Send + Sync {
     }
     fn mark_box_area(&mut self, lo: [f32; 3], hi: [f32; 3], area: u8);
     fn link_meta(&self, user_id: u32) -> Option<ParkourLinkSpec>;
+    /// Dynamic traversal cost multiplier for an off-mesh link (`1.0` = unpenalized).
+    fn link_penalty(&self, _user_id: u32) -> f32 {
+        1.0
+    }
 }
 
 /// Dynamic pricing function signature shared between `offmesh_links` and `router`.

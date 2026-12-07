@@ -102,6 +102,11 @@ fn offmesh_steps_set_jumps_and_invoke_dynamic_pricer() {
             kind: ParkourLinkKind::Climb,
             bidirectional: false,
             user_id: 42,
+            apex_y_m: 4.05,
+            ceiling_h_m: 8.0,
+            launch_pitch_rad: 1.0,
+            wall_pos: None,
+            wall_normal_xz: None,
         },
     );
 
@@ -678,6 +683,11 @@ fn indoor_navmesh_offmesh_link_cost_is_never_sub_euclidean() {
             kind: ParkourLinkKind::Vault,
             bidirectional: false,
             user_id: 77,
+            apex_y_m: 1.5,
+            ceiling_h_m: 8.0,
+            launch_pitch_rad: 0.3,
+            wall_pos: None,
+            wall_normal_xz: None,
         },
     );
     let reach = ReachabilityTable::default_calibrated();
@@ -1000,5 +1010,548 @@ fn plan_indoor_corridor_strict_navmesh_handles_popup_door_pit_and_never_cascades
     assert!(
         !p_sealed.segments.is_empty(),
         "partial navmesh corridor must NOT silently cascade into plan_local_3d (which leaves segments empty)"
+    );
+}
+
+#[test]
+fn generated_parkour_links_populate_verified_apex_ceiling_and_reachability_pitch_metadata() {
+    use wf_spatial::navmesh::{generate_parkour_links, BorderEdge};
+
+    let reach = ReachabilityTable::default_calibrated();
+
+    // 1) Climb over railing vs railing-free balcony (and Drop back down), plus vertical shift (-12 m).
+    let build_balcony = |y0: f32, with_railing: bool| {
+        let mut b = LandscapeGeometryBuilder::new();
+        b.add_static_box([0.0, y0 - 0.5, -4.0], [8.0, y0, 4.0]); // lower floor
+        b.add_static_box([6.0, y0 + 3.0, -4.0], [12.0, y0 + 3.5, 4.0]); // +3.5 m balcony
+        if with_railing {
+            b.add_static_box([6.0, y0 + 3.5, -4.0], [6.2, y0 + 4.6, 4.0]); // 1.1 m railing
+        }
+        b.add_static_box([0.0, y0 + 8.0, -4.0], [12.0, y0 + 8.5, 4.0]); // ceiling at +8.0 m
+        b.build()
+    };
+    let make_edges = |y0: f32| {
+        [
+            BorderEdge {
+                a: [4.8, y0, -2.0],
+                b: [4.8, y0, 2.0],
+                outward_xz: [1.0, 0.0],
+                poly_ref: 10,
+            },
+            BorderEdge {
+                a: [6.8, y0 + 3.5, -2.0],
+                b: [6.8, y0 + 3.5, 2.0],
+                outward_xz: [-1.0, 0.0],
+                poly_ref: 20,
+            },
+        ]
+    };
+
+    let geom_rail = build_balcony(0.0, true);
+    let links_rail = generate_parkour_links(&geom_rail, &make_edges(0.0), &[], reach, 22.0);
+    let climb_rail = links_rail
+        .iter()
+        .find(|l| l.kind == ParkourLinkKind::Climb)
+        .expect("must emit Climb over 1.1 m railing");
+    assert!(
+        climb_rail.apex_y_m >= 4.6 && climb_rail.apex_y_m <= 5.2,
+        "railing Climb apex_y_m must clear 1.1 m railing above +3.5 m balcony, got {}",
+        climb_rail.apex_y_m
+    );
+    assert!(
+        (climb_rail.ceiling_h_m - 8.0).abs() < 0.25,
+        "Climb ceiling_h_m should measure ~8.0 m ceiling clearance, got {}",
+        climb_rail.ceiling_h_m
+    );
+    assert!(
+        climb_rail.launch_pitch_rad > 0.3 && climb_rail.launch_pitch_rad <= 1.48,
+        "Climb launch_pitch_rad must come from reachability table, got {}",
+        climb_rail.launch_pitch_rad
+    );
+    assert!(climb_rail.wall_pos.is_none() && climb_rail.wall_normal_xz.is_none());
+
+    let drop_rail = links_rail
+        .iter()
+        .find(|l| l.kind == ParkourLinkKind::Drop)
+        .expect("must emit Drop from railing balcony");
+    assert!(drop_rail.apex_y_m >= 1.0, "railing Drop must arch over 1.1 m railing, got {}", drop_rail.apex_y_m);
+    assert!(
+        (drop_rail.ceiling_h_m - 4.5).abs() < 0.30,
+        "Drop ceiling_h_m from +3.5 m balcony under +8.0 m ceiling should be ~4.5 m, got {}",
+        drop_rail.ceiling_h_m
+    );
+    assert!(drop_rail.launch_pitch_rad.is_finite() && drop_rail.launch_pitch_rad > 0.0);
+
+    // Same balcony shifted to y = -12.0 m: relative traversal metadata must be translation-invariant.
+    let geom_shifted = build_balcony(-12.0, true);
+    let links_shifted = generate_parkour_links(&geom_shifted, &make_edges(-12.0), &[], reach, 22.0);
+    let climb_shifted = links_shifted
+        .iter()
+        .find(|l| l.kind == ParkourLinkKind::Climb)
+        .expect("shifted balcony must emit Climb");
+    assert!((climb_shifted.apex_y_m - climb_rail.apex_y_m).abs() < 0.05);
+    assert!((climb_shifted.ceiling_h_m - climb_rail.ceiling_h_m).abs() < 0.05);
+    assert!((climb_shifted.launch_pitch_rad - climb_rail.launch_pitch_rad).abs() < 0.02);
+
+    // Railing-free balcony: lower apex_y_m than railing balcony, walk-off Drop with pitch ~ 0.
+    let geom_open = build_balcony(0.0, false);
+    let links_open = generate_parkour_links(&geom_open, &make_edges(0.0), &[], reach, 22.0);
+    let climb_open = links_open
+        .iter()
+        .find(|l| l.kind == ParkourLinkKind::Climb)
+        .expect("open balcony must emit Climb");
+    assert!(
+        climb_open.apex_y_m < climb_rail.apex_y_m - 0.5,
+        "open balcony apex ({}) should be lower than railing balcony apex ({})",
+        climb_open.apex_y_m,
+        climb_rail.apex_y_m
+    );
+    let drop_open = links_open
+        .iter()
+        .find(|l| l.kind == ParkourLinkKind::Drop)
+        .expect("open balcony must emit Drop");
+    assert!(drop_open.launch_pitch_rad.abs() < 1e-4, "walk-off Drop should have ~0 pitch, got {}", drop_open.launch_pitch_rad);
+
+    // 2) Vault over 2.2 m barrier under 7.0 m ceiling.
+    let mut bv = LandscapeGeometryBuilder::new();
+    bv.add_static_box([0.0, -0.5, -3.0], [10.0, 0.0, 3.0]);
+    bv.add_static_box([4.8, 0.0, -3.0], [5.2, 2.2, 3.0]);
+    bv.add_static_box([0.0, 7.0, -3.0], [10.0, 7.5, 3.0]);
+    let geom_vault = bv.build();
+    let lv = generate_parkour_links(
+        &geom_vault,
+        &[BorderEdge { a: [4.0, 0.0, -1.5], b: [4.0, 0.0, 1.5], outward_xz: [1.0, 0.0], poly_ref: 1 }],
+        &[BorderEdge { a: [6.0, 0.0, -1.5], b: [6.0, 0.0, 1.5], outward_xz: [-1.0, 0.0], poly_ref: 2 }],
+        reach,
+        22.0,
+    );
+    let vault = lv.iter().find(|l| l.kind == ParkourLinkKind::Vault).expect("must emit Vault");
+    assert!(vault.apex_y_m >= 2.3 && vault.apex_y_m <= 2.9, "Vault apex_y_m={}", vault.apex_y_m);
+    assert!((vault.ceiling_h_m - 7.0).abs() < 0.25, "Vault ceiling_h_m={}", vault.ceiling_h_m);
+    assert!(vault.launch_pitch_rad > 0.1 && vault.launch_pitch_rad <= 1.48);
+
+    // 3) GapLeap across 5 m chasm under 6.0 m ceiling.
+    let mut bg = LandscapeGeometryBuilder::new();
+    bg.add_static_box([0.0, -0.5, -3.0], [4.0, 0.0, 3.0]);
+    bg.add_static_box([9.0, -0.5, -3.0], [13.0, 0.0, 3.0]);
+    bg.add_static_box([0.0, 6.0, -3.0], [13.0, 6.5, 3.0]);
+    let geom_gap = bg.build();
+    let lg = generate_parkour_links(
+        &geom_gap,
+        &[BorderEdge { a: [3.8, 0.0, -1.5], b: [3.8, 0.0, 1.5], outward_xz: [1.0, 0.0], poly_ref: 1 }],
+        &[BorderEdge { a: [9.2, 0.0, -1.5], b: [9.2, 0.0, 1.5], outward_xz: [-1.0, 0.0], poly_ref: 2 }],
+        reach,
+        22.0,
+    );
+    let gap = lg.iter().find(|l| l.kind == ParkourLinkKind::GapLeap).expect("must emit GapLeap");
+    assert!(gap.apex_y_m >= 0.3 && gap.apex_y_m <= 1.0, "GapLeap apex_y_m={}", gap.apex_y_m);
+    assert!((gap.ceiling_h_m - 6.0).abs() < 0.25, "GapLeap ceiling_h_m={}", gap.ceiling_h_m);
+    assert!(gap.launch_pitch_rad.is_finite() && gap.launch_pitch_rad >= 0.0);
+
+    // 4) Open-air +15 m shaft without walls -> HighClimbOrFlight with accurate metadata.
+    let mut bh = LandscapeGeometryBuilder::new();
+    bh.add_static_box([0.0, -0.5, -3.0], [6.0, 0.0, 3.0]);
+    bh.add_static_box([4.0, 14.5, -3.0], [10.0, 15.0, 3.0]);
+    let geom_high = bh.build();
+    let lh = generate_parkour_links(
+        &geom_high,
+        &[BorderEdge { a: [3.0, 0.0, -1.5], b: [3.0, 0.0, 1.5], outward_xz: [1.0, 0.0], poly_ref: 1 }],
+        &[BorderEdge { a: [4.5, 15.0, -1.5], b: [4.5, 15.0, 1.5], outward_xz: [-1.0, 0.0], poly_ref: 2 }],
+        reach,
+        22.0,
+    );
+    let high = lh
+        .iter()
+        .find(|l| l.kind == ParkourLinkKind::HighClimbOrFlight)
+        .expect("open-air +15 m shaft without wall must emit HighClimbOrFlight");
+    assert!(high.apex_y_m >= 15.1, "HighClimbOrFlight apex_y_m={}", high.apex_y_m);
+    assert!(high.ceiling_h_m > high.apex_y_m, "ceiling_h_m={}", high.ceiling_h_m);
+    assert!(high.launch_pitch_rad > 0.8 && high.launch_pitch_rad <= 1.48);
+    assert!(high.wall_pos.is_none() && high.wall_normal_xz.is_none());
+}
+
+#[test]
+fn wall_hop_shaft_routes_grounded_parkour_up_14m_walled_shaft_and_populates_wall_metadata() {
+    use wf_spatial::navmesh::{price_parkour_link, CorridorEdgeKind};
+
+    // Lower room floor y=0, solid 14 m climbable vertical wall at x=4..5, upper balcony y=14 (x=4..14), ceiling y=20.
+    let mut b = LandscapeGeometryBuilder::new();
+    b.add_static_box([-6.0, -0.5, -5.0], [5.0, 0.0, 5.0]);    // lower floor
+    b.add_static_box([4.0, 0.0, -5.0], [5.0, 14.0, 5.0]);     // climbable vertical shaft wall (face at x=4.0)
+    b.add_static_box([4.0, 13.5, -5.0], [14.0, 14.0, 5.0]);   // upper balcony (+14.0 m)
+    b.add_static_box([-6.0, 20.0, -5.0], [14.0, 20.5, 5.0]);  // high ceiling
+    let geom = b.build();
+
+    let reach = ReachabilityTable::default_calibrated(); // grounded: allow_flight_3d=false, allow_void_sling=false
+    let nav = IndoorNavMesh::bake_all(&geom, NavMeshBakeConfig::default(), reach)
+        .expect("14 m walled shaft must bake");
+
+    let path = plan_indoor_navmesh(&nav, &geom, [0.0, 0.0, 0.0], [10.0, 14.0, 0.0], reach, false)
+        .expect("grounded parkour must route up +14 m WallHopShaft");
+    assert!(
+        path.reached_goal && !path.partial,
+        "expected full WallHopShaft route up +14 m shaft, got {:?}",
+        path
+    );
+    let (_, shaft_seg) = path
+        .segments
+        .iter()
+        .enumerate()
+        .find(|(_, s)| matches!(s.edge_kind, CorridorEdgeKind::Parkour(ParkourLinkKind::WallHopShaft)))
+        .unwrap_or_else(|| {
+            panic!("expected WallHopShaft corridor segment, got {:?}", path.segments)
+        });
+    let uid = shaft_seg
+        .link_user_id
+        .expect("WallHopShaft segment must carry link_user_id");
+    let spec = nav.link_meta(uid).expect("link_meta must return WallHopShaft spec");
+
+    assert_eq!(spec.kind, ParkourLinkKind::WallHopShaft);
+    assert!((spec.dy - 14.0).abs() < 0.35, "dy={}", spec.dy);
+    assert!(spec.apex_y_m >= 14.1 && spec.apex_y_m < spec.ceiling_h_m, "apex={} ceil={}", spec.apex_y_m, spec.ceiling_h_m);
+    assert!(spec.launch_pitch_rad > 0.7 && spec.launch_pitch_rad <= 1.48, "pitch={}", spec.launch_pitch_rad);
+
+    let wp = spec.wall_pos.expect("WallHopShaft must store wall_pos");
+    let wn = spec.wall_normal_xz.expect("WallHopShaft must store wall_normal_xz");
+    assert!((wp[0] - 4.0).abs() < 0.35, "wall_pos x should lie on x=4.0 wall face, got {wp:?}");
+    assert!(wp[1] > 0.5 && wp[1] < 13.5, "wall_pos y should lie along shaft wall, got {wp:?}");
+    assert!((wn[0].hypot(wn[1]) - 1.0).abs() < 1e-3, "wall_normal_xz must be unit length, got {wn:?}");
+    assert!(wn[0] < -0.9, "wall_normal_xz must point -X into open shaft, got {wn:?}");
+
+    let t_s = price_parkour_link(&spec, reach)
+        .expect("grounded parkour must price WallHopShaft in seconds");
+    assert!(
+        (2.4..=4.2).contains(&t_s),
+        "expected ~dy/5.5+0.6 (~3.15 s) for +14 m WallHopShaft, got {t_s:.2} s"
+    );
+}
+
+#[test]
+fn wall_hop_shaft_connects_21m_side_walled_shaft_and_rejects_overhang_and_open_air() {
+    use wf_spatial::navmesh::{generate_parkour_links, BorderEdge, CorridorEdgeKind};
+
+    let reach = ReachabilityTable::default_calibrated();
+
+    // (a) +21.0 m shaft with overhanging upper balcony (no wall directly underneath) and solid side wall at z=2.0.
+    let mut b_side = LandscapeGeometryBuilder::new();
+    b_side.add_static_box([-4.0, -0.5, -3.0], [8.0, 0.0, 2.5]);    // lower floor
+    b_side.add_static_box([4.0, 20.5, -3.0], [12.0, 21.0, 2.5]);   // upper balcony at +21.0 m
+    b_side.add_static_box([-4.0, 0.0, 2.0], [12.0, 24.0, 2.5]);    // solid climbable side wall at z=2.0
+    let geom_side = b_side.build();
+    let nav_side = IndoorNavMesh::bake_all(&geom_side, NavMeshBakeConfig::default(), reach)
+        .expect("21 m side-walled shaft must bake");
+    let path_side = plan_indoor_navmesh(&nav_side, &geom_side, [0.0, 0.0, 0.0], [8.0, 21.0, 0.0], reach, false)
+        .expect("grounded parkour must route up +21 m side-walled WallHopShaft");
+    assert!(
+        path_side.reached_goal && !path_side.partial,
+        "expected full +21 m WallHopShaft route via side wall, got {:?}",
+        path_side
+    );
+    let shaft_uid = path_side
+        .segments
+        .iter()
+        .find_map(|s| {
+            matches!(s.edge_kind, CorridorEdgeKind::Parkour(ParkourLinkKind::WallHopShaft))
+                .then_some(s.link_user_id)
+                .flatten()
+        })
+        .expect("must use WallHopShaft segment");
+    let spec_side = nav_side.link_meta(shaft_uid).unwrap();
+    let wn = spec_side.wall_normal_xz.expect("side wall normal");
+    assert!(wn[1] < -0.9, "side wall normal must point -Z into shaft, got {wn:?}");
+
+    // (b) Same +14 m walled shaft blocked mid-height by a protruding horizontal overhang at y=7.0 -> rejected.
+    let mut b_blk = LandscapeGeometryBuilder::new();
+    b_blk.add_static_box([-4.0, -0.5, -4.0], [5.0, 0.0, 4.0]);
+    b_blk.add_static_box([4.0, 0.0, -4.0], [5.0, 14.0, 4.0]);
+    b_blk.add_static_box([-4.0, 6.8, -4.0], [4.0, 7.3, 4.0]); // solid slab sealing the shaft
+    b_blk.add_static_box([4.0, 13.5, -4.0], [12.0, 14.0, 4.0]);
+    let geom_blk = b_blk.build();
+    let links_blk = generate_parkour_links(
+        &geom_blk,
+        &[BorderEdge { a: [3.2, 0.0, -2.0], b: [3.2, 0.0, 2.0], outward_xz: [1.0, 0.0], poly_ref: 1 }],
+        &[BorderEdge { a: [4.8, 14.0, -2.0], b: [4.8, 14.0, 2.0], outward_xz: [-1.0, 0.0], poly_ref: 2 }],
+        reach,
+        22.0,
+    );
+    assert!(
+        links_blk.iter().all(|l| l.kind != ParkourLinkKind::WallHopShaft),
+        "solid mid-shaft overhang must reject WallHopShaft, got {links_blk:?}"
+    );
+
+    // (c) Open-air +14 m gap with no wall within <= 3.0 m -> must NOT emit WallHopShaft.
+    let mut b_air = LandscapeGeometryBuilder::new();
+    b_air.add_static_box([-4.0, -0.5, -4.0], [5.0, 0.0, 4.0]);
+    b_air.add_static_box([4.0, 13.5, -4.0], [12.0, 14.0, 4.0]);
+    let geom_air = b_air.build();
+    let nav_air = IndoorNavMesh::bake_all(&geom_air, NavMeshBakeConfig::default(), reach)
+        .expect("open air platforms must bake");
+    let snap_air = nav_air.debug_snapshot(1);
+    assert!(
+        snap_air.links.iter().all(|l| l.kind != ParkourLinkKind::WallHopShaft),
+        "open-air +14 m platforms with no wall must NOT emit WallHopShaft: {:?}",
+        snap_air.links
+    );
+}
+
+#[test]
+fn penalize_link_reroutes_climb_via_stairs_without_rebake_and_clear_restores_shortcut() {
+    use wf_spatial::navmesh::CorridorEdgeKind;
+
+    // Two-level room:
+    // - Lower floor: x in [-4..6], z in [-3..10], y = 0.0
+    // - Upper balcony: x in [7..16], z in [-3..10], y = 3.2 (separated by 1 m climb gap along z in [-3..5])
+    // - Walkable stepped ramp ("stairs") connecting lower floor (x=2, z=7.5, y=0) to upper balcony (x=10, z=7.5, y=3.2)
+    let mut b = LandscapeGeometryBuilder::new();
+    b.add_static_box([-4.0, -0.5, -3.5], [6.0, 0.0, 10.0]);   // lower floor
+    b.add_static_box([7.0, 2.7, -3.5], [16.0, 3.2, 10.0]);    // upper balcony (+3.2 m)
+    // Build 10 walkable stair steps (0.32 m rise x 0.9 m run each) along z in [5.5..9.5], x in [1.0..10.0]
+    for step in 0..10 {
+        let x0 = 1.0 + step as f32 * 0.70;
+        let x1 = x0 + 0.90;
+        let top = (step + 1) as f32 * 0.32;
+        b.add_static_box([x0, top - 0.5, 5.5], [x1, top, 9.5]);
+    }
+    let geom = b.build();
+
+    let reach = ReachabilityTable::default_calibrated();
+    let nav = IndoorNavMesh::bake_all(&geom, NavMeshBakeConfig::default(), reach)
+        .expect("balcony + stairs room must bake");
+    let baked_before = nav.baked_tile_count();
+
+    let start = [4.0, 0.0, -1.0];
+    let goal = [10.0, 3.2, -1.0];
+
+    // 1) Baseline: direct Climb shortcut across the ledge at z ~ -1 is much shorter than detouring via z = 7.5 stairs.
+    let base = plan_indoor_navmesh(&nav, &geom, start, goal, reach, false)
+        .expect("baseline route must succeed");
+    assert!(base.reached_goal && !base.partial);
+    let climb_uid = base
+        .segments
+        .iter()
+        .find_map(|s| {
+            matches!(s.edge_kind, CorridorEdgeKind::Parkour(ParkourLinkKind::Climb))
+                .then_some(s.link_user_id)
+                .flatten()
+        })
+        .unwrap_or_else(|| {
+            panic!("baseline should pick Climb shortcut over distant stairs, got {:?}", base.segments)
+        });
+    assert!((nav.link_penalty(climb_uid) - 1.0).abs() < 1e-6);
+
+    // 2) Penalize the chosen Climb link -> must NOT select that penalized link anymore!
+    nav.penalize_link(climb_uid, 50.0);
+    assert!((nav.link_penalty(climb_uid) - 50.0).abs() < 1e-6);
+    let after_one = plan_indoor_navmesh(&nav, &geom, start, goal, reach, false)
+        .expect("reroute after single link penalty must succeed");
+    assert!(after_one.reached_goal && !after_one.partial);
+    assert!(
+        after_one.segments.iter().all(|s| s.link_user_id != Some(climb_uid)),
+        "penalized link {climb_uid} must not be selected when alternate route exists: {:?}",
+        after_one.segments
+    );
+
+    // 3) Penalize all Climb links along the ledge -> must deterministically reroute via the walkable stairs!
+    for l in nav.debug_snapshot(0).links {
+        if l.kind == ParkourLinkKind::Climb {
+            nav.penalize_link(l.user_id, 50.0);
+        }
+    }
+    let stair_path = plan_indoor_navmesh(&nav, &geom, start, goal, reach, false)
+        .expect("penalized climb links must reroute via stairs");
+    assert!(stair_path.reached_goal && !stair_path.partial);
+    assert!(
+        stair_path
+            .segments
+            .iter()
+            .all(|s| !matches!(s.edge_kind, CorridorEdgeKind::Parkour(_))),
+        "stair detour must use zero parkour links, got {:?}",
+        stair_path.segments
+    );
+    assert!(
+        stair_path.pts.iter().any(|p| p[2] > 5.0),
+        "stair detour must traverse the north stairs at z > 5.0, got {:?}",
+        stair_path.pts
+    );
+    assert_eq!(nav.baked_tile_count(), baked_before, "penalties must NOT rebake tiles");
+
+    // 4) Clear penalties -> Climb shortcut immediately restored without rebake!
+    nav.clear_link_penalties();
+    assert!((nav.link_penalty(climb_uid) - 1.0).abs() < 1e-6);
+    let restored = plan_indoor_navmesh(&nav, &geom, start, goal, reach, false)
+        .expect("restored route must succeed");
+    assert!(restored.reached_goal && !restored.partial);
+    assert!(
+        restored
+            .segments
+            .iter()
+            .any(|s| matches!(s.edge_kind, CorridorEdgeKind::Parkour(ParkourLinkKind::Climb))),
+        "clearing link penalties must restore Climb shortcut, got {:?}",
+        restored.segments
+    );
+
+    // Edge cases: reset via 1.0, heavy disallow via 0.0, ignore NaN.
+    nav.penalize_link(climb_uid, 12.0);
+    nav.penalize_link(climb_uid, f32::NAN);
+    assert!((nav.link_penalty(climb_uid) - 12.0).abs() < 1e-6);
+    nav.penalize_link(climb_uid, 1.0);
+    assert!((nav.link_penalty(climb_uid) - 1.0).abs() < 1e-6);
+    nav.penalize_link(climb_uid, 0.0);
+    assert!(nav.link_penalty(climb_uid) >= DISALLOWED_LINK_COST);
+    nav.clear_link_penalties();
+}
+
+#[test]
+fn link_penalty_scales_pricer_fallback_and_is_deadlock_free_under_concurrent_updates() {
+    use std::sync::Arc;
+    use std::time::{Duration, Instant};
+
+    struct PenalizedFake {
+        inner: FakeBackend,
+        penalties: HashMap<u32, f32>,
+    }
+    impl NavMeshQueryBackend for PenalizedFake {
+        fn has_tile_at(&self, pos: [f32; 3]) -> bool {
+            self.inner.has_tile_at(pos)
+        }
+        fn find_straight_path(
+            &self,
+            start: [f32; 3],
+            goal: [f32; 3],
+            link_cost: LinkCostFn<'_>,
+        ) -> Option<(Vec<StraightPathStep>, bool)> {
+            self.inner.find_straight_path(start, goal, link_cost)
+        }
+        fn mark_box_area(&mut self, lo: [f32; 3], hi: [f32; 3], area: u8) {
+            self.inner.mark_box_area(lo, hi, area);
+        }
+        fn link_meta(&self, user_id: u32) -> Option<ParkourLinkSpec> {
+            self.inner.link_meta(user_id)
+        }
+        fn link_penalty(&self, user_id: u32) -> f32 {
+            self.penalties.get(&user_id).copied().unwrap_or(1.0)
+        }
+    }
+
+    let mut b = LandscapeGeometryBuilder::new();
+    b.add_static_box([-2.0, -0.5, -5.0], [16.0, 0.0, 5.0]);
+    b.add_static_box([6.0, 3.2, -4.0], [15.0, 3.6, 4.0]);
+    let geom = b.build();
+
+    let steps = vec![
+        StraightPathStep { pos: [1.0, 0.0, 0.0], is_offmesh_link: false, link_user_id: 0 },
+        StraightPathStep { pos: [5.0, 0.0, 0.0], is_offmesh_link: true, link_user_id: 42 },
+        StraightPathStep { pos: [7.0, 3.6, 0.0], is_offmesh_link: false, link_user_id: 0 },
+    ];
+    let mut inner = FakeBackend::new(steps, true);
+    inner.links.insert(
+        42,
+        ParkourLinkSpec {
+            start: [5.0, 0.0, 0.0],
+            end: [7.0, 3.6, 0.0],
+            dy: 3.6,
+            dxz: 2.0,
+            kind: ParkourLinkKind::Climb,
+            bidirectional: false,
+            user_id: 42,
+            apex_y_m: 4.05,
+            ceiling_h_m: 8.0,
+            launch_pitch_rad: 1.0,
+            wall_pos: None,
+            wall_normal_xz: None,
+        },
+    );
+    // Default NavMeshQueryBackend::link_penalty must be 1.0.
+    assert!((inner.link_penalty(42) - 1.0).abs() < 1e-6);
+
+    let mut backend = PenalizedFake {
+        inner,
+        penalties: HashMap::from([(42, 4.0)]),
+    };
+    fn unit_pricer(_spec: &ParkourLinkSpec, _reach: &ReachabilityTable) -> Option<f32> {
+        Some(1.25)
+    }
+    let reach = ReachabilityTable::default_calibrated();
+    let _ = plan_indoor_navmesh_with_pricer(
+        &backend,
+        &geom,
+        [1.0, 0.0, 0.0],
+        [7.0, 3.6, 0.0],
+        reach,
+        unit_pricer,
+        false,
+    )
+    .expect("must return path");
+    {
+        let obs = backend.inner.observed_link_costs.lock().unwrap();
+        let expected = 1.25 * reach.ground_speed_eff().max(4.0) * 4.0;
+        assert!((obs[0].1 - expected).abs() < 1e-2, "expected penalized cost {expected}, got {}", obs[0].1);
+    }
+    backend.penalties.clear();
+
+    // Concurrent penalty updates + mark_pits + priced corridor queries must never deadlock.
+    let nav = Arc::new(
+        IndoorNavMesh::bake_all(&geom, NavMeshBakeConfig::default(), reach).expect("bake"),
+    );
+    let ids: Vec<u32> = nav.debug_snapshot(0).links.iter().map(|l| l.user_id).collect();
+    let nav_w = Arc::clone(&nav);
+    let ids_w = ids.clone();
+    let t_start = Instant::now();
+    let h1 = std::thread::spawn(move || {
+        for i in 0..200 {
+            for &id in &ids_w {
+                nav_w.penalize_link(id, if i % 2 == 0 { 25.0 } else { 1.0 });
+            }
+            if i % 10 == 0 {
+                nav_w.clear_link_penalties();
+            }
+        }
+    });
+    let nav_p = Arc::clone(&nav);
+    let h2 = std::thread::spawn(move || {
+        for _ in 0..40 {
+            nav_p.mark_pits(&[([100.0, -1.0, 100.0], [101.0, 1.0, 101.0])]);
+        }
+    });
+    for _ in 0..80 {
+        let _ = plan_indoor_navmesh(&*nav, &geom, [1.0, 0.0, 0.0], [10.0, 3.6, 0.0], reach, false);
+    }
+    h1.join().unwrap();
+    h2.join().unwrap();
+    assert!(t_start.elapsed() < Duration::from_secs(5));
+}
+
+#[test]
+fn cross_tile_wall_hop_shaft_attaches_to_start_tile_across_20m_tile_seam() {
+    use wf_spatial::navmesh::CorridorEdgeKind;
+
+    // Origin at x = 0.0 -> tile seam sits at x = 20.0 (tile_size_m = 20.0).
+    // Lower floor spans x = [0..20.1], vertical wall sits at x = 20.1..21.0 (height 14 m),
+    // upper balcony spans x = [20.1..36.0] at y = 14.0.
+    // Downward probe from upper balcony edge (tile tx=1, x ~ 20.4) lands on lower floor in tile tx=0 (x ~ 19.3)!
+    let mut b = LandscapeGeometryBuilder::new();
+    b.add_static_box([0.0, -0.5, -5.0], [20.5, 0.0, 5.0]);    // lower floor in tile tx=0
+    b.add_static_box([20.1, 0.0, -5.0], [21.0, 14.0, 5.0]);   // vertical shaft wall just past x=20 seam
+    b.add_static_box([20.1, 13.5, -5.0], [36.0, 14.0, 5.0]);  // upper balcony in tile tx=1
+    let geom = b.build();
+
+    let reach = ReachabilityTable::default_calibrated();
+    let nav = IndoorNavMesh::bake_all(&geom, NavMeshBakeConfig::default(), reach)
+        .expect("cross-tile walled shaft must bake");
+    assert!(nav.baked_tile_count() >= 2, "must span at least 2 tiles across x=20 seam");
+
+    let path = plan_indoor_navmesh(&nav, &geom, [10.0, 0.0, 0.0], [30.0, 14.0, 0.0], reach, false)
+        .expect("grounded parkour must traverse cross-tile WallHopShaft across 20 m tile seam");
+    assert!(
+        path.reached_goal && !path.partial,
+        "cross-tile WallHopShaft must connect tx=0 lower floor to tx=1 balcony: {:?}",
+        path
+    );
+    assert!(
+        path.segments
+            .iter()
+            .any(|s| matches!(s.edge_kind, CorridorEdgeKind::Parkour(ParkourLinkKind::WallHopShaft))),
+        "expected cross-tile WallHopShaft segment: {:?}",
+        path.segments
     );
 }
