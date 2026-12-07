@@ -596,23 +596,24 @@ fn categories(name: &str, h: &[String]) -> Vec<String> {
 }
 
 fn resolve_via_context(p: &Process, base: u64, rvas: &RuntimeRvas) -> R<(u64, u64, u64)> {
-    let cell = p.q(base + rvas.context_handle)?;
-    let context = p.q(cell)?;
-    if p.q(context)? != base + rvas.context_vtable {
+    let cell = p.q(base + rvas.context_handle).map_err(|e| format!("ctx_handle: {e}"))?;
+    let context = p.q(cell).map_err(|e| format!("ctx_cell: {e}"))?;
+    if p.q(context).map_err(|e| format!("ctx: {e}"))? != base + rvas.context_vtable {
         return Err("current context is unavailable or has an unexpected vtable".into());
     }
-    let region = p.q(p.q(context + 0x90)?)?;
-    if p.q(region)? != base + rvas.region_vtable {
+    let reg_handle = p.q(context + 0x90).map_err(|e| format!("ctx_reg_handle: {e}"))?;
+    let region = p.q(reg_handle).map_err(|e| format!("ctx_reg_cell: {e}"))?;
+    if p.q(region).map_err(|e| format!("ctx_reg: {e}"))? != base + rvas.region_vtable {
         return Err("RegionMgr is unavailable or has an unexpected vtable".into());
     }
     Ok((cell, context, region))
 }
 
 fn resolve_via_client_owner(p: &Process, base: u64, rvas: &RuntimeRvas) -> R<(u64, u64, u64)> {
-    let owner = p.q(base + CLIENT_REGION_OWNER_RVA)?;
-    let reg_cell = p.q(owner + CLIENT_REGION_HANDLE_OFFSET)?;
-    let region = p.q(reg_cell)?;
-    if p.q(region)? != base + rvas.region_vtable {
+    let owner = p.q(base + CLIENT_REGION_OWNER_RVA).map_err(|e| format!("client_owner: {e}"))?;
+    let reg_cell = p.q(owner + CLIENT_REGION_HANDLE_OFFSET).map_err(|e| format!("client_reg_cell: {e}"))?;
+    let region = p.q(reg_cell).map_err(|e| format!("client_reg: {e}"))?;
+    if p.q(region).map_err(|e| format!("client_reg_vt: {e}"))? != base + rvas.region_vtable {
         return Err("client RegionMgr is unavailable or has an unexpected vtable".into());
     }
     Ok((reg_cell, owner, region))
@@ -621,7 +622,8 @@ fn resolve_via_client_owner(p: &Process, base: u64, rvas: &RuntimeRvas) -> R<(u6
 fn resolve_with(p: &Process, base: u64, rvas: &RuntimeRvas) -> R<(u64, u64, u64)> {
     match resolve_via_context(p, base, rvas) {
         Ok(found) => Ok(found),
-        Err(primary_err) => resolve_via_client_owner(p, base, rvas).map_err(|_| primary_err),
+        Err(primary_err) => resolve_via_client_owner(p, base, rvas)
+            .map_err(|fallback_err| format!("{primary_err} | {fallback_err}")),
     }
 }
 
@@ -797,14 +799,23 @@ fn read_player_suit_hierarchy(
 
 fn build_frame_with(p: &Process, base: u64, rvas: &RuntimeRvas, cache: &mut HashMap<u64, Arc<TypeInfo>>) -> R<Frame> {
     let region = resolve_with(p, base, rvas)?.2;
-    let camera = p.q(p.q(region + 0x308)?)?;
-    if p.q(camera)? != base + rvas.camera_vtable { return Err("Camera vtable does not match".into()); }
-    let cap = capture_with(p, base, rvas, cache, camera)?;
-    let cameras: Vec<&Obj> = cap.objects.iter().filter(|o| o.address == camera).collect();
-    let camera_pos = match cameras.as_slice() {
-        [c] if c.position.is_some() => c.position.unwrap(),
-        _ => return Err("Current camera was not found in the registry snapshot".into()),
-    };
+    let direct_camera = p
+        .q(region + 0x308)
+        .and_then(|h| p.q(h))
+        .ok()
+        .filter(|&c| c != 0 && p.q(c).ok() == Some(base + rvas.camera_vtable));
+    let cap = capture_with(p, base, rvas, cache, direct_camera.unwrap_or(0))?;
+    let cam_obj = direct_camera
+        .and_then(|cam| cap.objects.iter().find(|o| o.address == cam && o.position.is_some()))
+        .or_else(|| {
+            cap.objects.iter().find(|o| {
+                o.position.is_some() && p.q(o.address).ok() == Some(base + rvas.camera_vtable)
+            })
+        })
+        .ok_or_else(|| "Current camera was not found in the registry snapshot".to_owned())?;
+    let camera = cam_obj.address;
+    let camera_handle = cam_obj.handle;
+    let camera_pos = cam_obj.position.unwrap();
     let dist = |o: &Obj| { let q = o.position.unwrap(); (0..3).map(|i| (q[i] - camera_pos[i]).powi(2)).sum::<f32>() };
     let player = cap.objects.iter()
         .filter(|o| o.id >= 0 && o.position.is_some() && o.info.names.iter().any(|n| n == "TennoAvatar"))
@@ -842,7 +853,7 @@ fn build_frame_with(p: &Process, base: u64, rvas: &RuntimeRvas, cache: &mut Hash
         .filter(|o| o.id >= 0 && o.position.is_some() && o.info.names.iter().any(|n| n == "TennoAvatar"))
         .map(|o| (o.address, o.handle, is_op(o)))
         .collect();
-    Ok(Frame { camera, camera_handle: cameras[0].handle, player: player.address, player_handle: player.handle,
+    Ok(Frame { camera, camera_handle, player: player.address, player_handle: player.handle,
                in_operator, avatars, suit_hierarchy,
                names: Arc::new(snapshot_names(&objects)), objects, catalog: Arc::new(catalog), captured: Instant::now(),
                partial: cap.errors > 0 || !cap.stable, door_hints })
