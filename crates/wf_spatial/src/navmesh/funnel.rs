@@ -19,6 +19,24 @@ pub const FUNNEL_MAX_INWARD_PULL_M: f32 = 0.85;
 /// Fraction of portal width pulled inward from each endpoint (`<= 0.49` to preserve orientation).
 pub const FUNNEL_PORTAL_PULL_RATIO: f32 = 0.42;
 
+/// Configuration for minimum-curvature Elastic Band portal smoothing (`#170`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ElasticBandConfig {
+    pub iterations: u8,
+    pub min_wall_margin_m: f32,
+    pub max_portal_pull_ratio: f32,
+}
+
+impl Default for ElasticBandConfig {
+    fn default() -> Self {
+        Self {
+            iterations: 8,
+            min_wall_margin_m: 0.55,
+            max_portal_pull_ratio: 0.45,
+        }
+    }
+}
+
 const TIGHT_CAPSULE_R: f32 = 0.36;
 const CLEAR_TARGET_M: f32 = 0.72;
 const CLIP_GUARD_THRESHOLD_M: f32 = 0.48;
@@ -704,15 +722,8 @@ fn polish_walking_clearance(
     }
 }
 
-/// If a straight walking segment inside a wide polygon intersects a blocking dynamic obstacle
-/// (`TallPillar`, `PopUpBarrier`, or `MovingPlatform`), splices a verified 2-corner lateral bypass
-/// around the box while keeping `DoorLeaf` strictly passable.
-fn detour_blocking_dynamics(
-    geom: &Geometry,
-    verts: &mut Vec<FunnelVertex>,
-    dynamics: &[DynamicObstacle],
-) {
-    let blockers: Vec<&DynamicObstacle> = dynamics
+fn collect_blocking_dynamics(dynamics: &[DynamicObstacle]) -> Vec<&DynamicObstacle> {
+    dynamics
         .iter()
         .filter(|d| {
             d.has_valid_bounds()
@@ -723,22 +734,507 @@ fn detour_blocking_dynamics(
                         | DynamicObstacleKind::MovingPlatform
                 )
         })
-        .collect();
-    if blockers.is_empty() || verts.len() < 2 {
+        .collect()
+}
+
+#[inline]
+fn seg_hits_blocking_dynamic(a: [f32; 3], b: [f32; 3], d: &DynamicObstacle) -> bool {
+    const PAD_XZ: f32 = 0.55;
+    let y_pad = match d.kind {
+        DynamicObstacleKind::TallPillar => 0.65,
+        DynamicObstacleKind::PopUpBarrier => 0.25,
+        _ => 0.0,
+    };
+    let lo = [d.lo[0] - PAD_XZ, d.lo[1] - y_pad, d.lo[2] - PAD_XZ];
+    let hi = [d.hi[0] + PAD_XZ, d.hi[1] + y_pad, d.hi[2] + PAD_XZ];
+    seg_hits_aabb([a[0], a[1] + 0.90, a[2]], [b[0], b[1] + 0.90, b[2]], lo, hi)
+}
+
+#[inline]
+fn is_smoothed_chord_clear(
+    geom: &Geometry,
+    a: [f32; 3],
+    b: [f32; 3],
+    blockers: &[&DynamicObstacle],
+) -> bool {
+    if blockers.iter().any(|d| seg_hits_blocking_dynamic(a, b, d)) {
+        return false;
+    }
+    let Some(t_hit) = geom.corridor_sweep(a, b, TIGHT_CAPSULE_R) else {
+        return true;
+    };
+    let hit_pt = lerp3(a, b, t_hit);
+    geom.raycast(
+        [hit_pt[0], hit_pt[1] + 0.25, hit_pt[2]],
+        [hit_pt[0], hit_pt[1] + LOW_VENT_CEIL_THRESHOLD_M, hit_pt[2]],
+    )
+    .is_some()
+        && crouch_corridor_sweep(geom, a, b, TIGHT_CAPSULE_R).is_none()
+}
+
+#[inline]
+fn portal_alpha_bounds(p: &CorridorPortal, cfg: ElasticBandConfig) -> (f32, f32) {
+    let w = dxz(p.left, p.right);
+    if w < DOORWAY_WIDTH_THRESHOLD_M || w <= 1e-4 {
+        return (0.5, 0.5);
+    }
+    let margin_frac = (cfg.min_wall_margin_m.max(0.0) / w).min(0.5);
+    let pull_edge = (0.5 - cfg.max_portal_pull_ratio.clamp(0.0, 0.5)).max(0.0);
+    let lo = margin_frac.max(pull_edge).min(0.5);
+    let hi = (1.0 - lo).max(lo);
+    (lo, hi)
+}
+
+#[inline]
+fn project_point_portal_xz(pt: [f32; 3], p: &CorridorPortal) -> f32 {
+    let ex = p.right[0] - p.left[0];
+    let ez = p.right[2] - p.left[2];
+    let e2 = ex * ex + ez * ez;
+    if e2 <= 1e-8 {
+        return 0.5;
+    }
+    (((pt[0] - p.left[0]) * ex + (pt[2] - p.left[2]) * ez) / e2).clamp(0.0, 1.0)
+}
+
+#[inline]
+fn intersect_chord_portal_xz(a: [f32; 3], b: [f32; 3], p: &CorridorPortal) -> f32 {
+    let abx = b[0] - a[0];
+    let abz = b[2] - a[2];
+    let ex = p.right[0] - p.left[0];
+    let ez = p.right[2] - p.left[2];
+    let denom = abx * ez - abz * ex;
+    if denom.abs() > 1e-5 {
+        let px = p.left[0] - a[0];
+        let pz = p.left[2] - a[2];
+        ((px * abz - pz * abx) / denom).clamp(0.0, 1.0)
+    } else {
+        project_point_portal_xz(lerp3(a, b, 0.5), p)
+    }
+}
+
+#[inline]
+fn pt_seg_dist_xz(p: [f32; 3], a: [f32; 3], b: [f32; 3]) -> f32 {
+    let dx = b[0] - a[0];
+    let dz = b[2] - a[2];
+    let l2 = dx * dx + dz * dz;
+    if l2 <= 1e-8 {
+        return dxz(p, a);
+    }
+    let t = (((p[0] - a[0]) * dx + (p[2] - a[2]) * dz) / l2).clamp(0.0, 1.0);
+    (p[0] - (a[0] + dx * t)).hypot(p[2] - (a[2] + dz * t))
+}
+
+#[derive(Clone, Copy)]
+struct BandNode {
+    pos: [f32; 3],
+    base_pos: [f32; 3],
+    portal_idx: Option<usize>,
+    alpha: f32,
+    base_alpha: f32,
+    lo: f32,
+    hi: f32,
+    locked: bool,
+    step_hop: bool,
+    ceil_h: f32,
+    base_ceil_h: f32,
+}
+
+/// Bounded Gauss-Seidel minimum-curvature Elastic Band portal smoother (`#170`).
+///
+/// Replaces sharp SSFA corner chains in wide corridors with smooth racing-line arcs while
+/// keeping `Doorway`, `LowVent`, `step_hop`, and run endpoints locked and rolling back any
+/// portal displacement whose incident chords clip static geometry or blocking dynamics.
+fn elastic_band_smooth(
+    geom: &Geometry,
+    verified: &mut Vec<FunnelVertex>,
+    raw_portals: &[CorridorPortal],
+    dynamics: &[DynamicObstacle],
+    cfg: ElasticBandConfig,
+) {
+    if cfg.iterations == 0 || verified.len() < 3 || raw_portals.is_empty() {
         return;
     }
 
-    const PAD_XZ: f32 = 0.55;
-    let seg_hits_blocker = |a: [f32; 3], b: [f32; 3], d: &DynamicObstacle| -> bool {
-        let y_pad = match d.kind {
-            DynamicObstacleKind::TallPillar => 0.65,
-            DynamicObstacleKind::PopUpBarrier => 0.25,
-            _ => 0.0,
+    let blockers = collect_blocking_dynamics(dynamics);
+    let mut nodes: Vec<BandNode> = Vec::with_capacity(verified.len() + raw_portals.len().min(32));
+
+    for i in 0..verified.len() {
+        let v = verified[i];
+        let is_endpoint = i == 0 || i + 1 == verified.len();
+        let adj_step = v.step_hop || verified.get(i + 1).is_some_and(|next| next.step_hop);
+        let low_vent = v.ceil_h > 0.0 && v.ceil_h < LOW_VENT_CEIL_THRESHOLD_M;
+
+        let (alpha, lo, hi, locked) = if is_endpoint || adj_step || low_vent {
+            (0.5, 0.5, 0.5, true)
+        } else if let Some(k) = v.portal_idx.filter(|&k| k < raw_portals.len()) {
+            let p = &raw_portals[k];
+            let (lo, hi) = portal_alpha_bounds(p, cfg);
+            let proj = project_point_portal_xz(v.pos, p);
+            let on_portal = dxz(lerp3(p.left, p.right, proj), v.pos) <= 0.15;
+            if hi - lo <= 1e-4 || !on_portal {
+                (proj, proj, proj, true)
+            } else {
+                (proj, lo, hi, false)
+            }
+        } else {
+            (0.5, 0.5, 0.5, true)
         };
-        let lo = [d.lo[0] - PAD_XZ, d.lo[1] - y_pad, d.lo[2] - PAD_XZ];
-        let hi = [d.hi[0] + PAD_XZ, d.hi[1] + y_pad, d.hi[2] + PAD_XZ];
-        seg_hits_aabb([a[0], a[1] + 0.90, a[2]], [b[0], b[1] + 0.90, b[2]], lo, hi)
+
+        nodes.push(BandNode {
+            pos: v.pos,
+            base_pos: v.pos,
+            portal_idx: v.portal_idx,
+            alpha,
+            base_alpha: alpha,
+            lo,
+            hi,
+            locked,
+            step_hop: v.step_hop,
+            ceil_h: v.ceil_h,
+            base_ceil_h: v.ceil_h,
+        });
+
+        // Seed skipped interior portals between consecutive verified anchors so single-apex corners
+        // can curve smoothly across adjacent wide portals without bending through narrow doorways.
+        if i + 1 < verified.len() && !verified[i + 1].step_hop {
+            let a = v.pos;
+            let b = verified[i + 1].pos;
+            let ab_len = dxz(a, b);
+            if ab_len < 1.2 {
+                continue;
+            }
+            let lo_k = v.portal_idx.map_or(0, |k| k + 1);
+            let hi_k = verified[i + 1]
+                .portal_idx
+                .unwrap_or(raw_portals.len())
+                .min(raw_portals.len());
+            if lo_k >= hi_k {
+                continue;
+            }
+            for (offset, p) in raw_portals[lo_k..hi_k].iter().enumerate() {
+                let k = lo_k + offset;
+                let w = dxz(p.left, p.right);
+                if w <= 1e-4 {
+                    continue;
+                }
+                let prev_pos = nodes.last().unwrap().pos;
+                if w < DOORWAY_WIDTH_THRESHOLD_M {
+                    let mid = lerp3(p.left, p.right, 0.5);
+                    if pt_seg_dist_xz(mid, a, b) <= 0.50
+                        && dxz(mid, prev_pos) >= 0.30
+                        && dxz(mid, b) >= 0.30
+                    {
+                        let t = (dxz(a, mid) / ab_len).clamp(0.0, 1.0);
+                        let exp_y = a[1] + (b[1] - a[1]) * t;
+                        let (snapped, ceil_h) = snap_vertex_floor_with_ceil(geom, mid);
+                        if (snapped[1] - exp_y).abs() <= 0.45 {
+                            nodes.push(BandNode {
+                                pos: snapped,
+                                base_pos: snapped,
+                                portal_idx: Some(k),
+                                alpha: 0.5,
+                                base_alpha: 0.5,
+                                lo: 0.5,
+                                hi: 0.5,
+                                locked: true,
+                                step_hop: false,
+                                ceil_h,
+                                base_ceil_h: ceil_h,
+                            });
+                        }
+                    }
+                    continue;
+                }
+                let (lo, hi) = portal_alpha_bounds(p, cfg);
+                let u = intersect_chord_portal_xz(a, b, p).clamp(lo, hi);
+                let cand = lerp3(p.left, p.right, u);
+                if dxz(cand, prev_pos) < 0.70
+                    || dxz(cand, b) < 0.70
+                    || pt_seg_dist_xz(cand, a, b) > 0.40
+                {
+                    continue;
+                }
+                let t = (dxz(a, cand) / ab_len).clamp(0.0, 1.0);
+                let exp_y = a[1] + (b[1] - a[1]) * t;
+                let (snapped, ceil_h) = snap_vertex_floor_with_ceil(geom, cand);
+                if (snapped[1] - exp_y).abs() > 0.45 {
+                    continue;
+                }
+                let is_low = ceil_h < LOW_VENT_CEIL_THRESHOLD_M;
+                nodes.push(BandNode {
+                    pos: snapped,
+                    base_pos: snapped,
+                    portal_idx: Some(k),
+                    alpha: u,
+                    base_alpha: u,
+                    lo: if is_low { u } else { lo },
+                    hi: if is_low { u } else { hi },
+                    locked: is_low || (hi - lo <= 1e-4),
+                    step_hop: false,
+                    ceil_h,
+                    base_ceil_h: ceil_h,
+                });
+            }
+        }
+    }
+
+    if !nodes.iter().any(|n| !n.locked) {
+        return;
+    }
+
+    // Pure-arithmetic Gauss-Seidel coordinate descent minimizing arc-length-normalized discrete
+    // curvature ||(p_{j+1}-p_j)/h+ - (p_j-p_{j-1})/h-||^2 with gentle elastic tension to prevent
+    // cubic-spline overshoot on straight hallway legs.
+    const H_MIN_M: f32 = 0.50;
+    const W_TENSION: f32 = 0.20;
+    let n_last = nodes.len() - 1;
+    let uv = |nodes: &[BandNode], j: usize| -> (f32, f32) {
+        let hm = dxz(nodes[j - 1].pos, nodes[j].pos).max(H_MIN_M);
+        let hp = dxz(nodes[j].pos, nodes[j + 1].pos).max(H_MIN_M);
+        (1.0 / hm, 1.0 / hp)
     };
+
+    for _ in 0..cfg.iterations {
+        for i in 1..n_last {
+            if nodes[i].locked {
+                continue;
+            }
+            let Some(k) = nodes[i].portal_idx else {
+                continue;
+            };
+            let p = &raw_portals[k];
+            let ex = p.right[0] - p.left[0];
+            let ez = p.right[2] - p.left[2];
+            let e2 = ex * ex + ez * ez;
+            if e2 <= 1e-8 {
+                continue;
+            }
+
+            let (ui, vi) = uv(&nodes, i);
+            let c0 = -(ui + vi);
+            let b0x = ui * nodes[i - 1].pos[0] + vi * nodes[i + 1].pos[0];
+            let b0z = ui * nodes[i - 1].pos[2] + vi * nodes[i + 1].pos[2];
+            let mut numx = -c0 * b0x;
+            let mut numz = -c0 * b0z;
+            let mut den = c0 * c0;
+
+            if i >= 2 {
+                let (um, vm) = uv(&nodes, i - 1);
+                let cm = vm;
+                let bmx = um * nodes[i - 2].pos[0] - (um + vm) * nodes[i - 1].pos[0];
+                let bmz = um * nodes[i - 2].pos[2] - (um + vm) * nodes[i - 1].pos[2];
+                numx -= cm * bmx;
+                numz -= cm * bmz;
+                den += cm * cm;
+            }
+            if i + 2 <= n_last {
+                let (up, vp) = uv(&nodes, i + 1);
+                let cp = up;
+                let bpx = vp * nodes[i + 2].pos[0] - (up + vp) * nodes[i + 1].pos[0];
+                let bpz = vp * nodes[i + 2].pos[2] - (up + vp) * nodes[i + 1].pos[2];
+                numx -= cp * bpx;
+                numz -= cp * bpz;
+                den += cp * cp;
+            }
+
+            let wt = W_TENSION * (ui * ui + vi * vi);
+            let inv_uv = 1.0 / (ui + vi);
+            numx += wt * (ui * nodes[i - 1].pos[0] + vi * nodes[i + 1].pos[0]) * inv_uv;
+            numz += wt * (ui * nodes[i - 1].pos[2] + vi * nodes[i + 1].pos[2]) * inv_uv;
+            den += wt;
+
+            let tx = numx / den;
+            let tz = numz / den;
+            let alpha = (((tx - p.left[0]) * ex + (tz - p.left[2]) * ez) / e2)
+                .clamp(nodes[i].lo, nodes[i].hi);
+            nodes[i].alpha = alpha;
+            nodes[i].pos = lerp3(p.left, p.right, alpha);
+        }
+    }
+
+    // Floor-snap moved vertices and reject any slide that drops into a pit or under a low vent.
+    for node in &mut nodes {
+        if node.locked || (node.alpha - node.base_alpha).abs() <= 1e-4 {
+            node.pos = node.base_pos;
+            node.alpha = node.base_alpha;
+            node.ceil_h = node.base_ceil_h;
+            continue;
+        }
+        let (snapped, ceil_h) = snap_vertex_floor_with_ceil(geom, node.pos);
+        if (snapped[1] - node.base_pos[1]).abs() > 0.75 || ceil_h < LOW_VENT_CEIL_THRESHOLD_M {
+            node.pos = node.base_pos;
+            node.alpha = node.base_alpha;
+            node.ceil_h = node.base_ceil_h;
+        } else {
+            node.pos = snapped;
+            node.ceil_h = ceil_h;
+        }
+    }
+
+    // Strict per-chord corridor_sweep + dynamic-blocker validation with localized rollback.
+    let damp_node = |node: &mut BandNode, frac: f32| {
+        if node.locked {
+            return;
+        }
+        if frac <= 0.0 {
+            node.pos = node.base_pos;
+            node.alpha = node.base_alpha;
+            node.ceil_h = node.base_ceil_h;
+            return;
+        }
+        if let Some(k) = node.portal_idx {
+            let p = &raw_portals[k];
+            let a = node.base_alpha + (node.alpha - node.base_alpha) * frac;
+            let (snapped, ceil_h) = snap_vertex_floor_with_ceil(geom, lerp3(p.left, p.right, a));
+            if (snapped[1] - node.base_pos[1]).abs() <= 0.75 && ceil_h >= LOW_VENT_CEIL_THRESHOLD_M
+            {
+                node.pos = snapped;
+                node.alpha = a;
+                node.ceil_h = ceil_h;
+            } else {
+                node.pos = node.base_pos;
+                node.alpha = node.base_alpha;
+                node.ceil_h = node.base_ceil_h;
+            }
+        }
+    };
+
+    for i in 0..nodes.len() - 1 {
+        if nodes[i + 1].step_hop
+            || is_smoothed_chord_clear(geom, nodes[i].pos, nodes[i + 1].pos, &blockers)
+        {
+            continue;
+        }
+        let orig_i = nodes[i];
+        let orig_next = nodes[i + 1];
+        for frac in [0.5f32, 0.25, 0.0] {
+            nodes[i] = orig_i;
+            nodes[i + 1] = orig_next;
+            damp_node(&mut nodes[i], frac);
+            damp_node(&mut nodes[i + 1], frac);
+            let cur_ok = is_smoothed_chord_clear(geom, nodes[i].pos, nodes[i + 1].pos, &blockers);
+            let prev_ok = i == 0
+                || nodes[i].step_hop
+                || is_smoothed_chord_clear(geom, nodes[i - 1].pos, nodes[i].pos, &blockers);
+            if cur_ok && prev_ok {
+                break;
+            }
+        }
+    }
+
+    // Final invariant check: every non-step-hop chord must be static-clear (and dynamic-clear
+    // unless the original unsmoothed chord already intersected a dynamic obstacle that
+    // `detour_blocking_dynamics` will route around next).
+    for i in 0..nodes.len() - 1 {
+        if nodes[i + 1].step_hop {
+            continue;
+        }
+        if !is_smoothed_chord_clear(geom, nodes[i].pos, nodes[i + 1].pos, &[]) {
+            return;
+        }
+        let hits_dyn = blockers
+            .iter()
+            .any(|d| seg_hits_blocking_dynamic(nodes[i].pos, nodes[i + 1].pos, d));
+        if hits_dyn {
+            let base_hits_dyn = blockers
+                .iter()
+                .any(|d| seg_hits_blocking_dynamic(nodes[i].base_pos, nodes[i + 1].base_pos, d));
+            if !base_hits_dyn {
+                return;
+            }
+        }
+    }
+
+    // Collapse redundant unlocked near-collinear interior nodes into long straight chords without
+    // increasing local peak turn angle (so smooth curved racing-line apexes are never collapsed
+    // back into a single sharp corner), while preserving vertical inflections and zero wall clips.
+    const SIMPLIFY_MAX_DEV_M: f32 = 0.25;
+    const SIMPLIFY_MAX_Y_DEV_M: f32 = 0.18;
+    const SIMPLIFY_MAX_TURN_INC_RAD: f32 = 0.05;
+    let turn_xz = |a: [f32; 3], b: [f32; 3], c: [f32; 3]| -> f32 {
+        let d0x = b[0] - a[0];
+        let d0z = b[2] - a[2];
+        let d1x = c[0] - b[0];
+        let d1z = c[2] - b[2];
+        let l0 = d0x.hypot(d0z);
+        let l1 = d1x.hypot(d1z);
+        if l0 > 1e-4 && l1 > 1e-4 {
+            ((d0x * d1x + d0z * d1z) / (l0 * l1)).clamp(-1.0, 1.0).acos()
+        } else {
+            0.0
+        }
+    };
+
+    let mut kept = nodes;
+    loop {
+        let mut best_remove: Option<(usize, f32)> = None;
+        for k in 1..kept.len().saturating_sub(1) {
+            if kept[k].locked || kept[k].step_hop || kept[k + 1].step_hop {
+                continue;
+            }
+            let a = kept[k - 1].pos;
+            let p = kept[k].pos;
+            let b = kept[k + 1].pos;
+            if pt_seg_dist_xz(p, a, b) > SIMPLIFY_MAX_DEV_M {
+                continue;
+            }
+            let ab_len = dxz(a, b);
+            let t = if ab_len > 1e-4 {
+                (dxz(a, p) / ab_len).clamp(0.0, 1.0)
+            } else {
+                0.5
+            };
+            let chord_y = a[1] + (b[1] - a[1]) * t;
+            if (p[1] - chord_y).abs() > SIMPLIFY_MAX_Y_DEV_M {
+                continue;
+            }
+            let mut old_max = turn_xz(a, p, b);
+            let mut new_max = 0.0f32;
+            if k >= 2 {
+                old_max = old_max.max(turn_xz(kept[k - 2].pos, a, p));
+                new_max = new_max.max(turn_xz(kept[k - 2].pos, a, b));
+            }
+            if k + 2 < kept.len() {
+                old_max = old_max.max(turn_xz(p, b, kept[k + 2].pos));
+                new_max = new_max.max(turn_xz(a, b, kept[k + 2].pos));
+            }
+            if new_max <= old_max + SIMPLIFY_MAX_TURN_INC_RAD
+                && best_remove.is_none_or(|(_, score)| new_max < score)
+                && is_smoothed_chord_clear(geom, a, b, &blockers)
+            {
+                best_remove = Some((k, new_max));
+            }
+        }
+        if let Some((k, _)) = best_remove {
+            kept.remove(k);
+        } else {
+            break;
+        }
+    }
+
+    *verified = kept
+        .into_iter()
+        .map(|n| FunnelVertex {
+            pos: n.pos,
+            portal_idx: n.portal_idx,
+            step_hop: n.step_hop,
+            ceil_h: n.ceil_h,
+        })
+        .collect();
+}
+
+/// If a straight walking segment inside a wide polygon intersects a blocking dynamic obstacle
+/// (`TallPillar`, `PopUpBarrier`, or `MovingPlatform`), splices a verified 2-corner lateral bypass
+/// around the box while keeping `DoorLeaf` strictly passable.
+fn detour_blocking_dynamics(
+    geom: &Geometry,
+    verts: &mut Vec<FunnelVertex>,
+    dynamics: &[DynamicObstacle],
+) {
+    let blockers = collect_blocking_dynamics(dynamics);
+    if blockers.is_empty() || verts.len() < 2 {
+        return;
+    }
 
     let mut out = Vec::with_capacity(verts.len() + 4);
     out.push(verts[0]);
@@ -746,7 +1242,10 @@ fn detour_blocking_dynamics(
         let a = verts[i].pos;
         let b = verts[i + 1].pos;
         let p_idx = verts[i + 1].portal_idx;
-        let hit_obs = blockers.iter().copied().find(|d| seg_hits_blocker(a, b, d));
+        let hit_obs = blockers
+            .iter()
+            .copied()
+            .find(|d| seg_hits_blocking_dynamic(a, b, d));
         if let Some(obs) = hit_obs {
             let dx = b[0] - a[0];
             let dz = b[2] - a[2];
@@ -771,9 +1270,9 @@ fn detour_blocking_dynamics(
                     && geom.corridor_sweep(c1, c2, TIGHT_CAPSULE_R).is_none()
                     && geom.corridor_sweep(c2, b, TIGHT_CAPSULE_R).is_none();
                 let clear_dyn = !blockers.iter().any(|o| {
-                    seg_hits_blocker(a, c1, o)
-                        || seg_hits_blocker(c1, c2, o)
-                        || seg_hits_blocker(c2, b, o)
+                    seg_hits_blocking_dynamic(a, c1, o)
+                        || seg_hits_blocking_dynamic(c1, c2, o)
+                        || seg_hits_blocking_dynamic(c2, b, o)
                 });
                 if clear_static && clear_dyn {
                     let cost = d3(a, c1) + d3(c1, c2) + d3(c2, b);
@@ -793,13 +1292,15 @@ fn detour_blocking_dynamics(
 }
 
 /// Processes one contiguous walking run: shrinks portals inward, runs SSFA, verifies zero static
-/// wall clips, polishes rare grazing vertices, and skirts blocking dynamic obstacles.
+/// wall clips, applies Elastic Band curvature smoothing, polishes rare grazing vertices, and skirts
+/// blocking dynamic obstacles.
 fn funnel_walking_run(
     geom: &Geometry,
     run_start: [f32; 3],
     run_end: [f32; 3],
     raw_portals: &[CorridorPortal],
     dynamics: &[DynamicObstacle],
+    elastic_cfg: ElasticBandConfig,
 ) -> (Vec<[f32; 3]>, Vec<f32>, Vec<bool>, Vec<Option<f32>>) {
     let shrunken: Vec<ShrunkenPortal> = raw_portals.iter().map(ShrunkenPortal::from_portal).collect();
     let mut raw_verts = insert_3d_vertical_inflections(
@@ -833,6 +1334,7 @@ fn funnel_walking_run(
         );
     }
 
+    elastic_band_smooth(geom, &mut verified, raw_portals, dynamics, elastic_cfg);
     polish_walking_clearance(geom, &mut verified, &shrunken);
     detour_blocking_dynamics(geom, &mut verified, dynamics);
 
@@ -1011,13 +1513,30 @@ fn build_segment_metadata_cached(
     segments
 }
 
-/// Converts a Detour [`PortalCorridor`] into a clearance-centered 3D polyline with jump flags and
-/// rich per-segment [`CorridorSegment`] metadata.
+/// Converts a Detour [`PortalCorridor`] into a clearance-centered, Elastic-Band-smoothed 3D
+/// polyline with jump flags and rich per-segment [`CorridorSegment`] metadata.
 pub fn funnel_portal_corridor(
     corridor: &PortalCorridor,
     geom: &Geometry,
     dynamics: &[DynamicObstacle],
     link_meta: &dyn Fn(u32) -> Option<ParkourLinkSpec>,
+) -> (Vec<[f32; 3]>, Vec<bool>, Vec<CorridorSegment>) {
+    funnel_portal_corridor_with_config(
+        corridor,
+        geom,
+        dynamics,
+        link_meta,
+        ElasticBandConfig::default(),
+    )
+}
+
+/// Like [`funnel_portal_corridor`], with explicit [`ElasticBandConfig`] smoothing controls.
+pub fn funnel_portal_corridor_with_config(
+    corridor: &PortalCorridor,
+    geom: &Geometry,
+    dynamics: &[DynamicObstacle],
+    link_meta: &dyn Fn(u32) -> Option<ParkourLinkSpec>,
+    elastic_cfg: ElasticBandConfig,
 ) -> (Vec<[f32; 3]>, Vec<bool>, Vec<CorridorSegment>) {
     let mut pts: Vec<[f32; 3]> = Vec::with_capacity(corridor.portals.len().min(64) + 2);
     let mut vert_ceils: Vec<f32> = Vec::with_capacity(corridor.portals.len().min(64) + 2);
@@ -1080,6 +1599,7 @@ pub fn funnel_portal_corridor(
                 takeoff,
                 &corridor.portals[walk_start_idx..k],
                 dynamics,
+                elastic_cfg,
             );
             push_walk_run(
                 run_pts,
@@ -1268,6 +1788,7 @@ pub fn funnel_portal_corridor(
             corridor.end_pos,
             &corridor.portals[walk_start_idx..],
             dynamics,
+            elastic_cfg,
         );
         push_walk_run(
             run_pts,
