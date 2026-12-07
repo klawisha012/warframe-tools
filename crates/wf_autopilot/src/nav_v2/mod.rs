@@ -6,6 +6,7 @@ pub mod ahead;
 pub mod arbiter;
 pub mod arrival;
 pub mod ballistics;
+pub mod corridor_dp;
 pub mod executor;
 pub mod pipeline;
 pub mod vertical_recovery;
@@ -21,6 +22,7 @@ pub use arbiter::{
 };
 pub use arrival::*;
 pub use ballistics::*;
+pub use corridor_dp::*;
 pub use executor::{
     NoopSkillExtension, SkillContext, SkillDirective, SkillExtension, SkillState, SkillTickInput,
     TacticalSkillExecutor,
