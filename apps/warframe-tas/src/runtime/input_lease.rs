@@ -12,6 +12,7 @@ pub trait InputBackend: Send {
     fn send_key(&mut self, scan: u16, down: bool);
     fn send_mouse_move_rel(&mut self, dx: i32, dy: i32);
     fn send_mouse_btn(&mut self, left: bool, down: bool);
+    fn send_middle_btn(&mut self, _down: bool) {}
     fn set_cursor_pos(&mut self, x: i32, y: i32);
     fn send_unicode_char(&mut self, ch: u16);
 }
@@ -132,6 +133,28 @@ impl InputBackend for Win32InputBackend {
         }
     }
 
+    fn send_middle_btn(&mut self, down: bool) {
+        let flags = if down { 0x0020 } else { 0x0040 };
+        let inp = RawIn {
+            kind: 0,
+            _pad: 0,
+            data: RawInData {
+                mouse: MouseIn {
+                    dx: 0,
+                    dy: 0,
+                    data: 0,
+                    flags,
+                    time: 0,
+                    _pad: 0,
+                    extra: 0,
+                },
+            },
+        };
+        unsafe {
+            SendInput(1, &inp, std::mem::size_of::<RawIn>() as i32);
+        }
+    }
+
     fn set_cursor_pos(&mut self, x: i32, y: i32) {
         unsafe {
             SetCursorPos(x, y);
@@ -211,6 +234,7 @@ pub struct InputLeaseManager<B: InputBackend = Win32InputBackend> {
     keys_down: Vec<u16>,
     lmb: bool,
     rmb: bool,
+    mmb: bool,
 }
 
 impl InputLeaseManager<Win32InputBackend> {
@@ -234,6 +258,7 @@ impl<B: InputBackend> InputLeaseManager<B> {
             keys_down: Vec::new(),
             lmb: false,
             rmb: false,
+            mmb: false,
         }
     }
 
@@ -326,6 +351,31 @@ impl<B: InputBackend> InputLeaseManager<B> {
             self.rmb = false;
             self.backend.send_mouse_btn(false, false);
         }
+        if self.mmb {
+            self.mmb = false;
+            self.backend.send_middle_btn(false);
+        }
+    }
+
+    pub fn send_middle_btn_at(
+        &mut self,
+        requester: InputLeaseOwner,
+        down: bool,
+        now: Instant,
+    ) -> bool {
+        self.evict_if_expired(now);
+        if requester == InputLeaseOwner::None || requester != self.owner {
+            return false;
+        }
+        if down != self.mmb {
+            self.mmb = down;
+            self.backend.send_middle_btn(down);
+        }
+        true
+    }
+
+    pub fn send_middle_btn(&mut self, requester: InputLeaseOwner, down: bool) -> bool {
+        self.send_middle_btn_at(requester, down, Instant::now())
     }
 
     pub fn send_key_at(

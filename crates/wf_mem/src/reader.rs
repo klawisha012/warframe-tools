@@ -809,9 +809,9 @@ fn build_frame_with(p: &Process, base: u64, rvas: &RuntimeRvas, cache: &mut Hash
         .map(|o| Entry { address: o.address, handle: o.handle, info: o.info.clone() }).collect();
     let me = player.position.unwrap();
     let catalog = cap.objects.iter().filter(positioned).filter_map(|o| o.position.map(|pos| Object {
-        pos, kind: o.info.names[0].clone(), hierarchy: o.info.names.clone(), categories: o.info.categories.clone(),
+        address: o.address, handle: o.handle, pos, kind: o.info.names[0].clone(), hierarchy: o.info.names.clone(), categories: o.info.categories.clone(),
         projected: None, distance: (0..3).map(|i| (pos[i] - me[i]).powi(2)).sum::<f32>().sqrt(),
-        rarity: rarity(&o.info.names[0]), head: None, weakpoints: Vec::new(), service: o.info.service })).collect();
+        rarity: rarity(&o.info.names[0]), head: None, bounds: None, weakpoints: Vec::new(), service: o.info.service })).collect();
     let door_hints = cap.objects.iter().filter(|o| o.info.is_door_hint).map(|o| (o.address, o.handle)).collect();
     let avatars = cap.objects.iter()
         .filter(|o| o.id >= 0 && o.position.is_some() && o.info.names.iter().any(|n| n == "TennoAvatar"))
@@ -1129,13 +1129,18 @@ fn tick(p: &Process, hwnd: isize, pid: u32, registry: &RwLock<Registry>) -> R<Sn
         }
         let pos = p.pos(e.address + 0x70).ok()?;
         if !finite(&pos) { return None; }
-        // Голова (+0x4B0, вектор x,y,z,1 в мире): фильтруем по анатомической высоте архетипа
-        // (отсеиваем коленные/тазовые LOD-артефакты у гуманоидов за стенами).
-        let head = enemy.then(|| p.pos(e.address + HEAD_OFFSET).ok()).flatten().filter(|h| {
-            finite(h)
-                && crate::is_valid_head_dy(&e.info.names[0], &e.info.names, h[1] - pos[1])
-                && (h[0] - pos[0]).hypot(h[2] - pos[2]) < 1.5
-        });
+        let bounds = enemy
+            .then(|| {
+                let bmin = p.pos(e.address + 0x100).ok()?;
+                let bmax = p.pos(e.address + 0x110).ok()?;
+                crate::valid_entity_bounds(pos, bmin, bmax)
+            })
+            .flatten();
+        // Голова (+0x4B0) с учётом живого AABB (+0x100/+0x110): корректно отслеживает присед, прыжок, полёт и сбитие с ног.
+        let raw_head = enemy.then(|| p.pos(e.address + HEAD_OFFSET).ok()).flatten();
+        let head = enemy
+            .then(|| crate::resolve_posture_head(&e.info.names[0], &e.info.names, pos, bounds, raw_head))
+            .flatten();
         let weakpoints = if enemy {
             let attached: Vec<crate::Weakpoint> = proxy_by_owner
                 .get(&e.address)
@@ -1162,9 +1167,9 @@ fn tick(p: &Process, hwnd: isize, pid: u32, registry: &RwLock<Registry>) -> R<Sn
         {
             cats.push("extraction_unlocked".to_owned());
         }
-        Some(Object { pos, kind: e.info.names[0].clone(), hierarchy: e.info.names.clone(),
+        Some(Object { address: e.address, handle: e.handle, pos, kind: e.info.names[0].clone(), hierarchy: e.info.names.clone(),
                       categories: cats, projected: project(&matrix, &pos),
-                      distance, rarity: rarity(&e.info.names[0]), head, weakpoints, service: e.info.service })
+                      distance, rarity: rarity(&e.info.names[0]), head, bounds, weakpoints, service: e.info.service })
     }).collect();
     let cap_objects: Vec<Object> = frame.objects.par_iter()
         .filter(|e| e.info.capability_relevant)
@@ -1179,6 +1184,8 @@ fn tick(p: &Process, hwnd: isize, pid: u32, registry: &RwLock<Registry>) -> R<Sn
             if !finite(&pos) { return None; }
             let distance = (0..3).map(|i| (pos[i] - player[i]).powi(2)).sum::<f32>().sqrt();
             Some(Object {
+                address: e.address,
+                handle: e.handle,
                 pos,
                 kind: e.info.names[0].clone(),
                 hierarchy: e.info.names.clone(),
@@ -1187,6 +1194,7 @@ fn tick(p: &Process, hwnd: isize, pid: u32, registry: &RwLock<Registry>) -> R<Sn
                 distance,
                 rarity: rarity(&e.info.names[0]),
                 head: None,
+                bounds: None,
                 weakpoints: Vec::new(),
                 service: e.info.service,
             })
@@ -1301,6 +1309,7 @@ fn publish(shared: &RwLock<Shared>, result: R<Snapshot>) {
             *crate::LIVE.write().unwrap() = None;
             *crate::LIVE_CAMERA_POS.write().unwrap() = None;
             *crate::LIVE_PLAYER.write().unwrap() = None;
+            *crate::LIVE_TARGET_TRACK.write().unwrap() = None;
             crate::hud_waypoint::publish_live_hud_waypoint(None);
             s.snapshot = None;
             s.error = e;
@@ -1328,9 +1337,10 @@ pub fn start(shared: Arc<RwLock<Shared>>, pid: Option<u32>) {
         let stop = AtomicBool::new(false);
         std::thread::scope(|s| {
             s.spawn(|| watch(&process, pid, base, &rvas, &registry, &stop));
-            // Быстрый поток: матрица камеры (64 байта) и позиция игрока (12 байт), ~500–1000 Гц.
+            // Быстрый поток: матрица камеры (64 байта), позиция игрока и залоченный враг (~500–1000 Гц).
             s.spawn(|| {
                 let mut fill = EyeFill::default();
+                let mut prev_tgt: Option<(u64, [f32; 3], Instant, [f32; 3])> = None;
                 while !stop.load(Ordering::Relaxed) {
                     let addrs = shared.read().unwrap().snapshot.as_ref().map(|s| (s.camera, s.avatar, s.player));
                     if let Some((camera, avatar, snap_player)) = addrs {
@@ -1345,6 +1355,87 @@ pub fn start(shared: Arc<RwLock<Shared>>, pid: Option<u32>) {
                         if let Some(p) = player {
                             let p = matrix.map_or(p, |m| fill.filter(p, &m, Instant::now()));
                             *crate::LIVE_PLAYER.write().unwrap() = Some(p);
+                        }
+                        // 1 кГц чтение залоченной цели (поза + 3D скорость) для исключения бэктрека по бегущим/прыгающим NPC.
+                        let tgt_ref = *crate::LIVE_TARGET_REF.read().unwrap();
+                        if let Some((t_addr, t_handle)) = tgt_ref {
+                            if t_addr != 0 && process.q(t_handle).ok() == Some(t_addr) {
+                                let mut flags_b = [0u8; 4];
+                                let mut dead_b = [0u8; 1];
+                                let active = process.read_into(t_addr + 0x24, &mut flags_b).is_ok()
+                                    && (u32::from_le_bytes(flags_b) & ACTIVE_FLAG != 0);
+                                let alive = active
+                                    && process.read_into(t_addr + DEAD_OFFSET, &mut dead_b).is_ok()
+                                    && (dead_b[0] & 1 == 0);
+                                if let Ok(t_pos) = process.pos(t_addr + 0x70) {
+                                    if finite(&t_pos) {
+                                        let bmin = process.pos(t_addr + 0x100).ok();
+                                        let bmax = process.pos(t_addr + 0x110).ok();
+                                        let bounds = bmin.zip(bmax).and_then(|(lo, hi)| {
+                                            crate::valid_entity_bounds(t_pos, lo, hi)
+                                        });
+                                        let raw_head = process.pos(t_addr + HEAD_OFFSET).ok();
+                                        let aim_pos = crate::resolve_posture_head(
+                                            "",
+                                            &[],
+                                            t_pos,
+                                            bounds,
+                                            raw_head,
+                                        )
+                                        .unwrap_or([t_pos[0], t_pos[1] + 1.55, t_pos[2]]);
+                                        let now_t = Instant::now();
+                                        let vel = match prev_tgt {
+                                            Some((pa, prev_p, prev_at, prev_v)) if pa == t_addr => {
+                                                let dt = now_t.duration_since(prev_at).as_secs_f32();
+                                                if dt >= 0.012 {
+                                                    let raw_v = [
+                                                        (aim_pos[0] - prev_p[0]) / dt,
+                                                        (aim_pos[1] - prev_p[1]) / dt,
+                                                        (aim_pos[2] - prev_p[2]) / dt,
+                                                    ];
+                                                    let spd = (raw_v[0] * raw_v[0]
+                                                        + raw_v[1] * raw_v[1]
+                                                        + raw_v[2] * raw_v[2])
+                                                        .sqrt();
+                                                    let next_v = if spd.is_finite() && spd <= 25.0 {
+                                                        const ALPHA: f32 = 0.40;
+                                                        [
+                                                            prev_v[0] * (1.0 - ALPHA) + raw_v[0] * ALPHA,
+                                                            prev_v[1] * (1.0 - ALPHA) + raw_v[1] * ALPHA,
+                                                            prev_v[2] * (1.0 - ALPHA) + raw_v[2] * ALPHA,
+                                                        ]
+                                                    } else {
+                                                        prev_v
+                                                    };
+                                                    prev_tgt = Some((t_addr, aim_pos, now_t, next_v));
+                                                    next_v
+                                                } else {
+                                                    prev_v
+                                                }
+                                            }
+                                            _ => {
+                                                prev_tgt = Some((t_addr, aim_pos, now_t, [0.0; 3]));
+                                                [0.0; 3]
+                                            }
+                                        };
+                                        *crate::LIVE_TARGET_TRACK.write().unwrap() =
+                                            Some(crate::LiveTargetTrack {
+                                                addr: t_addr,
+                                                pos: t_pos,
+                                                aim_pos,
+                                                vel,
+                                                alive,
+                                                updated: now_t,
+                                            });
+                                    }
+                                }
+                            } else {
+                                prev_tgt = None;
+                                *crate::LIVE_TARGET_TRACK.write().unwrap() = None;
+                            }
+                        } else if prev_tgt.is_some() {
+                            prev_tgt = None;
+                            *crate::LIVE_TARGET_TRACK.write().unwrap() = None;
                         }
                     }
                     std::thread::sleep(Duration::from_millis(1));

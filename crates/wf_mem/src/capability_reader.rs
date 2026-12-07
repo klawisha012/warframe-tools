@@ -360,6 +360,8 @@ mod tests {
 
     fn obj(pos: [f32; 3], hierarchy: &[&str]) -> Object {
         Object {
+            address: 0,
+            handle: 0,
             pos,
             kind: hierarchy[0].to_owned(),
             hierarchy: hierarchy.iter().map(|s| (*s).to_owned()).collect(),
@@ -368,6 +370,7 @@ mod tests {
             distance: (pos[0] * pos[0] + pos[1] * pos[1] + pos[2] * pos[2]).sqrt(),
             rarity: Rarity::Unknown,
             head: None,
+            bounds: None,
             weakpoints: Vec::new(),
             service: true,
         }

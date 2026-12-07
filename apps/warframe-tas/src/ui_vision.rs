@@ -655,6 +655,73 @@ pub fn resolve_mission_planet(mission: &str) -> (Option<Vec<String>>, String) {
     (planet, trimmed.to_owned())
 }
 
+/// Tight client-normalized ROI around the center crosshair for Incarnon full-charge detection.
+pub const INCARNON_RETICLE_ROI: NormRect = NormRect {
+    min_x: 0.44,
+    min_y: 0.44,
+    max_x: 0.56,
+    max_y: 0.58,
+};
+
+/// Detects whether an Incarnon weapon reticle shows a full bottom charge arc AND the glowing
+/// cyan ready-to-transform chevron beneath it (works across 16:9 / 21:9 and 720p..4K via `vh`).
+pub fn detect_incarnon_full_charge(frame: &RgbaFrame) -> bool {
+    #[inline]
+    fn is_white(rgba: [u8; 4]) -> bool {
+        let [r, g, b, _] = rgba;
+        let max_c = r.max(g).max(b);
+        let min_c = r.min(g).min(b);
+        r >= 195 && g >= 195 && b >= 195 && (max_c - min_c) <= 50
+    }
+    #[inline]
+    fn is_incarnon_cyan(rgba: [u8; 4]) -> bool {
+        let [r, g, b, _] = rgba;
+        g >= 150 && b >= 130 && g.min(b).saturating_sub(r) >= 70
+    }
+
+    const INV_1080: f32 = 1.0 / 1080.0;
+    let mut left_white = 0u32;
+    let mut right_white = 0u32;
+    let mut chev_cyan = 0u32;
+    let mut outer_cyan = 0u32;
+    let mut outer_white = 0u32;
+
+    for dy in 20..=62i32 {
+        let v_h = dy as f32 * INV_1080;
+        for dx in -56..=56i32 {
+            let Some(px) = frame.sample_centered_vh(dx as f32 * INV_1080, v_h) else {
+                continue;
+            };
+            let white = is_white(px);
+            let cyan = is_incarnon_cyan(px);
+            if dy <= 48 {
+                if (-40..=-10).contains(&dx) && white {
+                    left_white += 1;
+                } else if (10..=40).contains(&dx) && white {
+                    right_white += 1;
+                }
+            }
+            if dy >= 30 && (-20..=20).contains(&dx) && cyan {
+                chev_cyan += 1;
+            }
+            if dx <= -44 || dx >= 44 {
+                if cyan {
+                    outer_cyan += 1;
+                }
+                if white {
+                    outer_white += 1;
+                }
+            }
+        }
+    }
+
+    left_white >= 24
+        && right_white >= 24
+        && chev_cyan >= 18
+        && outer_cyan < 30
+        && outer_white < 260
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1128,5 +1195,39 @@ mod tests {
         let boundary = vec![test_ocr_box("STAR ESCAPE", 0.5, 0.5)];
         assert_eq!(find_ui_label(&boundary, &["ares"]), None);
         assert_eq!(find_ui_label(&embedded, &["к юпитеру"]), None);
+    }
+
+    #[test]
+    fn detect_incarnon_full_charge_distinguishes_full_partial_red_glow_and_flash() {
+        let white = [245, 245, 245, 255];
+        let cyan = [22, 233, 203, 255];
+        let dark_bg = [40, 48, 48, 255];
+
+        // 1) Partial charge (left white arc only, no cyan chevron) -> false
+        let mut partial = RgbaFrame::new_full(1920, 1080, dark_bg);
+        paint_segment_vh(&mut partial, -0.033, 0.028, -0.010, 0.036, 0.0022, white);
+        let partial_roi = partial.crop_norm_roi(INCARNON_RETICLE_ROI).unwrap();
+        assert!(!detect_incarnon_full_charge(&partial_roi));
+
+        // 2) Full charge (both left+right white arcs + cyan ready chevron) -> true on 1080p & 1440p
+        for (w, h) in [(1920, 1080), (2560, 1440)] {
+            let mut full = RgbaFrame::new_full(w, h, dark_bg);
+            paint_segment_vh(&mut full, -0.034, 0.028, 0.034, 0.034, 0.0022, white);
+            paint_segment_vh(&mut full, -0.011, 0.041, 0.011, 0.041, 0.0028, cyan);
+            let roi = full.crop_norm_roi(INCARNON_RETICLE_ROI).unwrap();
+            assert!(detect_incarnon_full_charge(&roi), "expected full charge at {w}x{h}");
+        }
+
+        // 3) Full white arc with bright red enemy highlight underneath (no cyan) -> false
+        let mut red_bg = RgbaFrame::new_full(1920, 1080, dark_bg);
+        paint_segment_vh(&mut red_bg, -0.034, 0.028, 0.034, 0.034, 0.0022, white);
+        paint_segment_vh(&mut red_bg, -0.014, 0.042, 0.014, 0.042, 0.004, [245, 30, 30, 255]);
+        let red_roi = red_bg.crop_norm_roi(INCARNON_RETICLE_ROI).unwrap();
+        assert!(!detect_incarnon_full_charge(&red_roi));
+
+        // 4) Bright cyan flashbang flooding the whole ROI -> rejected by outer background guard
+        let flash = RgbaFrame::new_full(1920, 1080, cyan);
+        let flash_roi = flash.crop_norm_roi(INCARNON_RETICLE_ROI).unwrap();
+        assert!(!detect_incarnon_full_charge(&flash_roi));
     }
 }

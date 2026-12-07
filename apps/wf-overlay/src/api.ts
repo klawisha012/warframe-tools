@@ -72,6 +72,7 @@ export function normalizeStateResponse(raw: Partial<StateResponse>): OverlaySnap
     aimSmoothness: finiteNumber(raw.aim_smoothness, 0.25),
     aimFovDeg: finiteNumber(raw.aim_fov_deg, 100),
     combatRangeM: finiteNumber(raw.combat_range_m, 45),
+    autoIncarnon: raw.auto_incarnon ?? true,
     autofireOn: Boolean(raw.autofire_on),
     directorEnabled,
     loadout: {

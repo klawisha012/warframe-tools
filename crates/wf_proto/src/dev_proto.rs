@@ -265,6 +265,8 @@ pub struct StateResponse {
     pub aim_fov_deg: f32,
     #[serde(default = "default_combat_range_m")]
     pub combat_range_m: f32,
+    #[serde(default = "default_true")]
+    pub auto_incarnon: bool,
     #[serde(default)]
     pub autofire_on: bool,
     #[serde(default)]
@@ -492,6 +494,8 @@ pub struct CtrlRequest {
     pub aim_fov_deg: Option<f32>,
     #[serde(default)]
     pub combat_range_m: Option<f32>,
+    #[serde(default)]
+    pub auto_incarnon: Option<bool>,
     pub autofire: Option<bool>,
     #[serde(default)]
     pub allow_primary: Option<bool>,
@@ -755,6 +759,8 @@ pub struct RunRequest {
     pub aim_fov_deg: Option<f32>,
     #[serde(default)]
     pub combat_range_m: Option<f32>,
+    #[serde(default)]
+    pub auto_incarnon: Option<bool>,
     pub autofire: Option<bool>,
     #[serde(default)]
     pub allow_primary: Option<bool>,
@@ -932,6 +938,7 @@ mod tests {
             aim_smoothness: 0.25,
             aim_fov_deg: 100.0,
             combat_range_m: 45.0,
+            auto_incarnon: true,
             autofire_on: false,
             loadout: LoadoutPolicyDto::default(),
             scenario: ScenarioInfo {
@@ -988,6 +995,7 @@ mod tests {
 
         let obj_val = serde_json::to_value(ObjectEntry {
             kind: "CaptureTarget".into(),
+            label: String::new(),
             distance: 10.0,
             pos: [10.0, 0.0, 0.0],
             dy: 0.0,
@@ -1031,6 +1039,7 @@ mod tests {
             aim_smoothness: 0.25,
             aim_fov_deg: 100.0,
             combat_range_m: 45.0,
+            auto_incarnon: true,
             autofire_on: false,
             loadout: LoadoutPolicyDto::default(),
             scenario: ScenarioInfo {

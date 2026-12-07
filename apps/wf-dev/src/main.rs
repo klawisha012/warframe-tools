@@ -625,6 +625,7 @@ mod tests {
             aim_smoothness: 0.25,
             aim_fov_deg: 100.0,
             combat_range_m: 45.0,
+            auto_incarnon: true,
             autofire_on: true,
             loadout: LoadoutPolicyDto::default(),
             scenario: ScenarioInfo {
@@ -736,6 +737,7 @@ mod tests {
             total_matched: 1,
             items: vec![ObjectEntry {
                 kind: "CaptureTarget".into(),
+                label: String::new(),
                 distance: 22.5,
                 pos: [10.4, 2.1, -33.7],
                 dy: 0.5,
