@@ -537,7 +537,20 @@ impl NavV2Pipeline {
                     self.last_locked_door_replan_center
                         .is_some_and(|prev| d3(prev, c) < 2.0)
                 });
-            if !duplicate_door_replan {
+            let near_updraft = self.hazards.active_hazards(inp.now_s).iter().any(|h| {
+                h.kind == SessionHazardKind::UpdraftCylinder
+                    && d3(st.pos, h.center) <= h.radius_m + 3.0
+            });
+            // A completed StaticPin step-out when still squarely on a valid full-mission corridor
+            // does not need to throw away and rebuild the entire route.
+            let redundant_static_pin_replan = !signals.needs_door_console_escalation
+                && signals.penalized_link_id.is_none()
+                && !near_updraft
+                && !active_path.partial
+                && !self.goal_router.using_hud_fallback()
+                && ahead.lateral_err_m.abs() <= 5.0
+                && (st.pos[1] - ahead.projected_pt[1]).abs() <= 3.0;
+            if !duplicate_door_replan && !redundant_static_pin_replan {
                 if signals.needs_door_console_escalation {
                     self.last_locked_door_replan_center = signals.locked_door_center;
                 }

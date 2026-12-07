@@ -1419,16 +1419,6 @@ fn static_recovery_directive(
     rec: &ActiveStaticRecovery,
 ) -> SkillDirective {
     let dir = rec.dir_xz;
-    if rec.use_slide {
-        return SkillDirective {
-            state: SkillState::HazardRecovery,
-            action: TasAction::Slide { dir },
-            move_dir_xz: dir,
-            look_dir: dir3_from_xz_pitch(dir, 0.0),
-            pre_turn_camera: false,
-            reason: "hazard_static_pin_slide",
-        };
-    }
     if !st.grounded && st.air_roll_ok {
         return SkillDirective {
             state: SkillState::HazardRecovery,
@@ -1439,6 +1429,16 @@ fn static_recovery_directive(
             look_dir: dir3_from_xz_pitch(dir, 0.0),
             pre_turn_camera: false,
             reason: "hazard_static_pin_air_roll",
+        };
+    }
+    if rec.use_slide {
+        return SkillDirective {
+            state: SkillState::HazardRecovery,
+            action: TasAction::Slide { dir },
+            move_dir_xz: dir,
+            look_dir: dir3_from_xz_pitch(dir, 0.0),
+            pre_turn_camera: false,
+            reason: "hazard_static_pin_slide",
         };
     }
     SkillDirective {

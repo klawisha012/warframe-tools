@@ -152,6 +152,7 @@ impl AheadWindow {
         let mut straight_clear_m = 0.0f32;
         let mut straight_broken = false;
         let mut straight_end_y = proj[1];
+        let mut straight_peak_y = proj[1];
         let mut min_ceil_h = f32::INFINITY;
         let mut min_width = f32::INFINITY;
         let mut post_corner_dir_xz: Option<[f32; 2]> = None;
@@ -267,6 +268,7 @@ impl AheadWindow {
             if !straight_broken {
                 straight_clear_m = traveled_m;
                 straight_end_y = reached_pt[1];
+                straight_peak_y = straight_peak_y.max(reached_pt[1]);
             }
 
             // Check corner turn at the end of segment `i` (into `i + 1`).
@@ -332,21 +334,21 @@ impl AheadWindow {
         }
 
         // Single forward 3D capsule sweep confirmation against Geometry + blocking Dynamics.
+        // Aim toward the corridor centerline `sweep_len` ahead (not a wall-parallel ray from an
+        // off-center `pos`) and lift over intermediate stair/ramp crests so doorways & ramps keep
+        // full straight clearance while pillars/barriers on the path still clamp immediately.
         if straight_clear_m > 0.25 && (geom.is_some() || !dynamics.is_empty()) {
             let sweep_len = straight_clear_m.min(18.0);
-            // Apply +0.40 m ankle lift only relative to floor (`proj[1]`), never stacked on top of
-            // airborne jump altitude (otherwise airborne sweeps false-hit 2.4 m doorway lintels).
+            let sweep_target = walk_lookahead(&path.pts, active_seg_idx, proj, sweep_len);
             let start_y = pos[1].max(proj[1] + SWEEP_LIFT_M);
-            let end_y = (straight_end_y + SWEEP_LIFT_M)
+            let target_y = sweep_target[1].max(straight_end_y).max(straight_peak_y);
+            let end_y = (target_y + SWEEP_LIFT_M)
                 .clamp(start_y - sweep_len * 0.35, start_y + sweep_len * 0.35);
             let sweep_a = [pos[0], start_y, pos[2]];
-            let sweep_b = [
-                pos[0] + chord_dir_xz[0] * sweep_len,
-                end_y,
-                pos[2] + chord_dir_xz[1] * sweep_len,
-            ];
+            let sweep_b = [sweep_target[0], end_y, sweep_target[2]];
             if let Some(t) = sweep_corridor_forward(sweep_a, sweep_b, geom, dynamics) {
-                let clear = (t * sweep_len - SWEEP_CAP_R_M).max(0.0);
+                let actual_len = d3(sweep_a, sweep_b).max(0.1);
+                let clear = (t * actual_len - SWEEP_CAP_R_M).max(0.0);
                 straight_clear_m = straight_clear_m.min(clear);
             }
         }

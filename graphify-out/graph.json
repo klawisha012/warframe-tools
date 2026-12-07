@@ -266,32 +266,6 @@
       "source_location": "L86"
     },
     {
-      "id": "apps_wf_overlay_src_app_appprops",
-      "label": "AppProps",
-      "_callable": true,
-      "_callable_class": true,
-      "_origin": "ast",
-      "community": 156,
-      "community_name": "App.tsx",
-      "file_type": "code",
-      "norm_label": "appprops",
-      "source_file": "apps/wf-overlay/src/App.tsx",
-      "source_location": "L67"
-    },
-    {
-      "id": "apps_wf_overlay_src_components_hudbadge_hudbadgeprops",
-      "label": "HudBadgeProps",
-      "_callable": true,
-      "_callable_class": true,
-      "_origin": "ast",
-      "community": 156,
-      "community_name": "App.tsx",
-      "file_type": "code",
-      "norm_label": "hudbadgeprops",
-      "source_file": "apps/wf-overlay/src/components/HudBadge.tsx",
-      "source_location": "L4"
-    },
-    {
       "id": "apps_wf_overlay_src_components_controlpanel_controlpanelprops",
       "label": "ControlPanelProps",
       "_callable": true,
@@ -305,17 +279,17 @@
       "source_location": "L44"
     },
     {
-      "id": "apps_wf_overlay_src_components_controlpanel_navtabdef",
-      "label": "NavTabDef",
+      "id": "apps_wf_overlay_src_components_hudbadge_hudbadgeprops",
+      "label": "HudBadgeProps",
       "_callable": true,
       "_callable_class": true,
       "_origin": "ast",
       "community": 21,
       "community_name": "OverlaySnapshot",
       "file_type": "code",
-      "norm_label": "navtabdef",
-      "source_file": "apps/wf-overlay/src/components/ControlPanel.tsx",
-      "source_location": "L73"
+      "norm_label": "hudbadgeprops",
+      "source_file": "apps/wf-overlay/src/components/HudBadge.tsx",
+      "source_location": "L4"
     },
     {
       "id": "apps_wf_overlay_src_components_tabviews_autoruntabprops",
@@ -448,19 +422,6 @@
       "source_location": "L240"
     },
     {
-      "id": "apps_wf_overlay_src_types_overlaytab",
-      "label": "OverlayTab",
-      "_callable": true,
-      "_callable_class": true,
-      "_origin": "ast",
-      "community": 21,
-      "community_name": "OverlaySnapshot",
-      "file_type": "code",
-      "norm_label": "overlaytab",
-      "source_file": "apps/wf-overlay/src/types.ts",
-      "source_location": "L14"
-    },
-    {
       "id": "apps_wf_overlay_src_types_routeresponse",
       "label": "RouteResponse",
       "_callable": true,
@@ -513,6 +474,19 @@
       "source_location": "L79"
     },
     {
+      "id": "apps_wf_overlay_src_components_controlpanel_navtabdef",
+      "label": "NavTabDef",
+      "_callable": true,
+      "_callable_class": true,
+      "_origin": "ast",
+      "community": 30,
+      "community_name": "TabViews.tsx",
+      "file_type": "code",
+      "norm_label": "navtabdef",
+      "source_file": "apps/wf-overlay/src/components/ControlPanel.tsx",
+      "source_location": "L73"
+    },
+    {
       "id": "apps_wf_overlay_src_components_icons_iconprops",
       "label": "IconProps",
       "_callable": true,
@@ -550,6 +524,19 @@
       "norm_label": "hackmode",
       "source_file": "apps/wf-overlay/src/types.ts",
       "source_location": "L13"
+    },
+    {
+      "id": "apps_wf_overlay_src_types_overlaytab",
+      "label": "OverlayTab",
+      "_callable": true,
+      "_callable_class": true,
+      "_origin": "ast",
+      "community": 30,
+      "community_name": "TabViews.tsx",
+      "file_type": "code",
+      "norm_label": "overlaytab",
+      "source_file": "apps/wf-overlay/src/types.ts",
+      "source_location": "L14"
     },
     {
       "id": "apps_wf_overlay_src_types_supportedframe",
@@ -708,19 +695,6 @@
       "source_location": "L202"
     },
     {
-      "id": "apps_wf_overlay_src_types_overlaymodechangedpayload",
-      "label": "OverlayModeChangedPayload",
-      "_callable": true,
-      "_callable_class": true,
-      "_origin": "ast",
-      "community": 6,
-      "community_name": "types.ts",
-      "file_type": "code",
-      "norm_label": "overlaymodechangedpayload",
-      "source_file": "apps/wf-overlay/src/types.ts",
-      "source_location": "L236"
-    },
-    {
       "id": "apps_wf_overlay_src_types_routeauditdto",
       "label": "RouteAuditDto",
       "_callable": true,
@@ -836,6 +810,32 @@
       "norm_label": "worldcounts",
       "source_file": "apps/wf-overlay/src/types.ts",
       "source_location": "L115"
+    },
+    {
+      "id": "apps_wf_overlay_src_app_appprops",
+      "label": "AppProps",
+      "_callable": true,
+      "_callable_class": true,
+      "_origin": "ast",
+      "community": 60,
+      "community_name": "App.tsx",
+      "file_type": "code",
+      "norm_label": "appprops",
+      "source_file": "apps/wf-overlay/src/App.tsx",
+      "source_location": "L67"
+    },
+    {
+      "id": "apps_wf_overlay_src_types_overlaymodechangedpayload",
+      "label": "OverlayModeChangedPayload",
+      "_callable": true,
+      "_callable_class": true,
+      "_origin": "ast",
+      "community": 60,
+      "community_name": "App.tsx",
+      "file_type": "code",
+      "norm_label": "overlaymodechangedpayload",
+      "source_file": "apps/wf-overlay/src/types.ts",
+      "source_location": "L236"
     },
     {
       "id": "tools_dumper_wfmem_memory_basic_information64",
@@ -2047,36 +2047,12 @@
       "source_location": "L177"
     },
     {
-      "id": "apps_wf_overlay_src_app_readstoredport",
-      "label": "readStoredPort()",
-      "_callable": true,
-      "_origin": "ast",
-      "community": 156,
-      "community_name": "App.tsx",
-      "file_type": "code",
-      "norm_label": "readstoredport()",
-      "source_file": "apps/wf-overlay/src/App.tsx",
-      "source_location": "L56"
-    },
-    {
-      "id": "apps_wf_overlay_src_components_controlpanel_controlpanel",
-      "label": "ControlPanel()",
-      "_callable": true,
-      "_origin": "ast",
-      "community": 156,
-      "community_name": "App.tsx",
-      "file_type": "code",
-      "norm_label": "controlpanel()",
-      "source_file": "apps/wf-overlay/src/components/ControlPanel.tsx",
-      "source_location": "L104"
-    },
-    {
       "id": "apps_wf_overlay_src_components_hudbadge_formatlocomotionlabel",
       "label": "formatLocomotionLabel()",
       "_callable": true,
       "_origin": "ast",
-      "community": 156,
-      "community_name": "App.tsx",
+      "community": 21,
+      "community_name": "OverlaySnapshot",
       "file_type": "code",
       "norm_label": "formatlocomotionlabel()",
       "source_file": "apps/wf-overlay/src/components/HudBadge.tsx",
@@ -2087,60 +2063,12 @@
       "label": "HudBadge()",
       "_callable": true,
       "_origin": "ast",
-      "community": 156,
-      "community_name": "App.tsx",
+      "community": 21,
+      "community_name": "OverlaySnapshot",
       "file_type": "code",
       "norm_label": "hudbadge()",
       "source_file": "apps/wf-overlay/src/components/HudBadge.tsx",
       "source_location": "L19"
-    },
-    {
-      "id": "apps_wf_overlay_src_tauribridge_getdaemonport",
-      "label": "getDaemonPort()",
-      "_callable": true,
-      "_origin": "ast",
-      "community": 156,
-      "community_name": "App.tsx",
-      "file_type": "code",
-      "norm_label": "getdaemonport()",
-      "source_file": "apps/wf-overlay/src/tauriBridge.ts",
-      "source_location": "L12"
-    },
-    {
-      "id": "apps_wf_overlay_src_tauribridge_istauriruntime",
-      "label": "isTauriRuntime()",
-      "_callable": true,
-      "_origin": "ast",
-      "community": 156,
-      "community_name": "App.tsx",
-      "file_type": "code",
-      "norm_label": "istauriruntime()",
-      "source_file": "apps/wf-overlay/src/tauriBridge.ts",
-      "source_location": "L8"
-    },
-    {
-      "id": "apps_wf_overlay_src_tauribridge_listenoverlaymodechanged",
-      "label": "listenOverlayModeChanged()",
-      "_callable": true,
-      "_origin": "ast",
-      "community": 156,
-      "community_name": "App.tsx",
-      "file_type": "code",
-      "norm_label": "listenoverlaymodechanged()",
-      "source_file": "apps/wf-overlay/src/tauriBridge.ts",
-      "source_location": "L31"
-    },
-    {
-      "id": "apps_wf_overlay_src_tauribridge_setoverlayexpanded",
-      "label": "setOverlayExpanded()",
-      "_callable": true,
-      "_origin": "ast",
-      "community": 156,
-      "community_name": "App.tsx",
-      "file_type": "code",
-      "norm_label": "setoverlayexpanded()",
-      "source_file": "apps/wf-overlay/src/tauriBridge.ts",
-      "source_location": "L24"
     },
     {
       "id": "apps_wf_overlay_src_components_icons_closeicon",
@@ -2371,6 +2299,18 @@
       "source_location": "L944"
     },
     {
+      "id": "apps_wf_overlay_src_components_tabviews_locomotiontab",
+      "label": "LocomotionTab()",
+      "_callable": true,
+      "_origin": "ast",
+      "community": 30,
+      "community_name": "TabViews.tsx",
+      "file_type": "code",
+      "norm_label": "locomotiontab()",
+      "source_file": "apps/wf-overlay/src/components/TabViews.tsx",
+      "source_location": "L50"
+    },
+    {
       "id": "apps_wf_overlay_src_components_tabviews_objectstab",
       "label": "ObjectsTab()",
       "_callable": true,
@@ -2393,6 +2333,30 @@
       "norm_label": "tunetab()",
       "source_file": "apps/wf-overlay/src/components/TabViews.tsx",
       "source_location": "L825"
+    },
+    {
+      "id": "apps_wf_overlay_src_types_frametotogglefield",
+      "label": "frameToToggleField()",
+      "_callable": true,
+      "_origin": "ast",
+      "community": 30,
+      "community_name": "TabViews.tsx",
+      "file_type": "code",
+      "norm_label": "frametotogglefield()",
+      "source_file": "apps/wf-overlay/src/types.ts",
+      "source_location": "L432"
+    },
+    {
+      "id": "apps_wf_overlay_src_types_frametotunekey",
+      "label": "frameToTuneKey()",
+      "_callable": true,
+      "_origin": "ast",
+      "community": 30,
+      "community_name": "TabViews.tsx",
+      "file_type": "code",
+      "norm_label": "frametotunekey()",
+      "source_file": "apps/wf-overlay/src/types.ts",
+      "source_location": "L436"
     },
     {
       "id": "tools_dumper_test_hud_waypoint_probe_fakemem_init",
@@ -2515,16 +2479,16 @@
       "source_location": "L36"
     },
     {
-      "id": "apps_wf_overlay_src_components_tabviews_locomotiontab",
-      "label": "LocomotionTab()",
+      "id": "apps_wf_overlay_src_api_normalizestateresponse",
+      "label": "normalizeStateResponse()",
       "_callable": true,
       "_origin": "ast",
       "community": 6,
       "community_name": "types.ts",
       "file_type": "code",
-      "norm_label": "locomotiontab()",
-      "source_file": "apps/wf-overlay/src/components/TabViews.tsx",
-      "source_location": "L50"
+      "norm_label": "normalizestateresponse()",
+      "source_file": "apps/wf-overlay/src/api.ts",
+      "source_location": "L37"
     },
     {
       "id": "apps_wf_overlay_src_tests_app_test_makelivestate",
@@ -2539,28 +2503,76 @@
       "source_location": "L6"
     },
     {
-      "id": "apps_wf_overlay_src_types_frametotogglefield",
-      "label": "frameToToggleField()",
+      "id": "apps_wf_overlay_src_types_defaultframeabilitytoggles",
+      "label": "defaultFrameAbilityToggles()",
       "_callable": true,
       "_origin": "ast",
       "community": 6,
       "community_name": "types.ts",
       "file_type": "code",
-      "norm_label": "frametotogglefield()",
+      "norm_label": "defaultframeabilitytoggles()",
       "source_file": "apps/wf-overlay/src/types.ts",
-      "source_location": "L432"
+      "source_location": "L281"
     },
     {
-      "id": "apps_wf_overlay_src_types_frametotunekey",
-      "label": "frameToTuneKey()",
+      "id": "apps_wf_overlay_src_types_defaultlocomotionpolicy",
+      "label": "defaultLocomotionPolicy()",
       "_callable": true,
       "_origin": "ast",
       "community": 6,
       "community_name": "types.ts",
       "file_type": "code",
-      "norm_label": "frametotunekey()",
+      "norm_label": "defaultlocomotionpolicy()",
       "source_file": "apps/wf-overlay/src/types.ts",
-      "source_location": "L436"
+      "source_location": "L292"
+    },
+    {
+      "id": "apps_wf_overlay_src_types_defaultoverlaysnapshot",
+      "label": "defaultOverlaySnapshot()",
+      "_callable": true,
+      "_origin": "ast",
+      "community": 6,
+      "community_name": "types.ts",
+      "file_type": "code",
+      "norm_label": "defaultoverlaysnapshot()",
+      "source_file": "apps/wf-overlay/src/types.ts",
+      "source_location": "L383"
+    },
+    {
+      "id": "apps_wf_overlay_src_types_defaultroutesummary",
+      "label": "defaultRouteSummary()",
+      "_callable": true,
+      "_origin": "ast",
+      "community": 6,
+      "community_name": "types.ts",
+      "file_type": "code",
+      "norm_label": "defaultroutesummary()",
+      "source_file": "apps/wf-overlay/src/types.ts",
+      "source_location": "L302"
+    },
+    {
+      "id": "apps_wf_overlay_src_types_defaultwalkcounters",
+      "label": "defaultWalkCounters()",
+      "_callable": true,
+      "_origin": "ast",
+      "community": 6,
+      "community_name": "types.ts",
+      "file_type": "code",
+      "norm_label": "defaultwalkcounters()",
+      "source_file": "apps/wf-overlay/src/types.ts",
+      "source_location": "L319"
+    },
+    {
+      "id": "apps_wf_overlay_src_types_defaultworldcounts",
+      "label": "defaultWorldCounts()",
+      "_callable": true,
+      "_origin": "ast",
+      "community": 6,
+      "community_name": "types.ts",
+      "file_type": "code",
+      "norm_label": "defaultworldcounts()",
+      "source_file": "apps/wf-overlay/src/types.ts",
+      "source_location": "L336"
     },
     {
       "id": "apps_wf_overlay_src_types_issupportedframe",
@@ -2592,7 +2604,7 @@
       "_callable": true,
       "_origin": "ast",
       "community": 60,
-      "community_name": "api.ts",
+      "community_name": "App.tsx",
       "file_type": "code",
       "norm_label": "builddaemonbaseurl()",
       "source_file": "apps/wf-overlay/src/api.ts",
@@ -2604,7 +2616,7 @@
       "_callable": true,
       "_origin": "ast",
       "community": 60,
-      "community_name": "api.ts",
+      "community_name": "App.tsx",
       "file_type": "code",
       "norm_label": "fetchobjects()",
       "source_file": "apps/wf-overlay/src/api.ts",
@@ -2616,7 +2628,7 @@
       "_callable": true,
       "_origin": "ast",
       "community": 60,
-      "community_name": "api.ts",
+      "community_name": "App.tsx",
       "file_type": "code",
       "norm_label": "fetchrouteaudit()",
       "source_file": "apps/wf-overlay/src/api.ts",
@@ -2628,7 +2640,7 @@
       "_callable": true,
       "_origin": "ast",
       "community": 60,
-      "community_name": "api.ts",
+      "community_name": "App.tsx",
       "file_type": "code",
       "norm_label": "fetchstate()",
       "source_file": "apps/wf-overlay/src/api.ts",
@@ -2640,7 +2652,7 @@
       "_callable": true,
       "_origin": "ast",
       "community": 60,
-      "community_name": "api.ts",
+      "community_name": "App.tsx",
       "file_type": "code",
       "norm_label": "fetchtune()",
       "source_file": "apps/wf-overlay/src/api.ts",
@@ -2652,23 +2664,11 @@
       "_callable": true,
       "_origin": "ast",
       "community": 60,
-      "community_name": "api.ts",
+      "community_name": "App.tsx",
       "file_type": "code",
       "norm_label": "finitenumber()",
       "source_file": "apps/wf-overlay/src/api.ts",
       "source_location": "L26"
-    },
-    {
-      "id": "apps_wf_overlay_src_api_normalizestateresponse",
-      "label": "normalizeStateResponse()",
-      "_callable": true,
-      "_origin": "ast",
-      "community": 60,
-      "community_name": "api.ts",
-      "file_type": "code",
-      "norm_label": "normalizestateresponse()",
-      "source_file": "apps/wf-overlay/src/api.ts",
-      "source_location": "L37"
     },
     {
       "id": "apps_wf_overlay_src_api_normalizetuneresponse",
@@ -2676,7 +2676,7 @@
       "_callable": true,
       "_origin": "ast",
       "community": 60,
-      "community_name": "api.ts",
+      "community_name": "App.tsx",
       "file_type": "code",
       "norm_label": "normalizetuneresponse()",
       "source_file": "apps/wf-overlay/src/api.ts",
@@ -2688,7 +2688,7 @@
       "_callable": true,
       "_origin": "ast",
       "community": 60,
-      "community_name": "api.ts",
+      "community_name": "App.tsx",
       "file_type": "code",
       "norm_label": "parsehackmode()",
       "source_file": "apps/wf-overlay/src/api.ts",
@@ -2700,7 +2700,7 @@
       "_callable": true,
       "_origin": "ast",
       "community": 60,
-      "community_name": "api.ts",
+      "community_name": "App.tsx",
       "file_type": "code",
       "norm_label": "postcancel()",
       "source_file": "apps/wf-overlay/src/api.ts",
@@ -2712,7 +2712,7 @@
       "_callable": true,
       "_origin": "ast",
       "community": 60,
-      "community_name": "api.ts",
+      "community_name": "App.tsx",
       "file_type": "code",
       "norm_label": "postctrl()",
       "source_file": "apps/wf-overlay/src/api.ts",
@@ -2724,7 +2724,7 @@
       "_callable": true,
       "_origin": "ast",
       "community": 60,
-      "community_name": "api.ts",
+      "community_name": "App.tsx",
       "file_type": "code",
       "norm_label": "posttrace()",
       "source_file": "apps/wf-overlay/src/api.ts",
@@ -2736,7 +2736,7 @@
       "_callable": true,
       "_origin": "ast",
       "community": 60,
-      "community_name": "api.ts",
+      "community_name": "App.tsx",
       "file_type": "code",
       "norm_label": "posttune()",
       "source_file": "apps/wf-overlay/src/api.ts",
@@ -2748,7 +2748,7 @@
       "_callable": true,
       "_origin": "ast",
       "community": 60,
-      "community_name": "api.ts",
+      "community_name": "App.tsx",
       "file_type": "code",
       "norm_label": "posttunereset()",
       "source_file": "apps/wf-overlay/src/api.ts",
@@ -2760,59 +2760,83 @@
       "_callable": true,
       "_origin": "ast",
       "community": 60,
-      "community_name": "api.ts",
+      "community_name": "App.tsx",
       "file_type": "code",
       "norm_label": "app()",
       "source_file": "apps/wf-overlay/src/App.tsx",
       "source_location": "L72"
     },
     {
-      "id": "apps_wf_overlay_src_types_defaultframeabilitytoggles",
-      "label": "defaultFrameAbilityToggles()",
+      "id": "apps_wf_overlay_src_app_readstoredport",
+      "label": "readStoredPort()",
       "_callable": true,
       "_origin": "ast",
       "community": 60,
-      "community_name": "api.ts",
+      "community_name": "App.tsx",
       "file_type": "code",
-      "norm_label": "defaultframeabilitytoggles()",
-      "source_file": "apps/wf-overlay/src/types.ts",
-      "source_location": "L281"
+      "norm_label": "readstoredport()",
+      "source_file": "apps/wf-overlay/src/App.tsx",
+      "source_location": "L56"
     },
     {
-      "id": "apps_wf_overlay_src_types_defaultlocomotionpolicy",
-      "label": "defaultLocomotionPolicy()",
+      "id": "apps_wf_overlay_src_components_controlpanel_controlpanel",
+      "label": "ControlPanel()",
       "_callable": true,
       "_origin": "ast",
       "community": 60,
-      "community_name": "api.ts",
+      "community_name": "App.tsx",
       "file_type": "code",
-      "norm_label": "defaultlocomotionpolicy()",
-      "source_file": "apps/wf-overlay/src/types.ts",
-      "source_location": "L292"
+      "norm_label": "controlpanel()",
+      "source_file": "apps/wf-overlay/src/components/ControlPanel.tsx",
+      "source_location": "L104"
     },
     {
-      "id": "apps_wf_overlay_src_types_defaultoverlaysnapshot",
-      "label": "defaultOverlaySnapshot()",
+      "id": "apps_wf_overlay_src_tauribridge_getdaemonport",
+      "label": "getDaemonPort()",
       "_callable": true,
       "_origin": "ast",
       "community": 60,
-      "community_name": "api.ts",
+      "community_name": "App.tsx",
       "file_type": "code",
-      "norm_label": "defaultoverlaysnapshot()",
-      "source_file": "apps/wf-overlay/src/types.ts",
-      "source_location": "L383"
+      "norm_label": "getdaemonport()",
+      "source_file": "apps/wf-overlay/src/tauriBridge.ts",
+      "source_location": "L12"
     },
     {
-      "id": "apps_wf_overlay_src_types_defaultroutesummary",
-      "label": "defaultRouteSummary()",
+      "id": "apps_wf_overlay_src_tauribridge_istauriruntime",
+      "label": "isTauriRuntime()",
       "_callable": true,
       "_origin": "ast",
       "community": 60,
-      "community_name": "api.ts",
+      "community_name": "App.tsx",
       "file_type": "code",
-      "norm_label": "defaultroutesummary()",
-      "source_file": "apps/wf-overlay/src/types.ts",
-      "source_location": "L302"
+      "norm_label": "istauriruntime()",
+      "source_file": "apps/wf-overlay/src/tauriBridge.ts",
+      "source_location": "L8"
+    },
+    {
+      "id": "apps_wf_overlay_src_tauribridge_listenoverlaymodechanged",
+      "label": "listenOverlayModeChanged()",
+      "_callable": true,
+      "_origin": "ast",
+      "community": 60,
+      "community_name": "App.tsx",
+      "file_type": "code",
+      "norm_label": "listenoverlaymodechanged()",
+      "source_file": "apps/wf-overlay/src/tauriBridge.ts",
+      "source_location": "L31"
+    },
+    {
+      "id": "apps_wf_overlay_src_tauribridge_setoverlayexpanded",
+      "label": "setOverlayExpanded()",
+      "_callable": true,
+      "_origin": "ast",
+      "community": 60,
+      "community_name": "App.tsx",
+      "file_type": "code",
+      "norm_label": "setoverlayexpanded()",
+      "source_file": "apps/wf-overlay/src/tauriBridge.ts",
+      "source_location": "L24"
     },
     {
       "id": "apps_wf_overlay_src_types_defaulttunestate",
@@ -2820,35 +2844,11 @@
       "_callable": true,
       "_origin": "ast",
       "community": 60,
-      "community_name": "api.ts",
+      "community_name": "App.tsx",
       "file_type": "code",
       "norm_label": "defaulttunestate()",
       "source_file": "apps/wf-overlay/src/types.ts",
       "source_location": "L347"
-    },
-    {
-      "id": "apps_wf_overlay_src_types_defaultwalkcounters",
-      "label": "defaultWalkCounters()",
-      "_callable": true,
-      "_origin": "ast",
-      "community": 60,
-      "community_name": "api.ts",
-      "file_type": "code",
-      "norm_label": "defaultwalkcounters()",
-      "source_file": "apps/wf-overlay/src/types.ts",
-      "source_location": "L319"
-    },
-    {
-      "id": "apps_wf_overlay_src_types_defaultworldcounts",
-      "label": "defaultWorldCounts()",
-      "_callable": true,
-      "_origin": "ast",
-      "community": 60,
-      "community_name": "api.ts",
-      "file_type": "code",
-      "norm_label": "defaultworldcounts()",
-      "source_file": "apps/wf-overlay/src/types.ts",
-      "source_location": "L336"
     },
     {
       "id": "tools_dumper_hud_waypoint_probe_classify_waypoint_kind",
@@ -3886,7 +3886,7 @@
       "file_type": "code",
       "norm_label": "norm_xz_or()",
       "source_file": "crates/wf_autopilot/src/nav_v2/ahead.rs",
-      "source_location": "L700"
+      "source_location": "L702"
     },
     {
       "id": "crates_wf_autopilot_src_nav_v2_executor_skillcontext",
@@ -7448,28 +7448,6 @@
       "source_location": "L11"
     },
     {
-      "id": "apps_warframe_tas_src_runtime_input_lease_inputleasemanager",
-      "label": "InputLeaseManager",
-      "_origin": "ast",
-      "community": 107,
-      "community_name": "input_lease.rs",
-      "file_type": "code",
-      "norm_label": "inputleasemanager",
-      "source_file": "apps/warframe-tas/src/runtime/input_lease.rs",
-      "source_location": "L207"
-    },
-    {
-      "id": "apps_warframe_tas_src_runtime_input_lease_key_to_scancode",
-      "label": "key_to_scancode()",
-      "_origin": "ast",
-      "community": 107,
-      "community_name": "input_lease.rs",
-      "file_type": "code",
-      "norm_label": "key_to_scancode()",
-      "source_file": "apps/warframe-tas/src/runtime/input_lease.rs",
-      "source_location": "L166"
-    },
-    {
       "id": "apps_warframe_tas_src_runtime_input_lease_keyin",
       "label": "KeyIn",
       "_origin": "ast",
@@ -7569,17 +7547,6 @@
       "source_location": "L53"
     },
     {
-      "id": "apps_warframe_tas_src_runtime_input_lease_rs_option",
-      "label": "Option",
-      "_origin": "ast",
-      "community": 107,
-      "community_name": "input_lease.rs",
-      "file_type": "code",
-      "norm_label": "option",
-      "source_file": "",
-      "source_location": ""
-    },
-    {
       "id": "apps_warframe_tas_src_runtime_input_lease_rs_send",
       "label": "Send",
       "_origin": "ast",
@@ -7587,17 +7554,6 @@
       "community_name": "input_lease.rs",
       "file_type": "code",
       "norm_label": "send",
-      "source_file": "",
-      "source_location": ""
-    },
-    {
-      "id": "apps_warframe_tas_src_runtime_input_lease_rs_vec",
-      "label": "Vec",
-      "_origin": "ast",
-      "community": 107,
-      "community_name": "input_lease.rs",
-      "file_type": "code",
-      "norm_label": "vec",
       "source_file": "",
       "source_location": ""
     },
@@ -17866,6 +17822,50 @@
       "source_location": ""
     },
     {
+      "id": "apps_warframe_tas_src_runtime_input_lease_inputleasemanager",
+      "label": "InputLeaseManager",
+      "_origin": "ast",
+      "community": 150,
+      "community_name": "dispatch_cinematic_skip_key",
+      "file_type": "code",
+      "norm_label": "inputleasemanager",
+      "source_file": "apps/warframe-tas/src/runtime/input_lease.rs",
+      "source_location": "L207"
+    },
+    {
+      "id": "apps_warframe_tas_src_runtime_input_lease_key_to_scancode",
+      "label": "key_to_scancode()",
+      "_origin": "ast",
+      "community": 150,
+      "community_name": "dispatch_cinematic_skip_key",
+      "file_type": "code",
+      "norm_label": "key_to_scancode()",
+      "source_file": "apps/warframe-tas/src/runtime/input_lease.rs",
+      "source_location": "L166"
+    },
+    {
+      "id": "apps_warframe_tas_src_runtime_input_lease_rs_option",
+      "label": "Option",
+      "_origin": "ast",
+      "community": 150,
+      "community_name": "dispatch_cinematic_skip_key",
+      "file_type": "code",
+      "norm_label": "option",
+      "source_file": "",
+      "source_location": ""
+    },
+    {
+      "id": "apps_warframe_tas_src_runtime_input_lease_rs_vec",
+      "label": "Vec",
+      "_origin": "ast",
+      "community": 150,
+      "community_name": "dispatch_cinematic_skip_key",
+      "file_type": "code",
+      "norm_label": "vec",
+      "source_file": "",
+      "source_location": ""
+    },
+    {
       "id": "crates_wf_spatial_cpp_wf_recast_shim_wfsolidconvex_aabb_hi",
       "label": "aabb_hi",
       "_origin": "ast",
@@ -18029,61 +18029,6 @@
       "norm_label": "shortcut_flight_3d()",
       "source_file": "crates/wf_spatial/src/navmesh/router.rs",
       "source_location": "L357"
-    },
-    {
-      "id": "crates_wf_autopilot_tests_navigation_corridor_tests",
-      "label": "navigation_corridor_tests.rs",
-      "_origin": "ast",
-      "community": 153,
-      "community_name": "navigation_corridor_tests.rs",
-      "file_type": "code",
-      "norm_label": "navigation_corridor_tests.rs",
-      "source_file": "crates/wf_autopilot/tests/navigation_corridor_tests.rs",
-      "source_location": "L1"
-    },
-    {
-      "id": "crates_wf_autopilot_tests_navigation_corridor_tests_build_l_corridor_geometry",
-      "label": "build_l_corridor_geometry()",
-      "_origin": "ast",
-      "community": 153,
-      "community_name": "navigation_corridor_tests.rs",
-      "file_type": "code",
-      "norm_label": "build_l_corridor_geometry()",
-      "source_file": "crates/wf_autopilot/tests/navigation_corridor_tests.rs",
-      "source_location": "L12"
-    },
-    {
-      "id": "crates_wf_autopilot_tests_navigation_corridor_tests_generate_for_medium_uses_los_lookahead_at_90_deg_turn",
-      "label": "generate_for_medium_uses_los_lookahead_at_90_deg_turn()",
-      "_origin": "ast",
-      "community": 153,
-      "community_name": "navigation_corridor_tests.rs",
-      "file_type": "code",
-      "norm_label": "generate_for_medium_uses_los_lookahead_at_90_deg_turn()",
-      "source_file": "crates/wf_autopilot/tests/navigation_corridor_tests.rs",
-      "source_location": "L168"
-    },
-    {
-      "id": "crates_wf_autopilot_tests_navigation_corridor_tests_l_turn_90_deg_does_not_cut_through_corner_wall",
-      "label": "l_turn_90_deg_does_not_cut_through_corner_wall()",
-      "_origin": "ast",
-      "community": 153,
-      "community_name": "navigation_corridor_tests.rs",
-      "file_type": "code",
-      "norm_label": "l_turn_90_deg_does_not_cut_through_corner_wall()",
-      "source_file": "crates/wf_autopilot/tests/navigation_corridor_tests.rs",
-      "source_location": "L26"
-    },
-    {
-      "id": "crates_wf_autopilot_tests_navigation_corridor_tests_straight_hallway_uses_full_6m_lookahead_and_preserves_vertical_climb_guard",
-      "label": "straight_hallway_uses_full_6m_lookahead_and_preserves_vertical_climb_guard()",
-      "_origin": "ast",
-      "community": 153,
-      "community_name": "navigation_corridor_tests.rs",
-      "file_type": "code",
-      "norm_label": "straight_hallway_uses_full_6m_lookahead_and_preserves_vertical_climb_guard()",
-      "source_file": "crates/wf_autopilot/tests/navigation_corridor_tests.rs",
-      "source_location": "L104"
     },
     {
       "id": "crates_wf_autopilot_src_director_mod",
@@ -18359,94 +18304,6 @@
       "norm_label": "wukong_cloud_walker_auto_recasts_and_ignores_trash_mobs()",
       "source_file": "crates/wf_autopilot/tests/tas_abilities_tests.rs",
       "source_location": "L179"
-    },
-    {
-      "id": "apps_wf_overlay_src_api_default_daemon_port",
-      "label": "DEFAULT_DAEMON_PORT",
-      "_origin": "ast",
-      "community": 156,
-      "community_name": "App.tsx",
-      "file_type": "code",
-      "norm_label": "default_daemon_port",
-      "source_file": "apps/wf-overlay/src/api.ts",
-      "source_location": "L19"
-    },
-    {
-      "id": "apps_wf_overlay_src_api_poll_interval_ms",
-      "label": "POLL_INTERVAL_MS",
-      "_origin": "ast",
-      "community": 156,
-      "community_name": "App.tsx",
-      "file_type": "code",
-      "norm_label": "poll_interval_ms",
-      "source_file": "apps/wf-overlay/src/api.ts",
-      "source_location": "L20"
-    },
-    {
-      "id": "apps_wf_overlay_src_app",
-      "label": "App.tsx",
-      "_origin": "ast",
-      "community": 156,
-      "community_name": "App.tsx",
-      "file_type": "code",
-      "norm_label": "app.tsx",
-      "source_file": "apps/wf-overlay/src/App.tsx",
-      "source_location": "L1"
-    },
-    {
-      "id": "apps_wf_overlay_src_components_hudbadge",
-      "label": "HudBadge.tsx",
-      "_origin": "ast",
-      "community": 156,
-      "community_name": "App.tsx",
-      "file_type": "code",
-      "norm_label": "hudbadge.tsx",
-      "source_file": "apps/wf-overlay/src/components/HudBadge.tsx",
-      "source_location": "L1"
-    },
-    {
-      "id": "apps_wf_overlay_src_index",
-      "label": "index.tsx",
-      "_origin": "ast",
-      "community": 156,
-      "community_name": "App.tsx",
-      "file_type": "code",
-      "norm_label": "index.tsx",
-      "source_file": "apps/wf-overlay/src/index.tsx",
-      "source_location": "L1"
-    },
-    {
-      "id": "apps_wf_overlay_src_index_root",
-      "label": "root",
-      "_origin": "ast",
-      "community": 156,
-      "community_name": "App.tsx",
-      "file_type": "code",
-      "norm_label": "root",
-      "source_file": "apps/wf-overlay/src/index.tsx",
-      "source_location": "L5"
-    },
-    {
-      "id": "apps_wf_overlay_src_tauribridge",
-      "label": "tauriBridge.ts",
-      "_origin": "ast",
-      "community": 156,
-      "community_name": "App.tsx",
-      "file_type": "code",
-      "norm_label": "tauribridge.ts",
-      "source_file": "apps/wf-overlay/src/tauriBridge.ts",
-      "source_location": "L1"
-    },
-    {
-      "id": "apps_wf_overlay_src_tauribridge_mode_changed_event",
-      "label": "MODE_CHANGED_EVENT",
-      "_origin": "ast",
-      "community": 156,
-      "community_name": "App.tsx",
-      "file_type": "code",
-      "norm_label": "mode_changed_event",
-      "source_file": "apps/wf-overlay/src/tauriBridge.ts",
-      "source_location": "L6"
     },
     {
       "id": "crates_wf_autopilot_tests_nav_v2_adapters_tests",
@@ -22974,6 +22831,17 @@
       "source_location": ""
     },
     {
+      "id": "apps_wf_overlay_src_components_hudbadge",
+      "label": "HudBadge.tsx",
+      "_origin": "ast",
+      "community": 21,
+      "community_name": "OverlaySnapshot",
+      "file_type": "code",
+      "norm_label": "hudbadge.tsx",
+      "source_file": "apps/wf-overlay/src/components/HudBadge.tsx",
+      "source_location": "L1"
+    },
+    {
       "id": "crates_wf_autopilot_src_minigames_ciphersolverworker",
       "label": "CipherSolverWorker",
       "_origin": "ast",
@@ -23304,28 +23172,6 @@
       "source_location": ""
     },
     {
-      "id": "crates_wf_autopilot_src_nav_v2_mod",
-      "label": "nav_v2/mod.rs",
-      "_origin": "ast",
-      "community": 23,
-      "community_name": "NavV2Pipeline",
-      "file_type": "code",
-      "norm_label": "nav_v2/mod.rs",
-      "source_file": "crates/wf_autopilot/src/nav_v2/mod.rs",
-      "source_location": "L1"
-    },
-    {
-      "id": "crates_wf_autopilot_src_nav_v2_pipeline",
-      "label": "pipeline.rs",
-      "_origin": "ast",
-      "community": 23,
-      "community_name": "NavV2Pipeline",
-      "file_type": "code",
-      "norm_label": "pipeline.rs",
-      "source_file": "crates/wf_autopilot/src/nav_v2/pipeline.rs",
-      "source_location": "L1"
-    },
-    {
       "id": "crates_wf_autopilot_src_nav_v2_pipeline_compositenavv2extension",
       "label": "CompositeNavV2Extension",
       "_origin": "ast",
@@ -23422,7 +23268,7 @@
       "file_type": "code",
       "norm_label": "min_dist_xz_to_polyline()",
       "source_file": "crates/wf_autopilot/src/nav_v2/pipeline.rs",
-      "source_location": "L846"
+      "source_location": "L859"
     },
     {
       "id": "crates_wf_autopilot_src_nav_v2_pipeline_navv2pipeline",
@@ -23444,7 +23290,7 @@
       "file_type": "code",
       "norm_label": ".advance_expected_vy()",
       "source_file": "crates/wf_autopilot/src/nav_v2/pipeline.rs",
-      "source_location": "L654"
+      "source_location": "L667"
     },
     {
       "id": "crates_wf_autopilot_src_nav_v2_pipeline_navv2pipeline_clear_door_hazards",
@@ -23532,7 +23378,7 @@
       "file_type": "code",
       "norm_label": ".record_commanded_action()",
       "source_file": "crates/wf_autopilot/src/nav_v2/pipeline.rs",
-      "source_location": "L672"
+      "source_location": "L685"
     },
     {
       "id": "crates_wf_autopilot_src_nav_v2_pipeline_navv2pipeline_reset",
@@ -23576,7 +23422,7 @@
       "file_type": "code",
       "norm_label": ".sample_camera_telemetry()",
       "source_file": "crates/wf_autopilot/src/nav_v2/pipeline.rs",
-      "source_location": "L798"
+      "source_location": "L811"
     },
     {
       "id": "crates_wf_autopilot_src_nav_v2_pipeline_navv2pipeline_sync_hazards_to_navmesh",
@@ -23587,7 +23433,7 @@
       "file_type": "code",
       "norm_label": ".sync_hazards_to_navmesh()",
       "source_file": "crates/wf_autopilot/src/nav_v2/pipeline.rs",
-      "source_location": "L698"
+      "source_location": "L711"
     },
     {
       "id": "crates_wf_autopilot_src_nav_v2_pipeline_navv2pipeline_tick",
@@ -23609,7 +23455,7 @@
       "file_type": "code",
       "norm_label": ".update_landscape_corridor()",
       "source_file": "crates/wf_autopilot/src/nav_v2/pipeline.rs",
-      "source_location": "L745"
+      "source_location": "L758"
     },
     {
       "id": "crates_wf_autopilot_src_nav_v2_pipeline_rs_default",
@@ -23664,7 +23510,7 @@
       "file_type": "code",
       "norm_label": "sanitize_trigger()",
       "source_file": "crates/wf_autopilot/src/nav_v2/pipeline.rs",
-      "source_location": "L838"
+      "source_location": "L851"
     },
     {
       "id": "crates_wf_spatial_src_reachability",
@@ -30694,11 +30540,44 @@
       "source_location": ""
     },
     {
+      "id": "apps_warframe_tas_src_runtime_eelog",
+      "label": "eelog.rs",
+      "_origin": "ast",
+      "community": 41,
+      "community_name": "eelog.rs",
+      "file_type": "code",
+      "norm_label": "eelog.rs",
+      "source_file": "apps/warframe-tas/src/runtime/eelog.rs",
+      "source_location": "L1"
+    },
+    {
+      "id": "apps_warframe_tas_src_runtime_eelog_arm",
+      "label": "arm()",
+      "_origin": "ast",
+      "community": 41,
+      "community_name": "eelog.rs",
+      "file_type": "code",
+      "norm_label": "arm()",
+      "source_file": "apps/warframe-tas/src/runtime/eelog.rs",
+      "source_location": "L82"
+    },
+    {
+      "id": "apps_warframe_tas_src_runtime_eelog_eelog_reopen_detects_file_replacement_even_when_new_file_is_larger",
+      "label": "eelog_reopen_detects_file_replacement_even_when_new_file_is_larger()",
+      "_origin": "ast",
+      "community": 41,
+      "community_name": "eelog.rs",
+      "file_type": "code",
+      "norm_label": "eelog_reopen_detects_file_replacement_even_when_new_file_is_larger()",
+      "source_file": "apps/warframe-tas/src/runtime/eelog.rs",
+      "source_location": "L1133"
+    },
+    {
       "id": "apps_warframe_tas_src_runtime_eelog_eelogevent",
       "label": "EeLogEvent",
       "_origin": "ast",
       "community": 41,
-      "community_name": "EeLogParser",
+      "community_name": "eelog.rs",
       "file_type": "code",
       "norm_label": "eelogevent",
       "source_file": "apps/warframe-tas/src/runtime/eelog.rs",
@@ -30709,7 +30588,7 @@
       "label": "EeLogParser",
       "_origin": "ast",
       "community": 41,
-      "community_name": "EeLogParser",
+      "community_name": "eelog.rs",
       "file_type": "code",
       "norm_label": "eelogparser",
       "source_file": "apps/warframe-tas/src/runtime/eelog.rs",
@@ -30720,7 +30599,7 @@
       "label": ".arm_pause_dismiss_if_needed()",
       "_origin": "ast",
       "community": 41,
-      "community_name": "EeLogParser",
+      "community_name": "eelog.rs",
       "file_type": "code",
       "norm_label": ".arm_pause_dismiss_if_needed()",
       "source_file": "apps/warframe-tas/src/runtime/eelog.rs",
@@ -30731,7 +30610,7 @@
       "label": ".clear_skip_key()",
       "_origin": "ast",
       "community": 41,
-      "community_name": "EeLogParser",
+      "community_name": "eelog.rs",
       "file_type": "code",
       "norm_label": ".clear_skip_key()",
       "source_file": "apps/warframe-tas/src/runtime/eelog.rs",
@@ -30742,7 +30621,7 @@
       "label": ".gameplay_s()",
       "_origin": "ast",
       "community": 41,
-      "community_name": "EeLogParser",
+      "community_name": "eelog.rs",
       "file_type": "code",
       "norm_label": ".gameplay_s()",
       "source_file": "apps/warframe-tas/src/runtime/eelog.rs",
@@ -30753,7 +30632,7 @@
       "label": ".mark_skip_sent()",
       "_origin": "ast",
       "community": 41,
-      "community_name": "EeLogParser",
+      "community_name": "eelog.rs",
       "file_type": "code",
       "norm_label": ".mark_skip_sent()",
       "source_file": "apps/warframe-tas/src/runtime/eelog.rs",
@@ -30764,7 +30643,7 @@
       "label": ".observe()",
       "_origin": "ast",
       "community": 41,
-      "community_name": "EeLogParser",
+      "community_name": "eelog.rs",
       "file_type": "code",
       "norm_label": ".observe()",
       "source_file": "apps/warframe-tas/src/runtime/eelog.rs",
@@ -30775,7 +30654,7 @@
       "label": ".state()",
       "_origin": "ast",
       "community": 41,
-      "community_name": "EeLogParser",
+      "community_name": "eelog.rs",
       "file_type": "code",
       "norm_label": ".state()",
       "source_file": "apps/warframe-tas/src/runtime/eelog.rs",
@@ -30786,7 +30665,7 @@
       "label": ".finish_since()",
       "_origin": "ast",
       "community": 41,
-      "community_name": "EeLogParser",
+      "community_name": "eelog.rs",
       "file_type": "code",
       "norm_label": ".finish_since()",
       "source_file": "apps/warframe-tas/src/runtime/eelog.rs",
@@ -30797,7 +30676,7 @@
       "label": "EeLogState",
       "_origin": "ast",
       "community": 41,
-      "community_name": "EeLogParser",
+      "community_name": "eelog.rs",
       "file_type": "code",
       "norm_label": "eelogstate",
       "source_file": "apps/warframe-tas/src/runtime/eelog.rs",
@@ -30808,7 +30687,7 @@
       "label": ".ui_modal()",
       "_origin": "ast",
       "community": 41,
-      "community_name": "EeLogParser",
+      "community_name": "eelog.rs",
       "file_type": "code",
       "norm_label": ".ui_modal()",
       "source_file": "apps/warframe-tas/src/runtime/eelog.rs",
@@ -30819,7 +30698,7 @@
       "label": "finish_since()",
       "_origin": "ast",
       "community": 41,
-      "community_name": "EeLogParser",
+      "community_name": "eelog.rs",
       "file_type": "code",
       "norm_label": "finish_since()",
       "source_file": "apps/warframe-tas/src/runtime/eelog.rs",
@@ -30830,18 +30709,29 @@
       "label": "intro_cinematic_retries_skip_with_space_until_stop_or_control_ready()",
       "_origin": "ast",
       "community": 41,
-      "community_name": "EeLogParser",
+      "community_name": "eelog.rs",
       "file_type": "code",
       "norm_label": "intro_cinematic_retries_skip_with_space_until_stop_or_control_ready()",
       "source_file": "apps/warframe-tas/src/runtime/eelog.rs",
       "source_location": "L858"
     },
     {
+      "id": "apps_warframe_tas_src_runtime_eelog_latest_state",
+      "label": "latest_state()",
+      "_origin": "ast",
+      "community": 41,
+      "community_name": "eelog.rs",
+      "file_type": "code",
+      "norm_label": "latest_state()",
+      "source_file": "apps/warframe-tas/src/runtime/eelog.rs",
+      "source_location": "L78"
+    },
+    {
       "id": "apps_warframe_tas_src_runtime_eelog_missionoutcome",
       "label": "MissionOutcome",
       "_origin": "ast",
       "community": 41,
-      "community_name": "EeLogParser",
+      "community_name": "eelog.rs",
       "file_type": "code",
       "norm_label": "missionoutcome",
       "source_file": "apps/warframe-tas/src/runtime/eelog.rs",
@@ -30852,7 +30742,7 @@
       "label": "parse_u32_after_ci()",
       "_origin": "ast",
       "community": 41,
-      "community_name": "EeLogParser",
+      "community_name": "eelog.rs",
       "file_type": "code",
       "norm_label": "parse_u32_after_ci()",
       "source_file": "apps/warframe-tas/src/runtime/eelog.rs",
@@ -30863,7 +30753,7 @@
       "label": "parser_emits_control_ready_endless_rotations_and_bounty_stages()",
       "_origin": "ast",
       "community": 41,
-      "community_name": "EeLogParser",
+      "community_name": "eelog.rs",
       "file_type": "code",
       "norm_label": "parser_emits_control_ready_endless_rotations_and_bounty_stages()",
       "source_file": "apps/warframe-tas/src/runtime/eelog.rs",
@@ -30874,20 +30764,53 @@
       "label": "pause_menu_opened_between_launch_and_walk_still_self_heals_when_walk_starts()",
       "_origin": "ast",
       "community": 41,
-      "community_name": "EeLogParser",
+      "community_name": "eelog.rs",
       "file_type": "code",
       "norm_label": "pause_menu_opened_between_launch_and_walk_still_self_heals_when_walk_starts()",
       "source_file": "apps/warframe-tas/src/runtime/eelog.rs",
       "source_location": "L924"
     },
     {
+      "id": "apps_warframe_tas_src_runtime_eelog_ready",
+      "label": "ready()",
+      "_origin": "ast",
+      "community": 41,
+      "community_name": "eelog.rs",
+      "file_type": "code",
+      "norm_label": "ready()",
+      "source_file": "apps/warframe-tas/src/runtime/eelog.rs",
+      "source_location": "L86"
+    },
+    {
+      "id": "apps_warframe_tas_src_runtime_eelog_rs_file",
+      "label": "File",
+      "_origin": "ast",
+      "community": 41,
+      "community_name": "eelog.rs",
+      "file_type": "code",
+      "norm_label": "file",
+      "source_file": "",
+      "source_location": ""
+    },
+    {
       "id": "apps_warframe_tas_src_runtime_eelog_rs_option",
       "label": "Option",
       "_origin": "ast",
       "community": 41,
-      "community_name": "EeLogParser",
+      "community_name": "eelog.rs",
       "file_type": "code",
       "norm_label": "option",
+      "source_file": "",
+      "source_location": ""
+    },
+    {
+      "id": "apps_warframe_tas_src_runtime_eelog_rs_path",
+      "label": "Path",
+      "_origin": "ast",
+      "community": 41,
+      "community_name": "eelog.rs",
+      "file_type": "code",
+      "norm_label": "path",
       "source_file": "",
       "source_location": ""
     },
@@ -30896,7 +30819,7 @@
       "label": "String",
       "_origin": "ast",
       "community": 41,
-      "community_name": "EeLogParser",
+      "community_name": "eelog.rs",
       "file_type": "code",
       "norm_label": "string",
       "source_file": "",
@@ -30907,29 +30830,62 @@
       "label": "Scene",
       "_origin": "ast",
       "community": 41,
-      "community_name": "EeLogParser",
+      "community_name": "eelog.rs",
       "file_type": "code",
       "norm_label": "scene",
       "source_file": "apps/warframe-tas/src/runtime/eelog.rs",
       "source_location": "L99"
     },
     {
+      "id": "apps_warframe_tas_src_runtime_eelog_session",
+      "label": "session()",
+      "_origin": "ast",
+      "community": 41,
+      "community_name": "eelog.rs",
+      "file_type": "code",
+      "norm_label": "session()",
+      "source_file": "apps/warframe-tas/src/runtime/eelog.rs",
+      "source_location": "L73"
+    },
+    {
+      "id": "apps_warframe_tas_src_runtime_eelog_should_reopen_eelog",
+      "label": "should_reopen_eelog()",
+      "_origin": "ast",
+      "community": 41,
+      "community_name": "eelog.rs",
+      "file_type": "code",
+      "norm_label": "should_reopen_eelog()",
+      "source_file": "apps/warframe-tas/src/runtime/eelog.rs",
+      "source_location": "L609"
+    },
+    {
       "id": "apps_warframe_tas_src_runtime_eelog_skip_confirmed_prevents_trailing_esc_and_self_heals_pause_menu",
       "label": "skip_confirmed_prevents_trailing_esc_and_self_heals_pause_menu()",
       "_origin": "ast",
       "community": 41,
-      "community_name": "EeLogParser",
+      "community_name": "eelog.rs",
       "file_type": "code",
       "norm_label": "skip_confirmed_prevents_trailing_esc_and_self_heals_pause_menu()",
       "source_file": "apps/warframe-tas/src/runtime/eelog.rs",
       "source_location": "L834"
     },
     {
+      "id": "apps_warframe_tas_src_runtime_eelog_state_slot",
+      "label": "state_slot()",
+      "_origin": "ast",
+      "community": 41,
+      "community_name": "eelog.rs",
+      "file_type": "code",
+      "norm_label": "state_slot()",
+      "source_file": "apps/warframe-tas/src/runtime/eelog.rs",
+      "source_location": "L68"
+    },
+    {
       "id": "apps_warframe_tas_src_runtime_eelog_time_from_player_control_to_extraction_survives_two_intro_clips",
       "label": "time_from_player_control_to_extraction_survives_two_intro_clips()",
       "_origin": "ast",
       "community": 41,
-      "community_name": "EeLogParser",
+      "community_name": "eelog.rs",
       "file_type": "code",
       "norm_label": "time_from_player_control_to_extraction_survives_two_intro_clips()",
       "source_file": "apps/warframe-tas/src/runtime/eelog.rs",
@@ -35094,11 +35050,77 @@
       "source_location": "L8"
     },
     {
+      "id": "crates_wf_autopilot_src_goal_router_plan_navmesh_with_boxes",
+      "label": "plan_navmesh_with_boxes()",
+      "_origin": "ast",
+      "community": 5,
+      "community_name": "Geometry",
+      "file_type": "code",
+      "norm_label": "plan_navmesh_with_boxes()",
+      "source_file": "crates/wf_autopilot/src/goal_router.rs",
+      "source_location": "L457"
+    },
+    {
+      "id": "crates_wf_autopilot_tests_navigation_corridor_tests",
+      "label": "navigation_corridor_tests.rs",
+      "_origin": "ast",
+      "community": 5,
+      "community_name": "Geometry",
+      "file_type": "code",
+      "norm_label": "navigation_corridor_tests.rs",
+      "source_file": "crates/wf_autopilot/tests/navigation_corridor_tests.rs",
+      "source_location": "L1"
+    },
+    {
+      "id": "crates_wf_autopilot_tests_navigation_corridor_tests_build_l_corridor_geometry",
+      "label": "build_l_corridor_geometry()",
+      "_origin": "ast",
+      "community": 5,
+      "community_name": "Geometry",
+      "file_type": "code",
+      "norm_label": "build_l_corridor_geometry()",
+      "source_file": "crates/wf_autopilot/tests/navigation_corridor_tests.rs",
+      "source_location": "L12"
+    },
+    {
+      "id": "crates_wf_autopilot_tests_navigation_corridor_tests_generate_for_medium_uses_los_lookahead_at_90_deg_turn",
+      "label": "generate_for_medium_uses_los_lookahead_at_90_deg_turn()",
+      "_origin": "ast",
+      "community": 5,
+      "community_name": "Geometry",
+      "file_type": "code",
+      "norm_label": "generate_for_medium_uses_los_lookahead_at_90_deg_turn()",
+      "source_file": "crates/wf_autopilot/tests/navigation_corridor_tests.rs",
+      "source_location": "L168"
+    },
+    {
+      "id": "crates_wf_autopilot_tests_navigation_corridor_tests_l_turn_90_deg_does_not_cut_through_corner_wall",
+      "label": "l_turn_90_deg_does_not_cut_through_corner_wall()",
+      "_origin": "ast",
+      "community": 5,
+      "community_name": "Geometry",
+      "file_type": "code",
+      "norm_label": "l_turn_90_deg_does_not_cut_through_corner_wall()",
+      "source_file": "crates/wf_autopilot/tests/navigation_corridor_tests.rs",
+      "source_location": "L26"
+    },
+    {
+      "id": "crates_wf_autopilot_tests_navigation_corridor_tests_straight_hallway_uses_full_6m_lookahead_and_preserves_vertical_climb_guard",
+      "label": "straight_hallway_uses_full_6m_lookahead_and_preserves_vertical_climb_guard()",
+      "_origin": "ast",
+      "community": 5,
+      "community_name": "Geometry",
+      "file_type": "code",
+      "norm_label": "straight_hallway_uses_full_6m_lookahead_and_preserves_vertical_climb_guard()",
+      "source_file": "crates/wf_autopilot/tests/navigation_corridor_tests.rs",
+      "source_location": "L104"
+    },
+    {
       "id": "crates_wf_spatial_src_local_3d",
       "label": "local_3d.rs",
       "_origin": "ast",
       "community": 5,
-      "community_name": "DynamicObstacle",
+      "community_name": "Geometry",
       "file_type": "code",
       "norm_label": "local_3d.rs",
       "source_file": "crates/wf_spatial/src/local_3d.rs",
@@ -35109,7 +35131,7 @@
       "label": "combo_risk_margin_s()",
       "_origin": "ast",
       "community": 5,
-      "community_name": "DynamicObstacle",
+      "community_name": "Geometry",
       "file_type": "code",
       "norm_label": "combo_risk_margin_s()",
       "source_file": "crates/wf_spatial/src/local_3d.rs",
@@ -35120,7 +35142,7 @@
       "label": "corner_clearance_with_dynamics()",
       "_origin": "ast",
       "community": 5,
-      "community_name": "DynamicObstacle",
+      "community_name": "Geometry",
       "file_type": "code",
       "norm_label": "corner_clearance_with_dynamics()",
       "source_file": "crates/wf_spatial/src/local_3d.rs",
@@ -35131,7 +35153,7 @@
       "label": "corridor_hits_blocking_dynamic()",
       "_origin": "ast",
       "community": 5,
-      "community_name": "DynamicObstacle",
+      "community_name": "Geometry",
       "file_type": "code",
       "norm_label": "corridor_hits_blocking_dynamic()",
       "source_file": "crates/wf_spatial/src/local_3d.rs",
@@ -35142,7 +35164,7 @@
       "label": "greedy_string_pull()",
       "_origin": "ast",
       "community": 5,
-      "community_name": "DynamicObstacle",
+      "community_name": "Geometry",
       "file_type": "code",
       "norm_label": "greedy_string_pull()",
       "source_file": "crates/wf_spatial/src/local_3d.rs",
@@ -35153,7 +35175,7 @@
       "label": "greedy_string_pull_narrow_lanes()",
       "_origin": "ast",
       "community": 5,
-      "community_name": "DynamicObstacle",
+      "community_name": "Geometry",
       "file_type": "code",
       "norm_label": "greedy_string_pull_narrow_lanes()",
       "source_file": "crates/wf_spatial/src/local_3d.rs",
@@ -35164,7 +35186,7 @@
       "label": "has_floor_along_walk()",
       "_origin": "ast",
       "community": 5,
-      "community_name": "DynamicObstacle",
+      "community_name": "Geometry",
       "file_type": "code",
       "norm_label": "has_floor_along_walk()",
       "source_file": "crates/wf_spatial/src/local_3d.rs",
@@ -35175,7 +35197,7 @@
       "label": "heuristic_s()",
       "_origin": "ast",
       "community": 5,
-      "community_name": "DynamicObstacle",
+      "community_name": "Geometry",
       "file_type": "code",
       "norm_label": "heuristic_s()",
       "source_file": "crates/wf_spatial/src/local_3d.rs",
@@ -35186,7 +35208,7 @@
       "label": "lateral_wall_clearance()",
       "_origin": "ast",
       "community": 5,
-      "community_name": "DynamicObstacle",
+      "community_name": "Geometry",
       "file_type": "code",
       "norm_label": "lateral_wall_clearance()",
       "source_file": "crates/wf_spatial/src/local_3d.rs",
@@ -35197,7 +35219,7 @@
       "label": "Local3DConfig",
       "_origin": "ast",
       "community": 5,
-      "community_name": "DynamicObstacle",
+      "community_name": "Geometry",
       "file_type": "code",
       "norm_label": "local3dconfig",
       "source_file": "crates/wf_spatial/src/local_3d.rs",
@@ -35208,7 +35230,7 @@
       "label": "NodeInfo",
       "_origin": "ast",
       "community": 5,
-      "community_name": "DynamicObstacle",
+      "community_name": "Geometry",
       "file_type": "code",
       "norm_label": "nodeinfo",
       "source_file": "crates/wf_spatial/src/local_3d.rs",
@@ -35219,7 +35241,7 @@
       "label": "nudge_start_off_wall()",
       "_origin": "ast",
       "community": 5,
-      "community_name": "DynamicObstacle",
+      "community_name": "Geometry",
       "file_type": "code",
       "norm_label": "nudge_start_off_wall()",
       "source_file": "crates/wf_spatial/src/local_3d.rs",
@@ -35230,7 +35252,7 @@
       "label": "plan_local_3d_with_reachability()",
       "_origin": "ast",
       "community": 5,
-      "community_name": "DynamicObstacle",
+      "community_name": "Geometry",
       "file_type": "code",
       "norm_label": "plan_local_3d_with_reachability()",
       "source_file": "crates/wf_spatial/src/local_3d.rs",
@@ -35241,7 +35263,7 @@
       "label": "point_in_aabb()",
       "_origin": "ast",
       "community": 5,
-      "community_name": "DynamicObstacle",
+      "community_name": "Geometry",
       "file_type": "code",
       "norm_label": "point_in_aabb()",
       "source_file": "crates/wf_spatial/src/local_3d.rs",
@@ -35252,7 +35274,7 @@
       "label": "reconstruct()",
       "_origin": "ast",
       "community": 5,
-      "community_name": "DynamicObstacle",
+      "community_name": "Geometry",
       "file_type": "code",
       "norm_label": "reconstruct()",
       "source_file": "crates/wf_spatial/src/local_3d.rs",
@@ -35263,7 +35285,7 @@
       "label": "relax_and_center_walk_run()",
       "_origin": "ast",
       "community": 5,
-      "community_name": "DynamicObstacle",
+      "community_name": "Geometry",
       "file_type": "code",
       "norm_label": "relax_and_center_walk_run()",
       "source_file": "crates/wf_spatial/src/local_3d.rs",
@@ -35274,7 +35296,7 @@
       "label": "Default",
       "_origin": "ast",
       "community": 5,
-      "community_name": "DynamicObstacle",
+      "community_name": "Geometry",
       "file_type": "code",
       "norm_label": "default",
       "source_file": "",
@@ -35285,7 +35307,7 @@
       "label": "HashMap",
       "_origin": "ast",
       "community": 5,
-      "community_name": "DynamicObstacle",
+      "community_name": "Geometry",
       "file_type": "code",
       "norm_label": "hashmap",
       "source_file": "",
@@ -35296,7 +35318,7 @@
       "label": "Option",
       "_origin": "ast",
       "community": 5,
-      "community_name": "DynamicObstacle",
+      "community_name": "Geometry",
       "file_type": "code",
       "norm_label": "option",
       "source_file": "",
@@ -35307,7 +35329,7 @@
       "label": "Vec",
       "_origin": "ast",
       "community": 5,
-      "community_name": "DynamicObstacle",
+      "community_name": "Geometry",
       "file_type": "code",
       "norm_label": "vec",
       "source_file": "",
@@ -35318,7 +35340,7 @@
       "label": "seg_hits_aabb()",
       "_origin": "ast",
       "community": 5,
-      "community_name": "DynamicObstacle",
+      "community_name": "Geometry",
       "file_type": "code",
       "norm_label": "seg_hits_aabb()",
       "source_file": "crates/wf_spatial/src/local_3d.rs",
@@ -35329,7 +35351,7 @@
       "label": "seg_hits_blocking_dynamic()",
       "_origin": "ast",
       "community": 5,
-      "community_name": "DynamicObstacle",
+      "community_name": "Geometry",
       "file_type": "code",
       "norm_label": "seg_hits_blocking_dynamic()",
       "source_file": "crates/wf_spatial/src/local_3d.rs",
@@ -35340,7 +35362,7 @@
       "label": "seg_hits_pit()",
       "_origin": "ast",
       "community": 5,
-      "community_name": "DynamicObstacle",
+      "community_name": "Geometry",
       "file_type": "code",
       "norm_label": "seg_hits_pit()",
       "source_file": "crates/wf_spatial/src/local_3d.rs",
@@ -35351,7 +35373,7 @@
       "label": "seg_hits_popup_barrier()",
       "_origin": "ast",
       "community": 5,
-      "community_name": "DynamicObstacle",
+      "community_name": "Geometry",
       "file_type": "code",
       "norm_label": "seg_hits_popup_barrier()",
       "source_file": "crates/wf_spatial/src/local_3d.rs",
@@ -35362,7 +35384,7 @@
       "label": "smooth_walking_runs()",
       "_origin": "ast",
       "community": 5,
-      "community_name": "DynamicObstacle",
+      "community_name": "Geometry",
       "file_type": "code",
       "norm_label": "smooth_walking_runs()",
       "source_file": "crates/wf_spatial/src/local_3d.rs",
@@ -35373,7 +35395,7 @@
       "label": "snap_floor()",
       "_origin": "ast",
       "community": 5,
-      "community_name": "DynamicObstacle",
+      "community_name": "Geometry",
       "file_type": "code",
       "norm_label": "snap_floor()",
       "source_file": "crates/wf_spatial/src/local_3d.rs",
@@ -35384,7 +35406,7 @@
       "label": "verify_parkour_arch()",
       "_origin": "ast",
       "community": 5,
-      "community_name": "DynamicObstacle",
+      "community_name": "Geometry",
       "file_type": "code",
       "norm_label": "verify_parkour_arch()",
       "source_file": "crates/wf_spatial/src/local_3d.rs",
@@ -35395,7 +35417,7 @@
       "label": "verify_parkour_climb()",
       "_origin": "ast",
       "community": 5,
-      "community_name": "DynamicObstacle",
+      "community_name": "Geometry",
       "file_type": "code",
       "norm_label": "verify_parkour_climb()",
       "source_file": "crates/wf_spatial/src/local_3d.rs",
@@ -35406,7 +35428,7 @@
       "label": "verify_vertical_drop()",
       "_origin": "ast",
       "community": 5,
-      "community_name": "DynamicObstacle",
+      "community_name": "Geometry",
       "file_type": "code",
       "norm_label": "verify_vertical_drop()",
       "source_file": "crates/wf_spatial/src/local_3d.rs",
@@ -35417,7 +35439,7 @@
       "label": "vertex_clearance_with_dynamics()",
       "_origin": "ast",
       "community": 5,
-      "community_name": "DynamicObstacle",
+      "community_name": "Geometry",
       "file_type": "code",
       "norm_label": "vertex_clearance_with_dynamics()",
       "source_file": "crates/wf_spatial/src/local_3d.rs",
@@ -35428,7 +35450,7 @@
       "label": "walk_shortcut_clear()",
       "_origin": "ast",
       "community": 5,
-      "community_name": "DynamicObstacle",
+      "community_name": "Geometry",
       "file_type": "code",
       "norm_label": "walk_shortcut_clear()",
       "source_file": "crates/wf_spatial/src/local_3d.rs",
@@ -35439,7 +35461,7 @@
       "label": "DynamicObstacle",
       "_origin": "ast",
       "community": 5,
-      "community_name": "DynamicObstacle",
+      "community_name": "Geometry",
       "file_type": "code",
       "norm_label": "dynamicobstacle",
       "source_file": "crates/wf_spatial/src/physx.rs",
@@ -35450,7 +35472,7 @@
       "label": ".bounds_valid()",
       "_origin": "ast",
       "community": 5,
-      "community_name": "DynamicObstacle",
+      "community_name": "Geometry",
       "file_type": "code",
       "norm_label": ".bounds_valid()",
       "source_file": "crates/wf_spatial/src/physx.rs",
@@ -35461,18 +35483,51 @@
       "label": ".has_valid_bounds()",
       "_origin": "ast",
       "community": 5,
-      "community_name": "DynamicObstacle",
+      "community_name": "Geometry",
       "file_type": "code",
       "norm_label": ".has_valid_bounds()",
       "source_file": "crates/wf_spatial/src/physx.rs",
       "source_location": "L85"
     },
     {
+      "id": "crates_wf_spatial_src_physx_geometry",
+      "label": "Geometry",
+      "_origin": "ast",
+      "community": 5,
+      "community_name": "Geometry",
+      "file_type": "code",
+      "norm_label": "geometry",
+      "source_file": "crates/wf_spatial/src/physx.rs",
+      "source_location": "L232"
+    },
+    {
+      "id": "crates_wf_spatial_src_physx_geometry_shape_count",
+      "label": ".shape_count()",
+      "_origin": "ast",
+      "community": 5,
+      "community_name": "Geometry",
+      "file_type": "code",
+      "norm_label": ".shape_count()",
+      "source_file": "crates/wf_spatial/src/physx.rs",
+      "source_location": "L233"
+    },
+    {
+      "id": "crates_wf_spatial_src_physx_geometry_shapes",
+      "label": ".shapes()",
+      "_origin": "ast",
+      "community": 5,
+      "community_name": "Geometry",
+      "file_type": "code",
+      "norm_label": ".shapes()",
+      "source_file": "crates/wf_spatial/src/physx.rs",
+      "source_location": "L1418"
+    },
+    {
       "id": "key",
       "label": "Key",
       "_origin": "ast",
       "community": 5,
-      "community_name": "DynamicObstacle",
+      "community_name": "Geometry",
       "file_type": "code",
       "norm_label": "key",
       "source_file": "",
@@ -39483,7 +39538,7 @@
       "file_type": "code",
       "norm_label": "angle_between_xz()",
       "source_file": "crates/wf_autopilot/src/nav_v2/ahead.rs",
-      "source_location": "L705"
+      "source_location": "L707"
     },
     {
       "id": "crates_wf_autopilot_src_nav_v2_ahead_compute_post_corner_dir",
@@ -39494,7 +39549,7 @@
       "file_type": "code",
       "norm_label": "compute_post_corner_dir()",
       "source_file": "crates/wf_autopilot/src/nav_v2/ahead.rs",
-      "source_location": "L651"
+      "source_location": "L653"
     },
     {
       "id": "crates_wf_autopilot_src_nav_v2_ahead_compute_straight_chord_dir",
@@ -39505,7 +39560,7 @@
       "file_type": "code",
       "norm_label": "compute_straight_chord_dir()",
       "source_file": "crates/wf_autopilot/src/nav_v2/ahead.rs",
-      "source_location": "L579"
+      "source_location": "L581"
     },
     {
       "id": "crates_wf_autopilot_src_nav_v2_ahead_corridorevent",
@@ -39527,7 +39582,7 @@
       "file_type": "code",
       "norm_label": "first_nonzero_dir_xz()",
       "source_file": "crates/wf_autopilot/src/nav_v2/ahead.rs",
-      "source_location": "L567"
+      "source_location": "L569"
     },
     {
       "id": "crates_wf_autopilot_src_nav_v2_ahead_geom_turn_angle",
@@ -39538,7 +39593,7 @@
       "file_type": "code",
       "norm_label": "geom_turn_angle()",
       "source_file": "crates/wf_autopilot/src/nav_v2/ahead.rs",
-      "source_location": "L516"
+      "source_location": "L518"
     },
     {
       "id": "crates_wf_autopilot_src_nav_v2_ahead_initial_corridor_dir_xz",
@@ -39549,7 +39604,7 @@
       "file_type": "code",
       "norm_label": "initial_corridor_dir_xz()",
       "source_file": "crates/wf_autopilot/src/nav_v2/ahead.rs",
-      "source_location": "L537"
+      "source_location": "L539"
     },
     {
       "id": "crates_wf_autopilot_src_nav_v2_ahead_norm_xz",
@@ -39560,7 +39615,7 @@
       "file_type": "code",
       "norm_label": "norm_xz()",
       "source_file": "crates/wf_autopilot/src/nav_v2/ahead.rs",
-      "source_location": "L690"
+      "source_location": "L692"
     },
     {
       "id": "crates_wf_autopilot_src_nav_v2_ahead_project_onto_polyline",
@@ -39571,7 +39626,7 @@
       "file_type": "code",
       "norm_label": "project_onto_polyline()",
       "source_file": "crates/wf_autopilot/src/nav_v2/ahead.rs",
-      "source_location": "L436"
+      "source_location": "L438"
     },
     {
       "id": "crates_wf_autopilot_src_nav_v2_ahead_rs_option",
@@ -39604,7 +39659,7 @@
       "file_type": "code",
       "norm_label": "seg_turn_angle()",
       "source_file": "crates/wf_autopilot/src/nav_v2/ahead.rs",
-      "source_location": "L528"
+      "source_location": "L530"
     },
     {
       "id": "crates_wf_autopilot_src_nav_v2_ahead_segment_meta",
@@ -39615,7 +39670,7 @@
       "file_type": "code",
       "norm_label": "segment_meta()",
       "source_file": "crates/wf_autopilot/src/nav_v2/ahead.rs",
-      "source_location": "L487"
+      "source_location": "L489"
     },
     {
       "id": "crates_wf_autopilot_src_nav_v2_ahead_sweep_corridor_forward",
@@ -39626,7 +39681,7 @@
       "file_type": "code",
       "norm_label": "sweep_corridor_forward()",
       "source_file": "crates/wf_autopilot/src/nav_v2/ahead.rs",
-      "source_location": "L376"
+      "source_location": "L378"
     },
     {
       "id": "crates_wf_autopilot_src_nav_v2_ahead_walk_lookahead",
@@ -39637,7 +39692,7 @@
       "file_type": "code",
       "norm_label": "walk_lookahead()",
       "source_file": "crates/wf_autopilot/src/nav_v2/ahead.rs",
-      "source_location": "L467"
+      "source_location": "L469"
     },
     {
       "id": "crates_wf_autopilot_src_nav_v2_executor",
@@ -39659,7 +39714,7 @@
       "file_type": "code",
       "norm_label": "compensate_dj_momentum()",
       "source_file": "crates/wf_autopilot/src/nav_v2/executor.rs",
-      "source_location": "L717"
+      "source_location": "L738"
     },
     {
       "id": "crates_wf_autopilot_src_nav_v2_executor_compute_look_and_preturn",
@@ -39670,7 +39725,7 @@
       "file_type": "code",
       "norm_label": "compute_look_and_preturn()",
       "source_file": "crates/wf_autopilot/src/nav_v2/executor.rs",
-      "source_location": "L698"
+      "source_location": "L719"
     },
     {
       "id": "crates_wf_autopilot_src_nav_v2_executor_detect_curb_step",
@@ -39681,7 +39736,7 @@
       "file_type": "code",
       "norm_label": "detect_curb_step()",
       "source_file": "crates/wf_autopilot/src/nav_v2/executor.rs",
-      "source_location": "L659"
+      "source_location": "L680"
     },
     {
       "id": "crates_wf_autopilot_src_nav_v2_executor_dir3_from_xz_pitch",
@@ -39692,7 +39747,7 @@
       "file_type": "code",
       "norm_label": "dir3_from_xz_pitch()",
       "source_file": "crates/wf_autopilot/src/nav_v2/executor.rs",
-      "source_location": "L736"
+      "source_location": "L757"
     },
     {
       "id": "crates_wf_autopilot_src_nav_v2_executor_dot2",
@@ -39703,7 +39758,7 @@
       "file_type": "code",
       "norm_label": "dot2()",
       "source_file": "crates/wf_autopilot/src/nav_v2/executor.rs",
-      "source_location": "L743"
+      "source_location": "L764"
     },
     {
       "id": "crates_wf_autopilot_src_nav_v2_executor_floor_distance_below",
@@ -39714,7 +39769,7 @@
       "file_type": "code",
       "norm_label": "floor_distance_below()",
       "source_file": "crates/wf_autopilot/src/nav_v2/executor.rs",
-      "source_location": "L624"
+      "source_location": "L638"
     },
     {
       "id": "crates_wf_autopilot_src_nav_v2_executor_noopskillextension",
@@ -39736,7 +39791,7 @@
       "file_type": "code",
       "norm_label": "norm3_or()",
       "source_file": "crates/wf_autopilot/src/nav_v2/executor.rs",
-      "source_location": "L748"
+      "source_location": "L769"
     },
     {
       "id": "crates_wf_autopilot_src_nav_v2_executor_predicts_air_wall_hit",
@@ -39747,7 +39802,7 @@
       "file_type": "code",
       "norm_label": "predicts_air_wall_hit()",
       "source_file": "crates/wf_autopilot/src/nav_v2/executor.rs",
-      "source_location": "L634"
+      "source_location": "L648"
     },
     {
       "id": "crates_wf_autopilot_src_nav_v2_executor_probe_live_ceiling_h",
@@ -39758,7 +39813,7 @@
       "file_type": "code",
       "norm_label": "probe_live_ceiling_h()",
       "source_file": "crates/wf_autopilot/src/nav_v2/executor.rs",
-      "source_location": "L612"
+      "source_location": "L626"
     },
     {
       "id": "crates_wf_autopilot_src_nav_v2_executor_resolve_stop_goal_dist",
@@ -39769,7 +39824,7 @@
       "file_type": "code",
       "norm_label": "resolve_stop_goal_dist()",
       "source_file": "crates/wf_autopilot/src/nav_v2/executor.rs",
-      "source_location": "L687"
+      "source_location": "L708"
     },
     {
       "id": "crates_wf_autopilot_src_nav_v2_executor_rs_default",
@@ -39857,7 +39912,7 @@
       "file_type": "code",
       "norm_label": ".compute_pursuit_dir_xz()",
       "source_file": "crates/wf_autopilot/src/nav_v2/executor.rs",
-      "source_location": "L586"
+      "source_location": "L600"
     },
     {
       "id": "crates_wf_autopilot_src_nav_v2_executor_tacticalskillexecutor_crouch_latched",
@@ -39890,7 +39945,7 @@
       "file_type": "code",
       "norm_label": ".eval_air_chain()",
       "source_file": "crates/wf_autopilot/src/nav_v2/executor.rs",
-      "source_location": "L355"
+      "source_location": "L367"
     },
     {
       "id": "crates_wf_autopilot_src_nav_v2_executor_tacticalskillexecutor_eval_corner_slide_roll",
@@ -39901,7 +39956,7 @@
       "file_type": "code",
       "norm_label": ".eval_corner_slide_roll()",
       "source_file": "crates/wf_autopilot/src/nav_v2/executor.rs",
-      "source_location": "L498"
+      "source_location": "L512"
     },
     {
       "id": "crates_wf_autopilot_src_nav_v2_executor_tacticalskillexecutor_last_ahead",
@@ -40011,7 +40066,29 @@
       "file_type": "code",
       "norm_label": "yaw_from_xz()",
       "source_file": "crates/wf_autopilot/src/nav_v2/executor.rs",
-      "source_location": "L731"
+      "source_location": "L752"
+    },
+    {
+      "id": "crates_wf_autopilot_src_nav_v2_mod",
+      "label": "nav_v2/mod.rs",
+      "_origin": "ast",
+      "community": 59,
+      "community_name": "Local3DPath",
+      "file_type": "code",
+      "norm_label": "nav_v2/mod.rs",
+      "source_file": "crates/wf_autopilot/src/nav_v2/mod.rs",
+      "source_location": "L1"
+    },
+    {
+      "id": "crates_wf_autopilot_src_nav_v2_pipeline",
+      "label": "pipeline.rs",
+      "_origin": "ast",
+      "community": 59,
+      "community_name": "Local3DPath",
+      "file_type": "code",
+      "norm_label": "pipeline.rs",
+      "source_file": "crates/wf_autopilot/src/nav_v2/pipeline.rs",
+      "source_location": "L1"
     },
     {
       "id": "crates_wf_spatial_src_local_3d_local3dpath",
@@ -40073,18 +40150,95 @@
       "label": "api.ts",
       "_origin": "ast",
       "community": 60,
-      "community_name": "api.ts",
+      "community_name": "App.tsx",
       "file_type": "code",
       "norm_label": "api.ts",
       "source_file": "apps/wf-overlay/src/api.ts",
       "source_location": "L1"
     },
     {
+      "id": "apps_wf_overlay_src_api_default_daemon_port",
+      "label": "DEFAULT_DAEMON_PORT",
+      "_origin": "ast",
+      "community": 60,
+      "community_name": "App.tsx",
+      "file_type": "code",
+      "norm_label": "default_daemon_port",
+      "source_file": "apps/wf-overlay/src/api.ts",
+      "source_location": "L19"
+    },
+    {
+      "id": "apps_wf_overlay_src_api_poll_interval_ms",
+      "label": "POLL_INTERVAL_MS",
+      "_origin": "ast",
+      "community": 60,
+      "community_name": "App.tsx",
+      "file_type": "code",
+      "norm_label": "poll_interval_ms",
+      "source_file": "apps/wf-overlay/src/api.ts",
+      "source_location": "L20"
+    },
+    {
+      "id": "apps_wf_overlay_src_app",
+      "label": "App.tsx",
+      "_origin": "ast",
+      "community": 60,
+      "community_name": "App.tsx",
+      "file_type": "code",
+      "norm_label": "app.tsx",
+      "source_file": "apps/wf-overlay/src/App.tsx",
+      "source_location": "L1"
+    },
+    {
+      "id": "apps_wf_overlay_src_index",
+      "label": "index.tsx",
+      "_origin": "ast",
+      "community": 60,
+      "community_name": "App.tsx",
+      "file_type": "code",
+      "norm_label": "index.tsx",
+      "source_file": "apps/wf-overlay/src/index.tsx",
+      "source_location": "L1"
+    },
+    {
+      "id": "apps_wf_overlay_src_index_root",
+      "label": "root",
+      "_origin": "ast",
+      "community": 60,
+      "community_name": "App.tsx",
+      "file_type": "code",
+      "norm_label": "root",
+      "source_file": "apps/wf-overlay/src/index.tsx",
+      "source_location": "L5"
+    },
+    {
+      "id": "apps_wf_overlay_src_tauribridge",
+      "label": "tauriBridge.ts",
+      "_origin": "ast",
+      "community": 60,
+      "community_name": "App.tsx",
+      "file_type": "code",
+      "norm_label": "tauribridge.ts",
+      "source_file": "apps/wf-overlay/src/tauriBridge.ts",
+      "source_location": "L1"
+    },
+    {
+      "id": "apps_wf_overlay_src_tauribridge_mode_changed_event",
+      "label": "MODE_CHANGED_EVENT",
+      "_origin": "ast",
+      "community": 60,
+      "community_name": "App.tsx",
+      "file_type": "code",
+      "norm_label": "mode_changed_event",
+      "source_file": "apps/wf-overlay/src/tauriBridge.ts",
+      "source_location": "L6"
+    },
+    {
       "id": "apps_wf_overlay_src_tests_api_test",
       "label": "api.test.ts",
       "_origin": "ast",
       "community": 60,
-      "community_name": "api.ts",
+      "community_name": "App.tsx",
       "file_type": "code",
       "norm_label": "api.test.ts",
       "source_file": "apps/wf-overlay/src/__tests__/api.test.ts",
@@ -43507,22 +43661,11 @@
       "source_location": "L335"
     },
     {
-      "id": "crates_wf_autopilot_src_goal_router_plan_navmesh_with_boxes",
-      "label": "plan_navmesh_with_boxes()",
-      "_origin": "ast",
-      "community": 8,
-      "community_name": "Geometry",
-      "file_type": "code",
-      "norm_label": "plan_navmesh_with_boxes()",
-      "source_file": "crates/wf_autopilot/src/goal_router.rs",
-      "source_location": "L457"
-    },
-    {
       "id": "crates_wf_spatial_src_lib_d3",
       "label": "d3()",
       "_origin": "ast",
       "community": 8,
-      "community_name": "Geometry",
+      "community_name": "funnel.rs",
       "file_type": "code",
       "norm_label": "d3()",
       "source_file": "crates/wf_spatial/src/lib.rs",
@@ -43533,7 +43676,7 @@
       "label": "funnel.rs",
       "_origin": "ast",
       "community": 8,
-      "community_name": "Geometry",
+      "community_name": "funnel.rs",
       "file_type": "code",
       "norm_label": "funnel.rs",
       "source_file": "crates/wf_spatial/src/navmesh/funnel.rs",
@@ -43544,7 +43687,7 @@
       "label": "build_segment_metadata()",
       "_origin": "ast",
       "community": 8,
-      "community_name": "Geometry",
+      "community_name": "funnel.rs",
       "file_type": "code",
       "norm_label": "build_segment_metadata()",
       "source_file": "crates/wf_spatial/src/navmesh/funnel.rs",
@@ -43555,7 +43698,7 @@
       "label": "build_segment_metadata_cached()",
       "_origin": "ast",
       "community": 8,
-      "community_name": "Geometry",
+      "community_name": "funnel.rs",
       "file_type": "code",
       "norm_label": "build_segment_metadata_cached()",
       "source_file": "crates/wf_spatial/src/navmesh/funnel.rs",
@@ -43566,7 +43709,7 @@
       "label": "crouch_corridor_sweep()",
       "_origin": "ast",
       "community": 8,
-      "community_name": "Geometry",
+      "community_name": "funnel.rs",
       "file_type": "code",
       "norm_label": "crouch_corridor_sweep()",
       "source_file": "crates/wf_spatial/src/navmesh/funnel.rs",
@@ -43577,7 +43720,7 @@
       "label": "detour_blocking_dynamics()",
       "_origin": "ast",
       "community": 8,
-      "community_name": "Geometry",
+      "community_name": "funnel.rs",
       "file_type": "code",
       "norm_label": "detour_blocking_dynamics()",
       "source_file": "crates/wf_spatial/src/navmesh/funnel.rs",
@@ -43588,7 +43731,7 @@
       "label": "funnel_portal_corridor()",
       "_origin": "ast",
       "community": 8,
-      "community_name": "Geometry",
+      "community_name": "funnel.rs",
       "file_type": "code",
       "norm_label": "funnel_portal_corridor()",
       "source_file": "crates/wf_spatial/src/navmesh/funnel.rs",
@@ -43599,7 +43742,7 @@
       "label": "funnel_walking_run()",
       "_origin": "ast",
       "community": 8,
-      "community_name": "Geometry",
+      "community_name": "funnel.rs",
       "file_type": "code",
       "norm_label": "funnel_walking_run()",
       "source_file": "crates/wf_spatial/src/navmesh/funnel.rs",
@@ -43610,7 +43753,7 @@
       "label": "FunnelVertex",
       "_origin": "ast",
       "community": 8,
-      "community_name": "Geometry",
+      "community_name": "funnel.rs",
       "file_type": "code",
       "norm_label": "funnelvertex",
       "source_file": "crates/wf_spatial/src/navmesh/funnel.rs",
@@ -43621,7 +43764,7 @@
       "label": ".new()",
       "_origin": "ast",
       "community": 8,
-      "community_name": "Geometry",
+      "community_name": "funnel.rs",
       "file_type": "code",
       "norm_label": ".new()",
       "source_file": "crates/wf_spatial/src/navmesh/funnel.rs",
@@ -43632,7 +43775,7 @@
       "label": "insert_3d_vertical_inflections()",
       "_origin": "ast",
       "community": 8,
-      "community_name": "Geometry",
+      "community_name": "funnel.rs",
       "file_type": "code",
       "norm_label": "insert_3d_vertical_inflections()",
       "source_file": "crates/wf_spatial/src/navmesh/funnel.rs",
@@ -43643,7 +43786,7 @@
       "label": "is_clear_walkable_step_riser()",
       "_origin": "ast",
       "community": 8,
-      "community_name": "Geometry",
+      "community_name": "funnel.rs",
       "file_type": "code",
       "norm_label": "is_clear_walkable_step_riser()",
       "source_file": "crates/wf_spatial/src/navmesh/funnel.rs",
@@ -43654,7 +43797,7 @@
       "label": "lerp3()",
       "_origin": "ast",
       "community": 8,
-      "community_name": "Geometry",
+      "community_name": "funnel.rs",
       "file_type": "code",
       "norm_label": "lerp3()",
       "source_file": "crates/wf_spatial/src/navmesh/funnel.rs",
@@ -43665,7 +43808,7 @@
       "label": "nudge_point_clear()",
       "_origin": "ast",
       "community": 8,
-      "community_name": "Geometry",
+      "community_name": "funnel.rs",
       "file_type": "code",
       "norm_label": "nudge_point_clear()",
       "source_file": "crates/wf_spatial/src/navmesh/funnel.rs",
@@ -43676,7 +43819,7 @@
       "label": "polish_walking_clearance()",
       "_origin": "ast",
       "community": 8,
-      "community_name": "Geometry",
+      "community_name": "funnel.rs",
       "file_type": "code",
       "norm_label": "polish_walking_clearance()",
       "source_file": "crates/wf_spatial/src/navmesh/funnel.rs",
@@ -43687,7 +43830,7 @@
       "label": "probe_ceiling_at()",
       "_origin": "ast",
       "community": 8,
-      "community_name": "Geometry",
+      "community_name": "funnel.rs",
       "file_type": "code",
       "norm_label": "probe_ceiling_at()",
       "source_file": "crates/wf_spatial/src/navmesh/funnel.rs",
@@ -43698,7 +43841,7 @@
       "label": "probe_lateral_width()",
       "_origin": "ast",
       "community": 8,
-      "community_name": "Geometry",
+      "community_name": "funnel.rs",
       "file_type": "code",
       "norm_label": "probe_lateral_width()",
       "source_file": "crates/wf_spatial/src/navmesh/funnel.rs",
@@ -43709,7 +43852,7 @@
       "label": "probe_segment_ceiling_h()",
       "_origin": "ast",
       "community": 8,
-      "community_name": "Geometry",
+      "community_name": "funnel.rs",
       "file_type": "code",
       "norm_label": "probe_segment_ceiling_h()",
       "source_file": "crates/wf_spatial/src/navmesh/funnel.rs",
@@ -43720,7 +43863,7 @@
       "label": "Fn",
       "_origin": "ast",
       "community": 8,
-      "community_name": "Geometry",
+      "community_name": "funnel.rs",
       "file_type": "code",
       "norm_label": "fn",
       "source_file": "",
@@ -43731,7 +43874,7 @@
       "label": "Option",
       "_origin": "ast",
       "community": 8,
-      "community_name": "Geometry",
+      "community_name": "funnel.rs",
       "file_type": "code",
       "norm_label": "option",
       "source_file": "",
@@ -43742,7 +43885,7 @@
       "label": "Self",
       "_origin": "ast",
       "community": 8,
-      "community_name": "Geometry",
+      "community_name": "funnel.rs",
       "file_type": "code",
       "norm_label": "self",
       "source_file": "",
@@ -43753,7 +43896,7 @@
       "label": "Vec",
       "_origin": "ast",
       "community": 8,
-      "community_name": "Geometry",
+      "community_name": "funnel.rs",
       "file_type": "code",
       "norm_label": "vec",
       "source_file": "",
@@ -43764,7 +43907,7 @@
       "label": "ShrunkenPortal",
       "_origin": "ast",
       "community": 8,
-      "community_name": "Geometry",
+      "community_name": "funnel.rs",
       "file_type": "code",
       "norm_label": "shrunkenportal",
       "source_file": "crates/wf_spatial/src/navmesh/funnel.rs",
@@ -43775,7 +43918,7 @@
       "label": ".from_portal()",
       "_origin": "ast",
       "community": 8,
-      "community_name": "Geometry",
+      "community_name": "funnel.rs",
       "file_type": "code",
       "norm_label": ".from_portal()",
       "source_file": "crates/wf_spatial/src/navmesh/funnel.rs",
@@ -43786,7 +43929,7 @@
       "label": "snap_vertex_floor()",
       "_origin": "ast",
       "community": 8,
-      "community_name": "Geometry",
+      "community_name": "funnel.rs",
       "file_type": "code",
       "norm_label": "snap_vertex_floor()",
       "source_file": "crates/wf_spatial/src/navmesh/funnel.rs",
@@ -43797,7 +43940,7 @@
       "label": "snap_vertex_floor_with_ceil()",
       "_origin": "ast",
       "community": 8,
-      "community_name": "Geometry",
+      "community_name": "funnel.rs",
       "file_type": "code",
       "norm_label": "snap_vertex_floor_with_ceil()",
       "source_file": "crates/wf_spatial/src/navmesh/funnel.rs",
@@ -43808,7 +43951,7 @@
       "label": "ssfa_walking_run()",
       "_origin": "ast",
       "community": 8,
-      "community_name": "Geometry",
+      "community_name": "funnel.rs",
       "file_type": "code",
       "norm_label": "ssfa_walking_run()",
       "source_file": "crates/wf_spatial/src/navmesh/funnel.rs",
@@ -43819,7 +43962,7 @@
       "label": "tri_area_2d()",
       "_origin": "ast",
       "community": 8,
-      "community_name": "Geometry",
+      "community_name": "funnel.rs",
       "file_type": "code",
       "norm_label": "tri_area_2d()",
       "source_file": "crates/wf_spatial/src/navmesh/funnel.rs",
@@ -43830,7 +43973,7 @@
       "label": "vequal_xz()",
       "_origin": "ast",
       "community": 8,
-      "community_name": "Geometry",
+      "community_name": "funnel.rs",
       "file_type": "code",
       "norm_label": "vequal_xz()",
       "source_file": "crates/wf_spatial/src/navmesh/funnel.rs",
@@ -43841,7 +43984,7 @@
       "label": "verify_and_subdivide_segment()",
       "_origin": "ast",
       "community": 8,
-      "community_name": "Geometry",
+      "community_name": "funnel.rs",
       "file_type": "code",
       "norm_label": "verify_and_subdivide_segment()",
       "source_file": "crates/wf_spatial/src/navmesh/funnel.rs",
@@ -43852,44 +43995,11 @@
       "label": "CorridorPortal",
       "_origin": "ast",
       "community": 8,
-      "community_name": "Geometry",
+      "community_name": "funnel.rs",
       "file_type": "code",
       "norm_label": "corridorportal",
       "source_file": "crates/wf_spatial/src/navmesh/types.rs",
       "source_location": "L137"
-    },
-    {
-      "id": "crates_wf_spatial_src_physx_geometry",
-      "label": "Geometry",
-      "_origin": "ast",
-      "community": 8,
-      "community_name": "Geometry",
-      "file_type": "code",
-      "norm_label": "geometry",
-      "source_file": "crates/wf_spatial/src/physx.rs",
-      "source_location": "L232"
-    },
-    {
-      "id": "crates_wf_spatial_src_physx_geometry_shape_count",
-      "label": ".shape_count()",
-      "_origin": "ast",
-      "community": 8,
-      "community_name": "Geometry",
-      "file_type": "code",
-      "norm_label": ".shape_count()",
-      "source_file": "crates/wf_spatial/src/physx.rs",
-      "source_location": "L233"
-    },
-    {
-      "id": "crates_wf_spatial_src_physx_geometry_shapes",
-      "label": ".shapes()",
-      "_origin": "ast",
-      "community": 8,
-      "community_name": "Geometry",
-      "file_type": "code",
-      "norm_label": ".shapes()",
-      "source_file": "crates/wf_spatial/src/physx.rs",
-      "source_location": "L1418"
     },
     {
       "id": "apps_wf_replay_src_replay_3d",
@@ -45355,55 +45465,22 @@
       "source_location": "L32"
     },
     {
-      "id": "apps_warframe_tas_src_runtime_eelog",
-      "label": "eelog.rs",
-      "_origin": "ast",
-      "community": 86,
-      "community_name": "eelog.rs",
-      "file_type": "code",
-      "norm_label": "eelog.rs",
-      "source_file": "apps/warframe-tas/src/runtime/eelog.rs",
-      "source_location": "L1"
-    },
-    {
-      "id": "apps_warframe_tas_src_runtime_eelog_arm",
-      "label": "arm()",
-      "_origin": "ast",
-      "community": 86,
-      "community_name": "eelog.rs",
-      "file_type": "code",
-      "norm_label": "arm()",
-      "source_file": "apps/warframe-tas/src/runtime/eelog.rs",
-      "source_location": "L82"
-    },
-    {
       "id": "apps_warframe_tas_src_runtime_eelog_cinematic_skip_routes_through_input_lease_and_respects_priority",
       "label": "cinematic_skip_routes_through_input_lease_and_respects_priority()",
       "_origin": "ast",
       "community": 86,
-      "community_name": "eelog.rs",
+      "community_name": "EeLogSession",
       "file_type": "code",
       "norm_label": "cinematic_skip_routes_through_input_lease_and_respects_priority()",
       "source_file": "apps/warframe-tas/src/runtime/eelog.rs",
       "source_location": "L900"
     },
     {
-      "id": "apps_warframe_tas_src_runtime_eelog_eelog_reopen_detects_file_replacement_even_when_new_file_is_larger",
-      "label": "eelog_reopen_detects_file_replacement_even_when_new_file_is_larger()",
-      "_origin": "ast",
-      "community": 86,
-      "community_name": "eelog.rs",
-      "file_type": "code",
-      "norm_label": "eelog_reopen_detects_file_replacement_even_when_new_file_is_larger()",
-      "source_file": "apps/warframe-tas/src/runtime/eelog.rs",
-      "source_location": "L1133"
-    },
-    {
       "id": "apps_warframe_tas_src_runtime_eelog_eelogsession",
       "label": "EeLogSession",
       "_origin": "ast",
       "community": 86,
-      "community_name": "eelog.rs",
+      "community_name": "EeLogSession",
       "file_type": "code",
       "norm_label": "eelogsession",
       "source_file": "apps/warframe-tas/src/runtime/eelog.rs",
@@ -45414,7 +45491,7 @@
       "label": ".arm()",
       "_origin": "ast",
       "community": 86,
-      "community_name": "eelog.rs",
+      "community_name": "EeLogSession",
       "file_type": "code",
       "norm_label": ".arm()",
       "source_file": "apps/warframe-tas/src/runtime/eelog.rs",
@@ -45425,7 +45502,7 @@
       "label": ".armed_pid()",
       "_origin": "ast",
       "community": 86,
-      "community_name": "eelog.rs",
+      "community_name": "EeLogSession",
       "file_type": "code",
       "norm_label": ".armed_pid()",
       "source_file": "apps/warframe-tas/src/runtime/eelog.rs",
@@ -45436,7 +45513,7 @@
       "label": ".defer_retry()",
       "_origin": "ast",
       "community": 86,
-      "community_name": "eelog.rs",
+      "community_name": "EeLogSession",
       "file_type": "code",
       "norm_label": ".defer_retry()",
       "source_file": "apps/warframe-tas/src/runtime/eelog.rs",
@@ -45447,7 +45524,7 @@
       "label": ".is_ready()",
       "_origin": "ast",
       "community": 86,
-      "community_name": "eelog.rs",
+      "community_name": "EeLogSession",
       "file_type": "code",
       "norm_label": ".is_ready()",
       "source_file": "apps/warframe-tas/src/runtime/eelog.rs",
@@ -45458,7 +45535,7 @@
       "label": ".mark_dispatched()",
       "_origin": "ast",
       "community": 86,
-      "community_name": "eelog.rs",
+      "community_name": "EeLogSession",
       "file_type": "code",
       "norm_label": ".mark_dispatched()",
       "source_file": "apps/warframe-tas/src/runtime/eelog.rs",
@@ -45469,7 +45546,7 @@
       "label": ".new()",
       "_origin": "ast",
       "community": 86,
-      "community_name": "eelog.rs",
+      "community_name": "EeLogSession",
       "file_type": "code",
       "norm_label": ".new()",
       "source_file": "apps/warframe-tas/src/runtime/eelog.rs",
@@ -45480,7 +45557,7 @@
       "label": ".reset_parser()",
       "_origin": "ast",
       "community": 86,
-      "community_name": "eelog.rs",
+      "community_name": "EeLogSession",
       "file_type": "code",
       "norm_label": ".reset_parser()",
       "source_file": "apps/warframe-tas/src/runtime/eelog.rs",
@@ -45491,7 +45568,7 @@
       "label": ".state()",
       "_origin": "ast",
       "community": 86,
-      "community_name": "eelog.rs",
+      "community_name": "EeLogSession",
       "file_type": "code",
       "norm_label": ".state()",
       "source_file": "apps/warframe-tas/src/runtime/eelog.rs",
@@ -45502,53 +45579,20 @@
       "label": ".step()",
       "_origin": "ast",
       "community": 86,
-      "community_name": "eelog.rs",
+      "community_name": "EeLogSession",
       "file_type": "code",
       "norm_label": ".step()",
       "source_file": "apps/warframe-tas/src/runtime/eelog.rs",
       "source_location": "L514"
     },
     {
-      "id": "apps_warframe_tas_src_runtime_eelog_latest_state",
-      "label": "latest_state()",
-      "_origin": "ast",
-      "community": 86,
-      "community_name": "eelog.rs",
-      "file_type": "code",
-      "norm_label": "latest_state()",
-      "source_file": "apps/warframe-tas/src/runtime/eelog.rs",
-      "source_location": "L78"
-    },
-    {
-      "id": "apps_warframe_tas_src_runtime_eelog_ready",
-      "label": "ready()",
-      "_origin": "ast",
-      "community": 86,
-      "community_name": "eelog.rs",
-      "file_type": "code",
-      "norm_label": "ready()",
-      "source_file": "apps/warframe-tas/src/runtime/eelog.rs",
-      "source_location": "L86"
-    },
-    {
       "id": "apps_warframe_tas_src_runtime_eelog_rs_arc",
       "label": "Arc",
       "_origin": "ast",
       "community": 86,
-      "community_name": "eelog.rs",
+      "community_name": "EeLogSession",
       "file_type": "code",
       "norm_label": "arc",
-      "source_file": "",
-      "source_location": ""
-    },
-    {
-      "id": "apps_warframe_tas_src_runtime_eelog_rs_file",
-      "label": "File",
-      "_origin": "ast",
-      "community": 86,
-      "community_name": "eelog.rs",
-      "file_type": "code",
-      "norm_label": "file",
       "source_file": "",
       "source_location": ""
     },
@@ -45557,20 +45601,9 @@
       "label": "Instant",
       "_origin": "ast",
       "community": 86,
-      "community_name": "eelog.rs",
+      "community_name": "EeLogSession",
       "file_type": "code",
       "norm_label": "instant",
-      "source_file": "",
-      "source_location": ""
-    },
-    {
-      "id": "apps_warframe_tas_src_runtime_eelog_rs_path",
-      "label": "Path",
-      "_origin": "ast",
-      "community": 86,
-      "community_name": "eelog.rs",
-      "file_type": "code",
-      "norm_label": "path",
       "source_file": "",
       "source_location": ""
     },
@@ -45579,7 +45612,7 @@
       "label": "RwLock",
       "_origin": "ast",
       "community": 86,
-      "community_name": "eelog.rs",
+      "community_name": "EeLogSession",
       "file_type": "code",
       "norm_label": "rwlock",
       "source_file": "",
@@ -45590,29 +45623,18 @@
       "label": "Self",
       "_origin": "ast",
       "community": 86,
-      "community_name": "eelog.rs",
+      "community_name": "EeLogSession",
       "file_type": "code",
       "norm_label": "self",
       "source_file": "",
       "source_location": ""
     },
     {
-      "id": "apps_warframe_tas_src_runtime_eelog_session",
-      "label": "session()",
-      "_origin": "ast",
-      "community": 86,
-      "community_name": "eelog.rs",
-      "file_type": "code",
-      "norm_label": "session()",
-      "source_file": "apps/warframe-tas/src/runtime/eelog.rs",
-      "source_location": "L73"
-    },
-    {
       "id": "apps_warframe_tas_src_runtime_eelog_session_full_mission_flow_handles_flush_lag_pause_self_heal_and_extraction",
       "label": "session_full_mission_flow_handles_flush_lag_pause_self_heal_and_extraction()",
       "_origin": "ast",
       "community": 86,
-      "community_name": "eelog.rs",
+      "community_name": "EeLogSession",
       "file_type": "code",
       "norm_label": "session_full_mission_flow_handles_flush_lag_pause_self_heal_and_extraction()",
       "source_file": "apps/warframe-tas/src/runtime/eelog.rs",
@@ -45623,29 +45645,18 @@
       "label": "session_unfocused_defers_dispatch_without_losing_skip_key()",
       "_origin": "ast",
       "community": 86,
-      "community_name": "eelog.rs",
+      "community_name": "EeLogSession",
       "file_type": "code",
       "norm_label": "session_unfocused_defers_dispatch_without_losing_skip_key()",
       "source_file": "apps/warframe-tas/src/runtime/eelog.rs",
       "source_location": "L1107"
     },
     {
-      "id": "apps_warframe_tas_src_runtime_eelog_should_reopen_eelog",
-      "label": "should_reopen_eelog()",
-      "_origin": "ast",
-      "community": 86,
-      "community_name": "eelog.rs",
-      "file_type": "code",
-      "norm_label": "should_reopen_eelog()",
-      "source_file": "apps/warframe-tas/src/runtime/eelog.rs",
-      "source_location": "L609"
-    },
-    {
       "id": "apps_warframe_tas_src_runtime_eelog_skipaction",
       "label": "SkipAction",
       "_origin": "ast",
       "community": 86,
-      "community_name": "eelog.rs",
+      "community_name": "EeLogSession",
       "file_type": "code",
       "norm_label": "skipaction",
       "source_file": "apps/warframe-tas/src/runtime/eelog.rs",
@@ -45656,22 +45667,11 @@
       "label": "start()",
       "_origin": "ast",
       "community": 86,
-      "community_name": "eelog.rs",
+      "community_name": "EeLogSession",
       "file_type": "code",
       "norm_label": "start()",
       "source_file": "apps/warframe-tas/src/runtime/eelog.rs",
       "source_location": "L622"
-    },
-    {
-      "id": "apps_warframe_tas_src_runtime_eelog_state_slot",
-      "label": "state_slot()",
-      "_origin": "ast",
-      "community": 86,
-      "community_name": "eelog.rs",
-      "file_type": "code",
-      "norm_label": "state_slot()",
-      "source_file": "apps/warframe-tas/src/runtime/eelog.rs",
-      "source_location": "L68"
     },
     {
       "id": "crates_wf_proto_src_lib",
@@ -63679,7 +63679,7 @@
       "confidence_score": 1.0,
       "context": "call",
       "source_file": "crates/wf_autopilot/src/nav_v2/ahead.rs",
-      "source_location": "L191",
+      "source_location": "L192",
       "weight": 1.0
     },
     {
@@ -63691,7 +63691,7 @@
       "confidence_score": 1.0,
       "context": "call",
       "source_file": "crates/wf_autopilot/src/nav_v2/ahead.rs",
-      "source_location": "L197",
+      "source_location": "L198",
       "weight": 1.0
     },
     {
@@ -63703,7 +63703,7 @@
       "confidence_score": 1.0,
       "context": "call",
       "source_file": "crates/wf_autopilot/src/nav_v2/ahead.rs",
-      "source_location": "L287",
+      "source_location": "L289",
       "weight": 1.0
     },
     {
@@ -63715,7 +63715,7 @@
       "confidence_score": 1.0,
       "context": "call",
       "source_file": "crates/wf_autopilot/src/nav_v2/ahead.rs",
-      "source_location": "L306",
+      "source_location": "L308",
       "weight": 1.0
     },
     {
@@ -63727,7 +63727,7 @@
       "confidence_score": 1.0,
       "context": "call",
       "source_file": "crates/wf_autopilot/src/nav_v2/ahead.rs",
-      "source_location": "L348",
+      "source_location": "L349",
       "weight": 1.0
     },
     {
@@ -63763,7 +63763,7 @@
       "confidence_score": 1.0,
       "context": "call",
       "source_file": "crates/wf_autopilot/src/nav_v2/ahead.rs",
-      "source_location": "L659",
+      "source_location": "L661",
       "weight": 1.0
     },
     {
@@ -63775,7 +63775,7 @@
       "confidence_score": 1.0,
       "context": "call",
       "source_file": "crates/wf_autopilot/src/nav_v2/ahead.rs",
-      "source_location": "L660",
+      "source_location": "L662",
       "weight": 1.0
     },
     {
@@ -63787,7 +63787,7 @@
       "confidence_score": 1.0,
       "context": "call",
       "source_file": "crates/wf_autopilot/src/nav_v2/ahead.rs",
-      "source_location": "L673",
+      "source_location": "L675",
       "weight": 1.0
     },
     {
@@ -63799,7 +63799,7 @@
       "confidence_score": 1.0,
       "context": "call",
       "source_file": "crates/wf_autopilot/src/nav_v2/ahead.rs",
-      "source_location": "L686",
+      "source_location": "L688",
       "weight": 1.0
     },
     {
@@ -63811,7 +63811,7 @@
       "confidence_score": 1.0,
       "context": "call",
       "source_file": "crates/wf_autopilot/src/nav_v2/ahead.rs",
-      "source_location": "L592",
+      "source_location": "L594",
       "weight": 1.0
     },
     {
@@ -63823,7 +63823,7 @@
       "confidence_score": 1.0,
       "context": "call",
       "source_file": "crates/wf_autopilot/src/nav_v2/ahead.rs",
-      "source_location": "L600",
+      "source_location": "L602",
       "weight": 1.0
     },
     {
@@ -63835,7 +63835,7 @@
       "confidence_score": 1.0,
       "context": "call",
       "source_file": "crates/wf_autopilot/src/nav_v2/ahead.rs",
-      "source_location": "L607",
+      "source_location": "L609",
       "weight": 1.0
     },
     {
@@ -63847,7 +63847,7 @@
       "confidence_score": 1.0,
       "context": "call",
       "source_file": "crates/wf_autopilot/src/nav_v2/ahead.rs",
-      "source_location": "L612",
+      "source_location": "L614",
       "weight": 1.0
     },
     {
@@ -63859,7 +63859,7 @@
       "confidence_score": 1.0,
       "context": "call",
       "source_file": "crates/wf_autopilot/src/nav_v2/ahead.rs",
-      "source_location": "L626",
+      "source_location": "L628",
       "weight": 1.0
     },
     {
@@ -63871,7 +63871,7 @@
       "confidence_score": 1.0,
       "context": "call",
       "source_file": "crates/wf_autopilot/src/nav_v2/ahead.rs",
-      "source_location": "L645",
+      "source_location": "L647",
       "weight": 1.0
     },
     {
@@ -63883,7 +63883,7 @@
       "confidence_score": 1.0,
       "context": "call",
       "source_file": "crates/wf_autopilot/src/nav_v2/ahead.rs",
-      "source_location": "L571",
+      "source_location": "L573",
       "weight": 1.0
     },
     {
@@ -63895,7 +63895,7 @@
       "confidence_score": 1.0,
       "context": "call",
       "source_file": "crates/wf_autopilot/src/nav_v2/ahead.rs",
-      "source_location": "L520",
+      "source_location": "L522",
       "weight": 1.0
     },
     {
@@ -63907,7 +63907,7 @@
       "confidence_score": 1.0,
       "context": "call",
       "source_file": "crates/wf_autopilot/src/nav_v2/ahead.rs",
-      "source_location": "L523",
+      "source_location": "L525",
       "weight": 1.0
     },
     {
@@ -63919,7 +63919,7 @@
       "confidence_score": 1.0,
       "context": "call",
       "source_file": "crates/wf_autopilot/src/nav_v2/ahead.rs",
-      "source_location": "L548",
+      "source_location": "L550",
       "weight": 1.0
     },
     {
@@ -63931,7 +63931,7 @@
       "confidence_score": 1.0,
       "context": "call",
       "source_file": "crates/wf_autopilot/src/nav_v2/ahead.rs",
-      "source_location": "L550",
+      "source_location": "L552",
       "weight": 1.0
     },
     {
@@ -63943,7 +63943,7 @@
       "confidence_score": 1.0,
       "context": "call",
       "source_file": "crates/wf_autopilot/src/nav_v2/ahead.rs",
-      "source_location": "L701",
+      "source_location": "L703",
       "weight": 1.0
     },
     {
@@ -63955,7 +63955,7 @@
       "confidence_score": 1.0,
       "context": "call",
       "source_file": "crates/wf_autopilot/src/nav_v2/ahead.rs",
-      "source_location": "L529",
+      "source_location": "L531",
       "weight": 1.0
     },
     {
@@ -63967,7 +63967,7 @@
       "confidence_score": 1.0,
       "context": "call",
       "source_file": "crates/wf_autopilot/src/nav_v2/ahead.rs",
-      "source_location": "L506",
+      "source_location": "L508",
       "weight": 1.0
     },
     {
@@ -64459,7 +64459,7 @@
       "confidence_score": 1.0,
       "context": "call",
       "source_file": "crates/wf_autopilot/src/nav_v2/executor.rs",
-      "source_location": "L711",
+      "source_location": "L732",
       "weight": 1.0
     },
     {
@@ -64471,7 +64471,7 @@
       "confidence_score": 1.0,
       "context": "call",
       "source_file": "crates/wf_autopilot/src/nav_v2/executor.rs",
-      "source_location": "L593",
+      "source_location": "L607",
       "weight": 1.0
     },
     {
@@ -64495,7 +64495,7 @@
       "confidence_score": 1.0,
       "context": "call",
       "source_file": "crates/wf_autopilot/src/nav_v2/executor.rs",
-      "source_location": "L364",
+      "source_location": "L376",
       "weight": 1.0
     },
     {
@@ -64507,7 +64507,7 @@
       "confidence_score": 1.0,
       "context": "call",
       "source_file": "crates/wf_autopilot/src/nav_v2/executor.rs",
-      "source_location": "L365",
+      "source_location": "L377",
       "weight": 1.0
     },
     {
@@ -64519,7 +64519,7 @@
       "confidence_score": 1.0,
       "context": "call",
       "source_file": "crates/wf_autopilot/src/nav_v2/executor.rs",
-      "source_location": "L369",
+      "source_location": "L381",
       "weight": 1.0
     },
     {
@@ -64531,7 +64531,7 @@
       "confidence_score": 1.0,
       "context": "call",
       "source_file": "crates/wf_autopilot/src/nav_v2/executor.rs",
-      "source_location": "L406",
+      "source_location": "L418",
       "weight": 1.0
     },
     {
@@ -64543,7 +64543,7 @@
       "confidence_score": 1.0,
       "context": "call",
       "source_file": "crates/wf_autopilot/src/nav_v2/executor.rs",
-      "source_location": "L411",
+      "source_location": "L423",
       "weight": 1.0
     },
     {
@@ -64555,7 +64555,7 @@
       "confidence_score": 1.0,
       "context": "call",
       "source_file": "crates/wf_autopilot/src/nav_v2/executor.rs",
-      "source_location": "L448",
+      "source_location": "L462",
       "weight": 1.0
     },
     {
@@ -64567,7 +64567,7 @@
       "confidence_score": 1.0,
       "context": "call",
       "source_file": "crates/wf_autopilot/src/nav_v2/executor.rs",
-      "source_location": "L476",
+      "source_location": "L490",
       "weight": 1.0
     },
     {
@@ -64579,7 +64579,7 @@
       "confidence_score": 1.0,
       "context": "call",
       "source_file": "crates/wf_autopilot/src/nav_v2/executor.rs",
-      "source_location": "L508",
+      "source_location": "L522",
       "weight": 1.0
     },
     {
@@ -64591,7 +64591,7 @@
       "confidence_score": 1.0,
       "context": "call",
       "source_file": "crates/wf_autopilot/src/nav_v2/executor.rs",
-      "source_location": "L509",
+      "source_location": "L523",
       "weight": 1.0
     },
     {
@@ -64603,7 +64603,7 @@
       "confidence_score": 1.0,
       "context": "call",
       "source_file": "crates/wf_autopilot/src/nav_v2/executor.rs",
-      "source_location": "L527",
+      "source_location": "L541",
       "weight": 1.0
     },
     {
@@ -64711,7 +64711,7 @@
       "confidence_score": 1.0,
       "context": "call",
       "source_file": "crates/wf_autopilot/src/nav_v2/executor.rs",
-      "source_location": "L327",
+      "source_location": "L339",
       "weight": 1.0
     },
     {
@@ -64723,7 +64723,7 @@
       "confidence_score": 1.0,
       "context": "call",
       "source_file": "crates/wf_autopilot/src/nav_v2/executor.rs",
-      "source_location": "L349",
+      "source_location": "L361",
       "weight": 1.0
     },
     {
@@ -64759,7 +64759,7 @@
       "confidence_score": 1.0,
       "context": "call",
       "source_file": "crates/wf_autopilot/src/nav_v2/pipeline.rs",
-      "source_location": "L805",
+      "source_location": "L818",
       "weight": 1.0
     },
     {
@@ -64867,7 +64867,7 @@
       "confidence_score": 1.0,
       "context": "call",
       "source_file": "crates/wf_autopilot/src/nav_v2/pipeline.rs",
-      "source_location": "L578",
+      "source_location": "L591",
       "weight": 1.0
     },
     {
@@ -64879,7 +64879,7 @@
       "confidence_score": 1.0,
       "context": "call",
       "source_file": "crates/wf_autopilot/src/nav_v2/pipeline.rs",
-      "source_location": "L612",
+      "source_location": "L625",
       "weight": 1.0
     },
     {
@@ -64891,7 +64891,7 @@
       "confidence_score": 1.0,
       "context": "call",
       "source_file": "crates/wf_autopilot/src/nav_v2/pipeline.rs",
-      "source_location": "L621",
+      "source_location": "L634",
       "weight": 1.0
     },
     {
@@ -64903,7 +64903,7 @@
       "confidence_score": 1.0,
       "context": "call",
       "source_file": "crates/wf_autopilot/src/nav_v2/pipeline.rs",
-      "source_location": "L627",
+      "source_location": "L640",
       "weight": 1.0
     },
     {
@@ -64915,7 +64915,7 @@
       "confidence_score": 1.0,
       "context": "call",
       "source_file": "crates/wf_autopilot/src/nav_v2/pipeline.rs",
-      "source_location": "L754",
+      "source_location": "L767",
       "weight": 1.0
     },
     {
@@ -64927,7 +64927,7 @@
       "confidence_score": 1.0,
       "context": "call",
       "source_file": "crates/wf_autopilot/src/nav_v2/pipeline.rs",
-      "source_location": "L780",
+      "source_location": "L793",
       "weight": 1.0
     },
     {
@@ -64944,18 +64944,6 @@
     },
     {
       "source": "crates_wf_autopilot_src_nav_v2_vertical_recovery_static_recovery_directive",
-      "target": "crates_wf_autopilot_src_nav_v2_vertical_recovery_dir3_from_xz_pitch",
-      "relation": "calls",
-      "_origin": "ast",
-      "confidence": "EXTRACTED",
-      "confidence_score": 1.0,
-      "context": "call",
-      "source_file": "crates/wf_autopilot/src/nav_v2/vertical_recovery.rs",
-      "source_location": "L1427",
-      "weight": 1.0
-    },
-    {
-      "source": "crates_wf_autopilot_src_nav_v2_vertical_recovery_static_recovery_directive",
       "target": "crates_wf_autopilot_src_nav_v2_vertical_recovery_yaw_from_xz",
       "relation": "calls",
       "_origin": "ast",
@@ -64963,7 +64951,19 @@
       "confidence_score": 1.0,
       "context": "call",
       "source_file": "crates/wf_autopilot/src/nav_v2/vertical_recovery.rs",
-      "source_location": "L1436",
+      "source_location": "L1426",
+      "weight": 1.0
+    },
+    {
+      "source": "crates_wf_autopilot_src_nav_v2_vertical_recovery_static_recovery_directive",
+      "target": "crates_wf_autopilot_src_nav_v2_vertical_recovery_dir3_from_xz_pitch",
+      "relation": "calls",
+      "_origin": "ast",
+      "confidence": "EXTRACTED",
+      "confidence_score": 1.0,
+      "context": "call",
+      "source_file": "crates/wf_autopilot/src/nav_v2/vertical_recovery.rs",
+      "source_location": "L1429",
       "weight": 1.0
     },
     {
@@ -100879,7 +100879,7 @@
       "confidence_score": 1.0,
       "context": "generic_arg",
       "source_file": "crates/wf_autopilot/src/nav_v2/ahead.rs",
-      "source_location": "L376",
+      "source_location": "L378",
       "weight": 1.0
     },
     {
@@ -101047,7 +101047,7 @@
       "confidence_score": 1.0,
       "context": "generic_arg",
       "source_file": "crates/wf_autopilot/src/nav_v2/executor.rs",
-      "source_location": "L659",
+      "source_location": "L680",
       "weight": 1.0
     },
     {
@@ -101059,7 +101059,7 @@
       "confidence_score": 1.0,
       "context": "generic_arg",
       "source_file": "crates/wf_autopilot/src/nav_v2/executor.rs",
-      "source_location": "L624",
+      "source_location": "L638",
       "weight": 1.0
     },
     {
@@ -101071,7 +101071,7 @@
       "confidence_score": 1.0,
       "context": "generic_arg",
       "source_file": "crates/wf_autopilot/src/nav_v2/executor.rs",
-      "source_location": "L634",
+      "source_location": "L648",
       "weight": 1.0
     },
     {
@@ -101083,7 +101083,7 @@
       "confidence_score": 1.0,
       "context": "generic_arg",
       "source_file": "crates/wf_autopilot/src/nav_v2/executor.rs",
-      "source_location": "L612",
+      "source_location": "L626",
       "weight": 1.0
     },
     {
@@ -101287,7 +101287,7 @@
       "confidence_score": 1.0,
       "context": "generic_arg",
       "source_file": "crates/wf_autopilot/src/nav_v2/pipeline.rs",
-      "source_location": "L798",
+      "source_location": "L811",
       "weight": 1.0
     },
     {
@@ -101299,7 +101299,7 @@
       "confidence_score": 1.0,
       "context": "generic_arg",
       "source_file": "crates/wf_autopilot/src/nav_v2/pipeline.rs",
-      "source_location": "L698",
+      "source_location": "L711",
       "weight": 1.0
     },
     {
@@ -101311,7 +101311,7 @@
       "confidence_score": 1.0,
       "context": "generic_arg",
       "source_file": "crates/wf_autopilot/src/nav_v2/pipeline.rs",
-      "source_location": "L745",
+      "source_location": "L758",
       "weight": 1.0
     },
     {
@@ -101383,7 +101383,7 @@
       "confidence_score": 1.0,
       "context": "generic_arg",
       "source_file": "crates/wf_autopilot/src/nav_v2/pipeline.rs",
-      "source_location": "L838",
+      "source_location": "L851",
       "weight": 1.0
     },
     {
@@ -122335,7 +122335,7 @@
       "confidence_score": 1.0,
       "context": "parameter_type",
       "source_file": "crates/wf_autopilot/src/nav_v2/ahead.rs",
-      "source_location": "L651",
+      "source_location": "L653",
       "weight": 1.0
     },
     {
@@ -122347,7 +122347,7 @@
       "confidence_score": 1.0,
       "context": "parameter_type",
       "source_file": "crates/wf_autopilot/src/nav_v2/ahead.rs",
-      "source_location": "L579",
+      "source_location": "L581",
       "weight": 1.0
     },
     {
@@ -122359,7 +122359,7 @@
       "confidence_score": 1.0,
       "context": "parameter_type",
       "source_file": "crates/wf_autopilot/src/nav_v2/ahead.rs",
-      "source_location": "L537",
+      "source_location": "L539",
       "weight": 1.0
     },
     {
@@ -122371,7 +122371,7 @@
       "confidence_score": 1.0,
       "context": "parameter_type",
       "source_file": "crates/wf_autopilot/src/nav_v2/ahead.rs",
-      "source_location": "L528",
+      "source_location": "L530",
       "weight": 1.0
     },
     {
@@ -122383,7 +122383,7 @@
       "confidence_score": 1.0,
       "context": "parameter_type",
       "source_file": "crates/wf_autopilot/src/nav_v2/ahead.rs",
-      "source_location": "L487",
+      "source_location": "L489",
       "weight": 1.0
     },
     {
@@ -122395,7 +122395,7 @@
       "confidence_score": 1.0,
       "context": "parameter_type",
       "source_file": "crates/wf_autopilot/src/nav_v2/ahead.rs",
-      "source_location": "L376",
+      "source_location": "L378",
       "weight": 1.0
     },
     {
@@ -122791,7 +122791,7 @@
       "confidence_score": 1.0,
       "context": "parameter_type",
       "source_file": "crates/wf_autopilot/src/nav_v2/executor.rs",
-      "source_location": "L698",
+      "source_location": "L719",
       "weight": 1.0
     },
     {
@@ -122803,7 +122803,7 @@
       "confidence_score": 1.0,
       "context": "parameter_type",
       "source_file": "crates/wf_autopilot/src/nav_v2/executor.rs",
-      "source_location": "L659",
+      "source_location": "L680",
       "weight": 1.0
     },
     {
@@ -122815,7 +122815,7 @@
       "confidence_score": 1.0,
       "context": "parameter_type",
       "source_file": "crates/wf_autopilot/src/nav_v2/executor.rs",
-      "source_location": "L659",
+      "source_location": "L680",
       "weight": 1.0
     },
     {
@@ -122827,7 +122827,7 @@
       "confidence_score": 1.0,
       "context": "parameter_type",
       "source_file": "crates/wf_autopilot/src/nav_v2/executor.rs",
-      "source_location": "L624",
+      "source_location": "L638",
       "weight": 1.0
     },
     {
@@ -122839,7 +122839,7 @@
       "confidence_score": 1.0,
       "context": "parameter_type",
       "source_file": "crates/wf_autopilot/src/nav_v2/executor.rs",
-      "source_location": "L634",
+      "source_location": "L648",
       "weight": 1.0
     },
     {
@@ -122851,7 +122851,7 @@
       "confidence_score": 1.0,
       "context": "parameter_type",
       "source_file": "crates/wf_autopilot/src/nav_v2/executor.rs",
-      "source_location": "L634",
+      "source_location": "L648",
       "weight": 1.0
     },
     {
@@ -122863,7 +122863,7 @@
       "confidence_score": 1.0,
       "context": "parameter_type",
       "source_file": "crates/wf_autopilot/src/nav_v2/executor.rs",
-      "source_location": "L634",
+      "source_location": "L648",
       "weight": 1.0
     },
     {
@@ -122875,7 +122875,7 @@
       "confidence_score": 1.0,
       "context": "parameter_type",
       "source_file": "crates/wf_autopilot/src/nav_v2/executor.rs",
-      "source_location": "L612",
+      "source_location": "L626",
       "weight": 1.0
     },
     {
@@ -122887,7 +122887,7 @@
       "confidence_score": 1.0,
       "context": "parameter_type",
       "source_file": "crates/wf_autopilot/src/nav_v2/executor.rs",
-      "source_location": "L687",
+      "source_location": "L708",
       "weight": 1.0
     },
     {
@@ -122899,7 +122899,7 @@
       "confidence_score": 1.0,
       "context": "parameter_type",
       "source_file": "crates/wf_autopilot/src/nav_v2/executor.rs",
-      "source_location": "L586",
+      "source_location": "L600",
       "weight": 1.0
     },
     {
@@ -122911,7 +122911,7 @@
       "confidence_score": 1.0,
       "context": "parameter_type",
       "source_file": "crates/wf_autopilot/src/nav_v2/executor.rs",
-      "source_location": "L355",
+      "source_location": "L367",
       "weight": 1.0
     },
     {
@@ -122923,7 +122923,7 @@
       "confidence_score": 1.0,
       "context": "parameter_type",
       "source_file": "crates/wf_autopilot/src/nav_v2/executor.rs",
-      "source_location": "L355",
+      "source_location": "L367",
       "weight": 1.0
     },
     {
@@ -122935,7 +122935,7 @@
       "confidence_score": 1.0,
       "context": "parameter_type",
       "source_file": "crates/wf_autopilot/src/nav_v2/executor.rs",
-      "source_location": "L355",
+      "source_location": "L367",
       "weight": 1.0
     },
     {
@@ -122947,7 +122947,7 @@
       "confidence_score": 1.0,
       "context": "parameter_type",
       "source_file": "crates/wf_autopilot/src/nav_v2/executor.rs",
-      "source_location": "L498",
+      "source_location": "L512",
       "weight": 1.0
     },
     {
@@ -122959,7 +122959,7 @@
       "confidence_score": 1.0,
       "context": "parameter_type",
       "source_file": "crates/wf_autopilot/src/nav_v2/executor.rs",
-      "source_location": "L498",
+      "source_location": "L512",
       "weight": 1.0
     },
     {
@@ -122971,7 +122971,7 @@
       "confidence_score": 1.0,
       "context": "parameter_type",
       "source_file": "crates/wf_autopilot/src/nav_v2/executor.rs",
-      "source_location": "L498",
+      "source_location": "L512",
       "weight": 1.0
     },
     {
@@ -123163,7 +123163,7 @@
       "confidence_score": 1.0,
       "context": "parameter_type",
       "source_file": "crates/wf_autopilot/src/nav_v2/pipeline.rs",
-      "source_location": "L672",
+      "source_location": "L685",
       "weight": 1.0
     },
     {
@@ -123175,7 +123175,7 @@
       "confidence_score": 1.0,
       "context": "parameter_type",
       "source_file": "crates/wf_autopilot/src/nav_v2/pipeline.rs",
-      "source_location": "L798",
+      "source_location": "L811",
       "weight": 1.0
     },
     {
@@ -123187,7 +123187,7 @@
       "confidence_score": 1.0,
       "context": "parameter_type",
       "source_file": "crates/wf_autopilot/src/nav_v2/pipeline.rs",
-      "source_location": "L698",
+      "source_location": "L711",
       "weight": 1.0
     },
     {
@@ -123199,7 +123199,7 @@
       "confidence_score": 1.0,
       "context": "parameter_type",
       "source_file": "crates/wf_autopilot/src/nav_v2/pipeline.rs",
-      "source_location": "L698",
+      "source_location": "L711",
       "weight": 1.0
     },
     {
@@ -123223,7 +123223,7 @@
       "confidence_score": 1.0,
       "context": "parameter_type",
       "source_file": "crates/wf_autopilot/src/nav_v2/pipeline.rs",
-      "source_location": "L745",
+      "source_location": "L758",
       "weight": 1.0
     },
     {
@@ -123235,7 +123235,7 @@
       "confidence_score": 1.0,
       "context": "parameter_type",
       "source_file": "crates/wf_autopilot/src/nav_v2/pipeline.rs",
-      "source_location": "L838",
+      "source_location": "L851",
       "weight": 1.0
     },
     {
@@ -139075,7 +139075,7 @@
       "confidence_score": 1.0,
       "context": "return_type",
       "source_file": "crates/wf_autopilot/src/nav_v2/ahead.rs",
-      "source_location": "L567",
+      "source_location": "L569",
       "weight": 1.0
     },
     {
@@ -139087,7 +139087,7 @@
       "confidence_score": 1.0,
       "context": "return_type",
       "source_file": "crates/wf_autopilot/src/nav_v2/ahead.rs",
-      "source_location": "L537",
+      "source_location": "L539",
       "weight": 1.0
     },
     {
@@ -139099,7 +139099,7 @@
       "confidence_score": 1.0,
       "context": "return_type",
       "source_file": "crates/wf_autopilot/src/nav_v2/ahead.rs",
-      "source_location": "L690",
+      "source_location": "L692",
       "weight": 1.0
     },
     {
@@ -139111,7 +139111,7 @@
       "confidence_score": 1.0,
       "context": "return_type",
       "source_file": "crates/wf_autopilot/src/nav_v2/ahead.rs",
-      "source_location": "L487",
+      "source_location": "L489",
       "weight": 1.0
     },
     {
@@ -139123,7 +139123,7 @@
       "confidence_score": 1.0,
       "context": "return_type",
       "source_file": "crates/wf_autopilot/src/nav_v2/ahead.rs",
-      "source_location": "L376",
+      "source_location": "L378",
       "weight": 1.0
     },
     {
@@ -139411,7 +139411,7 @@
       "confidence_score": 1.0,
       "context": "return_type",
       "source_file": "crates/wf_autopilot/src/nav_v2/executor.rs",
-      "source_location": "L687",
+      "source_location": "L708",
       "weight": 1.0
     },
     {
@@ -139435,7 +139435,7 @@
       "confidence_score": 1.0,
       "context": "return_type",
       "source_file": "crates/wf_autopilot/src/nav_v2/executor.rs",
-      "source_location": "L355",
+      "source_location": "L367",
       "weight": 1.0
     },
     {
@@ -139447,7 +139447,7 @@
       "confidence_score": 1.0,
       "context": "return_type",
       "source_file": "crates/wf_autopilot/src/nav_v2/executor.rs",
-      "source_location": "L498",
+      "source_location": "L512",
       "weight": 1.0
     },
     {
@@ -139747,7 +139747,7 @@
       "confidence_score": 1.0,
       "context": "return_type",
       "source_file": "crates/wf_autopilot/src/nav_v2/pipeline.rs",
-      "source_location": "L745",
+      "source_location": "L758",
       "weight": 1.0
     },
     {
@@ -139759,7 +139759,7 @@
       "confidence_score": 1.0,
       "context": "return_type",
       "source_file": "crates/wf_autopilot/src/nav_v2/pipeline.rs",
-      "source_location": "L745",
+      "source_location": "L758",
       "weight": 1.0
     },
     {
@@ -139783,7 +139783,7 @@
       "confidence_score": 1.0,
       "context": "return_type",
       "source_file": "crates/wf_autopilot/src/nav_v2/pipeline.rs",
-      "source_location": "L838",
+      "source_location": "L851",
       "weight": 1.0
     },
     {
@@ -156461,7 +156461,7 @@
       "confidence": "EXTRACTED",
       "confidence_score": 1.0,
       "source_file": "crates/wf_autopilot/src/nav_v2/ahead.rs",
-      "source_location": "L376",
+      "source_location": "L378",
       "weight": 1.0
     },
     {
@@ -156472,7 +156472,7 @@
       "confidence": "EXTRACTED",
       "confidence_score": 1.0,
       "source_file": "crates/wf_autopilot/src/nav_v2/ahead.rs",
-      "source_location": "L436",
+      "source_location": "L438",
       "weight": 1.0
     },
     {
@@ -156483,7 +156483,7 @@
       "confidence": "EXTRACTED",
       "confidence_score": 1.0,
       "source_file": "crates/wf_autopilot/src/nav_v2/ahead.rs",
-      "source_location": "L467",
+      "source_location": "L469",
       "weight": 1.0
     },
     {
@@ -156494,7 +156494,7 @@
       "confidence": "EXTRACTED",
       "confidence_score": 1.0,
       "source_file": "crates/wf_autopilot/src/nav_v2/ahead.rs",
-      "source_location": "L487",
+      "source_location": "L489",
       "weight": 1.0
     },
     {
@@ -156505,7 +156505,7 @@
       "confidence": "EXTRACTED",
       "confidence_score": 1.0,
       "source_file": "crates/wf_autopilot/src/nav_v2/ahead.rs",
-      "source_location": "L516",
+      "source_location": "L518",
       "weight": 1.0
     },
     {
@@ -156516,7 +156516,7 @@
       "confidence": "EXTRACTED",
       "confidence_score": 1.0,
       "source_file": "crates/wf_autopilot/src/nav_v2/ahead.rs",
-      "source_location": "L528",
+      "source_location": "L530",
       "weight": 1.0
     },
     {
@@ -156527,7 +156527,7 @@
       "confidence": "EXTRACTED",
       "confidence_score": 1.0,
       "source_file": "crates/wf_autopilot/src/nav_v2/ahead.rs",
-      "source_location": "L537",
+      "source_location": "L539",
       "weight": 1.0
     },
     {
@@ -156538,7 +156538,7 @@
       "confidence": "EXTRACTED",
       "confidence_score": 1.0,
       "source_file": "crates/wf_autopilot/src/nav_v2/ahead.rs",
-      "source_location": "L567",
+      "source_location": "L569",
       "weight": 1.0
     },
     {
@@ -156549,7 +156549,7 @@
       "confidence": "EXTRACTED",
       "confidence_score": 1.0,
       "source_file": "crates/wf_autopilot/src/nav_v2/ahead.rs",
-      "source_location": "L579",
+      "source_location": "L581",
       "weight": 1.0
     },
     {
@@ -156560,7 +156560,7 @@
       "confidence": "EXTRACTED",
       "confidence_score": 1.0,
       "source_file": "crates/wf_autopilot/src/nav_v2/ahead.rs",
-      "source_location": "L651",
+      "source_location": "L653",
       "weight": 1.0
     },
     {
@@ -156571,7 +156571,7 @@
       "confidence": "EXTRACTED",
       "confidence_score": 1.0,
       "source_file": "crates/wf_autopilot/src/nav_v2/ahead.rs",
-      "source_location": "L690",
+      "source_location": "L692",
       "weight": 1.0
     },
     {
@@ -156582,7 +156582,7 @@
       "confidence": "EXTRACTED",
       "confidence_score": 1.0,
       "source_file": "crates/wf_autopilot/src/nav_v2/ahead.rs",
-      "source_location": "L700",
+      "source_location": "L702",
       "weight": 1.0
     },
     {
@@ -156593,7 +156593,7 @@
       "confidence": "EXTRACTED",
       "confidence_score": 1.0,
       "source_file": "crates/wf_autopilot/src/nav_v2/ahead.rs",
-      "source_location": "L705",
+      "source_location": "L707",
       "weight": 1.0
     },
     {
@@ -156846,7 +156846,7 @@
       "confidence": "EXTRACTED",
       "confidence_score": 1.0,
       "source_file": "crates/wf_autopilot/src/nav_v2/executor.rs",
-      "source_location": "L612",
+      "source_location": "L626",
       "weight": 1.0
     },
     {
@@ -156857,7 +156857,7 @@
       "confidence": "EXTRACTED",
       "confidence_score": 1.0,
       "source_file": "crates/wf_autopilot/src/nav_v2/executor.rs",
-      "source_location": "L624",
+      "source_location": "L638",
       "weight": 1.0
     },
     {
@@ -156868,7 +156868,7 @@
       "confidence": "EXTRACTED",
       "confidence_score": 1.0,
       "source_file": "crates/wf_autopilot/src/nav_v2/executor.rs",
-      "source_location": "L634",
+      "source_location": "L648",
       "weight": 1.0
     },
     {
@@ -156879,29 +156879,7 @@
       "confidence": "EXTRACTED",
       "confidence_score": 1.0,
       "source_file": "crates/wf_autopilot/src/nav_v2/executor.rs",
-      "source_location": "L659",
-      "weight": 1.0
-    },
-    {
-      "source": "crates_wf_autopilot_src_nav_v2_executor",
-      "target": "crates_wf_autopilot_src_nav_v2_executor_resolve_stop_goal_dist",
-      "relation": "contains",
-      "_origin": "ast",
-      "confidence": "EXTRACTED",
-      "confidence_score": 1.0,
-      "source_file": "crates/wf_autopilot/src/nav_v2/executor.rs",
-      "source_location": "L687",
-      "weight": 1.0
-    },
-    {
-      "source": "crates_wf_autopilot_src_nav_v2_executor",
-      "target": "crates_wf_autopilot_src_nav_v2_executor_compute_look_and_preturn",
-      "relation": "contains",
-      "_origin": "ast",
-      "confidence": "EXTRACTED",
-      "confidence_score": 1.0,
-      "source_file": "crates/wf_autopilot/src/nav_v2/executor.rs",
-      "source_location": "L698",
+      "source_location": "L680",
       "weight": 1.0
     },
     {
@@ -156917,13 +156895,35 @@
     },
     {
       "source": "crates_wf_autopilot_src_nav_v2_executor",
+      "target": "crates_wf_autopilot_src_nav_v2_executor_resolve_stop_goal_dist",
+      "relation": "contains",
+      "_origin": "ast",
+      "confidence": "EXTRACTED",
+      "confidence_score": 1.0,
+      "source_file": "crates/wf_autopilot/src/nav_v2/executor.rs",
+      "source_location": "L708",
+      "weight": 1.0
+    },
+    {
+      "source": "crates_wf_autopilot_src_nav_v2_executor",
+      "target": "crates_wf_autopilot_src_nav_v2_executor_compute_look_and_preturn",
+      "relation": "contains",
+      "_origin": "ast",
+      "confidence": "EXTRACTED",
+      "confidence_score": 1.0,
+      "source_file": "crates/wf_autopilot/src/nav_v2/executor.rs",
+      "source_location": "L719",
+      "weight": 1.0
+    },
+    {
+      "source": "crates_wf_autopilot_src_nav_v2_executor",
       "target": "crates_wf_autopilot_src_nav_v2_executor_compensate_dj_momentum",
       "relation": "contains",
       "_origin": "ast",
       "confidence": "EXTRACTED",
       "confidence_score": 1.0,
       "source_file": "crates/wf_autopilot/src/nav_v2/executor.rs",
-      "source_location": "L717",
+      "source_location": "L738",
       "weight": 1.0
     },
     {
@@ -156934,7 +156934,7 @@
       "confidence": "EXTRACTED",
       "confidence_score": 1.0,
       "source_file": "crates/wf_autopilot/src/nav_v2/executor.rs",
-      "source_location": "L731",
+      "source_location": "L752",
       "weight": 1.0
     },
     {
@@ -156945,7 +156945,7 @@
       "confidence": "EXTRACTED",
       "confidence_score": 1.0,
       "source_file": "crates/wf_autopilot/src/nav_v2/executor.rs",
-      "source_location": "L736",
+      "source_location": "L757",
       "weight": 1.0
     },
     {
@@ -156956,7 +156956,7 @@
       "confidence": "EXTRACTED",
       "confidence_score": 1.0,
       "source_file": "crates/wf_autopilot/src/nav_v2/executor.rs",
-      "source_location": "L743",
+      "source_location": "L764",
       "weight": 1.0
     },
     {
@@ -156967,7 +156967,7 @@
       "confidence": "EXTRACTED",
       "confidence_score": 1.0,
       "source_file": "crates/wf_autopilot/src/nav_v2/executor.rs",
-      "source_location": "L748",
+      "source_location": "L769",
       "weight": 1.0
     },
     {
@@ -157033,7 +157033,7 @@
       "confidence": "EXTRACTED",
       "confidence_score": 1.0,
       "source_file": "crates/wf_autopilot/src/nav_v2/pipeline.rs",
-      "source_location": "L838",
+      "source_location": "L851",
       "weight": 1.0
     },
     {
@@ -157044,7 +157044,7 @@
       "confidence": "EXTRACTED",
       "confidence_score": 1.0,
       "source_file": "crates/wf_autopilot/src/nav_v2/pipeline.rs",
-      "source_location": "L846",
+      "source_location": "L859",
       "weight": 1.0
     },
     {
@@ -179660,7 +179660,7 @@
       "confidence": "EXTRACTED",
       "confidence_score": 1.0,
       "source_file": "crates/wf_autopilot/src/nav_v2/executor.rs",
-      "source_location": "L355",
+      "source_location": "L367",
       "weight": 1.0
     },
     {
@@ -179671,7 +179671,7 @@
       "confidence": "EXTRACTED",
       "confidence_score": 1.0,
       "source_file": "crates/wf_autopilot/src/nav_v2/executor.rs",
-      "source_location": "L498",
+      "source_location": "L512",
       "weight": 1.0
     },
     {
@@ -179682,7 +179682,7 @@
       "confidence": "EXTRACTED",
       "confidence_score": 1.0,
       "source_file": "crates/wf_autopilot/src/nav_v2/executor.rs",
-      "source_location": "L586",
+      "source_location": "L600",
       "weight": 1.0
     },
     {
@@ -179946,7 +179946,7 @@
       "confidence": "EXTRACTED",
       "confidence_score": 1.0,
       "source_file": "crates/wf_autopilot/src/nav_v2/pipeline.rs",
-      "source_location": "L654",
+      "source_location": "L667",
       "weight": 1.0
     },
     {
@@ -179957,7 +179957,7 @@
       "confidence": "EXTRACTED",
       "confidence_score": 1.0,
       "source_file": "crates/wf_autopilot/src/nav_v2/pipeline.rs",
-      "source_location": "L672",
+      "source_location": "L685",
       "weight": 1.0
     },
     {
@@ -179968,7 +179968,7 @@
       "confidence": "EXTRACTED",
       "confidence_score": 1.0,
       "source_file": "crates/wf_autopilot/src/nav_v2/pipeline.rs",
-      "source_location": "L698",
+      "source_location": "L711",
       "weight": 1.0
     },
     {
@@ -179979,7 +179979,7 @@
       "confidence": "EXTRACTED",
       "confidence_score": 1.0,
       "source_file": "crates/wf_autopilot/src/nav_v2/pipeline.rs",
-      "source_location": "L745",
+      "source_location": "L758",
       "weight": 1.0
     },
     {
@@ -179990,7 +179990,7 @@
       "confidence": "EXTRACTED",
       "confidence_score": 1.0,
       "source_file": "crates/wf_autopilot/src/nav_v2/pipeline.rs",
-      "source_location": "L798",
+      "source_location": "L811",
       "weight": 1.0
     },
     {
@@ -188140,7 +188140,7 @@
       "confidence_score": 0.85,
       "context": "call",
       "source_file": "crates/wf_autopilot/src/nav_v2/ahead.rs",
-      "source_location": "L418",
+      "source_location": "L420",
       "weight": 1.0
     },
     {
@@ -188260,7 +188260,7 @@
       "confidence_score": 0.85,
       "context": "call",
       "source_file": "crates/wf_autopilot/src/nav_v2/executor.rs",
-      "source_location": "L718",
+      "source_location": "L739",
       "weight": 1.0
     },
     {
@@ -188272,7 +188272,7 @@
       "confidence_score": 0.85,
       "context": "call",
       "source_file": "crates/wf_autopilot/src/nav_v2/executor.rs",
-      "source_location": "L724",
+      "source_location": "L745",
       "weight": 1.0
     },
     {
@@ -188284,7 +188284,7 @@
       "confidence_score": 0.85,
       "context": "call",
       "source_file": "crates/wf_autopilot/src/nav_v2/executor.rs",
-      "source_location": "L699",
+      "source_location": "L720",
       "weight": 1.0
     },
     {
@@ -188296,7 +188296,7 @@
       "confidence_score": 0.85,
       "context": "call",
       "source_file": "crates/wf_autopilot/src/nav_v2/executor.rs",
-      "source_location": "L709",
+      "source_location": "L730",
       "weight": 1.0
     },
     {
@@ -188308,7 +188308,7 @@
       "confidence_score": 0.85,
       "context": "call",
       "source_file": "crates/wf_autopilot/src/nav_v2/executor.rs",
-      "source_location": "L680",
+      "source_location": "L701",
       "weight": 1.0
     },
     {
@@ -188320,7 +188320,7 @@
       "confidence_score": 0.85,
       "context": "call",
       "source_file": "crates/wf_autopilot/src/nav_v2/executor.rs",
-      "source_location": "L737",
+      "source_location": "L758",
       "weight": 1.0
     },
     {
@@ -188332,7 +188332,7 @@
       "confidence_score": 0.85,
       "context": "call",
       "source_file": "crates/wf_autopilot/src/nav_v2/executor.rs",
-      "source_location": "L656",
+      "source_location": "L677",
       "weight": 1.0
     },
     {
@@ -188344,7 +188344,7 @@
       "confidence_score": 0.85,
       "context": "call",
       "source_file": "crates/wf_autopilot/src/nav_v2/executor.rs",
-      "source_location": "L587",
+      "source_location": "L601",
       "weight": 1.0
     },
     {
@@ -188356,7 +188356,7 @@
       "confidence_score": 0.85,
       "context": "call",
       "source_file": "crates/wf_autopilot/src/nav_v2/executor.rs",
-      "source_location": "L363",
+      "source_location": "L375",
       "weight": 1.0
     },
     {
@@ -188368,7 +188368,7 @@
       "confidence_score": 0.85,
       "context": "call",
       "source_file": "crates/wf_autopilot/src/nav_v2/executor.rs",
-      "source_location": "L384",
+      "source_location": "L396",
       "weight": 1.0
     },
     {
@@ -188380,7 +188380,7 @@
       "confidence_score": 0.85,
       "context": "call",
       "source_file": "crates/wf_autopilot/src/nav_v2/executor.rs",
-      "source_location": "L398",
+      "source_location": "L410",
       "weight": 1.0
     },
     {
@@ -188396,6 +188396,30 @@
       "weight": 1.0
     },
     {
+      "source": "crates_wf_autopilot_src_nav_v2_executor_tacticalskillexecutor_try_parkour_launch",
+      "target": "crates_wf_autopilot_src_nav_v2_ahead_norm_xz",
+      "relation": "calls",
+      "_origin": "ast",
+      "confidence": "INFERRED",
+      "confidence_score": 0.85,
+      "context": "call",
+      "source_file": "crates/wf_autopilot/src/nav_v2/executor.rs",
+      "source_location": "L333",
+      "weight": 1.0
+    },
+    {
+      "source": "crates_wf_autopilot_src_nav_v2_executor_tacticalskillexecutor_try_parkour_launch",
+      "target": "crates_wf_autopilot_src_nav_v2_ahead_angle_between_xz",
+      "relation": "calls",
+      "_origin": "ast",
+      "confidence": "INFERRED",
+      "confidence_score": 0.85,
+      "context": "call",
+      "source_file": "crates/wf_autopilot/src/nav_v2/executor.rs",
+      "source_location": "L334",
+      "weight": 1.0
+    },
+    {
       "source": "crates_wf_autopilot_src_nav_v2_pipeline_navv2pipeline_tick",
       "target": "crates_wf_autopilot_src_tas_arbiter_camera_basis_from_matrix",
       "relation": "calls",
@@ -188404,7 +188428,7 @@
       "confidence_score": 0.85,
       "context": "call",
       "source_file": "crates/wf_autopilot/src/nav_v2/pipeline.rs",
-      "source_location": "L616",
+      "source_location": "L629",
       "weight": 1.0
     },
     {
@@ -191935,5 +191959,5 @@
     }
   ],
   "hyperedges": [],
-  "built_at_commit": "5cb0e2d4440a5419c423e317ab52f473e9a35272"
+  "built_at_commit": "54d00d9ffee73d7c6f2df311036e83fed81e1c55"
 }

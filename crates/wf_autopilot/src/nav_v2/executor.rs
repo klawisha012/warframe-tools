@@ -323,7 +323,19 @@ impl TacticalSkillExecutor {
             return None;
         }
 
-        let dir_xz = ahead.chord_dir_xz;
+        // Gently pull off-center launches back toward the corridor centerline (~10 m ahead)
+        // so BulletJump threads cleanly through doorway openings instead of grazing jambs.
+        let mut dir_xz = ahead.chord_dir_xz;
+        if ahead.lateral_err_m.abs() > 0.25 {
+            let aim_dist = ahead.straight_clear_m.clamp(6.0, 10.0);
+            let aim_x = ahead.projected_pt[0] + ahead.chord_dir_xz[0] * aim_dist - st.pos[0];
+            let aim_z = ahead.projected_pt[2] + ahead.chord_dir_xz[1] * aim_dist - st.pos[2];
+            if let Some(centered) = norm_xz([aim_x, aim_z]) {
+                if angle_between_xz(centered, ahead.chord_dir_xz) <= 12.0_f32.to_radians() {
+                    dir_xz = centered;
+                }
+            }
+        }
         let yaw = yaw_from_xz(dir_xz);
         // Low flat pitch (0.02..=0.08 rad) stays below 2.4 m doorway lintels.
         let ceil_margin = ((ahead.min_ceil_h.min(live_ceil_h) - STRAIGHT_MIN_CEIL_H_M) / 2.0)
@@ -436,15 +448,17 @@ impl TacticalSkillExecutor {
             }
         }
 
-        // 3. Imminent wall hit (vel * 0.24 s capsule check) or fast StopGoal < 10 m -> AimGlide brake.
-        //    Only brake mid-flight for walls when approaching a real turn/obstruction (`straight_clear_m < 5.5`)
-        //    or flying off-corridor (`> 18 deg`) so straight ramps/doorways never trigger RMB drag.
+        // 3. Imminent wall hit (when air_jumps == 0 and heading into a dead-end wall < 4.5 m
+        //    or flying > 45 deg off-corridor) or fast StopGoal < 10 m -> AimGlide brake.
+        //    Never air-brake while rising (`vy > 3.5`) or on open `>= 4.5 m` corridors so
+        //    high-speed BulletJump/AirRoll momentum is never killed by false RMB drag.
         let fast_stop_approach =
             stop_goal_dist.is_some_and(|d| d < 10.0) && speed_xz > 8.0;
-        let vel_diverges = vel_dir
-            .is_some_and(|vd| angle_between_xz(vd, ahead.chord_dir_xz) > 18.0_f32.to_radians());
-        let vel_wall_hit = speed_xz > 4.0
-            && (ahead.straight_clear_m < 5.5 || vel_diverges)
+        let vel_diverges_hard = vel_dir
+            .is_some_and(|vd| angle_between_xz(vd, ahead.chord_dir_xz) > 45.0_f32.to_radians());
+        let vel_wall_hit = st.vel[1] <= 3.5
+            && speed_xz > 4.0
+            && (ahead.straight_clear_m < 4.5 || vel_diverges_hard)
             && predicts_air_wall_hit(st, ahead.projected_pt[1], input.geom, input.dynamics);
         if vel_wall_hit || fast_stop_approach {
             let brake_dir = vel_dir
@@ -644,14 +658,21 @@ fn predicts_air_wall_hit(
     // linear-tangent false positives against 2.4 m doorway lintels while rising, and clamps
     // slightly above floor so descending cleanly toward open ground never counts as a wall hit.
     const GRAVITY_M_S2: f32 = 19.6;
+    const MAX_AIR_BRAKE_PROBE_M: f32 = 6.5;
+    let speed_xz = st.vel[0].hypot(st.vel[2]);
+    let dt_probe = if speed_xz > 1e-3 {
+        AIR_BRAKE_HORIZON_S.min(MAX_AIR_BRAKE_PROBE_M / speed_xz)
+    } else {
+        AIR_BRAKE_HORIZON_S
+    };
     let start_y = st.pos[1].max(corridor_y + 0.50);
     let a = [st.pos[0], start_y, st.pos[2]];
-    let dy = st.vel[1] * AIR_BRAKE_HORIZON_S - 0.5 * GRAVITY_M_S2 * AIR_BRAKE_HORIZON_S * AIR_BRAKE_HORIZON_S;
+    let dy = (st.vel[1] * dt_probe - 0.5 * GRAVITY_M_S2 * dt_probe * dt_probe).min(0.35);
     let end_y = (start_y + dy).max(corridor_y + 0.50);
     let b = [
-        st.pos[0] + st.vel[0] * AIR_BRAKE_HORIZON_S,
+        st.pos[0] + st.vel[0] * dt_probe,
         end_y,
-        st.pos[2] + st.vel[2] * AIR_BRAKE_HORIZON_S,
+        st.pos[2] + st.vel[2] * dt_probe,
     ];
     sweep_corridor_forward(a, b, geom, dynamics).is_some()
 }
