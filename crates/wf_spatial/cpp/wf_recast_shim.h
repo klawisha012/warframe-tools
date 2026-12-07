@@ -10,9 +10,12 @@ extern "C" {
 #define WF_AREA_WALKABLE 1
 #define WF_AREA_PIT      2
 #define WF_AREA_PARKOUR  3
+#define WF_AREA_HAZARD   4
+#define WF_AREA_LOW_CEIL 5
 
 typedef struct WfNavMesh WfNavMesh;
 typedef struct WfNavMeshQuery WfNavMeshQuery;
+typedef struct WfTilePolyMesh WfTilePolyMesh;
 
 typedef struct WfBakeConfig {
     float tile_size_m;
@@ -53,6 +56,40 @@ typedef struct WfStraightPathStep {
     uint32_t link_user_id;
 } WfStraightPathStep;
 
+typedef struct WfDynamicCostBox {
+    float lo[3];
+    float hi[3];
+    float cost_mult;
+} WfDynamicCostBox;
+
+typedef struct WfCorridorPortal {
+    float left[3];
+    float right[3];
+    uint8_t area;
+    uint8_t is_offmesh_link;
+    uint32_t link_user_id;
+    uint64_t poly_ref;
+} WfCorridorPortal;
+
+typedef struct WfSolidBox {
+    float center[3];
+    float axis_x[3];
+    float axis_y[3];
+    float axis_z[3];
+    float half[3];
+    float aabb_lo[3];
+    float aabb_hi[3];
+} WfSolidBox;
+
+#define WF_SOLID_CONVEX_MAX_PLANES 24
+
+typedef struct WfSolidConvex {
+    float planes[WF_SOLID_CONVEX_MAX_PLANES][4];
+    int32_t plane_count;
+    float aabb_lo[3];
+    float aabb_hi[3];
+} WfSolidConvex;
+
 typedef float (*WfLinkCostCallback)(void* user_data, uint32_t user_id, float dist);
 
 // Bake a single Recast/Detour tile.
@@ -74,6 +111,38 @@ int wf_bake_tile(
 );
 
 void wf_free_tile_data(uint8_t* data);
+
+// Pass-1 Recast voxelization + polymesh build; keeps rcPolyMesh/rcPolyMeshDetail alive so Pass 2
+// can attach off-mesh links via wf_polymesh_build_tile_data without re-running Recast.
+// Also writes the initial 0-link Detour tile into *out_base_data / *out_base_size.
+WfTilePolyMesh* wf_bake_tile_polymesh(
+    int32_t tx,
+    int32_t tz,
+    const float bounds_lo[3],
+    const float bounds_hi[3],
+    const float* verts,
+    int32_t vert_count,
+    const int32_t* tris,
+    int32_t tri_count,
+    const WfBakeConfig* cfg,
+    const WfSolidBox* solid_boxes,
+    int32_t solid_box_count,
+    const WfSolidConvex* solid_convexes,
+    int32_t solid_convex_count,
+    uint8_t** out_base_data,
+    int32_t* out_base_size
+);
+
+// Serializes a Detour tile from a pre-baked WfTilePolyMesh + optional off-mesh links.
+int wf_polymesh_build_tile_data(
+    const WfTilePolyMesh* pm,
+    const WfOffMeshLink* links,
+    int32_t link_count,
+    uint8_t** out_data,
+    int32_t* out_size
+);
+
+void wf_free_tile_polymesh(WfTilePolyMesh* pm);
 
 WfNavMesh* wf_navmesh_create(
     const float origin[3],
@@ -135,6 +204,25 @@ int32_t wf_navmesh_find_straight_path(
     void* cost_user_data,
     WfStraightPathStep* out_steps,
     int32_t max_steps,
+    uint8_t* out_reached_goal
+);
+
+// Runs findNearestPoly + findPath + portal extraction with read-only dynamic obstacle cost boxes.
+// Returns number of portals written (>= 0) on success, or -1 on failure.
+int32_t wf_navmesh_find_portal_corridor(
+    const WfNavMesh* nav,
+    WfNavMeshQuery* query,
+    const float start[3],
+    const float goal[3],
+    WfLinkCostCallback cost_cb,
+    void* cost_user_data,
+    const WfDynamicCostBox* dyn_boxes,
+    int32_t dyn_box_count,
+    float out_start_pos[3],
+    float out_end_pos[3],
+    WfCorridorPortal* out_portals,
+    int32_t max_portals,
+    int32_t* out_poly_count,
     uint8_t* out_reached_goal
 );
 

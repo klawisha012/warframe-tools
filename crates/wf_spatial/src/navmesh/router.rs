@@ -4,11 +4,12 @@ use std::time::Instant;
 
 use crate::d3;
 use crate::local_3d::{Local3DPath, SMOOTH_CLEARANCE_MIN_M};
+use crate::navmesh::funnel::{build_segment_metadata, funnel_portal_corridor};
 use crate::navmesh::offmesh_links::price_parkour_link;
 use crate::navmesh::types::{
-    NavMeshQueryBackend, ParkourLinkPricer, StraightPathStep, AREA_PIT,
+    DynamicCostBox, NavMeshQueryBackend, ParkourLinkPricer, StraightPathStep, AREA_PIT,
 };
-use crate::physx::{Capsule, Geometry};
+use crate::physx::{Capsule, DynamicObstacle, DynamicObstacleKind, Geometry};
 use crate::reachability::ReachabilityTable;
 
 /// Sentinel cost returned to Detour's `dtQueryFilter::getCost` when an off-mesh link is missing
@@ -17,6 +18,44 @@ pub const DISALLOWED_LINK_COST: f32 = 1.0e6;
 
 /// Tight standing capsule radius matching `Local3DConfig::default().capsule_radius_m`.
 const TIGHT_CAPSULE_R: f32 = 0.36;
+
+/// Converts live `DynamicObstacle`s and `RespawnPit` AABBs into read-only [`DynamicCostBox`]es for
+/// Detour's `dtQueryFilter`: `DoorLeaf` remains passable, `PopUpBarrier` applies a soft detour
+/// cost (`8x`), `TallPillar`/`MovingPlatform` apply a strong avoidance cost (`80x`), and pits
+/// apply a hard penalty (`<= 0.0`).
+pub fn build_dynamic_cost_boxes(
+    dynamics: &[DynamicObstacle],
+    pits: &[([f32; 3], [f32; 3])],
+) -> Vec<DynamicCostBox> {
+    let mut boxes = Vec::with_capacity(dynamics.len() + pits.len());
+    for d in dynamics {
+        if !d.has_valid_bounds() {
+            continue;
+        }
+        let (pad_xz, pad_y, cost_mult) = match d.kind {
+            // Sliding Warframe doors open on approach — keep strictly passable.
+            DynamicObstacleKind::DoorLeaf => continue,
+            DynamicObstacleKind::PopUpBarrier => (0.42, 0.25, 8.0),
+            DynamicObstacleKind::TallPillar => (0.50, 0.65, 80.0),
+            DynamicObstacleKind::MovingPlatform => (0.48, 0.20, 80.0),
+        };
+        boxes.push(DynamicCostBox {
+            lo: [d.lo[0] - pad_xz, d.lo[1] - pad_y, d.lo[2] - pad_xz],
+            hi: [d.hi[0] + pad_xz, d.hi[1] + pad_y, d.hi[2] + pad_xz],
+            cost_mult,
+        });
+    }
+    for &(lo, hi) in pits {
+        if (0..3).all(|k| lo[k].is_finite() && hi[k].is_finite() && lo[k] <= hi[k]) {
+            boxes.push(DynamicCostBox {
+                lo: [lo[0] - 0.35, lo[1] - 0.50, lo[2] - 0.35],
+                hi: [hi[0] + 0.35, hi[1] + 1.50, hi[2] + 0.35],
+                cost_mult: 0.0,
+            });
+        }
+    }
+    boxes
+}
 
 /// Marks each `Respawn Pit` AABB with [`AREA_PIT`] on the navmesh query backend.
 pub fn mark_respawn_pits<B: NavMeshQueryBackend>(
@@ -49,15 +88,38 @@ pub fn plan_indoor_navmesh<B: NavMeshQueryBackend>(
 }
 
 /// Plans an indoor corridor over `backend` with an explicit [`ParkourLinkPricer`].
-///
-/// Converts `pricer` traversal seconds into equivalent walking meters (`cost_s * ground_speed_eff`)
-/// so off-mesh link costs share the exact unit scale of Detour's walkable polygon meter costs and
-/// Euclidean heuristic.
 pub fn plan_indoor_navmesh_with_pricer<B: NavMeshQueryBackend>(
     backend: &B,
     geom: &Geometry,
     start: [f32; 3],
     goal: [f32; 3],
+    reach: &ReachabilityTable,
+    pricer: ParkourLinkPricer,
+    allow_flight_los: bool,
+) -> Option<Local3DPath> {
+    plan_indoor_navmesh_with_dynamics(
+        backend,
+        geom,
+        start,
+        goal,
+        &[],
+        &[],
+        reach,
+        pricer,
+        allow_flight_los,
+    )
+}
+
+/// Plans a clearance-centered indoor corridor over `backend`, applying dynamic obstacle and pit
+/// cost boxes read-only in Detour's query filter and running the Clearance-Biased Portal Funnel.
+#[allow(clippy::too_many_arguments)]
+pub fn plan_indoor_navmesh_with_dynamics<B: NavMeshQueryBackend>(
+    backend: &B,
+    geom: &Geometry,
+    start: [f32; 3],
+    goal: [f32; 3],
+    dynamics: &[DynamicObstacle],
+    pits: &[([f32; 3], [f32; 3])],
     reach: &ReachabilityTable,
     pricer: ParkourLinkPricer,
     allow_flight_los: bool,
@@ -80,7 +142,36 @@ pub fn plan_indoor_navmesh_with_pricer<B: NavMeshQueryBackend>(
             })
             .unwrap_or(DISALLOWED_LINK_COST)
     };
+    let dyn_boxes = build_dynamic_cost_boxes(dynamics, pits);
+    let link_lookup = |uid: u32| backend.link_meta(uid);
 
+    if let Some(corridor) =
+        backend.find_portal_corridor_priced(start, goal, reach, pricer, &dyn_boxes)
+    {
+        let reached_goal = corridor.reached_goal;
+        let expanded_nodes = corridor.poly_count;
+        let (mut pts, mut jumps, mut segments) =
+            funnel_portal_corridor(&corridor, geom, dynamics, &link_lookup);
+
+        if allow_flight_los && pts.len() >= 3 {
+            shortcut_flight_3d(geom, &mut pts, &mut jumps);
+            let link_ids = vec![None; jumps.len()];
+            let widths = vec![None; jumps.len()];
+            segments = build_segment_metadata(geom, &pts, &jumps, &link_ids, &widths, &link_lookup);
+        }
+
+        return Some(Local3DPath {
+            pts,
+            jumps,
+            segments,
+            reached_goal,
+            partial: !reached_goal,
+            expanded_nodes,
+            compute_us: t0.elapsed().as_micros() as u64,
+        });
+    }
+
+    // Legacy mock-backend fallback when `NavMeshQueryBackend::find_portal_corridor` is unimplemented.
     let (raw_steps, reached_goal) = backend.find_straight_path(start, goal, &cost_fn)?;
     if raw_steps.is_empty() {
         return None;
@@ -92,6 +183,9 @@ pub fn plan_indoor_navmesh_with_pricer<B: NavMeshQueryBackend>(
         if let Some(prev) = dedup.last_mut() {
             if d3(prev.pos, step.pos) < 1e-4 {
                 prev.is_offmesh_link |= step.is_offmesh_link;
+                if step.is_offmesh_link && step.link_user_id != 0 {
+                    prev.link_user_id = step.link_user_id;
+                }
                 continue;
             }
         }
@@ -104,6 +198,11 @@ pub fn plan_indoor_navmesh_with_pricer<B: NavMeshQueryBackend>(
         .take(pts.len().saturating_sub(1))
         .map(|s| s.is_offmesh_link)
         .collect();
+    let link_ids_raw: Vec<Option<u32>> = dedup
+        .iter()
+        .take(pts.len().saturating_sub(1))
+        .map(|s| (s.is_offmesh_link && s.link_user_id != 0).then_some(s.link_user_id))
+        .collect();
 
     center_walking_corners(geom, &mut pts, &mut jumps);
 
@@ -111,9 +210,18 @@ pub fn plan_indoor_navmesh_with_pricer<B: NavMeshQueryBackend>(
         shortcut_flight_3d(geom, &mut pts, &mut jumps);
     }
 
+    let link_ids = if link_ids_raw.len() == jumps.len() {
+        link_ids_raw
+    } else {
+        vec![None; jumps.len()]
+    };
+    let widths = vec![None; jumps.len()];
+    let segments = build_segment_metadata(geom, &pts, &jumps, &link_ids, &widths, &link_lookup);
+
     Some(Local3DPath {
         pts,
         jumps,
+        segments,
         reached_goal,
         partial: !reached_goal,
         expanded_nodes,

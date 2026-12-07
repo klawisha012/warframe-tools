@@ -12,6 +12,8 @@ use super::ArcSlot;
 
 /// Priority window around `(player, goal)` baked before draining the rest of the mission into RAM.
 pub const PRIORITY_RADIUS_M: f32 = 64.0;
+/// Immediate player-neighborhood radius baked in parallel as Stage 1 (`< 30 ms` target).
+pub const IMMEDIATE_PRIORITY_RADIUS_M: f32 = 40.0;
 
 /// Contract 6 (`Spec #126`): background tile baker seam owned by `wf_spatial` integration wiring.
 pub trait TileBakeDriver: Send + 'static {
@@ -24,6 +26,27 @@ pub trait TileBakeDriver: Send + 'static {
         geom: &Geometry,
         coord: TileCoord,
     ) -> Option<Arc<Self::Snapshot>>;
+
+    /// When `true`, [`NavMeshWorker`] drives staged multi-core parallel batches
+    /// (Stage 1 immediate player radius `< 30 ms`, Stage 2 remaining base tiles, Stage 3 Pass-2
+    /// parkour links `< 400 ms` total) instead of sequential per-tile baking.
+    fn supports_parallel_batch(&self) -> bool {
+        false
+    }
+
+    /// Pass-1 parallel base-tile bake & mount for a batch of tile coordinates.
+    fn bake_batch_base(
+        &mut self,
+        _geom: &Geometry,
+        _coords: &[TileCoord],
+    ) -> Option<Arc<Self::Snapshot>> {
+        None
+    }
+
+    /// Pass-2 parallel off-mesh parkour link attachment for tiles mounted since `reset_world`.
+    fn finalize_batch_links(&mut self, _geom: &Geometry) -> Option<Arc<Self::Snapshot>> {
+        None
+    }
 
     fn reset_world(&mut self);
 }
@@ -192,6 +215,42 @@ fn pick_next_tile(
     Some(pending.swap_remove(best_idx))
 }
 
+fn player_dist_xz(coord: TileCoord, origin: [f32; 3], tile_size_m: f32, focus: Option<Focus>) -> f32 {
+    let cx = origin[0] + (coord.tx as f32 + 0.5) * tile_size_m;
+    let cz = origin[2] + (coord.tz as f32 + 0.5) * tile_size_m;
+    match focus {
+        Some(f) => (cx - f.player[0]).hypot(cz - f.player[2]),
+        None => (cx - origin[0]).hypot(cz - origin[2]),
+    }
+}
+
+fn split_immediate_batch(
+    pending: &mut Vec<TileCoord>,
+    origin: [f32; 3],
+    tile_size_m: f32,
+    focus: Option<Focus>,
+) -> Vec<TileCoord> {
+    let mut immediate = Vec::new();
+    let mut rest = Vec::with_capacity(pending.len());
+    for coord in pending.drain(..) {
+        if player_dist_xz(coord, origin, tile_size_m, focus) <= IMMEDIATE_PRIORITY_RADIUS_M {
+            immediate.push(coord);
+        } else {
+            rest.push(coord);
+        }
+    }
+    rest.sort_by(|&a, &b| {
+        tile_focus_dist_xz(a, origin, tile_size_m, focus)
+            .total_cmp(&tile_focus_dist_xz(b, origin, tile_size_m, focus))
+    });
+    if immediate.is_empty() && !rest.is_empty() {
+        let take = rest.len().min(8);
+        immediate.extend(rest.drain(..take));
+    }
+    *pending = rest;
+    immediate
+}
+
 fn worker_loop<D: TileBakeDriver>(
     driver: &mut D,
     slot: &ArcSlot<Option<Arc<D::Snapshot>>>,
@@ -202,6 +261,8 @@ fn worker_loop<D: TileBakeDriver>(
     let mut active_gen: u64 = 0;
     let mut active_geom: Option<Arc<Geometry>> = None;
     let mut pending: Vec<TileCoord> = Vec::new();
+    let mut did_immediate_batch = false;
+    let mut pending_links = false;
 
     loop {
         if stop.load(Ordering::Acquire) {
@@ -226,7 +287,7 @@ fn worker_loop<D: TileBakeDriver>(
                         st.focus,
                     );
                 }
-                if !pending.is_empty() {
+                if !pending.is_empty() || pending_links {
                     let w = st.world.as_ref().unwrap();
                     break (
                         false,
@@ -253,17 +314,39 @@ fn worker_loop<D: TileBakeDriver>(
                 .collect();
             active_geom = Some(Arc::clone(&geom));
             active_gen = gen;
+            did_immediate_batch = false;
+            pending_links = false;
             if pending.is_empty() {
                 continue;
             }
         }
 
-        let Some(coord) = pick_next_tile(&mut pending, origin, tile_size_m, focus) else {
-            continue;
-        };
-
         let bake_geom = active_geom.as_ref().unwrap_or(&geom);
-        let snap = driver.bake_and_mount(bake_geom, coord);
+        let snap = if driver.supports_parallel_batch() {
+            if !pending.is_empty() {
+                let batch = if !did_immediate_batch {
+                    did_immediate_batch = true;
+                    split_immediate_batch(&mut pending, origin, tile_size_m, focus)
+                } else {
+                    std::mem::take(&mut pending)
+                };
+                if batch.is_empty() {
+                    continue;
+                }
+                pending_links = true;
+                driver.bake_batch_base(bake_geom, &batch)
+            } else if pending_links {
+                pending_links = false;
+                driver.finalize_batch_links(bake_geom)
+            } else {
+                continue;
+            }
+        } else {
+            let Some(coord) = pick_next_tile(&mut pending, origin, tile_size_m, focus) else {
+                continue;
+            };
+            driver.bake_and_mount(bake_geom, coord)
+        };
 
         if stop.load(Ordering::Acquire) {
             break;
@@ -493,6 +576,195 @@ mod tests {
         assert!(
             t1.elapsed() < Duration::from_secs(1),
             "busy worker drop must join promptly without draining all 100 tiles"
+        );
+    }
+
+    #[derive(Debug, Clone)]
+    struct BatchSnapshot {
+        baked: Vec<TileCoord>,
+        linked: bool,
+    }
+
+    struct BatchMockDriver {
+        grid: Vec<TileCoord>,
+        batches: Arc<Mutex<Vec<Vec<TileCoord>>>>,
+        link_calls: Arc<AtomicUsize>,
+        mounted: Vec<TileCoord>,
+    }
+
+    impl TileBakeDriver for BatchMockDriver {
+        type Snapshot = BatchSnapshot;
+
+        fn tile_grid(&self, _geom: &Geometry) -> Vec<TileCoord> {
+            self.grid.clone()
+        }
+
+        fn bake_and_mount(
+            &mut self,
+            _geom: &Geometry,
+            coord: TileCoord,
+        ) -> Option<Arc<Self::Snapshot>> {
+            self.mounted.push(coord);
+            Some(Arc::new(BatchSnapshot {
+                baked: self.mounted.clone(),
+                linked: false,
+            }))
+        }
+
+        fn supports_parallel_batch(&self) -> bool {
+            true
+        }
+
+        fn bake_batch_base(
+            &mut self,
+            _geom: &Geometry,
+            coords: &[TileCoord],
+        ) -> Option<Arc<Self::Snapshot>> {
+            self.batches.lock().unwrap().push(coords.to_vec());
+            self.mounted.extend_from_slice(coords);
+            Some(Arc::new(BatchSnapshot {
+                baked: self.mounted.clone(),
+                linked: false,
+            }))
+        }
+
+        fn finalize_batch_links(&mut self, _geom: &Geometry) -> Option<Arc<Self::Snapshot>> {
+            self.link_calls.fetch_add(1, Ordering::SeqCst);
+            Some(Arc::new(BatchSnapshot {
+                baked: self.mounted.clone(),
+                linked: true,
+            }))
+        }
+
+        fn reset_world(&mut self) {
+            self.mounted.clear();
+        }
+    }
+
+    #[test]
+    fn parallel_batch_driver_publishes_immediate_player_priority_first_then_full_mission_and_links() {
+        let tile_size = 20.0;
+        let origin = [0.0, 0.0, 0.0];
+        let near_player = [
+            TileCoord { tx: 0, tz: 0 }, // dist 0 m
+            TileCoord { tx: 1, tz: 0 }, // dist 20 m
+        ];
+        let mid_far = [
+            TileCoord { tx: 4, tz: 0 }, // dist 80 m
+            TileCoord { tx: 8, tz: 4 }, // dist >160 m
+        ];
+        let grid = vec![mid_far[1], mid_far[0], near_player[1], near_player[0]];
+        let batches = Arc::new(Mutex::new(Vec::new()));
+        let link_calls = Arc::new(AtomicUsize::new(0));
+        let driver = BatchMockDriver {
+            grid: grid.clone(),
+            batches: Arc::clone(&batches),
+            link_calls: Arc::clone(&link_calls),
+            mounted: Vec::new(),
+        };
+
+        let worker = NavMeshWorker::spawn(driver);
+        worker.set_focus([10.0, 0.0, 10.0], Some([170.0, 0.0, 90.0]));
+        worker.set_world(empty_geom(), origin, tile_size);
+
+        assert!(
+            wait_until(Duration::from_secs(2), || {
+                worker
+                    .snapshot()
+                    .is_some_and(|s| s.linked && s.baked.len() == grid.len())
+            }),
+            "parallel batch worker must complete base batches and Pass-2 links"
+        );
+
+        let recorded = batches.lock().unwrap().clone();
+        assert_eq!(recorded.len(), 2, "expected Stage 1 immediate batch + Stage 2 rest batch: {recorded:?}");
+        let near_set: HashSet<TileCoord> = near_player.into_iter().collect();
+        assert!(
+            recorded[0].iter().all(|c| near_set.contains(c)) && recorded[0].len() == near_set.len(),
+            "Stage 1 batch must contain immediate <=40m player tiles first: {:?}",
+            recorded[0]
+        );
+        assert_eq!(link_calls.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn indoor_navmesh_worker_parallel_bake_and_concurrent_queries_have_zero_deadlocks() {
+        use wf_spatial::navmesh::{plan_indoor_corridor, IndoorCorridorQuery, NavMeshQueryBackend};
+        use wf_spatial::reachability::ReachabilityTable;
+
+        // 3-tile 56 m corridor with a 1.15 m narrow doorway at x=20 and a +3.2 m balcony at x=46.
+        let mut b = LandscapeGeometryBuilder::new();
+        b.add_static_box([0.0, -0.5, -4.0], [44.0, 0.0, 4.0]);
+        b.add_static_box([19.8, 0.0, -4.0], [20.2, 3.5, -0.58]);
+        b.add_static_box([19.8, 0.0, 0.58], [20.2, 3.5, 4.0]);
+        b.add_static_box([45.0, 2.7, -4.0], [56.0, 3.2, 4.0]);
+        let geom = Arc::new(b.build());
+
+        let driver = crate::runtime::IndoorNavMeshDriver::default();
+        let tile_size = driver.tile_size_m();
+        let origin = wf_spatial::navmesh::level_bounds(&geom).unwrap().0;
+        let worker = Arc::new(NavMeshWorker::spawn(driver));
+
+        // Concurrent reader threads query snapshots while the worker bakes Stage 1 -> Stage 2 -> Stage 3.
+        let reader_stop = Arc::new(AtomicBool::new(false));
+        let mut readers = Vec::new();
+        for _ in 0..2 {
+            let w = Arc::clone(&worker);
+            let g = Arc::clone(&geom);
+            let st = Arc::clone(&reader_stop);
+            readers.push(thread::spawn(move || {
+                let reach = ReachabilityTable::default_calibrated();
+                while !st.load(Ordering::Relaxed) {
+                    if let Some(nav) = w.snapshot() {
+                        let _ = plan_indoor_corridor(&IndoorCorridorQuery {
+                            geom: &g,
+                            navmesh: Some(nav.as_ref()),
+                            start: [2.0, 0.0, 0.0],
+                            goal: [52.0, 3.2, 0.0],
+                            dynamics: &[],
+                            pits: &[],
+                            reach,
+                            allow_flight_los: false,
+                            sheer_climb_max_dy: 14.0,
+                        });
+                    }
+                    thread::yield_now();
+                }
+            }));
+        }
+
+        worker.set_focus([2.0, 0.0, 0.0], Some([52.0, 3.2, 0.0]));
+        worker.set_world(Arc::clone(&geom), origin, tile_size);
+
+        let reach = ReachabilityTable::default_calibrated();
+        let full_ok = wait_until(Duration::from_secs(5), || {
+            let Some(nav) = worker.snapshot() else {
+                return false;
+            };
+            if nav.baked_tile_count() < 3 || !nav.has_tile_at([52.0, 3.2, 0.0]) {
+                return false;
+            }
+            plan_indoor_corridor(&IndoorCorridorQuery {
+                geom: &geom,
+                navmesh: Some(nav.as_ref()),
+                start: [2.0, 0.0, 0.0],
+                goal: [52.0, 3.2, 0.0],
+                dynamics: &[],
+                pits: &[],
+                reach,
+                allow_flight_los: false,
+                sheer_climb_max_dy: 14.0,
+            })
+            .is_some_and(|p| p.reached_goal && !p.partial && !p.segments.is_empty() && p.jumps.iter().any(|&j| j))
+        });
+
+        reader_stop.store(true, Ordering::Relaxed);
+        for h in readers {
+            h.join().expect("reader thread must not panic or deadlock");
+        }
+        assert!(
+            full_ok,
+            "parallel IndoorNavMeshWorker must mount all tiles + Pass-2 climb links and connect start -> balcony"
         );
     }
 }

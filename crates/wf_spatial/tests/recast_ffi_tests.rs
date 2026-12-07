@@ -320,3 +320,107 @@ fn navmesh_is_send_sync_and_supports_tile_remove() {
     assert!(nav.remove_tile(TileCoord { tx: 0, tz: 0 }));
     assert!(!nav.has_tile_at([10.0, 0.0, 10.0]));
 }
+
+#[test]
+fn portal_corridor_exports_portals_offmesh_links_and_dynamic_cost_detour_without_mutation() {
+    use wf_spatial::navmesh::DynamicCostBox;
+
+    let cfg = NavMeshBakeConfig::default();
+    let origin = [0.0, -2.0, 0.0];
+    let bounds_lo = [0.0, -2.0, 0.0];
+    let bounds_hi = [20.0, 6.0, 20.0];
+
+    // Floor with two pillars creating a central lane (z in [6.5, 13.5]) and side lanes (z < 5.5, z > 14.5).
+    let mut soup = TriangleSoup::default();
+    push_box(&mut soup, [1.0, -0.5, 1.0], [19.0, 0.0, 19.0]);
+    push_box(&mut soup, [9.5, 0.0, 5.5], [10.5, 2.5, 6.5]);
+    push_box(&mut soup, [9.5, 0.0, 13.5], [10.5, 2.5, 14.5]);
+
+    let tile = bake_tile(TileCoord { tx: 0, tz: 0 }, bounds_lo, bounds_hi, &soup, &cfg, &[])
+        .expect("bake tile");
+    let mut nav = DetourNavMesh::new(origin, cfg.tile_size_m, 16, 4096).unwrap();
+    assert!(nav.add_tile(tile));
+
+    let start = [3.0, 0.0, 10.0];
+    let goal = [17.0, 0.0, 10.0];
+    let cost_fn = |_uid: u32, dist: f32| dist;
+
+    // 1) Baseline portal corridor straight through center.
+    let base = nav
+        .find_portal_corridor(start, goal, &cost_fn, &[])
+        .expect("baseline portal corridor");
+    assert!(base.reached_goal);
+    assert!(base.poly_count >= 1);
+    assert!(
+        base.portals.iter().all(|p| {
+            let mz = 0.5 * (p.left[2] + p.right[2]);
+            (mz - 10.0).abs() < 3.0
+        }),
+        "baseline portals should traverse central lane: {:?}",
+        base.portals
+    );
+
+    // 2) Read-only DynamicCostBox blocking central lane -> must detour around side lane.
+    let dyn_box = DynamicCostBox {
+        lo: [8.5, -1.0, 6.5],
+        hi: [11.5, 3.0, 13.5],
+        cost_mult: 80.0,
+    };
+    let detoured = nav
+        .find_portal_corridor(start, goal, &cost_fn, &[dyn_box])
+        .expect("detoured portal corridor");
+    assert!(detoured.reached_goal);
+    assert!(
+        detoured.portals.iter().any(|p| {
+            let mz = 0.5 * (p.left[2] + p.right[2]);
+            (mz - 10.0).abs() > 3.5
+        }),
+        "dynamic cost box must deflect Detour corridor into side lane: {:?}",
+        detoured.portals
+    );
+
+    // 3) Re-querying with empty dynamic_boxes immediately returns straight through center (no mesh mutation).
+    let restored = nav
+        .find_portal_corridor(start, goal, &cost_fn, &[])
+        .expect("restored portal corridor");
+    assert!(restored.reached_goal);
+    assert!(
+        restored.portals.iter().all(|p| {
+            let mz = 0.5 * (p.left[2] + p.right[2]);
+            (mz - 10.0).abs() < 3.0
+        }),
+        "mesh must remain unmutated after dynamic query: {:?}",
+        restored.portals
+    );
+
+    // 4) Off-mesh link must appear in exported portals with is_offmesh_link=true and user_id preserved.
+    let mut soup_link = TriangleSoup::default();
+    push_box(&mut soup_link, [1.0, -0.5, 1.0], [19.0, 0.0, 19.0]);
+    push_box(&mut soup_link, [9.6, 0.0, 1.0], [10.4, 2.5, 15.0]);
+    const LINK_ID: u32 = 777;
+    let link = ParkourLinkSpec {
+        start: [8.0, 0.0, 4.0],
+        end: [12.0, 0.0, 4.0],
+        dy: 0.0,
+        dxz: 4.0,
+        kind: ParkourLinkKind::Vault,
+        bidirectional: true,
+        user_id: LINK_ID,
+    };
+    let tile_link = bake_tile(TileCoord { tx: 0, tz: 0 }, bounds_lo, bounds_hi, &soup_link, &cfg, &[link])
+        .expect("bake linked tile");
+    assert!(nav.add_tile(tile_link));
+    let cheap = |uid: u32, dist: f32| if uid == LINK_ID { 1.0 } else { dist };
+    let link_corridor = nav
+        .find_portal_corridor([4.0, 0.0, 4.0], [16.0, 0.0, 4.0], &cheap, &[])
+        .expect("off-mesh link corridor");
+    assert!(link_corridor.reached_goal);
+    assert!(
+        link_corridor
+            .portals
+            .iter()
+            .any(|p| p.is_offmesh_link && p.link_user_id == LINK_ID),
+        "portal corridor must expose off-mesh link entry with user_id={LINK_ID}, got {:?}",
+        link_corridor.portals
+    );
+}

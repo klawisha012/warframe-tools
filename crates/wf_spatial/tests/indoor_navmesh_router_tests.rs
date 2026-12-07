@@ -505,21 +505,15 @@ fn plan_indoor_corridor_relaxes_dynamics_when_tall_pillar_seals_only_exit() {
 }
 
 #[test]
-fn plan_indoor_corridor_rejects_wall_clipping_navmesh_and_falls_back_zero_clips() {
-    // Bake navmesh over an open room so Detour routes straight across z=0...
-    let mut b_open = LandscapeGeometryBuilder::new();
-    b_open.add_static_box([-2.0, -0.5, -8.0], [20.0, 0.0, 8.0]);
-    let geom_open = b_open.build();
-    let reach = ReachabilityTable::default_calibrated();
-    let nav = IndoorNavMesh::bake_all(&geom_open, NavMeshBakeConfig::default(), reach)
-        .expect("open floor navmesh must bake");
-
-    // ...then query against live PhysX collision that has a solid partition wall at x=9..10 (z=-6..3)
-    // with a wide open doorway around it at z=3..8.
+fn plan_indoor_corridor_routes_around_partition_wall_strictly_via_navmesh_zero_clips() {
+    // Room with a solid partition wall at x=9..10 (z=-6..3) and wide open passage at z=3..8.
     let mut b_wall = LandscapeGeometryBuilder::new();
     b_wall.add_static_box([-2.0, -0.5, -8.0], [20.0, 0.0, 8.0]);
     b_wall.add_static_box([9.0, 0.0, -6.0], [10.0, 4.0, 3.0]);
     let geom_wall = b_wall.build();
+    let reach = ReachabilityTable::default_calibrated();
+    let nav = IndoorNavMesh::bake_all(&geom_wall, NavMeshBakeConfig::default(), reach)
+        .expect("partition room navmesh must bake");
 
     let path = plan_indoor_corridor(&IndoorCorridorQuery {
         geom: &geom_wall,
@@ -532,20 +526,24 @@ fn plan_indoor_corridor_rejects_wall_clipping_navmesh_and_falls_back_zero_clips(
         allow_flight_los: false,
         sheer_climb_max_dy: 14.0,
     })
-    .expect("must fall back to local_3d around wall");
+    .expect("navmesh must route around partition wall");
 
     assert!(path.reached_goal && !path.partial);
+    assert!(
+        !path.segments.is_empty(),
+        "must route strictly through IndoorNavMesh (not plan_local_3d fallback)"
+    );
     let clips = audit_corridor_clips(&geom_wall, &path.pts, &path.jumps);
     assert!(
         clips.is_empty(),
-        "plan_indoor_corridor must reject clipped navmesh and produce 0 wall_clips, got {clips:?} on {:?}",
+        "plan_indoor_corridor must produce 0 wall_clips, got {clips:?} on {:?}",
         path.pts
     );
 }
 
 #[test]
-fn plan_indoor_corridor_rejects_navmesh_clipping_dynamic_tall_pillar() {
-    // Open room where baked IndoorNavMesh routes straight along z = 0.
+fn plan_indoor_corridor_avoids_dynamic_tall_pillar_strictly_via_navmesh() {
+    // Open room where static IndoorNavMesh would otherwise route straight along z = 0.
     let mut b = LandscapeGeometryBuilder::new();
     b.add_static_box([-2.0, -0.5, -8.0], [20.0, 0.0, 8.0]);
     let geom = b.build();
@@ -573,9 +571,13 @@ fn plan_indoor_corridor_rejects_navmesh_clipping_dynamic_tall_pillar() {
         allow_flight_los: false,
         sheer_climb_max_dy: 14.0,
     })
-    .expect("must fall back to local_3d around dynamic TallPillar");
+    .expect("must detour around dynamic TallPillar via IndoorNavMesh");
 
     assert!(path.reached_goal && !path.partial);
+    assert!(
+        !path.segments.is_empty(),
+        "must avoid dynamic TallPillar strictly via IndoorNavMesh (never silent plan_local_3d)"
+    );
     // Verify no segment passes through the TallPillar footprint x=[8.5..10.5], z=[-2.5..2.5].
     for (idx, w) in path.pts.windows(2).enumerate() {
         if path.jumps.get(idx).copied().unwrap_or(false) {
@@ -691,5 +693,312 @@ fn indoor_navmesh_offmesh_link_cost_is_never_sub_euclidean() {
         cost >= 14.0,
         "14 m off-mesh Vault link must never cost less than its Euclidean distance (got {:.2} m < 14.0 m)",
         cost
+    );
+}
+
+#[test]
+fn nav_v2_bake_config_defaults_and_parallel_multi_tile_bake_preserve_narrow_doorway_and_links() {
+    let cfg = NavMeshBakeConfig::default();
+    assert!((cfg.agent_radius_m - 0.42).abs() < 1e-4, "agent_radius_m={}", cfg.agent_radius_m);
+    assert!((cfg.agent_max_climb_m - 0.75).abs() < 1e-4, "agent_max_climb_m={}", cfg.agent_max_climb_m);
+    assert!((cfg.agent_height_m - 1.05).abs() < 1e-4, "agent_height_m={}", cfg.agent_height_m);
+    assert!((cfg.agent_max_slope_deg - 50.0).abs() < 1e-4, "agent_max_slope_deg={}", cfg.agent_max_slope_deg);
+
+    // 3-tile corridor (60 m along X) with a narrow 1.10 m doorway at x=20 and an elevated balcony at x=46, y=3.5.
+    let mut b = LandscapeGeometryBuilder::new();
+    b.add_static_box([0.0, -0.5, -4.0], [44.0, 0.0, 4.0]); // lower floor spanning 3 tiles
+    b.add_static_box([19.8, 0.0, -4.0], [20.2, 3.5, -0.55]); // south doorway jamb (1.10 m gap)
+    b.add_static_box([19.8, 0.0, 0.55], [20.2, 3.5, 4.0]);   // north doorway jamb
+    b.add_static_box([45.0, 3.0, -4.0], [56.0, 3.5, 4.0]);   // elevated balcony (+3.5 m, requires Parkour Climb)
+    let geom = b.build();
+
+    let reach = ReachabilityTable::default_calibrated();
+    let nav = IndoorNavMesh::bake_all(&geom, cfg, reach).expect("parallel bake_all must succeed");
+    assert!(nav.baked_tile_count() >= 3, "expected >= 3 baked tiles, got {}", nav.baked_tile_count());
+
+    // Must connect across tiles through the 1.10 m doorway and climb up onto the +3.5 m balcony.
+    let path = plan_indoor_navmesh(&nav, &geom, [2.0, 0.0, 0.0], [52.0, 3.5, 0.0], reach, false)
+        .expect("parallel navmesh must route through 1.10 m doorway and up balcony");
+    assert!(path.reached_goal && !path.partial, "expected full route to balcony: {:?}", path);
+    assert!(path.jumps.iter().any(|&j| j), "expected parkour climb jump onto balcony: {:?}", path);
+
+    // Priority batch followed by remaining batch via bake_tiles_parallel must also mount everything cleanly.
+    let nav_staged = IndoorNavMesh::new(&geom, cfg).expect("empty navmesh");
+    let grid = nav_staged.tile_grid(&geom);
+    let mid = grid.len() / 2;
+    let mounted_a = nav_staged.bake_tiles_parallel(&geom, &grid[..mid], reach);
+    let mounted_b = nav_staged.bake_tiles_parallel(&geom, &grid[mid..], reach);
+    assert!(mounted_a + mounted_b >= 3);
+    assert!(nav_staged.has_tile_at([2.0, 0.0, 0.0]));
+    assert!(nav_staged.has_tile_at([52.0, 3.5, 0.0]));
+}
+
+#[test]
+fn clearance_biased_funnel_centers_doorway_pulls_wide_corner_and_populates_segment_metadata() {
+    use wf_spatial::navmesh::CorridorEdgeKind;
+
+    // L-shaped 6 m wide hallway turning 90 deg at x=12 into +Z, passing through a 1.4 m doorway
+    // at z=10 (x in [11.3, 12.7]), then under a 1.40 m low crouch vent at z=14..17.
+    let mut b = LandscapeGeometryBuilder::new();
+    // Floor covering the whole L-shape: east wing x=[0..15], z=[-3..3]; north wing x=[9..15], z=[3..22]
+    b.add_static_box([0.0, -0.5, -3.5], [15.5, 0.0, 3.5]);
+    b.add_static_box([8.5, -0.5, 3.0], [15.5, 0.0, 22.0]);
+    // Outer walls (6 m tall — above 4.5 m vault cap so route walks around the L-corner).
+    b.add_static_box([0.0, 0.0, -3.5], [15.5, 6.0, -3.0]);  // south wall
+    b.add_static_box([0.0, 0.0, 3.0], [9.0, 6.0, 3.5]);     // inner corner north-west wall
+    b.add_static_box([8.5, 0.0, 3.0], [9.0, 6.0, 22.0]);    // west wall of north wing
+    b.add_static_box([15.0, 0.0, -3.5], [15.5, 6.0, 22.0]); // east wall
+    // 1.4 m doorway at z=9.8..10.2 centered at x=12.0 (opening x in [11.3, 12.7])
+    b.add_static_box([9.0, 0.0, 9.8], [11.3, 6.0, 10.2]);
+    b.add_static_box([12.7, 0.0, 9.8], [15.0, 6.0, 10.2]);
+    // Low crouch vent ceiling at y=1.40 over z=14..17, plus room roof at y=6.0 so the vent is
+    // genuinely enclosed (cannot jump onto the outside roof above an indoor corridor).
+    b.add_static_box([9.0, 1.40, 14.0], [15.0, 6.0, 17.0]);
+    b.add_static_box([0.0, 5.8, -3.5], [15.5, 6.3, 22.0]);
+    let geom = b.build();
+
+    let reach = ReachabilityTable::default_calibrated();
+    let nav = IndoorNavMesh::bake_all(&geom, NavMeshBakeConfig::default(), reach)
+        .expect("L-hallway + doorway + vent must bake");
+
+    let path = plan_indoor_navmesh(&nav, &geom, [2.0, 0.0, 0.0], [12.0, 0.0, 20.0], reach, false)
+        .expect("must route through L-corner, doorway, and low vent");
+
+    assert!(path.reached_goal && !path.partial, "expected full path: {:?}", path);
+    assert_eq!(path.segments.len(), path.pts.len() - 1, "one CorridorSegment per polyline segment");
+    assert_eq!(path.jumps.len(), path.segments.len());
+    // All non-LowVent walking segments must pass standing audit_corridor_clips; LowVent segments
+    // must pass crouch-height capsule sweep (standing 1.68 m capsule hits the 1.40 m vent ceiling).
+    let clips = audit_corridor_clips(&geom, &path.pts, &path.jumps);
+    let wall_clips: Vec<_> = clips
+        .into_iter()
+        .filter(|&(idx, _, _)| path.segments[idx].edge_kind != CorridorEdgeKind::LowVent)
+        .collect();
+    assert!(
+        wall_clips.is_empty(),
+        "clearance-biased funnel must have 0 static wall clips: clips={wall_clips:?} pts={:?} segs={:?}",
+        path.pts,
+        path.segments
+    );
+    for (idx, seg) in path.segments.iter().enumerate() {
+        if seg.edge_kind == CorridorEdgeKind::LowVent {
+            let crouch = wf_spatial::physx::Capsule { radius: 0.36, height: 0.75 };
+            let a = path.pts[idx];
+            let b = path.pts[idx + 1];
+            assert!(
+                geom.capsule_sweep([a[0], a[1] + 0.25, a[2]], [b[0], b[1] + 0.25, b[2]], crouch).is_none(),
+                "LowVent segment {idx} must be clear for crouch capsule: {:?} -> {:?}",
+                a,
+                b
+            );
+        }
+    }
+
+    // Wide L-corner interior vertices (before doorway z < 8.5) must stay well clear of walls (>= 0.85 m).
+    for &p in &path.pts[1..path.pts.len() - 1] {
+        if p[2] < 8.5 {
+            let clr = geom.point_distance([p[0], p[1] + 0.90, p[2]], 3.0);
+            assert!(
+                clr >= 0.85,
+                "wide L-corner waypoint {:?} should be pulled >= 0.85 m off corner, got {:.2} m (pts={:?})",
+                p, clr, path.pts
+            );
+        }
+    }
+
+    // Must cross doorway near x=12.0 center.
+    let mut crossed_door = false;
+    for w in path.pts.windows(2) {
+        if (w[0][2] <= 10.0 && w[1][2] >= 10.0) || (w[0][2] >= 10.0 && w[1][2] <= 10.0) {
+            let t = (10.0 - w[0][2]) / (w[1][2] - w[0][2]).max(1e-4);
+            let x_at_door = w[0][0] + (w[1][0] - w[0][0]) * t;
+            assert!(
+                (x_at_door - 12.0).abs() <= 0.30,
+                "doorway crossing should be dead-center near x=12.0, got x={x_at_door:.2}"
+            );
+            crossed_door = true;
+        }
+    }
+    assert!(crossed_door, "path must cross doorway plane z=10");
+
+    // Metadata checks: LowVent detected under 1.40 m ceiling, turn angle > 0.5 rad at 90-deg corner, final turn == 0.
+    assert!(
+        path.segments.iter().any(|s| s.edge_kind == CorridorEdgeKind::LowVent && s.ceiling_h_m < 1.65),
+        "must emit LowVent segment with ceiling_h_m < 1.65: {:?}",
+        path.segments
+    );
+    assert!(
+        path.segments.iter().any(|s| s.turn_angle_rad > 0.5),
+        "90-deg hallway corner must populate non-trivial turn_angle_rad: {:?}",
+        path.segments
+    );
+    assert_eq!(path.segments.last().unwrap().turn_angle_rad, 0.0);
+    assert!(
+        path.segments.iter().all(|s| s.portal_width_m.is_finite() && s.portal_width_m > 0.0),
+        "every segment must have finite positive portal_width_m: {:?}",
+        path.segments
+    );
+}
+
+#[test]
+fn offmesh_parkour_segment_emits_typed_edge_kind_and_link_user_id() {
+    use wf_spatial::navmesh::CorridorEdgeKind;
+
+    let mut b = LandscapeGeometryBuilder::new();
+    b.add_static_box([-4.0, -0.5, -4.0], [4.0, 0.0, 4.0]); // lower floor
+    b.add_static_box([5.0, 2.8, -4.0], [12.0, 3.3, 4.0]);  // upper balcony (+3.3 m)
+    let geom = b.build();
+
+    let reach = ReachabilityTable::default_calibrated();
+    let nav = IndoorNavMesh::bake_all(&geom, NavMeshBakeConfig::default(), reach)
+        .expect("balcony scene must bake");
+    let path = plan_indoor_navmesh(&nav, &geom, [0.0, 0.0, 0.0], [9.0, 3.3, 0.0], reach, false)
+        .expect("must climb onto balcony via off-mesh link");
+
+    assert!(path.reached_goal && !path.partial);
+    assert_eq!(path.segments.len(), path.jumps.len());
+    let parkour_seg = path
+        .segments
+        .iter()
+        .enumerate()
+        .find(|(_, s)| matches!(s.edge_kind, CorridorEdgeKind::Parkour(ParkourLinkKind::Climb)));
+    assert!(
+        parkour_seg.is_some(),
+        "climb transition must emit CorridorEdgeKind::Parkour(Climb): {:?}",
+        path.segments
+    );
+    let (idx, seg) = parkour_seg.unwrap();
+    assert!(path.jumps[idx], "parkour segment must set jumps[idx] = true");
+    assert!(seg.link_user_id.is_some(), "parkour segment must carry link_user_id");
+}
+
+#[test]
+fn plan_indoor_corridor_strict_navmesh_handles_popup_door_pit_and_never_cascades_to_local_3d() {
+    // Wide open room x=[-2..20], z=[-8..8] so IndoorNavMesh has baked tiles at start.
+    let mut b = LandscapeGeometryBuilder::new();
+    b.add_static_box([-2.0, -0.5, -8.0], [20.0, 0.0, 8.0]);
+    let geom = b.build();
+    let reach = ReachabilityTable::default_calibrated();
+    let nav = IndoorNavMesh::bake_all(&geom, NavMeshBakeConfig::default(), reach)
+        .expect("open room must bake");
+
+    // 1) PopUpBarrier across centerline -> skirted strictly via IndoorNavMesh (`!segments.is_empty()`).
+    let popup = [DynamicObstacle {
+        lo: [8.5, 0.0, -2.0],
+        hi: [10.0, 1.4, 2.0],
+        kind: DynamicObstacleKind::PopUpBarrier,
+        pose: None,
+        shape: None,
+    }];
+    let p_popup = plan_indoor_corridor(&IndoorCorridorQuery {
+        geom: &geom,
+        navmesh: Some(&nav),
+        start: [1.0, 0.0, 0.0],
+        goal: [17.0, 0.0, 0.0],
+        dynamics: &popup,
+        pits: &[],
+        reach,
+        allow_flight_los: false,
+        sheer_climb_max_dy: 14.0,
+    })
+    .expect("must route around PopUpBarrier via IndoorNavMesh");
+    assert!(p_popup.reached_goal && !p_popup.partial);
+    assert!(
+        !p_popup.segments.is_empty(),
+        "must stay on IndoorNavMesh rather than falling back to Local3D"
+    );
+    assert!(
+        p_popup.pts.iter().any(|p| p[2].abs() >= 2.0),
+        "must detour laterally around PopUpBarrier: {:?}",
+        p_popup.pts
+    );
+
+    // 2) DoorLeaf across centerline -> remains strictly passable straight through.
+    let door = [DynamicObstacle {
+        lo: [8.5, 0.0, -2.0],
+        hi: [9.5, 3.0, 2.0],
+        kind: DynamicObstacleKind::DoorLeaf,
+        pose: None,
+        shape: None,
+    }];
+    let p_door = plan_indoor_corridor(&IndoorCorridorQuery {
+        geom: &geom,
+        navmesh: Some(&nav),
+        start: [1.0, 0.0, 0.0],
+        goal: [17.0, 0.0, 0.0],
+        dynamics: &door,
+        pits: &[],
+        reach,
+        allow_flight_los: false,
+        sheer_climb_max_dy: 14.0,
+    })
+    .expect("DoorLeaf must remain passable");
+    assert!(p_door.reached_goal && !p_door.partial);
+    assert!(!p_door.segments.is_empty());
+    assert!(
+        p_door.pts.iter().all(|p| p[2].abs() < 0.8),
+        "DoorLeaf must NOT trigger a lateral detour: {:?}",
+        p_door.pts
+    );
+
+    // 3) RespawnPit sealing full width -> read-only pit box relaxes strictly on IndoorNavMesh
+    //    WITHOUT mutating dtNavMesh permanently (`!segments.is_empty()`, subsequent query works).
+    let sealing_pit = [([7.5, -1.0, -9.0], [10.5, 3.0, 9.0])];
+    let p_pit = plan_indoor_corridor(&IndoorCorridorQuery {
+        geom: &geom,
+        navmesh: Some(&nav),
+        start: [1.0, 0.0, 0.0],
+        goal: [17.0, 0.0, 0.0],
+        dynamics: &[],
+        pits: &sealing_pit,
+        reach,
+        allow_flight_los: false,
+        sheer_climb_max_dy: 14.0,
+    })
+    .expect("sealing pit must still route via IndoorNavMesh");
+    assert!(p_pit.reached_goal && !p_pit.partial);
+    assert!(!p_pit.segments.is_empty(), "pit relaxation must stay on IndoorNavMesh");
+
+    // Subsequent clean query with `pits = &[]` must remain completely unmutated & straight!
+    let p_after = plan_indoor_corridor(&IndoorCorridorQuery {
+        geom: &geom,
+        navmesh: Some(&nav),
+        start: [1.0, 0.0, 0.0],
+        goal: [17.0, 0.0, 0.0],
+        dynamics: &[],
+        pits: &[],
+        reach,
+        allow_flight_los: false,
+        sheer_climb_max_dy: 14.0,
+    })
+    .expect("subsequent query after pit must succeed without permanent navmesh mutation");
+    assert!(p_after.reached_goal && !p_after.partial && !p_after.segments.is_empty());
+
+    // 4) Sealed separate room with baked tile at start -> returns IndoorNavMesh partial corridor
+    //    (`!segments.is_empty()`) instead of cascading into 4 `plan_local_3d` retries.
+    let mut b_sealed = LandscapeGeometryBuilder::new();
+    b_sealed.add_static_box([0.0, -0.5, -4.0], [8.0, 0.0, 4.0]);   // west room
+    b_sealed.add_static_box([7.8, 0.0, -4.0], [8.2, 8.0, 4.0]);    // solid 8 m dividing wall
+    b_sealed.add_static_box([8.0, -0.5, -4.0], [16.0, 0.0, 4.0]);  // east room
+    b_sealed.add_static_box([0.0, 7.5, -4.0], [16.0, 8.0, 4.0]);   // sealed roof
+    let geom_sealed = b_sealed.build();
+    let nav_sealed = IndoorNavMesh::bake_all(&geom_sealed, NavMeshBakeConfig::default(), reach)
+        .expect("sealed rooms must bake");
+    let p_sealed = plan_indoor_corridor(&IndoorCorridorQuery {
+        geom: &geom_sealed,
+        navmesh: Some(&nav_sealed),
+        start: [2.0, 0.0, 0.0],
+        goal: [14.0, 0.0, 0.0],
+        dynamics: &[],
+        pits: &[],
+        reach,
+        allow_flight_los: false,
+        sheer_climb_max_dy: 14.0,
+    })
+    .expect("sealed room with baked start tile must return IndoorNavMesh partial corridor");
+    assert!(p_sealed.partial && !p_sealed.reached_goal);
+    assert!(
+        !p_sealed.segments.is_empty(),
+        "partial navmesh corridor must NOT silently cascade into plan_local_3d (which leaves segments empty)"
     );
 }

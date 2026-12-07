@@ -22,10 +22,15 @@ pub struct RouterBenchStats {
     pub partial: usize,
     /// Path points with `< 0.45 m` clearance (`ClearanceClass::Clip`).
     pub route_clr_clips: usize,
-    /// Walking segments intersecting static collision (`audit_corridor_clips`).
+    /// Interior walking vertices on wide (`>= 2.2 m`) passages with `< 0.45 m` clearance.
+    pub wide_walk_clr_clips: usize,
+    /// Walking segments intersecting static collision (`audit_corridor_clips`), excluding `LowVent` crouch tunnels.
     pub wall_clips: usize,
+    /// Crouch-vent (`CorridorEdgeKind::LowVent`) segments where standing capsule touches `< 1.85 m` ceiling.
+    pub low_vent_clips: usize,
     /// Vertical climb queries (`goal.y - start.y >= 4.0 m`) that failed or returned partial.
     pub vertical_stalls: usize,
+    pub prio_ms: f64,
     pub bake_ms: f64,
     pub p50_us: u64,
     pub p95_us: u64,
@@ -106,7 +111,35 @@ pub fn evaluate_candidate_paths(
                     .iter()
                     .filter(|&&c| c == ClearanceClass::Clip)
                     .count();
-                stats.wall_clips += audit_corridor_clips(geom, &path.pts, &path.jumps).len();
+                for (i, &c) in clr.iter().enumerate() {
+                    if c != ClearanceClass::Clip || i == 0 || i + 1 >= path.pts.len() {
+                        continue;
+                    }
+                    let jprev = path.jumps.get(i.saturating_sub(1)).copied().unwrap_or(false);
+                    let jnext = path.jumps.get(i).copied().unwrap_or(false);
+                    if jprev || jnext {
+                        continue;
+                    }
+                    let wide = path
+                        .segments
+                        .get(i.saturating_sub(1))
+                        .is_none_or(|s| s.portal_width_m >= 2.2)
+                        && path.segments.get(i).is_none_or(|s| s.portal_width_m >= 2.2);
+                    if wide && geom.point_distance([path.pts[i][0], path.pts[i][1] + 0.90, path.pts[i][2]], 1.0) < 0.45 {
+                        stats.wide_walk_clr_clips += 1;
+                    }
+                }
+                for (seg_idx, _, _) in audit_corridor_clips(geom, &path.pts, &path.jumps) {
+                    let is_low_vent = path
+                        .segments
+                        .get(seg_idx)
+                        .is_some_and(|s| s.edge_kind == wf_spatial::navmesh::CorridorEdgeKind::LowVent);
+                    if is_low_vent {
+                        stats.low_vent_clips += 1;
+                    } else {
+                        stats.wall_clips += 1;
+                    }
+                }
                 latencies_us.push(path.compute_us);
             }
             None => {
@@ -135,49 +168,93 @@ fn bench_local_3d_baseline(geom: &Geometry, pairs: &[([f32; 3], [f32; 3])]) -> R
     evaluate_candidate_paths(geom, pairs, 0.0, &paths)
 }
 
-/// Integration Wiring (Spec #126 Step 5): bakes `IndoorNavMesh` over `geom` and queries every
-/// `(start, goal)` pair via `plan_indoor_navmesh_with_pricer` + `price_parkour_link`.
+/// Integration Wiring (Spec #126 / Nav v2 #158): measures staged parallel immediate priority bake
+/// (`<= 40 m` around `player`) + full-mission parallel bake (`< 400 ms`), then queries every
+/// `(start, goal)` pair via `plan_indoor_corridor` strictly on `IndoorNavMesh`.
 fn bench_indoor_navmesh_candidate(
     geom: &Geometry,
+    player_spawn: [f32; 3],
     pairs: &[([f32; 3], [f32; 3])],
-) -> Option<RouterBenchStats> {
-    let t_bake = std::time::Instant::now();
+) -> Option<(wf_spatial::navmesh::IndoorNavMesh, RouterBenchStats)> {
     let reach = wf_spatial::reachability::ReachabilityTable::default_calibrated();
     let cfg = wf_spatial::navmesh::NavMeshBakeConfig::default();
-    let nav = wf_spatial::navmesh::IndoorNavMesh::bake_all(geom, cfg, reach)?;
-    let bake_ms = t_bake.elapsed().as_secs_f64() * 1000.0;
+
+    // Measure Stage 1 immediate player-priority (`<= 40 m`) base readiness + full parallel bake.
+    let t_start = std::time::Instant::now();
+    let nav = wf_spatial::navmesh::IndoorNavMesh::new(geom, cfg)?;
+    let origin = nav.origin();
+    let all_grid = nav.tile_grid(geom);
+    let (mut immediate, rest): (Vec<_>, Vec<_>) = all_grid.into_iter().partition(|c| {
+        let cx = origin[0] + (c.tx as f32 + 0.5) * cfg.tile_size_m;
+        let cz = origin[2] + (c.tz as f32 + 0.5) * cfg.tile_size_m;
+        (cx - player_spawn[0]).hypot(cz - player_spawn[2]) <= 40.0
+    });
+    let mut rest_vec = rest;
+    if immediate.is_empty() && !rest_vec.is_empty() {
+        let take = rest_vec.len().min(8);
+        immediate.extend(rest_vec.drain(..take));
+    }
+    let mut pass1 = nav.bake_tiles_base_parallel(geom, &immediate);
+    let prio_ms = t_start.elapsed().as_secs_f64() * 1000.0;
+    if !rest_vec.is_empty() {
+        pass1.extend(nav.bake_tiles_base_parallel(geom, &rest_vec));
+    }
+    let _ = nav.attach_parkour_links_parallel(geom, pass1, reach);
+    let bake_ms = t_start.elapsed().as_secs_f64() * 1000.0;
 
     let paths: Vec<Option<Local3DPath>> = pairs
         .iter()
         .map(|&(start, goal)| {
-            wf_spatial::navmesh::plan_indoor_navmesh_with_pricer(
-                &nav,
+            wf_spatial::navmesh::plan_indoor_corridor(&wf_spatial::navmesh::IndoorCorridorQuery {
                 geom,
+                navmesh: Some(&nav),
                 start,
                 goal,
+                dynamics: &[],
+                pits: &[],
                 reach,
-                wf_spatial::navmesh::price_parkour_link,
-                false,
-            )
+                allow_flight_los: false,
+                sheer_climb_max_dy: 14.0,
+            })
         })
         .collect();
-    Some(evaluate_candidate_paths(geom, pairs, bake_ms, &paths))
+    let mut stats = evaluate_candidate_paths(geom, pairs, bake_ms, &paths);
+    stats.prio_ms = prio_ms;
+    Some((nav, stats))
 }
 
 fn print_stats_row(id: &str, label: &str, s: &RouterBenchStats) {
     println!(
-        "[{id}] {label:<14} routes={:3} found={:3} partial={:3} route_clr_clips={:3} wall_clips={:3} v_stall={:2} bake={:6.1}ms us(p50={:5}/p95={:5}/max={:6})",
+        "[{id}] {label:<14} routes={:3} found={:3} partial={:3} clr_clips={:3}(wide_w={:2}) wall_clips={:3}(vent={:2}) v_stall={:2} prio={:5.1}ms bake={:6.1}ms us(p50={:5}/p95={:5}/max={:6})",
         s.routes,
         s.found,
         s.partial,
         s.route_clr_clips,
+        s.wide_walk_clr_clips,
         s.wall_clips,
+        s.low_vent_clips,
         s.vertical_stalls,
+        s.prio_ms,
         s.bake_ms,
         s.p50_us,
         s.p95_us,
         s.max_us,
     );
+}
+
+fn extract_mission_milestones(loaded: &LoadedReplay) -> Option<([f32; 3], [f32; 3], [f32; 3])> {
+    let w0: Vec<&wf_replay::replay::DecisionFrame> = loaded
+        .frames
+        .iter()
+        .filter(|f| f.world_version == 0)
+        .collect();
+    if w0.len() < 3 {
+        return None;
+    }
+    let spawn = w0.first()?.player;
+    let objective = w0[w0.len() / 2].player;
+    let extraction = w0.last()?.player;
+    Some((spawn, objective, extraction))
 }
 
 #[test]
@@ -190,6 +267,8 @@ fn wfs3_indoor_navmesh_ab_bench() {
         replays_root().display()
     );
 
+    let reach = wf_spatial::reachability::ReachabilityTable::default_calibrated();
+
     for id in ids {
         let Some((_, loaded, geom)) = load_wfs3(&id) else {
             println!("[{id}] skipped (missing or unreadable WFS3)");
@@ -200,13 +279,56 @@ fn wfs3_indoor_navmesh_ab_bench() {
             println!("[{id}] skipped (no >=8m HUD waypoint pairs)");
             continue;
         }
+        let spawn = loaded.frames.first().map_or([0.0; 3], |f| f.player);
 
         let baseline = bench_local_3d_baseline(&geom, &pairs);
         print_stats_row(&id, "Local3D", &baseline);
 
-        match bench_indoor_navmesh_candidate(&geom, &pairs) {
-            Some(candidate) => print_stats_row(&id, "IndoorNavMesh", &candidate),
-            None => println!("[{id}] IndoorNavMesh  (hook pending Integration Wiring Step 5)"),
+        match bench_indoor_navmesh_candidate(&geom, spawn, &pairs) {
+            Some((nav, candidate)) => {
+                print_stats_row(&id, "IndoorNavMesh", &candidate);
+                if let Some((sp, obj, ext)) = extract_mission_milestones(&loaded) {
+                    let q_leg = |a: [f32; 3], b: [f32; 3]| {
+                        wf_spatial::navmesh::plan_indoor_corridor(
+                            &wf_spatial::navmesh::IndoorCorridorQuery {
+                                geom: &geom,
+                                navmesh: Some(&nav),
+                                start: a,
+                                goal: b,
+                                dynamics: &[],
+                                pits: &[],
+                                reach,
+                                allow_flight_los: false,
+                                sheer_climb_max_dy: 14.0,
+                            },
+                        )
+                    };
+                    let leg1 = q_leg(sp, obj);
+                    let leg2 = q_leg(obj, ext);
+                    let leg_full = q_leg(sp, ext);
+                    let fmt_leg = |p: &Option<Local3DPath>| match p {
+                        Some(p) => format!(
+                            "ok(reached={},polys={},segs={},end={:?},us={})",
+                            p.reached_goal && !p.partial,
+                            p.expanded_nodes,
+                            p.segments.len(),
+                            p.pts.last().copied().unwrap_or([0.0; 3]),
+                            p.compute_us
+                        ),
+                        None => "none".to_string(),
+                    };
+                    println!(
+                        "[{id}] FullMission    spawn->obj({:.0}m)={} | obj->ext({:.0}m)={} | spawn->ext({:.0}m)={}",
+                        d3(sp, obj),
+                        fmt_leg(&leg1),
+                        d3(obj, ext),
+                        fmt_leg(&leg2),
+                        d3(sp, ext),
+                        fmt_leg(&leg_full),
+                    );
+                }
+            }
+            None => println!("[{id}] IndoorNavMesh  (bake failed)"),
         }
     }
 }

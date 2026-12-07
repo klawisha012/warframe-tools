@@ -14,8 +14,9 @@ use std::thread::{self, JoinHandle};
 use wf_spatial::level_render::{analyze_path_clearance, ClearanceClass};
 use wf_spatial::local_3d::Local3DPath;
 use wf_spatial::navmesh::{
-    plan_indoor_navmesh_with_pricer, price_parkour_link, tile_bounds, IndoorNavMesh,
-    NavMeshBakeConfig, NavMeshDebugSnapshot, ParkourLinkKind, TileCoord, AREA_PIT,
+    plan_indoor_navmesh_with_dynamics, price_parkour_link, tile_bounds, CorridorEdgeKind,
+    IndoorNavMesh, NavMeshBakeConfig, NavMeshDebugSnapshot, ParkourLinkKind, TileCoord,
+    AREA_LOW_CEIL, AREA_PIT,
 };
 use wf_spatial::physics::PhysicsModel;
 use wf_spatial::physx::Geometry;
@@ -23,7 +24,7 @@ use wf_spatial::reachability::{ReachabilityCapabilities, ReachabilityTable};
 
 use crate::replay::DecisionFrame;
 
-const PRIORITY_RADIUS_M: f32 = 64.0;
+const IMMEDIATE_PRIORITY_RADIUS_M: f32 = 40.0;
 const POLY_Y_OFFSET: f32 = 0.06;
 const BORDER_Y_OFFSET: f32 = 0.09;
 const AB_ROUTE_Y_OFFSET: f32 = 0.18;
@@ -256,11 +257,13 @@ impl NavMeshOverlayState {
 
                 if let (Some(nav), Some(wp)) = (nav_opt.as_deref(), frame.hud_waypoint.as_ref()) {
                     let reach = self.build_reachability();
-                    if let Some(path) = plan_indoor_navmesh_with_pricer(
+                    if let Some(path) = plan_indoor_navmesh_with_dynamics(
                         nav,
                         geom_arc,
                         frame.player,
                         wp.pos,
+                        &frame.dynamic_obstacles,
+                        &[],
                         &reach,
                         price_parkour_link,
                         self.settings.allow_flight_3d,
@@ -311,8 +314,8 @@ fn spawn_background_baker(
             };
             let nav = Arc::new(nav);
             let origin = nav.origin();
-            let mut pending = nav.tile_grid(&geom);
-            let total_tiles = pending.len();
+            let all_tiles = nav.tile_grid(&geom);
+            let total_tiles = all_tiles.len();
             let reach = ReachabilityTable::default_calibrated();
 
             {
@@ -324,19 +327,59 @@ fn spawn_background_baker(
                 p.version = 1;
             }
 
-            let mut ver: u64 = 1;
-            while !pending.is_empty() && !stop_bg.load(Ordering::Relaxed) {
-                let fp = *focus_bg.lock().unwrap();
-                // Pick closest tile to current replay frame focus (priority <= 64 m first).
-                let best_idx = pick_next_tile(&pending, origin, cfg.tile_size_m, fp);
-                let coord = pending.swap_remove(best_idx);
-                if nav.bake_tile(&geom, coord, reach) {
-                    ver += 1;
-                    let snap = nav.debug_snapshot(total_tiles);
-                    let mut p = payload_bg.lock().unwrap();
-                    p.snapshot = snap;
-                    p.version = ver;
-                }
+            if all_tiles.is_empty() || stop_bg.load(Ordering::Relaxed) {
+                return;
+            }
+
+            let fp = *focus_bg.lock().unwrap();
+            let (mut immediate, mut rest): (Vec<TileCoord>, Vec<TileCoord>) = all_tiles
+                .into_iter()
+                .partition(|&c| tile_dist_xz(c, origin, cfg.tile_size_m, fp) <= IMMEDIATE_PRIORITY_RADIUS_M);
+            rest.sort_by(|&a, &b| {
+                tile_dist_xz(a, origin, cfg.tile_size_m, fp)
+                    .total_cmp(&tile_dist_xz(b, origin, cfg.tile_size_m, fp))
+            });
+            if immediate.is_empty() && !rest.is_empty() {
+                let take = rest.len().min(8);
+                immediate.extend(rest.drain(..take));
+            }
+
+            // Stage 1: parallel immediate player neighborhood (`< 30 ms`) for instant viewport feedback.
+            let mut pass1_cache = nav.bake_tiles_base_parallel(&geom, &immediate);
+            let mut ver: u64 = 2;
+            {
+                let snap = nav.debug_snapshot(total_tiles);
+                let mut p = payload_bg.lock().unwrap();
+                p.snapshot = snap;
+                p.version = ver;
+            }
+
+            if stop_bg.load(Ordering::Relaxed) {
+                return;
+            }
+
+            // Stage 2: parallel remaining mission base tiles.
+            if !rest.is_empty() {
+                pass1_cache.extend(nav.bake_tiles_base_parallel(&geom, &rest));
+                ver += 1;
+                let snap = nav.debug_snapshot(total_tiles);
+                let mut p = payload_bg.lock().unwrap();
+                p.snapshot = snap;
+                p.version = ver;
+            }
+
+            if stop_bg.load(Ordering::Relaxed) {
+                return;
+            }
+
+            // Stage 3: parallel Pass-2 off-mesh parkour link generation across all mounted tiles.
+            if !pass1_cache.is_empty() {
+                let _ = nav.attach_parkour_links_parallel(&geom, pass1_cache, reach);
+                ver += 1;
+                let snap = nav.debug_snapshot(total_tiles);
+                let mut p = payload_bg.lock().unwrap();
+                p.snapshot = snap;
+                p.version = ver;
             }
         })
         .ok();
@@ -350,20 +393,10 @@ fn spawn_background_baker(
     }
 }
 
-fn pick_next_tile(pending: &[TileCoord], origin: [f32; 3], tile_size_m: f32, focus: [f32; 3]) -> usize {
-    let mut best_i = 0usize;
-    let mut best_key = (true, f32::INFINITY);
-    for (i, &c) in pending.iter().enumerate() {
-        let cx = origin[0] + (c.tx as f32 + 0.5) * tile_size_m;
-        let cz = origin[2] + (c.tz as f32 + 0.5) * tile_size_m;
-        let d = (cx - focus[0]).hypot(cz - focus[2]);
-        let key = (d > PRIORITY_RADIUS_M, d);
-        if key.0 < best_key.0 || (key.0 == best_key.0 && key.1 < best_key.1) {
-            best_key = key;
-            best_i = i;
-        }
-    }
-    best_i
+fn tile_dist_xz(c: TileCoord, origin: [f32; 3], tile_size_m: f32, focus: [f32; 3]) -> f32 {
+    let cx = origin[0] + (c.tx as f32 + 0.5) * tile_size_m;
+    let cz = origin[2] + (c.tz as f32 + 0.5) * tile_size_m;
+    (cx - focus[0]).hypot(cz - focus[2])
 }
 
 #[inline]
@@ -400,6 +433,8 @@ fn build_static_overlay_buffers(
             }
             let (fill, edge) = if poly.area == AREA_PIT {
                 ([0.95, 0.22, 0.22, 0.45], [1.0, 0.32, 0.32, 0.90])
+            } else if poly.area == AREA_LOW_CEIL {
+                ([0.45, 0.78, 0.32, 0.34], [0.55, 0.90, 0.40, 0.78])
             } else {
                 ([0.12, 0.72, 0.85, 0.28], [0.15, 0.82, 0.95, 0.65])
             };
@@ -525,12 +560,17 @@ fn append_ab_route_geometry(
             continue;
         }
         let is_jump = path.jumps.get(i).copied().unwrap_or(false);
+        let seg_kind = path.segments.get(i).map(|s| s.edge_kind);
         let is_clip = cls.get(i).copied() == Some(ClearanceClass::Clip)
             || cls.get(i + 1).copied() == Some(ClearanceClass::Clip);
-        let col = if is_clip {
+        let col = if is_clip && seg_kind != Some(CorridorEdgeKind::LowVent) {
             [1.0, 0.22, 0.22, 1.0]
         } else if is_jump {
             [1.0, 0.92, 0.22, 0.98]
+        } else if seg_kind == Some(CorridorEdgeKind::LowVent) {
+            [0.25, 0.92, 0.62, 0.96]
+        } else if seg_kind == Some(CorridorEdgeKind::Doorway) {
+            [0.28, 0.86, 1.0, 0.96]
         } else {
             [0.98, 0.28, 0.92, 0.96]
         };

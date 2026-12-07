@@ -11,6 +11,7 @@ use std::time::Instant;
 
 use serde::{Deserialize, Serialize};
 
+use crate::navmesh::types::CorridorSegment;
 use crate::physx::{Capsule, DynamicObstacle, DynamicObstacleKind, Geometry};
 use crate::reachability::{ReachCombo, ReachabilityTable};
 use crate::{d3, dxz};
@@ -62,6 +63,9 @@ pub struct Local3DPath {
     pub pts: Vec<[f32; 3]>,
     /// Length `pts.len().saturating_sub(1)`: `true` for vertical parkour climbs or drops.
     pub jumps: Vec<bool>,
+    /// Optional per-segment traversal metadata populated by `IndoorNavMesh` (`#158`);
+    /// length `pts.len().saturating_sub(1)` when populated, empty on legacy `plan_local_3d`.
+    pub segments: Vec<CorridorSegment>,
     /// True when the path reached the original (unclamped) `goal`.
     pub reached_goal: bool,
     /// True when the router returned a best-progress partial corridor (e.g. sealed door or out of range).
@@ -372,6 +376,7 @@ fn seg_hits_blocking_dynamic(
 
 /// Returns `true` if any non-jump segment of a corridor intersects a hard-blocking dynamic
 /// obstacle (`TallPillar` or `MovingPlatform`) at `radius`.
+#[allow(dead_code)]
 pub(crate) fn corridor_hits_blocking_dynamic(
     pts: &[[f32; 3]],
     jumps: &[bool],
@@ -605,6 +610,7 @@ pub fn plan_local_3d_with_reachability(
         return Some(Local3DPath {
             pts: vec![start_pos, eff_goal],
             jumps: vec![false],
+            segments: Vec::new(),
             reached_goal: !goal_clamped,
             partial: goal_clamped,
             expanded_nodes: 1,
@@ -1265,6 +1271,7 @@ pub fn plan_local_3d_with_reachability(
         return Some(Local3DPath {
             pts,
             jumps,
+            segments: Vec::new(),
             reached_goal: false,
             partial: true,
             expanded_nodes: expanded,
@@ -1279,6 +1286,7 @@ pub fn plan_local_3d_with_reachability(
     Some(Local3DPath {
         pts,
         jumps,
+        segments: Vec::new(),
         reached_goal,
         partial: !reached_goal,
         expanded_nodes: expanded,
