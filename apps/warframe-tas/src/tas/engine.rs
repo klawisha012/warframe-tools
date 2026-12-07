@@ -2714,6 +2714,11 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
             } else {
                 gauss_rush_active = false;
             }
+            if nav_out.should_dismount_vehicle && raw_one_shot_scan.is_none() && one_shot_cd_s <= 0.0 {
+                raw_one_shot_scan = Some(SCAN_E);
+                last_one_shot_scan = Some(SCAN_E);
+                one_shot_cd_s = 0.85;
+            }
 
             // Evaluate session-level `GuardOrchestrator` (Focus Guard, downed revive, nullifier, desync).
             let window_focused = !snap.hidden && aim::game_focused(snap.pid);

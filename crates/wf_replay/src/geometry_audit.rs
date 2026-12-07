@@ -308,7 +308,7 @@ pub fn audit_replay_geometry(
             .map_or(world.dynamic_obstacles.as_slice(), |f| {
                 f.dynamic_obstacles.as_slice()
             });
-        // Align with `plan_local_3d`: DoorLeaf opens on approach and PopUpBarrier is vaulted by TasMpc.
+        // Align with `IndoorNavMesh` / `TacticalSkillExecutor`: DoorLeaf opens on approach and PopUpBarrier is vaulted.
         let solid_dyn: Vec<&DynamicObstacle> = dynamics
             .iter()
             .filter(|d| {

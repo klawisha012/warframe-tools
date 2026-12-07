@@ -1,16 +1,16 @@
 # Graph Report - warframe-tools  (2026-12-07)
 
 ## Corpus Check
-- 157 files · ~306,001 words
+- 157 files · ~306,020 words
 - Verdict: corpus is large enough that graph structure adds value.
 
 ## Summary
-- 3729 nodes · 10132 edges · 141 communities (130 shown, 11 thin omitted)
+- 3729 nodes · 10132 edges · 142 communities (131 shown, 11 thin omitted)
 - Extraction: 97% EXTRACTED · 3% INFERRED · 0% AMBIGUOUS · INFERRED: 342 edges (avg confidence: 0.85)
 - Token cost: 0 input · 0 output
 
 ## Graph Freshness
-- Built from commit: `9b5f5b5a`
+- Built from commit: `6a88f4e3`
 - Run `git rev-parse HEAD` and compare to check if the graph is stale.
 - Run `graphify update .` after code changes (no API cost).
 
@@ -114,6 +114,7 @@
 - ocr_worker.py
 - Domain Docs
 - RgbaFrame
+- dispatch_cinematic_skip_key
 - test_sig_scanner.py
 - Навигация и маршрут на миникарте
 - Rust overlay
@@ -176,7 +177,7 @@
 - 2-file cycle: `crates/wf_spatial/src/navmesh/corridor.rs -> crates/wf_spatial/src/navmesh/mod.rs -> crates/wf_spatial/src/navmesh/corridor.rs`
 - 2-file cycle: `crates/wf_mem/src/hud_waypoint.rs -> crates/wf_mem/src/lib.rs -> crates/wf_mem/src/hud_waypoint.rs`
 
-## Communities (141 total, 11 thin omitted)
+## Communities (142 total, 11 thin omitted)
 
 ### Community 0 - "level_render.rs"
 Cohesion: 0.14
@@ -184,7 +185,7 @@ Nodes (38): analyze_path_clearance(), analyze_path_clearance_classifies_clip_tig
 
 ### Community 1 - "vertical_recovery.rs"
 Cohesion: 0.09
-Nodes (43): norm_xz_or(), SkillContext, SkillDirective, ActiveClimb, ActiveDrop, ActiveStaticRecovery, compute_wall_separation_dir_xz(), detect_drop_railing() (+35 more)
+Nodes (42): SkillContext, SkillDirective, ActiveClimb, ActiveDrop, ActiveStaticRecovery, compute_wall_separation_dir_xz(), detect_drop_railing(), detect_popup_barrier_vault() (+34 more)
 
 ### Community 2 - "Warframe — смещения игровых сущностей (локальный read-only разбор)"
 Cohesion: 0.13
@@ -300,7 +301,7 @@ Nodes (8): resolve_nav_v2_worker_and_family(), FrameKind, VehicleKind, WalkCount
 
 ### Community 30 - "TabViews.tsx"
 Cohesion: 0.09
-Nodes (37): FLAT_TABS, NAV_GROUPS, NavGroupDef, NavTabDef, CloseIcon(), CompassIcon(), CrosshairIcon(), FlameIcon() (+29 more)
+Nodes (38): ControlPanel(), FLAT_TABS, NAV_GROUPS, NavGroupDef, NavTabDef, CloseIcon(), CompassIcon(), CrosshairIcon() (+30 more)
 
 ### Community 31 - "tas_arbiter_combat_tests.rs"
 Cohesion: 0.32
@@ -315,8 +316,8 @@ Cohesion: 0.06
 Nodes (56): arc_slot_tracks_sequence_and_shares_arc_without_deep_clone(), ArcSlot, ArcSlot<T>, Arc, AtomicU64, Default, Option, RwLock (+48 more)
 
 ### Community 34 - "indoor_navmesh_router_tests.rs"
-Cohesion: 0.09
-Nodes (42): audit_corridor_clips(), IndoorCorridorQuery, plan_indoor_corridor(), Option, LinkCostFn, plan_indoor_navmesh(), NavMeshQueryBackend, Send (+34 more)
+Cohesion: 0.12
+Nodes (35): audit_corridor_clips(), plan_indoor_corridor(), plan_indoor_navmesh(), clearance_biased_funnel_centers_doorway_pulls_wide_corner_and_populates_segment_metadata(), corner_start_separation_rejects_wall_clipping_sep(), cross_tile_wall_hop_shaft_attaches_to_start_tile_across_20m_tile_seam(), FakeBackend, flight_los_shortcuts_open_air_and_respects_walls() (+27 more)
 
 ### Community 35 - "Root-Cause Analysis: `route_refreshes`, `Escape Trigger`, `wall_hits` & `wall_clips` in Indoor 3D Navigation (`ukko` Replays)"
 Cohesion: 0.10
@@ -356,7 +357,7 @@ Nodes (18): compilerOptions, allowSyntheticDefaultImports, esModuleInterop, isol
 
 ### Community 45 - "adapters.rs"
 Cohesion: 0.09
-Nodes (27): AbilityTrigger, any_frame_ability_allowed(), flight_capsule_clear(), FlightFollowCorridor, FlightFollowDecision, FlightKind, landscape_route_to_corridor(), LandscapeBridgeUpdate (+19 more)
+Nodes (26): AbilityTrigger, any_frame_ability_allowed(), flight_capsule_clear(), FlightFollowCorridor, FlightFollowDecision, FlightKind, landscape_route_to_corridor(), LandscapeBridgeUpdate (+18 more)
 
 ### Community 46 - "minigames_tests.rs"
 Cohesion: 0.24
@@ -395,8 +396,8 @@ Cohesion: 0.14
 Nodes (20): clamping_bounds_are_identical_between_toml_and_json(), ConfigVal, ConfigVal<'a>, invalid_and_unknown_inputs_are_rejected_without_corrupting_state(), json_map(), Default, LocomotionPolicy, Map (+12 more)
 
 ### Community 55 - "input_lease.rs"
-Cohesion: 0.07
-Nodes (19): dispatch_cinematic_skip_key(), RecordingBackend, B, F, Mutex, Vec, InputBackend, InputLeaseManager (+11 more)
+Cohesion: 0.11
+Nodes (13): InputBackend, InputLeaseManager, key_to_scancode(), KeyIn, MockBackend, MockEvent, MouseIn, RawIn (+5 more)
 
 ### Community 56 - "GuardWorker"
 Cohesion: 0.12
@@ -408,11 +409,11 @@ Nodes (13): 1. Почему `execute_launch_vision` / `classify_post_node_click`
 
 ### Community 59 - "executor.rs"
 Cohesion: 0.11
-Nodes (35): AheadWindow, angle_between_xz(), compute_post_corner_dir(), compute_straight_chord_dir(), CorridorEvent, first_nonzero_dir_xz(), geom_turn_angle(), initial_corridor_dir_xz() (+27 more)
+Nodes (37): polyline_turn_angle_xz(), AheadWindow, angle_between_xz(), compute_post_corner_dir(), compute_straight_chord_dir(), CorridorEvent, first_nonzero_dir_xz(), geom_turn_angle() (+29 more)
 
 ### Community 60 - "App.tsx"
-Cohesion: 0.19
-Nodes (27): buildDaemonBaseUrl(), DEFAULT_DAEMON_PORT, fetchObjects(), fetchRouteAudit(), fetchState(), fetchTune(), finiteNumber(), normalizeTuneResponse() (+19 more)
+Cohesion: 0.20
+Nodes (26): buildDaemonBaseUrl(), DEFAULT_DAEMON_PORT, fetchObjects(), fetchRouteAudit(), fetchState(), fetchTune(), finiteNumber(), normalizeTuneResponse() (+18 more)
 
 ### Community 62 - "tauri.conf.json"
 Cohesion: 0.13
@@ -428,7 +429,7 @@ Nodes (7): 1. Модель мира и геометрия, 2. Навигация
 
 ### Community 65 - "SensedEntity"
 Cohesion: 0.11
-Nodes (30): is_blocking_pressure_plate(), is_boss_target(), is_bounty_explore_marker(), is_bounty_npc(), is_capture_downed(), is_capture_live(), is_demolisher(), is_destructible_grate() (+22 more)
+Nodes (29): is_blocking_pressure_plate(), is_boss_target(), is_bounty_explore_marker(), is_bounty_npc(), is_capture_downed(), is_capture_live(), is_demolisher(), is_destructible_grate() (+21 more)
 
 ### Community 66 - "permissions"
 Cohesion: 0.17
@@ -475,8 +476,8 @@ Cohesion: 0.07
 Nodes (95): add3(), append_aabb(), append_arc_probes(), append_capsule_wireframe(), append_cross(), append_deviation_geometry(), append_dynamic_obstacles(), append_dynamic_targets() (+87 more)
 
 ### Community 81 - "DirectorObservation"
-Cohesion: 0.15
-Nodes (22): bounty_tier_slot_norm(), chase_atom(), DirectorConfig, DirectorDecision, DirectorObservation, hold_atom(), interact_atom(), MissionDirector (+14 more)
+Cohesion: 0.14
+Nodes (23): bounty_tier_slot_norm(), CarryItemKind, chase_atom(), DirectorConfig, DirectorDecision, DirectorObservation, hold_atom(), interact_atom() (+15 more)
 
 ### Community 82 - "Process"
 Cohesion: 0.23
@@ -558,6 +559,10 @@ Nodes (5): Before exploring, read these, Domain Docs, File structure, Flag ADR c
 Cohesion: 0.08
 Nodes (28): bitblt_rgba(), BitmapGuard, BitmapInfoHeader, capture_client_roi(), capture_guards_reject_invalid_inputs_without_gdi_calls(), capture_screen_region(), find_warframe_window(), gdi_capture_count() (+20 more)
 
+### Community 106 - "dispatch_cinematic_skip_key"
+Cohesion: 0.18
+Nodes (6): dispatch_cinematic_skip_key(), RecordingBackend, B, F, Mutex, Vec
+
 ### Community 108 - "test_sig_scanner.py"
 Cohesion: 0.31
 Nodes (4): _build_synthetic_pe(), _pack_rip_disp32(), Build a minimal valid x64 PE buffer with a .text section for read-only…, SigScannerTests
@@ -635,8 +640,8 @@ Cohesion: 0.15
 Nodes (18): bake_tile_polymesh_internal(), build_tile_data_internal(), wf_bake_tile(), wf_bake_tile_polymesh(), wf_free_tile_polymesh(), wf_polymesh_build_tile_data(), WfTilePolyMesh, agent_height_m (+10 more)
 
 ### Community 148 - "IndoorNavMesh"
-Cohesion: 0.09
-Nodes (16): filter_parkour_borders(), IndoorNavMesh, IndoorNavMeshInner, HashMap, LinkCostFn, Option, ParkourLinkPricer, RwLock (+8 more)
+Cohesion: 0.07
+Nodes (23): IndoorCorridorQuery, Option, LinkCostFn, filter_parkour_borders(), IndoorNavMesh, IndoorNavMeshInner, HashMap, LinkCostFn (+15 more)
 
 ### Community 149 - "WfCorridorPortal"
 Cohesion: 0.29
@@ -672,7 +677,7 @@ _Questions this graph is uniquely positioned to answer:_
 
 - **Why does `Geometry` connect `Geometry` to `level_render.rs`, `vertical_recovery.rs`, `physx.rs`, `geometry_audit.rs`, `Local3DPath`, `IndoorNavMesh`, `tas_combat.rs`, `NavV2Pipeline`, `dxz`, `HazardDetector`, `nav_v2_vertical_recovery_tests.rs`, `triangulate.rs`, `eval_single`, `nav_v2_adapters_tests.rs`, `TileCoord`, `indoor_navmesh_router_tests.rs`, `adapters.rs`, `TasPhysics`, `navmesh_overlay.rs`, `generate_parkour_links`, `executor.rs`, `nav_v2_executor_tests.rs`, `make_base_input`, `PrecisionArrivalController`, `replay_3d.rs`, `wfs3_navmesh_bench.rs`, `audit_route_3d`, `tas_abilities_tests.rs`, `plan_indoor_navmesh_with_dynamics`?**
   _High betweenness centrality (0.126) - this node is a cross-community bridge._
-- **Why does `DynamicObstacle` connect `replay.rs` to `level_render.rs`, `vertical_recovery.rs`, `physx.rs`, `String`, `geometry_audit.rs`, `Local3DPath`, `engine.rs`, `NavV2Pipeline`, `HazardDetector`, `triangulate.rs`, `eval_single`, `indoor_navmesh_router_tests.rs`, `adapters.rs`, `AsyncReplayWriter`, `TasPhysics`, `executor.rs`, `make_base_input`, `Geometry`, `PrecisionArrivalController`, `replay_3d.rs`, `audit_route_3d`, `plan_indoor_navmesh_with_dynamics`?**
+- **Why does `DynamicObstacle` connect `replay.rs` to `level_render.rs`, `vertical_recovery.rs`, `physx.rs`, `String`, `geometry_audit.rs`, `Local3DPath`, `engine.rs`, `IndoorNavMesh`, `NavV2Pipeline`, `HazardDetector`, `triangulate.rs`, `eval_single`, `adapters.rs`, `AsyncReplayWriter`, `TasPhysics`, `executor.rs`, `make_base_input`, `Geometry`, `PrecisionArrivalController`, `replay_3d.rs`, `audit_route_3d`, `plan_indoor_navmesh_with_dynamics`?**
   _High betweenness centrality (0.044) - this node is a cross-community bridge._
 - **Why does `DecisionFrame` connect `replay_3d.rs` to `ReplaySession`, `dev_proto.rs`, `String`, `replay_inspector.rs`, `replay_cmd.rs`, `geometry_audit.rs`, `AsyncReplayWriter`, `root_cause.rs`, `engine.rs`, `navmesh_overlay.rs`, `InputLeaseOwner`, `replay.rs`, `workers.rs`, `TasTelemetry`?**
   _High betweenness centrality (0.043) - this node is a cross-community bridge._
@@ -681,6 +686,6 @@ _Questions this graph is uniquely positioned to answer:_
 - **Should `level_render.rs` be split into smaller, more focused modules?**
   _Cohesion score 0.13800904977375567 - nodes in this community are weakly interconnected._
 - **Should `vertical_recovery.rs` be split into smaller, more focused modules?**
-  _Cohesion score 0.08653026427962489 - nodes in this community are weakly interconnected._
+  _Cohesion score 0.08717948717948718 - nodes in this community are weakly interconnected._
 - **Should `Warframe — смещения игровых сущностей (локальный read-only разбор)` be split into smaller, more focused modules?**
   _Cohesion score 0.13333333333333333 - nodes in this community are weakly interconnected._

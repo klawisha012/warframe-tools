@@ -2071,6 +2071,18 @@
       "source_location": "L19"
     },
     {
+      "id": "apps_wf_overlay_src_components_controlpanel_controlpanel",
+      "label": "ControlPanel()",
+      "_callable": true,
+      "_origin": "ast",
+      "community": 30,
+      "community_name": "TabViews.tsx",
+      "file_type": "code",
+      "norm_label": "controlpanel()",
+      "source_file": "apps/wf-overlay/src/components/ControlPanel.tsx",
+      "source_location": "L104"
+    },
+    {
       "id": "apps_wf_overlay_src_components_icons_closeicon",
       "label": "CloseIcon()",
       "_callable": true,
@@ -2777,18 +2789,6 @@
       "norm_label": "readstoredport()",
       "source_file": "apps/wf-overlay/src/App.tsx",
       "source_location": "L56"
-    },
-    {
-      "id": "apps_wf_overlay_src_components_controlpanel_controlpanel",
-      "label": "ControlPanel()",
-      "_callable": true,
-      "_origin": "ast",
-      "community": 60,
-      "community_name": "App.tsx",
-      "file_type": "code",
-      "norm_label": "controlpanel()",
-      "source_file": "apps/wf-overlay/src/components/ControlPanel.tsx",
-      "source_location": "L104"
     },
     {
       "id": "apps_wf_overlay_src_tauribridge_getdaemonport",
@@ -3867,17 +3867,6 @@
       "source_location": "L126"
     },
     {
-      "id": "crates_wf_autopilot_src_nav_v2_ahead_norm_xz_or",
-      "label": "norm_xz_or()",
-      "_origin": "ast",
-      "community": 1,
-      "community_name": "vertical_recovery.rs",
-      "file_type": "code",
-      "norm_label": "norm_xz_or()",
-      "source_file": "crates/wf_autopilot/src/nav_v2/ahead.rs",
-      "source_location": "L702"
-    },
-    {
       "id": "crates_wf_autopilot_src_nav_v2_arrival_precisionarrivalcontroller_try_precision_arrival",
       "label": ".try_precision_arrival()",
       "_origin": "ast",
@@ -3909,28 +3898,6 @@
       "norm_label": "skilldirective",
       "source_file": "crates/wf_autopilot/src/nav_v2/executor.rs",
       "source_location": "L60"
-    },
-    {
-      "id": "crates_wf_autopilot_src_nav_v2_pipeline_compositenavv2extension_try_hazard_recovery",
-      "label": ".try_hazard_recovery()",
-      "_origin": "ast",
-      "community": 1,
-      "community_name": "vertical_recovery.rs",
-      "file_type": "code",
-      "norm_label": ".try_hazard_recovery()",
-      "source_file": "crates/wf_autopilot/src/nav_v2/pipeline.rs",
-      "source_location": "L168"
-    },
-    {
-      "id": "crates_wf_autopilot_src_nav_v2_pipeline_compositenavv2extension_try_parkour_edge",
-      "label": ".try_parkour_edge()",
-      "_origin": "ast",
-      "community": 1,
-      "community_name": "vertical_recovery.rs",
-      "file_type": "code",
-      "norm_label": ".try_parkour_edge()",
-      "source_file": "crates/wf_autopilot/src/nav_v2/pipeline.rs",
-      "source_location": "L199"
     },
     {
       "id": "crates_wf_autopilot_src_nav_v2_vertical_recovery",
@@ -6203,6 +6170,127 @@
       "norm_label": "render_synthetic_grineer_frame()",
       "source_file": "apps/warframe-tas/src/ui_vision.rs",
       "source_location": "L707"
+    },
+    {
+      "id": "apps_warframe_tas_src_runtime_eelog_dispatch_cinematic_skip_key",
+      "label": "dispatch_cinematic_skip_key()",
+      "_origin": "ast",
+      "community": 106,
+      "community_name": "dispatch_cinematic_skip_key",
+      "file_type": "code",
+      "norm_label": "dispatch_cinematic_skip_key()",
+      "source_file": "apps/warframe-tas/src/runtime/eelog.rs",
+      "source_location": "L583"
+    },
+    {
+      "id": "apps_warframe_tas_src_runtime_eelog_recordingbackend",
+      "label": "RecordingBackend",
+      "_origin": "ast",
+      "community": 106,
+      "community_name": "dispatch_cinematic_skip_key",
+      "file_type": "code",
+      "norm_label": "recordingbackend",
+      "source_file": "apps/warframe-tas/src/runtime/eelog.rs",
+      "source_location": "L885"
+    },
+    {
+      "id": "apps_warframe_tas_src_runtime_eelog_recordingbackend_send_key",
+      "label": ".send_key()",
+      "_origin": "ast",
+      "community": 106,
+      "community_name": "dispatch_cinematic_skip_key",
+      "file_type": "code",
+      "norm_label": ".send_key()",
+      "source_file": "apps/warframe-tas/src/runtime/eelog.rs",
+      "source_location": "L890"
+    },
+    {
+      "id": "apps_warframe_tas_src_runtime_eelog_recordingbackend_send_mouse_btn",
+      "label": ".send_mouse_btn()",
+      "_origin": "ast",
+      "community": 106,
+      "community_name": "dispatch_cinematic_skip_key",
+      "file_type": "code",
+      "norm_label": ".send_mouse_btn()",
+      "source_file": "apps/warframe-tas/src/runtime/eelog.rs",
+      "source_location": "L894"
+    },
+    {
+      "id": "apps_warframe_tas_src_runtime_eelog_recordingbackend_send_mouse_move_rel",
+      "label": ".send_mouse_move_rel()",
+      "_origin": "ast",
+      "community": 106,
+      "community_name": "dispatch_cinematic_skip_key",
+      "file_type": "code",
+      "norm_label": ".send_mouse_move_rel()",
+      "source_file": "apps/warframe-tas/src/runtime/eelog.rs",
+      "source_location": "L893"
+    },
+    {
+      "id": "apps_warframe_tas_src_runtime_eelog_recordingbackend_send_unicode_char",
+      "label": ".send_unicode_char()",
+      "_origin": "ast",
+      "community": 106,
+      "community_name": "dispatch_cinematic_skip_key",
+      "file_type": "code",
+      "norm_label": ".send_unicode_char()",
+      "source_file": "apps/warframe-tas/src/runtime/eelog.rs",
+      "source_location": "L896"
+    },
+    {
+      "id": "apps_warframe_tas_src_runtime_eelog_recordingbackend_set_cursor_pos",
+      "label": ".set_cursor_pos()",
+      "_origin": "ast",
+      "community": 106,
+      "community_name": "dispatch_cinematic_skip_key",
+      "file_type": "code",
+      "norm_label": ".set_cursor_pos()",
+      "source_file": "apps/warframe-tas/src/runtime/eelog.rs",
+      "source_location": "L895"
+    },
+    {
+      "id": "apps_warframe_tas_src_runtime_eelog_rs_b",
+      "label": "B",
+      "_origin": "ast",
+      "community": 106,
+      "community_name": "dispatch_cinematic_skip_key",
+      "file_type": "code",
+      "norm_label": "b",
+      "source_file": "",
+      "source_location": ""
+    },
+    {
+      "id": "apps_warframe_tas_src_runtime_eelog_rs_f",
+      "label": "F",
+      "_origin": "ast",
+      "community": 106,
+      "community_name": "dispatch_cinematic_skip_key",
+      "file_type": "code",
+      "norm_label": "f",
+      "source_file": "",
+      "source_location": ""
+    },
+    {
+      "id": "apps_warframe_tas_src_runtime_eelog_rs_mutex",
+      "label": "Mutex",
+      "_origin": "ast",
+      "community": 106,
+      "community_name": "dispatch_cinematic_skip_key",
+      "file_type": "code",
+      "norm_label": "mutex",
+      "source_file": "",
+      "source_location": ""
+    },
+    {
+      "id": "apps_warframe_tas_src_runtime_eelog_rs_vec",
+      "label": "Vec",
+      "_origin": "ast",
+      "community": 106,
+      "community_name": "dispatch_cinematic_skip_key",
+      "file_type": "code",
+      "norm_label": "vec",
+      "source_file": "",
+      "source_location": ""
     },
     {
       "id": "tools_dumper_test_sig_scanner",
@@ -10811,6 +10899,72 @@
       "source_location": "L98"
     },
     {
+      "id": "crates_wf_spatial_src_navmesh_corridor",
+      "label": "corridor.rs",
+      "_origin": "ast",
+      "community": 148,
+      "community_name": "IndoorNavMesh",
+      "file_type": "code",
+      "norm_label": "corridor.rs",
+      "source_file": "crates/wf_spatial/src/navmesh/corridor.rs",
+      "source_location": "L1"
+    },
+    {
+      "id": "crates_wf_spatial_src_navmesh_corridor_indoorcorridorquery",
+      "label": "IndoorCorridorQuery",
+      "_origin": "ast",
+      "community": 148,
+      "community_name": "IndoorNavMesh",
+      "file_type": "code",
+      "norm_label": "indoorcorridorquery",
+      "source_file": "crates/wf_spatial/src/navmesh/corridor.rs",
+      "source_location": "L15"
+    },
+    {
+      "id": "crates_wf_spatial_src_navmesh_corridor_rs_option",
+      "label": "Option",
+      "_origin": "ast",
+      "community": 148,
+      "community_name": "IndoorNavMesh",
+      "file_type": "code",
+      "norm_label": "option",
+      "source_file": "",
+      "source_location": ""
+    },
+    {
+      "id": "crates_wf_spatial_src_navmesh_ffi_detournavmesh_find_portal_corridor",
+      "label": ".find_portal_corridor()",
+      "_origin": "ast",
+      "community": 148,
+      "community_name": "IndoorNavMesh",
+      "file_type": "code",
+      "norm_label": ".find_portal_corridor()",
+      "source_file": "crates/wf_spatial/src/navmesh/ffi.rs",
+      "source_location": "L420"
+    },
+    {
+      "id": "crates_wf_spatial_src_navmesh_ffi_detournavmesh_find_straight_path",
+      "label": ".find_straight_path()",
+      "_origin": "ast",
+      "community": 148,
+      "community_name": "IndoorNavMesh",
+      "file_type": "code",
+      "norm_label": ".find_straight_path()",
+      "source_file": "crates/wf_spatial/src/navmesh/ffi.rs",
+      "source_location": "L374"
+    },
+    {
+      "id": "crates_wf_spatial_src_navmesh_ffi_rs_linkcostfn",
+      "label": "LinkCostFn",
+      "_origin": "ast",
+      "community": 148,
+      "community_name": "IndoorNavMesh",
+      "file_type": "code",
+      "norm_label": "linkcostfn",
+      "source_file": "",
+      "source_location": ""
+    },
+    {
       "id": "crates_wf_spatial_src_navmesh_mod",
       "label": "navmesh/mod.rs",
       "_origin": "ast",
@@ -11249,6 +11403,50 @@
       "norm_label": "dynamiccostbox",
       "source_file": "crates/wf_spatial/src/navmesh/types.rs",
       "source_location": "L128"
+    },
+    {
+      "id": "crates_wf_spatial_src_navmesh_types_navmeshquerybackend",
+      "label": "NavMeshQueryBackend",
+      "_origin": "ast",
+      "community": 148,
+      "community_name": "IndoorNavMesh",
+      "file_type": "code",
+      "norm_label": "navmeshquerybackend",
+      "source_file": "crates/wf_spatial/src/navmesh/types.rs",
+      "source_location": "L188"
+    },
+    {
+      "id": "crates_wf_spatial_src_navmesh_types_rs_send",
+      "label": "Send",
+      "_origin": "ast",
+      "community": 148,
+      "community_name": "IndoorNavMesh",
+      "file_type": "code",
+      "norm_label": "send",
+      "source_file": "",
+      "source_location": ""
+    },
+    {
+      "id": "crates_wf_spatial_src_navmesh_types_rs_sync",
+      "label": "Sync",
+      "_origin": "ast",
+      "community": 148,
+      "community_name": "IndoorNavMesh",
+      "file_type": "code",
+      "norm_label": "sync",
+      "source_file": "",
+      "source_location": ""
+    },
+    {
+      "id": "crates_wf_spatial_src_navmesh_types_straightpathstep",
+      "label": "StraightPathStep",
+      "_origin": "ast",
+      "community": 148,
+      "community_name": "IndoorNavMesh",
+      "file_type": "code",
+      "norm_label": "straightpathstep",
+      "source_file": "crates/wf_spatial/src/navmesh/types.rs",
+      "source_location": "L119"
     },
     {
       "id": "hasher",
@@ -15227,7 +15425,7 @@
       "file_type": "code",
       "norm_label": "capture_chase_with_suppress_side_combat_still_targets_capture_npc()",
       "source_file": "apps/warframe-tas/src/tas/engine.rs",
-      "source_location": "L3393"
+      "source_location": "L3398"
     },
     {
       "id": "apps_warframe_tas_src_tas_engine_clear_trace",
@@ -15282,7 +15480,7 @@
       "file_type": "code",
       "norm_label": "default_hack_mode_is_cipher_only()",
       "source_file": "apps/warframe-tas/src/tas/engine.rs",
-      "source_location": "L3460"
+      "source_location": "L3465"
     },
     {
       "id": "apps_warframe_tas_src_tas_engine_default_tas_config_disables_operator_and_uses_universal_parkour",
@@ -15293,7 +15491,7 @@
       "file_type": "code",
       "norm_label": "default_tas_config_disables_operator_and_uses_universal_parkour()",
       "source_file": "apps/warframe-tas/src/tas/engine.rs",
-      "source_location": "L3510"
+      "source_location": "L3515"
     },
     {
       "id": "apps_warframe_tas_src_tas_engine_directive_slot",
@@ -15315,7 +15513,7 @@
       "file_type": "code",
       "norm_label": "downed_capture_target_during_interact_objective_suppresses_combat()",
       "source_file": "apps/warframe-tas/src/tas/engine.rs",
-      "source_location": "L3426"
+      "source_location": "L3431"
     },
     {
       "id": "apps_warframe_tas_src_tas_engine_enginehandles",
@@ -15425,7 +15623,7 @@
       "file_type": "code",
       "norm_label": "locomotion_toml_save_and_load_roundtrip_preserves_other_keys()",
       "source_file": "apps/warframe-tas/src/tas/engine.rs",
-      "source_location": "L3520"
+      "source_location": "L3525"
     },
     {
       "id": "apps_warframe_tas_src_tas_engine_map_weapon_state",
@@ -15491,7 +15689,7 @@
       "file_type": "code",
       "norm_label": "parse_vk_code_handles_function_keys_end_and_letters()",
       "source_file": "apps/warframe-tas/src/tas/engine.rs",
-      "source_location": "L3500"
+      "source_location": "L3505"
     },
     {
       "id": "apps_warframe_tas_src_tas_engine_planner_panic_guard_finalizes_replay_and_flags_panic",
@@ -15502,7 +15700,7 @@
       "file_type": "code",
       "norm_label": "planner_panic_guard_finalizes_replay_and_flags_panic()",
       "source_file": "apps/warframe-tas/src/tas/engine.rs",
-      "source_location": "L3237"
+      "source_location": "L3242"
     },
     {
       "id": "apps_warframe_tas_src_tas_engine_planner_panicked",
@@ -15612,7 +15810,7 @@
       "file_type": "code",
       "norm_label": "route_rebuild_reason_forwards_phase_switch_and_generation_changes()",
       "source_file": "apps/warframe-tas/src/tas/engine.rs",
-      "source_location": "L3563"
+      "source_location": "L3568"
     },
     {
       "id": "apps_warframe_tas_src_tas_engine_rs_arc",
@@ -15777,7 +15975,7 @@
       "file_type": "code",
       "norm_label": "sample_camera_kinematics()",
       "source_file": "apps/warframe-tas/src/tas/engine.rs",
-      "source_location": "L3193"
+      "source_location": "L3198"
     },
     {
       "id": "apps_warframe_tas_src_tas_engine_sample_camera_kinematics_has_zero_spike_after_reset",
@@ -15788,7 +15986,7 @@
       "file_type": "code",
       "norm_label": "sample_camera_kinematics_has_zero_spike_after_reset()",
       "source_file": "apps/warframe-tas/src/tas/engine.rs",
-      "source_location": "L3293"
+      "source_location": "L3298"
     },
     {
       "id": "apps_warframe_tas_src_tas_engine_save_default_tas_toml",
@@ -15832,7 +16030,7 @@
       "file_type": "code",
       "norm_label": "sector_id_for_pos_quantizes_32m_grid_deterministically()",
       "source_file": "apps/warframe-tas/src/tas/engine.rs",
-      "source_location": "L3321"
+      "source_location": "L3326"
     },
     {
       "id": "apps_warframe_tas_src_tas_engine_set_enabled",
@@ -15942,7 +16140,7 @@
       "file_type": "code",
       "norm_label": "toml_config_overrides_keybinds_hack_mode_and_runtime_fields()",
       "source_file": "apps/warframe-tas/src/tas/engine.rs",
-      "source_location": "L3469"
+      "source_location": "L3474"
     },
     {
       "id": "apps_warframe_tas_src_tas_engine_track_session_respawn_pit_records_deduped_ram_pits_and_ignores_normal_or_operator_motion",
@@ -15953,7 +16151,7 @@
       "file_type": "code",
       "norm_label": "track_session_respawn_pit_records_deduped_ram_pits_and_ignores_normal_or_operator_motion()",
       "source_file": "apps/warframe-tas/src/tas/engine.rs",
-      "source_location": "L3329"
+      "source_location": "L3334"
     },
     {
       "id": "apps_warframe_tas_src_tas_engine_wfs3_replay_round_trip_from_nav_v2_output",
@@ -15964,7 +16162,7 @@
       "file_type": "code",
       "norm_label": "wfs3_replay_round_trip_from_nav_v2_output()",
       "source_file": "apps/warframe-tas/src/tas/engine.rs",
-      "source_location": "L3583"
+      "source_location": "L3588"
     },
     {
       "id": "apps_warframe_tas_src_tas_mod",
@@ -16506,6 +16704,28 @@
       "source_location": "L173"
     },
     {
+      "id": "crates_wf_autopilot_src_nav_v2_pipeline_compositenavv2extension_try_hazard_recovery",
+      "label": ".try_hazard_recovery()",
+      "_origin": "ast",
+      "community": 23,
+      "community_name": "NavV2Pipeline",
+      "file_type": "code",
+      "norm_label": ".try_hazard_recovery()",
+      "source_file": "crates/wf_autopilot/src/nav_v2/pipeline.rs",
+      "source_location": "L168"
+    },
+    {
+      "id": "crates_wf_autopilot_src_nav_v2_pipeline_compositenavv2extension_try_parkour_edge",
+      "label": ".try_parkour_edge()",
+      "_origin": "ast",
+      "community": 23,
+      "community_name": "NavV2Pipeline",
+      "file_type": "code",
+      "norm_label": ".try_parkour_edge()",
+      "source_file": "crates/wf_autopilot/src/nav_v2/pipeline.rs",
+      "source_location": "L199"
+    },
+    {
       "id": "crates_wf_autopilot_src_nav_v2_pipeline_compositenavv2extension_try_precision_arrival",
       "label": ".try_precision_arrival()",
       "_origin": "ast",
@@ -16570,17 +16790,6 @@
       "norm_label": ".default()",
       "source_file": "crates/wf_autopilot/src/nav_v2/pipeline.rs",
       "source_location": "L244"
-    },
-    {
-      "id": "crates_wf_autopilot_src_nav_v2_pipeline_navv2pipeline_executor",
-      "label": ".executor()",
-      "_origin": "ast",
-      "community": 23,
-      "community_name": "NavV2Pipeline",
-      "file_type": "code",
-      "norm_label": ".executor()",
-      "source_file": "crates/wf_autopilot/src/nav_v2/pipeline.rs",
-      "source_location": "L327"
     },
     {
       "id": "crates_wf_autopilot_src_nav_v2_pipeline_navv2pipeline_goal_router",
@@ -21445,28 +21654,6 @@
       "source_location": "L133"
     },
     {
-      "id": "crates_wf_spatial_src_navmesh_corridor",
-      "label": "corridor.rs",
-      "_origin": "ast",
-      "community": 34,
-      "community_name": "indoor_navmesh_router_tests.rs",
-      "file_type": "code",
-      "norm_label": "corridor.rs",
-      "source_file": "crates/wf_spatial/src/navmesh/corridor.rs",
-      "source_location": "L1"
-    },
-    {
-      "id": "crates_wf_spatial_src_navmesh_corridor_indoorcorridorquery",
-      "label": "IndoorCorridorQuery",
-      "_origin": "ast",
-      "community": 34,
-      "community_name": "indoor_navmesh_router_tests.rs",
-      "file_type": "code",
-      "norm_label": "indoorcorridorquery",
-      "source_file": "crates/wf_spatial/src/navmesh/corridor.rs",
-      "source_location": "L15"
-    },
-    {
       "id": "crates_wf_spatial_src_navmesh_corridor_plan_indoor_corridor",
       "label": "plan_indoor_corridor()",
       "_origin": "ast",
@@ -21478,50 +21665,6 @@
       "source_location": "L28"
     },
     {
-      "id": "crates_wf_spatial_src_navmesh_corridor_rs_option",
-      "label": "Option",
-      "_origin": "ast",
-      "community": 34,
-      "community_name": "indoor_navmesh_router_tests.rs",
-      "file_type": "code",
-      "norm_label": "option",
-      "source_file": "",
-      "source_location": ""
-    },
-    {
-      "id": "crates_wf_spatial_src_navmesh_ffi_detournavmesh_find_portal_corridor",
-      "label": ".find_portal_corridor()",
-      "_origin": "ast",
-      "community": 34,
-      "community_name": "indoor_navmesh_router_tests.rs",
-      "file_type": "code",
-      "norm_label": ".find_portal_corridor()",
-      "source_file": "crates/wf_spatial/src/navmesh/ffi.rs",
-      "source_location": "L420"
-    },
-    {
-      "id": "crates_wf_spatial_src_navmesh_ffi_detournavmesh_find_straight_path",
-      "label": ".find_straight_path()",
-      "_origin": "ast",
-      "community": 34,
-      "community_name": "indoor_navmesh_router_tests.rs",
-      "file_type": "code",
-      "norm_label": ".find_straight_path()",
-      "source_file": "crates/wf_spatial/src/navmesh/ffi.rs",
-      "source_location": "L374"
-    },
-    {
-      "id": "crates_wf_spatial_src_navmesh_ffi_rs_linkcostfn",
-      "label": "LinkCostFn",
-      "_origin": "ast",
-      "community": 34,
-      "community_name": "indoor_navmesh_router_tests.rs",
-      "file_type": "code",
-      "norm_label": "linkcostfn",
-      "source_file": "",
-      "source_location": ""
-    },
-    {
       "id": "crates_wf_spatial_src_navmesh_router_plan_indoor_navmesh",
       "label": "plan_indoor_navmesh()",
       "_origin": "ast",
@@ -21531,50 +21674,6 @@
       "norm_label": "plan_indoor_navmesh()",
       "source_file": "crates/wf_spatial/src/navmesh/router.rs",
       "source_location": "L71"
-    },
-    {
-      "id": "crates_wf_spatial_src_navmesh_types_navmeshquerybackend",
-      "label": "NavMeshQueryBackend",
-      "_origin": "ast",
-      "community": 34,
-      "community_name": "indoor_navmesh_router_tests.rs",
-      "file_type": "code",
-      "norm_label": "navmeshquerybackend",
-      "source_file": "crates/wf_spatial/src/navmesh/types.rs",
-      "source_location": "L188"
-    },
-    {
-      "id": "crates_wf_spatial_src_navmesh_types_rs_send",
-      "label": "Send",
-      "_origin": "ast",
-      "community": 34,
-      "community_name": "indoor_navmesh_router_tests.rs",
-      "file_type": "code",
-      "norm_label": "send",
-      "source_file": "",
-      "source_location": ""
-    },
-    {
-      "id": "crates_wf_spatial_src_navmesh_types_rs_sync",
-      "label": "Sync",
-      "_origin": "ast",
-      "community": 34,
-      "community_name": "indoor_navmesh_router_tests.rs",
-      "file_type": "code",
-      "norm_label": "sync",
-      "source_file": "",
-      "source_location": ""
-    },
-    {
-      "id": "crates_wf_spatial_src_navmesh_types_straightpathstep",
-      "label": "StraightPathStep",
-      "_origin": "ast",
-      "community": 34,
-      "community_name": "indoor_navmesh_router_tests.rs",
-      "file_type": "code",
-      "norm_label": "straightpathstep",
-      "source_file": "crates/wf_spatial/src/navmesh/types.rs",
-      "source_location": "L119"
     },
     {
       "id": "crates_wf_spatial_tests_indoor_navmesh_router_tests",
@@ -25788,17 +25887,6 @@
       "source_location": "L1346"
     },
     {
-      "id": "crates_wf_autopilot_src_nav_v2_adapters_polyline_turn_angle_xz",
-      "label": "polyline_turn_angle_xz()",
-      "_origin": "ast",
-      "community": 45,
-      "community_name": "adapters.rs",
-      "file_type": "code",
-      "norm_label": "polyline_turn_angle_xz()",
-      "source_file": "crates/wf_autopilot/src/nav_v2/adapters.rs",
-      "source_location": "L286"
-    },
-    {
       "id": "crates_wf_autopilot_src_nav_v2_adapters_probe_landscape_ceiling",
       "label": "probe_landscape_ceiling()",
       "_origin": "ast",
@@ -29473,127 +29561,6 @@
       "source_location": "L93"
     },
     {
-      "id": "apps_warframe_tas_src_runtime_eelog_dispatch_cinematic_skip_key",
-      "label": "dispatch_cinematic_skip_key()",
-      "_origin": "ast",
-      "community": 55,
-      "community_name": "input_lease.rs",
-      "file_type": "code",
-      "norm_label": "dispatch_cinematic_skip_key()",
-      "source_file": "apps/warframe-tas/src/runtime/eelog.rs",
-      "source_location": "L583"
-    },
-    {
-      "id": "apps_warframe_tas_src_runtime_eelog_recordingbackend",
-      "label": "RecordingBackend",
-      "_origin": "ast",
-      "community": 55,
-      "community_name": "input_lease.rs",
-      "file_type": "code",
-      "norm_label": "recordingbackend",
-      "source_file": "apps/warframe-tas/src/runtime/eelog.rs",
-      "source_location": "L885"
-    },
-    {
-      "id": "apps_warframe_tas_src_runtime_eelog_recordingbackend_send_key",
-      "label": ".send_key()",
-      "_origin": "ast",
-      "community": 55,
-      "community_name": "input_lease.rs",
-      "file_type": "code",
-      "norm_label": ".send_key()",
-      "source_file": "apps/warframe-tas/src/runtime/eelog.rs",
-      "source_location": "L890"
-    },
-    {
-      "id": "apps_warframe_tas_src_runtime_eelog_recordingbackend_send_mouse_btn",
-      "label": ".send_mouse_btn()",
-      "_origin": "ast",
-      "community": 55,
-      "community_name": "input_lease.rs",
-      "file_type": "code",
-      "norm_label": ".send_mouse_btn()",
-      "source_file": "apps/warframe-tas/src/runtime/eelog.rs",
-      "source_location": "L894"
-    },
-    {
-      "id": "apps_warframe_tas_src_runtime_eelog_recordingbackend_send_mouse_move_rel",
-      "label": ".send_mouse_move_rel()",
-      "_origin": "ast",
-      "community": 55,
-      "community_name": "input_lease.rs",
-      "file_type": "code",
-      "norm_label": ".send_mouse_move_rel()",
-      "source_file": "apps/warframe-tas/src/runtime/eelog.rs",
-      "source_location": "L893"
-    },
-    {
-      "id": "apps_warframe_tas_src_runtime_eelog_recordingbackend_send_unicode_char",
-      "label": ".send_unicode_char()",
-      "_origin": "ast",
-      "community": 55,
-      "community_name": "input_lease.rs",
-      "file_type": "code",
-      "norm_label": ".send_unicode_char()",
-      "source_file": "apps/warframe-tas/src/runtime/eelog.rs",
-      "source_location": "L896"
-    },
-    {
-      "id": "apps_warframe_tas_src_runtime_eelog_recordingbackend_set_cursor_pos",
-      "label": ".set_cursor_pos()",
-      "_origin": "ast",
-      "community": 55,
-      "community_name": "input_lease.rs",
-      "file_type": "code",
-      "norm_label": ".set_cursor_pos()",
-      "source_file": "apps/warframe-tas/src/runtime/eelog.rs",
-      "source_location": "L895"
-    },
-    {
-      "id": "apps_warframe_tas_src_runtime_eelog_rs_b",
-      "label": "B",
-      "_origin": "ast",
-      "community": 55,
-      "community_name": "input_lease.rs",
-      "file_type": "code",
-      "norm_label": "b",
-      "source_file": "",
-      "source_location": ""
-    },
-    {
-      "id": "apps_warframe_tas_src_runtime_eelog_rs_f",
-      "label": "F",
-      "_origin": "ast",
-      "community": 55,
-      "community_name": "input_lease.rs",
-      "file_type": "code",
-      "norm_label": "f",
-      "source_file": "",
-      "source_location": ""
-    },
-    {
-      "id": "apps_warframe_tas_src_runtime_eelog_rs_mutex",
-      "label": "Mutex",
-      "_origin": "ast",
-      "community": 55,
-      "community_name": "input_lease.rs",
-      "file_type": "code",
-      "norm_label": "mutex",
-      "source_file": "",
-      "source_location": ""
-    },
-    {
-      "id": "apps_warframe_tas_src_runtime_eelog_rs_vec",
-      "label": "Vec",
-      "_origin": "ast",
-      "community": 55,
-      "community_name": "input_lease.rs",
-      "file_type": "code",
-      "norm_label": "vec",
-      "source_file": "",
-      "source_location": ""
-    },
-    {
       "id": "apps_warframe_tas_src_runtime_input_lease",
       "label": "input_lease.rs",
       "_origin": "ast",
@@ -30301,6 +30268,17 @@
       "source_location": "L93"
     },
     {
+      "id": "crates_wf_autopilot_src_nav_v2_adapters_polyline_turn_angle_xz",
+      "label": "polyline_turn_angle_xz()",
+      "_origin": "ast",
+      "community": 59,
+      "community_name": "executor.rs",
+      "file_type": "code",
+      "norm_label": "polyline_turn_angle_xz()",
+      "source_file": "crates/wf_autopilot/src/nav_v2/adapters.rs",
+      "source_location": "L286"
+    },
+    {
       "id": "crates_wf_autopilot_src_nav_v2_ahead",
       "label": "ahead.rs",
       "_origin": "ast",
@@ -30420,6 +30398,17 @@
       "norm_label": "norm_xz()",
       "source_file": "crates/wf_autopilot/src/nav_v2/ahead.rs",
       "source_location": "L692"
+    },
+    {
+      "id": "crates_wf_autopilot_src_nav_v2_ahead_norm_xz_or",
+      "label": "norm_xz_or()",
+      "_origin": "ast",
+      "community": 59,
+      "community_name": "executor.rs",
+      "file_type": "code",
+      "norm_label": "norm_xz_or()",
+      "source_file": "crates/wf_autopilot/src/nav_v2/ahead.rs",
+      "source_location": "L702"
     },
     {
       "id": "crates_wf_autopilot_src_nav_v2_ahead_project_onto_polyline",
@@ -30871,6 +30860,17 @@
       "norm_label": "yaw_from_xz()",
       "source_file": "crates/wf_autopilot/src/nav_v2/executor.rs",
       "source_location": "L788"
+    },
+    {
+      "id": "crates_wf_autopilot_src_nav_v2_pipeline_navv2pipeline_executor",
+      "label": ".executor()",
+      "_origin": "ast",
+      "community": 59,
+      "community_name": "executor.rs",
+      "file_type": "code",
+      "norm_label": ".executor()",
+      "source_file": "crates/wf_autopilot/src/nav_v2/pipeline.rs",
+      "source_location": "L327"
     },
     {
       "id": "apps_wf_overlay_src_tests_app_test",
@@ -32126,28 +32126,6 @@
       "norm_label": "option",
       "source_file": "",
       "source_location": ""
-    },
-    {
-      "id": "crates_wf_autopilot_src_director_mod_carryitemkind",
-      "label": "CarryItemKind",
-      "_origin": "ast",
-      "community": 65,
-      "community_name": "SensedEntity",
-      "file_type": "code",
-      "norm_label": "carryitemkind",
-      "source_file": "crates/wf_autopilot/src/director/mod.rs",
-      "source_location": "L43"
-    },
-    {
-      "id": "crates_wf_autopilot_src_director_mod_carryitemkind_is_endless_item",
-      "label": ".is_endless_item()",
-      "_origin": "ast",
-      "community": 65,
-      "community_name": "SensedEntity",
-      "file_type": "code",
-      "norm_label": ".is_endless_item()",
-      "source_file": "crates/wf_autopilot/src/director/mod.rs",
-      "source_location": "L52"
     },
     {
       "id": "crates_wf_autopilot_src_director_mod_rs_vec",
@@ -36427,6 +36405,28 @@
       "norm_label": "bounty_tier_slot_norm()",
       "source_file": "crates/wf_autopilot/src/director/mod.rs",
       "source_location": "L36"
+    },
+    {
+      "id": "crates_wf_autopilot_src_director_mod_carryitemkind",
+      "label": "CarryItemKind",
+      "_origin": "ast",
+      "community": 81,
+      "community_name": "DirectorObservation",
+      "file_type": "code",
+      "norm_label": "carryitemkind",
+      "source_file": "crates/wf_autopilot/src/director/mod.rs",
+      "source_location": "L43"
+    },
+    {
+      "id": "crates_wf_autopilot_src_director_mod_carryitemkind_is_endless_item",
+      "label": ".is_endless_item()",
+      "_origin": "ast",
+      "community": 81,
+      "community_name": "DirectorObservation",
+      "file_type": "code",
+      "norm_label": ".is_endless_item()",
+      "source_file": "crates/wf_autopilot/src/director/mod.rs",
+      "source_location": "L52"
     },
     {
       "id": "crates_wf_autopilot_src_director_mod_chase_atom",
@@ -44578,7 +44578,7 @@
       "confidence_score": 1.0,
       "context": "call",
       "source_file": "apps/warframe-tas/src/tas/engine.rs",
-      "source_location": "L3410",
+      "source_location": "L3415",
       "weight": 1.0
     },
     {
@@ -44590,7 +44590,7 @@
       "confidence_score": 1.0,
       "context": "call",
       "source_file": "apps/warframe-tas/src/tas/engine.rs",
-      "source_location": "L3416",
+      "source_location": "L3421",
       "weight": 1.0
     },
     {
@@ -44602,7 +44602,7 @@
       "confidence_score": 1.0,
       "context": "call",
       "source_file": "apps/warframe-tas/src/tas/engine.rs",
-      "source_location": "L3511",
+      "source_location": "L3516",
       "weight": 1.0
     },
     {
@@ -44614,7 +44614,7 @@
       "confidence_score": 1.0,
       "context": "call",
       "source_file": "apps/warframe-tas/src/tas/engine.rs",
-      "source_location": "L3445",
+      "source_location": "L3450",
       "weight": 1.0
     },
     {
@@ -44626,7 +44626,7 @@
       "confidence_score": 1.0,
       "context": "call",
       "source_file": "apps/warframe-tas/src/tas/engine.rs",
-      "source_location": "L3451",
+      "source_location": "L3456",
       "weight": 1.0
     },
     {
@@ -44674,7 +44674,7 @@
       "confidence_score": 1.0,
       "context": "call",
       "source_file": "apps/warframe-tas/src/tas/engine.rs",
-      "source_location": "L3521",
+      "source_location": "L3526",
       "weight": 1.0
     },
     {
@@ -44686,7 +44686,7 @@
       "confidence_score": 1.0,
       "context": "call",
       "source_file": "apps/warframe-tas/src/tas/engine.rs",
-      "source_location": "L3541",
+      "source_location": "L3546",
       "weight": 1.0
     },
     {
@@ -44698,7 +44698,7 @@
       "confidence_score": 1.0,
       "context": "call",
       "source_file": "apps/warframe-tas/src/tas/engine.rs",
-      "source_location": "L3549",
+      "source_location": "L3554",
       "weight": 1.0
     },
     {
@@ -44710,7 +44710,7 @@
       "confidence_score": 1.0,
       "context": "call",
       "source_file": "apps/warframe-tas/src/tas/engine.rs",
-      "source_location": "L3262",
+      "source_location": "L3267",
       "weight": 1.0
     },
     {
@@ -44794,7 +44794,7 @@
       "confidence_score": 1.0,
       "context": "call",
       "source_file": "apps/warframe-tas/src/tas/engine.rs",
-      "source_location": "L3306",
+      "source_location": "L3311",
       "weight": 1.0
     },
     {
@@ -44974,7 +44974,7 @@
       "confidence_score": 1.0,
       "context": "call",
       "source_file": "apps/warframe-tas/src/tas/engine.rs",
-      "source_location": "L2940",
+      "source_location": "L2945",
       "weight": 1.0
     },
     {
@@ -44986,7 +44986,7 @@
       "confidence_score": 1.0,
       "context": "call",
       "source_file": "apps/warframe-tas/src/tas/engine.rs",
-      "source_location": "L2978",
+      "source_location": "L2983",
       "weight": 1.0
     },
     {
@@ -44998,7 +44998,7 @@
       "confidence_score": 1.0,
       "context": "call",
       "source_file": "apps/warframe-tas/src/tas/engine.rs",
-      "source_location": "L2993",
+      "source_location": "L2998",
       "weight": 1.0
     },
     {
@@ -45010,7 +45010,7 @@
       "confidence_score": 1.0,
       "context": "call",
       "source_file": "apps/warframe-tas/src/tas/engine.rs",
-      "source_location": "L3015",
+      "source_location": "L3020",
       "weight": 1.0
     },
     {
@@ -45022,7 +45022,7 @@
       "confidence_score": 1.0,
       "context": "call",
       "source_file": "apps/warframe-tas/src/tas/engine.rs",
-      "source_location": "L3104",
+      "source_location": "L3109",
       "weight": 1.0
     },
     {
@@ -45034,7 +45034,7 @@
       "confidence_score": 1.0,
       "context": "call",
       "source_file": "apps/warframe-tas/src/tas/engine.rs",
-      "source_location": "L3131",
+      "source_location": "L3136",
       "weight": 1.0
     },
     {
@@ -45070,7 +45070,7 @@
       "confidence_score": 1.0,
       "context": "call",
       "source_file": "apps/warframe-tas/src/tas/engine.rs",
-      "source_location": "L3470",
+      "source_location": "L3475",
       "weight": 1.0
     },
     {
@@ -45082,7 +45082,7 @@
       "confidence_score": 1.0,
       "context": "call",
       "source_file": "apps/warframe-tas/src/tas/engine.rs",
-      "source_location": "L3584",
+      "source_location": "L3589",
       "weight": 1.0
     },
     {
@@ -45094,7 +45094,7 @@
       "confidence_score": 1.0,
       "context": "call",
       "source_file": "apps/warframe-tas/src/tas/engine.rs",
-      "source_location": "L3655",
+      "source_location": "L3660",
       "weight": 1.0
     },
     {
@@ -81970,7 +81970,7 @@
       "confidence_score": 1.0,
       "context": "generic_arg",
       "source_file": "apps/warframe-tas/src/tas/engine.rs",
-      "source_location": "L3193",
+      "source_location": "L3198",
       "weight": 1.0
     },
     {
@@ -97666,7 +97666,7 @@
       "confidence_score": 1.0,
       "context": "parameter_type",
       "source_file": "apps/warframe-tas/src/tas/engine.rs",
-      "source_location": "L3193",
+      "source_location": "L3198",
       "weight": 1.0
     },
     {
@@ -123885,7 +123885,7 @@
       "confidence": "EXTRACTED",
       "confidence_score": 1.0,
       "source_file": "apps/warframe-tas/src/tas/engine.rs",
-      "source_location": "L3193",
+      "source_location": "L3198",
       "weight": 1.0
     },
     {
@@ -123896,7 +123896,7 @@
       "confidence": "EXTRACTED",
       "confidence_score": 1.0,
       "source_file": "apps/warframe-tas/src/tas/engine.rs",
-      "source_location": "L3237",
+      "source_location": "L3242",
       "weight": 1.0
     },
     {
@@ -123907,7 +123907,7 @@
       "confidence": "EXTRACTED",
       "confidence_score": 1.0,
       "source_file": "apps/warframe-tas/src/tas/engine.rs",
-      "source_location": "L3293",
+      "source_location": "L3298",
       "weight": 1.0
     },
     {
@@ -123918,7 +123918,7 @@
       "confidence": "EXTRACTED",
       "confidence_score": 1.0,
       "source_file": "apps/warframe-tas/src/tas/engine.rs",
-      "source_location": "L3321",
+      "source_location": "L3326",
       "weight": 1.0
     },
     {
@@ -123929,7 +123929,7 @@
       "confidence": "EXTRACTED",
       "confidence_score": 1.0,
       "source_file": "apps/warframe-tas/src/tas/engine.rs",
-      "source_location": "L3329",
+      "source_location": "L3334",
       "weight": 1.0
     },
     {
@@ -123951,7 +123951,7 @@
       "confidence": "EXTRACTED",
       "confidence_score": 1.0,
       "source_file": "apps/warframe-tas/src/tas/engine.rs",
-      "source_location": "L3393",
+      "source_location": "L3398",
       "weight": 1.0
     },
     {
@@ -123962,7 +123962,7 @@
       "confidence": "EXTRACTED",
       "confidence_score": 1.0,
       "source_file": "apps/warframe-tas/src/tas/engine.rs",
-      "source_location": "L3426",
+      "source_location": "L3431",
       "weight": 1.0
     },
     {
@@ -123984,7 +123984,7 @@
       "confidence": "EXTRACTED",
       "confidence_score": 1.0,
       "source_file": "apps/warframe-tas/src/tas/engine.rs",
-      "source_location": "L3460",
+      "source_location": "L3465",
       "weight": 1.0
     },
     {
@@ -123995,7 +123995,7 @@
       "confidence": "EXTRACTED",
       "confidence_score": 1.0,
       "source_file": "apps/warframe-tas/src/tas/engine.rs",
-      "source_location": "L3469",
+      "source_location": "L3474",
       "weight": 1.0
     },
     {
@@ -124017,7 +124017,7 @@
       "confidence": "EXTRACTED",
       "confidence_score": 1.0,
       "source_file": "apps/warframe-tas/src/tas/engine.rs",
-      "source_location": "L3500",
+      "source_location": "L3505",
       "weight": 1.0
     },
     {
@@ -124028,7 +124028,7 @@
       "confidence": "EXTRACTED",
       "confidence_score": 1.0,
       "source_file": "apps/warframe-tas/src/tas/engine.rs",
-      "source_location": "L3510",
+      "source_location": "L3515",
       "weight": 1.0
     },
     {
@@ -124039,7 +124039,7 @@
       "confidence": "EXTRACTED",
       "confidence_score": 1.0,
       "source_file": "apps/warframe-tas/src/tas/engine.rs",
-      "source_location": "L3520",
+      "source_location": "L3525",
       "weight": 1.0
     },
     {
@@ -124050,7 +124050,7 @@
       "confidence": "EXTRACTED",
       "confidence_score": 1.0,
       "source_file": "apps/warframe-tas/src/tas/engine.rs",
-      "source_location": "L3563",
+      "source_location": "L3568",
       "weight": 1.0
     },
     {
@@ -124061,7 +124061,7 @@
       "confidence": "EXTRACTED",
       "confidence_score": 1.0,
       "source_file": "apps/warframe-tas/src/tas/engine.rs",
-      "source_location": "L3583",
+      "source_location": "L3588",
       "weight": 1.0
     },
     {
@@ -156098,7 +156098,7 @@
       "confidence_score": 0.85,
       "context": "call",
       "source_file": "apps/warframe-tas/src/tas/engine.rs",
-      "source_location": "L3300",
+      "source_location": "L3305",
       "weight": 1.0
     },
     {
@@ -156110,7 +156110,7 @@
       "confidence_score": 0.85,
       "context": "call",
       "source_file": "apps/warframe-tas/src/tas/engine.rs",
-      "source_location": "L3300",
+      "source_location": "L3305",
       "weight": 1.0
     },
     {
@@ -156170,7 +156170,7 @@
       "confidence_score": 0.85,
       "context": "call",
       "source_file": "apps/warframe-tas/src/tas/engine.rs",
-      "source_location": "L2773",
+      "source_location": "L2778",
       "weight": 1.0
     },
     {
@@ -156182,7 +156182,7 @@
       "confidence_score": 0.85,
       "context": "call",
       "source_file": "apps/warframe-tas/src/tas/engine.rs",
-      "source_location": "L2897",
+      "source_location": "L2902",
       "weight": 1.0
     },
     {
@@ -160013,5 +160013,5 @@
     }
   ],
   "hyperedges": [],
-  "built_at_commit": "9b5f5b5afa6ad04132f09ab728a436b768075425"
+  "built_at_commit": "6a88f4e38d4aa767399da1acfc0ec58c7a245a25"
 }

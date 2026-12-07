@@ -55,7 +55,7 @@ pub fn seg_aabb_hit(a: [f32; 3], b: [f32; 3], lo: [f32; 3], hi: [f32; 3]) -> Opt
     Some(tmin)
 }
 
-/// Borrowed world view passed to `TasPhysics` and `TasMpc`.
+/// Borrowed world view passed to `TasPhysics` and `NavV2Pipeline`.
 #[derive(Clone, Copy, Default)]
 pub struct TasWorldRef<'a> {
     pub geom: Option<&'a Geometry>,

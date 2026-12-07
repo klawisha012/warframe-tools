@@ -33,7 +33,7 @@ _Avoid_: Margin, gap
 Зона падения за пределы уровня, вызывающая телепорт-сброс персонажа; фиксируется как **SessionHazard** только в оперативной памяти на время текущего забега.
 
 **SessionHazard**:
-Внутрисессионный 3D-инцидент в RAM (`ForceField`, `RespawnPit`, `Laser`, `LockedDoor`, `StaticPin`), передаваемый в **Indoor NavMesh** через read-only cost-box без мутации запечённых тайлов.
+Внутрисессионный 3D-инцидент в RAM (`UpdraftCylinder`, `RespawnPit`, `LockedDoor`): постоянные `RespawnPit` / `UpdraftCylinder` помечают зоны `AREA_PIT` / `AREA_HAZARD` в RAM-тайлах **Indoor NavMesh** (без записи на диск), а временный `LockedDoor` передаётся через read-only `DynamicCostBox`.
 
 **HazardDetector**:
 Детерминированный детектор **SessionHazard** по телеметрии позиции, скорости, отбрасываний, телепортов и неподвижности (`session_hazards.rs`).
@@ -64,7 +64,7 @@ _Avoid_: AirField, MacroCorridor
 Маршрутизатор слоя 2 (`goal_router.rs`), прокладывающий **Navigation Corridor** напрямую к истинной `mission_goal` по **Indoor NavMesh** с использованием **HUD Waypoint Pipeline** исключительно как топологического tie-breaker развилок и кратковременного стартового fallback до запекания первого тайла.
 
 **TelemetrySanitizer**:
-Фильтр сырой телеметрии позиции, скорости и состояния `grounded` (`goal_router.rs`), отсекающий NaN/выбросы памяти и ложные телепорты до подачи в **NavV2Pipeline**.
+Вычислитель и фильтр чистой телеметрии (`goal_router.rs`), отделяющий живой **Wall Clearance** от lookahead-хитов, вычисляющий `goal_angle_deg` и фильтрующий выбросы `dt` при расчёте углового ускорения камеры.
 
 **HUD Waypoint Pipeline**:
 Поток живых дверных и целевых вейпоинтов интерфейса миссии из `wf_mem`, служащий подсказкой развилок для **GoalRouter** и ориентиром при отключённом **MissionDirector**.
@@ -73,7 +73,7 @@ _Avoid_: AirField, MacroCorridor
 Маршрутизатор для открытых локаций поверх **HeightField** с обходом рельефа и водоёмов и переходом в подземный **Navigation Corridor** при входе в пещеры.
 
 **LandscapeTopologyBridge**:
-Адаптер слоя 2 (`nav_v2/landscape.rs`), соединяющий **TerrainSkyRouter** и `CaveTransitionDetector` с единым интерфейсом **NavV2Pipeline** для `WorldTopology::Landscape`.
+Адаптер слоя 2 (`nav_v2/adapters.rs`), соединяющий **TerrainSkyRouter** и `CaveTransitionDetector` с единым интерфейсом **NavV2Pipeline** для `WorldTopology::Landscape`.
 
 ---
 
@@ -118,7 +118,7 @@ _Avoid_: TasPlanner, Movement Core
 Геометрический срез ближайших ~35 м активного **Navigation Corridor** (`nav_v2/ahead.rs`): дистанция прямой с пропуском микро-фасок, минимальная высота потолка, ширина проёма, угол предстоящего поворота, дверной проём и ближайший барьер.
 
 **TacticalSkillExecutor**:
-Детерминированный тактический автомат паркура слоя 3 (`nav_v2/executor.rs`: `ParkourLaunch`, `AirChain`, `LandingCancel`, `GroundCruise`, `CornerAlign`, `ParkourLink`, `PrecisionStop`, `HazardRecovery`) с прямым `capsule_sweep` контролем безопасности.
+Детерминированный тактический автомат паркура слоя 3 (`nav_v2/executor.rs`: `ParkourLaunch`, `AirChain`, `CornerSlideRoll`, `GuidedClimb`, `GuidedDrop`, `PrecisionArrival`, `HazardRecovery`, `FlightFollow`) с прямым `capsule_sweep` контролем безопасности.
 _Avoid_: Maneuver Planner, TasMpc
 
 **VerticalAndRecoveryController**:
@@ -149,7 +149,7 @@ _Avoid_: jump cache, LUT map
 _Avoid_: TasInputArbiter
 
 **FlatInputOwner**:
-Плоская 5-уровневая иерархия владения вводом в **PredictiveInputArbiter** (`PauseOrModal > FocusGuard > CombatPriority > Interact > NavSkill`), исключающая конфликты клавиш и камеры между боем, взаимодействием и паркуром.
+Плоская 5-уровневая иерархия владения вводом в **PredictiveInputArbiter** (`UiModal > Minigame > Interact > CombatAim > Locomotion`), исключающая конфликты клавиш и камеры между модалками, взаимодействием, боем и паркуром.
 
 **Camera Arbiter**:
 Единый владелец управления камерой (`SCurveCameraArbiter` внутри **PredictiveInputArbiter**) со сглаженными S-Curve траекториями (`<= 75 rad/s²`).

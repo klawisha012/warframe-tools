@@ -190,7 +190,7 @@ mod tests {
     #[test]
     fn director_cli_flags_build_tune_set_patch_and_validate_bounds() {
         let patch = build_tune_set_patch(&vec_s(&[
-            "beam_width=16",
+            "cloud_duration_s=4.5",
             "--rotations",
             "3",
             "--hack-mode",
@@ -199,7 +199,7 @@ mod tests {
             "4",
         ]))
         .unwrap();
-        assert_eq!(patch.get("beam_width"), Some(&serde_json::json!(16)));
+        assert_eq!(patch.get("cloud_duration_s"), Some(&serde_json::json!(4.5)));
         assert_eq!(patch.get("target_rotations"), Some(&serde_json::json!(3)));
         assert_eq!(patch.get("hack_mode"), Some(&serde_json::json!("cipher")));
         assert_eq!(patch.get("bounty_tier"), Some(&serde_json::json!(4)));

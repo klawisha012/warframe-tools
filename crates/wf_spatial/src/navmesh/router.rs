@@ -16,7 +16,7 @@ use crate::reachability::ReachabilityTable;
 /// metadata or disallowed by the active [`ParkourLinkPricer`].
 pub const DISALLOWED_LINK_COST: f32 = 1.0e6;
 
-/// Tight standing capsule radius matching `Local3DConfig::default().capsule_radius_m`.
+/// Tight standing capsule radius matching the `Corridor Integrity Guard` (`0.36 m`).
 const TIGHT_CAPSULE_R: f32 = 0.36;
 
 /// Converts live `DynamicObstacle`s and `RespawnPit` AABBs into read-only [`DynamicCostBox`]es for
