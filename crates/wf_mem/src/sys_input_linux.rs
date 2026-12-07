@@ -1,0 +1,212 @@
+//! Глобальное состояние клавиш Linux: только чтение `EVIOCGKEY` всех `/dev/input/event*` (ADR 0029).
+//! Без `EVIOCGRAB` (он отбирает ввод у композитора), без создания устройств и без отправки ввода.
+
+use std::fs::{File, OpenOptions};
+use std::os::fd::AsRawFd;
+use std::os::unix::fs::OpenOptionsExt;
+use std::sync::{Mutex, OnceLock};
+
+/// `(виртуальный код Windows, код evdev)` — клавиатура US. Общие модификаторы (`VK_SHIFT`, `VK_CONTROL`,
+/// `VK_MENU`) стоят первыми и повторены для правого кода: `evdev_to_vk` берёт первый подходящий — общий.
+static KEYS: &[(u32, u16)] = &[
+    // Буквы `A`..`Z` (`VK_A`..`VK_Z`): коды evdev следуют раскладке US.
+    (0x41, 30), (0x42, 48), (0x43, 46), (0x44, 32), (0x45, 18), (0x46, 33), (0x47, 34), (0x48, 35), (0x49, 23), (0x4A, 36), (0x4B, 37),
+    (0x4C, 38), (0x4D, 50), (0x4E, 49), (0x4F, 24), (0x50, 25), (0x51, 16), (0x52, 19), (0x53, 31), (0x54, 20), (0x55, 22), (0x56, 47),
+    (0x57, 17), (0x58, 45), (0x59, 21), (0x5A, 44),
+    // Цифры `0`..`9`: `KEY_0` = 11, `KEY_1`..`KEY_9` = 2..10.
+    (0x30, 11), (0x31, 2), (0x32, 3), (0x33, 4), (0x34, 5), (0x35, 6), (0x36, 7), (0x37, 8), (0x38, 9), (0x39, 10),
+    // Space, Return, Tab, Back, Esc, Capital, Pause.
+    (0x20, 57), (0x0D, 28), (0x09, 15), (0x08, 14), (0x1B, 1), (0x14, 58), (0x13, 119),
+    // Shift, Control, Menu: общий VK (левый код, правый код), затем левый и правый.
+    (0x10, 42), (0x10, 54), (0xA0, 42), (0xA1, 54), (0x11, 29), (0x11, 97), (0xA2, 29), (0xA3, 97), (0x12, 56), (0x12, 100),
+    (0xA4, 56), (0xA5, 100),
+    // LWin, RWin, Apps.
+    (0x5B, 125), (0x5C, 126), (0x5D, 127),
+    // F1..F12.
+    (0x70, 59), (0x71, 60), (0x72, 61), (0x73, 62), (0x74, 63), (0x75, 64), (0x76, 65), (0x77, 66), (0x78, 67), (0x79, 68), (0x7A, 87), (0x7B, 88),
+    // Prior, Next, End, Home, Left, Up, Right, Down, Snapshot, Insert, Delete.
+    (0x21, 104), (0x22, 109), (0x23, 107), (0x24, 102), (0x25, 105), (0x26, 103), (0x27, 106), (0x28, 108), (0x2C, 99), (0x2D, 110), (0x2E, 111),
+    // NumLock, Scroll, NumPad0..9, Multiply, Add, Separator, Subtract, Decimal, Divide.
+    (0x90, 69), (0x91, 70), (0x60, 82), (0x61, 79), (0x62, 80), (0x63, 81), (0x64, 75), (0x65, 76), (0x66, 77), (0x67, 71), (0x68, 72), (0x69, 73),
+    (0x6A, 55), (0x6B, 78), (0x6C, 121), (0x6D, 74), (0x6E, 83), (0x6F, 98),
+    // OEM: `;` `=` `,` `-` `.` `/` `` ` `` `[` `\` `]` `'`, затем OEM_102 (`<>`).
+    (0xBA, 39), (0xBB, 13), (0xBC, 51), (0xBD, 12), (0xBE, 52), (0xBF, 53), (0xC0, 41), (0xDB, 26), (0xDC, 43), (0xDD, 27), (0xDE, 40), (0xE2, 86),
+];
+
+/// Все коды evdev виртуального кода Windows: у общего модификатора их два — левый и правый.
+fn vk_codes(vk: u32) -> impl Iterator<Item = u16> {
+    KEYS.iter().filter(move |k| k.0 == vk).map(|k| k.1)
+}
+
+/// Первый код evdev виртуального кода Windows (у общего модификатора — левый); нажатость проверяет `vk_down`.
+pub fn vk_to_evdev(vk: u32) -> Option<u16> {
+    vk_codes(vk).next()
+}
+
+/// Виртуальный код Windows для кода evdev; оба кода модификатора дают общий (`KEY_RIGHTSHIFT` → `VK_SHIFT`).
+pub fn evdev_to_vk(code: u16) -> Option<u32> {
+    KEYS.iter().find(|k| k.1 == code).map(|k| k.0)
+}
+
+/// Наименьший виртуальный код среди нажатых — как скан `0x08..0xFF` через `GetAsyncKeyState` (Shift+A даёт
+/// `VK_SHIFT`); коды без соответствия (кнопки мыши) пропускаются.
+pub fn lowest_vk(pressed: &[u16]) -> Option<u32> {
+    pressed.iter().filter_map(|&c| evdev_to_vk(c)).min()
+}
+
+/// `_IOC(_IOC_READ, 'E', 0x18, len)` из `asm-generic/ioctl.h` (x86_64 и aarch64): направление — 2 старших бита,
+/// затем 14 бит длины, тип `'E'` и номер `0x18`.
+const fn eviocgkey(len: usize) -> u64 {
+    (2u64 << 30) | ((len as u64) << 16) | ((b'E' as u64) << 8) | 0x18
+}
+
+/// `KEY_MAX / 8 + 1` байт — карта всех клавиш устройства, `bit n` = код `n`.
+const BITMAP_LEN: usize = 96;
+
+// shortcut: устройства, подключённые после первого опроса, не видны до перезапуска; обновлять список при hot-plug.
+static DEVICES: OnceLock<Mutex<Vec<File>>> = OnceLock::new();
+
+/// Предупреждение, когда не открылось ни одного устройства: без группы `input` хоткеи молча не работают.
+fn warn_if_no_devices(opened: usize) -> Option<String> {
+    (opened == 0).then(|| "[warframe-tas] hotkeys: нет доступных /dev/input/event* (нужна группа input); F8/End отключены".to_owned())
+}
+
+/// Все `/dev/input/event*`: только чтение, без блокировки, дескриптор закрывается при `exec`.
+fn open_devices() -> Vec<File> {
+    let mut paths: Vec<_> = std::fs::read_dir("/dev/input")
+        .map(|rd| rd.flatten().map(|e| e.path()).filter(|p| p.file_name().is_some_and(|n| n.as_encoded_bytes().starts_with(b"event"))).collect())
+        .unwrap_or_default();
+    paths.sort();
+    paths.into_iter()
+        .filter_map(|p| OpenOptions::new().read(true).custom_flags(libc::O_NONBLOCK | libc::O_CLOEXEC).open(p).ok())
+        .collect()
+}
+
+/// Карта нажатых клавиш всех устройств (побитовое ИЛИ); устройство с ошибкой (например, выдернутое) пропускается.
+fn global_bitmap() -> [u8; BITMAP_LEN] {
+    let mut all = [0u8; BITMAP_LEN];
+    let devices = DEVICES.get_or_init(|| {
+        let opened = open_devices();
+        if let Some(warning) = warn_if_no_devices(opened.len()) {
+            eprintln!("{warning}");
+        }
+        Mutex::new(opened)
+    }).lock().unwrap_or_else(|e| e.into_inner());
+    for dev in devices.iter() {
+        let mut one = [0u8; BITMAP_LEN];
+        // Безопасно: ядро пишет не больше `BITMAP_LEN` байт и только в `one`.
+        let read = unsafe { libc::ioctl(dev.as_raw_fd(), eviocgkey(BITMAP_LEN) as libc::Ioctl, one.as_mut_ptr()) } == 0;
+        if read {
+            all.iter_mut().zip(one).for_each(|(a, b)| *a |= b);
+        }
+    }
+    all
+}
+
+/// Коды установленных битов карты (`bit n` = код `n`), по возрастанию.
+fn pressed_codes(bitmap: &[u8]) -> Vec<u16> {
+    (0..bitmap.len() * 8).filter(|&n| bitmap[n / 8] >> (n % 8) & 1 != 0).map(|n| n as u16).collect()
+}
+
+/// Нажатые сейчас коды evdev всех устройств (`KEY_*` и `BTN_*`), по возрастанию.
+pub fn pressed_keys() -> Vec<u16> {
+    pressed_codes(&global_bitmap())
+}
+
+/// Нажат ли виртуальный код среди перечисленных кодов evdev: любой из его кодов (у общего модификатора — левый
+/// или правый).
+fn vk_in(vk: u32, pressed: &[u16]) -> bool {
+    vk_codes(vk).any(|code| pressed.contains(&code))
+}
+
+/// Нажат ли виртуальный код Windows: `VK_SHIFT`/`VK_CONTROL`/`VK_MENU` видят обе стороны, `VK_LSHIFT` … — свою.
+pub fn vk_down(vk: u32) -> bool {
+    vk_in(vk, &pressed_keys())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `(общий VK, левый VK, правый VK, левый код, правый код)`: общий видит оба кода.
+    const MODIFIERS: [(u32, u32, u32, u16, u16); 3] = [(0x10, 0xA0, 0xA1, 42, 54), (0x11, 0xA2, 0xA3, 29, 97), (0x12, 0xA4, 0xA5, 56, 100)];
+
+    #[test]
+    fn table_is_well_formed_and_round_trips() {
+        let mut vks: Vec<_> = KEYS.iter().map(|k| k.0).collect();
+        vks.sort_unstable();
+        // Повторяются только общие модификаторы — по одному разу на сторону.
+        let repeated: Vec<_> = vks.windows(2).filter(|w| w[0] == w[1]).map(|w| w[0]).collect();
+        assert_eq!(repeated, [0x10, 0x11, 0x12]);
+        assert!(KEYS.iter().all(|k| k.1 as usize <= 0x2FF), "evdev code above KEY_MAX");
+        for vk in (0x30..=0x39).chain(0x41..=0x5A).chain(0x60..=0x6F).chain(0x70..=0x7B).chain([0x13, 0x91]) {
+            assert!(vk_to_evdev(vk).is_some(), "VK {vk:#X} is not mapped");
+        }
+        for &(vk, code) in KEYS {
+            assert!(vk_codes(vk).any(|c| c == code));
+            // Обратно приходит тот же VK либо общий модификатор, видящий оба кода.
+            let expected = MODIFIERS.iter().find(|(_, l, r, ..)| [*l, *r].contains(&vk)).map_or(vk, |(g, ..)| *g);
+            assert_eq!(evdev_to_vk(code), Some(expected));
+        }
+        assert_eq!((vk_to_evdev(0), evdev_to_vk(0)), (None, None));
+    }
+
+    #[test]
+    fn generic_modifiers_see_both_sides_and_specific_ones_stay_specific() {
+        for (generic, left, right, lcode, rcode) in MODIFIERS {
+            assert_eq!(vk_codes(generic).collect::<Vec<_>>(), [lcode, rcode]);
+            assert_eq!(vk_codes(left).collect::<Vec<_>>(), [lcode]);
+            assert_eq!(vk_codes(right).collect::<Vec<_>>(), [rcode]);
+            assert!(vk_in(generic, &[lcode]) && vk_in(generic, &[rcode]));
+            assert!(vk_in(left, &[lcode]) && !vk_in(left, &[rcode]));
+            assert!(vk_in(right, &[rcode]) && !vk_in(right, &[lcode]));
+            assert!(!vk_in(generic, &[1, 30]));
+            // Оба кода — это общий VK, поэтому скан младшего VK даёт его же для любой стороны.
+            assert_eq!((evdev_to_vk(lcode), evdev_to_vk(rcode)), (Some(generic), Some(generic)));
+        }
+    }
+
+    #[test]
+    fn lowest_vk_matches_the_windows_scan() {
+        assert_eq!(lowest_vk(&[]), None);
+        assert_eq!(lowest_vk(&[272, 273]), None); // кнопки мыши без соответствия
+        assert_eq!(lowest_vk(&[37]), Some(0x4B)); // K
+        assert_eq!(lowest_vk(&[42, 30]), Some(0x10)); // Shift+A → VK_SHIFT
+        assert_eq!(lowest_vk(&[54, 30]), Some(0x10)); // правый Shift+A → VK_SHIFT
+        assert_eq!(lowest_vk(&[30, 37]), Some(0x41)); // A+K → VK_A
+        assert_eq!(lowest_vk(&[273, 107]), Some(0x23)); // правая кнопка мыши + End
+    }
+
+    #[test]
+    fn no_device_warning_is_emitted_only_for_zero_devices() {
+        assert_eq!(warn_if_no_devices(0).as_deref(), Some("[warframe-tas] hotkeys: нет доступных /dev/input/event* (нужна группа input); F8/End отключены"));
+        assert_eq!((warn_if_no_devices(1), warn_if_no_devices(25)), (None, None));
+    }
+
+    #[test]
+    fn daemon_hotkeys_and_ioctl_number_match_kernel_headers() {
+        assert_eq!(vk_to_evdev(0x23), Some(107)); // VK_END → KEY_END
+        assert_eq!(vk_to_evdev(0x77), Some(66)); // VK_F8 → KEY_F8
+        assert_eq!((vk_to_evdev(0x13), vk_to_evdev(0x91), vk_to_evdev(0x6C)), (Some(119), Some(70), Some(121))); // PAUSE, SCROLL, SEPARATOR
+        assert_eq!(eviocgkey(BITMAP_LEN), 0x8060_4518); // EVIOCGKEY(96)
+    }
+
+    #[test]
+    fn pressed_codes_lists_set_bits_ascending() {
+        let mut bitmap = [0u8; BITMAP_LEN];
+        assert!(pressed_codes(&bitmap).is_empty());
+        bitmap[0] = 0b0000_0001; // код 0
+        bitmap[8] = 0b0000_0100; // код 66 (KEY_F8)
+        bitmap[13] = 0b0000_1000; // код 107 (KEY_END)
+        bitmap[95] = 0b1000_0000; // код 767 — последний
+        assert_eq!(pressed_codes(&bitmap), vec![0, 66, 107, 767]);
+        assert_eq!(pressed_codes(&[0xFF; 3]), (0..24).collect::<Vec<_>>());
+    }
+
+    /// Открывает настоящие `/dev/input/event*` (только чтение): запускать вручную; состояние клавиш хоста не проверяется.
+    #[test]
+    #[ignore]
+    fn polling_real_devices_does_not_panic() {
+        let _ = pressed_keys();
+    }
+}

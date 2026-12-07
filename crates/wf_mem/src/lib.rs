@@ -6,9 +6,18 @@ pub mod names;
 pub mod offsets;
 pub mod reader;
 #[cfg(target_os = "linux")]
+mod sys_input_linux;
+#[cfg(target_os = "linux")]
 mod sys_proc_linux;
 #[cfg(target_os = "linux")]
 mod sys_x11_linux;
+#[cfg(target_os = "linux")]
+pub use sys_x11_linux::desktop_size;
+/// Global key state on Linux: evdev codes and Windows virtual-key codes (`vk_down`, `pressed_keys`, `lowest_vk`).
+#[cfg(target_os = "linux")]
+pub mod keys {
+    pub use super::sys_input_linux::{evdev_to_vk, lowest_vk, pressed_keys, vk_down, vk_to_evdev};
+}
 pub mod vitals;
 pub mod world_shims;
 

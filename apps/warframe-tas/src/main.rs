@@ -24,9 +24,7 @@ pub mod walk {
     }
 }
 
-#[cfg(windows)]
 const VK_F8: i32 = 0x77;
-#[cfg(windows)]
 const VK_END: i32 = 0x23;
 
 #[cfg(windows)]
@@ -122,14 +120,23 @@ extern "system" {
     fn SetProcessDpiAwarenessContext(value: isize) -> i32;
 }
 
+/// Global key state: `GetAsyncKeyState` on Windows, evdev `EVIOCGKEY` on Linux.
 #[cfg(windows)]
+fn key_down(vk: i32) -> bool {
+    (unsafe { GetAsyncKeyState(vk) }) < 0
+}
+#[cfg(target_os = "linux")]
+fn key_down(vk: i32) -> bool {
+    wf_mem::keys::vk_down(vk as u32)
+}
+
 fn spawn_hotkeys() {
     std::thread::spawn(|| {
         let (mut f8_prev, mut cfg_prev, mut end_prev) = (false, false, false);
         while !tas::engine::shutdown_requested() {
             std::thread::sleep(Duration::from_millis(30));
 
-            let end = unsafe { GetAsyncKeyState(VK_END) } < 0;
+            let end = key_down(VK_END);
             let end_press = end && !end_prev;
             end_prev = end;
             if end_press {
@@ -138,13 +145,13 @@ fn spawn_hotkeys() {
                 break;
             }
 
-            let f8 = unsafe { GetAsyncKeyState(VK_F8) } < 0;
+            let f8 = key_down(VK_F8);
             let f8_press = f8 && !f8_prev;
             f8_prev = f8;
 
             let cfg_vk = tas::engine::CONFIG.lock().unwrap().hotkey as i32;
             let cfg_press = if cfg_vk != 0 && cfg_vk != VK_F8 {
-                let down = unsafe { GetAsyncKeyState(cfg_vk) } < 0;
+                let down = key_down(cfg_vk);
                 let press = down && !cfg_prev;
                 cfg_prev = down;
                 press
@@ -162,12 +169,6 @@ fn spawn_hotkeys() {
             }
         }
     });
-}
-
-// stub: Linux global-hotkey backend lands in phase 3 (the daemon stays controllable via wf-dev HTTP).
-#[cfg(not(windows))]
-fn spawn_hotkeys() {
-    eprintln!("[warframe-tas] hotkeys: Linux backend lands in phase 3");
 }
 
 fn cli_arg_value(flag: &str) -> Option<String> {
@@ -254,6 +255,9 @@ fn main() {
     reader::start(shared.clone(), pid);
     let engine_handles = tas::engine::start(shared.clone());
     tas::dev_api::start(shared);
+    // Linux: the uinput device must be open before the first input tick (`prime_platform_device`).
+    #[cfg(target_os = "linux")]
+    runtime::input_lease::prime_platform_device();
     spawn_hotkeys();
 
     eprintln!(

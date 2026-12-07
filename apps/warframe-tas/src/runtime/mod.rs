@@ -4,6 +4,8 @@ pub mod arc_slot;
 pub mod eelog;
 pub mod input_lease;
 pub mod navmesh_worker;
+#[cfg(target_os = "linux")]
+pub mod uinput_linux;
 
 pub use arc_slot::ArcSlot;
 pub use eelog::{

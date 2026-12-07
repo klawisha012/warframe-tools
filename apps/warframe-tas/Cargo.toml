@@ -12,3 +12,6 @@ wf_replay = { path = "../../crates/wf_replay" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+libc = "0.2"

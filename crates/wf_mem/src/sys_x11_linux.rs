@@ -139,6 +139,14 @@ pub fn is_viewable(window: u64) -> Result<bool, String> {
     with_x(|x| viewable(x, window as Window))
 }
 
+/// `[ширина, высота]` корневого окна (размер экрана); `None` — X11 недоступен.
+pub fn desktop_size() -> Option<(u32, u32)> {
+    with_x(|x| {
+        let g = x.conn.get_geometry(x.root)?.reply()?;
+        Ok((g.width as u32, g.height as u32))
+    }).ok()
+}
+
 /// Существует ли окно ещё (аналог `IsWindow`): уничтоженное окно (BadWindow) — `false`.
 pub fn alive(window: u64) -> Result<bool, String> {
     with_x(|x| match viewable(x, window as Window) {
@@ -172,5 +180,12 @@ mod tests {
         assert_eq!(select_game_window(all(&two), None), Err("Ожидалось одно окно Warframe, найдено 2; укажите --pid".into()));
         assert_eq!(select_game_window(all(&two), Some(42)), Ok((8, 42)));
         assert_eq!(select_game_window(all(&two), Some(77)), Err("Ожидалось одно окно Warframe, найдено 0; укажите --pid".into()));
+    }
+
+    /// Нужен X-сервер: запускать вручную; состояние хоста не проверяется.
+    #[test]
+    #[ignore]
+    fn desktop_size_does_not_panic() {
+        let _ = desktop_size();
     }
 }

@@ -43,9 +43,10 @@ pub mod aim_shim {
     pub fn pressed_key() -> Option<u32> {
         (0x08..0xFF).find(|&k| unsafe { GetAsyncKeyState(k as i32) } < 0)
     }
-    // stub: key state (GetAsyncKeyState) backend lands in phase 3.
-    #[cfg(not(windows))]
-    pub fn pressed_key() -> Option<u32> { None }
+    #[cfg(target_os = "linux")]
+    pub fn pressed_key() -> Option<u32> {
+        crate::keys::lowest_vk(&crate::keys::pressed_keys())
+    }
 
     pub fn key_name(k: u32) -> String {
         match k {

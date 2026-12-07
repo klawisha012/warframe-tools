@@ -2577,6 +2577,7 @@ name = "warframe-tas"
 version = "0.2.0"
 dependencies = [
  "image",
+ "libc",
  "serde",
  "serde_json",
  "wf_autopilot",

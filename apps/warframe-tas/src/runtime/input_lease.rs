@@ -169,25 +169,17 @@ impl InputBackend for Win32InputBackend {
     }
 }
 
-/// Backend behind the global lease: Win32 `SendInput` on Windows, a no-op stub elsewhere.
+/// Backend behind the global lease: Win32 `SendInput` on Windows, a `/dev/uinput` virtual device
+/// on Linux.
 #[cfg(windows)]
 pub type PlatformInputBackend = Win32InputBackend;
-#[cfg(not(windows))]
-pub type PlatformInputBackend = StubInputBackend;
+#[cfg(target_os = "linux")]
+pub type PlatformInputBackend = UinputInputBackend;
+#[cfg(not(any(windows, target_os = "linux")))]
+compile_error!("warframe-tas supports Windows and Linux only");
 
-// stub: Linux input backend lands in phase 3; no-ops are correct because nothing can be pressed without a backend.
-#[cfg(not(windows))]
-#[derive(Default)]
-pub struct StubInputBackend;
-
-#[cfg(not(windows))]
-impl InputBackend for StubInputBackend {
-    fn send_key(&mut self, _scan: u16, _down: bool) {}
-    fn send_mouse_move_rel(&mut self, _dx: i32, _dy: i32) {}
-    fn send_mouse_btn(&mut self, _left: bool, _down: bool) {}
-    fn set_cursor_pos(&mut self, _x: i32, _y: i32) {}
-    fn send_unicode_char(&mut self, _ch: u16) {}
-}
+#[cfg(target_os = "linux")]
+pub use super::uinput_linux::UinputInputBackend;
 
 /// Converts a key name to its AT Set 1 hardware scan code.
 pub fn key_to_scancode(k: &str) -> Option<u16> {
@@ -247,10 +239,10 @@ impl InputLeaseManager<PlatformInputBackend> {
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
 impl InputLeaseManager<PlatformInputBackend> {
     pub fn new() -> Self {
-        Self::with_backend(StubInputBackend)
+        Self::with_backend(UinputInputBackend::default())
     }
 }
 
@@ -274,6 +266,10 @@ impl<B: InputBackend> InputLeaseManager<B> {
 
     pub fn backend(&self) -> &B {
         &self.backend
+    }
+
+    pub fn backend_mut(&mut self) -> &mut B {
+        &mut self.backend
     }
 
     pub fn owner(&self) -> InputLeaseOwner {
@@ -506,6 +502,21 @@ impl<B: InputBackend> InputLeaseManager<B> {
 pub fn global_input_lease() -> &'static Mutex<InputLeaseManager<PlatformInputBackend>> {
     static LEASE: OnceLock<Mutex<InputLeaseManager<PlatformInputBackend>>> = OnceLock::new();
     LEASE.get_or_init(|| Mutex::new(InputLeaseManager::new()))
+}
+
+/// Creates the input device at daemon start (Linux): the compositor needs time to open a fresh
+/// uinput device, and events written before that are dropped, so the first input tick must not be
+/// the first use.
+#[cfg(target_os = "linux")]
+pub fn prime_platform_device() {
+    let ready = global_input_lease()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .backend_mut()
+        .ensure_device();
+    if ready {
+        std::thread::sleep(Duration::from_millis(300));
+    }
 }
 
 #[cfg(test)]

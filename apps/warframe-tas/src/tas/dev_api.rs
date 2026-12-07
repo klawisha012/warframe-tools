@@ -597,10 +597,92 @@ fn execute_reload(req: &ReloadRequest, port: u16) -> Result<ReloadResponse, Stri
     })
 }
 
-// stub: Linux daemon reload (replace + relaunch helper) lands in phase 3.
-#[cfg(not(windows))]
-fn execute_reload(_req: &ReloadRequest, _port: u16) -> Result<ReloadResponse, String> {
-    Err("reload: not implemented on this platform yet (Linux backend lands in phase 3)".into())
+/// POSIX `sh` body of the Linux reload helper: wait for PID `pid` to exit, optionally rebuild,
+/// then replace the helper with the new daemon (cwd `exe_dir`, output appended to
+/// `<exe_dir>/warframe-tas.log`). Every interpolated path is single-quoted (`'` -> `'\''`).
+#[cfg(target_os = "linux")]
+fn reload_script(
+    pid: u32,
+    exe: &str,
+    exe_dir: &str,
+    workdir: &str,
+    build: bool,
+    port: u16,
+) -> String {
+    let q = |s: &str| format!("'{}'", s.replace('\'', r"'\''"));
+    let log = format!("{exe_dir}/warframe-tas.log");
+    // Own statement: a failed build (or `cd`) must not stop the relaunch, as on Windows.
+    let build_step = if build && !workdir.is_empty() {
+        format!(
+            "cd {} && cargo build --release --bin warframe-tas >> {} 2>&1;\n",
+            q(workdir),
+            q(&log)
+        )
+    } else {
+        String::new()
+    };
+    let port_arg = if port != DEFAULT_TAS_PORT {
+        format!(" --port {}", q(&port.to_string()))
+    } else {
+        String::new()
+    };
+    // shortcut: `kill -0` still sees a zombie PID (parent that never reaps), read
+    // /proc/<pid>/stat for state Z if the daemon is ever launched by such a parent.
+    format!(
+        "while kill -0 {pid} 2>/dev/null; do sleep 0.05; done; sleep 0.15;\n\
+         {build_step}\
+         cd {} && exec {}{port_arg} >> {} 2>&1 < /dev/null\n",
+        q(exe_dir),
+        q(exe),
+        q(&log)
+    )
+}
+
+#[cfg(target_os = "linux")]
+fn execute_reload(req: &ReloadRequest, port: u16) -> Result<ReloadResponse, String> {
+    use std::os::unix::process::CommandExt;
+    let exe = std::env::current_exe().map_err(|e| format!("current_exe: {e}"))?;
+    let exe_str = exe.to_string_lossy();
+    let exe_dir = exe
+        .parent()
+        .map(|p| p.to_string_lossy())
+        .unwrap_or_default();
+    let workdir = exe
+        .parent()
+        .and_then(|p| p.parent())
+        .and_then(|p| p.parent())
+        .map(|p| p.to_string_lossy())
+        .unwrap_or_default();
+    let script = reload_script(
+        std::process::id(),
+        &exe_str,
+        &exe_dir,
+        &workdir,
+        req.build,
+        port,
+    );
+    // Own process group + null stdio: the helper outlives this daemon and keeps inheriting the
+    // user's graphical session from its environment.
+    std::process::Command::new("sh")
+        .args(["-c", &script])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .process_group(0)
+        .spawn()
+        .map_err(|e| format!("spawn reload helper: {e}"))?;
+    std::thread::spawn(|| {
+        std::thread::sleep(Duration::from_millis(120));
+        engine::request_shutdown();
+    });
+    Ok(ReloadResponse {
+        ok: true,
+        detail: if req.build {
+            "rebuilding warframe-tas and relaunching headless".into()
+        } else {
+            "relaunching warframe-tas headless".into()
+        },
+    })
 }
 
 fn execute_run(shared: &RwLock<Shared>, req: &RunRequest) -> RunResponse {
@@ -2590,5 +2672,99 @@ pub(crate) mod tests {
         assert!(dir.join("ocr_1_0001_raw.png").is_dir());
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(target_os = "linux")]
+    const RELOAD_WAIT_PID: &str =
+        "while kill -0 4242 2>/dev/null; do sleep 0.05; done; sleep 0.15;\n";
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn reload_script_without_build_and_default_port_is_exact() {
+        let (exe, exe_dir, workdir) = ("/w/out/warframe-tas", "/w/out", "/w");
+        let script = "while kill -0 4242 2>/dev/null; do sleep 0.05; done; sleep 0.15;\n\
+                      cd '/w/out' && exec '/w/out/warframe-tas' >> '/w/out/warframe-tas.log' 2>&1 < /dev/null\n";
+        assert_eq!(
+            reload_script(4242, exe, exe_dir, workdir, false, DEFAULT_TAS_PORT),
+            script
+        );
+        // No repo root (empty workdir): a requested build is skipped, exactly as on Windows.
+        assert_eq!(
+            reload_script(4242, exe, exe_dir, "", true, DEFAULT_TAS_PORT),
+            script
+        );
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn reload_script_with_build_and_custom_port_is_exact() {
+        assert_eq!(
+            reload_script(4242, "/w/out/warframe-tas", "/w/out", "/w", true, 17999),
+            "while kill -0 4242 2>/dev/null; do sleep 0.05; done; sleep 0.15;\n\
+             cd '/w' && cargo build --release --bin warframe-tas >> '/w/out/warframe-tas.log' 2>&1;\n\
+             cd '/w/out' && exec '/w/out/warframe-tas' --port '17999' >> \
+             '/w/out/warframe-tas.log' 2>&1 < /dev/null\n"
+        );
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn reload_script_single_quotes_paths_so_nothing_can_be_injected() {
+        let (exe, exe_dir, workdir) = (
+            "/home/x/it's dir/war frame-tas",
+            "/home/x/it's dir",
+            "/home/x/it's repo'; touch /tmp/pwned; '",
+        );
+        let q = |s: &str| format!("'{}'", s.replace('\'', r"'\''"));
+        let script = reload_script(4242, exe, exe_dir, workdir, true, 17999);
+        let log = format!("{exe_dir}/warframe-tas.log");
+        assert!(script.contains(&q(workdir)), "{script}");
+        assert!(script.contains(&q(exe)), "{script}");
+        assert!(script.contains(&q(&log)), "{script}");
+        // The payload stays ONE quoted word: with the `'\''` idiom removed the script is exactly
+        // the one for the de-quoted paths, so no `'` of a path can ever close the quoting.
+        let bare = |s: &str| s.replace('\'', "");
+        let unquoted = reload_script(
+            4242,
+            &bare(exe),
+            &bare(exe_dir),
+            &bare(workdir),
+            true,
+            17999,
+        );
+        assert_eq!(script.replace(r"'\''", ""), unquoted);
+        // `sh` itself accepts the text: parse only, `-n` runs nothing.
+        let parse = std::process::Command::new("sh")
+            .args(["-n", "-c", &script])
+            .output()
+            .expect("sh");
+        assert!(
+            parse.status.success(),
+            "{}",
+            String::from_utf8_lossy(&parse.stderr)
+        );
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn reload_script_always_waits_for_the_old_pid_before_the_exec_line() {
+        let (exe, exe_dir, workdir) = ("/w/out/warframe-tas", "/w/out", "/w");
+        let exec_line = "cd '/w/out' && exec '/w/out/warframe-tas'";
+        for build in [false, true] {
+            for port in [DEFAULT_TAS_PORT, 17999] {
+                let script = reload_script(4242, exe, exe_dir, workdir, build, port);
+                assert!(script.starts_with(RELOAD_WAIT_PID), "{script}");
+                assert!(
+                    script[RELOAD_WAIT_PID.len()..].contains(exec_line),
+                    "{script}"
+                );
+                assert!(script.ends_with("2>&1 < /dev/null\n"), "{script}");
+                assert_eq!(
+                    script.contains(" --port '17999' "),
+                    port != DEFAULT_TAS_PORT,
+                    "{script}"
+                );
+            }
+        }
     }
 }

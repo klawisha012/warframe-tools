@@ -1,6 +1,6 @@
 # ADR-0029: Кросс-платформенная поддержка Linux + Wayland + KDE (игра под Proton)
 
-**Статус:** `Accepted` (Фазы 1–2 внедрены 7 декабря 2026: воркспейс собирается и проходит тесты на Linux — `cargo test --workspace`: 358 тестов; кросс-проверка `x86_64-pc-windows-gnu` проходит; весь Win32-код закрыт `#[cfg(windows)]`; демон на Linux подключается к игре и читает память, окно и фокус. Фазы 3–6 — в работе по плану ниже.)  
+**Статус:** `Accepted` (Фазы 1–2 внедрены и проверены на живой игре 7 декабря 2026; код Фазы 3 — ввод на `/dev/uinput`, горячие клавиши и перезапуск — написан и покрыт тестами, его живая проверка описана ниже и ещё не выполнена. Воркспейс собирается и проходит тесты на Linux — `cargo test --workspace`: 374 теста; кросс-проверка `x86_64-pc-windows-gnu` проходит; весь Win32-код закрыт `#[cfg(windows)]`. Фазы 4–6 — в работе по плану ниже.)  
 **Опирается на:** `ADR-0017` (границы воркспейса и import guard), `ADR-0020` (headless `warframe-tas` + `wf-overlay`), `ADR-0022` (**Input Lease** поверх `SendInput`), `ADR-0026` (OCR-воркер на Python).
 
 ## Context
@@ -65,16 +65,29 @@ Linux-версия не уведомляет процесс игры о дост
 | :--- | :--- | :--- |
 | 1. Собирается и тестируется — выполнена | `#[cfg(windows)]` на 11 блоков и пары-заглушки; фичи `eframe` для Linux; `execute_reload` под cfg; `InstanceLock` на `File::try_lock`; резолвер каталога данных для Linux | `cargo test --workspace` зелёный на Linux; кросс-проверка Windows проходит; офлайнные `wf-dev replay *`, `compare`, `wf-replay` работают |
 | 2. Память и процесс — выполнена | `Process` на `process_vm_readv` по D6, поиск PID, окно игры через X11 | Демон подключается к запущенной игре и отдаёт `/state`, `/world` (проверено: подключение за 2 с, 32 объекта, 1082 форм коллизии, 1040 формы видимости) |
-| 3. Ввод, клавиши, перезапуск | Бэкенд `InputBackend` на uinput, таблица «сканкод, evdev, VK», `EVIOCGKEY`, перезапуск через `sh` | `wf-dev input` двигает камеру; F8 и End работают; `reload --build` перезапускает демона |
+| 3. Ввод, клавиши, перезапуск — код готов, живая проверка не выполнена | Бэкенд `InputBackend` на uinput, таблица «сканкод, evdev, VK», `EVIOCGKEY`, перезапуск через `sh` | `wf-dev input` двигает камеру; F8 и End работают; `reload --build` перезапускает демона |
 | 4. Захват и OCR | `CaptureArea`/`CaptureActiveWindow`, фокус через `_NET_ACTIVE_WINDOW`; `python3` и onnxruntime без DirectML; `EE.log` из префикса | `wf-dev screenshot`, `ui ocr`, launcher и modal worker работают |
 | 5. Калибровка и живые прогоны | Перекалибровка камеры (ускорение мыши в libinput), `wf-dev bench` по протоколу из `AGENTS.md` | Миссия проходится, `stuck_timeout = 0`, `wall_clips = 0` |
 | 6. Оверлей под Wayland | Слой overlay, портал GlobalShortcuts, порядок вызовов по D9 | HUD и панель работают в Wayland-сессии |
 
-### Реестр платформенных заглушек после Фазы 2
+### Реестр платформенных заглушек после Фазы 3
+
+В `crates/wf_mem` заглушек не осталось. Оставшиеся — все в `apps/warframe-tas`:
 
 | Где | Заглушка | Фаза замены |
 | :--- | :--- | :--- |
-| `crates/wf_mem/src/world_shims.rs` | `aim_shim::pressed_key` | 3 |
+| `src/tas/engine.rs` | дескриптор окна переднего плана для modal worker (`hwnd = 0`) | 4 |
+| `src/ui/capture.rs` | `find_warframe_window`, `bitblt_rgba`, `check_window`, `client_size` | 4 |
+| `src/runtime/eelog.rs` | `EE.log` ищется только через `LOCALAPPDATA` | 4 |
+
+### Что сделано в Фазе 3
+
+- **Ввод** — `apps/warframe-tas/src/runtime/uinput_linux.rs`: одно комбинированное устройство «клавиатура + мышь» `warframe-tas virtual input` на сыром `libc`. Клавиши идут по AT Set-1 сканкодам из `key_to_scancode` через `scan_to_evdev` (коды `0x01..=0x58` совпадают с evdev, кроме `0x37` → `KEY_SYSRQ`; расширенные клавиши `0xE0xx` в `key_to_scancode` пока не выдаются). Относительная мышь — `REL_X`/`REL_Y`; кнопки — `BTN_LEFT`/`BTN_RIGHT`; абсолютная позиция — `ABS_X`/`ABS_Y` с диапазоном `0..=32767`, пересчитанным из размера рабочего стола (`wf_mem::desktop_size`). Набор текста — только печатный ASCII на раскладке US. Если устройство создать не удалось, причина пишется в stderr один раз, а ввод становится no-op.
+- **Устройство создаётся при старте демона** (`input_lease::prime_platform_device()` в `main`), а не при первом вводе: композитору нужно время, чтобы открыть новое uinput-устройство, и события, записанные раньше, теряются.
+- **Горячие клавиши** — `crates/wf_mem/src/sys_input_linux.rs`: состояние всех `/dev/input/event*` читается ioctl `EVIOCGKEY(96)` (`0x80604518`) без `EVIOCGRAB`; таблица «VK, evdev» собрана из `input-event-codes.h` ядра; общие модификаторы видят обе стороны; `pressed_key()` возвращает младший VK, как `GetAsyncKeyState`. Цикл горячих клавиш в `main.rs` общий для обеих платформ. Если не открылось ни одно устройство (нет группы `input`), в stderr один раз пишется предупреждение.
+- **Перезапуск** — `execute_reload` в `tas/dev_api.rs` порождает `sh`-хелпер в собственной группе процессов: ждёт выхода старого PID, при `--build` собирает `cargo build --release --bin warframe-tas` (ошибка сборки не мешает перезапуску, как и на Windows) и запускает нового демона с логом в `<каталог exe>/warframe-tas.log`.
+
+Живая проверка Фазы 3 (не выполнена; проводится только с согласия владельца, потому что это реальные клавиши и мышь в окно под фокусом): устройство появляется в `/proc/bus/input/devices`; относительная мышь поворачивает камеру в игре; абсолютная позиция попадает в точку под KWin; клавиши доходят до игры; F8 и End переключают и останавливают демон; `wf-dev reload --build` меняет PID демона; разброс поворота камеры при одинаковых дельтах (ускорение libinput) — исходное число для калибровки в Фазе 5.
 | `apps/warframe-tas/src/runtime/input_lease.rs` | `PlatformInputBackend = StubInputBackend` (методы ничего не отправляют) | 3 |
 | `apps/warframe-tas/src/main.rs` | `spawn_hotkeys` (одно сообщение в stderr) | 3 |
 | `apps/warframe-tas/src/tas/engine.rs` | дескриптор окна переднего плана для modal worker (`hwnd = 0`) | 3 |
