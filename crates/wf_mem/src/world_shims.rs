@@ -67,15 +67,10 @@ pub mod aim_shim {
             }
         }
     }
-    // stub: window focus (GetForegroundWindow) backend lands in phase 3.
-    #[cfg(not(windows))]
-    pub fn foreground_pid() -> u32 { 0 }
+    #[cfg(target_os = "linux")]
+    pub fn foreground_pid() -> u32 { crate::sys_x11_linux::active_window_pid() }
 
-    #[cfg(windows)]
     pub fn game_focused(pid: u32) -> bool {
         foreground_pid() == pid
     }
-    // stub: window focus backend lands in phase 3.
-    #[cfg(not(windows))]
-    pub fn game_focused(_: u32) -> bool { false }
 }

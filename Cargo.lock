@@ -2860,11 +2860,13 @@ dependencies = [
 name = "wf_mem"
 version = "0.2.0"
 dependencies = [
+ "libc",
  "rayon",
  "serde",
  "sha2",
  "wf_proto",
  "wf_spatial",
+ "x11rb",
 ]
 
 [[package]]

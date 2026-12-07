@@ -11,6 +11,8 @@ use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, RwLock};
 use std::time::{Duration, Instant};
+#[cfg(target_os = "linux")]
+use crate::sys_proc_linux::Proc;
 
 type R<T> = Result<T, String>;
 
@@ -328,9 +330,9 @@ extern "system" {
 struct Process(isize);
 #[cfg(windows)]
 impl Drop for Process { fn drop(&mut self) { unsafe { CloseHandle(self.0); } } }
-// stub: no process handle without Win32; the Linux backend lands in phase 2.
-#[cfg(not(windows))]
-struct Process;
+/// Только чтение через `process_vm_readv(2)`; `maps` прочитан один раз при подключении.
+#[cfg(target_os = "linux")]
+struct Process(Proc);
 
 impl Process {
     #[cfg(windows)]
@@ -338,9 +340,8 @@ impl Process {
         let handle = unsafe { OpenProcess(0x0400 | 0x0010, 0, pid) };
         if handle == 0 { Err(format!("Не удалось открыть процесс {pid} (права или игра закрыта)")) } else { Ok(Self(handle)) }
     }
-    // stub: process memory / module lookup backend lands in phase 2.
-    #[cfg(not(windows))]
-    fn open(_: u32) -> R<Self> { Err("Process::open: not implemented on this platform yet (Linux backend lands in phase 2)".into()) }
+    #[cfg(target_os = "linux")]
+    fn open(pid: u32) -> R<Self> { Proc::open(pid).map(Self) }
 
     #[cfg(windows)]
     fn read_into(&self, address: u64, out: &mut [u8]) -> R<()> {
@@ -349,9 +350,8 @@ impl Process {
         let ok = unsafe { ReadProcessMemory(self.0, address as usize, out.as_mut_ptr(), out.len(), &mut got) };
         if ok == 0 || got != out.len() { Err(format!("cannot read {} bytes at {address:#x}", out.len())) } else { Ok(()) }
     }
-    // stub: process memory / module lookup backend lands in phase 2.
-    #[cfg(not(windows))]
-    fn read_into(&self, _: u64, _: &mut [u8]) -> R<()> { Err("Process::read_into: not implemented on this platform yet (Linux backend lands in phase 2)".into()) }
+    #[cfg(target_os = "linux")]
+    fn read_into(&self, address: u64, out: &mut [u8]) -> R<()> { self.0.read_into(address, out) }
 
     fn bytes(&self, address: u64, len: usize) -> R<Vec<u8>> {
         let mut buf = vec![0u8; len];
@@ -380,9 +380,8 @@ impl Process {
         }
         Ok(String::from_utf16_lossy(&buf[..len as usize]))
     }
-    // stub: process memory / module lookup backend lands in phase 2.
-    #[cfg(not(windows))]
-    fn exe_path(&self) -> R<String> { Err("Process::exe_path: not implemented on this platform yet (Linux backend lands in phase 2)".into()) }
+    #[cfg(target_os = "linux")]
+    fn exe_path(&self) -> R<String> { self.0.exe_path() }
 
     fn exe_sha256_and_path(&self) -> R<(String, String)> {
         let path = self.exe_path()?;
@@ -393,6 +392,7 @@ impl Process {
         Ok((digest, path))
     }
 
+    #[cfg(windows)]
     fn resolve_runtime_rvas(&self, pid: u32) -> R<(u64, RuntimeRvas)> {
         let (base, mod_size) = self.module_info(pid, "Warframe.x64.exe")?;
         let (digest, _path) = self.exe_sha256_and_path()?;
@@ -421,6 +421,36 @@ impl Process {
         } else {
             ((RuntimeRvas::static_known(), 0), 0)
         };
+        refine_vtables_from_memory(self, base, mod_size, &mut rvas, mask);
+        match resolve_with(self, base, &rvas) {
+            Ok(_) => Ok((base, rvas)),
+            Err(err) => Err(format!(
+                "Обновлённая сборка игры ({}): сигнатуры .text нашли {matched}/6 RVA; {err}",
+                &digest[..12.min(digest.len())]
+            )),
+        }
+    }
+
+    /// Hotfix fallback на Linux: `.text` читается из файла образа, чтобы не подгружать страницы в память игры
+    /// (ADR 0029); из памяти берутся только перекрёстные ссылки на таблицы.
+    #[cfg(target_os = "linux")]
+    fn resolve_runtime_rvas(&self, pid: u32) -> R<(u64, RuntimeRvas)> {
+        use std::io::{Read, Seek, SeekFrom};
+        let (base, mod_size) = self.module_info(pid, "Warframe.x64.exe")?;
+        let (digest, path) = self.exe_sha256_and_path()?;
+        if digest == EXPECTED_SHA256 {
+            return Ok((base, RuntimeRvas::static_known()));
+        }
+        let ((mut rvas, matched), mask) = std::fs::File::open(&path).ok().and_then(|mut f| {
+            let mut head = vec![0u8; 0x1000];
+            f.read_exact(&mut head).ok()?;
+            let (va, vsize, raw_ptr, raw_size) = find_pe_section(&head, b".text")?;
+            f.seek(SeekFrom::Start(raw_ptr as u64)).ok()?;
+            let len = vsize.max(raw_size).min(128 * 1024 * 1024);
+            let mut text = Vec::new();
+            f.take(len as u64).read_to_end(&mut text).ok()?;
+            Some(resolve_rvas_with_mask(&text, va))
+        }).unwrap_or(((RuntimeRvas::static_known(), 0), 0));
         refine_vtables_from_memory(self, base, mod_size, &mut rvas, mask);
         match resolve_with(self, base, &rvas) {
             Ok(_) => Ok((base, rvas)),
@@ -465,9 +495,8 @@ impl Process {
             found.ok_or_else(|| format!("Модуль {name} не найден"))
         }
     }
-    // stub: process memory / module lookup backend lands in phase 2.
-    #[cfg(not(windows))]
-    fn module_info(&self, _: u32, _: &str) -> R<(u64, u64)> { Err("Process::module_info: not implemented on this platform yet (Linux backend lands in phase 2)".into()) }
+    #[cfg(target_os = "linux")]
+    fn module_info(&self, _: u32, name: &str) -> R<(u64, u64)> { self.0.module_info(name) }
 }
 
 impl crate::geometry::Memory for Process {
@@ -504,9 +533,8 @@ fn game_window(pid: Option<u32>) -> R<(isize, u32)> {
         _ => Err(format!("Ожидалось одно окно Warframe, найдено {}; укажите --pid", found.len())),
     }
 }
-// stub: window lookup (EnumWindows) backend lands in phase 2.
-#[cfg(not(windows))]
-fn game_window(_: Option<u32>) -> R<(isize, u32)> { Err("game_window: not implemented on this platform yet (Linux backend lands in phase 2)".into()) }
+#[cfg(target_os = "linux")]
+fn game_window(pid: Option<u32>) -> R<(isize, u32)> { crate::sys_x11_linux::find_game_window(pid).map(|(w, p)| (w as isize, p)) }
 
 /// Прямоугольник клиентской области окна `[x, y, ширина, высота]` в экранных координатах.
 #[cfg(windows)]
@@ -517,21 +545,18 @@ fn client_rect(hwnd: isize) -> R<[i32; 4]> {
     }
     Ok([origin.x, origin.y, rect.right, rect.bottom])
 }
-// stub: window lookup backend lands in phase 2.
-#[cfg(not(windows))]
-fn client_rect(_: isize) -> R<[i32; 4]> { Err("client_rect: not implemented on this platform yet (Linux backend lands in phase 2)".into()) }
+#[cfg(target_os = "linux")]
+fn client_rect(hwnd: isize) -> R<[i32; 4]> { crate::sys_x11_linux::client_rect(hwnd as u64) }
 
 #[cfg(windows)]
 fn window_minimized(hwnd: isize) -> R<bool> { Ok(unsafe { IsIconic(hwnd) } != 0) }
-// stub: window state backend lands in phase 2.
-#[cfg(not(windows))]
-fn window_minimized(_: isize) -> R<bool> { Err("window_minimized: not implemented on this platform yet (Linux backend lands in phase 2)".into()) }
+#[cfg(target_os = "linux")]
+fn window_minimized(hwnd: isize) -> R<bool> { Ok(!crate::sys_x11_linux::is_viewable(hwnd as u64)?) }
 
 #[cfg(windows)]
 fn window_alive(hwnd: isize) -> R<bool> { Ok(unsafe { IsWindow(hwnd) } != 0) }
-// stub: window state backend lands in phase 2.
-#[cfg(not(windows))]
-fn window_alive(_: isize) -> R<bool> { Err("window_alive: not implemented on this platform yet (Linux backend lands in phase 2)".into()) }
+#[cfg(target_os = "linux")]
+fn window_alive(hwnd: isize) -> R<bool> { crate::sys_x11_linux::alive(hwnd as u64) }
 
 // ---------- снимок реестра ----------
 
@@ -1403,7 +1428,7 @@ pub fn start(shared: Arc<RwLock<Shared>>, pid: Option<u32>) {
                     std::thread::sleep(Duration::from_millis(1));
                 }
             });
-            // Ошибка `window_alive` возможна только у не-Windows заглушки, но без окна (см. `game_window` выше) сюда не дойти.
+            // На Linux `window_alive` возвращает `Err` при обрыве X11-соединения: `unwrap_or(false)` завершает цикл, и супервизор переподключается.
             while window_alive(hwnd).unwrap_or(false) {
                 let started = Instant::now();
                 let res = tick(&process, hwnd, pid, &registry);
@@ -1726,6 +1751,27 @@ mod tests {
         let door_hints = registry.read().unwrap().frame.as_ref().unwrap().door_hints.clone();
         let boxes: Vec<_> = door_hints.iter().filter_map(|&(a, h)| read_door_box(&p, a, h).ok()).collect();
         println!("door boxes read: {}/{} ; first: {:?}", boxes.len(), door_hints.len(), boxes.first());
+    }
+
+    /// Нужна запущенная игра под Proton: `cargo test -p wf_mem --lib live_linux_attach -- --ignored --nocapture`.
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore]
+    fn live_linux_attach() {
+        let (hwnd, pid) = game_window(None).unwrap();
+        let p = Process::open(pid).unwrap();
+        let (base, size) = p.module_info(pid, "Warframe.x64.exe").unwrap();
+        let (digest, path) = p.exe_sha256_and_path().unwrap();
+        println!("pid={pid} base={base:#x} size={size:#x} exe={path} sha256={digest} expected_build={}", digest == EXPECTED_SHA256);
+        // Независимая проверка: база — минимальный `start` среди отображений с точным именем `Warframe.x64.exe`.
+        let maps = std::fs::read_to_string(format!("/proc/{pid}/maps")).unwrap();
+        let lowest = crate::sys_proc_linux::parse_maps(&maps).into_iter()
+            .filter(|m| m.path.file_name().is_some_and(|n| n.eq_ignore_ascii_case("Warframe.x64.exe")))
+            .map(|m| m.start)
+            .min();
+        assert_eq!(Some(base), lowest);
+        println!("rect={:?} minimized={} alive={} focused={}", client_rect(hwnd).unwrap(), window_minimized(hwnd).unwrap(),
+                 window_alive(hwnd).unwrap(), crate::aim::game_focused(pid));
     }
 }
 #[cfg(test)] #[cfg(windows)] mod tmp_probe { // TEMPPROBE

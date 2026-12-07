@@ -5,8 +5,15 @@ pub mod hud_waypoint;
 pub mod names;
 pub mod offsets;
 pub mod reader;
+#[cfg(target_os = "linux")]
+mod sys_proc_linux;
+#[cfg(target_os = "linux")]
+mod sys_x11_linux;
 pub mod vitals;
 pub mod world_shims;
+
+#[cfg(not(any(windows, target_os = "linux")))]
+compile_error!("wf_mem supports Windows and Linux only");
 
 pub mod geometry {
     pub use wf_spatial::physx::*;

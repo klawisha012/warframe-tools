@@ -1,6 +1,6 @@
 # ADR-0029: Кросс-платформенная поддержка Linux + Wayland + KDE (игра под Proton)
 
-**Статус:** `Accepted` (Фаза 1 внедрена 7 декабря 2026: воркспейс собирается, линкуется и проходит тесты на Linux — `cargo test --workspace`: 353 теста, три прогона подряд без падений; кросс-проверка `x86_64-pc-windows-gnu` проходит; весь Win32-код закрыт `#[cfg(windows)]`. Фазы 2–6 — в работе по плану ниже.)  
+**Статус:** `Accepted` (Фазы 1–2 внедрены 7 декабря 2026: воркспейс собирается и проходит тесты на Linux — `cargo test --workspace`: 358 тестов; кросс-проверка `x86_64-pc-windows-gnu` проходит; весь Win32-код закрыт `#[cfg(windows)]`; демон на Linux подключается к игре и читает память, окно и фокус. Фазы 3–6 — в работе по плану ниже.)  
 **Опирается на:** `ADR-0017` (границы воркспейса и import guard), `ADR-0020` (headless `warframe-tas` + `wf-overlay`), `ADR-0022` (**Input Lease** поверх `SendInput`), `ADR-0026` (OCR-воркер на Python).
 
 ## Context
@@ -64,18 +64,17 @@ Linux-версия не уведомляет процесс игры о дост
 | Фаза | Содержание | Критерий готовности |
 | :--- | :--- | :--- |
 | 1. Собирается и тестируется — выполнена | `#[cfg(windows)]` на 11 блоков и пары-заглушки; фичи `eframe` для Linux; `execute_reload` под cfg; `InstanceLock` на `File::try_lock`; резолвер каталога данных для Linux | `cargo test --workspace` зелёный на Linux; кросс-проверка Windows проходит; офлайнные `wf-dev replay *`, `compare`, `wf-replay` работают |
-| 2. Память и процесс | `Process` на `process_vm_readv` по D6, поиск PID, окно игры через X11 | Демон подключается к запущенной игре и отдаёт `/state`, `/world` |
+| 2. Память и процесс — выполнена | `Process` на `process_vm_readv` по D6, поиск PID, окно игры через X11 | Демон подключается к запущенной игре и отдаёт `/state`, `/world` (проверено: подключение за 2 с, 32 объекта, 1082 форм коллизии, 1040 формы видимости) |
 | 3. Ввод, клавиши, перезапуск | Бэкенд `InputBackend` на uinput, таблица «сканкод, evdev, VK», `EVIOCGKEY`, перезапуск через `sh` | `wf-dev input` двигает камеру; F8 и End работают; `reload --build` перезапускает демона |
 | 4. Захват и OCR | `CaptureArea`/`CaptureActiveWindow`, фокус через `_NET_ACTIVE_WINDOW`; `python3` и onnxruntime без DirectML; `EE.log` из префикса | `wf-dev screenshot`, `ui ocr`, launcher и modal worker работают |
 | 5. Калибровка и живые прогоны | Перекалибровка камеры (ускорение мыши в libinput), `wf-dev bench` по протоколу из `AGENTS.md` | Миссия проходится, `stuck_timeout = 0`, `wall_clips = 0` |
 | 6. Оверлей под Wayland | Слой overlay, портал GlobalShortcuts, порядок вызовов по D9 | HUD и панель работают в Wayland-сессии |
 
-### Реестр платформенных заглушек после Фазы 1
+### Реестр платформенных заглушек после Фазы 2
 
 | Где | Заглушка | Фаза замены |
 | :--- | :--- | :--- |
-| `crates/wf_mem/src/reader.rs` | `Process::{open, read_into, exe_path, module_info}`, `game_window`, `client_rect`, `window_minimized`, `window_alive` | 2 |
-| `crates/wf_mem/src/world_shims.rs` | `aim_shim::{pressed_key, foreground_pid, game_focused}` | 3 |
+| `crates/wf_mem/src/world_shims.rs` | `aim_shim::pressed_key` | 3 |
 | `apps/warframe-tas/src/runtime/input_lease.rs` | `PlatformInputBackend = StubInputBackend` (методы ничего не отправляют) | 3 |
 | `apps/warframe-tas/src/main.rs` | `spawn_hotkeys` (одно сообщение в stderr) | 3 |
 | `apps/warframe-tas/src/tas/engine.rs` | дескриптор окна переднего плана для modal worker (`hwnd = 0`) | 3 |
@@ -84,6 +83,8 @@ Linux-версия не уведомляет процесс игры о дост
 | `apps/warframe-tas/src/runtime/eelog.rs` | `EE.log` ищется только через `LOCALAPPDATA` | 4 |
 
 Сразу по-настоящему, без заглушек: `InstanceLock` на `File::try_lock` (`main.rs`), резолвер каталога данных `wf_replay::local_data_root` (`replay.rs`, `compare.rs`), `eframe` с фичами `wayland`/`x11` для не-Windows (`apps/wf-replay/Cargo.toml`). Пять живых тестов `wf_mem`, и так помеченных `#[ignore]`, закрыты `#[cfg(windows)]`.
+
+Фаза 2 добавила `crates/wf_mem/src/sys_proc_linux.rs` и `sys_x11_linux.rs` (зависимости только под Linux: `libc`, `x11rb`). Поведение окна приведено к Windows: свёрнутое окно остаётся кандидатом, а `window_minimized` проверяет состояние `IsViewable`. Предполагается, что KWin размапливает свёрнутые X11-окна; живьём это не проверялось — сверните игру и посмотрите на `hidden` в `wf-dev state`.
 
 Ещё одно изменение вне правила cfg: debug-бюджет тайминг-теста `terrain_sky_router_routes_3_2km_across_140m_ridge_and_avoids_cliffs_and_deep_lake` в `crates/wf_spatial/src/landscape/mod.rs` поднят с `25` до `40 мс`. Debug-сборка на Linux укладывает маршрут в ≈31 мс, release — в бюджет `8 мс`, который и остаётся настоящим порогом.
 
