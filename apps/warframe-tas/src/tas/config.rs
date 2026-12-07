@@ -8,13 +8,10 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use serde_json::{Map, Value};
 use wf_autopilot::abilities::AbilityBuildParams;
 use wf_autopilot::director::DirectorConfig;
-use wf_autopilot::{FireMode, LoadoutPolicy, MovementProfile, NavigationMode, TasMpcConfig, WeaponSpec};
+use wf_autopilot::{FireMode, LoadoutPolicy, MovementProfile, WeaponSpec};
 use wf_proto::{HackMode, LocomotionPolicy};
 
-use crate::tas::engine::{
-    default_director_cfg, default_live_mpc_cfg, parse_hack_mode, parse_nav_mode, parse_profile,
-    parse_vk_code,
-};
+use crate::tas::engine::{default_director_cfg, parse_hack_mode, parse_profile, parse_vk_code};
 
 static TOML_TMP_SEQ: AtomicU64 = AtomicU64::new(1);
 
@@ -38,7 +35,6 @@ pub struct UnifiedTasConfig {
     pub hotkey: u32,
     pub profile: MovementProfile,
     pub abilities: AbilityBuildParams,
-    pub mpc_cfg: TasMpcConfig,
     pub locomotion: LocomotionPolicy,
     pub combat_on: bool,
     pub auto_aim: bool,
@@ -48,8 +44,6 @@ pub struct UnifiedTasConfig {
     pub director_enabled: bool,
     pub director_cfg: DirectorConfig,
     pub auto_capabilities: bool,
-    pub nav_mode: NavigationMode,
-    pub use_indoor_navmesh: bool,
 }
 
 impl UnifiedTasConfig {
@@ -59,7 +53,6 @@ impl UnifiedTasConfig {
             hotkey: 0x75, // F6
             profile: MovementProfile::UniversalParkour,
             abilities: AbilityBuildParams::default_const(),
-            mpc_cfg: default_live_mpc_cfg(),
             locomotion: LocomotionPolicy::default_const(),
             combat_on: true,
             auto_aim: true,
@@ -85,8 +78,6 @@ impl UnifiedTasConfig {
             director_enabled: true,
             director_cfg: default_director_cfg(),
             auto_capabilities: true,
-            nav_mode: NavigationMode::HudWaypointLocal3D,
-            use_indoor_navmesh: true,
         }
     }
 
@@ -124,7 +115,6 @@ impl UnifiedTasConfig {
 
     /// Serializes the `/tune` projection matching `GET /tune`.
     pub fn to_tune_json(&self) -> Value {
-        let m = self.mpc_cfg;
         let l = self.locomotion;
         let a = self.abilities;
         let d = self.director_cfg;
@@ -134,16 +124,6 @@ impl UnifiedTasConfig {
             HackMode::ManualSolverOnly => "manual",
         };
         serde_json::json!({
-            "depth": m.depth,
-            "step_dt": m.step_dt,
-            "beam_width": m.beam_width,
-            "tau_lag_s": m.tau_lag_s,
-            "r_comfort": m.r_comfort,
-            "w_clear": m.w_clear,
-            "w_energy": m.w_energy,
-            "w_switch": m.w_switch,
-            "hysteresis_bonus": m.hysteresis_bonus,
-            "allow_melee_slam": m.allow_melee_slam,
             "allow_operator": l.allow_operator,
             "allow_archwing": l.allow_archwing,
             "allow_kdrive": l.allow_kdrive,
@@ -166,9 +146,6 @@ impl UnifiedTasConfig {
             "auto_accept_hub_bounty": d.auto_accept_hub_bounty,
             "bounty_repeat": d.bounty_repeat,
             "auto_capabilities": self.auto_capabilities,
-            "nav_mode": match self.nav_mode {
-                NavigationMode::HudWaypointLocal3D => "hud_waypoint_local_3d",
-            },
         })
     }
 
@@ -242,65 +219,12 @@ impl UnifiedTasConfig {
         Ok(())
     }
 
-    fn sync_locomotion_to_mpc(&mut self) {
-        self.mpc_cfg.allow_operator = self.locomotion.allow_operator;
-        self.mpc_cfg.allow_titania = self.locomotion.frames.titania;
-        self.mpc_cfg.allow_wukong = self.locomotion.frames.wukong;
-        self.mpc_cfg.allow_nova = self.locomotion.frames.nova;
-        self.mpc_cfg.allow_volt = self.locomotion.frames.volt;
-        self.mpc_cfg.allow_gauss = self.locomotion.frames.gauss;
-        self.mpc_cfg.allow_zephyr = self.locomotion.frames.zephyr;
-    }
-
     fn apply_field(&mut self, key: &str, val: ConfigVal<'_>) -> bool {
         match key {
-            // MPC tuning
-            "depth" => {
-                let Some(n) = val.as_usize() else { return false };
-                self.mpc_cfg.depth = n.clamp(1, 4);
-            }
-            "step_dt" => {
-                let Some(x) = val.as_f32() else { return false };
-                self.mpc_cfg.step_dt = x.clamp(0.15, 1.0);
-            }
-            "beam_width" => {
-                let Some(n) = val.as_usize() else { return false };
-                self.mpc_cfg.beam_width = n.clamp(4, 32);
-            }
-            "tau_lag_s" => {
-                let Some(x) = val.as_f32() else { return false };
-                self.mpc_cfg.tau_lag_s = x.clamp(0.0, 0.12);
-            }
-            "r_comfort" => {
-                let Some(x) = val.as_f32() else { return false };
-                self.mpc_cfg.r_comfort = x.clamp(0.25, 1.5);
-            }
-            "w_clear" => {
-                let Some(x) = val.as_f32() else { return false };
-                self.mpc_cfg.w_clear = x.clamp(0.0, 5.0);
-            }
-            "w_energy" => {
-                let Some(x) = val.as_f32() else { return false };
-                self.mpc_cfg.w_energy = x.clamp(0.0, 1.0);
-            }
-            "w_switch" => {
-                let Some(x) = val.as_f32() else { return false };
-                self.mpc_cfg.w_switch = x.clamp(0.0, 2.0);
-            }
-            "hysteresis_bonus" => {
-                let Some(x) = val.as_f32() else { return false };
-                self.mpc_cfg.hysteresis_bonus = x.clamp(0.0, 1.0);
-            }
-            "allow_melee_slam" => {
-                let Some(b) = val.as_bool() else { return false };
-                self.mpc_cfg.allow_melee_slam = b;
-            }
-
-            // Locomotion policy (single source of truth; synced to mpc_cfg)
+            // Locomotion policy (single source of truth)
             "allow_operator" => {
                 let Some(b) = val.as_bool() else { return false };
                 self.locomotion.allow_operator = b;
-                self.sync_locomotion_to_mpc();
             }
             "allow_archwing" => {
                 let Some(b) = val.as_bool() else { return false };
@@ -319,32 +243,26 @@ impl UnifiedTasConfig {
             "allow_titania" => {
                 let Some(b) = val.as_bool() else { return false };
                 self.locomotion.frames.titania = b;
-                self.sync_locomotion_to_mpc();
             }
             "allow_wukong" => {
                 let Some(b) = val.as_bool() else { return false };
                 self.locomotion.frames.wukong = b;
-                self.sync_locomotion_to_mpc();
             }
             "allow_nova" => {
                 let Some(b) = val.as_bool() else { return false };
                 self.locomotion.frames.nova = b;
-                self.sync_locomotion_to_mpc();
             }
             "allow_volt" => {
                 let Some(b) = val.as_bool() else { return false };
                 self.locomotion.frames.volt = b;
-                self.sync_locomotion_to_mpc();
             }
             "allow_gauss" => {
                 let Some(b) = val.as_bool() else { return false };
                 self.locomotion.frames.gauss = b;
-                self.sync_locomotion_to_mpc();
             }
             "allow_zephyr" => {
                 let Some(b) = val.as_bool() else { return false };
                 self.locomotion.frames.zephyr = b;
-                self.sync_locomotion_to_mpc();
             }
             "allow_saryn" => {
                 let Some(b) = val.as_bool() else { return false };
@@ -395,7 +313,7 @@ impl UnifiedTasConfig {
                 self.director_cfg.bounty_repeat = b;
             }
 
-            // Runtime, navigation & keybinds
+            // Runtime & keybinds
             "toggle_autopilot" | "hotkey" => {
                 let Some(vk) = val.as_str().and_then(parse_vk_code) else { return false };
                 self.hotkey = vk;
@@ -403,10 +321,6 @@ impl UnifiedTasConfig {
             "profile" => {
                 let Some(p) = val.as_str().and_then(parse_profile) else { return false };
                 self.profile = p;
-            }
-            "use_indoor_navmesh" => {
-                let Some(b) = val.as_bool() else { return false };
-                self.use_indoor_navmesh = b;
             }
             "combat_on" => {
                 let Some(b) = val.as_bool() else { return false };
@@ -431,10 +345,6 @@ impl UnifiedTasConfig {
             "auto_capabilities" => {
                 let Some(b) = val.as_bool() else { return false };
                 self.auto_capabilities = b;
-            }
-            "nav_mode" => {
-                let Some(nm) = val.as_str().and_then(parse_nav_mode) else { return false };
-                self.nav_mode = nm;
             }
 
             _ => return false,
@@ -473,13 +383,6 @@ impl<'a> ConfigVal<'a> {
         }
     }
 
-    fn as_usize(&self) -> Option<usize> {
-        match self {
-            ConfigVal::Toml(s) => s.parse::<usize>().ok(),
-            ConfigVal::Json(v) => v.as_u64().map(|x| x as usize),
-        }
-    }
-
     fn as_u64_lenient(&self) -> Option<u64> {
         match self {
             ConfigVal::Toml(s) => s.parse::<u64>().ok(),
@@ -507,21 +410,11 @@ mod tests {
     }
 
     #[test]
-    fn toml_and_tune_json_produce_identical_state_and_sync_locomotion() {
+    fn toml_and_tune_json_produce_identical_state() {
         let mut from_toml = UnifiedTasConfig::default();
         from_toml.apply_toml_str(
             r#"
             # full parity test
-            depth = 4
-            step_dt = 0.42
-            beam_width = 16
-            tau_lag_s = 0.05
-            r_comfort = 0.9
-            w_clear = 2.5
-            w_energy = 0.4
-            w_switch = 1.2
-            hysteresis_bonus = 0.35
-            allow_melee_slam = true
             allow_operator = true
             allow_archwing = false
             allow_kdrive = false
@@ -544,22 +437,11 @@ mod tests {
             auto_accept_hub_bounty = false
             bounty_repeat = false
             auto_capabilities = false
-            nav_mode = "hud_waypoint_local_3d"
             "#,
         );
 
         let mut from_json = UnifiedTasConfig::default();
         let patch = json_map(serde_json::json!({
-            "depth": 4,
-            "step_dt": 0.42,
-            "beam_width": 16,
-            "tau_lag_s": 0.05,
-            "r_comfort": 0.9,
-            "w_clear": 2.5,
-            "w_energy": 0.4,
-            "w_switch": 1.2,
-            "hysteresis_bonus": 0.35,
-            "allow_melee_slam": true,
             "allow_operator": true,
             "allow_archwing": false,
             "allow_kdrive": false,
@@ -582,25 +464,20 @@ mod tests {
             "auto_accept_hub_bounty": false,
             "bounty_repeat": false,
             "auto_capabilities": false,
-            "nav_mode": "hud_waypoint_local_3d",
         }));
         let applied = from_json.apply_tune_json(&patch);
-        assert_eq!(applied.len(), 33);
-
-        // Exact JSON projection parity across all 33 /tune keys.
+        assert_eq!(applied.len(), 22);
         assert_eq!(from_toml.to_tune_json(), from_json.to_tune_json());
 
-        // Locomotion policy and mpc_cfg mirrors stay synchronized without caller dual-writes.
         for cfg in [&from_toml, &from_json] {
             assert!(cfg.locomotion.allow_operator);
-            assert!(cfg.mpc_cfg.allow_operator);
             assert_eq!(cfg.locomotion.frame_source, FrameSourceMode::Manual(FrameKind::Titania));
-            assert!(!cfg.locomotion.frames.titania && !cfg.mpc_cfg.allow_titania);
-            assert!(!cfg.locomotion.frames.wukong && !cfg.mpc_cfg.allow_wukong);
-            assert!(!cfg.locomotion.frames.nova && !cfg.mpc_cfg.allow_nova);
-            assert!(!cfg.locomotion.frames.volt && !cfg.mpc_cfg.allow_volt);
-            assert!(!cfg.locomotion.frames.gauss && !cfg.mpc_cfg.allow_gauss);
-            assert!(!cfg.locomotion.frames.zephyr && !cfg.mpc_cfg.allow_zephyr);
+            assert!(!cfg.locomotion.frames.titania);
+            assert!(!cfg.locomotion.frames.wukong);
+            assert!(!cfg.locomotion.frames.nova);
+            assert!(!cfg.locomotion.frames.volt);
+            assert!(!cfg.locomotion.frames.gauss);
+            assert!(!cfg.locomotion.frames.zephyr);
             assert!(!cfg.locomotion.frames.saryn);
         }
     }
@@ -610,15 +487,6 @@ mod tests {
         let mut lo_toml = UnifiedTasConfig::default();
         lo_toml.apply_toml_str(
             r#"
-            depth = 0
-            step_dt = -5.0
-            beam_width = 1
-            tau_lag_s = -1.0
-            r_comfort = 0.01
-            w_clear = -2.0
-            w_energy = -0.5
-            w_switch = -1.0
-            hysteresis_bonus = -0.2
             titania_energy_min = -10.0
             titania_capsule_radius = 0.01
             cloud_duration_s = 0.0
@@ -631,15 +499,6 @@ mod tests {
 
         let mut lo_json = UnifiedTasConfig::default();
         lo_json.apply_tune_json(&json_map(serde_json::json!({
-            "depth": 0,
-            "step_dt": -5.0,
-            "beam_width": 1,
-            "tau_lag_s": -1.0,
-            "r_comfort": 0.01,
-            "w_clear": -2.0,
-            "w_energy": -0.5,
-            "w_switch": -1.0,
-            "hysteresis_bonus": -0.2,
             "titania_energy_min": -10.0,
             "titania_capsule_radius": 0.01,
             "cloud_duration_s": 0.0,
@@ -650,15 +509,6 @@ mod tests {
         })));
 
         assert_eq!(lo_toml.to_tune_json(), lo_json.to_tune_json());
-        assert_eq!(lo_toml.mpc_cfg.depth, 1);
-        assert!((lo_toml.mpc_cfg.step_dt - 0.15).abs() < 1e-6);
-        assert_eq!(lo_toml.mpc_cfg.beam_width, 4);
-        assert!((lo_toml.mpc_cfg.tau_lag_s - 0.0).abs() < 1e-6);
-        assert!((lo_toml.mpc_cfg.r_comfort - 0.25).abs() < 1e-6);
-        assert!((lo_toml.mpc_cfg.w_clear - 0.0).abs() < 1e-6);
-        assert!((lo_toml.mpc_cfg.w_energy - 0.0).abs() < 1e-6);
-        assert!((lo_toml.mpc_cfg.w_switch - 0.0).abs() < 1e-6);
-        assert!((lo_toml.mpc_cfg.hysteresis_bonus - 0.0).abs() < 1e-6);
         assert!((lo_toml.abilities.titania_energy_min - 0.0).abs() < 1e-6);
         assert!((lo_toml.abilities.titania_capsule_radius - 0.15).abs() < 1e-6);
         assert!((lo_toml.abilities.cloud_duration_s - 0.5).abs() < 1e-6);
@@ -670,15 +520,6 @@ mod tests {
         let mut hi_toml = UnifiedTasConfig::default();
         hi_toml.apply_toml_str(
             r#"
-            depth = 99
-            step_dt = 9.0
-            beam_width = 999
-            tau_lag_s = 1.0
-            r_comfort = 9.0
-            w_clear = 99.0
-            w_energy = 9.0
-            w_switch = 9.0
-            hysteresis_bonus = 9.0
             titania_energy_min = 999.0
             titania_capsule_radius = 9.0
             cloud_duration_s = 99.0
@@ -691,15 +532,6 @@ mod tests {
 
         let mut hi_json = UnifiedTasConfig::default();
         hi_json.apply_tune_json(&json_map(serde_json::json!({
-            "depth": 99,
-            "step_dt": 9.0,
-            "beam_width": 999,
-            "tau_lag_s": 1.0,
-            "r_comfort": 9.0,
-            "w_clear": 99.0,
-            "w_energy": 9.0,
-            "w_switch": 9.0,
-            "hysteresis_bonus": 9.0,
             "titania_energy_min": 999.0,
             "titania_capsule_radius": 9.0,
             "cloud_duration_s": 99.0,
@@ -710,15 +542,6 @@ mod tests {
         })));
 
         assert_eq!(hi_toml.to_tune_json(), hi_json.to_tune_json());
-        assert_eq!(hi_toml.mpc_cfg.depth, 4);
-        assert!((hi_toml.mpc_cfg.step_dt - 1.0).abs() < 1e-6);
-        assert_eq!(hi_toml.mpc_cfg.beam_width, 32);
-        assert!((hi_toml.mpc_cfg.tau_lag_s - 0.12).abs() < 1e-6);
-        assert!((hi_toml.mpc_cfg.r_comfort - 1.5).abs() < 1e-6);
-        assert!((hi_toml.mpc_cfg.w_clear - 5.0).abs() < 1e-6);
-        assert!((hi_toml.mpc_cfg.w_energy - 1.0).abs() < 1e-6);
-        assert!((hi_toml.mpc_cfg.w_switch - 2.0).abs() < 1e-6);
-        assert!((hi_toml.mpc_cfg.hysteresis_bonus - 1.0).abs() < 1e-6);
         assert!((hi_toml.abilities.titania_energy_min - 300.0).abs() < 1e-6);
         assert!((hi_toml.abilities.titania_capsule_radius - 0.6).abs() < 1e-6);
         assert!((hi_toml.abilities.cloud_duration_s - 15.0).abs() < 1e-6);
@@ -735,8 +558,8 @@ mod tests {
 
         cfg.apply_toml_str(
             r#"
-            step_dt = NaN
-            r_comfort = inf
+            titania_energy_min = NaN
+            cloud_duration_s = inf
             hack_mode = "bogus"
             frame_source = "not_a_frame"
             unknown_key = "ignored"
@@ -745,7 +568,6 @@ mod tests {
         assert_eq!(cfg.to_tune_json(), before);
 
         let applied = cfg.apply_tune_json(&json_map(serde_json::json!({
-            "depth": "bad",
             "allow_operator": 123,
             "frame_source": "not_a_frame",
             "hack_mode": "bogus",
@@ -762,7 +584,6 @@ mod tests {
             r#"
             toggle_autopilot = "F8"
             profile = "TitaniaFlight"
-            use_indoor_navmesh = false
             combat_on = false
             auto_aim = false
             autofire = false
@@ -773,7 +594,6 @@ mod tests {
         );
         assert_eq!(cfg.hotkey, 0x77);
         assert_eq!(cfg.profile, MovementProfile::TitaniaFlight);
-        assert!(!cfg.use_indoor_navmesh);
         assert!(!cfg.combat_on);
         assert!(!cfg.auto_aim);
         assert!(!cfg.autofire);
@@ -811,7 +631,6 @@ mod tests {
 
         cfg.save_locomotion_atomic(&path).expect("atomic save succeeds");
 
-        // No leftover temp files in directory.
         let leftover_tmps: Vec<_> = std::fs::read_dir(path.parent().unwrap())
             .unwrap()
             .filter_map(|e| e.ok())
@@ -836,9 +655,6 @@ mod tests {
         assert_eq!(reloaded.director_cfg.hack_mode, HackMode::ManualSolverOnly);
         assert!(!reloaded.combat_on);
         assert_eq!(reloaded.locomotion, cfg.locomotion);
-        assert!(!reloaded.mpc_cfg.allow_operator);
-        assert!(!reloaded.mpc_cfg.allow_titania);
-        assert!(!reloaded.mpc_cfg.allow_zephyr);
 
         let _ = std::fs::remove_dir_all(&dir);
     }

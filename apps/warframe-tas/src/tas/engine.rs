@@ -27,7 +27,7 @@ use wf_autopilot::tas_combat::{FireMode, EYE_HEIGHT_M};
 use wf_autopilot::{
     AgentState, ArbiterTelemetry, CameraOwner, CombatAction, CombatCandidate, CombatDirective,
     CombatEvalInput, FlickState, InteractGate, MoveMode, MovementProfile, SpeedCalibrator,
-    TargetKind, TasAction, TasCombat, TasMpcPlan, TasPhysics, TasWorldRef, WeaponSlot, WeaponState,
+    TargetKind, TasAction, TasCombat, TasPhysics, TasWorldRef, WeaponSlot, WeaponState,
 };
 
 use crate::dev_proto::{TraceSample, WalkCounters};
@@ -90,13 +90,6 @@ pub fn parse_profile(s: &str) -> Option<MovementProfile> {
 
 pub type TasConfig = crate::tas::config::UnifiedTasConfig;
 
-pub const fn default_live_mpc_cfg() -> wf_autopilot::TasMpcConfig {
-    let mut cfg = wf_autopilot::TasMpcConfig::default_const();
-    cfg.allow_operator = false;
-    cfg.allow_melee_slam = false;
-    cfg
-}
-
 pub const fn default_director_cfg() -> DirectorConfig {
     DirectorConfig {
         target_rotations: 1,
@@ -112,15 +105,6 @@ pub fn parse_hack_mode(s: &str) -> Option<wf_proto::HackMode> {
         "auto" | "autocipherwithfallback" => Some(wf_proto::HackMode::AutoCipherWithFallback),
         "cipher" | "cipheronly" => Some(wf_proto::HackMode::CipherOnly),
         "manual" | "manualsolveronly" | "solver" => Some(wf_proto::HackMode::ManualSolverOnly),
-        _ => None,
-    }
-}
-
-pub fn parse_nav_mode(s: &str) -> Option<wf_autopilot::NavigationMode> {
-    match s.trim().to_ascii_lowercase().as_str() {
-        "hud" | "hud_waypoint" | "hud_waypoint_local_3d" | "hudwaypointlocal3d" | "local3d" => {
-            Some(wf_autopilot::NavigationMode::HudWaypointLocal3D)
-        }
         _ => None,
     }
 }
@@ -529,138 +513,6 @@ fn resolve_route_rebuild_reason(
     } else {
         None
     }
-}
-
-/// Maps a `TasMpcPlan` + `ArbiterTelemetry` into `wf-replay` (`WFS3`) `RouteSnapshot` and `DecisionFrame`.
-#[allow(clippy::too_many_arguments)]
-pub fn build_replay_records(
-    t_ms: u32,
-    ts_ms: u64,
-    world_version: u32,
-    route_version: u32,
-    player: [f32; 3],
-    vel: [f32; 3],
-    matrix: &[f32; 16],
-    grounded: bool,
-    keys: [bool; 5],
-    phase: &str,
-    tile_id: &str,
-    stop: Option<[f32; 3]>,
-    weapon_slot: WeaponSlot,
-    plan: &TasMpcPlan,
-    arbiter: &ArbiterTelemetry,
-    combat_target: Option<[f32; 3]>,
-    dynamics: Vec<crate::geometry::DynamicObstacle>,
-    cam_vel: f32,
-    cam_accel: f32,
-    macro_route: &[[f32; 3]],
-    macro_jumps: &[bool],
-    rebuild_reason: &str,
-    active_barrier: Option<wf_spatial::telemetry::InteractiveBarrier>,
-    topology: wf_proto::WorldTopology,
-    interact_gate: InteractGate,
-) -> (RouteSnapshot, DecisionFrame) {
-    let (yaw, pitch) = replay::yaw_pitch_from_matrix(matrix);
-    let speed = (vel[0] * vel[0] + vel[1] * vel[1] + vel[2] * vel[2]).sqrt();
-    let stop_dist = stop.map_or(0.0, |g| d3(player, g));
-
-    let (route_pts, route_jumps) = if macro_route.len() >= 2 {
-        let mut j = macro_jumps.to_vec();
-        j.resize(macro_route.len().saturating_sub(1), false);
-        (macro_route.to_vec(), j)
-    } else if let Some(g) = stop {
-        (vec![player, g], vec![false])
-    } else {
-        let pts = plan.trajectory.clone();
-        let j = vec![false; pts.len().saturating_sub(1)];
-        (pts, j)
-    };
-
-    let route = RouteSnapshot {
-        version: route_version,
-        generation: route_version as u64,
-        mode: format!("{:?}", plan.mode),
-        rebuild_reason: rebuild_reason.to_owned(),
-        committed_prefix_len: route_pts.len(),
-        jumps: route_jumps,
-        pts: route_pts,
-        stop,
-    };
-
-    let arc_probes = if plan.trajectory.len() >= 2 {
-        vec![ArcProbe {
-            kind: plan.action.short_name().to_owned(),
-            points: plan.trajectory.clone(),
-            clear: plan.min_clearance > 0.05,
-            hit_pos: None,
-        }]
-    } else {
-        Vec::new()
-    };
-
-    let bj_reject = plan
-        .candidates
-        .iter()
-        .find(|c| !c.chosen && !c.reject_reason.is_empty())
-        .map(|c| c.reject_reason.clone())
-        .unwrap_or_default();
-
-    let is_kneel = interact_gate != InteractGate::None;
-    let frame = DecisionFrame {
-        idx: 0,
-        t_ms,
-        ts_ms,
-        world_version,
-        route_version,
-        player,
-        vel,
-        eye: [player[0], player[1] + 1.45, player[2]],
-        yaw,
-        pitch,
-        speed,
-        grounded,
-        keys,
-        action: format!("{:?}", plan.action),
-        phase: phase.to_owned(),
-        sector_id: tile_id.to_owned(),
-        maneuver_phase: format!("{:?}", plan.mode),
-        candidates: plan.candidates.clone(),
-        camera_owner: format!("{:?}", arbiter.camera_owner),
-        camera_reason: format!("{:?}", arbiter.flick_state),
-        cam_vel,
-        cam_accel,
-        combat_target,
-        weapon_slot: format!("{:?}", weapon_slot),
-        active_barrier,
-        arc_probes,
-        dynamic_obstacles: dynamics,
-        dynamic_obstacles_delta: false,
-        dynamic_targets: Vec::new(),
-        dynamic_targets_delta: false,
-        stuck: speed < 0.5 && !is_kneel,
-        backtracking: false,
-        close_block: plan.min_clearance < CLOSE_BLOCK_CLEARANCE_M,
-        aiming: arbiter.camera_owner == CameraOwner::CombatFreeFrame,
-        ceil_ok: true,
-        arc_ok: plan.min_clearance > 0.05,
-        bj_clear: plan.min_clearance,
-        roll_clear: plan.min_clearance,
-        stop_dist,
-        goal_angle_deg: 0.0,
-        leg_idx: 0,
-        bj_reject,
-        aim_reject: String::new(),
-        hud_waypoint: wf_mem::latest_hud_waypoint_telemetry(),
-        mpc_ms: plan.compute_us as f32 / 1000.0,
-        eval_branches: plan.eval_branches,
-        topology: format!("{:?}", topology),
-        active_worker: None,
-        input_lease: InputLeaseOwner::None,
-        guard_verdict: None,
-        transition_state: TransitionPhase::Idle,
-    };
-
-    (route, frame)
 }
 
 /// Computes a conservative `bj_reject` diagnostic string from `NavV2TickOutput` without
@@ -3380,7 +3232,6 @@ fn sample_camera_kinematics(
 mod tests {
     use super::*;
     use crate::replay::{ReplayStore, ReplayWriter};
-    use wf_autopilot::{ArbiterTickInput, MovementCore, TasInputArbiter, TasPlanner};
 
     #[test]
     fn planner_panic_guard_finalizes_replay_and_flags_panic() {
@@ -3434,117 +3285,6 @@ mod tests {
         assert!(loaded.meta.finalized);
         assert_eq!(loaded.meta.stop_reason, "planner_panic");
         assert!(loaded.meta.anomaly);
-
-        let _ = std::fs::remove_dir_all(&tmp);
-    }
-
-    #[test]
-    fn wfs3_replay_round_trip_from_tas_plan() {
-        let tmp = std::env::temp_dir().join(format!(
-            "wf_tas_wfs3_test_{}_{}",
-            std::process::id(),
-            replay::now_unix_ms()
-        ));
-        let _ = std::fs::remove_dir_all(&tmp);
-
-        let mut writer = ReplayWriter::create(&tmp, "tas_unit_01", "TAS Test", "tas")
-            .expect("create ReplayWriter");
-
-        let plan = TasMpcPlan {
-            action: TasAction::BulletJump { yaw: 0.35, pitch: 0.42 },
-            trajectory: vec![[0.0, 0.0, 0.0], [2.5, 1.2, 4.0], [5.5, 1.8, 8.5]],
-            compute_us: 640,
-            eval_branches: 128,
-            min_clearance: 1.35,
-            mode: MoveMode::ParkourAir,
-            best_cost: 2.1,
-            candidates: vec![wf_spatial::telemetry::ManeuverCandidate {
-                name: "BulletJump".into(),
-                feasible: true,
-                reject_reason: String::new(),
-                progress_rate: 18.0,
-                chosen: true,
-            }],
-        };
-        let arb = ArbiterTelemetry {
-            camera_owner: CameraOwner::MovementImpulse,
-            flick_state: FlickState::Idle,
-            frame_dt_ms: 11.5,
-            phase_ms: 18.4,
-            px_per_rad_x: 430.0,
-            px_per_rad_y: 425.0,
-            interact_gate: InteractGate::None,
-            flick_suppressed_by_impulse: false,
-            flick_timed_out: false,
-        };
-        let matrix = wf_autopilot::matrix_from_yaw_pitch(0.35, 0.20);
-        let macro_pts = vec![[0.0, 0.0, 0.0], [20.0, 1.0, 30.0]];
-        let sector = sector_id_for_pos([0.0, 0.0, 0.0]);
-        let prev_hud = wf_mem::latest_hud_waypoint();
-        *wf_mem::LIVE_HUD_WAYPOINT.write().unwrap() = Some(wf_mem::HudDoorwayWaypoint {
-            pos: [12.0, 1.5, 18.0],
-            kind: wf_proto::HudWaypointKind::Doorway,
-            updated_at: Instant::now(),
-            source: "test_hud".to_owned(),
-        });
-        let (route, frame) = build_replay_records(
-            120,
-            1_700_000_000_120,
-            0,
-            0,
-            [0.0, 0.0, 0.0],
-            [4.0, 5.0, 12.0],
-            &matrix,
-            false,
-            [true, false, false, false, true],
-            "Захват",
-            &sector,
-            Some([20.0, 1.0, 30.0]),
-            WeaponSlot::Primary,
-            &plan,
-            &arb,
-            Some([8.0, 1.5, 14.0]),
-            Vec::new(),
-            3.2,
-            12.5,
-            &macro_pts,
-            &[false],
-            "initial",
-            None,
-            wf_proto::WorldTopology::Landscape,
-            InteractGate::None,
-        );
-        *wf_mem::LIVE_HUD_WAYPOINT.write().unwrap() = prev_hud;
-
-        writer.push_route(route).expect("push_route");
-        writer.push_frame(frame).expect("push_frame");
-        let dir = writer.dir().to_path_buf();
-        writer.finish("test_ok").expect("finish");
-
-        let loaded = ReplayStore::load(&dir).expect("ReplayStore::load");
-        assert_eq!(loaded.meta.stop_reason, "test_ok");
-        assert_eq!(loaded.routes.len(), 1);
-        assert_eq!(loaded.routes[0].pts, macro_pts);
-        assert_eq!(loaded.routes[0].rebuild_reason, "initial");
-        assert_eq!(loaded.frames.len(), 1);
-        let f = &loaded.frames[0];
-        assert_eq!(f.sector_id, "sec_0_0");
-        assert_eq!(f.action, format!("{:?}", plan.action));
-        assert_eq!(f.maneuver_phase, format!("{:?}", plan.mode));
-        assert_eq!(f.camera_owner, "MovementImpulse");
-        assert_eq!(f.candidates.len(), 1);
-        assert!((f.cam_vel - 3.2).abs() < 1e-3);
-        assert!((f.cam_accel - 12.5).abs() < 1e-3);
-        assert_eq!(f.arc_probes.len(), 1);
-        assert_eq!(f.arc_probes[0].points, plan.trajectory);
-        assert!(f.arc_probes[0].clear);
-        assert!((f.mpc_ms - 0.64).abs() < 1e-3);
-        assert_eq!(f.eval_branches, 128);
-        assert_eq!(f.topology, "Landscape");
-        let wp = f.hud_waypoint.as_ref().expect("hud_waypoint populated");
-        assert_eq!(wp.pos, [12.0, 1.5, 18.0]);
-        assert_eq!(wp.kind, wf_proto::HudWaypointKind::Doorway);
-        assert_eq!(wp.source, "test_hud");
 
         let _ = std::fs::remove_dir_all(&tmp);
     }
@@ -3650,147 +3390,6 @@ mod tests {
     }
 
     #[test]
-    fn synthetic_3d_chronic_hotspots_escape_cleanly_and_obey_route_and_camera_slas() {
-        // Scene 1: Low-ceiling overhang corridor (former oscillation hotspot).
-        let mut overhang_b = wf_spatial::landscape::LandscapeGeometryBuilder::new();
-        overhang_b
-            .add_static_box([-10.0, -1.0, -8.0], [40.0, 0.0, 8.0]) // floor
-            .add_static_box([-10.0, 0.0, -5.0], [40.0, 6.0, -4.0]) // south wall
-            .add_static_box([-10.0, 0.0, 4.0], [40.0, 6.0, 5.0]) // north wall
-            .add_static_box([6.0, 2.6, -4.0], [12.0, 6.0, 4.0]); // low overhang at y=2.6m
-        let overhang_geom = overhang_b.build();
-
-        // Scene 2: Wall-pin chicane with a blocking partition wall + solid dynamic pillar.
-        let mut chicane_b = wf_spatial::landscape::LandscapeGeometryBuilder::new();
-        chicane_b
-            .add_static_box([-6.0, -1.0, -8.0], [36.0, 0.0, 12.0]) // floor
-            .add_static_box([-6.0, 0.0, -7.0], [36.0, 6.0, -6.0]) // south wall
-            .add_static_box([-6.0, 0.0, 10.0], [36.0, 6.0, 11.0]) // north wall
-            .add_static_box([-6.0, 0.0, -7.0], [-5.0, 6.0, 11.0]) // west wall
-            .add_static_box([3.5, 0.0, -6.0], [4.5, 6.0, 3.0]); // blocking partition (gap z=3..10)
-        let chicane_geom = chicane_b.build();
-        let chicane_dynamics = vec![wf_spatial::physx::DynamicObstacle {
-            lo: [10.0, 0.0, 5.5],
-            hi: [11.2, 3.5, 6.7],
-            kind: wf_spatial::physx::DynamicObstacleKind::TallPillar,
-            pose: None,
-            shape: None,
-        }];
-
-        let cases: [(&str, &wf_spatial::physx::Geometry, &[wf_spatial::physx::DynamicObstacle], [f32; 3], [f32; 3]); 2] = [
-            ("overhang_corridor", &overhang_geom, &[], [0.0, 0.0, 0.0], [26.0, 0.0, 0.0]),
-            ("wall_pin_chicane", &chicane_geom, &chicane_dynamics, [0.0, 0.0, 0.0], [22.0, 0.0, 0.0]),
-        ];
-
-        for (name, coll, dynamics, start_pos, goal) in cases {
-            let world_ref = TasWorldRef {
-                geom: Some(coll),
-                dynamics,
-                pits: &[],
-            };
-
-            let mut planner = TasPlanner::new(MovementProfile::UniversalParkour, TasPhysics::default());
-        // Require 1.2 s (24 ticks @ 20 Hz) to accept a 180 deg HUD waypoint back-flip during live
-        // runs so Orokin two-door rooms never ping-pong the bot back and forth across the midline.
-        planner.hud_waypoint.cfg.back_flip_confirm_ticks = 24;
-            planner.nav_mode = wf_autopilot::NavigationMode::HudWaypointLocal3D;
-            let mut arbiter = TasInputArbiter::new();
-            let mut st = AgentState::new_grounded(start_pos);
-            let origin = st.pos;
-            let mut yaw = 0.0f32;
-            let mut pitch = 0.0f32;
-            let mut prev_cam_fwd: Option<[f32; 3]> = None;
-            let mut prev_cam_vel = 0.0f32;
-            let mut max_cam_accel = 0.0f32;
-
-            // Simulate 8.0 s (160 planner ticks at 20 Hz, 12 arbiter sub-ticks of 4 ms per 50 ms step).
-            for tick in 0..160u64 {
-                let plan = planner.plan_step_hud_dt(&st, Some(goal), 0.05, &world_ref);
-                let to_next = plan.trajectory.get(1).copied().unwrap_or(goal);
-                let move_dir = [to_next[0] - st.pos[0], to_next[1] - st.pos[1], to_next[2] - st.pos[2]];
-
-                for sub in 0..12u64 {
-                    let now_ms = tick * 50 + sub * 4;
-                    let mat = wf_autopilot::matrix_from_yaw_pitch(yaw, pitch);
-                    let matrix_seq = (now_ms / 12) + 1;
-                    let inp = ArbiterTickInput {
-                        now_ms,
-                        matrix_seq,
-                        camera_matrix: mat,
-                        player_pos: st.pos,
-                        grounded: st.grounded,
-                        in_operator: false,
-                        hp: 100.0,
-                        action: Some(plan.action),
-                        move_dir,
-                        next_impulse_in_ms: if plan.action.needs_camera_impulse() { 0.0 } else { 180.0 },
-                        combat: CombatDirective::default(),
-                        interact_gate: InteractGate::None,
-                    };
-                    let (frame, _) = arbiter.step_cursor_mode(&inp, wf_proto::CursorMode::Relative3DCamera);
-                    let dyaw = frame.mouse_dx as f32 / 420.0;
-                    let dpitch = -(frame.mouse_dy as f32) / 420.0;
-                    yaw += dyaw;
-                    pitch = (pitch + dpitch).clamp(-1.3, 1.3);
-                }
-
-                let mat_after = wf_autopilot::matrix_from_yaw_pitch(yaw, pitch);
-                if let Some(basis) = wf_autopilot::tas_arbiter::camera_basis_from_matrix(&mat_after) {
-                    if let Some(pf) = prev_cam_fwd {
-                        let dot = (pf[0] * basis.fwd3[0] + pf[1] * basis.fwd3[1] + pf[2] * basis.fwd3[2])
-                            .clamp(-1.0, 1.0);
-                        let v = dot.acos() / 0.05;
-                        if tick >= 2 {
-                            let a = ((v - prev_cam_vel) / 0.05).abs();
-                            max_cam_accel = max_cam_accel.max(a);
-                        }
-                        prev_cam_vel = v;
-                    }
-                    prev_cam_fwd = Some(basis.fwd3);
-                }
-
-                let phys_act = match plan.action {
-                    TasAction::BulletJump { yaw: y, .. } if !st.grounded => {
-                        TasAction::Sprint { dir: [y.sin(), y.cos()] }
-                    }
-                    TasAction::GroundRoll { dir } if !st.grounded => TasAction::Sprint { dir },
-                    other => other,
-                };
-                let stepped = planner.physics.step_action(
-                    &st,
-                    phys_act,
-                    0.05,
-                    0.05,
-                    planner.profile,
-                    &world_ref,
-                    false,
-                );
-                st = stepped.state;
-                if st.grounded {
-                    st.air_jumps = 1;
-                    st.air_roll_ok = true;
-                }
-            }
-
-            let net_disp = d3(origin, st.pos);
-            let rebuilds = planner.air_field_gen();
-            assert!(
-                net_disp >= 8.0,
-                "synthetic scene {name} must advance cleanly (got net_disp={net_disp:.2}m from {origin:?} -> {:?})",
-                st.pos
-            );
-            assert!(
-                rebuilds <= 25,
-                "synthetic scene {name} air_field rebuilds={rebuilds} exceeded SLA <= 25"
-            );
-            assert!(
-                max_cam_accel <= 75.0 + 1.5,
-                "synthetic scene {name} cam_accel_max={max_cam_accel:.2} rad/s^2 exceeded SLA <= 75 rad/s^2"
-            );
-        }
-    }
-
-    #[test]
     fn capture_chase_with_suppress_side_combat_still_targets_capture_npc() {
         let mk = |kind: &str, pos: [f32; 3], cats: &[&str]| Object {
             pos,
@@ -3858,27 +3457,6 @@ mod tests {
     }
 
     #[test]
-    fn guard_deny_or_sprint_only_downgrades_ballistic_impulse_to_sprint() {
-        let bj = TasAction::BulletJump { yaw: 0.0, pitch: 0.72 };
-        let downgraded =
-            MovementCore::enforce_action_policy(bj, [0.6, 0.0, 0.8], false, true, false);
-        assert!(
-            matches!(downgraded, Some(TasAction::Sprint { dir }) if (dir[0] - 0.6).abs() < 1e-3 && (dir[1] - 0.8).abs() < 1e-3),
-            "GuardVerdict::Deny / sprint_only must downgrade BulletJump to Sprint, got {downgraded:?}"
-        );
-        // Normal Allow keeps BulletJump untouched.
-        assert_eq!(
-            MovementCore::enforce_action_policy(bj, [0.6, 0.0, 0.8], false, false, false),
-            Some(bj)
-        );
-        // ReleaseAll always returns None.
-        assert_eq!(
-            MovementCore::enforce_action_policy(bj, [0.6, 0.0, 0.8], true, true, false),
-            None
-        );
-    }
-
-    #[test]
     fn default_hack_mode_is_cipher_only() {
         assert_eq!(default_director_cfg().hack_mode, wf_proto::HackMode::CipherOnly);
         assert_eq!(
@@ -3933,8 +3511,6 @@ mod tests {
         let cfg = TasConfig::default();
         assert_eq!(cfg.profile, MovementProfile::UniversalParkour);
         assert!(!cfg.locomotion.allow_operator);
-        assert!(!cfg.mpc_cfg.allow_operator);
-        assert!(!default_live_mpc_cfg().allow_operator);
         assert!(cfg.locomotion.allow_archwing);
         assert!(cfg.locomotion.allow_kdrive);
         assert_eq!(cfg.locomotion.frame_source, wf_proto::FrameSourceMode::Auto);
@@ -3979,111 +3555,27 @@ mod tests {
         );
         assert!(!reloaded.combat_on);
         assert_eq!(reloaded.locomotion, policy);
-        assert!(!reloaded.mpc_cfg.allow_operator);
-        assert!(!reloaded.mpc_cfg.allow_titania);
-        assert!(!reloaded.mpc_cfg.allow_zephyr);
 
         let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
-    fn adr0021_wiring_unifies_close_block_threshold_and_forwards_rebuild_reason() {
+    fn route_rebuild_reason_forwards_phase_switch_and_generation_changes() {
         assert_eq!(
             resolve_route_rebuild_reason(u64::MAX, 1, "", "Захват", "initial"),
             Some("initial")
         );
         assert_eq!(
-            resolve_route_rebuild_reason(1, 1, "Захват", "Эвакуация", "off_path"),
+            resolve_route_rebuild_reason(1, 1, "Захват", "Эвакуация", "off_corridor"),
             Some("phase_switch")
         );
         assert_eq!(
-            resolve_route_rebuild_reason(1, 2, "Эвакуация", "Эвакуация", "target_shifted"),
-            Some("target_shifted")
+            resolve_route_rebuild_reason(1, 2, "Эвакуация", "Эвакуация", "goal_changed"),
+            Some("goal_changed")
         );
         assert_eq!(
-            resolve_route_rebuild_reason(2, 2, "Эвакуация", "Эвакуация", "target_shifted"),
+            resolve_route_rebuild_reason(2, 2, "Эвакуация", "Эвакуация", "goal_changed"),
             None
-        );
-
-        let mk_plan = |min_clearance: f32| TasMpcPlan {
-            action: TasAction::Sprint { dir: [1.0, 0.0] },
-            trajectory: vec![[0.0, 0.0, 0.0], [2.0, 0.0, 0.0]],
-            compute_us: 100,
-            eval_branches: 8,
-            min_clearance,
-            mode: MoveMode::ParkourGround,
-            best_cost: 1.0,
-            candidates: Vec::new(),
-        };
-        let arb = ArbiterTelemetry::default();
-        let mat = wf_autopilot::matrix_from_yaw_pitch(0.0, 0.0);
-        let (_, tight) = build_replay_records(
-            0, 0, 0, 0, [0.0; 3], [0.0; 3], &mat, true, [false; 5], "Захват", "sec_0_0",
-            None, WeaponSlot::Primary, &mk_plan(0.44), &arb, None, Vec::new(), 0.0, 0.0,
-            &[], &[], "", None, wf_proto::WorldTopology::Indoor, InteractGate::None,
-        );
-        let (_, clear) = build_replay_records(
-            0, 0, 0, 0, [0.0; 3], [0.0; 3], &mat, true, [false; 5], "Захват", "sec_0_0",
-            None, WeaponSlot::Primary, &mk_plan(0.45), &arb, None, Vec::new(), 0.0, 0.0,
-            &[], &[], "", None, wf_proto::WorldTopology::Indoor, InteractGate::None,
-        );
-        assert!(tight.close_block, "min_clearance=0.44 must set close_block (< 0.45)");
-        assert!(!clear.close_block, "min_clearance=0.45 must not set close_block");
-    }
-
-    #[test]
-    fn disallow_operator_blocks_transference_toggle_even_when_in_operator() {
-        assert_eq!(
-            MovementCore::enforce_action_policy(
-                TasAction::TransferenceToggle,
-                [0.0, 0.0, 1.0],
-                false,
-                false,
-                false,
-            ),
-            None,
-            "allow_operator=false must block TransferenceToggle even when snap.in_operator=true"
-        );
-        assert_eq!(
-            MovementCore::enforce_action_policy(
-                TasAction::TransferenceToggle,
-                [0.0, 0.0, 1.0],
-                false,
-                false,
-                true,
-            ),
-            Some(TasAction::TransferenceToggle)
-        );
-        assert!(
-            !MovementCore::allow_transference_toggle(false, true, true),
-            "force_exit_op must never queue TransferenceToggle when allow_operator=false"
-        );
-        assert!(
-            !MovementCore::allow_transference_toggle(false, true, false),
-            "must never queue TransferenceToggle when allow_operator=false"
-        );
-        assert!(MovementCore::allow_transference_toggle(true, true, true));
-        assert!(MovementCore::allow_transference_toggle(true, false, false));
-        assert!(!MovementCore::allow_transference_toggle(true, false, true));
-    }
-
-    #[test]
-    fn post_escape_window_suppresses_ballistic_impulse_for_600ms() {
-        let t0: u64 = 10_000;
-        assert!(!MovementCore::should_suppress_ballistic_impulse(
-            false, None, None, t0
-        ));
-        assert!(
-            MovementCore::should_suppress_ballistic_impulse(false, None, Some(t0), t0),
-            "immediately after EscapeSolver finishes, suppress_ballistic_impulse must be true"
-        );
-        assert!(
-            MovementCore::should_suppress_ballistic_impulse(false, None, Some(t0), t0 + 599),
-            "within 0.60 s post-escape window, suppress_ballistic_impulse must remain true"
-        );
-        assert!(
-            !MovementCore::should_suppress_ballistic_impulse(false, None, Some(t0), t0 + 600),
-            "at 0.60 s after EscapeSolver finishes, post-escape suppression must expire"
         );
     }
 

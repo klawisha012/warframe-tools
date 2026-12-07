@@ -5,7 +5,7 @@ use wf_spatial::local_3d::Local3DPath;
 use wf_spatial::navmesh::{CorridorEdgeKind, CorridorSegment, ParkourLinkKind};
 use wf_spatial::physx::{Capsule, DynamicObstacle, DynamicObstacleKind, Geometry};
 
-use crate::air_field::seg_aabb_hit;
+use crate::physics::seg_aabb_hit;
 
 pub const LOOKAHEAD_HORIZON_M: f32 = 30.0;
 pub const STRAIGHT_TURN_LIMIT_RAD: f32 = 25.0 * std::f32::consts::PI / 180.0;

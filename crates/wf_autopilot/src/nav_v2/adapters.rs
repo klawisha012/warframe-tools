@@ -18,7 +18,7 @@ use wf_spatial::{d3, dxz};
 use crate::abilities::{
     clear_los_range_m, should_cancel_gauss_rush, step_kdrive_turn, AbilityBuildParams,
 };
-use crate::air_field::seg_aabb_hit;
+use crate::physics::seg_aabb_hit;
 use crate::nav_v2::ahead::{
     angle_between_xz, norm_xz, norm_xz_or, CorridorEvent, LOW_VENT_CEIL_H_M,
 };

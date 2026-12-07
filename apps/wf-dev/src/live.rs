@@ -127,19 +127,6 @@ pub fn build_tune_set_patch(
         let val = match k {
             "target_rotations" => serde_json::Value::from(parse_rotations_arg(v)?),
             "hack_mode" => serde_json::Value::String(parse_hack_mode_arg(v)?.to_owned()),
-            "nav_mode" => {
-                let norm = match v.to_ascii_lowercase().as_str() {
-                    "hud" | "hud_waypoint" | "hud_waypoint_local_3d" | "hudwaypointlocal3d" | "local3d" => {
-                        "hud_waypoint_local_3d"
-                    }
-                    _ => {
-                        return Err(format!(
-                            "ожидалось hud_waypoint_local_3d для nav_mode, получено '{v}'"
-                        ))
-                    }
-                };
-                serde_json::Value::String(norm.to_owned())
-            }
             "bounty_tier" => serde_json::Value::from(parse_bounty_tier_arg(v)?),
             "frame_source" => {
                 let mode = LocomotionPolicy::parse_frame_source(v).ok_or_else(|| {

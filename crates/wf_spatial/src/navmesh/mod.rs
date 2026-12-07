@@ -42,7 +42,7 @@ pub mod router;
 pub mod triangulate;
 pub mod types;
 
-pub use corridor::{plan_indoor_corridor, plan_indoor_corridor_with_cfg, IndoorCorridorQuery};
+pub use corridor::{plan_indoor_corridor, IndoorCorridorQuery};
 pub use ffi::{bake_tile, bake_tile_polymesh, DetourNavMesh, RawTileData, TilePolyMesh};
 pub use funnel::{
     build_segment_metadata, funnel_portal_corridor, FUNNEL_MAX_INWARD_PULL_M,

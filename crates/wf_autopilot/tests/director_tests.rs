@@ -6,7 +6,7 @@ use wf_autopilot::director::{
     TypedMissionFlags, UiModalState, WorldBarrierWorker, WorldTopology, BOUNTY_CONFIRM_NORM,
     VOTE_BATTLE_NORM, VOTE_EXTRACT_NORM,
 };
-use wf_autopilot::{InteractGate, MovementProfile, TasPhysics, TasPlanner, TasWorldRef, AgentState};
+use wf_autopilot::InteractGate;
 use wf_spatial::telemetry::InteractiveBarrierKind;
 
 fn ent(kind: &str, pos: [f32; 3], cats: &[&str]) -> SensedEntity {
@@ -213,11 +213,8 @@ fn capture_lifecycle_chase_kill_to_downed_interact_to_extract() {
 fn mid_mission_lotus_capture_to_exterminate_and_lockdown_reset_stop_gates_preserving_session_pits() {
     let mut dir = MissionDirector::new();
     let cfg = DirectorConfig::default();
-    let mut planner = TasPlanner::new(MovementProfile::UniversalParkour, TasPhysics::default());
-    let world_ref = TasWorldRef { geom: None, dynamics: &[], pits: &[] };
-    let st = AgentState::new_grounded([0.0, 0.0, 0.0]);
 
-    // Step 1: Downed Capture target establishes local interact_stop & stuck timer in planner.
+    // Step 1: Downed Capture target establishes local interact_stop.
     let mut obs = DirectorObservation {
         level_id: 42,
         now_s: 2.0,
@@ -225,12 +222,7 @@ fn mid_mission_lotus_capture_to_exterminate_and_lockdown_reset_stop_gates_preser
         ..DirectorObservation::default()
     };
     let d_cap = dir.evaluate(&obs, &cfg);
-    dir.apply_to_planner(&d_cap, &mut planner);
-    assert_eq!(planner.mpc_cfg.interact_stop, Some([20.0, 0.0, 0.0]));
-    for _ in 0..8 {
-        let _ = planner.plan_step_dt(&st, [20.0, 0.0, 0.0], 0.05, &world_ref);
-    }
-    assert!(planner.commitment_remaining_s() >= 0.0);
+    assert_eq!(d_cap.interact_stop, Some([20.0, 0.0, 0.0]));
 
     // Step 2: Lotus converts Capture -> Exterminate (`EnemyZoneMarkerInfo` appears even if old ExitMarkerInfo lingered).
     obs.now_s = 6.0;
@@ -245,10 +237,7 @@ fn mid_mission_lotus_capture_to_exterminate_and_lockdown_reset_stop_gates_preser
     assert!(dir.switched_from_capture());
     assert!(d_ext.reset_local_stop_gates, "mid-mission Lotus switch must reset local stop gates");
     assert!(d_ext.preserve_session_pits, "mid-mission shift must preserve in-session RespawnPit memory");
-
-    dir.apply_to_planner(&d_ext, &mut planner);
-    assert_eq!(planner.mpc_cfg.interact_stop, None, "stale Capture interact_stop must be cleared");
-    assert_eq!(planner.commitment_remaining_s(), 0.0, "stale commitment must be cleared on shift");
+    assert_eq!(d_ext.interact_stop, None, "stale Capture interact_stop must be cleared");
 
     // Step 3: Also verify the 11-second fallback Capture -> Exterminate detector when EnemyZoneMarkerInfo is absent:
     // holds during Lotus voice line (< 11 s after target disappears), then switches to Exterminate at >= 11 s.

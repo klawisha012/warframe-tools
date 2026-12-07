@@ -3,7 +3,7 @@
 use serde::{Deserialize, Serialize};
 use wf_spatial::physx::{DynamicObstacle, DynamicObstacleKind, Geometry};
 
-use crate::air_field::seg_aabb_hit;
+use crate::physics::seg_aabb_hit;
 use crate::nav_v2::ahead::norm_xz;
 use crate::nav_v2::executor::{SkillContext, SkillDirective, SkillState};
 use crate::state::TasAction;

@@ -725,7 +725,6 @@ mod tests {
                             pits: &[],
                             reach,
                             allow_flight_los: false,
-                            sheer_climb_max_dy: 14.0,
                         });
                     }
                     thread::yield_now();
@@ -753,7 +752,6 @@ mod tests {
                 pits: &[],
                 reach,
                 allow_flight_los: false,
-                sheer_climb_max_dy: 14.0,
             })
             .is_some_and(|p| p.reached_goal && !p.partial && !p.segments.is_empty() && p.jumps.iter().any(|&j| j))
         });

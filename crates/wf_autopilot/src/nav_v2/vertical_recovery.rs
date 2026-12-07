@@ -12,7 +12,7 @@ use wf_spatial::physx::{DynamicObstacle, DynamicObstacleKind, Geometry};
 use wf_spatial::reachability::ReachabilityTable;
 use wf_spatial::{d3, dxz};
 
-use crate::air_field::seg_aabb_hit;
+use crate::physics::seg_aabb_hit;
 use crate::nav_v2::ahead::{norm_xz, norm_xz_or, CorridorEvent};
 use crate::nav_v2::executor::{SkillContext, SkillDirective, SkillExtension, SkillState};
 use crate::physics::TasPhysics;

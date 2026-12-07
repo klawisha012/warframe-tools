@@ -12,7 +12,7 @@ use wf_spatial::{d3, dxz};
 use wf_spatial::navmesh::{DynamicCostBox, NavMeshQueryBackend, AREA_HAZARD, AREA_PIT};
 use wf_spatial::physx::{DynamicObstacle, DynamicObstacleKind};
 
-use crate::air_field::seg_aabb_hit;
+use crate::physics::seg_aabb_hit;
 
 /// Radius of a stamped `UpdraftCylinder` (meters).
 pub const UPDRAFT_RADIUS_M: f32 = 3.5;

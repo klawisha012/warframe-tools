@@ -391,10 +391,6 @@ mod tests {
                 "expected removed CLI invocation {cmd:?} to fail"
             );
         }
-
-        assert!(build_tune_set_patch(&vec_s(&["nav_mode=macro_corridor"])).is_err());
-        let ok = build_tune_set_patch(&vec_s(&["nav_mode=hud_waypoint_local_3d"])).unwrap();
-        assert_eq!(ok.get("nav_mode"), Some(&serde_json::json!("hud_waypoint_local_3d")));
     }
 
     #[test]

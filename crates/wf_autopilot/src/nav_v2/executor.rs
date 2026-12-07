@@ -5,7 +5,7 @@ use wf_spatial::d3;
 use wf_spatial::local_3d::Local3DPath;
 use wf_spatial::physx::{DynamicObstacle, DynamicObstacleKind, Geometry};
 
-use crate::air_field::seg_aabb_hit;
+use crate::physics::seg_aabb_hit;
 use crate::nav_v2::ahead::{
     angle_between_xz, norm_xz, norm_xz_or, sweep_corridor_forward, AheadWindow, CorridorEvent,
     LOW_VENT_CEIL_H_M, STRAIGHT_MIN_CEIL_H_M,

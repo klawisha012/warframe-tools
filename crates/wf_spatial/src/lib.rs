@@ -1,5 +1,6 @@
 //! `wf_spatial`: Pure 3D PhysX geometry (`Static World Collision` + `DynamicObstacle`s),
-//! `Local 3D PhysX Router`, `TerrainSkyRouter`, and 3D level visualization geometry.
+//! `Indoor NavMesh` (`Recast + Detour` + `Parkour Off-Mesh Links`), `TerrainSkyRouter`,
+//! and 3D level visualization geometry.
 //! Compile-time isolated from OS, UI, networking, and filesystem I/O.
 
 pub mod landscape;

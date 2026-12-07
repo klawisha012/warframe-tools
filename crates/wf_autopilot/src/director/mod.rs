@@ -14,7 +14,7 @@ pub use wf_proto::{
 
 use entity_predicates::*;
 
-use crate::{InteractGate, TasPlanner};
+use crate::InteractGate;
 
 /// Normalized 2D cursor coordinates for «Сражаться / Battle» on Endless vote modals.
 pub const VOTE_BATTLE_NORM: [f32; 2] = [0.68, 0.52];
@@ -313,16 +313,6 @@ impl MissionDirector {
 
     pub fn bounty_queued(&self) -> bool {
         self.bounty_queued
-    }
-
-    /// Applies local stop gates (`interact_stop`, `combat_stop`) and mid-mission reset to [`TasPlanner`]
-    /// without clearing in-session `RespawnPit` memory.
-    pub fn apply_to_planner(&self, decision: &DirectorDecision, planner: &mut TasPlanner) {
-        planner.mpc_cfg.interact_stop = decision.interact_stop;
-        planner.mpc_cfg.combat_stop = decision.combat_stop;
-        if decision.reset_local_stop_gates {
-            planner.reset_stuck_timer();
-        }
     }
 
     /// Evaluates the world observation and returns the highest-priority active atom (`P0..P7`).

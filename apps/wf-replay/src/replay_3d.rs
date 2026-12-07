@@ -4,7 +4,7 @@
 
 use crate::geometry::DynamicObstacleKind;
 use crate::replay::{
-    dynamic_obstacles_fingerprint, nearest_point_on_route, ArcProbe, DecisionFrame, DynamicTarget,
+    dynamic_obstacles_fingerprint, nearest_point_on_route, ArcProbe, DecisionFrame,
     DynamicTargetKind, InspectedShape, LayerVisibility, ReplaySession, RouteSnapshot, SharedLayers,
 };
 use crate::scene::SceneDump;
@@ -2343,6 +2343,7 @@ mod tests {
 
     #[test]
     fn append_dynamic_targets_emits_geometry_for_npcs_and_combat_target() {
+        use crate::replay::DynamicTarget;
         let frame = DecisionFrame {
             player: [0.0, 0.0, 0.0],
             combat_target: Some([5.0, 1.5, 5.0]),

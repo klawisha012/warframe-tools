@@ -2,11 +2,9 @@
 //! and Open-World `Archwing` / `K-Drive` dynamics (#57, #65).
 
 use serde::{Deserialize, Serialize};
-use wf_spatial::d3;
 use wf_spatial::physx::DynamicObstacleKind;
 
-use crate::air_field::{seg_aabb_hit, AirField};
-use crate::physics::{norm2, norm3, TasPhysics, TasWorldRef};
+use crate::physics::{norm2, norm3, seg_aabb_hit, TasPhysics, TasWorldRef};
 use crate::state::{AgentState, MoveMode, MovementProfile};
 
 fn default_gauss_cancel_s() -> f32 { 0.25 }
@@ -210,113 +208,6 @@ impl DesyncObserver {
             state.buff_remaining_s = 0.0;
         }
     }
-}
-
-/// Casts 3D LOS rays along `-∇V(x)` plus a small cone up to `params.wormhole_range_m` via
-/// `Geometry::raycast_normal`, verifying landing clearance `> r_safe` and
-/// `V(dest) + cast_cost + params.wormhole_min_gain_s < V(now)`.
-pub fn find_wormhole_target(
-    pos: [f32; 3],
-    frame_energy: f32,
-    air_field: &AirField,
-    world: &TasWorldRef<'_>,
-    r_safe: f32,
-    params: &AbilityBuildParams,
-) -> Option<[f32; 3]> {
-    const CAST_COST_S: f32 = 0.25;
-    const MIN_PORTAL_DIST_M: f32 = 8.0;
-
-    if frame_energy < params.wormhole_energy_cost || params.wormhole_range_m < MIN_PORTAL_DIST_M {
-        return None;
-    }
-
-    let v_now = air_field.cost_to_go(pos);
-    let desc = air_field.descent_dir(pos);
-    let local_goal = air_field.local_goal();
-    let goal_dir = norm3([
-        local_goal[0] - pos[0],
-        local_goal[1] - pos[1],
-        local_goal[2] - pos[2],
-    ]);
-    let range = params.wormhole_range_m;
-    let eye = [pos[0], pos[1] + 1.25, pos[2]];
-    let goal_dist = d3(pos, local_goal);
-
-    // Base headings: local -∇V(x) plus direct line to local_goal (avoids 1.5 m grid quantization hitting side walls).
-    let bases = [desc, goal_dir];
-    const CONE: &[(f32, f32)] = &[
-        (0.0, 0.0),
-        (0.0, 0.12),
-        (0.16, 0.0),
-        (-0.16, 0.0),
-    ];
-
-    let mut best: Option<(f32, [f32; 3])> = None;
-
-    for base in bases {
-        let yaw0 = base[0].atan2(base[2]);
-        let pitch0 = base[1].clamp(-0.999, 0.999).asin();
-        for &(dy, dp) in CONE {
-            let y = yaw0 + dy;
-            let p = (pitch0 + dp).clamp(-1.35, 1.35);
-            let cp = p.cos();
-            let dir3 = norm3([y.sin() * cp, p.sin(), y.cos() * cp]);
-            let ray_end = [eye[0] + dir3[0] * range, eye[1] + dir3[1] * range, eye[2] + dir3[2] * range];
-
-            let mut max_clear = range;
-            if let Some(g) = world.geom {
-                if let Some((t, _n)) = g.raycast_normal(eye, ray_end) {
-                    max_clear = max_clear.min((t * range - (r_safe + 0.55)).max(0.0));
-                }
-            }
-            // Clip ray against solid dynamic barriers and respawn pits.
-            for obs in world.dynamics {
-                if !matches!(obs.kind, DynamicObstacleKind::PopUpBarrier | DynamicObstacleKind::TallPillar) {
-                    continue;
-                }
-                let lo = [obs.lo[0] - r_safe, obs.lo[1] - 1.2, obs.lo[2] - r_safe];
-                let hi = [obs.hi[0] + r_safe, obs.hi[1], obs.hi[2] + r_safe];
-                if let Some(t) = seg_aabb_hit(eye, ray_end, lo, hi) {
-                    max_clear = max_clear.min((t * range - (r_safe + 0.35)).max(0.0));
-                }
-            }
-            if max_clear < MIN_PORTAL_DIST_M {
-                continue;
-            }
-
-            // Test full clear reach, local-goal distance (avoids overshooting), and 70% reach.
-            let dists = [
-                max_clear,
-                goal_dist.min(max_clear),
-                max_clear * 0.70,
-            ];
-            for dist in dists {
-                if dist < MIN_PORTAL_DIST_M {
-                    continue;
-                }
-                let dest = [
-                    pos[0] + dir3[0] * dist,
-                    pos[1] + dir3[1] * dist,
-                    pos[2] + dir3[2] * dist,
-                ];
-                // Reject destinations inside respawn pits.
-                if world.pits.iter().any(|pit| pit.contains(dest)) {
-                    continue;
-                }
-                if TasPhysics::sample_clearance(dest, world) <= r_safe {
-                    continue;
-                }
-                let v_dest = air_field.cost_to_go(dest);
-                if v_dest + CAST_COST_S + params.wormhole_min_gain_s < v_now
-                    && best.is_none_or(|(bv, _)| v_dest < bv)
-                {
-                    best = Some((v_dest, dest));
-                }
-            }
-        }
-    }
-
-    best.map(|(_, dest)| dest)
 }
 
 /// Returns `true` when Gauss `MachRush` must proactively cancel (`0.25 s` / `7 m` before a

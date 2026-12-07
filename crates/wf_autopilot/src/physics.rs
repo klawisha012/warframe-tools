@@ -1,13 +1,59 @@
 //! Layer 2 physics: `TasPhysics` wrapping `wf_spatial::physics::PhysicsModel` with exact
 //! `Geometry::capsule_sweep` + analytical `DynamicObstacle` collision and `RespawnPit` guards.
 
+use serde::{Deserialize, Serialize};
 use wf_spatial::d3;
 use wf_spatial::physx::{Capsule, DynamicObstacle, DynamicObstacleKind, Geometry};
 use wf_spatial::physics::PhysicsModel;
 
 use crate::abilities::AbilityBuildParams;
-use crate::air_field::{seg_aabb_hit, RespawnPit};
 use crate::state::{AgentState, MoveMode, MovementProfile, TasAction};
+
+/// Hard-excluded respawn pit AABB (in-session RAM only, cleared on world/mission change).
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct RespawnPit {
+    pub lo: [f32; 3],
+    pub hi: [f32; 3],
+}
+
+impl RespawnPit {
+    #[inline]
+    pub fn contains(&self, p: [f32; 3]) -> bool {
+        p[0] >= self.lo[0]
+            && p[0] <= self.hi[0]
+            && p[1] >= self.lo[1]
+            && p[1] <= self.hi[1]
+            && p[2] >= self.lo[2]
+            && p[2] <= self.hi[2]
+    }
+}
+
+/// Exact slab intersection of segment `a -> b` with AABB `[lo, hi]`, returning `t_enter ∈ [0, 1]`.
+pub fn seg_aabb_hit(a: [f32; 3], b: [f32; 3], lo: [f32; 3], hi: [f32; 3]) -> Option<f32> {
+    let mut tmin = 0.0f32;
+    let mut tmax = 1.0f32;
+    for ax in 0..3 {
+        let d = b[ax] - a[ax];
+        if d.abs() < 1e-8 {
+            if a[ax] < lo[ax] || a[ax] > hi[ax] {
+                return None;
+            }
+        } else {
+            let inv = 1.0 / d;
+            let mut t0 = (lo[ax] - a[ax]) * inv;
+            let mut t1 = (hi[ax] - a[ax]) * inv;
+            if t0 > t1 {
+                std::mem::swap(&mut t0, &mut t1);
+            }
+            tmin = tmin.max(t0);
+            tmax = tmax.min(t1);
+            if tmin > tmax {
+                return None;
+            }
+        }
+    }
+    Some(tmin)
+}
 
 /// Borrowed world view passed to `TasPhysics` and `TasMpc`.
 #[derive(Clone, Copy, Default)]

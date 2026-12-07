@@ -8,9 +8,8 @@ use wf_spatial::navmesh::{
     IndoorCorridorQuery, IndoorNavMesh, LinkCostFn, NavMeshBakeConfig, NavMeshQueryBackend,
     ParkourLinkKind, ParkourLinkSpec, StraightPathStep, AREA_PIT, DISALLOWED_LINK_COST,
 };
-use wf_spatial::physics::PhysicsModel;
 use wf_spatial::physx::{DynamicObstacle, DynamicObstacleKind};
-use wf_spatial::reachability::{ReachabilityCapabilities, ReachabilityTable};
+use wf_spatial::reachability::ReachabilityTable;
 
 struct FakeBackend {
     steps: Vec<StraightPathStep>,
@@ -332,7 +331,6 @@ fn plan_indoor_corridor_uses_baked_navmesh_primary_with_zero_clips() {
         pits: &[],
         reach,
         allow_flight_los: false,
-        sheer_climb_max_dy: 14.0,
     })
     .expect("baked navmesh must return corridor");
 
@@ -342,7 +340,7 @@ fn plan_indoor_corridor_uses_baked_navmesh_primary_with_zero_clips() {
 }
 
 #[test]
-fn plan_indoor_corridor_falls_back_to_local_3d_when_navmesh_none_or_unbaked() {
+fn plan_indoor_corridor_returns_none_when_navmesh_none_or_unbaked() {
     let mut b = LandscapeGeometryBuilder::new();
     b.add_static_box([-2.0, -0.5, -4.0], [18.0, 0.0, 4.0]); // floor
     b.add_static_box([-2.0, 0.0, -4.0], [18.0, 4.0, -3.0]); // south wall
@@ -360,11 +358,8 @@ fn plan_indoor_corridor_falls_back_to_local_3d_when_navmesh_none_or_unbaked() {
         pits: &[],
         reach,
         allow_flight_los: false,
-        sheer_climb_max_dy: 14.0,
-    })
-    .expect("None navmesh must fall back to Local 3D PhysX Router");
-    assert!(path_none.reached_goal && !path_none.partial);
-    assert!(audit_corridor_clips(&geom, &path_none.pts, &path_none.jumps).is_empty());
+    });
+    assert!(path_none.is_none(), "None navmesh must return None now that local_3d is retired");
 
     let unbaked_nav = IndoorNavMesh::new(&geom, NavMeshBakeConfig::default())
         .expect("empty unbaked navmesh");
@@ -379,64 +374,8 @@ fn plan_indoor_corridor_falls_back_to_local_3d_when_navmesh_none_or_unbaked() {
         pits: &[],
         reach,
         allow_flight_los: false,
-        sheer_climb_max_dy: 14.0,
-    })
-    .expect("unbaked navmesh must fall back to Local 3D PhysX Router");
-    assert!(path_unbaked.reached_goal && !path_unbaked.partial);
-    assert!(audit_corridor_clips(&geom, &path_unbaked.pts, &path_unbaked.jumps).is_empty());
-}
-
-#[test]
-fn plan_indoor_corridor_retries_sheer_shaft_climb_when_above_ground_cap() {
-    // Lower floor at y = 0.0, upper balcony at y = 9.0 (dy = 9.0 > 7.8 m ground parkour cap).
-    let mut b = LandscapeGeometryBuilder::new();
-    b.add_static_box([-4.0, -0.5, -4.0], [10.0, 0.0, 4.0]); // lower floor
-    b.add_static_box([3.0, 8.5, -4.0], [10.0, 9.0, 4.0]);   // upper balcony at y = 9.0
-    let geom = b.build();
-
-    let reach = ReachabilityTable::build(
-        &PhysicsModel::default(),
-        ReachabilityCapabilities {
-            allow_void_sling: true,
-            ..ReachabilityCapabilities::default()
-        },
-    );
-
-    let capped = plan_indoor_corridor(&IndoorCorridorQuery {
-        geom: &geom,
-        navmesh: None,
-        start: [0.0, 0.0, 0.0],
-        goal: [6.0, 9.0, 0.0],
-        dynamics: &[],
-        pits: &[],
-        reach: &reach,
-        allow_flight_los: false,
-        sheer_climb_max_dy: 7.8,
     });
-    assert!(
-        capped.as_ref().is_none_or(|p| p.partial),
-        "with sheer_climb_max_dy=7.8, a +9m sheer shaft should not be reached in one hop: {:?}",
-        capped
-    );
-
-    let climbed = plan_indoor_corridor(&IndoorCorridorQuery {
-        geom: &geom,
-        navmesh: None,
-        start: [0.0, 0.0, 0.0],
-        goal: [6.0, 9.0, 0.0],
-        dynamics: &[],
-        pits: &[],
-        reach: &reach,
-        allow_flight_los: false,
-        sheer_climb_max_dy: 14.0,
-    })
-    .expect("sheer-shaft retry with sheer_climb_max_dy=14.0 must reach balcony");
-    assert!(
-        climbed.reached_goal && !climbed.partial,
-        "expected full sheer-shaft climb corridor: {:?}",
-        climbed
-    );
-    assert!(climbed.jumps.iter().any(|&j| j), "sheer climb must mark jump segment");
+    assert!(path_unbaked.is_none(), "unbaked navmesh must return None");
 }
 
 #[test]
@@ -450,17 +389,18 @@ fn plan_indoor_corridor_relaxes_pits_when_pit_seals_only_exit() {
 
     let pits = [([6.0, -1.0, -2.5], [8.5, 3.0, 2.5])];
     let reach = ReachabilityTable::default_calibrated();
+    let nav = IndoorNavMesh::bake_all(&geom, NavMeshBakeConfig::default(), reach)
+        .expect("corridor navmesh must bake");
 
     let path = plan_indoor_corridor(&IndoorCorridorQuery {
         geom: &geom,
-        navmesh: None,
+        navmesh: Some(&nav),
         start: [1.0, 0.0, 0.0],
         goal: [13.0, 0.0, 0.0],
         dynamics: &[],
         pits: &pits,
         reach,
         allow_flight_los: false,
-        sheer_climb_max_dy: 14.0,
     })
     .expect("pit-relaxed retry must return corridor");
 
@@ -488,17 +428,18 @@ fn plan_indoor_corridor_relaxes_dynamics_when_tall_pillar_seals_only_exit() {
         shape: None,
     }];
     let reach = ReachabilityTable::default_calibrated();
+    let nav = IndoorNavMesh::bake_all(&geom, NavMeshBakeConfig::default(), reach)
+        .expect("corridor navmesh must bake");
 
     let path = plan_indoor_corridor(&IndoorCorridorQuery {
         geom: &geom,
-        navmesh: None,
+        navmesh: Some(&nav),
         start: [1.0, 0.0, 0.0],
         goal: [13.0, 0.0, 0.0],
         dynamics: &dynamics,
         pits: &[],
         reach,
         allow_flight_los: false,
-        sheer_climb_max_dy: 14.0,
     })
     .expect("dynamic-relaxed retry must return corridor");
 
@@ -529,7 +470,6 @@ fn plan_indoor_corridor_routes_around_partition_wall_strictly_via_navmesh_zero_c
         pits: &[],
         reach,
         allow_flight_los: false,
-        sheer_climb_max_dy: 14.0,
     })
     .expect("navmesh must route around partition wall");
 
@@ -574,7 +514,6 @@ fn plan_indoor_corridor_avoids_dynamic_tall_pillar_strictly_via_navmesh() {
         pits: &[],
         reach,
         allow_flight_los: false,
-        sheer_climb_max_dy: 14.0,
     })
     .expect("must detour around dynamic TallPillar via IndoorNavMesh");
 
@@ -909,7 +848,6 @@ fn plan_indoor_corridor_strict_navmesh_handles_popup_door_pit_and_never_cascades
         pits: &[],
         reach,
         allow_flight_los: false,
-        sheer_climb_max_dy: 14.0,
     })
     .expect("must route around PopUpBarrier via IndoorNavMesh");
     assert!(p_popup.reached_goal && !p_popup.partial);
@@ -940,7 +878,6 @@ fn plan_indoor_corridor_strict_navmesh_handles_popup_door_pit_and_never_cascades
         pits: &[],
         reach,
         allow_flight_los: false,
-        sheer_climb_max_dy: 14.0,
     })
     .expect("DoorLeaf must remain passable");
     assert!(p_door.reached_goal && !p_door.partial);
@@ -963,7 +900,6 @@ fn plan_indoor_corridor_strict_navmesh_handles_popup_door_pit_and_never_cascades
         pits: &sealing_pit,
         reach,
         allow_flight_los: false,
-        sheer_climb_max_dy: 14.0,
     })
     .expect("sealing pit must still route via IndoorNavMesh");
     assert!(p_pit.reached_goal && !p_pit.partial);
@@ -979,7 +915,6 @@ fn plan_indoor_corridor_strict_navmesh_handles_popup_door_pit_and_never_cascades
         pits: &[],
         reach,
         allow_flight_los: false,
-        sheer_climb_max_dy: 14.0,
     })
     .expect("subsequent query after pit must succeed without permanent navmesh mutation");
     assert!(p_after.reached_goal && !p_after.partial && !p_after.segments.is_empty());
@@ -1003,7 +938,6 @@ fn plan_indoor_corridor_strict_navmesh_handles_popup_door_pit_and_never_cascades
         pits: &[],
         reach,
         allow_flight_los: false,
-        sheer_climb_max_dy: 14.0,
     })
     .expect("sealed room with baked start tile must return IndoorNavMesh partial corridor");
     assert!(p_sealed.partial && !p_sealed.reached_goal);

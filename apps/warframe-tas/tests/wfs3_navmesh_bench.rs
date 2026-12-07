@@ -1,5 +1,5 @@
-//! Offline A/B benchmark harness comparing `Local 3D PhysX Router` (baseline) vs `Indoor NavMesh`
-//! (ADR-0024, Spec #126) on real saved `WFS3` replays in `%LOCALAPPDATA%/warframe-overlay/replays`.
+//! Offline benchmark harness evaluating `Indoor NavMesh` (ADR-0024, ADR-0028) on real saved
+//! `WFS3` replays in `%LOCALAPPDATA%/warframe-overlay/replays`.
 //!
 //! Run with:
 //! `cargo test -p warframe-tas --release --test wfs3_navmesh_bench -- --ignored --nocapture`
@@ -11,7 +11,7 @@ use wf_replay::replay::{replays_root, world_file_name, LoadedReplay, ReplayStore
 use wf_replay::scene::SceneDump;
 use wf_spatial::d3;
 use wf_spatial::level_render::{analyze_path_clearance, ClearanceClass};
-use wf_spatial::local_3d::{audit_corridor_clips, plan_local_3d, Local3DConfig, Local3DPath};
+use wf_spatial::local_3d::{audit_corridor_clips, Local3DPath};
 use wf_spatial::navmesh::{
     plan_indoor_navmesh_with_pricer, price_parkour_link, CorridorEdgeKind, NavMeshQueryBackend,
     ParkourLinkKind, ParkourLinkSpec,
@@ -164,15 +164,6 @@ pub fn evaluate_candidate_paths(
     stats
 }
 
-fn bench_local_3d_baseline(geom: &Geometry, pairs: &[([f32; 3], [f32; 3])]) -> RouterBenchStats {
-    let cfg = Local3DConfig::default();
-    let paths: Vec<Option<Local3DPath>> = pairs
-        .iter()
-        .map(|&(start, goal)| plan_local_3d(geom, start, goal, &[], &[], &cfg))
-        .collect();
-    evaluate_candidate_paths(geom, pairs, 0.0, &paths)
-}
-
 /// Integration Wiring (Spec #126 / Nav v2 #158): measures staged parallel immediate priority bake
 /// (`<= 40 m` around `player`) + full-mission parallel bake (`< 400 ms`), then queries every
 /// `(start, goal)` pair via `plan_indoor_corridor` strictly on `IndoorNavMesh`.
@@ -219,7 +210,6 @@ fn bench_indoor_navmesh_candidate(
                 pits: &[],
                 reach,
                 allow_flight_los: false,
-                sheer_climb_max_dy: 14.0,
             })
         })
         .collect();
@@ -286,9 +276,6 @@ fn wfs3_indoor_navmesh_ab_bench() {
         }
         let spawn = loaded.frames.first().map_or([0.0; 3], |f| f.player);
 
-        let baseline = bench_local_3d_baseline(&geom, &pairs);
-        print_stats_row(&id, "Local3D", &baseline);
-
         match bench_indoor_navmesh_candidate(&geom, spawn, &pairs) {
             Some((nav, candidate)) => {
                 print_stats_row(&id, "IndoorNavMesh", &candidate);
@@ -304,7 +291,6 @@ fn wfs3_indoor_navmesh_ab_bench() {
                                 pits: &[],
                                 reach,
                                 allow_flight_los: false,
-                                sheer_climb_max_dy: 14.0,
                             },
                         )
                     };
@@ -364,7 +350,6 @@ fn wfs3_wall_hop_shaft_vertical_stall_bench() {
 
     let reach = ReachabilityTable::default_calibrated();
     let mut tot_v_queries = 0usize;
-    let mut tot_l3d_vstalls = 0usize;
     let mut tot_noshift_vstalls = 0usize;
     let mut tot_nav_vstalls = 0usize;
     let mut tot_shaft_links = 0usize;
@@ -384,7 +369,6 @@ fn wfs3_wall_hop_shaft_vertical_stall_bench() {
             continue;
         }
         let spawn = loaded.frames.first().map_or([0.0; 3], |f| f.player);
-        let l3d_stats = bench_local_3d_baseline(&geom, &v_pairs);
         let Some((nav, nav_stats)) = bench_indoor_navmesh_candidate(&geom, spawn, &v_pairs) else {
             continue;
         };
@@ -467,18 +451,16 @@ fn wfs3_wall_hop_shaft_vertical_stall_bench() {
             .count();
 
         tot_v_queries += v_pairs.len();
-        tot_l3d_vstalls += l3d_stats.vertical_stalls;
         tot_noshift_vstalls += no_shaft_vstalls;
         tot_nav_vstalls += nav_grounded_vstalls;
         tot_shaft_links += shaft_links;
         tot_shaft_routes += shaft_routes;
 
         println!(
-            "[{id}] v_queries={:3} shaft_links={:3} shaft_routes={:2} | grounded_v_stall: Local3D={:3} -> NavMesh(no_shaft)={:3} -> NavMesh(+WallHopShaft)={:3} (partial={:2}, bake={:.1}ms)",
+            "[{id}] v_queries={:3} shaft_links={:3} shaft_routes={:2} | grounded_v_stall: NavMesh(no_shaft)={:3} -> NavMesh(+WallHopShaft)={:3} (partial={:2}, bake={:.1}ms)",
             v_pairs.len(),
             shaft_links,
             shaft_routes,
-            l3d_stats.vertical_stalls,
             no_shaft_vstalls,
             nav_grounded_vstalls,
             nav_stats.vertical_stalls,
@@ -487,7 +469,7 @@ fn wfs3_wall_hop_shaft_vertical_stall_bench() {
     }
 
     println!(
-        "[SUMMARY] v_queries={tot_v_queries} shaft_links={tot_shaft_links} shaft_routes={tot_shaft_routes} | v_stall: Local3D={tot_l3d_vstalls} -> NavMesh(no_shaft)={tot_noshift_vstalls} -> NavMesh(+WallHopShaft)={tot_nav_vstalls}"
+        "[SUMMARY] v_queries={tot_v_queries} shaft_links={tot_shaft_links} shaft_routes={tot_shaft_routes} | v_stall: NavMesh(no_shaft)={tot_noshift_vstalls} -> NavMesh(+WallHopShaft)={tot_nav_vstalls}"
     );
     assert!(
         tot_shaft_links > 0,
@@ -496,9 +478,5 @@ fn wfs3_wall_hop_shaft_vertical_stall_bench() {
     assert!(
         tot_nav_vstalls <= tot_noshift_vstalls,
         "enabling WallHopShaft must never regress vertical stalls ({tot_nav_vstalls} > {tot_noshift_vstalls})"
-    );
-    assert!(
-        tot_nav_vstalls <= tot_l3d_vstalls,
-        "IndoorNavMesh + WallHopShaft must reduce vertical stalls vs Local3D ({tot_nav_vstalls} > {tot_l3d_vstalls})"
     );
 }

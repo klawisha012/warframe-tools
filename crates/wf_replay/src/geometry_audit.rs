@@ -570,7 +570,7 @@ pub fn raycast_replay(
     }
 }
 
-/// Offline `plan_local_3d` diagnostics against a recorded `WFS3` collision scene.
+/// Offline `IndoorNavMesh` diagnostics against a recorded `WFS3` collision scene.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct OfflinePlanResult {
     pub world_version: u32,
@@ -584,14 +584,14 @@ pub struct OfflinePlanResult {
     pub pts: Vec<[f32; 3]>,
 }
 
-/// Runs `wf_spatial::local_3d::plan_local_3d` offline against a recorded `WFS3` world file.
+/// Runs `wf_spatial::navmesh::plan_indoor_corridor` offline against a recorded `WFS3` world file.
 pub fn plan_replay(
     dir: &Path,
     world_version: u32,
     from: [f32; 3],
     to: [f32; 3],
-    max_up_m: Option<f32>,
-    max_expansions: Option<usize>,
+    _max_up_m: Option<f32>,
+    _max_expansions: Option<usize>,
 ) -> Result<OfflinePlanResult, String> {
     let path = dir.join(world_file_name(world_version));
     if !path.exists() {
@@ -602,14 +602,24 @@ pub fn plan_replay(
         .collision
         .map(Geometry::from_snap_simulation)
         .ok_or_else(|| format!("collision layer is missing in {}", path.display()))?;
-    let mut cfg = wf_spatial::local_3d::Local3DConfig::default();
-    if let Some(m) = max_up_m {
-        cfg.max_parkour_up_m = m;
-    }
-    if let Some(n) = max_expansions {
-        cfg.max_expansions = n;
-    }
-    let p = wf_spatial::local_3d::plan_local_3d(&geom, from, to, &[], &[], &cfg);
+    let reach = wf_spatial::reachability::ReachabilityTable::default_calibrated();
+    let nav = wf_spatial::navmesh::IndoorNavMesh::bake_all(
+        &geom,
+        wf_spatial::navmesh::NavMeshBakeConfig::default(),
+        reach,
+    );
+    let p = nav.as_ref().and_then(|n| {
+        wf_spatial::navmesh::plan_indoor_corridor(&wf_spatial::navmesh::IndoorCorridorQuery {
+            geom: &geom,
+            navmesh: Some(n),
+            start: from,
+            goal: to,
+            dynamics: &[],
+            pits: &[],
+            reach,
+            allow_flight_los: false,
+        })
+    });
     match p {
         Some(path) => Ok(OfflinePlanResult {
             world_version,

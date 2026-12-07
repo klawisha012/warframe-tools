@@ -4,7 +4,7 @@
 pub mod navigation;
 pub mod safety;
 
-use crate::air_field::RespawnPit;
+use crate::physics::RespawnPit;
 use crate::guards::navigation::{
     BallisticArcGuard, PreAlignGuard, RespawnPitGuard, StuckGuard,
 };

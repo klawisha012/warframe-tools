@@ -209,7 +209,6 @@ fn route_request(method: &str, path: &str, query_str: &str, body: &str, shared: 
         ("POST", "/tune/reset") => {
             let policy = {
                 let mut cfg = engine::CONFIG.lock().unwrap();
-                cfg.mpc_cfg = engine::default_live_mpc_cfg();
                 cfg.abilities = wf_autopilot::abilities::AbilityBuildParams::default_const();
                 cfg.locomotion = wf_proto::LocomotionPolicy::default_const();
                 cfg.locomotion
@@ -1197,7 +1196,7 @@ fn audit_route_3d(
                 .and_then(|g| g.raycast(a, b))
                 .filter(|&t| t > 0.02 && t < 0.98);
             for d in &solid_dyn {
-                if let Some(t) = wf_autopilot::air_field::seg_aabb_hit(a, b, d.lo, d.hi)
+                if let Some(t) = wf_autopilot::physics::seg_aabb_hit(a, b, d.lo, d.hi)
                     .filter(|&t| t > 0.02 && t < 0.98)
                 {
                     best_t = Some(best_t.map_or(t, |cur| cur.min(t)));

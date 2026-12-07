@@ -348,7 +348,6 @@ fn guided_climb_wall_hop_shaft_14m_climbs_real_navmesh_shaft_and_mantles_top() {
         pits: &[],
         reach,
         allow_flight_los: false,
-        sheer_climb_max_dy: 22.0,
     })
     .expect("IndoorNavMesh must plan corridor up +14 m WallHopShaft");
     assert!(path.reached_goal, "corridor must reach +14 m shaft top");
@@ -488,7 +487,6 @@ fn guided_climb_penalizes_link_after_two_misses_and_reroutes_onto_real_navmesh_s
         pits: &[],
         reach,
         allow_flight_los: false,
-        sheer_climb_max_dy: 22.0,
     })
     .expect("initial corridor must plan");
     assert!(initial_path.reached_goal);
@@ -598,7 +596,6 @@ fn guided_climb_penalizes_link_after_two_misses_and_reroutes_onto_real_navmesh_s
         pits: &[],
         reach,
         allow_flight_los: false,
-        sheer_climb_max_dy: 22.0,
     })
     .expect("rerouted corridor via stairs must succeed");
     assert!(rerouted.reached_goal);

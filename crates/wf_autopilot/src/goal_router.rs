@@ -13,7 +13,7 @@ use std::time::Instant;
 
 use serde::{Deserialize, Serialize};
 use wf_spatial::d3;
-use wf_spatial::local_3d::{plan_local_3d_with_reachability, Local3DConfig, Local3DPath};
+use wf_spatial::local_3d::Local3DPath;
 use wf_spatial::navmesh::{
     build_dynamic_cost_boxes, build_segment_metadata, funnel_portal_corridor,
     plan_indoor_navmesh_with_dynamics, price_parkour_link, CorridorEdgeKind, CorridorSegment,
@@ -455,20 +455,6 @@ impl GoalRouter {
             Some(wp) => (wp, true),
             None => (inp.mission_goal, false),
         };
-        if let Some(geom) = inp.geom {
-            if let Some(p) = plan_local_3d_with_reachability(
-                geom,
-                inp.pos,
-                fallback_target,
-                inp.dynamics,
-                &combined_pits,
-                &Local3DConfig::default(),
-                inp.reach,
-            ) {
-                return (p, fallback_target, using_hud_fallback, using_hud_fallback);
-            }
-        }
-
         (
             direct_fallback_path(inp.pos, fallback_target),
             fallback_target,
