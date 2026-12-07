@@ -2687,7 +2687,9 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
                     }
                 }
                 ArrivalTargetKind::Console => interact_radius_m.min(1.25),
-                ArrivalTargetKind::ExtractionPad => interact_radius_m.max(2.2),
+                // Walk right into the center of the glowing Void Extraction pad (<= 0.60 m)
+                // instead of halting 2.1 m outside the trigger zone!
+                ArrivalTargetKind::ExtractionPad => 0.60,
             };
 
             // Raw phase-matched HUD Waypoint branch tie-breaker (NO `PortalPassthrough`!).

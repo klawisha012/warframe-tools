@@ -1,16 +1,16 @@
 # Graph Report - warframe-tools  (2026-12-07)
 
 ## Corpus Check
-- 190 files · ~400,541 words
+- 190 files · ~400,680 words
 - Verdict: corpus is large enough that graph structure adds value.
 
 ## Summary
-- 4434 nodes · 12200 edges · 168 communities (158 shown, 10 thin omitted)
+- 4434 nodes · 12200 edges · 168 communities (159 shown, 9 thin omitted)
 - Extraction: 96% EXTRACTED · 4% INFERRED · 0% AMBIGUOUS · INFERRED: 494 edges (avg confidence: 0.85)
 - Token cost: 0 input · 0 output
 
 ## Graph Freshness
-- Built from commit: `a079d196`
+- Built from commit: `9f9c361e`
 - Run `git rev-parse HEAD` and compare to check if the graph is stale.
 - Run `graphify update .` after code changes (no API cost).
 
@@ -26,7 +26,7 @@
 - Geometry
 - reader.rs
 - geometry_audit.rs
-- KeySequencer
+- .step
 - HudWaypointStabilizer
 - wf_mem/src/hud_waypoint.rs
 - layout_infer.py
@@ -193,16 +193,16 @@
   apps/warframe-tas/src/tas/engine.rs → crates/wf_autopilot/src/state.rs
 - `start_arbiter_thread()` --calls--> `angular_error_to_dir()`  [INFERRED]
   apps/warframe-tas/src/tas/engine.rs → crates/wf_autopilot/src/tas_arbiter.rs
-- `start_arbiter_thread()` --calls--> `compute_ground_wasd()`  [INFERRED]
-  apps/warframe-tas/src/tas/engine.rs → crates/wf_autopilot/src/tas_arbiter.rs
 - `sample_camera_kinematics_has_zero_spike_after_reset()` --calls--> `matrix_from_yaw_pitch()`  [INFERRED]
   apps/warframe-tas/src/tas/engine.rs → crates/wf_autopilot/src/tas_arbiter.rs
+- `extract_grineer_across_1080p_1440p_16x9_and_3440x1440_21x9()` --calls--> `solve_grineer_step()`  [INFERRED]
+  apps/warframe-tas/src/ui_vision.rs → crates/wf_autopilot/src/minigames.rs
 
 ## Import Cycles
 - 2-file cycle: `crates/wf_autopilot/src/lib.rs -> crates/wf_autopilot/src/movement_core.rs -> crates/wf_autopilot/src/lib.rs`
 - 2-file cycle: `crates/wf_spatial/src/navmesh/corridor.rs -> crates/wf_spatial/src/navmesh/mod.rs -> crates/wf_spatial/src/navmesh/corridor.rs`
 
-## Communities (168 total, 10 thin omitted)
+## Communities (168 total, 9 thin omitted)
 
 ### Community 0 - "level_render.rs"
 Cohesion: 0.09
@@ -248,6 +248,10 @@ Nodes (73): Name, all_types(), AvatarTracker, blocks_movement(), build_frame(), 
 Cohesion: 0.15
 Nodes (36): audit_detects_wall_clip_clear_route_dynamic_obstacle_and_hotspot_context(), audit_replay_dir(), audit_replay_geometry(), audit_skips_jump_segments_and_checks_walking_seg_zero(), audit_skips_popup_barrier_but_flags_tall_pillar(), box_tris(), ClearanceAcc, ClearanceCounts (+28 more)
 
+### Community 11 - ".step"
+Cohesion: 0.21
+Nodes (7): ability_scan(), action_ground_dir_xz(), impulse_direction(), KeySequencer, nonzero_dir(), Option, Vec
+
 ### Community 12 - "HudWaypointStabilizer"
 Cohesion: 0.18
 Nodes (11): back_flip_requires_ten_ticks_while_forward_jump_confirms_in_three(), HudWaypointConfig, HudWaypointStabilizer, is_reversed(), portal_passthrough_caches_projection_across_approach(), portal_passthrough_does_not_project_across_vertical_floors(), PortalPassthrough, Default (+3 more)
@@ -282,7 +286,7 @@ Nodes (17): CorridorRebuildEvent, direct_fallback_path(), GoalRouteInput, GoalRo
 
 ### Community 20 - "engine.rs"
 Cohesion: 0.04
-Nodes (78): adr0021_wiring_unifies_close_block_threshold_and_forwards_rebuild_reason(), build_nav_v2_replay_records(), build_replay_records(), build_scene_dump(), capture_chase_with_suppress_side_combat_still_targets_capture_npc(), collect_combat_candidates(), collect_dynamic_targets(), current_or_last_replay_id() (+70 more)
+Nodes (79): adr0021_wiring_unifies_close_block_threshold_and_forwards_rebuild_reason(), build_nav_v2_replay_records(), build_replay_records(), build_scene_dump(), capture_chase_with_suppress_side_combat_still_targets_capture_npc(), collect_combat_candidates(), collect_dynamic_targets(), current_or_last_replay_id() (+71 more)
 
 ### Community 21 - "OverlaySnapshot"
 Cohesion: 0.21
@@ -649,8 +653,8 @@ Cohesion: 0.15
 Nodes (18): dynamic_edge_penalty(), active_void_sling_locks_vertical_aim_against_next_tick_jitter(), air_field_builds_under_1ms_in_typical_room(), air_field_upper_window_beats_floor_stairs(), box_tris(), door_leaves_and_pillars_respect_dynamic_edge_penalties(), flight3d_navigates_3d_room_collision_free(), floor_quad() (+10 more)
 
 ### Community 129 - "tas_arbiter.rs"
-Cohesion: 0.11
-Nodes (25): ability_scan(), action_ground_dir_xz(), allow_operator_defaults_false_and_toggles(), angular_error_to_dir(), ArbiterTickInput, base_tick(), calm_move_dir(), CameraBasis (+17 more)
+Cohesion: 0.12
+Nodes (19): allow_operator_defaults_false_and_toggles(), angular_error_to_dir(), ArbiterTickInput, base_tick(), calm_move_dir(), CameraBasis, disallow_operator_blocks_scan_5_in_apply_transition_gate(), disallow_operator_blocks_scan_5_on_combat_need_warframe_weapons() (+11 more)
 
 ### Community 130 - "AbilityHotkey"
 Cohesion: 0.14
@@ -799,7 +803,7 @@ Nodes (3): build_l_corridor_geometry(), generate_for_medium_uses_los_lookahead_a
 ## Knowledge Gaps
 - **236 isolated node(s):** `MouseIn`, `KeyIn`, `WinRect`, `BitmapInfoHeader`, `LauncherInput` (+231 more)
   These have ≤1 connection - possible missing edges or undocumented components.
-- **10 thin communities (<3 nodes) omitted from report** — run `graphify query` to explore isolated nodes.
+- **9 thin communities (<3 nodes) omitted from report** — run `graphify query` to explore isolated nodes.
 
 ## Suggested Questions
 _Questions this graph is uniquely positioned to answer:_

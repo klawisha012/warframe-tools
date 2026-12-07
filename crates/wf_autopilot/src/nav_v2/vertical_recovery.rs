@@ -940,11 +940,12 @@ fn step_guided_climb(
         let mut pitch = resolve_climb_pitch(spec, reach);
         if spec.dy > 2.5 && front_wall_blocks_climb(st.pos, to_end_xz, spec.dy, ctx.input.geom) {
             // Solid balcony face below the landing pad: scale steep floor with `spec.dy` so
-            // 3-4.5 m ledges clear cleanly without rocketing +14 m onto isolated upper galleries.
+            // 3-4.5 m ledges clear cleanly without rocketing +13 m, while >= 4.5 m solid walls
+            // rise steeply clear of the face before crossing horizontally over the lip.
             if spec.dy <= 4.5 {
-                pitch = pitch.max(0.85).min(1.05);
+                pitch = pitch.max(0.75).min(1.05);
             } else {
-                pitch = pitch.max(1.22).min(1.42);
+                pitch = pitch.max(1.25).min(1.42);
             }
         }
         return SkillDirective {

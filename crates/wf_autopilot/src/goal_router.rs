@@ -195,34 +195,59 @@ impl GoalRouter {
     ) -> GoalRouteUpdate<'_> {
         let nav_has_tile = inp.navmesh.is_some_and(|n| n.has_tile_at(inp.pos));
         let nav_has_goal_tile = inp.navmesh.is_some_and(|n| n.has_tile_at(inp.mission_goal));
-        let event = self.decide_rebuild(inp, nav_has_tile, nav_has_goal_tile);
+        let mut event = self.decide_rebuild(inp, nav_has_tile, nav_has_goal_tile);
 
         if let Some(ev) = event {
             let (path, target, using_hud_fallback, biased_by_hud) =
                 self.build_corridor(inp, nav_has_tile);
-            self.active_path = Some(path);
-            self.active_target = target;
-            self.cached_mission_goal = inp.mission_goal;
-            self.using_hud_fallback = using_hud_fallback;
-            self.biased_by_hud = biased_by_hud;
-            self.last_had_tile_at_start = nav_has_tile;
-            self.last_had_tile_at_goal = nav_has_goal_tile;
-            self.force_replan = false;
-            self.last_rebuild_s = inp.now_s;
-            self.last_rebuild_pos = Some(inp.pos);
-            self.considered_hazard_ids = inp
-                .hazards
-                .active_hazards(inp.now_s)
-                .into_iter()
-                .map(|h| h.id)
-                .collect();
-            self.active_seg_idx = 0;
-            self.last_event = Some(ev);
-            match ev {
-                CorridorRebuildEvent::Initial => self.counts.initial += 1,
-                CorridorRebuildEvent::GoalChanged => self.counts.goal_changed += 1,
-                CorridorRebuildEvent::HazardIntersected => self.counts.hazard_intersected += 1,
-                CorridorRebuildEvent::OffCorridor => self.counts.off_corridor += 1,
+            // Never replace an already-valid full-mission corridor with a degraded partial/HUD
+            // dead-end (e.g. after overshooting onto an isolated decorative ceiling balcony).
+            let reject_degraded_off_corridor = ev == CorridorRebuildEvent::OffCorridor
+                && !self.force_replan
+                && (!path.reached_goal || path.partial || using_hud_fallback)
+                && self.active_path.as_ref().is_some_and(|prev| {
+                    prev.reached_goal
+                        && !prev.partial
+                        && !self.using_hud_fallback
+                        && d3(self.cached_mission_goal, inp.mission_goal) <= GOAL_CHANGED_DIST_M
+                        && project_polyline(inp.pos, &prev.pts).2 <= 18.0
+                });
+            if reject_degraded_off_corridor {
+                self.last_had_tile_at_start = nav_has_tile;
+                self.last_had_tile_at_goal = nav_has_goal_tile;
+                self.force_replan = false;
+                self.last_rebuild_s = inp.now_s;
+                self.last_rebuild_pos = Some(inp.pos);
+                if let Some(p) = &self.active_path {
+                    let (seg, _, _, _) = project_polyline(inp.pos, &p.pts);
+                    self.active_seg_idx = seg;
+                }
+                event = None;
+            } else {
+                self.active_path = Some(path);
+                self.active_target = target;
+                self.cached_mission_goal = inp.mission_goal;
+                self.using_hud_fallback = using_hud_fallback;
+                self.biased_by_hud = biased_by_hud;
+                self.last_had_tile_at_start = nav_has_tile;
+                self.last_had_tile_at_goal = nav_has_goal_tile;
+                self.force_replan = false;
+                self.last_rebuild_s = inp.now_s;
+                self.last_rebuild_pos = Some(inp.pos);
+                self.considered_hazard_ids = inp
+                    .hazards
+                    .active_hazards(inp.now_s)
+                    .into_iter()
+                    .map(|h| h.id)
+                    .collect();
+                self.active_seg_idx = 0;
+                self.last_event = Some(ev);
+                match ev {
+                    CorridorRebuildEvent::Initial => self.counts.initial += 1,
+                    CorridorRebuildEvent::GoalChanged => self.counts.goal_changed += 1,
+                    CorridorRebuildEvent::HazardIntersected => self.counts.hazard_intersected += 1,
+                    CorridorRebuildEvent::OffCorridor => self.counts.off_corridor += 1,
+                }
             }
         } else {
             self.last_had_tile_at_start = nav_has_tile;
