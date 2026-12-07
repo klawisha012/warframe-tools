@@ -1080,3 +1080,631 @@ fn air_chain_brakes_high_speed_wall_slam_even_with_air_jump_remaining() {
         dir
     );
 }
+
+#[test]
+fn ahead_window_compute_with_hint_prevents_multifloor_loop_jump_and_falls_back_off_corridor() {
+    // Stacked two-floor loop:
+    // - Floor 0 (y = 0.0): segs 0..=1 along +Z (z: 0 -> 12 -> 24)
+    // - Ramp/switchback segments 2..=8 climbing to Floor 1 (y = 3.5)
+    // - Floor 1 (y = 3.5): seg 9 directly above Floor 0 along -Z (z: 24 -> 0), then seg 10 to x = 25.
+    let pts = vec![
+        [0.0, 0.0, 0.0],   // 0
+        [0.0, 0.0, 12.0],  // 1
+        [0.0, 0.0, 24.0],  // 2
+        [6.0, 0.5, 24.0],  // 3
+        [12.0, 1.0, 24.0], // 4
+        [12.0, 1.5, 30.0], // 5
+        [12.0, 2.0, 36.0], // 6
+        [6.0, 2.5, 36.0],  // 7
+        [0.0, 3.0, 36.0],  // 8
+        [0.0, 3.5, 24.0],  // 9
+        [0.0, 3.5, 0.0],   // 10 (seg 9 runs directly above seg 0/1)
+        [25.0, 3.5, 0.0],  // 11 (seg 10)
+    ];
+    let segments = vec![seg_walk(4.0, 4.0, 0.0); pts.len() - 1];
+    let path = make_path(pts, segments);
+
+    // Airborne on Floor 0 at y = 2.0 (closer in 3D to Floor 1 at y=3.5 [dist 1.5 m]
+    // than to Floor 0 at y=0.0 [dist 2.0 m]).
+    let pos_air_floor0 = [0.0, 2.0, 6.0];
+    let unhinted = AheadWindow::compute(pos_air_floor0, &path, None, 4.0, None, &[]);
+    assert_eq!(
+        unhinted.active_seg_idx, 9,
+        "sanity: unhinted full scan jumps to closer upper-floor segment 9"
+    );
+
+    let hinted = AheadWindow::compute_with_hint(pos_air_floor0, &path, 0, None, 4.0, None, &[]);
+    assert_eq!(
+        hinted.active_seg_idx, 0,
+        "compute_with_hint must stay locked on Floor 0 seg 0 instead of jumping to Floor 1"
+    );
+    assert!(
+        hinted.chord_dir_xz[1] > 0.99,
+        "Floor 0 chord must still point +Z, got {:?}",
+        hinted.chord_dir_xz
+    );
+
+    // Truly off-corridor relative to hint_seg_idx = 0 (player teleported/moved to x = 20 on Floor 1):
+    // must fall back to full scan and project onto seg 10.
+    let pos_far_floor1 = [20.0, 3.5, 0.0];
+    let recovered = AheadWindow::compute_with_hint(pos_far_floor1, &path, 0, None, 4.0, None, &[]);
+    assert_eq!(
+        recovered.active_seg_idx, 10,
+        "off-corridor hint must fall back to full scan and recover seg 10"
+    );
+    assert!(
+        recovered.chord_dir_xz[0] > 0.99,
+        "recovered Floor 1 seg 10 chord must point +X, got {:?}",
+        recovered.chord_dir_xz
+    );
+}
+
+#[test]
+fn calibrated_36_ms_model_scales_bj_air_roll_and_early_aim_glide_braking() {
+    use wf_spatial::physics::PhysicsModel;
+
+    let fast_model = PhysicsModel {
+        bj_vh: 36.0,
+        air_roll_boost: 8.0,
+        ..PhysicsModel::default()
+    };
+
+    // 1) 9 m straightaway before a far wall at z = 9.5 m:
+    //    - 21 m/s default (and PhysicsModel::default()) launches BulletJump (>= 7.5 m)
+    //    - 36 m/s calibrated model suppresses BulletJump (requires ~12.9 m) -> GroundRoll.
+    let mut b9 = LandscapeGeometryBuilder::new();
+    b9.add_static_box([-3.0, -0.5, -2.0], [3.0, 0.0, 12.0]);
+    b9.add_static_box([-3.0, 0.0, 9.5], [3.0, 4.5, 10.5]);
+    let geom9 = b9.build();
+    let path9 = make_path(
+        vec![[0.0, 0.0, 0.0], [0.0, 0.0, 9.0], [10.0, 0.0, 9.0]],
+        vec![seg_walk(4.0, 4.5, FRAC_PI_2), seg_walk(4.0, 4.5, 0.0)],
+    );
+    let st_ground = AgentState::new_grounded([0.0, 0.0, 0.0]);
+
+    let mut exec_base = TacticalSkillExecutor::new();
+    let d_base = exec_base.tick(&SkillTickInput {
+        state: &st_ground,
+        path: &path9,
+        geom: Some(&geom9),
+        dynamics: &[],
+        profile: MovementProfile::UniversalParkour,
+        stop_goal: None,
+        dt_s: 1.0 / 60.0,
+        ahead: None,
+    });
+    assert_eq!(d_base.state, SkillState::ParkourLaunch);
+    assert!(matches!(d_base.action, TasAction::BulletJump { .. }));
+
+    exec_base.set_calibrated_model(PhysicsModel::default());
+    let d_default_model = exec_base.tick(&SkillTickInput {
+        state: &st_ground,
+        path: &path9,
+        geom: Some(&geom9),
+        dynamics: &[],
+        profile: MovementProfile::UniversalParkour,
+        stop_goal: None,
+        dt_s: 1.0 / 60.0,
+        ahead: None,
+    });
+    assert_eq!(
+        d_default_model.state,
+        SkillState::ParkourLaunch,
+        "PhysicsModel::default() must preserve baseline BJ threshold"
+    );
+
+    let mut exec_fast = TacticalSkillExecutor::new();
+    exec_fast.set_calibrated_model(fast_model);
+    let d_fast = exec_fast.tick(&SkillTickInput {
+        state: &st_ground,
+        path: &path9,
+        geom: Some(&geom9),
+        dynamics: &[],
+        profile: MovementProfile::UniversalParkour,
+        stop_goal: None,
+        dt_s: 1.0 / 60.0,
+        ahead: None,
+    });
+    assert_ne!(
+        d_fast.state,
+        SkillState::ParkourLaunch,
+        "36 m/s calibrated model must suppress BulletJump on a 9 m straightaway, got {:?}",
+        d_fast
+    );
+    assert!(matches!(d_fast.action, TasAction::GroundRoll { .. }));
+
+    // 2) StopGoal 20 m ahead on a 30 m corridor:
+    //    - 21 m/s launches BJ (20 >= 14.5)
+    //    - 36 m/s suppresses BJ (guard scales to ~24.9 m).
+    let path30 = make_path(
+        vec![[0.0, 0.0, 0.0], [0.0, 0.0, 30.0]],
+        vec![seg_walk(4.0, 4.5, 0.0)],
+    );
+    let d_stop_base = exec_base.tick(&SkillTickInput {
+        state: &st_ground,
+        path: &path30,
+        geom: None,
+        dynamics: &[],
+        profile: MovementProfile::UniversalParkour,
+        stop_goal: Some([0.0, 0.0, 20.0]),
+        dt_s: 1.0 / 60.0,
+        ahead: None,
+    });
+    assert_eq!(d_stop_base.state, SkillState::ParkourLaunch);
+
+    let d_stop_fast = exec_fast.tick(&SkillTickInput {
+        state: &st_ground,
+        path: &path30,
+        geom: None,
+        dynamics: &[],
+        profile: MovementProfile::UniversalParkour,
+        stop_goal: Some([0.0, 0.0, 20.0]),
+        dt_s: 1.0 / 60.0,
+        ahead: None,
+    });
+    assert_ne!(
+        d_stop_fast.state,
+        SkillState::ParkourLaunch,
+        "36 m/s model must suppress BJ with StopGoal 20 m ahead, got {:?}",
+        d_stop_fast
+    );
+
+    // 3) Airborne AirRoll on an 11 m straightaway at t_air >= 0.21 s:
+    //    - 21 m/s fires AirRoll (11 >= 8.5)
+    //    - 36 m/s suppresses AirRoll (scaled threshold > 13 m).
+    let path11 = make_path(
+        vec![[0.0, 0.0, 0.0], [0.0, 0.0, 11.0], [12.0, 0.0, 11.0]],
+        vec![seg_walk(4.0, 4.5, FRAC_PI_2), seg_walk(4.0, 4.5, 0.0)],
+    );
+    let mut st_air_roll = AgentState::new_grounded([0.0, 1.2, 0.0]);
+    st_air_roll.grounded = false;
+    st_air_roll.vel = [0.0, 0.2, 22.0];
+    st_air_roll.air_roll_ok = true;
+    st_air_roll.air_jumps = 1;
+
+    let mut exec_roll_base = TacticalSkillExecutor::new();
+    let mut exec_roll_fast = TacticalSkillExecutor::new();
+    exec_roll_fast.set_calibrated_model(fast_model);
+    let mut d_roll_base = None;
+    let mut d_roll_fast = None;
+    for _ in 0..15 {
+        d_roll_base = Some(exec_roll_base.tick(&SkillTickInput {
+            state: &st_air_roll,
+            path: &path11,
+            geom: None,
+            dynamics: &[],
+            profile: MovementProfile::UniversalParkour,
+            stop_goal: None,
+            dt_s: 1.0 / 60.0,
+            ahead: None,
+        }));
+        d_roll_fast = Some(exec_roll_fast.tick(&SkillTickInput {
+            state: &st_air_roll,
+            path: &path11,
+            geom: None,
+            dynamics: &[],
+            profile: MovementProfile::UniversalParkour,
+            stop_goal: None,
+            dt_s: 1.0 / 60.0,
+            ahead: None,
+        }));
+    }
+    assert!(
+        matches!(d_roll_base.unwrap().action, TasAction::AirRoll { .. }),
+        "21 m/s model should chain AirRoll on 11 m straightaway"
+    );
+    assert!(
+        !matches!(d_roll_fast.unwrap().action, TasAction::AirRoll { .. }),
+        "36 m/s model must suppress AirRoll on 11 m straightaway"
+    );
+
+    // 4) Earlier AimGlide braking against a wall 8.5 m ahead at 26 m/s:
+    //    - 21 m/s model (max probe 8.0 m, horizon 0.30 s) does NOT brake yet at 8.5 m
+    //    - 36 m/s model engages AimGlide braking immediately!
+    let mut b_wall = LandscapeGeometryBuilder::new();
+    b_wall.add_static_box([-3.0, -0.5, -2.0], [3.0, 0.0, 12.0]);
+    b_wall.add_static_box([-3.0, 0.0, 8.5], [3.0, 4.5, 9.5]);
+    let geom_wall = b_wall.build();
+    let path_wall = make_path(
+        vec![[0.0, 0.0, 0.0], [0.0, 0.0, 8.2], [12.0, 0.0, 8.2]],
+        vec![seg_walk(4.0, 4.5, FRAC_PI_2), seg_walk(4.0, 4.5, 0.0)],
+    );
+    let mut st_brake = AgentState::new_grounded([0.0, 1.4, 0.0]);
+    st_brake.grounded = false;
+    st_brake.vel = [0.0, 0.0, 26.0];
+    st_brake.air_jumps = 0;
+    st_brake.air_roll_ok = false;
+
+    let mut exec_brk_base = TacticalSkillExecutor::new();
+    let d_brk_base = exec_brk_base.tick(&SkillTickInput {
+        state: &st_brake,
+        path: &path_wall,
+        geom: Some(&geom_wall),
+        dynamics: &[],
+        profile: MovementProfile::UniversalParkour,
+        stop_goal: None,
+        dt_s: 1.0 / 60.0,
+        ahead: None,
+    });
+    assert!(
+        !matches!(d_brk_base.action, TasAction::AimGlide { .. }),
+        "21 m/s model should not brake yet 8.5 m from wall, got {:?}",
+        d_brk_base
+    );
+
+    let mut exec_brk_fast = TacticalSkillExecutor::new();
+    exec_brk_fast.set_calibrated_model(fast_model);
+    let d_brk_fast = exec_brk_fast.tick(&SkillTickInput {
+        state: &st_brake,
+        path: &path_wall,
+        geom: Some(&geom_wall),
+        dynamics: &[],
+        profile: MovementProfile::UniversalParkour,
+        stop_goal: None,
+        dt_s: 1.0 / 60.0,
+        ahead: None,
+    });
+    assert_eq!(d_brk_fast.state, SkillState::AirChain);
+    assert!(
+        matches!(d_brk_fast.action, TasAction::AimGlide { dir: d } if d[1] < -0.7),
+        "36 m/s model must engage AimGlide braking earlier at 8.5 m from wall, got {:?}",
+        d_brk_fast
+    );
+}
+
+#[test]
+fn parkour_suppressed_blocks_bullet_jump_and_curb_hop_traversing_via_grounded_skills() {
+    let long_path = make_path(
+        vec![[0.0, 0.0, 0.0], [0.0, 0.0, 20.0]],
+        vec![seg_walk(4.0, 4.5, 0.0)],
+    );
+    let st = AgentState::new_grounded([0.0, 0.0, 0.0]);
+    let mut exec = TacticalSkillExecutor::new();
+    exec.set_parkour_suppressed(true);
+
+    // Even with a BulletJump DP hint, parkour_suppressed must never emit BulletJump.
+    exec.set_dp_hint_action(Some((
+        TasAction::BulletJump {
+            yaw: 0.0,
+            pitch: 0.05,
+        },
+        "dp_bj_blocked",
+    )));
+    let d_long = exec.tick(&SkillTickInput {
+        state: &st,
+        path: &long_path,
+        geom: None,
+        dynamics: &[],
+        profile: MovementProfile::UniversalParkour,
+        stop_goal: None,
+        dt_s: 1.0 / 60.0,
+        ahead: None,
+    });
+    assert_eq!(d_long.state, SkillState::CornerSlideRoll);
+    assert!(
+        matches!(
+            d_long.action,
+            TasAction::GroundRoll { .. } | TasAction::Slide { .. } | TasAction::Sprint { .. }
+        ),
+        "parkour_suppressed must traverse via GroundRoll/Slide/Sprint, got {:?}",
+        d_long
+    );
+
+    // Against a +1.0 m curb step, parkour_suppressed must also suppress curb_step_auto_hop.
+    let mut b_step = LandscapeGeometryBuilder::new();
+    b_step.add_static_box([-3.0, -0.5, -2.0], [3.0, 0.0, 6.0]);
+    b_step.add_static_box([-3.0, 0.0, 0.7], [3.0, 1.0, 6.0]);
+    let geom_step = b_step.build();
+    let step_path = make_path(
+        vec![[0.0, 0.0, 0.0], [0.0, 1.0, 4.0]],
+        vec![seg_walk(4.0, 4.0, 0.0)],
+    );
+    let mut st_slow = AgentState::new_grounded([0.0, 0.0, 0.0]);
+    st_slow.vel = [0.0, 0.0, 0.4];
+    exec.set_dp_hint_action(None);
+    for _ in 0..30 {
+        let d = exec.tick(&SkillTickInput {
+            state: &st_slow,
+            path: &step_path,
+            geom: Some(&geom_step),
+            dynamics: &[],
+            profile: MovementProfile::UniversalParkour,
+            stop_goal: None,
+            dt_s: 1.0 / 60.0,
+            ahead: None,
+        });
+        assert_ne!(
+            d.reason, "curb_step_auto_hop",
+            "parkour_suppressed must suppress curb_step_auto_hop"
+        );
+        assert!(
+            !matches!(d.action, TasAction::BulletJump { .. }),
+            "parkour_suppressed must never emit BulletJump"
+        );
+    }
+
+    // Re-enabling parkour restores BulletJump on the clear 20 m corridor.
+    exec.set_parkour_suppressed(false);
+    let d_resumed = exec.tick(&SkillTickInput {
+        state: &st,
+        path: &long_path,
+        geom: None,
+        dynamics: &[],
+        profile: MovementProfile::UniversalParkour,
+        stop_goal: None,
+        dt_s: 1.0 / 60.0,
+        ahead: None,
+    });
+    assert_eq!(d_resumed.state, SkillState::ParkourLaunch);
+    assert!(matches!(d_resumed.action, TasAction::BulletJump { .. }));
+}
+
+#[test]
+fn dp_hint_action_honors_safe_ground_and_air_hints_while_preserving_safety_overrides() {
+    let long_path = make_path(
+        vec![[0.0, 0.0, 0.0], [0.0, 0.0, 22.0]],
+        vec![seg_walk(4.0, 4.5, 0.0)],
+    );
+    let st_ground = AgentState::new_grounded([0.0, 0.0, 0.0]);
+    let mut exec = TacticalSkillExecutor::new();
+
+    // 1) Grounded DP GroundRoll hint overrides heuristic BulletJump on a 22 m straightaway.
+    exec.set_dp_hint_action(Some((
+        TasAction::GroundRoll { dir: [0.0, 1.0] },
+        "dp_ground_roll",
+    )));
+    let d_gr = exec.tick(&SkillTickInput {
+        state: &st_ground,
+        path: &long_path,
+        geom: None,
+        dynamics: &[],
+        profile: MovementProfile::UniversalParkour,
+        stop_goal: None,
+        dt_s: 1.0 / 60.0,
+        ahead: None,
+    });
+    assert_eq!(d_gr.state, SkillState::CornerSlideRoll);
+    assert_eq!(d_gr.reason, "dp_ground_roll");
+    assert!(matches!(d_gr.action, TasAction::GroundRoll { .. }));
+
+    // 2) Grounded DP BulletJump hint with custom solved pitch is honored when safe.
+    exec.set_dp_hint_action(Some((
+        TasAction::BulletJump {
+            yaw: 0.0,
+            pitch: 0.14,
+        },
+        "dp_ballistic_bj",
+    )));
+    let d_bj = exec.tick(&SkillTickInput {
+        state: &st_ground,
+        path: &long_path,
+        geom: None,
+        dynamics: &[],
+        profile: MovementProfile::UniversalParkour,
+        stop_goal: None,
+        dt_s: 1.0 / 60.0,
+        ahead: None,
+    });
+    assert_eq!(d_bj.state, SkillState::ParkourLaunch);
+    assert_eq!(d_bj.reason, "dp_ballistic_bj");
+    assert!(matches!(
+        d_bj.action,
+        TasAction::BulletJump { pitch, .. } if (pitch - 0.14).abs() < 1e-4
+    ));
+
+    // 3) Unsafe DP BulletJump hint inside a low vent (ceil = 1.4 m) is overridden by Slide.
+    let vent_path = make_path(
+        vec![[0.0, 0.0, 0.0], [0.0, 0.0, 12.0]],
+        vec![CorridorSegment {
+            portal_width_m: 2.0,
+            ceiling_h_m: 1.4,
+            turn_angle_rad: 0.0,
+            edge_kind: CorridorEdgeKind::LowVent,
+            link_user_id: None,
+        }],
+    );
+    let d_vent = exec.tick(&SkillTickInput {
+        state: &st_ground,
+        path: &vent_path,
+        geom: None,
+        dynamics: &[],
+        profile: MovementProfile::UniversalParkour,
+        stop_goal: None,
+        dt_s: 1.0 / 60.0,
+        ahead: None,
+    });
+    assert_eq!(d_vent.state, SkillState::CornerSlideRoll);
+    assert!(
+        matches!(d_vent.action, TasAction::Slide { .. }),
+        "low vent must override unsafe DP BulletJump hint with Slide, got {:?}",
+        d_vent
+    );
+
+    // 4) Airborne safe DP DoubleJump hint is honored during AirChain.
+    let mut exec_air = TacticalSkillExecutor::new();
+    let mut st_air = AgentState::new_grounded([0.0, 2.5, 4.0]);
+    st_air.grounded = false;
+    st_air.vel = [0.0, 0.5, 18.0];
+    st_air.air_jumps = 1;
+    st_air.air_roll_ok = true;
+    exec_air.set_dp_hint_action(Some((
+        TasAction::DoubleJump { dir: [0.0, 1.0] },
+        "dp_air_dj",
+    )));
+    let d_air = exec_air.tick(&SkillTickInput {
+        state: &st_air,
+        path: &long_path,
+        geom: None,
+        dynamics: &[],
+        profile: MovementProfile::UniversalParkour,
+        stop_goal: None,
+        dt_s: 1.0 / 60.0,
+        ahead: None,
+    });
+    assert_eq!(d_air.state, SkillState::AirChain);
+    assert_eq!(d_air.reason, "dp_air_dj");
+    assert!(matches!(d_air.action, TasAction::DoubleJump { .. }));
+
+    // 5) Fast descent near floor: LandingCancel safety override beats an air Sprint DP hint.
+    let mut st_fall = st_air;
+    st_fall.pos = [0.0, 1.0, 8.0];
+    st_fall.vel = [0.0, -9.0, 18.0];
+    exec_air.set_dp_hint_action(Some((
+        TasAction::Sprint { dir: [0.0, 1.0] },
+        "dp_air_cruise",
+    )));
+    let d_land = exec_air.tick(&SkillTickInput {
+        state: &st_fall,
+        path: &long_path,
+        geom: None,
+        dynamics: &[],
+        profile: MovementProfile::UniversalParkour,
+        stop_goal: None,
+        dt_s: 1.0 / 60.0,
+        ahead: None,
+    });
+    assert_eq!(d_land.state, SkillState::AirChain);
+    assert!(
+        matches!(d_land.action, TasAction::LandingCancel { .. }),
+        "fast descent near floor must override DP hint with LandingCancel, got {:?}",
+        d_land
+    );
+}
+
+#[test]
+fn curb_step_auto_hop_rejects_unwalkable_balustrades_and_limits_to_one_hop_per_cell_until_progress() {
+    let dt = 1.0 / 60.0;
+    let path = make_path(
+        vec![[0.0, 0.0, 0.0], [0.0, 0.0, 6.0]],
+        vec![seg_walk(4.0, 4.0, 0.0)],
+    );
+    let mut st = AgentState::new_grounded([0.0, 0.0, 0.0]);
+    st.vel = [0.0, 0.0, 0.3];
+
+    // 1) Low railing/balustrade at z = 0.7..1.0 (height 1.0 m, chest ray clear at 1.35 m)
+    //    with NO walkable floor behind it (void for z > 1.0): must NEVER hop.
+    let mut b_void = LandscapeGeometryBuilder::new();
+    b_void.add_static_box([-3.0, -0.5, -2.0], [3.0, 0.0, 1.0]);
+    b_void.add_static_box([-3.0, 0.0, 0.7], [3.0, 1.0, 1.0]);
+    let geom_void = b_void.build();
+    let mut exec_void = TacticalSkillExecutor::new();
+    for _ in 0..60 {
+        let d = exec_void.tick(&SkillTickInput {
+            state: &st,
+            path: &path,
+            geom: Some(&geom_void),
+            dynamics: &[],
+            profile: MovementProfile::UniversalParkour,
+            stop_goal: None,
+            dt_s: dt,
+            ahead: None,
+        });
+        assert_ne!(
+            d.reason, "curb_step_auto_hop",
+            "balustrade with void behind it must NOT trigger curb_step_auto_hop"
+        );
+    }
+
+    // 2) Angled steep balustrade (slope ~65 deg, ny ≈ 0.42 < 0.55) with chest clear at 1.35 m:
+    //    downward probes at +1.2..1.5 m hit steep unwalkable face -> must NEVER hop.
+    let mut b_slope = LandscapeGeometryBuilder::new();
+    b_slope.add_static_box([-3.0, -0.5, -2.0], [3.0, 0.0, 0.7]);
+    // Steep front slope (z=0.7, y=0.0) -> (z=1.25, y=1.20) [ny ≈ 0.417]
+    // and steep back drop (z=1.25, y=1.20) -> (z=1.75, y=-0.80) [ny ≈ 0.243].
+    let steep_tris = vec![
+        [[-3.0, 0.0, 0.7], [3.0, 0.0, 0.7], [3.0, 1.2, 1.25]],
+        [[-3.0, 0.0, 0.7], [3.0, 1.2, 1.25], [-3.0, 1.2, 1.25]],
+        [[-3.0, 1.2, 1.25], [3.0, 1.2, 1.25], [3.0, -0.8, 1.75]],
+        [[-3.0, 1.2, 1.25], [3.0, -0.8, 1.75], [-3.0, -0.8, 1.75]],
+    ];
+    b_slope.add_static_mesh(steep_tris);
+    let geom_slope = b_slope.build();
+    let mut exec_slope = TacticalSkillExecutor::new();
+    for _ in 0..60 {
+        let d = exec_slope.tick(&SkillTickInput {
+            state: &st,
+            path: &path,
+            geom: Some(&geom_slope),
+            dynamics: &[],
+            profile: MovementProfile::UniversalParkour,
+            stop_goal: None,
+            dt_s: dt,
+            ahead: None,
+        });
+        assert_ne!(
+            d.reason, "curb_step_auto_hop",
+            "steep angled balustrade (ny < 0.55) must NOT trigger curb_step_auto_hop"
+        );
+    }
+
+    // 3) Real +1.0 m step WITH walkable floor behind it, but agent stays pinned in the same
+    //    1.5 m cell (< 0.6 m horizontal progress, even after an airborne bounce that lands back):
+    //    must fire AT MOST ONCE across 180 ticks (0 bounce loop), then unlock after >= 0.6 m
+    //    grounded horizontal progress.
+    let mut b_stairs = LandscapeGeometryBuilder::new();
+    b_stairs.add_static_box([-3.0, -0.5, -2.0], [3.0, 0.0, 6.0]);
+    b_stairs.add_static_box([-3.0, 0.0, 0.7], [3.0, 1.0, 6.0]);
+    b_stairs.add_static_box([-3.0, 1.0, 1.8], [3.0, 2.0, 6.0]);
+    let geom_stairs = b_stairs.build();
+    let stairs_path = make_path(
+        vec![[0.0, 0.0, 0.0], [0.0, 2.0, 5.0]],
+        vec![seg_walk(4.0, 4.0, 0.0)],
+    );
+
+    let mut exec_pin = TacticalSkillExecutor::new();
+    let mut hop_count = 0usize;
+    for tick in 0..180 {
+        // Simulate a brief failed airborne arc right after the first hop that peaks at z=0.65
+        // and lands back at z=0.20 (< 0.6 m grounded progress).
+        let mut cur = st;
+        if (20..30).contains(&tick) {
+            cur.grounded = false;
+            cur.pos = [0.0, 1.4, 0.65];
+        } else if tick >= 30 {
+            cur.pos = [0.0, 0.0, 0.20];
+        }
+        let d = exec_pin.tick(&SkillTickInput {
+            state: &cur,
+            path: &stairs_path,
+            geom: Some(&geom_stairs),
+            dynamics: &[],
+            profile: MovementProfile::UniversalParkour,
+            stop_goal: None,
+            dt_s: dt,
+            ahead: None,
+        });
+        if d.reason == "curb_step_auto_hop" {
+            hop_count += 1;
+        }
+    }
+    assert_eq!(
+        hop_count, 1,
+        "pinned agent in same 1.5 m cell (< 0.6 m progress) must fire curb_step_auto_hop at most once, got {hop_count}"
+    );
+
+    // Once agent achieves >= 0.6 m grounded horizontal progress onto step 1 (z = 0.80, y = 1.0)
+    // and stalls against step 2 (z = 1.5, y = 2.0), auto-hop unlocks cleanly.
+    let mut st_step1 = AgentState::new_grounded([0.0, 1.0, 0.80]);
+    st_step1.vel = [0.0, 0.0, 0.3];
+    let mut unlocked_hop = false;
+    for _ in 0..40 {
+        let d = exec_pin.tick(&SkillTickInput {
+            state: &st_step1,
+            path: &stairs_path,
+            geom: Some(&geom_stairs),
+            dynamics: &[],
+            profile: MovementProfile::UniversalParkour,
+            stop_goal: None,
+            dt_s: dt,
+            ahead: None,
+        });
+        if d.reason == "curb_step_auto_hop" {
+            unlocked_hop = true;
+            break;
+        }
+    }
+    assert!(
+        unlocked_hop,
+        "curb_step_auto_hop must unlock once agent makes >= 0.6 m grounded horizontal progress"
+    );
+}
