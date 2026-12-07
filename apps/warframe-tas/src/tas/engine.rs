@@ -410,6 +410,7 @@ struct PlannerDirective {
     combat: CombatDirective,
     allow_combat_aim: bool,
     allow_combat_fire: bool,
+    weakpoint_only: bool,
     allow_operator: bool,
     interact_gate: InteractGate,
     interact_scan: Option<u16>,
@@ -976,10 +977,13 @@ fn build_standalone_combat_directive(
     objects: &[Object],
     player: [f32; 3],
     vel: [f32; 3],
+    cam_origin: [f32; 3],
+    cam_matrix: &[f32; 16],
     sight_geom: Option<&wf_mem::geometry::Geometry>,
     coll_geom: Option<&wf_mem::geometry::Geometry>,
     weapon: WeaponState,
 ) -> PlannerDirective {
+    let cam_basis = camera_basis_from_matrix(cam_matrix);
     let candidates: Vec<CombatCandidate> = collect_combat_candidates(
         objects,
         [0.0; 3],
@@ -989,6 +993,22 @@ fn build_standalone_combat_directive(
     )
     .into_iter()
     .filter(|c| !matches!(c.kind, TargetKind::DestructibleGrate))
+    .filter(|c| {
+        let Some(b) = cam_basis else {
+            return true;
+        };
+        let aim = c
+            .weakpoints
+            .iter()
+            .flatten()
+            .next()
+            .map(|w| w.pos)
+            .or(c.head)
+            .unwrap_or([c.pos[0], c.pos[1] + 1.0, c.pos[2]]);
+        let to = [aim[0] - cam_origin[0], aim[1] - cam_origin[1], aim[2] - cam_origin[2]];
+        let (ey, ep) = angular_error_to_dir(&b, to);
+        ey.hypot(ep) <= MAX_COMBAT_FLICK_RAD
+    })
     .collect();
     let combat_eval = TasCombat::new(cfg.loadout);
     let mut evaluated = combat_eval.evaluate(&CombatEvalInput {
@@ -1013,6 +1033,7 @@ fn build_standalone_combat_directive(
         combat: evaluated,
         allow_combat_aim: cfg.auto_aim,
         allow_combat_fire: cfg.autofire,
+        weakpoint_only: cfg.weakpoint_only,
         allow_operator: false,
         ..PlannerDirective::default()
     }
@@ -1314,6 +1335,9 @@ fn start_arbiter_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
                 } else {
                     let basis = camera_basis_from_matrix(&matrix);
                     let eye = [player_pos[0], player_pos[1] + EYE_HEIGHT_M, player_pos[2]];
+                    // Third-person camera sits behind and to the right of the Warframe; aiming from
+                    // the live camera lens (`camera + 0x70`) eliminates shoulder parallax on the crosshair.
+                    let cam_origin = wf_mem::LIVE_CAMERA_POS.read().unwrap().unwrap_or(eye);
                     let mov_impulse_active = dir.directive.is_some_and(|d| {
                         matches!(
                             d.action,
@@ -1329,14 +1353,11 @@ fn start_arbiter_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
                             match dir.combat.action {
                                 CombatAction::Shoot { kind, aim_point, fire_mode, .. } => {
                                     let to_tgt = [
-                                        aim_point[0] - eye[0],
-                                        aim_point[1] - eye[1],
-                                        aim_point[2] - eye[2],
+                                        aim_point[0] - cam_origin[0],
+                                        aim_point[1] - cam_origin[1],
+                                        aim_point[2] - cam_origin[2],
                                     ];
-                                    let dist = (to_tgt[0] * to_tgt[0]
-                                        + to_tgt[1] * to_tgt[1]
-                                        + to_tgt[2] * to_tgt[2])
-                                        .sqrt();
+                                    let dist = d3(eye, aim_point);
                                     let is_priority = matches!(
                                         kind,
                                         TargetKind::CaptureTarget
@@ -1363,14 +1384,11 @@ fn start_arbiter_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
                                 }
                                 CombatAction::Melee { aim_point, .. } => {
                                     let to_tgt = [
-                                        aim_point[0] - eye[0],
-                                        aim_point[1] - eye[1],
-                                        aim_point[2] - eye[2],
+                                        aim_point[0] - cam_origin[0],
+                                        aim_point[1] - cam_origin[1],
+                                        aim_point[2] - cam_origin[2],
                                     ];
-                                    let dist = (to_tgt[0] * to_tgt[0]
-                                        + to_tgt[1] * to_tgt[1]
-                                        + to_tgt[2] * to_tgt[2])
-                                        .sqrt();
+                                    let dist = d3(eye, aim_point);
                                     Some((to_tgt, dist, None, true))
                                 }
                                 CombatAction::None => None,
@@ -1427,7 +1445,9 @@ fn start_arbiter_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
                         }
                         if !out.atomic_release {
                             if let Some((aim_point, fire_mode)) = shoot_spec {
-                                let fire_cone = if dist < 5.5 {
+                                let fire_cone = if dir.weakpoint_only {
+                                    (0.14 / dist.max(1.0)).clamp(0.015, 0.06)
+                                } else if dist < 5.5 {
                                     0.36
                                 } else if dist < 10.0 {
                                     0.24
@@ -2091,11 +2111,16 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
                 op_in_burst = false;
                 since_sling_s = 5.0;
                 let (standalone_dir, standalone_snap) = if standalone_combat {
+                    let live_mat = LIVE.read().unwrap().unwrap_or(snap.matrix);
+                    let eye = [player[0], player[1] + EYE_HEIGHT_M, player[2]];
+                    let cam_origin = wf_mem::LIVE_CAMERA_POS.read().unwrap().unwrap_or(eye);
                     let dir = build_standalone_combat_directive(
                         &cfg,
                         &snap.objects,
                         player,
                         vel,
+                        cam_origin,
+                        &live_mat,
                         sight.as_deref(),
                         coll.as_deref(),
                         map_weapon_state(*LIVE_WEAPON.read().unwrap()),
@@ -2235,6 +2260,7 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
                     combat: CombatDirective::default(),
                     allow_combat_aim: false,
                     allow_combat_fire: false,
+                    weakpoint_only: false,
                     allow_operator: false,
                     interact_gate: InteractGate::None,
                     interact_scan,
@@ -2945,6 +2971,7 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
                 combat: combat_dir,
                 allow_combat_aim: cfg.auto_aim,
                 allow_combat_fire: cfg.autofire,
+                weakpoint_only: cfg.weakpoint_only,
                 allow_operator: cfg.locomotion.allow_operator,
                 interact_gate: effective_interact_gate,
                 interact_scan,
@@ -3512,6 +3539,7 @@ mod tests {
         };
         let objs = vec![
             mk("OrokinVentGrate", [0.0, 1.5, 6.0], &[]),
+            mk("CloserBehindEnemy", [0.0, 0.0, -4.0], &["enemies"]),
             mk("RifleLancerAvatar", [0.0, 0.0, 12.0], &["enemies"]),
         ];
         let mut cfg = TasConfig::default_const();
@@ -3526,14 +3554,28 @@ mod tests {
             clip_size: 30,
             reserve_ammo: 100,
         };
-        let dir = build_standalone_combat_directive(&cfg, &objs, [0.0; 3], [0.0; 3], None, None, weapon);
+        let cam_matrix = wf_autopilot::tas_arbiter::matrix_from_yaw_pitch(0.0, 0.0);
+        let cam_origin = [0.6, 1.75, -2.5];
+        let dir = build_standalone_combat_directive(
+            &cfg,
+            &objs,
+            [0.0; 3],
+            [0.0; 3],
+            cam_origin,
+            &cam_matrix,
+            None,
+            None,
+            weapon,
+        );
         assert!(dir.active);
         assert!(dir.directive.is_none(), "standalone combat must not emit locomotion directive");
         assert!(dir.allow_combat_aim);
         assert!(!dir.allow_combat_fire);
+        assert!(dir.weakpoint_only);
         assert!(matches!(
             dir.combat.action,
             CombatAction::Shoot {
+                target_id: 2,
                 kind: TargetKind::HostileEnemy { .. },
                 ..
             }

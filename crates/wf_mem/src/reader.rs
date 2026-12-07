@@ -1294,6 +1294,7 @@ fn publish(shared: &RwLock<Shared>, result: R<Snapshot>) {
         }
         Err(e) => {
             *crate::LIVE.write().unwrap() = None;
+            *crate::LIVE_CAMERA_POS.write().unwrap() = None;
             *crate::LIVE_PLAYER.write().unwrap() = None;
             crate::hud_waypoint::publish_live_hud_waypoint(None);
             s.snapshot = None;
@@ -1330,10 +1331,12 @@ pub fn start(shared: Arc<RwLock<Shared>>, pid: Option<u32>) {
                     if let Some((camera, avatar, snap_player)) = addrs {
                         // Если быстрое чтение позиции не удалось — берём позицию последнего тика, чтобы не застыть.
                         let player = process.pos(avatar + 0x70).ok().filter(|v| finite(v)).or(Some(snap_player));
+                        let cam_pos = process.pos(camera + 0x70).ok().filter(|v| finite(v));
                         let matrix = process.bytes(camera + 0x4F0, 64).ok()
                             .map(|raw| std::array::from_fn::<f32, 16, _>(|i| f32_at(&raw, i * 4)))
                             .filter(|m| finite(m));
                         if let Some(m) = matrix { *crate::LIVE.write().unwrap() = Some(m); }
+                        if let Some(cp) = cam_pos { *crate::LIVE_CAMERA_POS.write().unwrap() = Some(cp); }
                         if let Some(p) = player {
                             let p = matrix.map_or(p, |m| fill.filter(p, &m, Instant::now()));
                             *crate::LIVE_PLAYER.write().unwrap() = Some(p);

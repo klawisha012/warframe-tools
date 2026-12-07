@@ -121,6 +121,7 @@ pub struct Snapshot {
 }
 
 pub static LIVE: RwLock<Option<[f32; 16]>> = RwLock::new(None);
+pub static LIVE_CAMERA_POS: RwLock<Option<[f32; 3]>> = RwLock::new(None);
 pub static LIVE_PLAYER: RwLock<Option<[f32; 3]>> = RwLock::new(None);
 pub static LIVE_VITALS: RwLock<vitals::PlayerVitals> = RwLock::new(vitals::PlayerVitals {
     hp: None,

@@ -285,7 +285,7 @@ impl PredictiveInputArbiter {
                             inp.matrix_seq,
                             URGENT_CAM_VEL_RAD_S,
                             URGENT_CAM_ACCEL_RAD_S2.min(HARD_CAM_ACCEL_RAD_S2),
-                            0.015,
+                            0.003,
                         );
                     }
                     if inp.combat_fire && camera_err_rad <= 0.14 {
