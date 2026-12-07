@@ -335,4 +335,106 @@ describe("App overlay UI", () => {
     fireEvent.click(toggleBtn);
     expect(toggleBtn.getAttribute("aria-expanded")).toBe("true");
   });
+
+  it("toggles ESP settings in ObjectsTab and saves/loads presets in TuneTab", async () => {
+    const calls: { url: string; method: string; body?: unknown }[] = [];
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const url = String(input);
+      const method = init?.method ?? "GET";
+      const body = init?.body ? JSON.parse(String(init.body)) : undefined;
+      calls.push({ url, method, body });
+
+      if (url.endsWith("/state")) {
+        return new Response(JSON.stringify(makeLiveState()), { status: 200 });
+      }
+      if (url.endsWith("/esp/config") && method === "POST") {
+        return new Response(
+          JSON.stringify({ enabled: true, categories: ["containers"], exact: [], max_dist_m: 250 }),
+          { status: 200 },
+        );
+      }
+      if (url.endsWith("/esp/config")) {
+        return new Response(
+          JSON.stringify({ enabled: false, categories: [], exact: [], max_dist_m: 250 }),
+          { status: 200 },
+        );
+      }
+      if (url.endsWith("/presets/save")) {
+        return new Response(JSON.stringify({ active: "Duviri", presets: ["Duviri"] }), {
+          status: 200,
+        });
+      }
+      if (url.endsWith("/presets/load")) {
+        return new Response(JSON.stringify({ active: "Duviri", presets: ["Duviri"] }), {
+          status: 200,
+        });
+      }
+      if (url.endsWith("/presets")) {
+        return new Response(JSON.stringify({ active: null, presets: [] }), { status: 200 });
+      }
+      if (url.includes("/objects")) {
+        return new Response(
+          JSON.stringify({
+            total_matched: 1,
+            items: [
+              {
+                kind: "DuviriRockItemContainer",
+                distance: 84.7,
+                pos: [1, 2, 3],
+                dy: -61.5,
+                categories: ["containers"],
+              },
+            ],
+          }),
+          { status: 200 },
+        );
+      }
+      return new Response("{}", { status: 200 });
+    });
+
+    const { getByTestId, findByTestId } = render(() => (
+      <App initialExpanded={true} pollIntervalMs={60_000} />
+    ));
+
+    await waitFor(() => {
+      expect(getByTestId("telemetry-phase").textContent).toBe("Objective");
+    });
+
+    fireEvent.click(getByTestId("tab-btn-objects"));
+    fireEvent.click(getByTestId("esp-toggle-btn"));
+    fireEvent.click(getByTestId("esp-cat-containers"));
+
+    expect(calls).toContainEqual({
+      url: "http://127.0.0.1:17845/esp/config",
+      method: "POST",
+      body: { enabled: true },
+    });
+    expect(calls).toContainEqual({
+      url: "http://127.0.0.1:17845/esp/config",
+      method: "POST",
+      body: { categories: ["containers"] },
+    });
+
+    fireEvent.click(getByTestId("tab-btn-tune"));
+    const input = getByTestId("preset-name-input") as HTMLInputElement;
+    fireEvent.input(input, { target: { value: "Duviri" } });
+    fireEvent.click(getByTestId("preset-save-btn"));
+
+    const loadBtn = (await findByTestId("preset-load-Duviri")) as HTMLButtonElement;
+    await waitFor(() => {
+      expect(loadBtn.disabled).toBe(false);
+    });
+    fireEvent.click(loadBtn);
+
+    expect(calls).toContainEqual({
+      url: "http://127.0.0.1:17845/presets/save",
+      method: "POST",
+      body: { name: "Duviri" },
+    });
+    expect(calls).toContainEqual({
+      url: "http://127.0.0.1:17845/presets/load",
+      method: "POST",
+      body: { name: "Duviri" },
+    });
+  });
 });

@@ -10,9 +10,12 @@ import {
 } from "solid-js";
 import type {
   CtrlPayload,
+  EspConfig,
+  EspConfigPatch,
   ObjectsResponse,
   OverlaySnapshot,
   OverlayTab,
+  PresetsListResponse,
   RouteResponse,
   TunePatch,
   TuneState,
@@ -54,6 +57,9 @@ export interface ControlPanelProps {
   objectsLoading: boolean;
   routeAudit: RouteResponse | null;
   auditingRoute: boolean;
+  espConfig: EspConfig;
+  presets: PresetsListResponse;
+  presetBusy: boolean;
   activeTab: OverlayTab;
   lastError: string | null;
   onSelectTab: (tab: OverlayTab) => void;
@@ -68,6 +74,10 @@ export interface ControlPanelProps {
   onObjectCategoryChange: (value: string) => void;
   onRefreshObjects: () => void;
   onAuditRoute: () => void;
+  onEspPatch: (patch: EspConfigPatch) => void;
+  onSavePreset: (name: string) => void;
+  onLoadPreset: (name: string) => void;
+  onDeletePreset: (name: string) => void;
 }
 
 interface NavTabDef {
@@ -124,8 +134,11 @@ export const ControlPanel: Component<ControlPanelProps> = (props) => {
 
   const tabBadge = (id: OverlayTab): { text: string; tone: "neutral" | "ok" | "accent" | "err" } | null => {
     if (!props.connected) return null;
-    if (id === "objects" && props.snapshot.counts.objects > 0) {
-      return { text: String(props.snapshot.counts.objects), tone: "neutral" };
+    if (id === "objects") {
+      if (props.espConfig.enabled) return { text: "ESP", tone: "ok" };
+      if (props.snapshot.counts.objects > 0) {
+        return { text: String(props.snapshot.counts.objects), tone: "neutral" };
+      }
     }
     if (id === "autorun" && props.snapshot.walkOn) {
       return { text: "ON", tone: "ok" };
@@ -248,9 +261,11 @@ export const ControlPanel: Component<ControlPanelProps> = (props) => {
           filter={props.objectFilter}
           category={props.objectCategory}
           loading={props.objectsLoading}
+          espConfig={props.espConfig}
           onFilterChange={props.onObjectFilterChange}
           onCategoryChange={props.onObjectCategoryChange}
           onRefresh={props.onRefreshObjects}
+          onEspPatch={props.onEspPatch}
         />
       </Match>
       <Match when={props.activeTab === "tune"}>
@@ -258,9 +273,14 @@ export const ControlPanel: Component<ControlPanelProps> = (props) => {
           connected={props.connected}
           snapshot={props.snapshot}
           tune={props.tune}
+          presets={props.presets}
+          presetBusy={props.presetBusy}
           onTune={props.onTune}
           onTuneReset={props.onTuneReset}
           onToggleTrace={props.onToggleTrace}
+          onSavePreset={props.onSavePreset}
+          onLoadPreset={props.onLoadPreset}
+          onDeletePreset={props.onDeletePreset}
         />
       </Match>
     </Switch>

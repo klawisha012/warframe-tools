@@ -11,12 +11,18 @@ import { createStore, reconcile } from "solid-js/store";
 import {
   DEFAULT_DAEMON_PORT,
   POLL_INTERVAL_MS,
+  fetchEspConfig,
   fetchObjects,
+  fetchPresets,
   fetchRouteAudit,
   fetchState,
   fetchTune,
   postCancel,
   postCtrl,
+  postEspConfig,
+  postPresetDelete,
+  postPresetLoad,
+  postPresetSave,
   postTrace,
   postTune,
   postTuneReset,
@@ -31,12 +37,16 @@ import {
 } from "./tauriBridge";
 import {
   type CtrlPayload,
+  type EspConfig,
+  type EspConfigPatch,
   type ObjectsResponse,
   type OverlaySnapshot,
   type OverlayTab,
+  type PresetsListResponse,
   type RouteResponse,
   type TunePatch,
   type TuneState,
+  defaultEspConfig,
   defaultOverlaySnapshot,
   defaultTuneState,
 } from "./types";
@@ -82,6 +92,9 @@ export const App: Component<AppProps> = (props) => {
   const [objectsLoading, setObjectsLoading] = createSignal<boolean>(false);
   const [routeAudit, setRouteAudit] = createSignal<RouteResponse | null>(null);
   const [auditingRoute, setAuditingRoute] = createSignal<boolean>(false);
+  const [espConfig, setEspConfig] = createSignal<EspConfig>(defaultEspConfig());
+  const [presets, setPresets] = createSignal<PresetsListResponse>({ active: null, presets: [] });
+  const [presetBusy, setPresetBusy] = createSignal<boolean>(false);
 
   let objectsController: AbortController | null = null;
   let inspectorController: AbortController | null = null;
@@ -189,6 +202,60 @@ export const App: Component<AppProps> = (props) => {
       })
       .catch(reportError)
       .finally(() => setAuditingRoute(false));
+  };
+
+  const handleEspPatch = (patch: EspConfigPatch) => {
+    setEspConfig((prev) => ({ ...prev, ...patch }));
+    void postEspConfig(port(), patch)
+      .then((next) => {
+        setEspConfig(next);
+        setLastError(null);
+      })
+      .catch(reportError);
+  };
+
+  const handleSavePreset = (name: string) => {
+    setPresetBusy(true);
+    void postPresetSave(port(), name)
+      .then((res) => {
+        setPresets(res);
+        setLastError(null);
+      })
+      .catch(reportError)
+      .finally(() => setPresetBusy(false));
+  };
+
+  const handleLoadPreset = (name: string) => {
+    const targetPort = port();
+    setPresetBusy(true);
+    void postPresetLoad(targetPort, name)
+      .then(async (res) => {
+        const [nextState, nextTune, nextEsp] = await Promise.all([
+          fetchState(targetPort),
+          fetchTune(targetPort),
+          fetchEspConfig(targetPort),
+        ]);
+        batch(() => {
+          setPresets(res);
+          setSnapshot(reconcile(nextState));
+          setTune(reconcile(nextTune));
+          setEspConfig(nextEsp);
+          setLastError(null);
+        });
+      })
+      .catch(reportError)
+      .finally(() => setPresetBusy(false));
+  };
+
+  const handleDeletePreset = (name: string) => {
+    setPresetBusy(true);
+    void postPresetDelete(port(), name)
+      .then((res) => {
+        setPresets(res);
+        setLastError(null);
+      })
+      .catch(reportError)
+      .finally(() => setPresetBusy(false));
   };
 
   const handlePortChange = (nextPort: number) => {
@@ -302,9 +369,17 @@ export const App: Component<AppProps> = (props) => {
 
     const syncTune = async (targetPort: number) => {
       try {
-        const nextTune = await fetchTune(targetPort);
+        const [nextTune, nextEsp, nextPresets] = await Promise.all([
+          fetchTune(targetPort),
+          fetchEspConfig(targetPort).catch(() => null),
+          fetchPresets(targetPort).catch(() => null),
+        ]);
         if (!disposed) {
-          setTune(reconcile(nextTune));
+          batch(() => {
+            setTune(reconcile(nextTune));
+            if (nextEsp) setEspConfig(nextEsp);
+            if (nextPresets) setPresets(nextPresets);
+          });
           tuneLoadedForPort = targetPort;
         }
       } catch {
@@ -421,6 +496,9 @@ export const App: Component<AppProps> = (props) => {
         objectsLoading={objectsLoading()}
         routeAudit={routeAudit()}
         auditingRoute={auditingRoute()}
+        espConfig={espConfig()}
+        presets={presets()}
+        presetBusy={presetBusy()}
         activeTab={activeTab()}
         lastError={lastError()}
         onSelectTab={setActiveTab}
@@ -435,6 +513,10 @@ export const App: Component<AppProps> = (props) => {
         onObjectCategoryChange={setObjectCategory}
         onRefreshObjects={() => void loadFilteredObjects()}
         onAuditRoute={handleAuditRoute}
+        onEspPatch={handleEspPatch}
+        onSavePreset={handleSavePreset}
+        onLoadPreset={handleLoadPreset}
+        onDeletePreset={handleDeletePreset}
       />
     </Show>
   );

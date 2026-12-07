@@ -1,11 +1,14 @@
-import { For, Show, createMemo, type Component } from "solid-js";
+import { For, Show, createMemo, createSignal, type Component } from "solid-js";
 import {
   SUPPORTED_FRAMES,
   type CtrlPayload,
+  type EspConfig,
+  type EspConfigPatch,
   type FrameSourceTuneValue,
   type HackMode,
   type ObjectsResponse,
   type OverlaySnapshot,
+  type PresetsListResponse,
   type RouteResponse,
   type SupportedFrame,
   type TunePatch,
@@ -796,12 +799,56 @@ export interface ObjectsTabProps {
   filter: string;
   category: string;
   loading: boolean;
+  espConfig: EspConfig;
   onFilterChange: (value: string) => void;
   onCategoryChange: (value: string) => void;
   onRefresh: () => void;
+  onEspPatch: (patch: EspConfigPatch) => void;
 }
 
+const ESP_CATEGORIES = OBJECT_CATEGORIES.filter((c) => c.id !== "all");
+
 export const ObjectsTab: Component<ObjectsTabProps> = (props) => {
+  const exactSet = createMemo(() => new Set(props.espConfig.exact));
+  const categorySet = createMemo(() => new Set(props.espConfig.categories));
+  const selectedCount = createMemo(
+    () => props.espConfig.categories.length + props.espConfig.exact.length,
+  );
+
+  const toggleEspCategory = (catId: string) => {
+    const next = new Set(props.espConfig.categories);
+    if (next.has(catId)) {
+      next.delete(catId);
+    } else {
+      next.add(catId);
+    }
+    props.onEspPatch({ categories: Array.from(next) });
+  };
+
+  const toggleEspExact = (kind: string) => {
+    const next = new Set(props.espConfig.exact);
+    if (next.has(kind)) {
+      next.delete(kind);
+    } else {
+      next.add(kind);
+    }
+    props.onEspPatch({ exact: Array.from(next) });
+  };
+
+  const commitMaxDist = (input: HTMLInputElement) => {
+    const parsed = Number.parseFloat(input.value);
+    if (!Number.isFinite(parsed)) {
+      input.value = String(props.espConfig.max_dist_m);
+      return;
+    }
+    const clamped = Math.max(0, Math.min(2000, Math.round(parsed)));
+    input.value = String(clamped);
+    props.onEspPatch({ max_dist_m: clamped });
+  };
+
+  const isItemDrawn = (kind: string, categories: string[]) =>
+    exactSet().has(kind) || categories.some((c) => categorySet().has(c.toLowerCase()));
+
   return (
     <div
       id="panel-objects"
@@ -810,6 +857,77 @@ export const ObjectsTab: Component<ObjectsTabProps> = (props) => {
       class="flex flex-col gap-3"
       data-testid="tab-panel-objects"
     >
+      <section class="wf-surface-card rounded-lg p-3 space-y-2.5">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <div class="flex items-center gap-2">
+            <button
+              type="button"
+              data-testid="esp-toggle-btn"
+              disabled={!props.connected}
+              aria-pressed={props.espConfig.enabled}
+              onClick={() => props.onEspPatch({ enabled: !props.espConfig.enabled })}
+              class="wf-btn px-2.5 py-1.5 text-xs font-semibold"
+              classList={{ "wf-btn-ok": props.espConfig.enabled }}
+            >
+              {props.espConfig.enabled ? "ESP: ВКЛ" : "ESP: ВЫКЛ"}
+            </button>
+            <label class="flex items-center gap-1.5 text-[11px] text-[var(--wf-muted)]">
+              <span>Дист.</span>
+              <input
+                type="number"
+                min={0}
+                max={2000}
+                step={25}
+                disabled={!props.connected}
+                data-testid="esp-max-dist-input"
+                aria-label="Максимальная дистанция ESP в метрах"
+                value={props.espConfig.max_dist_m}
+                onChange={(e) => commitMaxDist(e.currentTarget)}
+                class="wf-input wf-mono w-16 px-1.5 py-1 text-xs"
+              />
+              <span>м</span>
+            </label>
+          </div>
+          <Show when={selectedCount() > 0}>
+            <button
+              type="button"
+              data-testid="esp-clear-btn"
+              disabled={!props.connected}
+              onClick={() => props.onEspPatch({ categories: [], exact: [] })}
+              class="wf-btn wf-btn-err px-2 py-1 text-[11px] font-medium"
+            >
+              Сбросить ({selectedCount()})
+            </button>
+          </Show>
+        </div>
+
+        <div class="space-y-1">
+          <div class="text-[10px] font-medium uppercase tracking-wider text-[var(--wf-subtle)]">
+            ESP категории (или клик по строке ниже)
+          </div>
+          <div class="flex flex-wrap gap-1">
+            <For each={ESP_CATEGORIES}>
+              {(cat) => {
+                const active = () => categorySet().has(cat.id);
+                return (
+                  <button
+                    type="button"
+                    data-testid={`esp-cat-${cat.id}`}
+                    disabled={!props.connected}
+                    aria-pressed={active()}
+                    onClick={() => toggleEspCategory(cat.id)}
+                    class="wf-btn px-2 py-1 text-[11px] font-medium"
+                    classList={{ "wf-btn-ok": active() }}
+                  >
+                    {cat.label}
+                  </button>
+                );
+              }}
+            </For>
+          </div>
+        </div>
+      </section>
+
       <section class="wf-surface-card rounded-lg p-3 space-y-2.5">
         <div class="flex items-center gap-2">
           <div class="relative flex-1">
@@ -878,25 +996,43 @@ export const ObjectsTab: Component<ObjectsTabProps> = (props) => {
           >
             <div class="divide-y divide-[var(--wf-border)]">
               <For each={props.objects.items}>
-                {(item) => (
-                  <div class="flex items-center justify-between gap-2 px-2.5 py-1.5 text-xs">
-                    <div class="min-w-0">
-                      <div class="truncate font-medium text-[var(--wf-ink)]">{item.kind}</div>
-                      <Show when={item.categories.length > 0}>
-                        <div class="truncate text-[10px] text-[var(--wf-subtle)]">
-                          {item.categories.join(", ")}
+                {(item) => {
+                  const exactOn = () => exactSet().has(item.kind);
+                  const drawn = () => isItemDrawn(item.kind, item.categories);
+                  return (
+                    <button
+                      type="button"
+                      disabled={!props.connected}
+                      onClick={() => toggleEspExact(item.kind)}
+                      aria-pressed={exactOn()}
+                      class="flex w-full items-center justify-between gap-2 px-2.5 py-1.5 text-left text-xs transition-colors hover:bg-white/[0.04]"
+                      classList={{ "bg-emerald-500/[0.08]": drawn() }}
+                    >
+                      <div class="min-w-0">
+                        <div class="flex items-center gap-1.5">
+                          <span class="truncate font-medium text-[var(--wf-ink)]">{item.kind}</span>
+                          <Show when={drawn()}>
+                            <span class="shrink-0 rounded bg-emerald-500/20 px-1 py-0.5 text-[9px] font-semibold text-emerald-300">
+                              ESP
+                            </span>
+                          </Show>
                         </div>
-                      </Show>
-                    </div>
-                    <div class="wf-mono shrink-0 text-right text-[11px]">
-                      <div class="text-[var(--wf-accent-text)]">{item.distance.toFixed(1)} м</div>
-                      <div class="text-[var(--wf-subtle)]">
-                        {item.dy >= 0 ? "+" : ""}
-                        {item.dy.toFixed(1)} y
+                        <Show when={item.categories.length > 0}>
+                          <div class="truncate text-[10px] text-[var(--wf-subtle)]">
+                            {item.categories.join(", ")}
+                          </div>
+                        </Show>
                       </div>
-                    </div>
-                  </div>
-                )}
+                      <div class="wf-mono shrink-0 text-right text-[11px]">
+                        <div class="text-[var(--wf-accent-text)]">{item.distance.toFixed(1)} м</div>
+                        <div class="text-[var(--wf-subtle)]">
+                          {item.dy >= 0 ? "+" : ""}
+                          {item.dy.toFixed(1)} y
+                        </div>
+                      </div>
+                    </button>
+                  );
+                }}
               </For>
             </div>
           </Show>
@@ -910,9 +1046,14 @@ export interface TuneTabProps {
   connected: boolean;
   snapshot: OverlaySnapshot;
   tune: TuneState;
+  presets: PresetsListResponse;
+  presetBusy: boolean;
   onTune: (patch: TunePatch) => void;
   onTuneReset: () => void;
   onToggleTrace: () => void;
+  onSavePreset: (name: string) => void;
+  onLoadPreset: (name: string) => void;
+  onDeletePreset: (name: string) => void;
 }
 
 interface NumericTuneField {
@@ -942,6 +1083,14 @@ const MPC_FIELDS: readonly NumericTuneField[] = [
 ];
 
 export const TuneTab: Component<TuneTabProps> = (props) => {
+  const [presetName, setPresetName] = createSignal<string>("");
+
+  const submitSavePreset = () => {
+    const trimmed = presetName().trim();
+    if (!trimmed) return;
+    props.onSavePreset(trimmed);
+  };
+
   const commitField = (field: NumericTuneField, input: HTMLInputElement) => {
     const parsed = Number.parseFloat(input.value);
     if (!Number.isFinite(parsed)) {
@@ -962,6 +1111,98 @@ export const TuneTab: Component<TuneTabProps> = (props) => {
       class="flex flex-col gap-3"
       data-testid="tab-panel-tune"
     >
+      <section class="wf-surface-card rounded-lg p-3 space-y-2.5">
+        <div class="flex items-center justify-between gap-2">
+          <h2 class="text-xs font-semibold text-[var(--wf-ink)]">Конфигурации настроек</h2>
+          <Show when={props.presets.active}>
+            {(active) => (
+              <span class="wf-mono text-[10px] text-[var(--wf-accent-text)]">
+                активна: {active()}
+              </span>
+            )}
+          </Show>
+        </div>
+
+        <div class="flex items-center gap-2">
+          <input
+            type="text"
+            data-testid="preset-name-input"
+            aria-label="Имя конфигурации"
+            placeholder="Имя конфигурации (напр. Duviri)..."
+            disabled={!props.connected || props.presetBusy}
+            value={presetName()}
+            onInput={(e) => setPresetName(e.currentTarget.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter") submitSavePreset();
+            }}
+            class="wf-input flex-1 px-2.5 py-1.5 text-xs"
+          />
+          <button
+            type="button"
+            data-testid="preset-save-btn"
+            disabled={!props.connected || props.presetBusy || !presetName().trim()}
+            onClick={submitSavePreset}
+            class="wf-btn wf-btn-accent px-3 py-1.5 text-xs font-medium"
+          >
+            Сохранить
+          </button>
+        </div>
+
+        <Show
+          when={props.presets.presets.length > 0}
+          fallback={
+            <p class="text-[11px] text-[var(--wf-muted)]">
+              Сохранённых конфигураций нет. Сохраняются бой, локомоция, тюнинг и ESP.
+            </p>
+          }
+        >
+          <div class="wf-well max-h-40 divide-y divide-[var(--wf-border)] overflow-y-auto rounded-md">
+            <For each={props.presets.presets}>
+              {(name) => {
+                const isActive = () => props.presets.active === name;
+                return (
+                  <div class="flex items-center justify-between gap-2 px-2.5 py-1.5 text-xs">
+                    <span
+                      class="truncate font-medium"
+                      classList={{
+                        "text-[var(--wf-accent-text)]": isActive(),
+                        "text-[var(--wf-ink)]": !isActive(),
+                      }}
+                    >
+                      {name}
+                    </span>
+                    <div class="flex shrink-0 items-center gap-1.5">
+                      <button
+                        type="button"
+                        data-testid={`preset-load-${name}`}
+                        disabled={!props.connected || props.presetBusy}
+                        onClick={() => {
+                          setPresetName(name);
+                          props.onLoadPreset(name);
+                        }}
+                        class="wf-btn px-2 py-1 text-[11px]"
+                        classList={{ "wf-btn-ok": isActive() }}
+                      >
+                        Загрузить
+                      </button>
+                      <button
+                        type="button"
+                        data-testid={`preset-delete-${name}`}
+                        disabled={!props.connected || props.presetBusy}
+                        onClick={() => props.onDeletePreset(name)}
+                        class="wf-btn wf-btn-err px-2 py-1 text-[11px]"
+                      >
+                        Удалить
+                      </button>
+                    </div>
+                  </div>
+                );
+              }}
+            </For>
+          </div>
+        </Show>
+      </section>
+
       <section class="wf-surface-card rounded-lg p-3 space-y-2">
         <div class="flex items-center justify-between gap-2">
           <div>

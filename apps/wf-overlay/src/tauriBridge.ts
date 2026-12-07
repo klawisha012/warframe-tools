@@ -28,6 +28,16 @@ export async function setOverlayExpanded(expanded: boolean): Promise<void> {
   await invoke("set_overlay_expanded", { expanded });
 }
 
+export async function syncEspWindow(
+  visible: boolean,
+  rect: [number, number, number, number],
+): Promise<void> {
+  if (!isTauriRuntime()) {
+    return;
+  }
+  await invoke("sync_esp_window", { visible, rect });
+}
+
 export async function listenOverlayModeChanged(
   handler: (expanded: boolean) => void,
 ): Promise<() => void> {

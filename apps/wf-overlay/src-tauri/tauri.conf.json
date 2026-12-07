@@ -23,6 +23,23 @@
         "alwaysOnTop": true,
         "skipTaskbar": true,
         "shadow": false
+      },
+      {
+        "label": "esp",
+        "title": "WF ESP",
+        "url": "index.html?view=esp",
+        "width": 1280,
+        "height": 720,
+        "x": 0,
+        "y": 0,
+        "visible": false,
+        "focus": false,
+        "resizable": false,
+        "decorations": false,
+        "transparent": true,
+        "alwaysOnTop": true,
+        "skipTaskbar": true,
+        "shadow": false
       }
     ],
     "security": {

@@ -1,12 +1,17 @@
 import {
   type CtrlPayload,
+  type EspConfig,
+  type EspConfigPatch,
+  type EspFrameResponse,
   type HackMode,
   type ObjectsResponse,
   type OverlaySnapshot,
+  type PresetsListResponse,
   type RouteResponse,
   type StateResponse,
   type TunePatch,
   type TuneState,
+  defaultEspConfig,
   defaultFrameAbilityToggles,
   defaultLocomotionPolicy,
   defaultOverlaySnapshot,
@@ -283,4 +288,130 @@ export async function postCancel(port: number): Promise<void> {
   if (!response.ok) {
     throw new Error(`POST /cancel failed with HTTP ${response.status}`);
   }
+}
+
+export function normalizeEspConfig(raw: Partial<EspConfig>): EspConfig {
+  const defaults = defaultEspConfig();
+  return {
+    enabled: Boolean(raw.enabled),
+    categories: Array.isArray(raw.categories)
+      ? raw.categories.filter((v): v is string => typeof v === "string")
+      : defaults.categories,
+    exact: Array.isArray(raw.exact)
+      ? raw.exact.filter((v): v is string => typeof v === "string")
+      : defaults.exact,
+    max_dist_m: finiteNumber(raw.max_dist_m, defaults.max_dist_m),
+  };
+}
+
+export async function fetchEspConfig(port: number, signal?: AbortSignal): Promise<EspConfig> {
+  const response = await fetch(`${buildDaemonBaseUrl(port)}/esp/config`, {
+    method: "GET",
+    headers: { Accept: "application/json" },
+    signal,
+  });
+  if (!response.ok) {
+    throw new Error(`GET /esp/config failed with HTTP ${response.status}`);
+  }
+  const payload = (await response.json()) as Partial<EspConfig>;
+  return normalizeEspConfig(payload);
+}
+
+export async function postEspConfig(port: number, patch: EspConfigPatch): Promise<EspConfig> {
+  const response = await fetch(`${buildDaemonBaseUrl(port)}/esp/config`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(patch),
+  });
+  if (!response.ok) {
+    throw new Error(`POST /esp/config failed with HTTP ${response.status}`);
+  }
+  const payload = (await response.json()) as Partial<EspConfig>;
+  return normalizeEspConfig(payload);
+}
+
+export async function fetchEspFrame(
+  port: number,
+  signal?: AbortSignal,
+): Promise<EspFrameResponse> {
+  const response = await fetch(`${buildDaemonBaseUrl(port)}/esp`, {
+    method: "GET",
+    headers: { Accept: "application/json" },
+    signal,
+  });
+  if (!response.ok) {
+    throw new Error(`GET /esp failed with HTTP ${response.status}`);
+  }
+  const payload = (await response.json()) as Partial<EspFrameResponse>;
+  return {
+    enabled: Boolean(payload.enabled),
+    hidden: payload.hidden ?? true,
+    rect:
+      Array.isArray(payload.rect) && payload.rect.length === 4
+        ? [
+            finiteNumber(payload.rect[0]),
+            finiteNumber(payload.rect[1]),
+            finiteNumber(payload.rect[2]),
+            finiteNumber(payload.rect[3]),
+          ]
+        : [0, 0, 0, 0],
+    items: Array.isArray(payload.items) ? payload.items : [],
+  };
+}
+
+export async function fetchPresets(
+  port: number,
+  signal?: AbortSignal,
+): Promise<PresetsListResponse> {
+  const response = await fetch(`${buildDaemonBaseUrl(port)}/presets`, {
+    method: "GET",
+    headers: { Accept: "application/json" },
+    signal,
+  });
+  if (!response.ok) {
+    throw new Error(`GET /presets failed with HTTP ${response.status}`);
+  }
+  const payload = (await response.json()) as Partial<PresetsListResponse>;
+  return {
+    active: typeof payload.active === "string" ? payload.active : null,
+    presets: Array.isArray(payload.presets)
+      ? payload.presets.filter((v): v is string => typeof v === "string")
+      : [],
+  };
+}
+
+async function postPresetAction(
+  port: number,
+  action: "save" | "load" | "delete",
+  name: string,
+): Promise<PresetsListResponse> {
+  const response = await fetch(`${buildDaemonBaseUrl(port)}/presets/${action}`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ name }),
+  });
+  const payload = (await response.json().catch(() => ({}))) as Partial<PresetsListResponse> & {
+    error?: string;
+  };
+  if (!response.ok) {
+    throw new Error(payload.error || `POST /presets/${action} failed with HTTP ${response.status}`);
+  }
+  return {
+    active: typeof payload.active === "string" ? payload.active : null,
+    presets: Array.isArray(payload.presets)
+      ? payload.presets.filter((v): v is string => typeof v === "string")
+      : [],
+  };
+}
+
+export function postPresetSave(port: number, name: string): Promise<PresetsListResponse> {
+  return postPresetAction(port, "save", name);
+}
+
+export function postPresetLoad(port: number, name: string): Promise<PresetsListResponse> {
+  return postPresetAction(port, "load", name);
+}
+
+export function postPresetDelete(port: number, name: string): Promise<PresetsListResponse> {
+  return postPresetAction(port, "delete", name);
 }

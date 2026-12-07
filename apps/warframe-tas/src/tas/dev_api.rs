@@ -8,11 +8,12 @@
 
 use crate::runtime::eelog as cinematics;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, OnceLock, RwLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use wf_spatial::d3;
@@ -22,13 +23,32 @@ use crate::runtime::input_lease::{global_input_lease, key_to_scancode, InputLeas
 use crate::tas::engine;
 use crate::ui::capture::capture_screen_region;
 use crate::ui::launcher_worker::{LauncherInput, StarChartLauncherWorker};
-use crate::{aim, router, Shared, LIVE, LIVE_PLAYER};
+use crate::{aim, label, project, router, Shared, LIVE, LIVE_PLAYER};
 
 pub const DEFAULT_TAS_PORT: u16 = 17845;
 const OCR_LOG_DIR: &str = r"C:\Users\zwarder\Pictures\warframe-issues\ocr";
 const OCR_MAX_RETAINED_CALLS: usize = 100;
+const ESP_MAX_ITEMS: usize = 150;
 static CANCEL_RUN: AtomicBool = AtomicBool::new(false);
 static OCR_LOG_SEQ: AtomicU64 = AtomicU64::new(0);
+static PRESET_TMP_SEQ: AtomicU64 = AtomicU64::new(1);
+static ESP_CONFIG: OnceLock<RwLock<EspConfigDto>> = OnceLock::new();
+static ACTIVE_PRESET: OnceLock<RwLock<Option<String>>> = OnceLock::new();
+
+fn esp_config() -> &'static RwLock<EspConfigDto> {
+    ESP_CONFIG.get_or_init(|| RwLock::new(EspConfigDto::default()))
+}
+
+fn active_preset() -> &'static RwLock<Option<String>> {
+    ACTIVE_PRESET.get_or_init(|| RwLock::new(None))
+}
+
+fn presets_dir() -> PathBuf {
+    if let Some(p) = std::env::var_os("WF_TAS_PRESETS_DIR") {
+        return PathBuf::from(p);
+    }
+    PathBuf::from("config/presets")
+}
 
 pub fn configured_port() -> u16 {
     if let Some(p) = std::env::args()
@@ -182,6 +202,43 @@ fn route_request(method: &str, path: &str, query_str: &str, body: &str, shared: 
             let resp = build_objects(shared, &q);
             (200, serde_json::to_string(&resp).unwrap())
         }
+        ("GET", "/esp") => {
+            let resp = build_esp_frame(shared);
+            (200, serde_json::to_string(&resp).unwrap())
+        }
+        ("GET", "/esp/config") => {
+            let cfg = esp_config().read().unwrap().clone();
+            (200, serde_json::to_string(&cfg).unwrap())
+        }
+        ("POST", "/esp/config") => match apply_esp_config_patch(body) {
+            Ok(cfg) => (200, serde_json::to_string(&cfg).unwrap()),
+            Err(e) => (400, format!(r#"{{"error":"{e}"}}"#)),
+        },
+        ("GET", "/presets") => {
+            let resp = list_presets_in(&presets_dir());
+            (200, serde_json::to_string(&resp).unwrap())
+        }
+        ("POST", "/presets/save") => match serde_json::from_str::<PresetNameRequest>(body) {
+            Ok(req) => match save_preset_in(&presets_dir(), &req.name) {
+                Ok(resp) => (200, serde_json::to_string(&resp).unwrap()),
+                Err(e) => (400, format!(r#"{{"error":"{e}"}}"#)),
+            },
+            Err(e) => (400, format!(r#"{{"error":"invalid preset json: {e}"}}"#)),
+        },
+        ("POST", "/presets/load") => match serde_json::from_str::<PresetNameRequest>(body) {
+            Ok(req) => match load_preset_in(&presets_dir(), &req.name) {
+                Ok(resp) => (200, serde_json::to_string(&resp).unwrap()),
+                Err(e) => (400, format!(r#"{{"error":"{e}"}}"#)),
+            },
+            Err(e) => (400, format!(r#"{{"error":"invalid preset json: {e}"}}"#)),
+        },
+        ("POST", "/presets/delete") => match serde_json::from_str::<PresetNameRequest>(body) {
+            Ok(req) => match delete_preset_in(&presets_dir(), &req.name) {
+                Ok(resp) => (200, serde_json::to_string(&resp).unwrap()),
+                Err(e) => (400, format!(r#"{{"error":"{e}"}}"#)),
+            },
+            Err(e) => (400, format!(r#"{{"error":"invalid preset json: {e}"}}"#)),
+        },
         ("POST", "/raycast") => match serde_json::from_str::<RaycastRequest>(body) {
             Ok(req) => (200, serde_json::to_string(&execute_raycast(&req)).unwrap()),
             Err(e) => (400, format!(r#"{{"error":"invalid raycast json: {e}"}}"#)),
@@ -1461,6 +1518,309 @@ fn build_objects(shared: &RwLock<Shared>, q: &BTreeMap<String, String>) -> Objec
     ObjectsResponse { total_matched, items }
 }
 
+#[derive(Clone, Debug, serde::Deserialize)]
+struct EspConfigPatch {
+    enabled: Option<bool>,
+    categories: Option<Vec<String>>,
+    exact: Option<Vec<String>>,
+    max_dist_m: Option<f32>,
+}
+
+fn apply_esp_config_patch(body: &str) -> Result<EspConfigDto, String> {
+    let patch: EspConfigPatch =
+        serde_json::from_str(body).map_err(|e| format!("invalid esp config json: {e}"))?;
+    let mut cfg = esp_config().write().unwrap();
+    if let Some(enabled) = patch.enabled {
+        cfg.enabled = enabled;
+    }
+    if let Some(cats) = patch.categories {
+        let mut seen = HashSet::new();
+        cfg.categories = cats
+            .into_iter()
+            .map(|c| c.trim().to_ascii_lowercase())
+            .filter(|c| !c.is_empty() && seen.insert(c.clone()))
+            .collect();
+    }
+    if let Some(exact) = patch.exact {
+        let mut seen = HashSet::new();
+        cfg.exact = exact
+            .into_iter()
+            .map(|k| k.trim().to_owned())
+            .filter(|k| !k.is_empty() && seen.insert(k.clone()))
+            .collect();
+    }
+    if let Some(max_dist) = patch.max_dist_m {
+        if max_dist.is_finite() {
+            cfg.max_dist_m = max_dist.clamp(0.0, 2000.0);
+        }
+    }
+    Ok(cfg.clone())
+}
+
+fn build_esp_frame(shared: &RwLock<Shared>) -> EspFrameResponse {
+    let cfg = esp_config().read().unwrap().clone();
+    if !cfg.enabled || (cfg.categories.is_empty() && cfg.exact.is_empty()) {
+        return EspFrameResponse {
+            enabled: cfg.enabled,
+            hidden: true,
+            rect: [0; 4],
+            items: Vec::new(),
+        };
+    }
+    let s = shared.read().unwrap();
+    let Some(ref snap) = s.snapshot else {
+        return EspFrameResponse {
+            enabled: cfg.enabled,
+            hidden: true,
+            rect: [0; 4],
+            items: Vec::new(),
+        };
+    };
+    if snap.hidden || snap.rect[2] <= 0 || snap.rect[3] <= 0 {
+        return EspFrameResponse {
+            enabled: cfg.enabled,
+            hidden: true,
+            rect: snap.rect,
+            items: Vec::new(),
+        };
+    }
+    let matrix = LIVE.read().unwrap().unwrap_or(snap.matrix);
+    let player = LIVE_PLAYER.read().unwrap().unwrap_or(snap.player);
+    let exact_set: HashSet<&str> = cfg.exact.iter().map(String::as_str).collect();
+    let cat_set: HashSet<&str> = cfg.categories.iter().map(String::as_str).collect();
+
+    let mut items: Vec<EspItemDto> = snap
+        .objects
+        .iter()
+        .filter(|o| {
+            exact_set.contains(o.kind.as_str())
+                || o.categories
+                    .iter()
+                    .any(|c| cat_set.contains(c.to_ascii_lowercase().as_str()))
+        })
+        .filter_map(|o| {
+            let dist = d3(player, o.pos);
+            if cfg.max_dist_m > 0.0 && dist > cfg.max_dist_m {
+                return None;
+            }
+            let [x, y] = project(&matrix, &o.pos)?;
+            Some(EspItemDto {
+                kind: o.kind.clone(),
+                label: label(&o.kind, &snap.names),
+                x,
+                y,
+                dist,
+                rarity: o.rarity.code().to_owned(),
+                categories: o.categories.clone(),
+            })
+        })
+        .collect();
+    items.sort_by(|a, b| a.dist.total_cmp(&b.dist));
+    items.truncate(ESP_MAX_ITEMS);
+    EspFrameResponse {
+        enabled: true,
+        hidden: false,
+        rect: snap.rect,
+        items,
+    }
+}
+
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+struct SavedCtrlConfig {
+    auto_aim: bool,
+    weakpoint_only: bool,
+    visible_only: bool,
+    aim_smoothness: f32,
+    aim_fov_deg: f32,
+    combat_range_m: f32,
+    autofire: bool,
+    allow_primary: bool,
+    allow_secondary: bool,
+    allow_melee: bool,
+    director_enabled: bool,
+}
+
+impl Default for SavedCtrlConfig {
+    fn default() -> Self {
+        let d = engine::TasConfig::default_const();
+        Self {
+            auto_aim: d.auto_aim,
+            weakpoint_only: d.weakpoint_only,
+            visible_only: d.visible_only,
+            aim_smoothness: d.aim_smoothness,
+            aim_fov_deg: d.aim_fov_deg,
+            combat_range_m: d.combat_range_m,
+            autofire: d.autofire,
+            allow_primary: d.loadout.allow_primary,
+            allow_secondary: d.loadout.allow_secondary,
+            allow_melee: d.loadout.allow_melee,
+            director_enabled: d.director_enabled,
+        }
+    }
+}
+
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+struct PresetFile {
+    #[serde(default = "default_preset_version")]
+    version: u32,
+    #[serde(default)]
+    ctrl: SavedCtrlConfig,
+    #[serde(default)]
+    tune: serde_json::Map<String, serde_json::Value>,
+    #[serde(default)]
+    esp: EspConfigDto,
+}
+
+fn default_preset_version() -> u32 {
+    1
+}
+
+fn sanitize_preset_name(raw: &str) -> Result<String, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err("имя конфигурации не может быть пустым".into());
+    }
+    if trimmed.chars().count() > 64 {
+        return Err("имя конфигурации слишком длинное (макс. 64 символа)".into());
+    }
+    if trimmed.contains("..")
+        || trimmed.starts_with('.')
+        || trimmed.ends_with('.')
+        || trimmed
+            .chars()
+            .any(|c| matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|' | '\0') || c.is_control())
+    {
+        return Err("имя конфигурации содержит недопустимые символы".into());
+    }
+    Ok(trimmed.to_owned())
+}
+
+fn preset_file_path(dir: &Path, clean_name: &str) -> PathBuf {
+    dir.join(format!("{clean_name}.json"))
+}
+
+fn list_presets_in(dir: &Path) -> PresetsListResponse {
+    let mut presets = Vec::new();
+    if let Ok(entries) = std::fs::read_dir(dir) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_file() && path.extension().and_then(|e| e.to_str()) == Some("json") {
+                if let Some(stem) = path.file_stem().and_then(|s| s.to_str()) {
+                    presets.push(stem.to_owned());
+                }
+            }
+        }
+    }
+    presets.sort_by(|a, b| a.to_lowercase().cmp(&b.to_lowercase()).then_with(|| a.cmp(b)));
+    let active = active_preset()
+        .read()
+        .unwrap()
+        .clone()
+        .filter(|a| presets.iter().any(|p| p == a));
+    PresetsListResponse { active, presets }
+}
+
+fn save_preset_in(dir: &Path, raw_name: &str) -> Result<PresetsListResponse, String> {
+    let name = sanitize_preset_name(raw_name)?;
+    let (ctrl, tune) = {
+        let cfg = engine::CONFIG.lock().unwrap();
+        let ctrl = SavedCtrlConfig {
+            auto_aim: cfg.auto_aim,
+            weakpoint_only: cfg.weakpoint_only,
+            visible_only: cfg.visible_only,
+            aim_smoothness: cfg.aim_smoothness,
+            aim_fov_deg: cfg.aim_fov_deg,
+            combat_range_m: cfg.combat_range_m,
+            autofire: cfg.autofire,
+            allow_primary: cfg.loadout.allow_primary,
+            allow_secondary: cfg.loadout.allow_secondary,
+            allow_melee: cfg.loadout.allow_melee,
+            director_enabled: cfg.director_enabled,
+        };
+        let tune = match cfg.to_tune_json() {
+            serde_json::Value::Object(map) => map,
+            _ => serde_json::Map::new(),
+        };
+        (ctrl, tune)
+    };
+    let esp = esp_config().read().unwrap().clone();
+    let file = PresetFile {
+        version: 1,
+        ctrl,
+        tune,
+        esp,
+    };
+    let payload = serde_json::to_string_pretty(&file)
+        .map_err(|e| format!("serialize preset failed: {e}"))?;
+
+    std::fs::create_dir_all(dir).map_err(|e| format!("create presets dir failed: {e}"))?;
+    let target = preset_file_path(dir, &name);
+    let seq = PRESET_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let tmp = dir.join(format!("{name}.json.tmp.{}.{seq}", std::process::id()));
+    std::fs::write(&tmp, payload).map_err(|e| format!("write preset tmp failed: {e}"))?;
+    if let Err(e) = std::fs::rename(&tmp, &target) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(format!("rename preset failed: {e}"));
+    }
+    *active_preset().write().unwrap() = Some(name);
+    Ok(list_presets_in(dir))
+}
+
+fn load_preset_in(dir: &Path, raw_name: &str) -> Result<PresetsListResponse, String> {
+    let name = sanitize_preset_name(raw_name)?;
+    let path = preset_file_path(dir, &name);
+    let raw = std::fs::read_to_string(&path)
+        .map_err(|e| format!("не удалось прочитать конфигурацию «{name}»: {e}"))?;
+    let file: PresetFile = serde_json::from_str(&raw)
+        .map_err(|e| format!("повреждён файл конфигурации «{name}»: {e}"))?;
+
+    let policy = {
+        let mut cfg = engine::CONFIG.lock().unwrap();
+        cfg.auto_aim = file.ctrl.auto_aim;
+        cfg.weakpoint_only = file.ctrl.weakpoint_only;
+        cfg.visible_only = file.ctrl.visible_only;
+        if file.ctrl.aim_smoothness.is_finite() {
+            cfg.aim_smoothness = file.ctrl.aim_smoothness.clamp(0.0, 1.0);
+        }
+        if file.ctrl.aim_fov_deg.is_finite() {
+            cfg.aim_fov_deg = file.ctrl.aim_fov_deg.clamp(0.0, 360.0);
+        }
+        if file.ctrl.combat_range_m.is_finite() {
+            let r = file.ctrl.combat_range_m.clamp(0.0, 500.0);
+            cfg.combat_range_m = r;
+            cfg.loadout.primary.range_m = r;
+            cfg.loadout.secondary.range_m = r;
+        }
+        cfg.autofire = file.ctrl.autofire;
+        cfg.loadout.allow_primary = file.ctrl.allow_primary;
+        cfg.loadout.allow_secondary = file.ctrl.allow_secondary;
+        cfg.loadout.allow_melee = file.ctrl.allow_melee;
+        cfg.director_enabled = file.ctrl.director_enabled;
+        cfg.apply_tune_json(&file.tune);
+        cfg.locomotion
+    };
+    let _ = engine::save_default_tas_toml(&policy);
+    *esp_config().write().unwrap() = file.esp;
+    *active_preset().write().unwrap() = Some(name);
+    Ok(list_presets_in(dir))
+}
+
+fn delete_preset_in(dir: &Path, raw_name: &str) -> Result<PresetsListResponse, String> {
+    let name = sanitize_preset_name(raw_name)?;
+    let path = preset_file_path(dir, &name);
+    if path.exists() {
+        std::fs::remove_file(&path)
+            .map_err(|e| format!("не удалось удалить конфигурацию «{name}»: {e}"))?;
+    }
+    let mut act = active_preset().write().unwrap();
+    if act.as_deref() == Some(name.as_str()) {
+        *act = None;
+    }
+    drop(act);
+    Ok(list_presets_in(dir))
+}
+
 fn execute_raycast(req: &RaycastRequest) -> RaycastResponse {
     let geom = if req.layer.eq_ignore_ascii_case("view") {
         router::GEOM.read().unwrap().clone()
@@ -2616,6 +2976,77 @@ mod tests {
         assert!(dir.join("ocr_bad_0001_raw.png").is_file());
         assert!(dir.join("ocr_1_0001_raw.png").is_dir());
 
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn preset_name_validation_blocks_traversal_and_empty() {
+        assert!(sanitize_preset_name("").is_err());
+        assert!(sanitize_preset_name("   ").is_err());
+        assert!(sanitize_preset_name("../evil").is_err());
+        assert!(sanitize_preset_name("a/b").is_err());
+        assert!(sanitize_preset_name("a\\b").is_err());
+        assert!(sanitize_preset_name(".hidden").is_err());
+        assert_eq!(sanitize_preset_name("  Duviri Фарм 1  ").unwrap(), "Duviri Фарм 1");
+    }
+
+    #[test]
+    fn preset_save_load_delete_round_trip_restores_ctrl_tune_and_esp() {
+        let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let saved_cfg = engine::CONFIG.lock().unwrap().clone();
+        let saved_esp = esp_config().read().unwrap().clone();
+        let dir = std::env::temp_dir().join(format!(
+            "wf-tas-presets-test-{}",
+            SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_nanos()
+        ));
+        {
+            let mut cfg = engine::CONFIG.lock().unwrap();
+            cfg.aim_fov_deg = 145.0;
+            cfg.combat_range_m = 88.0;
+            cfg.weakpoint_only = true;
+            cfg.locomotion.allow_archwing = false;
+        }
+        *esp_config().write().unwrap() = EspConfigDto {
+            enabled: true,
+            categories: vec!["containers".into()],
+            exact: vec!["DuviriRockItemContainer".into()],
+            max_dist_m: 180.0,
+        };
+
+        let listed = save_preset_in(&dir, "Duviri").expect("save preset");
+        assert_eq!(listed.presets, vec!["Duviri".to_owned()]);
+        assert_eq!(listed.active.as_deref(), Some("Duviri"));
+
+        // Mutate state away from saved values.
+        {
+            let mut cfg = engine::CONFIG.lock().unwrap();
+            cfg.aim_fov_deg = 30.0;
+            cfg.combat_range_m = 10.0;
+            cfg.weakpoint_only = false;
+            cfg.locomotion.allow_archwing = true;
+        }
+        *esp_config().write().unwrap() = EspConfigDto::default();
+
+        load_preset_in(&dir, "Duviri").expect("load preset");
+        {
+            let cfg = engine::CONFIG.lock().unwrap();
+            assert!((cfg.aim_fov_deg - 145.0).abs() < 1e-3);
+            assert!((cfg.combat_range_m - 88.0).abs() < 1e-3);
+            assert!(cfg.weakpoint_only);
+            assert!(!cfg.locomotion.allow_archwing);
+        }
+        let esp = esp_config().read().unwrap().clone();
+        assert!(esp.enabled);
+        assert_eq!(esp.categories, vec!["containers".to_owned()]);
+        assert_eq!(esp.exact, vec!["DuviriRockItemContainer".to_owned()]);
+        assert!((esp.max_dist_m - 180.0).abs() < 1e-3);
+
+        let after_del = delete_preset_in(&dir, "Duviri").expect("delete preset");
+        assert!(after_del.presets.is_empty());
+        assert_eq!(after_del.active, None);
+
+        *engine::CONFIG.lock().unwrap() = saved_cfg;
+        *esp_config().write().unwrap() = saved_esp;
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

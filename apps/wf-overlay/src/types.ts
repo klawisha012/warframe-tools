@@ -222,6 +222,46 @@ export interface ObjectsResponse {
   items: ObjectEntry[];
 }
 
+export interface EspConfig {
+  enabled: boolean;
+  categories: string[];
+  exact: string[];
+  max_dist_m: number;
+}
+
+export type EspConfigPatch = Partial<EspConfig>;
+
+export interface EspItem {
+  kind: string;
+  label: string;
+  x: number;
+  y: number;
+  dist: number;
+  rarity: string;
+  categories: string[];
+}
+
+export interface EspFrameResponse {
+  enabled: boolean;
+  hidden: boolean;
+  rect: [number, number, number, number];
+  items: EspItem[];
+}
+
+export interface PresetsListResponse {
+  active: string | null;
+  presets: string[];
+}
+
+export function defaultEspConfig(): EspConfig {
+  return {
+    enabled: false,
+    categories: [],
+    exact: [],
+    max_dist_m: 250,
+  };
+}
+
 export interface RouteWallClip {
   seg_idx: number;
   from: [number, number, number];

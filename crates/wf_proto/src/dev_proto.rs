@@ -398,6 +398,61 @@ pub struct ObjectsResponse {
     pub items: Vec<ObjectEntry>,
 }
 
+fn default_esp_max_dist_m() -> f32 {
+    250.0
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct EspConfigDto {
+    pub enabled: bool,
+    pub categories: Vec<String>,
+    pub exact: Vec<String>,
+    #[serde(default = "default_esp_max_dist_m")]
+    pub max_dist_m: f32,
+}
+
+impl Default for EspConfigDto {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            categories: Vec::new(),
+            exact: Vec::new(),
+            max_dist_m: default_esp_max_dist_m(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct EspItemDto {
+    pub kind: String,
+    pub label: String,
+    pub x: f32,
+    pub y: f32,
+    pub dist: f32,
+    pub rarity: String,
+    pub categories: Vec<String>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct EspFrameResponse {
+    pub enabled: bool,
+    pub hidden: bool,
+    pub rect: [i32; 4],
+    pub items: Vec<EspItemDto>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct PresetsListResponse {
+    pub active: Option<String>,
+    pub presets: Vec<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct PresetNameRequest {
+    pub name: String,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct RaycastRequest {
     pub from: [f32; 3],
