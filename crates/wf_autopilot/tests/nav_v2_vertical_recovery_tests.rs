@@ -2,7 +2,9 @@ use wf_autopilot::nav_v2::{
     SkillState, SkillTickInput, TacticalSkillExecutor, VerticalAndRecoveryController,
     VerticalRecoveryContext, VAULT_PITCH_MAX_RAD, VAULT_PITCH_MIN_RAD,
 };
-use wf_autopilot::session_hazards::{HazardDetector, SessionHazardKind};
+use wf_autopilot::session_hazards::{
+    FailureEscalation, FailureReason, HazardDetector, SessionHazardKind, SpatialFailureMemory,
+};
 use wf_autopilot::{AgentState, MovementProfile, TasAction, TasPhysics, TasWorldRef};
 use wf_spatial::landscape::LandscapeGeometryBuilder;
 use wf_spatial::local_3d::Local3DPath;
@@ -1371,4 +1373,474 @@ fn guided_climb_refuses_to_latch_when_far_off_launch_floor() {
         dir
     );
     assert_eq!(ctrl.active_climb_link_id(), None);
+}
+
+#[test]
+fn spatial_failure_memory_escalates_cluster_from_suppress_parkour_to_detour_box_and_expires_after_ttl() {
+    let mut mem = SpatialFailureMemory::new();
+    let p1 = [10.0, 0.0, 5.0];
+    let p2 = [11.5, 0.0, 6.0]; // ~1.8 m from p1 (within 3.5 m cluster)
+    let p_far = [20.0, 0.0, 5.0];
+    let p_upper = [10.0, 6.0, 5.0]; // different floor (+6 m Y)
+
+    // 1st failure -> SuppressParkour (r = 3.5 m, TTL = 12 s), no detour box yet.
+    let esc1 = mem.record_failure(p1, FailureReason::StaticPin, 10.0);
+    match esc1 {
+        FailureEscalation::SuppressParkour {
+            center,
+            radius_m,
+            expires_at_s,
+        } => {
+            assert_eq!(center, p1);
+            assert!((radius_m - 3.5).abs() < 1e-4);
+            assert!((expires_at_s - 22.0).abs() < 1e-4);
+        }
+        other => panic!("1st failure must return SuppressParkour, got {other:?}"),
+    }
+    assert!(mem.is_parkour_suppressed([12.0, 0.0, 5.0], 15.0));
+    assert!(!mem.is_parkour_suppressed(p_far, 15.0));
+    assert!(!mem.is_parkour_suppressed(p_upper, 15.0));
+    assert!(mem.to_dynamic_cost_boxes(15.0).is_empty());
+
+    // Independent upper-floor failure starts fresh at hit 1.
+    assert!(matches!(
+        mem.record_failure(p_upper, FailureReason::FailedJump, 12.0),
+        FailureEscalation::SuppressParkour { .. }
+    ));
+
+    // 2nd failure in same 3.5 m cluster -> StampDetourBox (cost_mult = 50.0, TTL = 25 s, hit_count = 2).
+    let esc2 = mem.record_failure(p2, FailureReason::StaticPin, 14.0);
+    match esc2 {
+        FailureEscalation::StampDetourBox {
+            center,
+            box_,
+            hit_count,
+        } => {
+            assert_eq!(hit_count, 2);
+            assert!((box_.cost_mult - 50.0).abs() < 1e-4);
+            assert!(center[0] >= box_.lo[0] && center[0] <= box_.hi[0]);
+            assert!(center[1] >= box_.lo[1] && center[1] <= box_.hi[1]);
+            assert!(center[2] >= box_.lo[2] && center[2] <= box_.hi[2]);
+        }
+        other => panic!("2nd failure must return StampDetourBox, got {other:?}"),
+    }
+    let boxes_at_20 = mem.to_dynamic_cost_boxes(20.0);
+    assert_eq!(boxes_at_20.len(), 1);
+    assert!((boxes_at_20[0].cost_mult - 50.0).abs() < 1e-4);
+    assert!(mem.is_parkour_suppressed(p2, 20.0));
+
+    // 3rd failure refreshes cluster TTL without duplicating boxes.
+    let esc3 = mem.record_failure([10.5, 0.0, 5.5], FailureReason::HardWallSlam, 16.0);
+    assert!(matches!(
+        esc3,
+        FailureEscalation::StampDetourBox { hit_count: 3, .. }
+    ));
+    assert_eq!(mem.to_dynamic_cost_boxes(30.0).len(), 1);
+
+    // After 25 s TTL from last hit (16.0 + 25.0 = 41.0), both box and suppression expire.
+    assert!(mem.to_dynamic_cost_boxes(41.1).is_empty());
+    assert!(!mem.is_parkour_suppressed(p1, 41.1));
+    assert!(matches!(
+        mem.record_failure(p1, FailureReason::StaticPin, 42.0),
+        FailureEscalation::SuppressParkour { .. }
+    ));
+
+    // Reset clears everything cleanly.
+    mem.reset();
+    assert!(!mem.is_parkour_suppressed(p1, 42.5));
+    assert!(mem.to_dynamic_cost_boxes(42.5).is_empty());
+
+    // Integration with HazardDetector::to_dynamic_cost_boxes.
+    let mut hd = HazardDetector::new();
+    assert!(matches!(
+        hd.record_failure(p1, FailureReason::StaticPin, 1.0),
+        FailureEscalation::SuppressParkour { .. }
+    ));
+    assert!(hd.is_parkour_suppressed(p1, 5.0));
+    assert!(hd.to_dynamic_cost_boxes(5.0).is_empty());
+    assert!(matches!(
+        hd.record_failure(p2, FailureReason::StaticPin, 3.0),
+        FailureEscalation::StampDetourBox { hit_count: 2, .. }
+    ));
+    let hd_boxes = hd.to_dynamic_cost_boxes(10.0);
+    assert_eq!(hd_boxes.len(), 1);
+    assert!((hd_boxes[0].cost_mult - 50.0).abs() < 1e-4);
+    assert!(hd.to_dynamic_cost_boxes(29.0).is_empty());
+}
+
+#[test]
+fn static_pin_escalates_failure_hit_count_and_stamps_detour_box_on_second_hit() {
+    let mut b = LandscapeGeometryBuilder::new();
+    b.add_static_box([-4.5, -0.5, -2.0], [2.6, 0.0, 22.0]);
+    b.add_static_box([2.0, 0.0, -2.0], [2.6, 5.0, 22.0]);
+    let geom = b.build();
+
+    let path = make_path(
+        vec![[0.0, 0.0, 0.0], [0.0, 0.0, 20.0]],
+        vec![seg_walk(4.0, 5.0)],
+    );
+    let mut exec = TacticalSkillExecutor::new();
+    let mut ctrl = VerticalAndRecoveryController::new();
+    let dt = 1.0 / 60.0;
+    let mut now_s = 0.0f32;
+
+    // 1st StaticPin at [1.55, 0.0, 4.0] -> hit_count == 1 (SuppressParkour, no detour box).
+    let st1 = AgentState::new_grounded([1.55, 0.0, 4.0]);
+    let mut sig1 = None;
+    for _ in 0..120 {
+        now_s += dt;
+        let _ = exec.tick_with_extension(
+            &SkillTickInput {
+                state: &st1,
+                path: &path,
+                geom: Some(&geom),
+                dynamics: &[],
+                profile: MovementProfile::UniversalParkour,
+                stop_goal: None,
+                dt_s: dt,
+                ahead: None,
+            },
+            &mut ctrl.as_extension(VerticalRecoveryContext {
+                now_s,
+                ..VerticalRecoveryContext::default()
+            }),
+        );
+        let sig = ctrl.take_signals();
+        if sig.request_replan {
+            sig1 = Some(sig);
+            break;
+        }
+    }
+    let sig1 = sig1.expect("1st static pin must complete with request_replan");
+    assert_eq!(sig1.failure_hit_count, 1);
+    assert!(ctrl.failure_memory().is_parkour_suppressed(st1.pos, now_s));
+    assert!(ctrl.failure_memory().to_dynamic_cost_boxes(now_s).is_empty());
+
+    // 2nd StaticPin within 3.5 m ([1.55, 0.0, 5.0]) after 1.5 s cooldown -> hit_count == 2 + detour box.
+    let st2 = AgentState::new_grounded([1.55, 0.0, 5.0]);
+    let mut sig2 = None;
+    for _ in 0..240 {
+        now_s += dt;
+        let _ = exec.tick_with_extension(
+            &SkillTickInput {
+                state: &st2,
+                path: &path,
+                geom: Some(&geom),
+                dynamics: &[],
+                profile: MovementProfile::UniversalParkour,
+                stop_goal: None,
+                dt_s: dt,
+                ahead: None,
+            },
+            &mut ctrl.as_extension(VerticalRecoveryContext {
+                now_s,
+                ..VerticalRecoveryContext::default()
+            }),
+        );
+        let sig = ctrl.take_signals();
+        if sig.request_replan {
+            sig2 = Some(sig);
+            break;
+        }
+    }
+    let sig2 = sig2.expect("2nd static pin must complete with request_replan");
+    assert_eq!(sig2.failure_hit_count, 2);
+    let boxes = ctrl.failure_memory().to_dynamic_cost_boxes(now_s);
+    assert_eq!(boxes.len(), 1);
+    assert!((boxes[0].cost_mult - 50.0).abs() < 1e-4);
+}
+
+#[test]
+fn static_pin_escape_rejects_cliff_and_respawn_pit_and_picks_floor_backed_lateral_dir() {
+    // Narrow cliff-edge walkway: walkable floor x in [-0.6, 1.4], z in [-6.0, 14.0];
+    // solid wall on +X at x in [1.2, 1.8]; sheer cliff drop on -X (x < -0.6).
+    let mut b = LandscapeGeometryBuilder::new();
+    b.add_static_box([-0.6, -0.5, -6.0], [1.4, 0.0, 14.0]);
+    b.add_static_box([1.2, 0.0, -6.0], [1.8, 5.0, 14.0]);
+    let geom = b.build();
+
+    let path = make_path(
+        vec![[0.5, 0.0, -4.0], [0.5, 0.0, 12.0]],
+        vec![seg_walk(2.0, 5.0)],
+    );
+    let dt = 1.0 / 60.0;
+    let st = AgentState::new_grounded([0.8, 0.0, 2.0]);
+
+    // Case 1: Pure cliff drop on -X (no RespawnPit stamped) — downward floor probes reject -X.
+    let mut exec_cliff = TacticalSkillExecutor::new();
+    let mut ctrl_cliff = VerticalAndRecoveryController::new();
+    let mut cliff_escape_dir = None;
+    for tick in 1..=90 {
+        let dir = exec_cliff.tick_with_extension(
+            &SkillTickInput {
+                state: &st,
+                path: &path,
+                geom: Some(&geom),
+                dynamics: &[],
+                profile: MovementProfile::UniversalParkour,
+                stop_goal: None,
+                dt_s: dt,
+                ahead: None,
+            },
+            &mut ctrl_cliff.as_extension(VerticalRecoveryContext {
+                now_s: tick as f32 * dt,
+                ..VerticalRecoveryContext::default()
+            }),
+        );
+        if dir.state == SkillState::HazardRecovery {
+            cliff_escape_dir = Some(dir.move_dir_xz);
+            break;
+        }
+    }
+    let cliff_dir = cliff_escape_dir.expect("cliff-edge static pin must trigger HazardRecovery");
+    assert!(
+        cliff_dir[0] >= -0.25,
+        "cliff-edge escape must NEVER step off -X cliff, got {cliff_dir:?}"
+    );
+    assert!(
+        cliff_dir[1].abs() >= 0.75,
+        "cliff-edge escape must choose floor-backed lateral walkway (±Z), got {cliff_dir:?}"
+    );
+
+    // Case 2: Solid floor extended on -X BUT covered by a known RespawnPit -> pit check rejects -X.
+    let mut b_pit = LandscapeGeometryBuilder::new();
+    b_pit.add_static_box([-6.0, -0.5, -6.0], [1.4, 0.0, 14.0]);
+    b_pit.add_static_box([1.2, 0.0, -6.0], [1.8, 5.0, 14.0]);
+    let geom_pit = b_pit.build();
+
+    let mut hazards = HazardDetector::new();
+    hazards.stamp_hazard(
+        SessionHazardKind::RespawnPit,
+        [-6.0, -4.0, -6.0],
+        [-0.4, 2.0, 14.0],
+        [-3.0, 0.0, 4.0],
+        3.0,
+        None,
+    );
+
+    let mut exec_pit = TacticalSkillExecutor::new();
+    let mut ctrl_pit = VerticalAndRecoveryController::new();
+    let mut pit_escape_dir = None;
+    for tick in 1..=90 {
+        let dir = exec_pit.tick_with_extension(
+            &SkillTickInput {
+                state: &st,
+                path: &path,
+                geom: Some(&geom_pit),
+                dynamics: &[],
+                profile: MovementProfile::UniversalParkour,
+                stop_goal: None,
+                dt_s: dt,
+                ahead: None,
+            },
+            &mut ctrl_pit.as_extension(VerticalRecoveryContext {
+                now_s: tick as f32 * dt,
+                hazards: Some(&hazards),
+                ..VerticalRecoveryContext::default()
+            }),
+        );
+        if dir.state == SkillState::HazardRecovery {
+            pit_escape_dir = Some(dir.move_dir_xz);
+            break;
+        }
+    }
+    let pit_dir = pit_escape_dir.expect("pit-adjacent static pin must trigger HazardRecovery");
+    assert!(
+        pit_dir[0] >= -0.25,
+        "escape must NEVER step into -X RespawnPit, got {pit_dir:?}"
+    );
+    assert!(
+        pit_dir[1].abs() >= 0.75,
+        "escape must pick floor-backed lateral walkway away from RespawnPit, got {pit_dir:?}"
+    );
+}
+
+#[test]
+fn guided_climb_closed_loop_prediction_brakes_on_overshoot_and_fires_dj_or_air_roll_when_short() {
+    let path = make_path(
+        vec![
+            [0.0, 0.0, 0.0],
+            [0.0, 0.0, 2.0],
+            [0.0, 4.0, 6.0],
+            [0.0, 4.0, 14.0],
+        ],
+        vec![
+            seg_walk(4.0, 10.0),
+            seg_parkour(ParkourLinkKind::Climb, 10.0, None),
+            seg_walk(4.0, 6.0),
+        ],
+    );
+    let dt = 1.0 / 60.0;
+
+    let latch_and_eval = |air_state: AgentState| {
+        let mut exec = TacticalSkillExecutor::new();
+        let mut ctrl = VerticalAndRecoveryController::new();
+        let launch_st = AgentState::new_grounded([0.0, 0.0, 2.0]);
+        let d0 = exec.tick_with_extension(
+            &SkillTickInput {
+                state: &launch_st,
+                path: &path,
+                geom: None,
+                dynamics: &[],
+                profile: MovementProfile::UniversalParkour,
+                stop_goal: None,
+                dt_s: dt,
+                ahead: None,
+            },
+            &mut ctrl.as_extension(VerticalRecoveryContext {
+                now_s: 0.1,
+                ..VerticalRecoveryContext::default()
+            }),
+        );
+        assert_eq!(d0.state, SkillState::GuidedClimb);
+        assert!(matches!(d0.action, TasAction::BulletJump { .. }));
+
+        exec.tick_with_extension(
+            &SkillTickInput {
+                state: &air_state,
+                path: &path,
+                geom: None,
+                dynamics: &[],
+                profile: MovementProfile::UniversalParkour,
+                stop_goal: None,
+                dt_s: dt,
+                ahead: None,
+            },
+            &mut ctrl.as_extension(VerticalRecoveryContext {
+                now_s: 0.3,
+                ..VerticalRecoveryContext::default()
+            }),
+        )
+    };
+
+    // 1. Overshooting airborne state: y = 4.8, z = 4.5, vy = 4.0, vz = 18.0 -> p_land_z ~ 14.5 >> 6.0.
+    // Must brake instead of firing an accelerating AirRoll/DoubleJump past the balcony.
+    let mut st_over = AgentState::new_grounded([0.0, 4.8, 4.5]);
+    st_over.grounded = false;
+    st_over.vel = [0.0, 4.0, 18.0];
+    st_over.air_jumps = 1;
+    st_over.air_roll_ok = true;
+    let d_over = latch_and_eval(st_over);
+    assert_eq!(d_over.state, SkillState::GuidedClimb);
+    assert!(
+        !matches!(d_over.action, TasAction::AirRoll { .. } | TasAction::DoubleJump { .. }),
+        "overshooting GuidedClimb must NOT fire AirRoll or DoubleJump past balcony, got {:?}",
+        d_over.action
+    );
+    assert!(
+        d_over.move_dir_xz[1] < -0.5,
+        "overshooting GuidedClimb must brake opposite +Z velocity, got {:?}",
+        d_over.move_dir_xz
+    );
+
+    // 2. Vertically falling short: y = 3.2, vy = 1.0 -> cannot reach y = 4.0 -> fires DoubleJump.
+    let mut st_short_dj = AgentState::new_grounded([0.0, 3.2, 3.5]);
+    st_short_dj.grounded = false;
+    st_short_dj.vel = [0.0, 1.0, 3.0];
+    st_short_dj.air_jumps = 1;
+    st_short_dj.air_roll_ok = true;
+    let d_short_dj = latch_and_eval(st_short_dj);
+    assert_eq!(d_short_dj.state, SkillState::GuidedClimb);
+    assert!(
+        matches!(d_short_dj.action, TasAction::DoubleJump { .. }),
+        "falling-short GuidedClimb below balcony height must fire DoubleJump, got {:?}",
+        d_short_dj.action
+    );
+
+    // 3. Horizontally falling short above lip: y = 4.2, z = 3.2, vy = 0.5, vz = 2.0 -> p_land_z ~ 3.54 < 6.0.
+    // Fires AirRoll onto spec.end.
+    let mut st_short_roll = AgentState::new_grounded([0.0, 4.2, 3.2]);
+    st_short_roll.grounded = false;
+    st_short_roll.vel = [0.0, 0.5, 2.0];
+    st_short_roll.air_jumps = 0;
+    st_short_roll.air_roll_ok = true;
+    let d_short_roll = latch_and_eval(st_short_roll);
+    assert_eq!(d_short_roll.state, SkillState::GuidedClimb);
+    assert!(
+        matches!(d_short_roll.action, TasAction::AirRoll { .. }),
+        "falling-short GuidedClimb at lip height must fire AirRoll onto balcony, got {:?}",
+        d_short_roll.action
+    );
+    assert!(
+        d_short_roll.move_dir_xz[1] > 0.7,
+        "short-fall AirRoll must steer toward +Z spec.end, got {:?}",
+        d_short_roll.move_dir_xz
+    );
+}
+
+#[test]
+fn wall_hop_shaft_constrains_exit_yaw_to_forward_half_plane_toward_end() {
+    // Climbable shaft wall sits behind the player at z in [-1.5, -1.0] (normal = [0, 0, +1] toward +Z),
+    // while spec.end is forward at [0.0, 12.0, 4.0]. Raw into_wall = [0, -1] points directly backwards!
+    let mut b = LandscapeGeometryBuilder::new();
+    b.add_static_box([-3.0, -0.5, -1.0], [3.0, 0.0, 6.0]);
+    b.add_static_box([-3.0, -0.5, -1.5], [3.0, 16.0, -1.0]); // rear wall facing +Z
+    let geom = b.build();
+
+    let path = make_path(
+        vec![[0.0, 0.0, 0.0], [0.0, 12.0, 4.0], [0.0, 12.0, 10.0]],
+        vec![
+            seg_parkour(ParkourLinkKind::WallHopShaft, 16.0, None),
+            seg_walk(4.0, 4.0),
+        ],
+    );
+    let dt = 1.0 / 60.0;
+    let mut exec = TacticalSkillExecutor::new();
+    let mut ctrl = VerticalAndRecoveryController::new();
+
+    // Grounded launch on WallHopShaft.
+    let st_launch = AgentState::new_grounded([0.0, 0.0, 0.0]);
+    let d0 = exec.tick_with_extension(
+        &SkillTickInput {
+            state: &st_launch,
+            path: &path,
+            geom: Some(&geom),
+            dynamics: &[],
+            profile: MovementProfile::UniversalParkour,
+            stop_goal: None,
+            dt_s: dt,
+            ahead: None,
+        },
+        &mut ctrl.as_extension(VerticalRecoveryContext {
+            now_s: 0.1,
+            ..VerticalRecoveryContext::default()
+        }),
+    );
+    assert_eq!(d0.state, SkillState::GuidedClimb);
+
+    // Airborne adjacent to the rear wall (z = -0.2, wall at z = -1.0, normal = +Z).
+    let mut st_air = AgentState::new_grounded([0.0, 4.0, -0.2]);
+    st_air.grounded = false;
+    st_air.vel = [0.0, 2.0, 0.0];
+    st_air.wall_hop_cd_s = 0.0;
+    let d_hop = exec.tick_with_extension(
+        &SkillTickInput {
+            state: &st_air,
+            path: &path,
+            geom: Some(&geom),
+            dynamics: &[],
+            profile: MovementProfile::UniversalParkour,
+            stop_goal: None,
+            dt_s: dt,
+            ahead: None,
+        },
+        &mut ctrl.as_extension(VerticalRecoveryContext {
+            now_s: 0.3,
+            ..VerticalRecoveryContext::default()
+        }),
+    );
+    assert_eq!(d_hop.state, SkillState::GuidedClimb);
+    match d_hop.action {
+        TasAction::WallHop { exit_yaw, .. } => {
+            let exit_dir = [exit_yaw.sin(), exit_yaw.cos()];
+            let to_end = [0.0f32, 4.2f32];
+            let to_end_len = to_end[0].hypot(to_end[1]);
+            let fwd_dot = (exit_dir[0] * to_end[0] + exit_dir[1] * to_end[1]) / to_end_len;
+            assert!(
+                fwd_dot >= -1e-4,
+                "WallHopShaft exit_yaw must lie in forward half-plane toward spec.end (dot >= 0), got exit_dir={exit_dir:?} dot={fwd_dot}"
+            );
+        }
+        other => panic!("expected WallHop adjacent to shaft wall, got {other:?}"),
+    }
 }
