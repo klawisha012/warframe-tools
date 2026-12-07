@@ -219,12 +219,11 @@ impl TasCombat {
 
         let traj_dir = normalize3_or(inp.move_dir, inp.player_vel);
 
-        // Select best candidate by (priority_rank, weakpoint_mult desc when weakpoint_only, distance asc):
+        // Select best candidate by (priority_rank, distance asc):
         // rank 0: DestructibleGrate blocking next grate_range_m
         // rank 1: CaptureTarget in range + LOS
-        // rank 2: Objective HostileEnemy in range + LOS
-        // rank 3: Non-objective HostileEnemy in range + LOS (skipped in non-weapon modes)
-        let mut best: Option<(u8, f32, f32, &CombatCandidate, [f32; 3])> = None;
+        // rank 2: HostileEnemy in range + LOS (closest enemy always targeted first)
+        let mut best: Option<(u8, f32, &CombatCandidate, [f32; 3])> = None;
 
         for c in inp.candidates {
             if !c.alive {
@@ -256,23 +255,22 @@ impl TasCombat {
                     if dist > max_range {
                         continue;
                     }
-                    if is_objective { 2u8 } else { 3u8 }
+                    2u8
                 }
             };
 
-            // Skip LOS raycast if a strictly better-ranked candidate already exists
-            // (and in non-weakpoint mode, if a closer same-rank candidate already exists).
-            if let Some((best_rank, _, best_dist, _, _)) = best {
-                if rank > best_rank || (!inp.weakpoint_only && rank == best_rank && dist >= best_dist) {
+            // Skip LOS raycast if a strictly better-ranked or closer same-rank candidate already exists.
+            if let Some((best_rank, best_dist, _, _)) = best {
+                if rank > best_rank || (rank == best_rank && dist >= best_dist + 0.5) {
                     continue;
                 }
             }
 
-            let (clear_aim, wp_mult) = if inp.weakpoint_only && !matches!(c.kind, TargetKind::DestructibleGrate) {
+            let clear_aim = if inp.weakpoint_only && !matches!(c.kind, TargetKind::DestructibleGrate) {
                 let Some(wp) = select_best_weakpoint(inp.sight_geom, inp.coll_geom, eye, muzzle, c) else {
                     continue;
                 };
-                (wp.pos, wp.multiplier)
+                wp.pos
             } else {
                 // Multi-point LOS check (head + center-mass torso + low torso) from both eye and muzzle
                 // so we neither skip enemies behind low cover nor fire into balcony railings/fences.
@@ -286,18 +284,13 @@ impl TasCombat {
                 ) else {
                     continue;
                 };
-                (pt, 1.0)
+                pt
             };
 
             let aim_dist = d3(eye, clear_aim);
-            if let Some((best_rank, best_mult, best_dist, _, _)) = best {
-                if rank == best_rank {
-                    let worse_mult = inp.weakpoint_only && wp_mult + 0.05 < best_mult;
-                    let same_mult_farther = (!inp.weakpoint_only || (wp_mult - best_mult).abs() <= 0.05)
-                        && aim_dist >= best_dist;
-                    if worse_mult || same_mult_farther {
-                        continue;
-                    }
+            if let Some((best_rank, best_dist, _, _)) = best {
+                if rank == best_rank && aim_dist >= best_dist {
+                    continue;
                 }
             }
 
@@ -306,14 +299,14 @@ impl TasCombat {
                 (_, Some(spec)) => lead_aim_point(clear_aim, c.vel, aim_dist, spec.proj_speed_m_s),
                 (_, None) => clear_aim,
             };
-            best = Some((rank, wp_mult, aim_dist, c, aim_point));
+            best = Some((rank, aim_dist, c, aim_point));
         }
 
         // Handle non-weapon mode rule (`OperatorSling` / `WukongCloud`).
         if non_weapon_mode {
-            if let Some((rank, _, _, _, _)) = best {
+            if let Some((rank, _, _, _)) = best {
                 // Only ranks 0..=2 (DestructibleGrate, CaptureTarget, Objective HostileEnemy)
-                // reach here because rank 3 was filtered above.
+                // reach here because non-objective enemies were filtered above.
                 debug_assert!(rank <= 2);
                 out.need_warframe_weapons = true;
             }
@@ -331,7 +324,7 @@ impl TasCombat {
             out.request_reload = true;
         }
 
-        if let Some((_, _, dist, c, aim_point)) = best {
+        if let Some((_, dist, c, aim_point)) = best {
             if dist < self.policy.melee_range_m && self.policy.allow_melee {
                 out.action = CombatAction::Melee { target_id: c.id, kind: c.kind, aim_point };
             } else if let Some(spec) = active_spec {

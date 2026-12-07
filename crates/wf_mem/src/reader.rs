@@ -1340,7 +1340,6 @@ pub fn start(shared: Arc<RwLock<Shared>>, pid: Option<u32>) {
             // Быстрый поток: матрица камеры (64 байта), позиция игрока и залоченный враг (~500–1000 Гц).
             s.spawn(|| {
                 let mut fill = EyeFill::default();
-                let mut prev_tgt: Option<(u64, [f32; 3], Instant, [f32; 3])> = None;
                 while !stop.load(Ordering::Relaxed) {
                     let addrs = shared.read().unwrap().snapshot.as_ref().map(|s| (s.camera, s.avatar, s.player));
                     if let Some((camera, avatar, snap_player)) = addrs {
@@ -1384,57 +1383,21 @@ pub fn start(shared: Arc<RwLock<Shared>>, pid: Option<u32>) {
                                         )
                                         .unwrap_or([t_pos[0], t_pos[1] + 1.55, t_pos[2]]);
                                         let now_t = Instant::now();
-                                        let vel = match prev_tgt {
-                                            Some((pa, prev_p, prev_at, prev_v)) if pa == t_addr => {
-                                                let dt = now_t.duration_since(prev_at).as_secs_f32();
-                                                if dt >= 0.012 {
-                                                    let raw_v = [
-                                                        (aim_pos[0] - prev_p[0]) / dt,
-                                                        (aim_pos[1] - prev_p[1]) / dt,
-                                                        (aim_pos[2] - prev_p[2]) / dt,
-                                                    ];
-                                                    let spd = (raw_v[0] * raw_v[0]
-                                                        + raw_v[1] * raw_v[1]
-                                                        + raw_v[2] * raw_v[2])
-                                                        .sqrt();
-                                                    let next_v = if spd.is_finite() && spd <= 25.0 {
-                                                        const ALPHA: f32 = 0.40;
-                                                        [
-                                                            prev_v[0] * (1.0 - ALPHA) + raw_v[0] * ALPHA,
-                                                            prev_v[1] * (1.0 - ALPHA) + raw_v[1] * ALPHA,
-                                                            prev_v[2] * (1.0 - ALPHA) + raw_v[2] * ALPHA,
-                                                        ]
-                                                    } else {
-                                                        prev_v
-                                                    };
-                                                    prev_tgt = Some((t_addr, aim_pos, now_t, next_v));
-                                                    next_v
-                                                } else {
-                                                    prev_v
-                                                }
-                                            }
-                                            _ => {
-                                                prev_tgt = Some((t_addr, aim_pos, now_t, [0.0; 3]));
-                                                [0.0; 3]
-                                            }
-                                        };
                                         *crate::LIVE_TARGET_TRACK.write().unwrap() =
                                             Some(crate::LiveTargetTrack {
                                                 addr: t_addr,
                                                 pos: t_pos,
                                                 aim_pos,
-                                                vel,
+                                                vel: [0.0; 3],
                                                 alive,
                                                 updated: now_t,
                                             });
                                     }
                                 }
                             } else {
-                                prev_tgt = None;
                                 *crate::LIVE_TARGET_TRACK.write().unwrap() = None;
                             }
-                        } else if prev_tgt.is_some() {
-                            prev_tgt = None;
+                        } else if crate::LIVE_TARGET_TRACK.read().unwrap().is_some() {
                             *crate::LIVE_TARGET_TRACK.write().unwrap() = None;
                         }
                     }

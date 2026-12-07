@@ -413,16 +413,10 @@ struct PlannerDirective {
     weakpoint_only: bool,
     aim_smoothness: f32,
     aim_fov_deg: f32,
-    /// Stable entity address of the locked combat target (for 1 kHz live posture/velocity tracking).
+    /// Stable entity address of the locked combat target (for 1 kHz live posture tracking).
     combat_target_addr: u64,
-    /// Fallback 3D target velocity (m/s) from the 60 Hz planner cache.
-    combat_target_vel: [f32; 3],
     /// Offset from the target's tracked head to the chosen weakpoint (zero for head targets).
     combat_aim_offset: [f32; 3],
-    /// Active weapon projectile speed (m/s; <= 1.0 or >= 10000.0 means hitscan).
-    combat_proj_speed: f32,
-    /// Timestamp when `combat` was evaluated (for sub-frame velocity extrapolation).
-    combat_aim_at: Option<Instant>,
     allow_operator: bool,
     interact_gate: InteractGate,
     interact_scan: Option<u16>,
@@ -907,57 +901,7 @@ fn evaluate_live_mission(
     LiveMissionEval::default()
 }
 
-/// Tracks per-enemy 3D velocity (keyed by stable entity `address`) across planner ticks
-/// so both running horizontal speed and jump/airborne vertical speed are predicted cleanly.
-#[derive(Default)]
-struct EnemyVelTracker {
-    entries: std::collections::HashMap<u64, ([f32; 3], Instant, [f32; 3])>,
-}
-
-impl EnemyVelTracker {
-    fn update(&mut self, objects: &[Object], now: Instant) {
-        self.entries
-            .retain(|_, &mut (_, at, _)| now.duration_since(at) <= Duration::from_secs(1));
-        for o in objects {
-            if o.address == 0 || !o.categories.iter().any(|c| c == "enemies") {
-                continue;
-            }
-            let sample = o.head.unwrap_or([o.pos[0], o.pos[1] + 1.55, o.pos[2]]);
-            match self.entries.get_mut(&o.address) {
-                Some((prev_p, prev_at, prev_v)) => {
-                    let dt = now.duration_since(*prev_at).as_secs_f32();
-                    if dt >= 0.015 {
-                        let raw = [
-                            (sample[0] - prev_p[0]) / dt,
-                            (sample[1] - prev_p[1]) / dt,
-                            (sample[2] - prev_p[2]) / dt,
-                        ];
-                        let spd = (raw[0] * raw[0] + raw[1] * raw[1] + raw[2] * raw[2]).sqrt();
-                        if spd.is_finite() && spd <= 25.0 {
-                            const ALPHA: f32 = 0.45;
-                            for ax in 0..3 {
-                                prev_v[ax] = prev_v[ax] * (1.0 - ALPHA) + raw[ax] * ALPHA;
-                            }
-                        } else {
-                            *prev_v = [0.0; 3];
-                        }
-                        *prev_p = sample;
-                        *prev_at = now;
-                    }
-                }
-                None => {
-                    self.entries.insert(o.address, (sample, now, [0.0; 3]));
-                }
-            }
-        }
-    }
-
-    fn velocity_of(&self, addr: u64) -> [f32; 3] {
-        self.entries.get(&addr).map_or([0.0; 3], |&(_, _, v)| v)
-    }
-}
-
-/// Polls the center reticle ROI at ~7 Hz when `auto_incarnon` is enabled and emits a debounced
+/// Polls the center reticle ROI at ~10 Hz when `auto_incarnon` is enabled and emits a debounced
 /// one-shot MMB (`Alt-Fire`) trigger once the Incarnon charge gauge reaches 100%.
 struct AutoIncarnonWatcher {
     last_poll: Option<Instant>,
@@ -985,13 +929,13 @@ impl AutoIncarnonWatcher {
         }
         if self
             .last_trigger
-            .is_some_and(|t| now.duration_since(t) < Duration::from_secs(3))
+            .is_some_and(|t| now.duration_since(t) < Duration::from_millis(1200))
         {
             return 0;
         }
         if self
             .last_poll
-            .is_some_and(|t| now.duration_since(t) < Duration::from_millis(140))
+            .is_some_and(|t| now.duration_since(t) < Duration::from_millis(100))
         {
             return 0;
         }
@@ -1019,23 +963,19 @@ impl AutoIncarnonWatcher {
 
     fn hold_window_active(&self, now: Instant) -> bool {
         self.last_trigger
-            .is_some_and(|t| now.duration_since(t) < Duration::from_millis(150))
+            .is_some_and(|t| now.duration_since(t) < Duration::from_millis(160))
     }
 }
 
-/// Resolves live target metadata `(addr, handle, vel, aim_offset)` for a chosen `CombatAction`
-/// and updates `wf_mem::LIVE_TARGET_REF` so the 1 kHz fast thread tracks this enemy.
-fn sync_live_target_metadata(
-    action: CombatAction,
-    objects: &[Object],
-    vel_tracker: &EnemyVelTracker,
-) -> (u64, [f32; 3], [f32; 3]) {
+/// Resolves live target metadata `(addr, aim_offset)` for a chosen `CombatAction`
+/// and updates `wf_mem::LIVE_TARGET_REF` so the 1 kHz fast thread tracks this enemy's posture.
+fn sync_live_target_metadata(action: CombatAction, objects: &[Object]) -> (u64, [f32; 3]) {
     let (target_id, aim_point) = match action {
         CombatAction::Shoot { target_id, aim_point, .. }
         | CombatAction::Melee { target_id, aim_point, .. } => (target_id, aim_point),
         CombatAction::None => {
             *wf_mem::LIVE_TARGET_REF.write().unwrap() = None;
-            return (0, [0.0; 3], [0.0; 3]);
+            return (0, [0.0; 3]);
         }
     };
     let matched = objects
@@ -1055,41 +995,21 @@ fn sync_live_target_metadata(
             let off_len = (raw_off[0] * raw_off[0] + raw_off[1] * raw_off[1] + raw_off[2] * raw_off[2]).sqrt();
             // Keep explicit boss-weakspot offset only when aiming at a distinct sub-proxy (> 0.35 m from head).
             let aim_offset = if off_len > 0.35 && off_len < 4.0 { raw_off } else { [0.0; 3] };
-            return (o.address, vel_tracker.velocity_of(o.address), aim_offset);
+            return (o.address, aim_offset);
         }
     }
     *wf_mem::LIVE_TARGET_REF.write().unwrap() = None;
-    (0, [0.0; 3], [0.0; 3])
+    (0, [0.0; 3])
 }
 
-/// Extrapolates a locked combat target's aim point at 250 Hz using the 1 kHz live posture/velocity
-/// tracker (or planner fallback velocity), compensating for Win32 mouse transport lag + projectile ToF.
+/// Resolves the locked combat target's live 1 kHz posture/head position (no velocity extrapolation).
 /// Returns `None` if the 1 kHz tracker reports the locked enemy has already died.
 fn resolve_live_combat_aim(
     dir: &PlannerDirective,
     fallback_aim: [f32; 3],
-    cam_origin: [f32; 3],
+    _cam_origin: [f32; 3],
     now: Instant,
 ) -> Option<[f32; 3]> {
-    const TRANSPORT_LAG_S: f32 = 0.025;
-    let calc_lead = |base: [f32; 3], vel: [f32; 3], age_s: f32| -> [f32; 3] {
-        let dist = d3(cam_origin, base);
-        let tof = if dir.combat_proj_speed.is_finite()
-            && dir.combat_proj_speed > 1.0
-            && dir.combat_proj_speed < 10_000.0
-        {
-            (dist / dir.combat_proj_speed).clamp(0.0, 0.8)
-        } else {
-            0.0
-        };
-        let lead_s = (age_s.clamp(0.0, 0.12) + TRANSPORT_LAG_S + tof).min(0.85);
-        [
-            base[0] + vel[0] * lead_s,
-            base[1] + vel[1] * lead_s,
-            base[2] + vel[2] * lead_s,
-        ]
-    };
-
     if dir.combat_target_addr != 0 {
         if let Some(track) = *wf_mem::LIVE_TARGET_TRACK.read().unwrap() {
             if track.addr == dir.combat_target_addr
@@ -1098,31 +1018,20 @@ fn resolve_live_combat_aim(
                 if !track.alive {
                     return None;
                 }
-                let base = [
+                return Some([
                     track.aim_pos[0] + dir.combat_aim_offset[0],
                     track.aim_pos[1] + dir.combat_aim_offset[1],
                     track.aim_pos[2] + dir.combat_aim_offset[2],
-                ];
-                let t_spd = (track.vel[0] * track.vel[0]
-                    + track.vel[1] * track.vel[1]
-                    + track.vel[2] * track.vel[2])
-                    .sqrt();
-                let vel = if t_spd > 0.05 { track.vel } else { dir.combat_target_vel };
-                let age_s = now.duration_since(track.updated).as_secs_f32();
-                return Some(calc_lead(base, vel, age_s));
+                ]);
             }
         }
     }
-    let age_s = dir
-        .combat_aim_at
-        .map_or(0.0, |at| now.duration_since(at).as_secs_f32());
-    Some(calc_lead(fallback_aim, dir.combat_target_vel, age_s))
+    Some(fallback_aim)
 }
 
 fn collect_combat_candidates(
     objects: &[Object],
     cap_vel: [f32; 3],
-    vel_tracker: &EnemyVelTracker,
     atom: wf_proto::TaskAtomKind,
     flags: &TypedMissionFlags,
     interact_gate: InteractGate,
@@ -1184,19 +1093,13 @@ fn collect_combat_candidates(
             });
         }
         let cand_id = if o.address != 0 { o.address } else { idx as u64 };
-        let cand_vel = if kind == TargetKind::CaptureTarget {
-            let v = vel_tracker.velocity_of(o.address);
-            if v[0].hypot(v[2]) > 0.1 || v[1].abs() > 0.1 { v } else { cap_vel }
-        } else {
-            vel_tracker.velocity_of(o.address)
-        };
         out.push(CombatCandidate {
             id: cand_id,
             kind,
             pos: o.pos,
             head: o.head,
             weakpoints,
-            vel: cand_vel,
+            vel: if kind == TargetKind::CaptureTarget { cap_vel } else { [0.0; 3] },
             alive: true,
         });
     }
@@ -1208,7 +1111,6 @@ fn collect_combat_candidates(
 fn build_standalone_combat_directive(
     cfg: &TasConfig,
     objects: &[Object],
-    vel_tracker: &EnemyVelTracker,
     player: [f32; 3],
     vel: [f32; 3],
     cam_origin: [f32; 3],
@@ -1223,7 +1125,6 @@ fn build_standalone_combat_directive(
     let candidates: Vec<CombatCandidate> = collect_combat_candidates(
         objects,
         [0.0; 3],
-        vel_tracker,
         wf_proto::TaskAtomKind::HoldOrClearZone,
         &TypedMissionFlags::default(),
         InteractGate::None,
@@ -1270,12 +1171,8 @@ fn build_standalone_combat_directive(
     if !cfg.autofire && matches!(evaluated.action, CombatAction::Melee { .. }) {
         evaluated.action = CombatAction::None;
     }
-    let (combat_target_addr, combat_target_vel, combat_aim_offset) =
-        sync_live_target_metadata(evaluated.action, objects, vel_tracker);
-    let combat_proj_speed = cfg
-        .loadout
-        .spec_for(weapon.active_slot)
-        .map_or(0.0, |s| s.proj_speed_m_s);
+    let (combat_target_addr, combat_aim_offset) =
+        sync_live_target_metadata(evaluated.action, objects);
     PlannerDirective {
         active: true,
         directive: None,
@@ -1286,10 +1183,7 @@ fn build_standalone_combat_directive(
         aim_smoothness: cfg.aim_smoothness,
         aim_fov_deg: cfg.aim_fov_deg,
         combat_target_addr,
-        combat_target_vel,
         combat_aim_offset,
-        combat_proj_speed,
-        combat_aim_at: Some(Instant::now()),
         allow_operator: false,
         ..PlannerDirective::default()
     }
@@ -1551,7 +1445,7 @@ fn start_arbiter_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
             }
             if dir.incarnon_tap_id != 0 && dir.incarnon_tap_id != last_incarnon_tap_id {
                 last_incarnon_tap_id = dir.incarnon_tap_id;
-                incarnon_mmb_until = Some(now_inst + Duration::from_millis(55));
+                incarnon_mmb_until = Some(now_inst + Duration::from_millis(65));
             }
             let want_incarnon_mmb = match incarnon_mmb_until {
                 Some(until) if now_inst < until => true,
@@ -1925,16 +1819,18 @@ fn start_arbiter_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
                             let sy = snap.rect[1] + (ny.clamp(0.0, 1.0) * h).round() as i32;
                             let _ = lease.set_cursor_pos(lease_owner, sx, sy);
                         }
+                        let mmb = want_incarnon_mmb
+                            && dir.cursor_mode == wf_proto::CursorMode::Relative3DCamera;
+                        // Release LMB briefly while clicking Alt-Fire (MMB) so Warframe doesn't
+                        // swallow the Incarnon transform trigger during active firing.
                         let _ = lease.apply_frame(
                             lease_owner,
                             &frame.keys_down,
                             frame.mouse_dx,
                             frame.mouse_dy,
-                            frame.lmb,
+                            frame.lmb && !mmb,
                             frame.rmb,
                         );
-                        let mmb = want_incarnon_mmb
-                            && dir.cursor_mode == wf_proto::CursorMode::Relative3DCamera;
                         let _ = lease.send_middle_btn(lease_owner, mmb);
                     }
                 }
@@ -2012,7 +1908,6 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
         .name("tas-planner".to_owned())
         .spawn(move || {
         let mut pipeline = NavV2Pipeline::new();
-        let mut enemy_vel_tracker = EnemyVelTracker::default();
         let mut incarnon_watcher = AutoIncarnonWatcher::default();
         let mut calibrator = SpeedCalibrator::default();
         let physics_model = TasPhysics::default().model;
@@ -2460,7 +2355,6 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
                 op_elapsed_s = 0.0;
                 op_in_burst = false;
                 since_sling_s = 5.0;
-                enemy_vel_tracker.update(&snap.objects, now);
                 let incarnon_tap_id = incarnon_watcher.poll(
                     now,
                     snap.pid,
@@ -2476,7 +2370,6 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
                     let mut dir = build_standalone_combat_directive(
                         &cfg,
                         &snap.objects,
-                        &enemy_vel_tracker,
                         player,
                         vel,
                         cam_origin,
@@ -2634,10 +2527,7 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
                     aim_smoothness: cfg.aim_smoothness,
                     aim_fov_deg: cfg.aim_fov_deg,
                     combat_target_addr: 0,
-                    combat_target_vel: [0.0; 3],
                     combat_aim_offset: [0.0; 3],
-                    combat_proj_speed: 0.0,
-                    combat_aim_at: None,
                     allow_operator: false,
                     interact_gate: InteractGate::None,
                     interact_scan,
@@ -2932,7 +2822,6 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
                 && tracked_mode == MoveMode::Flight3D
                 && buff_remaining_s > 0.0;
             let weapon_state = map_weapon_state(*LIVE_WEAPON.read().unwrap());
-            enemy_vel_tracker.update(&snap.objects, now);
             let mut combat_dir = if cfg.auto_aim || cfg.autofire {
                 let eye = [player[0], player[1] + EYE_HEIGHT_M, player[2]];
                 let cam_origin = wf_mem::LIVE_CAMERA_POS.read().unwrap().unwrap_or(eye);
@@ -2942,7 +2831,6 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
                 let candidates: Vec<CombatCandidate> = collect_combat_candidates(
                     &snap.objects,
                     cap_vel_ema,
-                    &enemy_vel_tracker,
                     eval_atom,
                     &eval_flags,
                     effective_interact_gate,
@@ -3407,12 +3295,8 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
                 0
             };
 
-            let (combat_target_addr, combat_target_vel, combat_aim_offset) =
-                sync_live_target_metadata(combat_dir.action, &snap.objects, &enemy_vel_tracker);
-            let combat_proj_speed = cfg
-                .loadout
-                .spec_for(weapon_state.active_slot)
-                .map_or(0.0, |s| s.proj_speed_m_s);
+            let (combat_target_addr, combat_aim_offset) =
+                sync_live_target_metadata(combat_dir.action, &snap.objects);
             let incarnon_tap_id = incarnon_watcher.poll(
                 now,
                 snap.pid,
@@ -3429,10 +3313,7 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
                 aim_smoothness: cfg.aim_smoothness,
                 aim_fov_deg: cfg.aim_fov_deg,
                 combat_target_addr,
-                combat_target_vel,
                 combat_aim_offset,
-                combat_proj_speed,
-                combat_aim_at: Some(now),
                 allow_operator: cfg.locomotion.allow_operator,
                 interact_gate: effective_interact_gate,
                 interact_scan,
@@ -3973,7 +3854,6 @@ mod tests {
         let cands = collect_combat_candidates(
             &objs,
             [2.0, 0.0, 0.0],
-            &EnemyVelTracker::default(),
             wf_proto::TaskAtomKind::ChaseKill,
             &TypedMissionFlags {
                 suppress_side_combat: true,
@@ -4025,11 +3905,9 @@ mod tests {
         };
         let cam_matrix = wf_autopilot::tas_arbiter::matrix_from_yaw_pitch(0.0, 0.0);
         let cam_origin = [0.6, 1.75, -2.5];
-        let vel_tracker = EnemyVelTracker::default();
         let dir = build_standalone_combat_directive(
             &cfg,
             &objs,
-            &vel_tracker,
             [0.0; 3],
             [0.0; 3],
             cam_origin,
@@ -4055,7 +3933,7 @@ mod tests {
         // Full 360° FOV allows targeting the closer enemy behind the camera.
         cfg.aim_fov_deg = 360.0;
         let dir_360 = build_standalone_combat_directive(
-            &cfg, &objs, &vel_tracker, [0.0; 3], [0.0; 3], cam_origin, &cam_matrix, None, None, weapon,
+            &cfg, &objs, [0.0; 3], [0.0; 3], cam_origin, &cam_matrix, None, None, weapon,
         );
         assert!(matches!(dir_360.combat.action, CombatAction::Shoot { target_id: 1, .. }));
         cfg.aim_fov_deg = 100.0;
@@ -4067,12 +3945,12 @@ mod tests {
         ]);
         cfg.visible_only = true;
         let blocked = build_standalone_combat_directive(
-            &cfg, &objs, &vel_tracker, [0.0; 3], [0.0; 3], cam_origin, &cam_matrix, Some(&wall), None, weapon,
+            &cfg, &objs, [0.0; 3], [0.0; 3], cam_origin, &cam_matrix, Some(&wall), None, weapon,
         );
         assert_eq!(blocked.combat.action, CombatAction::None);
         cfg.visible_only = false;
         let through_wall = build_standalone_combat_directive(
-            &cfg, &objs, &vel_tracker, [0.0; 3], [0.0; 3], cam_origin, &cam_matrix, Some(&wall), None, weapon,
+            &cfg, &objs, [0.0; 3], [0.0; 3], cam_origin, &cam_matrix, Some(&wall), None, weapon,
         );
         assert!(matches!(through_wall.combat.action, CombatAction::Shoot { target_id: 2, .. }));
 
@@ -4100,61 +3978,32 @@ mod tests {
     }
 
     #[test]
-    fn enemy_velocity_tracker_and_live_aim_lead_moving_target_and_drop_dead() {
-        let mut tracker = EnemyVelTracker::default();
-        let t0 = Instant::now();
+    fn live_aim_tracks_posture_without_velocity_lead_and_drops_dead() {
+        let t1 = Instant::now();
         let addr = 0x1122_3344_5566u64;
-        let mk_enemy = |head: [f32; 3]| Object {
-            address: addr,
-            handle: 0xABCD,
-            pos: [head[0], head[1] - 1.5, head[2]],
-            bounds: None,
-            head: Some(head),
-            weakpoints: Vec::new(),
-            kind: "RifleLancerAvatar".to_owned(),
-            hierarchy: vec!["RifleLancerAvatar".to_owned()],
-            categories: vec!["enemies".to_owned()],
-            rarity: wf_mem::Rarity::Common,
-            projected: None,
-            distance: 15.0,
-            service: false,
-        };
-        tracker.update(&[mk_enemy([0.0, 1.5, 15.0])], t0);
-        tracker.update(
-            &[mk_enemy([0.5, 1.7, 15.0])],
-            t0 + Duration::from_millis(50),
-        );
-        let v = tracker.velocity_of(addr);
-        assert!(v[0] > 3.5 && v[1] > 1.0, "expected 3D EMA velocity, got {v:?}");
-
-        let t1 = t0 + Duration::from_millis(60);
         *wf_mem::LIVE_TARGET_TRACK.write().unwrap() = Some(wf_mem::LiveTargetTrack {
             addr,
             pos: [0.5, 0.2, 15.0],
-            aim_pos: [0.5, 1.7, 15.0],
-            vel: [10.0, 4.0, 0.0],
+            aim_pos: [0.5, 1.05, 15.0],
+            vel: [0.0; 3],
             alive: true,
             updated: t1,
         });
         let dir = PlannerDirective {
             combat_target_addr: addr,
-            combat_target_vel: v,
             combat_aim_offset: [0.0; 3],
-            combat_proj_speed: 100.0,
-            combat_aim_at: Some(t1),
             ..PlannerDirective::default()
         };
-        let led = resolve_live_combat_aim(&dir, [0.5, 1.7, 15.0], [0.0, 1.7, 0.0], t1)
-            .expect("alive target must produce led aim point");
-        // Lead = 0.025s transport + ~0.15s ToF => dx ~ 1.75m, dy ~ 0.7m
-        assert!(led[0] > 1.8 && led[1] > 2.2, "expected forward 3D lead, got {led:?}");
+        let aimed = resolve_live_combat_aim(&dir, [0.5, 1.7, 15.0], [0.0, 1.7, 0.0], t1)
+            .expect("alive target must return live 1 kHz posture head");
+        assert_eq!(aimed, [0.5, 1.05, 15.0]);
 
         // Once 1 kHz tracker sees the enemy die, resolve_live_combat_aim stops immediately.
         *wf_mem::LIVE_TARGET_TRACK.write().unwrap() = Some(wf_mem::LiveTargetTrack {
             addr,
             pos: [0.5, 0.2, 15.0],
-            aim_pos: [0.5, 1.7, 15.0],
-            vel: [10.0, 4.0, 0.0],
+            aim_pos: [0.5, 1.05, 15.0],
+            vel: [0.0; 3],
             alive: false,
             updated: t1,
         });
@@ -4189,7 +4038,6 @@ mod tests {
         let cands = collect_combat_candidates(
             &objs,
             [0.0; 3],
-            &EnemyVelTracker::default(),
             wf_proto::TaskAtomKind::InteractObjective,
             &TypedMissionFlags {
                 suppress_side_combat: true,

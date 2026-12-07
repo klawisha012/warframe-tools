@@ -210,6 +210,12 @@ struct WinRect {
 }
 
 #[repr(C)]
+struct WinPoint {
+    x: i32,
+    y: i32,
+}
+
+#[repr(C)]
 struct BitmapInfoHeader {
     bi_size: u32,
     bi_width: i32,
@@ -239,6 +245,7 @@ extern "system" {
     fn GetWindowTextW(hwnd: isize, buf: *mut u16, max: i32) -> i32;
     fn GetWindowThreadProcessId(hwnd: isize, pid: *mut u32) -> u32;
     fn GetClientRect(hwnd: isize, rect: *mut WinRect) -> i32;
+    fn ClientToScreen(hwnd: isize, pt: *mut WinPoint) -> i32;
     fn GetDC(hwnd: isize) -> isize;
     fn ReleaseDC(hwnd: isize, hdc: isize) -> i32;
 }
@@ -492,7 +499,14 @@ pub fn capture_client_roi(hwnd: isize, roi: NormRect) -> Result<RgbaFrame, &'sta
     let crop_w = x1 - x0;
     let crop_h = y1 - y0;
 
-    let pixels = bitblt_rgba(hwnd, x0, y0, crop_w, crop_h)?;
+    let mut origin = WinPoint { x: x0, y: y0 };
+    // Capture via composited desktop DC (`0`) + `ClientToScreen` so DX11/DX12 flip-model windows
+    // (Warframe) return live pixels instead of an all-black `GetDC(hwnd)` surface.
+    let pixels = if unsafe { ClientToScreen(hwnd, &mut origin) } != 0 {
+        bitblt_rgba(0, origin.x, origin.y, crop_w, crop_h)?
+    } else {
+        bitblt_rgba(hwnd, x0, y0, crop_w, crop_h)?
+    };
 
     Ok(RgbaFrame {
         width: crop_w as u32,
