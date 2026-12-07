@@ -447,6 +447,10 @@ impl TacticalSkillExecutor {
         if self.crouch_latched {
             return None;
         }
+        // Never short-circuit `curb_step_auto_hop` when grounded and stalled on a knee obstacle.
+        if self.low_speed_s >= CURB_HOP_STALL_S && !self.parkour_suppressed && self.curb_hop_cd_s <= 0.0 {
+            return None;
+        }
         match action {
             TasAction::BulletJump { yaw, pitch } => {
                 if self.parkour_suppressed || st.action_lock_s > 0.60 {
@@ -488,7 +492,11 @@ impl TacticalSkillExecutor {
                     return None;
                 }
                 let pursuit = self.compute_pursuit_dir_xz(st.pos, ahead);
-                let move_dir_xz = norm_xz_or(dir, pursuit);
+                let move_dir_xz = if ahead.lateral_err_m.abs() > 0.25 {
+                    pursuit
+                } else {
+                    norm_xz_or(dir, pursuit)
+                };
                 let (look_dir, pre_turn) = compute_look_and_preturn(ahead, move_dir_xz);
                 Some(SkillDirective {
                     state: SkillState::CornerSlideRoll,
@@ -501,7 +509,11 @@ impl TacticalSkillExecutor {
             }
             TasAction::Slide { dir } => {
                 let pursuit = self.compute_pursuit_dir_xz(st.pos, ahead);
-                let move_dir_xz = norm_xz_or(dir, pursuit);
+                let move_dir_xz = if ahead.lateral_err_m.abs() > 0.25 {
+                    pursuit
+                } else {
+                    norm_xz_or(dir, pursuit)
+                };
                 let (look_dir, pre_turn) = compute_look_and_preturn(ahead, move_dir_xz);
                 Some(SkillDirective {
                     state: SkillState::CornerSlideRoll,
@@ -512,19 +524,7 @@ impl TacticalSkillExecutor {
                     reason,
                 })
             }
-            TasAction::Sprint { dir } => {
-                let pursuit = self.compute_pursuit_dir_xz(st.pos, ahead);
-                let move_dir_xz = norm_xz_or(dir, pursuit);
-                let (look_dir, pre_turn) = compute_look_and_preturn(ahead, move_dir_xz);
-                Some(SkillDirective {
-                    state: SkillState::CornerSlideRoll,
-                    action: TasAction::Sprint { dir: move_dir_xz },
-                    move_dir_xz,
-                    look_dir,
-                    pre_turn_camera: pre_turn,
-                    reason,
-                })
-            }
+            // Let `eval_corner_slide_roll` own baseline Sprint, low-vent Slide, and curb-hop reflexes.
             _ => None,
         }
     }
@@ -577,11 +577,36 @@ impl TacticalSkillExecutor {
             }
         }
         let yaw = yaw_from_xz(dir_xz);
-        // Low flat pitch (0.02..=0.08 rad) stays below 2.4 m doorway lintels.
-        let ceil_margin = ((ahead.min_ceil_h.min(live_ceil_h) - STRAIGHT_MIN_CEIL_H_M) / 2.0)
-            .clamp(0.0, 1.0);
-        let mut pitch = (BJ_PITCH_MIN_RAD + ceil_margin * (BJ_PITCH_MAX_RAD - BJ_PITCH_MIN_RAD))
+        // Analytical pitch against doorway lintels / low ceilings using the calibrated PhysicsModel;
+        // falls back to flat low-pitch bounds on open high-ceiling corridors.
+        let ceil_cap = ahead.min_ceil_h.min(live_ceil_h);
+        let lintel_constraint = match ahead.next_event {
+            CorridorEvent::Doorway { dist_m, lintel_h_m } if dist_m >= 0.5 && dist_m <= 10.0 => {
+                Some(crate::nav_v2::ballistics::LintelConstraint {
+                    dist_xz_m: dist_m,
+                    lintel_h_m,
+                    capsule_head_margin_m: 1.25,
+                })
+            }
+            _ => None,
+        };
+        let ceil_margin = ((ceil_cap - STRAIGHT_MIN_CEIL_H_M) / 2.0).clamp(0.0, 1.0);
+        let fallback_pitch = (BJ_PITCH_MIN_RAD
+            + ceil_margin * (BJ_PITCH_MAX_RAD - BJ_PITCH_MIN_RAD))
             .clamp(BJ_PITCH_MIN_RAD, BJ_PITCH_MAX_RAD);
+        let mut pitch = if lintel_constraint.is_some() || ceil_cap < 3.6 {
+            crate::nav_v2::ballistics::solve_ballistic_pitch(
+                ahead.straight_clear_m.clamp(6.0, 16.0),
+                0.0,
+                ceil_cap,
+                lintel_constraint,
+                &self.calibrated_model,
+            )
+            .map(|p| p.clamp(BJ_PITCH_MIN_RAD, BJ_PITCH_MAX_RAD))
+            .unwrap_or(fallback_pitch)
+        } else {
+            fallback_pitch
+        };
         if ahead.doorway_ahead || ahead.open_doorway_exit {
             pitch = pitch.min(0.04);
         }
@@ -904,17 +929,7 @@ impl TacticalSkillExecutor {
                     reason,
                 })
             }
-            TasAction::Sprint { dir } => {
-                let s_dir = norm_xz_or(dir, pursuit_dir);
-                Some(SkillDirective {
-                    state: SkillState::AirChain,
-                    action: TasAction::Sprint { dir: s_dir },
-                    move_dir_xz: s_dir,
-                    look_dir,
-                    pre_turn_camera: pre_turn,
-                    reason,
-                })
-            }
+            // Never override `eval_air_chain`'s corner DJ / AirRoll / wall-brake logic with Sprint.
             _ => None,
         }
     }

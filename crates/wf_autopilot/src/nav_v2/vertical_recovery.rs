@@ -1977,22 +1977,10 @@ fn sanitize_dt(dt_s: f32) -> f32 {
 }
 
 /// Analytical ballistic time-to-impact `t_fall >= 0` and landing XZ `p_land = p_xz + v_xz * t_fall`
-/// when descending through `target_y`. Returns `None` if the arc cannot reach `target_y`.
+/// when descending through `target_y`, delegating to `nav_v2::ballistics::predict_impact_point`.
 fn predict_climb_landing_xz(pos: [f32; 3], vel: [f32; 3], target_y: f32) -> Option<(f32, [f32; 2])> {
-    let dh = pos[1] - target_y;
-    let vy = vel[1];
-    if dh < 0.0 && vy <= 0.0 {
-        return None;
-    }
-    let disc = vy * vy + 2.0 * GRAVITY_M_S2 * dh;
-    if disc < 0.0 {
-        return None;
-    }
-    let t_fall = (vy + disc.sqrt()) / GRAVITY_M_S2;
-    if !t_fall.is_finite() || t_fall < 0.0 {
-        return None;
-    }
-    Some((t_fall, [pos[0] + vel[0] * t_fall, pos[2] + vel[2] * t_fall]))
+    crate::nav_v2::ballistics::predict_impact_point(pos, vel, target_y, GRAVITY_M_S2)
+        .map(|pred| (pred.time_to_y_s, pred.landing_xz))
 }
 
 /// Constrains an XZ direction into the forward half-plane (`dot(dir, forward) >= 0`).

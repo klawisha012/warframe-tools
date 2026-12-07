@@ -441,14 +441,9 @@ pub fn plan_parkour_chain(
 
     let mut farthest_i = 0usize;
     let roll_dur = model.ground_roll_s.clamp(0.25, 0.70);
+    let _ = cfg.max_budget_us; // bounded deterministically by `MAX_STATIONS` (zero wall-clock branching)
 
     for i in 0..n_steps {
-        if cfg.max_budget_us > 0
-            && i > 0
-            && (t0.elapsed().as_micros() as u64) >= cfg.max_budget_us
-        {
-            break;
-        }
 
         // Phase 0: Ground
         let gnode = dp[i][ParkourPhase::Ground.idx()];
@@ -563,7 +558,37 @@ pub fn plan_parkour_chain(
             let clear_of_stop_goal =
                 stop_s_m.is_none_or(|ss| ss - st_i.s >= stop_bj_guard_m);
             if !parkour_suppressed && !st_i.is_low_vent && clear_of_stop_goal {
-                let pitch = BJ_PITCH_FLAT_RAD;
+                // Solve analytical ballistic pitch against any upcoming low ceiling / doorway lintel,
+                // falling back to flat `BJ_PITCH_FLAT_RAD` on open high-ceiling straights.
+                let mut near_lintel: Option<crate::nav_v2::ballistics::LintelConstraint> = None;
+                let mut local_min_ceil = st_i.min_ceil_h;
+                for st_k in &stations[i..=n_steps] {
+                    let dk = st_k.s - st_i.s;
+                    if dk > 10.0 {
+                        break;
+                    }
+                    local_min_ceil = local_min_ceil.min(st_k.min_ceil_h);
+                    if dk >= 0.6 && st_k.min_ceil_h < 3.6 && near_lintel.is_none() {
+                        near_lintel = Some(crate::nav_v2::ballistics::LintelConstraint {
+                            dist_xz_m: dk,
+                            lintel_h_m: st_k.min_ceil_h,
+                            capsule_head_margin_m: 1.25,
+                        });
+                    }
+                }
+                let pitch = if near_lintel.is_some() || local_min_ceil < 3.8 {
+                    crate::nav_v2::ballistics::solve_ballistic_pitch(
+                        12.0,
+                        0.0,
+                        local_min_ceil,
+                        near_lintel,
+                        model,
+                    )
+                    .map(|p| p.clamp(0.0, 0.35))
+                    .unwrap_or(BJ_PITCH_FLAT_RAD)
+                } else {
+                    BJ_PITCH_FLAT_RAD
+                };
                 let launch = model.bj_launch(st_i.dir_xz, pitch);
                 let vh0 = launch[0].hypot(launch[2]).max(1.0);
                 let vy0 = launch[1];

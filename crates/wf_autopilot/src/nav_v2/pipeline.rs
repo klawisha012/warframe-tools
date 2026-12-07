@@ -52,7 +52,8 @@ use crate::nav_v2::vertical_recovery::{
 };
 use crate::physics::TasPhysics;
 use crate::session_hazards::{
-    FailureReason, HazardDetector, HazardTickInput, SessionHazard, SessionHazardKind,
+    FailureEscalation, FailureReason, HazardDetector, HazardTickInput, SessionHazard,
+    SessionHazardKind,
 };
 use crate::state::{AgentState, MoveMode, MovementProfile, TasAction};
 use crate::tas_arbiter::camera_basis_from_matrix;
@@ -451,7 +452,7 @@ impl NavV2Pipeline {
             && (inp.now_s - self.last_slam_recorded_s) >= 1.0
         {
             self.last_slam_recorded_s = inp.now_s;
-            self.vertical_recovery.failure_memory_mut().record_failure(
+            let esc = self.vertical_recovery.failure_memory_mut().record_failure(
                 st.pos,
                 FailureReason::HardWallSlam,
                 inp.now_s,
@@ -459,6 +460,9 @@ impl NavV2Pipeline {
             self.hazards
                 .failure_memory_mut()
                 .clone_from(self.vertical_recovery.failure_memory());
+            if matches!(esc, FailureEscalation::StampDetourBox { .. }) {
+                self.goal_router.request_replan();
+            }
         }
         self.prev_speed_xz = cur_speed_xz;
 
@@ -674,7 +678,16 @@ impl NavV2Pipeline {
 
         // 7. Drain VerticalAndRecoveryController signals (immediate replan & locked-door escalation).
         let signals = self.vertical_recovery.take_signals();
-        if signals.failure_hit_count > 0 {
+        if signals.penalized_link_id.is_some() {
+            let _ = self.vertical_recovery.failure_memory_mut().record_failure(
+                st.pos,
+                FailureReason::FailedJump,
+                inp.now_s,
+            );
+            self.hazards
+                .failure_memory_mut()
+                .clone_from(self.vertical_recovery.failure_memory());
+        } else if signals.failure_hit_count > 0 {
             self.hazards
                 .failure_memory_mut()
                 .clone_from(self.vertical_recovery.failure_memory());
