@@ -33,6 +33,7 @@ const LOCOMOTION_KEYS: [&str; 11] = [
 pub struct UnifiedTasConfig {
     pub on: bool,
     pub hotkey: u32,
+    pub combat_hotkey: u32,
     pub profile: MovementProfile,
     pub abilities: AbilityBuildParams,
     pub locomotion: LocomotionPolicy,
@@ -57,6 +58,7 @@ impl UnifiedTasConfig {
         Self {
             on: false,
             hotkey: 0x75, // F6
+            combat_hotkey: 0x76, // F7
             profile: MovementProfile::UniversalParkour,
             abilities: AbilityBuildParams::default_const(),
             locomotion: LocomotionPolicy::default_const(),
@@ -329,6 +331,10 @@ impl UnifiedTasConfig {
             "toggle_autopilot" | "hotkey" => {
                 let Some(vk) = val.as_str().and_then(parse_vk_code) else { return false };
                 self.hotkey = vk;
+            }
+            "toggle_combat" | "combat_hotkey" => {
+                let Some(vk) = val.as_str().and_then(parse_vk_code) else { return false };
+                self.combat_hotkey = vk;
             }
             "profile" => {
                 let Some(p) = val.as_str().and_then(parse_profile) else { return false };

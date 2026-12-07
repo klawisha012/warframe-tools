@@ -24,6 +24,7 @@ pub mod walk {
     }
 }
 
+const VK_F7: i32 = 0x76;
 const VK_F8: i32 = 0x77;
 const VK_END: i32 = 0x23;
 
@@ -77,7 +78,8 @@ extern "system" {
 
 fn spawn_hotkeys() {
     std::thread::spawn(|| {
-        let (mut f8_prev, mut cfg_prev, mut end_prev) = (false, false, false);
+        let (mut f8_prev, mut cfg_prev, mut f7_prev, mut combat_cfg_prev, mut end_prev) =
+            (false, false, false, false, false);
         while !tas::engine::shutdown_requested() {
             std::thread::sleep(Duration::from_millis(30));
 
@@ -94,7 +96,10 @@ fn spawn_hotkeys() {
             let f8_press = f8 && !f8_prev;
             f8_prev = f8;
 
-            let cfg_vk = tas::engine::CONFIG.lock().unwrap().hotkey as i32;
+            let (cfg_vk, combat_vk) = {
+                let g = tas::engine::CONFIG.lock().unwrap();
+                (g.hotkey as i32, g.combat_hotkey as i32)
+            };
             let cfg_press = if cfg_vk != 0 && cfg_vk != VK_F8 {
                 let down = unsafe { GetAsyncKeyState(cfg_vk) } < 0;
                 let press = down && !cfg_prev;
@@ -110,6 +115,28 @@ fn spawn_hotkeys() {
                 eprintln!(
                     "[warframe-tas] autopilot {}",
                     if active { "ACTIVE" } else { "PAUSED" }
+                );
+            }
+
+            let f7 = unsafe { GetAsyncKeyState(VK_F7) } < 0;
+            let f7_press = f7 && !f7_prev;
+            f7_prev = f7;
+
+            let combat_cfg_press = if combat_vk != 0 && combat_vk != VK_F7 {
+                let down = unsafe { GetAsyncKeyState(combat_vk) } < 0;
+                let press = down && !combat_cfg_prev;
+                combat_cfg_prev = down;
+                press
+            } else {
+                combat_cfg_prev = false;
+                false
+            };
+
+            if f7_press || combat_cfg_press {
+                let combat_on = tas::engine::toggle_combat();
+                eprintln!(
+                    "[warframe-tas] combat (auto_aim + autofire) {}",
+                    if combat_on { "ON" } else { "OFF" }
                 );
             }
         }
@@ -202,7 +229,7 @@ fn main() {
     spawn_hotkeys();
 
     eprintln!(
-        "[warframe-tas] headless daemon listening on 127.0.0.1:{port} (F8/toggle: pause/resume, End: shutdown)"
+        "[warframe-tas] headless daemon listening on 127.0.0.1:{port} (F8: walk, F7: combat aim+fire, End: shutdown)"
     );
 
     while !tas::engine::shutdown_requested() {

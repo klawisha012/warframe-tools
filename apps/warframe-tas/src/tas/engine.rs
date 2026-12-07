@@ -464,6 +464,22 @@ pub fn toggle_active() -> bool {
     on
 }
 
+/// Toggles auto-aim and autofire together: if either is enabled, disables both immediately;
+/// if both are disabled, enables both.
+pub fn toggle_combat() -> bool {
+    let (enabled, walk_on) = {
+        let mut g = CONFIG.lock().unwrap();
+        let next = !(g.auto_aim || g.autofire);
+        g.auto_aim = next;
+        g.autofire = next;
+        (next, g.on)
+    };
+    if !enabled && !walk_on {
+        release_all();
+    }
+    enabled
+}
+
 pub fn request_shutdown() {
     SHUTDOWN.store(true, Ordering::Release);
     set_enabled(false);
@@ -4065,6 +4081,7 @@ mod tests {
             r#"
             # headless config
             toggle_autopilot = "F8"
+            toggle_combat = "F9"
             profile = "TitaniaFlight"
             hack_mode = "manual"
             target_rotations = 4
@@ -4078,6 +4095,7 @@ mod tests {
             "#,
         );
         assert_eq!(cfg.hotkey, 0x77);
+        assert_eq!(cfg.combat_hotkey, 0x78);
         assert_eq!(cfg.profile, MovementProfile::TitaniaFlight);
         assert_eq!(cfg.director_cfg.hack_mode, wf_proto::HackMode::ManualSolverOnly);
         assert_eq!(cfg.director_cfg.target_rotations, 4);
@@ -4087,6 +4105,27 @@ mod tests {
         assert!(!cfg.record_replay);
         assert!(!cfg.director_cfg.auto_accept_hub_bounty);
         assert!(!cfg.director_cfg.bounty_repeat);
+    }
+
+    #[test]
+    fn toggle_combat_disables_both_when_either_on_and_reenables_both() {
+        let saved = CONFIG.lock().unwrap().clone();
+        {
+            let mut g = CONFIG.lock().unwrap();
+            g.auto_aim = true;
+            g.autofire = false;
+        }
+        assert!(!toggle_combat(), "must disable both when auto_aim is on");
+        {
+            let g = CONFIG.lock().unwrap();
+            assert!(!g.auto_aim && !g.autofire);
+        }
+        assert!(toggle_combat(), "must re-enable both when both are off");
+        {
+            let g = CONFIG.lock().unwrap();
+            assert!(g.auto_aim && g.autofire);
+        }
+        *CONFIG.lock().unwrap() = saved;
     }
 
     #[test]
