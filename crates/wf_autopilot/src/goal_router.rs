@@ -1,0 +1,723 @@
+//! Full-mission `GoalRouter`, `HUD Waypoint` branch bias, and `TelemetrySanitizer` (`#160`).
+//!
+//! Routes indoor navigation directly to the true `mission_goal` on the full-mission
+//! `Indoor NavMesh` whenever connected, using optional `HUD Waypoint` coordinates strictly as:
+//! - a topological doorway-branch tie-breaker (without `PortalPassthrough` or threshold braking), and
+//! - a temporary fallback **only** while `!nav.has_tile_at(start)` or the full-mission route is
+//!   disconnected/partial.
+//!
+//! Corridor rebuilds are restricted strictly to `Initial` plus 3 runtime events:
+//! `GoalChanged`, `HazardIntersected`, and `OffCorridor`.
+
+use std::time::Instant;
+
+use serde::{Deserialize, Serialize};
+use wf_spatial::d3;
+use wf_spatial::local_3d::{plan_local_3d_with_reachability, Local3DConfig, Local3DPath};
+use wf_spatial::navmesh::{
+    build_dynamic_cost_boxes, build_segment_metadata, funnel_portal_corridor,
+    plan_indoor_navmesh_with_dynamics, price_parkour_link, CorridorEdgeKind, CorridorSegment,
+    DynamicCostBox, NavMeshQueryBackend,
+};
+use wf_spatial::physx::{Capsule, DynamicObstacle, Geometry};
+use wf_spatial::reachability::ReachabilityTable;
+
+use crate::session_hazards::HazardDetector;
+
+/// Minimum goal shift (meters) required before considering a `GoalChanged` rebuild.
+pub const GOAL_CHANGED_DIST_M: f32 = 10.0;
+/// Lateral / vertical tolerance (meters) within which a shifted goal is still on the active corridor.
+const GOAL_ON_CORRIDOR_XZ_M: f32 = 3.0;
+const GOAL_ON_CORRIDOR_Y_M: f32 = 2.5;
+/// Lateral deviation threshold (meters) from the remaining corridor triggering `OffCorridor`.
+pub const OFF_CORRIDOR_XZ_M: f32 = 10.0;
+/// Vertical deviation threshold (meters) from the remaining corridor triggering `OffCorridor`.
+pub const OFF_CORRIDOR_Y_M: f32 = 4.0;
+
+/// Strict rebuild event set for [`GoalRouter`] (no periodic rebuilds, no HUD-dropout wipes).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum CorridorRebuildEvent {
+    Initial,
+    GoalChanged,
+    HazardIntersected,
+    OffCorridor,
+}
+
+impl CorridorRebuildEvent {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Initial => "initial",
+            Self::GoalChanged => "goal_changed",
+            Self::HazardIntersected => "hazard_intersected",
+            Self::OffCorridor => "off_corridor",
+        }
+    }
+}
+
+/// Cumulative rebuild counters broken down by [`CorridorRebuildEvent`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RebuildEventCounts {
+    pub initial: u64,
+    pub goal_changed: u64,
+    pub hazard_intersected: u64,
+    pub off_corridor: u64,
+}
+
+impl RebuildEventCounts {
+    pub const fn total(&self) -> u64 {
+        self.initial + self.goal_changed + self.hazard_intersected + self.off_corridor
+    }
+}
+
+/// Per-tick immutable routing inputs to [`GoalRouter::update`].
+pub struct GoalRouteInput<'a, B: NavMeshQueryBackend + ?Sized> {
+    pub pos: [f32; 3],
+    pub mission_goal: [f32; 3],
+    pub hud_waypoint: Option<[f32; 3]>,
+    pub now_s: f32,
+    pub geom: Option<&'a Geometry>,
+    pub navmesh: Option<&'a B>,
+    pub dynamics: &'a [DynamicObstacle],
+    pub pits: &'a [([f32; 3], [f32; 3])],
+    pub hazards: &'a HazardDetector,
+    pub reach: &'a ReachabilityTable,
+    pub allow_flight_los: bool,
+}
+
+/// Result of one [`GoalRouter::update`] tick.
+#[derive(Clone, Debug)]
+pub struct GoalRouteUpdate<'a> {
+    pub path: &'a Local3DPath,
+    pub rebuilt: Option<CorridorRebuildEvent>,
+    pub target: [f32; 3],
+    pub using_hud_fallback: bool,
+    pub biased_by_hud: bool,
+    pub rebuild_count: u64,
+}
+
+/// Full-mission `Indoor NavMesh` router with `HUD Waypoint` branch tie-breaking and strict
+/// 3-event corridor invalidation.
+#[derive(Clone, Debug, Default)]
+pub struct GoalRouter {
+    active_path: Option<Local3DPath>,
+    active_target: [f32; 3],
+    cached_mission_goal: [f32; 3],
+    using_hud_fallback: bool,
+    biased_by_hud: bool,
+    last_had_tile_at_start: bool,
+    considered_hazard_ids: Vec<u32>,
+    active_seg_idx: usize,
+    last_event: Option<CorridorRebuildEvent>,
+    counts: RebuildEventCounts,
+}
+
+impl GoalRouter {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Clears the cached corridor and counters (call on world/mission change).
+    pub fn reset(&mut self) {
+        *self = Self::default();
+    }
+
+    pub fn active_path(&self) -> Option<&Local3DPath> {
+        self.active_path.as_ref()
+    }
+
+    pub fn active_target(&self) -> Option<[f32; 3]> {
+        self.active_path.as_ref().map(|_| self.active_target)
+    }
+
+    pub fn last_event(&self) -> Option<CorridorRebuildEvent> {
+        self.last_event
+    }
+
+    pub fn rebuild_count(&self) -> u64 {
+        self.counts.total()
+    }
+
+    pub fn event_counts(&self) -> RebuildEventCounts {
+        self.counts
+    }
+
+    pub fn using_hud_fallback(&self) -> bool {
+        self.using_hud_fallback
+    }
+
+    pub fn active_seg_idx(&self) -> usize {
+        self.active_seg_idx
+    }
+
+    /// Evaluates rebuild triggers and returns the active full-mission corridor.
+    pub fn update<B: NavMeshQueryBackend + ?Sized>(
+        &mut self,
+        inp: &GoalRouteInput<'_, B>,
+    ) -> GoalRouteUpdate<'_> {
+        let nav_has_tile = inp.navmesh.is_some_and(|n| n.has_tile_at(inp.pos));
+        let event = self.decide_rebuild(inp, nav_has_tile);
+
+        if let Some(ev) = event {
+            let (path, target, using_hud_fallback, biased_by_hud) =
+                self.build_corridor(inp, nav_has_tile);
+            self.active_path = Some(path);
+            self.active_target = target;
+            self.cached_mission_goal = inp.mission_goal;
+            self.using_hud_fallback = using_hud_fallback;
+            self.biased_by_hud = biased_by_hud;
+            self.last_had_tile_at_start = nav_has_tile;
+            self.considered_hazard_ids = inp
+                .hazards
+                .active_hazards(inp.now_s)
+                .into_iter()
+                .map(|h| h.id)
+                .collect();
+            self.active_seg_idx = 0;
+            self.last_event = Some(ev);
+            match ev {
+                CorridorRebuildEvent::Initial => self.counts.initial += 1,
+                CorridorRebuildEvent::GoalChanged => self.counts.goal_changed += 1,
+                CorridorRebuildEvent::HazardIntersected => self.counts.hazard_intersected += 1,
+                CorridorRebuildEvent::OffCorridor => self.counts.off_corridor += 1,
+            }
+        } else {
+            self.last_had_tile_at_start = nav_has_tile;
+            if let Some(p) = &self.active_path {
+                let (seg, _, _, _) = project_polyline(inp.pos, &p.pts);
+                self.active_seg_idx = seg;
+            }
+        }
+
+        GoalRouteUpdate {
+            path: self.active_path.as_ref().expect("active_path populated on Initial"),
+            rebuilt: event,
+            target: self.active_target,
+            using_hud_fallback: self.using_hud_fallback,
+            biased_by_hud: self.biased_by_hud,
+            rebuild_count: self.counts.total(),
+        }
+    }
+
+    fn decide_rebuild<B: NavMeshQueryBackend + ?Sized>(
+        &self,
+        inp: &GoalRouteInput<'_, B>,
+        nav_has_tile: bool,
+    ) -> Option<CorridorRebuildEvent> {
+        let Some(active) = &self.active_path else {
+            return Some(CorridorRebuildEvent::Initial);
+        };
+
+        let (seg, proj, dxz_off, dy_off) = project_polyline(inp.pos, &active.pts);
+        let remaining = remaining_polyline(&active.pts, seg, proj);
+
+        // 1. GoalChanged: mission goal moved > 10 m and is not already on the active corridor,
+        //    OR the navmesh tile at `start` just finished baking while on temporary HUD fallback.
+        if self.using_hud_fallback && !self.last_had_tile_at_start && nav_has_tile {
+            return Some(CorridorRebuildEvent::GoalChanged);
+        }
+        if d3(inp.mission_goal, self.cached_mission_goal) > GOAL_CHANGED_DIST_M {
+            let (_, _, g_dxz, g_dy) = project_polyline(inp.mission_goal, &remaining);
+            if g_dxz > GOAL_ON_CORRIDOR_XZ_M || g_dy > GOAL_ON_CORRIDOR_Y_M {
+                return Some(CorridorRebuildEvent::GoalChanged);
+            }
+        }
+
+        // 2. HazardIntersected: a newly stamped active SessionHazard intersects remaining corridor.
+        let hit_ids = inp.hazards.intersecting_hazard_ids(&remaining, inp.now_s);
+        if hit_ids.iter().any(|id| !self.considered_hazard_ids.contains(id)) {
+            return Some(CorridorRebuildEvent::HazardIntersected);
+        }
+
+        // 3. OffCorridor: player deviated > 10 m XZ or > 4 m Y from the remaining corridor.
+        if dxz_off > OFF_CORRIDOR_XZ_M || dy_off > OFF_CORRIDOR_Y_M {
+            return Some(CorridorRebuildEvent::OffCorridor);
+        }
+
+        None
+    }
+
+    fn build_corridor<B: NavMeshQueryBackend + ?Sized>(
+        &self,
+        inp: &GoalRouteInput<'_, B>,
+        nav_has_tile: bool,
+    ) -> (Local3DPath, [f32; 3], bool, bool) {
+        let valid_hud = inp
+            .hud_waypoint
+            .filter(|wp| wp.iter().all(|v| v.is_finite()));
+
+        let mut extra_boxes = build_dynamic_cost_boxes(inp.dynamics, inp.pits);
+        extra_boxes.extend(inp.hazards.to_dynamic_cost_boxes(inp.now_s));
+
+        let mut combined_pits: Vec<([f32; 3], [f32; 3])> = inp.pits.to_vec();
+        combined_pits.extend(inp.hazards.to_pit_aabbs());
+        combined_pits.extend(inp.hazards.to_hazard_aabbs(inp.now_s));
+
+        // Primary path: full-mission IndoorNavMesh routing when tile at `start` is baked.
+        if let (Some(nav), Some(geom)) = (inp.navmesh.filter(|_| nav_has_tile), inp.geom) {
+            let direct = plan_navmesh_with_boxes(
+                nav,
+                geom,
+                inp.pos,
+                inp.mission_goal,
+                inp.dynamics,
+                &combined_pits,
+                &extra_boxes,
+                inp.reach,
+                inp.allow_flight_los,
+            );
+
+            if direct.as_ref().is_some_and(|p| p.reached_goal && !p.partial) {
+                let direct_path = direct.unwrap();
+                // Use HUD Waypoint strictly as a topological doorway-branch tie-breaker.
+                if let Some(wp) = valid_hud {
+                    if d3(wp, inp.mission_goal) > 6.0 && d3(inp.pos, wp) > 2.0 {
+                        let (_, _, wp_dxz, wp_dy) = project_polyline(wp, &direct_path.pts);
+                        if wp_dxz <= 2.5 && wp_dy <= 2.0 {
+                            return (direct_path, inp.mission_goal, false, true);
+                        }
+                        let direct_len =
+                            polyline_len(&direct_path.pts).max(d3(inp.pos, inp.mission_goal));
+                        // O(1) triangle-inequality rejection for 180 m HUD glitch waypoints.
+                        if d3(inp.pos, wp) + d3(wp, inp.mission_goal) <= direct_len * 1.45 + 12.0 {
+                            if let (Some(leg1), Some(leg2)) = (
+                                plan_navmesh_with_boxes(
+                                    nav,
+                                    geom,
+                                    inp.pos,
+                                    wp,
+                                    inp.dynamics,
+                                    &combined_pits,
+                                    &extra_boxes,
+                                    inp.reach,
+                                    inp.allow_flight_los,
+                                ),
+                                plan_navmesh_with_boxes(
+                                    nav,
+                                    geom,
+                                    wp,
+                                    inp.mission_goal,
+                                    inp.dynamics,
+                                    &combined_pits,
+                                    &extra_boxes,
+                                    inp.reach,
+                                    inp.allow_flight_los,
+                                ),
+                            ) {
+                                if leg1.reached_goal && leg2.reached_goal {
+                                    if let Some(stitched) = stitch_paths(leg1, leg2) {
+                                        let stitched_len = polyline_len(&stitched.pts);
+                                        let stitched_hits_haz = inp
+                                            .hazards
+                                            .intersects_corridor(&stitched.pts, inp.now_s);
+                                        let direct_hits_haz = inp
+                                            .hazards
+                                            .intersects_corridor(&direct_path.pts, inp.now_s);
+                                        if stitched_len <= direct_len * 1.35 + 8.0
+                                            && (!stitched_hits_haz || direct_hits_haz)
+                                        {
+                                            return (stitched, inp.mission_goal, false, true);
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                return (direct_path, inp.mission_goal, false, false);
+            }
+
+            // Full-mission route is disconnected or partial: temporary HUD waypoint fallback.
+            if let Some(wp) = valid_hud.filter(|&w| d3(inp.pos, w) > 1.5) {
+                if let Some(hud_path) = plan_navmesh_with_boxes(
+                    nav,
+                    geom,
+                    inp.pos,
+                    wp,
+                    inp.dynamics,
+                    &combined_pits,
+                    &extra_boxes,
+                    inp.reach,
+                    inp.allow_flight_los,
+                ) {
+                    if !hud_path.partial || direct.is_none() {
+                        return (hud_path, wp, true, true);
+                    }
+                }
+            }
+
+            if let Some(partial_direct) = direct {
+                return (partial_direct, inp.mission_goal, false, false);
+            }
+        }
+
+        // Startup fallback only while `!nav.has_tile_at(start)` or `navmesh` is `None`.
+        let (fallback_target, using_hud_fallback) = match valid_hud {
+            Some(wp) => (wp, true),
+            None => (inp.mission_goal, false),
+        };
+        if let Some(geom) = inp.geom {
+            if let Some(p) = plan_local_3d_with_reachability(
+                geom,
+                inp.pos,
+                fallback_target,
+                inp.dynamics,
+                &combined_pits,
+                &Local3DConfig::default(),
+                inp.reach,
+            ) {
+                return (p, fallback_target, using_hud_fallback, using_hud_fallback);
+            }
+        }
+
+        (
+            direct_fallback_path(inp.pos, fallback_target),
+            fallback_target,
+            using_hud_fallback,
+            using_hud_fallback,
+        )
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn plan_navmesh_with_boxes<B: NavMeshQueryBackend + ?Sized>(
+    backend: &B,
+    geom: &Geometry,
+    start: [f32; 3],
+    goal: [f32; 3],
+    dynamics: &[DynamicObstacle],
+    combined_pits: &[([f32; 3], [f32; 3])],
+    dyn_boxes: &[DynamicCostBox],
+    reach: &ReachabilityTable,
+    allow_flight_los: bool,
+) -> Option<Local3DPath> {
+    let t0 = Instant::now();
+    let link_lookup = |uid: u32| backend.link_meta(uid);
+
+    if let Some(corridor) =
+        backend.find_portal_corridor_priced(start, goal, reach, price_parkour_link, dyn_boxes)
+    {
+        let reached_goal = corridor.reached_goal;
+        let expanded_nodes = corridor.poly_count;
+        let (mut pts, mut jumps, mut segments) =
+            funnel_portal_corridor(&corridor, geom, dynamics, &link_lookup);
+        if allow_flight_los && pts.len() >= 3 {
+            shortcut_flight_3d(geom, &mut pts, &mut jumps);
+            let link_ids = vec![None; jumps.len()];
+            let widths = vec![None; jumps.len()];
+            segments = build_segment_metadata(geom, &pts, &jumps, &link_ids, &widths, &link_lookup);
+        }
+        return Some(Local3DPath {
+            pts,
+            jumps,
+            segments,
+            reached_goal,
+            partial: !reached_goal,
+            expanded_nodes,
+            compute_us: t0.elapsed().as_micros() as u64,
+        });
+    }
+
+    // Mock/legacy backend fallback when `find_portal_corridor_priced` returns `None`.
+    struct BorrowedBackend<'a, T: NavMeshQueryBackend + ?Sized>(&'a T);
+    impl<T: NavMeshQueryBackend + ?Sized> NavMeshQueryBackend for BorrowedBackend<'_, T> {
+        fn has_tile_at(&self, pos: [f32; 3]) -> bool {
+            self.0.has_tile_at(pos)
+        }
+        fn find_straight_path(
+            &self,
+            start: [f32; 3],
+            goal: [f32; 3],
+            link_cost: wf_spatial::navmesh::LinkCostFn<'_>,
+        ) -> Option<(Vec<wf_spatial::navmesh::StraightPathStep>, bool)> {
+            self.0.find_straight_path(start, goal, link_cost)
+        }
+        fn mark_box_area(&mut self, _lo: [f32; 3], _hi: [f32; 3], _area: u8) {}
+        fn link_meta(&self, user_id: u32) -> Option<wf_spatial::navmesh::ParkourLinkSpec> {
+            self.0.link_meta(user_id)
+        }
+    }
+
+    plan_indoor_navmesh_with_dynamics(
+        &BorrowedBackend(backend),
+        geom,
+        start,
+        goal,
+        dynamics,
+        combined_pits,
+        reach,
+        price_parkour_link,
+        allow_flight_los,
+    )
+}
+
+fn stitch_paths(mut a: Local3DPath, b: Local3DPath) -> Option<Local3DPath> {
+    if a.pts.len() < 2 || b.pts.len() < 2 {
+        return None;
+    }
+    let join_gap = d3(*a.pts.last()?, b.pts[0]);
+    if join_gap > 1.5 {
+        return None;
+    }
+
+    let have_segs = a.segments.len() == a.jumps.len() && b.segments.len() == b.jumps.len();
+    let join_seg_idx = a.jumps.len().saturating_sub(1);
+
+    if join_gap <= 0.35 {
+        a.pts.extend_from_slice(&b.pts[1..]);
+        a.jumps.extend_from_slice(&b.jumps);
+        if have_segs {
+            a.segments.extend_from_slice(&b.segments);
+        } else {
+            a.segments.clear();
+        }
+    } else {
+        a.pts.extend_from_slice(&b.pts);
+        a.jumps.push(false);
+        a.jumps.extend_from_slice(&b.jumps);
+        if have_segs {
+            a.segments.push(CorridorSegment {
+                portal_width_m: 2.0,
+                ceiling_h_m: 4.0,
+                turn_angle_rad: 0.0,
+                edge_kind: CorridorEdgeKind::Walk,
+                link_user_id: None,
+            });
+            a.segments.extend_from_slice(&b.segments);
+        } else {
+            a.segments.clear();
+        }
+    }
+
+    if !a.segments.is_empty() && join_seg_idx + 1 < a.segments.len() && join_seg_idx + 2 < a.pts.len() {
+        let p0 = a.pts[join_seg_idx];
+        let p1 = a.pts[join_seg_idx + 1];
+        let p2 = a.pts[join_seg_idx + 2];
+        let d0 = [p1[0] - p0[0], p1[2] - p0[2]];
+        let d1 = [p2[0] - p1[0], p2[2] - p1[2]];
+        let l0 = d0[0].hypot(d0[1]);
+        let l1 = d1[0].hypot(d1[1]);
+        if l0 > 1e-3 && l1 > 1e-3 {
+            let cos_t = ((d0[0] * d1[0] + d0[1] * d1[1]) / (l0 * l1)).clamp(-1.0, 1.0);
+            a.segments[join_seg_idx].turn_angle_rad = cos_t.acos();
+        }
+    }
+
+    a.reached_goal = a.reached_goal && b.reached_goal;
+    a.partial = !a.reached_goal;
+    a.expanded_nodes += b.expanded_nodes;
+    a.compute_us += b.compute_us;
+    Some(a)
+}
+
+fn shortcut_flight_3d(geom: &Geometry, pts: &mut Vec<[f32; 3]>, jumps: &mut Vec<bool>) {
+    let cap = Capsule::AIRBORNE;
+    let n = pts.len();
+    let mut out_pts = Vec::with_capacity(n);
+    let mut out_jumps = Vec::with_capacity(n.saturating_sub(1));
+    out_pts.push(pts[0]);
+
+    let mut i = 0usize;
+    while i + 1 < n {
+        let mut best_j = i + 1;
+        let a = pts[i];
+        let a_air = [a[0], a[1] + 0.35, a[2]];
+        for j in (i + 2..n).rev() {
+            let b = pts[j];
+            let b_air = [b[0], b[1] + 0.35, b[2]];
+            if geom.capsule_sweep(a_air, b_air, cap).is_none() {
+                best_j = j;
+                break;
+            }
+        }
+        let seg_jump = if best_j == i + 1 {
+            jumps.get(i).copied().unwrap_or(false)
+        } else {
+            (pts[best_j][1] - pts[i][1]).abs() > 0.8 || jumps[i..best_j].iter().any(|&j| j)
+        };
+        out_jumps.push(seg_jump);
+        out_pts.push(pts[best_j]);
+        i = best_j;
+    }
+
+    *pts = out_pts;
+    *jumps = out_jumps;
+}
+
+fn direct_fallback_path(start: [f32; 3], goal: [f32; 3]) -> Local3DPath {
+    Local3DPath {
+        pts: vec![start, goal],
+        jumps: vec![false],
+        segments: Vec::new(),
+        reached_goal: false,
+        partial: true,
+        expanded_nodes: 0,
+        compute_us: 0,
+    }
+}
+
+fn project_polyline(p: [f32; 3], pts: &[[f32; 3]]) -> (usize, [f32; 3], f32, f32) {
+    if pts.is_empty() {
+        return (0, p, f32::MAX, f32::MAX);
+    }
+    if pts.len() == 1 {
+        let q = pts[0];
+        return (0, q, (p[0] - q[0]).hypot(p[2] - q[2]), (p[1] - q[1]).abs());
+    }
+    let mut best_seg = 0usize;
+    let mut best_proj = pts[0];
+    let mut best_d2 = f32::INFINITY;
+    for (i, w) in pts.windows(2).enumerate() {
+        let (a, b) = (w[0], w[1]);
+        let ab = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
+        let l2 = ab[0] * ab[0] + ab[1] * ab[1] + ab[2] * ab[2];
+        let t = if l2 > 1e-6 {
+            (((p[0] - a[0]) * ab[0] + (p[1] - a[1]) * ab[1] + (p[2] - a[2]) * ab[2]) / l2)
+                .clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let q = [a[0] + ab[0] * t, a[1] + ab[1] * t, a[2] + ab[2] * t];
+        let dx = p[0] - q[0];
+        let dy = p[1] - q[1];
+        let dz = p[2] - q[2];
+        let d2 = dx * dx + dy * dy + dz * dz;
+        if d2 < best_d2 {
+            best_d2 = d2;
+            best_seg = i;
+            best_proj = q;
+        }
+    }
+    let dxz_off = (p[0] - best_proj[0]).hypot(p[2] - best_proj[2]);
+    let dy_off = (p[1] - best_proj[1]).abs();
+    (best_seg, best_proj, dxz_off, dy_off)
+}
+
+fn remaining_polyline(pts: &[[f32; 3]], seg: usize, proj: [f32; 3]) -> Vec<[f32; 3]> {
+    if pts.len() < 2 {
+        return pts.to_vec();
+    }
+    let next_idx = (seg + 1).min(pts.len());
+    let mut rem = Vec::with_capacity(pts.len().saturating_sub(next_idx) + 1);
+    rem.push(proj);
+    rem.extend_from_slice(&pts[next_idx..]);
+    rem
+}
+
+fn polyline_len(pts: &[[f32; 3]]) -> f32 {
+    pts.windows(2).map(|w| d3(w[0], w[1])).sum()
+}
+
+/// Sanitizes live telemetry metrics so `Decision Frame` and `Dev HTTP API` report true
+/// torso-height `Wall Clearance`, real signed `goal_angle_deg`, and `dt`-filtered camera kinematics.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct TelemetrySanitizer {
+    prev_yaw_pitch: Option<(f32, f32)>,
+    prev_cam_vel: Option<f32>,
+}
+
+impl TelemetrySanitizer {
+    pub const MAX_LIVE_CLEARANCE_M: f32 = 8.0;
+    pub const MIN_CAM_DT_S: f32 = 0.002;
+    pub const MAX_CAM_DT_S: f32 = 0.08;
+
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Resets cached camera finite-difference state (call on respawn, mission change, or focus loss).
+    pub fn reset(&mut self) {
+        self.prev_yaw_pitch = None;
+        self.prev_cam_vel = None;
+    }
+
+    /// Measures true torso-height lateral `Wall Clearance` strictly at `pos` (16 horizontal rays
+    /// at `+0.85 m` and `+1.15 m`, filtering near-vertical wall normals `|ny| < 0.55` so floors,
+    /// low ceilings, and depth-1..3 horizon lookahead hits never contaminate live clearance).
+    pub fn live_clearance(pos: [f32; 3], geom: Option<&Geometry>) -> f32 {
+        let Some(g) = geom else {
+            return Self::MAX_LIVE_CLEARANCE_M;
+        };
+        const RAYS: usize = 16;
+        const TORSO_HEIGHTS: [f32; 2] = [0.85, 1.15];
+
+        let mut min_d = Self::MAX_LIVE_CLEARANCE_M;
+        for dy in TORSO_HEIGHTS {
+            let origin = [pos[0], pos[1] + dy, pos[2]];
+            for i in 0..RAYS {
+                let ang = (i as f32) * (std::f32::consts::TAU / RAYS as f32);
+                let (ux, uz) = ang.sin_cos();
+                let end = [origin[0] + ux * min_d, origin[1], origin[2] + uz * min_d];
+                if let Some((t, n)) = g.raycast_normal(origin, end) {
+                    if n[1].abs() < 0.55 {
+                        min_d = (t * min_d).min(min_d);
+                        if min_d <= 1e-3 {
+                            return 0.0;
+                        }
+                    }
+                }
+            }
+        }
+        min_d
+    }
+
+    /// Signed horizontal angle in degrees `[-180, 180]` from `cam_fwd_xz` to `desired_dir_xz`
+    /// (`+` turns right / `+yaw`, `-` turns left / `-yaw`, matching Warframe's camera basis).
+    pub fn goal_angle_deg(cam_fwd_xz: [f32; 2], desired_dir_xz: [f32; 2]) -> f32 {
+        let fl = cam_fwd_xz[0].hypot(cam_fwd_xz[1]);
+        let dl = desired_dir_xz[0].hypot(desired_dir_xz[1]);
+        if !fl.is_finite() || !dl.is_finite() || fl < 1e-4 || dl < 1e-4 {
+            return 0.0;
+        }
+        let fx = cam_fwd_xz[0] / fl;
+        let fz = cam_fwd_xz[1] / fl;
+        let dx = desired_dir_xz[0] / dl;
+        let dz = desired_dir_xz[1] / dl;
+        let right_dot = dx * fz - dz * fx;
+        let fwd_dot = dx * fx + dz * fz;
+        right_dot.atan2(fwd_dot).to_degrees().clamp(-180.0, 180.0)
+    }
+
+    /// Computes `dt`-filtered `(cam_vel, cam_accel)` in `(rad/s, rad/s^2)`, rejecting attach gaps
+    /// (`dt_s > 0.08 s`), duplicate sub-2ms polls (`dt_s < 0.002 s`), and scripted animations
+    /// (`[X]` interact / transference) without emitting post-reset acceleration spikes.
+    pub fn sample_cam_accel(
+        &mut self,
+        yaw: f32,
+        pitch: f32,
+        dt_s: f32,
+        suppress_scripted: bool,
+    ) -> (f32, f32) {
+        if suppress_scripted || !yaw.is_finite() || !pitch.is_finite() || !dt_s.is_finite() {
+            self.reset();
+            return (0.0, 0.0);
+        }
+        if dt_s < Self::MIN_CAM_DT_S || dt_s > Self::MAX_CAM_DT_S {
+            self.prev_yaw_pitch = Some((yaw, pitch));
+            self.prev_cam_vel = None;
+            return (0.0, 0.0);
+        }
+        let Some((py, pp)) = self.prev_yaw_pitch else {
+            self.prev_yaw_pitch = Some((yaw, pitch));
+            self.prev_cam_vel = None;
+            return (0.0, 0.0);
+        };
+
+        let (sy0, cy0) = py.sin_cos();
+        let (sp0, cp0) = pp.clamp(-1.55, 1.55).sin_cos();
+        let f0 = [sy0 * cp0, sp0, cy0 * cp0];
+
+        let (sy1, cy1) = yaw.sin_cos();
+        let (sp1, cp1) = pitch.clamp(-1.55, 1.55).sin_cos();
+        let f1 = [sy1 * cp1, sp1, cy1 * cp1];
+
+        let df = [f1[0] - f0[0], f1[1] - f0[1], f1[2] - f0[2]];
+        let chord = (df[0] * df[0] + df[1] * df[1] + df[2] * df[2]).sqrt();
+        let dtheta = 2.0 * (0.5 * chord).clamp(0.0, 1.0).asin();
+
+        let cam_vel = dtheta / dt_s;
+        let cam_accel = self.prev_cam_vel.map_or(0.0, |pv| ((cam_vel - pv) / dt_s).abs());
+        self.prev_yaw_pitch = Some((yaw, pitch));
+        self.prev_cam_vel = Some(cam_vel);
+        (cam_vel, cam_accel)
+    }
+}

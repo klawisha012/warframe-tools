@@ -8,12 +8,14 @@
 
 pub mod abilities;
 pub mod air_field;
+pub mod goal_router;
 pub mod guards;
 pub mod hud_waypoint;
 pub mod movement_core;
 pub mod mpc;
 pub mod physics;
 pub mod planners;
+pub mod session_hazards;
 pub mod state;
 pub mod tas_arbiter;
 pub mod tas_combat;
