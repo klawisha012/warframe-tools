@@ -194,12 +194,13 @@ fn inside_interact_radius_releases_keys_when_slow_and_brakes_when_fast() {
     assert!(!dec_brake.hold_keys_released);
     assert!(!dec_brake.ready_to_interact);
 
-    // ExtractionPad defaults to 2.2 m radius when interact_radius_m <= 0.
-    let mut pad_st = AgentState::new_grounded([0.0, 0.0, 8.0]); // dist = 2.0 m (< 2.2 m, > 1.6 m)
-    pad_st.vel = [0.0, 0.0, 0.8];
-    let dec_pad = eval_single(
+    // ExtractionPad defaults to 0.65 m radius when interact_radius_m <= 0:
+    // at 1.9 m it must keep walking inward, and at 0.55 m it must settle cleanly.
+    let mut pad_far = AgentState::new_grounded([0.0, 0.0, 8.1]); // dist = 1.9 m (> 0.65 m)
+    pad_far.vel = [0.0, 0.0, 0.8];
+    let dec_pad_far = eval_single(
         &mut ctrl,
-        &pad_st,
+        &pad_far,
         &path,
         None,
         &[],
@@ -212,7 +213,33 @@ fn inside_interact_radius_releases_keys_when_slow_and_brakes_when_fast() {
         },
         1.0 / 60.0,
     )
-    .expect("ExtractionPad at 2.0 m must settle using 2.2 m default radius");
+    .expect("ExtractionPad at 1.9 m must keep walking inward");
+    assert!(
+        dec_pad_far.directive.move_dir_xz[1] > 0.95,
+        "ExtractionPad at 1.9 m must walk inward toward goal (+Z), got {:?}",
+        dec_pad_far.directive.move_dir_xz
+    );
+    assert!(!dec_pad_far.hold_keys_released);
+    assert!(!dec_pad_far.ready_to_interact);
+
+    let mut pad_close = AgentState::new_grounded([0.0, 0.0, 9.45]); // dist = 0.55 m (<= 0.65 m)
+    pad_close.vel = [0.0, 0.0, 0.4];
+    let dec_pad = eval_single(
+        &mut ctrl,
+        &pad_close,
+        &path,
+        None,
+        &[],
+        &ArrivalInput {
+            stop_goal: Some(goal),
+            target_kind: ArrivalTargetKind::ExtractionPad,
+            interact_radius_m: 0.0,
+            combat_target: None,
+            combat_owns_camera: false,
+        },
+        1.0 / 60.0,
+    )
+    .expect("ExtractionPad at 0.55 m must settle using 0.65 m default radius");
     assert_eq!(dec_pad.directive.move_dir_xz, [0.0, 0.0]);
     assert!(dec_pad.hold_keys_released);
     assert!(dec_pad.ready_to_interact);
@@ -866,4 +893,109 @@ fn extraction_pad_sweeps_after_3s_motionless_hold() {
     }
     assert!(saw_hold, "must initially hold still on extraction pad");
     assert!(saw_sweep, "must micro-sweep after >= 3.0 s motionless on extraction pad");
+}
+
+#[test]
+fn extraction_pad_walks_inward_from_1_9m_and_runs_monotonic_expanding_spiral_without_reset() {
+    let mut ctrl = PrecisionArrivalController::new();
+    let goal = [10.0, 0.0, 0.0];
+    let path = straight_path([0.0, 0.0, 0.0], goal);
+    let inp = ArrivalInput {
+        stop_goal: Some(goal),
+        target_kind: ArrivalTargetKind::ExtractionPad,
+        interact_radius_m: 0.0, // uses tightened EXTRACTION_PAD_RADIUS_M = 0.65 m
+        combat_target: None,
+        combat_owns_camera: false,
+    };
+
+    // 1. At 1.9 m from extraction marker, controller walks inward (never freezes at old 2.2 m).
+    let mut st = AgentState::new_grounded([8.1, 0.0, 0.0]);
+    let dt = 1.0 / 60.0;
+    for _ in 0..45 {
+        let dec = eval_single(&mut ctrl, &st, &path, None, &[], &inp, dt)
+            .expect("must stay active during extraction approach");
+        let dist = (goal[0] - st.pos[0]).hypot(goal[2] - st.pos[2]);
+        if dist > 0.65 {
+            assert_eq!(dec.directive.reason, "precision_sprint_approach");
+            assert!(dec.directive.move_dir_xz[0] > 0.95);
+            assert!(!dec.hold_keys_released);
+            st.pos[0] += dec.directive.move_dir_xz[0] * 4.0 * dt;
+            st.pos[2] += dec.directive.move_dir_xz[1] * 4.0 * dt;
+        } else {
+            break;
+        }
+    }
+    let settled_dist = (goal[0] - st.pos[0]).hypot(goal[2] - st.pos[2]);
+    assert!(
+        settled_dist <= 0.65,
+        "must walk inward to <= 0.65 m, stopped at {settled_dist:.3} m"
+    );
+
+    // 2. Stationary inside 0.65 m for 1.5 s holds first, then triggers spiral sweep right around 1.5 s.
+    st.vel = [0.0; 3];
+    let mut sweep_started_s = None;
+    for tick in 0..120 {
+        let dec = eval_single(&mut ctrl, &st, &path, None, &[], &inp, dt)
+            .expect("must remain active on extraction pad");
+        if dec.directive.reason == "precision_extraction_sweep" {
+            sweep_started_s = Some((tick + 1) as f32 * dt);
+            break;
+        }
+        assert_eq!(dec.directive.reason, "precision_interact_hold");
+    }
+    let t_start = sweep_started_s.expect("spiral sweep must activate right after 1.5 s hold");
+    assert!(
+        (1.45..=1.65).contains(&t_start),
+        "expected spiral sweep activation at ~1.5 s, got {t_start:.3} s"
+    );
+
+    // 3. Follow the emitted spiral sweep motion for 5.0 s: stepping past 0.65 m must NEVER reset
+    //    the sweep, must cover all 4 quadrants around the marker, and must stay within ±2.5 m (+margin).
+    let mut quadrants_visited = [false; 4];
+    let mut max_radius_m = 0.0f32;
+    let mut saw_past_065 = false;
+    for tick in 0..300 {
+        let dec = eval_single(&mut ctrl, &st, &path, None, &[], &inp, dt)
+            .expect("must stay in active extraction sweep");
+        assert_eq!(
+            dec.directive.reason, "precision_extraction_sweep",
+            "spiral sweep reset unexpectedly at tick {tick} (pos={:?})",
+            st.pos
+        );
+        assert!(!dec.hold_keys_released);
+        // Integrate walking speed (4.5 m/s) along commanded sweep direction.
+        let step_v = 4.5f32;
+        st.pos[0] += dec.directive.move_dir_xz[0] * step_v * dt;
+        st.pos[2] += dec.directive.move_dir_xz[1] * step_v * dt;
+        st.vel = [dec.directive.move_dir_xz[0] * step_v, 0.0, dec.directive.move_dir_xz[1] * step_v];
+
+        let rx = st.pos[0] - goal[0];
+        let rz = st.pos[2] - goal[2];
+        let r = rx.hypot(rz);
+        max_radius_m = max_radius_m.max(r);
+        if r > 0.75 {
+            saw_past_065 = true;
+            let q = match (rx >= 0.0, rz >= 0.0) {
+                (true, true) => 0,
+                (false, true) => 1,
+                (false, false) => 2,
+                (true, false) => 3,
+            };
+            quadrants_visited[q] = true;
+        }
+        assert!(
+            r <= 2.85,
+            "spiral sweep drifted beyond ±2.5 m pad envelope (r={r:.3} m at tick {tick})"
+        );
+    }
+
+    assert!(saw_past_065, "spiral sweep must step outward past 0.65 m");
+    assert!(
+        max_radius_m >= 1.8 && max_radius_m <= 2.85,
+        "expanding spiral must reach ~2.0..2.5 m radius around marker, got max_r={max_radius_m:.2} m"
+    );
+    assert!(
+        quadrants_visited.iter().all(|&v| v),
+        "expanding spiral must sweep across all 4 quadrants monotonically, visited={quadrants_visited:?}"
+    );
 }

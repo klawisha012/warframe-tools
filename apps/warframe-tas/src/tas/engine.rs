@@ -27,7 +27,7 @@ use wf_autopilot::tas_combat::{FireMode, EYE_HEIGHT_M};
 use wf_autopilot::{
     AgentState, ArbiterTelemetry, CameraOwner, CombatAction, CombatCandidate, CombatDirective,
     CombatEvalInput, FlickState, InteractGate, MoveMode, MovementProfile, SpeedCalibrator,
-    TargetKind, TasAction, TasCombat, TasPhysics, TasWorldRef, WeaponSlot, WeaponState,
+    TargetKind, TasAction, TasCombat, TasPhysics, WeaponSlot, WeaponState,
 };
 
 use crate::dev_proto::{TraceSample, WalkCounters};
@@ -2528,23 +2528,7 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
             prev_console_gate = console_gate_now;
             prev_pressure_plate = is_pressure_plate_now;
 
-            let world_ref = TasWorldRef {
-                geom: coll.as_deref(),
-                dynamics: &dynamics,
-                pits: director.barriers().session_pits(),
-            };
-            let local_clr = TasPhysics::sample_clearance(player, &world_ref);
             let since_impulse_ms = last_impulse_at.elapsed().as_millis().min(u32::MAX as u128) as u32;
-            if matches!(current_mode, MoveMode::ParkourGround | MoveMode::SpeedSprint | MoveMode::Flight3D) {
-                let expected_speed = match current_mode {
-                    MoveMode::ParkourGround => physics_model.sprint_speed,
-                    MoveMode::SpeedSprint => {
-                        physics_model.sprint_speed * cfg.abilities.speed_multiplier.clamp(1.0, 2.5)
-                    }
-                    _ => live_profile.air_speed_m_s(),
-                };
-                calibrator.update(cur_speed, expected_speed, local_clr, since_impulse_ms, local_clr < 0.55);
-            }
 
             // Track EMA velocity of the live CaptureTarget for projectile lead.
             if eval_atom == wf_proto::TaskAtomKind::ChaseKill && !eval_flags.objective_exterminate {
@@ -2696,9 +2680,26 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
             }
             let suppress_cam_kin =
                 scripted_cam_now || cam_suppress_until.is_some_and(|until| now < until);
+            let waiting_for_opening_door = grounded
+                && cur_speed < 1.2
+                && dynamics.iter().any(|d| {
+                    d.kind == wf_spatial::physx::DynamicObstacleKind::DoorLeaf
+                        && d.has_valid_bounds()
+                        && d.hi[1] >= player[1] - 0.25
+                        && d.lo[1] <= player[1] + 2.0
+                        && d3(
+                            player,
+                            [
+                                0.5 * (d.lo[0] + d.hi[0]),
+                                0.5 * (d.lo[1] + d.hi[1]),
+                                0.5 * (d.lo[2] + d.hi[2]),
+                            ],
+                        ) <= 2.6
+                });
             let nav_inp = NavV2TickInput {
                 state: &plan_agent,
                 mission_goal: goal_pos,
+                mission_goal_vel: cap_vel_ema,
                 hud_waypoint,
                 stop_goal,
                 arrival_target_kind,
@@ -2718,7 +2719,7 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
                 ability_params: cfg.abilities,
                 speed_scale: calibrator.speed_scale,
                 interact_active: effective_interact_gate != InteractGate::None,
-                waiting_for_opening_door: false,
+                waiting_for_opening_door,
                 suppress_teleport: avatar_swapped,
                 suppress_cam_kinematics: suppress_cam_kin,
                 gauss_rush_active,
@@ -2728,6 +2729,17 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
             };
             let nav_out = pipeline.tick(&nav_inp);
             let live_topology = nav_out.topology;
+            if matches!(current_mode, MoveMode::ParkourGround | MoveMode::SpeedSprint | MoveMode::Flight3D) {
+                let expected_speed = match current_mode {
+                    MoveMode::ParkourGround => physics_model.sprint_speed,
+                    MoveMode::SpeedSprint => {
+                        physics_model.sprint_speed * cfg.abilities.speed_multiplier.clamp(1.0, 2.5)
+                    }
+                    _ => live_profile.air_speed_m_s(),
+                };
+                let live_clr = nav_out.live_clearance_m;
+                calibrator.update(cur_speed, expected_speed, live_clr, since_impulse_ms, live_clr < 0.55);
+            }
 
             // Gate `InteractGate::CaptureTarget` behind `PrecisionArrival`'s `ready_to_interact`
             // (or slow grounded proximity) so the Warframe stops cleanly before pressing `[X]`,

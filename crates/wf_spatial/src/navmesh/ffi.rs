@@ -208,6 +208,14 @@ extern "C" {
         out_poly_count: *mut i32,
         out_reached_goal: *mut u8,
     ) -> i32;
+
+    fn wf_navmesh_move_along_surface(
+        nav: *const WfNavMesh,
+        query: *mut WfNavMeshQuery,
+        start: *const f32,
+        target: *const f32,
+        out_pos: *mut f32,
+    ) -> i32;
 }
 
 /// Owned serialized Detour tile bytes produced by [`bake_tile`].
@@ -496,6 +504,27 @@ impl DetourNavMesh {
             poly_count: poly_count.max(1) as usize,
             reached_goal: reached_goal != 0,
         })
+    }
+
+    pub fn move_along_surface(&self, start: [f32; 3], target: [f32; 3]) -> Option<[f32; 3]> {
+        if !start.iter().all(|v| v.is_finite()) || !target.iter().all(|v| v.is_finite()) {
+            return None;
+        }
+        let query_guard = self
+            .query
+            .lock()
+            .expect("DetourNavMesh query mutex poisoned");
+        let mut out_pos = [0.0f32; 3];
+        let ok = unsafe {
+            wf_navmesh_move_along_surface(
+                self.nav.as_ptr(),
+                query_guard.as_ptr(),
+                start.as_ptr(),
+                target.as_ptr(),
+                out_pos.as_mut_ptr(),
+            )
+        };
+        (ok != 0 && out_pos.iter().all(|v| v.is_finite())).then_some(out_pos)
     }
 }
 

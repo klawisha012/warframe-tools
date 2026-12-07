@@ -489,12 +489,28 @@ impl Capsule {
     pub const AIRBORNE: Self = Self { radius: 0.42, height: 1.15 };
 }
 
-pub struct Geometry { shapes: Vec<Shape>, grid: HashMap<(i32, i32), Vec<u32>>, big: Vec<u32>, pub skipped: usize }
+/// Результат однопроходного 3D BVH-запроса ближайшей поверхности.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ClosestSurface {
+    pub dist: f32,
+    pub point: [f32; 3],
+    pub normal: [f32; 3],
+}
 
-const CELL: f32 = 8.0;
-const MAX_CELLS: i64 = 4096;
+pub struct Geometry {
+    shapes: Vec<Shape>,
+    bvh_nodes: Vec<Node>,
+    bvh_indices: Vec<u32>,
+    pub skipped: usize,
+}
 
 // ---------- математика ----------
+
+#[inline]
+fn unit_or(v: V, fallback: V) -> V {
+    let l2 = dot(v, v);
+    if l2 > 1e-12 { mul(v, l2.sqrt().recip()) } else { fallback }
+}
 
 fn add(a: V, b: V) -> V { [a[0] + b[0], a[1] + b[1], a[2] + b[2]] }
 fn sub(a: V, b: V) -> V { [a[0] - b[0], a[1] - b[1], a[2] - b[2]] }
@@ -580,40 +596,40 @@ fn pt_box_dist_sq(p: V, lo: V, hi: V) -> f32 {
     d2
 }
 
-/// Квадрат расстояния от точки `p` до треугольника `[a, b, c]` (Ericson, Real-Time Collision Detection).
-fn pt_tri_dist_sq(p: V, t: &[V; 3]) -> f32 {
+/// Ближайшая точка на треугольнике `[a, b, c]` и квадрат расстояния от `p` (Ericson, Real-Time Collision Detection).
+fn pt_tri_closest(p: V, t: &[V; 3]) -> (V, f32) {
     let [a, b, c] = *t;
     let ab = sub(b, a);
     let ac = sub(c, a);
     let ap = sub(p, a);
     let d1 = dot(ab, ap);
     let d2 = dot(ac, ap);
-    if d1 <= 0.0 && d2 <= 0.0 { return dot(ap, ap); }
+    if d1 <= 0.0 && d2 <= 0.0 { return (a, dot(ap, ap)); }
 
     let bp = sub(p, b);
     let d3 = dot(ab, bp);
     let d4 = dot(ac, bp);
-    if d3 >= 0.0 && d4 <= d3 { return dot(bp, bp); }
+    if d3 >= 0.0 && d4 <= d3 { return (b, dot(bp, bp)); }
 
     let vc = d1 * d4 - d3 * d2;
     if vc <= 0.0 && d1 >= 0.0 && d3 <= 0.0 {
         let v = d1 / (d1 - d3);
         let q = add(a, mul(ab, v));
         let d = sub(p, q);
-        return dot(d, d);
+        return (q, dot(d, d));
     }
 
     let cp = sub(p, c);
     let d5 = dot(ab, cp);
     let d6 = dot(ac, cp);
-    if d6 >= 0.0 && d5 <= d6 { return dot(cp, cp); }
+    if d6 >= 0.0 && d5 <= d6 { return (c, dot(cp, cp)); }
 
     let vb = d5 * d2 - d1 * d6;
     if vb <= 0.0 && d2 >= 0.0 && d6 <= 0.0 {
         let w = d2 / (d2 - d6);
         let q = add(a, mul(ac, w));
         let d = sub(p, q);
-        return dot(d, d);
+        return (q, dot(d, d));
     }
 
     let va = d3 * d6 - d5 * d4;
@@ -621,7 +637,7 @@ fn pt_tri_dist_sq(p: V, t: &[V; 3]) -> f32 {
         let w = (d4 - d3) / ((d4 - d3) + (d5 - d6));
         let q = add(b, mul(sub(c, b), w));
         let d = sub(p, q);
-        return dot(d, d);
+        return (q, dot(d, d));
     }
 
     let denom = 1.0 / (va + vb + vc);
@@ -629,7 +645,12 @@ fn pt_tri_dist_sq(p: V, t: &[V; 3]) -> f32 {
     let w = vc * denom;
     let q = add(a, add(mul(ab, v), mul(ac, w)));
     let d = sub(p, q);
-    dot(d, d)
+    (q, dot(d, d))
+}
+
+/// Квадрат расстояния от точки `p` до треугольника `[a, b, c]`.
+fn pt_tri_dist_sq(p: V, t: &[V; 3]) -> f32 {
+    pt_tri_closest(p, t).1
 }
 
 /// Отрезок a + t·d против отрезка оси капсулы [-half, half] по X: точное аналитическое решение (H6.15).
@@ -939,6 +960,92 @@ impl Mesh {
         }
         best_d2
     }
+
+    /// Ближайшая точка `(q, fallback_normal, dist_sq)` на меше в локальной СК в пределах `limit_d2`.
+    fn closest_point(&self, p: V, limit_d2: f32) -> Option<(V, V, f32)> {
+        if self.tris.is_empty() { return None; }
+        let mut best_d2 = limit_d2;
+        let mut best: Option<(V, [V; 3])> = None;
+        let mut stack = [0usize; 64];
+        let mut sp = 1usize;
+        while sp > 0 {
+            sp -= 1;
+            let n = &self.nodes[stack[sp]];
+            let nd2 = pt_box_dist_sq(p, n.lo, n.hi);
+            if if best.is_some() { nd2 >= best_d2 } else { nd2 > best_d2 } { continue; }
+            if n.count == 0 {
+                let c0 = n.first as usize;
+                let c1 = c0 + 1;
+                let d0 = pt_box_dist_sq(p, self.nodes[c0].lo, self.nodes[c0].hi);
+                let d1 = pt_box_dist_sq(p, self.nodes[c1].lo, self.nodes[c1].hi);
+                let keep = |d: f32, has: bool, b: f32| if has { d < b } else { d <= b };
+                if d0 < d1 {
+                    if keep(d1, best.is_some(), best_d2) && sp < stack.len() { stack[sp] = c1; sp += 1; }
+                    if keep(d0, best.is_some(), best_d2) && sp < stack.len() { stack[sp] = c0; sp += 1; }
+                } else {
+                    if keep(d0, best.is_some(), best_d2) && sp < stack.len() { stack[sp] = c0; sp += 1; }
+                    if keep(d1, best.is_some(), best_d2) && sp < stack.len() { stack[sp] = c1; sp += 1; }
+                }
+                continue;
+            }
+            for &t in &self.tris[n.first as usize..(n.first + n.count) as usize] {
+                let (q, d2) = pt_tri_closest(p, &t);
+                if d2 < best_d2 || (best.is_none() && d2 <= best_d2) {
+                    best_d2 = d2;
+                    best = Some((q, t));
+                }
+            }
+        }
+        best.map(|(q, t)| {
+            let fnm = unit_or(cross(sub(t[1], t[0]), sub(t[2], t[0])), [0.0, 1.0, 0.0]);
+            (q, fnm, best_d2)
+        })
+    }
+
+    /// Точная ближайшая точка на неравномерно масштабированном меше (в пространстве после `scale`, до `pose`).
+    fn closest_point_scaled(&self, p_pose: V, sc: (V, [f32; 4]), limit_d2: f32) -> Option<(V, V, f32)> {
+        if self.tris.is_empty() { return None; }
+        let lp = scale_inverse(sc, p_pose);
+        let min_k = sc.0[0].abs().min(sc.0[1].abs()).min(sc.0[2].abs()).max(1e-4);
+        let min_k2 = min_k * min_k;
+        let mut best_d2 = limit_d2;
+        let mut best: Option<(V, [V; 3])> = None;
+        let mut stack = [0usize; 64];
+        let mut sp = 1usize;
+        while sp > 0 {
+            sp -= 1;
+            let n = &self.nodes[stack[sp]];
+            let nd2 = pt_box_dist_sq(lp, n.lo, n.hi) * min_k2;
+            if if best.is_some() { nd2 >= best_d2 } else { nd2 > best_d2 } { continue; }
+            if n.count == 0 {
+                let c0 = n.first as usize;
+                let c1 = c0 + 1;
+                let d0 = pt_box_dist_sq(lp, self.nodes[c0].lo, self.nodes[c0].hi) * min_k2;
+                let d1 = pt_box_dist_sq(lp, self.nodes[c1].lo, self.nodes[c1].hi) * min_k2;
+                let keep = |d: f32, has: bool, b: f32| if has { d < b } else { d <= b };
+                if d0 < d1 {
+                    if keep(d1, best.is_some(), best_d2) && sp < stack.len() { stack[sp] = c1; sp += 1; }
+                    if keep(d0, best.is_some(), best_d2) && sp < stack.len() { stack[sp] = c0; sp += 1; }
+                } else {
+                    if keep(d0, best.is_some(), best_d2) && sp < stack.len() { stack[sp] = c0; sp += 1; }
+                    if keep(d1, best.is_some(), best_d2) && sp < stack.len() { stack[sp] = c1; sp += 1; }
+                }
+                continue;
+            }
+            for &t in &self.tris[n.first as usize..(n.first + n.count) as usize] {
+                let st = [scale_apply(sc, t[0]), scale_apply(sc, t[1]), scale_apply(sc, t[2])];
+                let (q, d2) = pt_tri_closest(p_pose, &st);
+                if d2 < best_d2 || (best.is_none() && d2 <= best_d2) {
+                    best_d2 = d2;
+                    best = Some((q, st));
+                }
+            }
+        }
+        best.map(|(q, st)| {
+            let fnm = unit_or(cross(sub(st[1], st[0]), sub(st[2], st[0])), [0.0, 1.0, 0.0]);
+            (q, fnm, best_d2)
+        })
+    }
 }
 
 // ---------- запросы ----------
@@ -1146,89 +1253,566 @@ impl Shape {
         };
         (ld2 * scale_k * scale_k).min(max_d2)
     }
+
+    /// Однопроходный точный запрос ближайшей точки, расстояния и внешней единичной нормали (в мировой СК) в пределах `limit_d2`.
+    fn closest_point_and_normal(&self, p: V, limit_d2: f32) -> Option<ClosestSurface> {
+        if pt_box_dist_sq(p, self.lo, self.hi) > limit_d2 { return None; }
+        let p_pose = self.pose.inverse_apply(p);
+        let (q_pose, n_pose, dist) = match &self.geom {
+            Geom::Box(h) => {
+                let lq = [
+                    p_pose[0].clamp(-h[0], h[0]),
+                    p_pose[1].clamp(-h[1], h[1]),
+                    p_pose[2].clamp(-h[2], h[2]),
+                ];
+                let diff = sub(p_pose, lq);
+                let d2 = dot(diff, diff);
+                if d2 > limit_d2 { return None; }
+                if d2 > 1e-12 {
+                    let dist = d2.sqrt();
+                    (lq, mul(diff, dist.recip()), dist)
+                } else {
+                    // Точка внутри или на поверхности бокса: ближайшая грань и внешняя нормаль.
+                    let mut axis = 0usize;
+                    let mut best_gap = f32::MAX;
+                    for k in 0..3 {
+                        let gap = (h[k] - p_pose[k].abs()).max(0.0);
+                        if gap < best_gap {
+                            best_gap = gap;
+                            axis = k;
+                        }
+                    }
+                    let sign = if p_pose[axis] >= 0.0 { 1.0 } else { -1.0 };
+                    let mut fq = p_pose;
+                    fq[axis] = sign * h[axis];
+                    let mut fnm = [0.0f32; 3];
+                    fnm[axis] = sign;
+                    (fq, fnm, 0.0)
+                }
+            }
+            Geom::Sphere(r) => {
+                let len = dot(p_pose, p_pose).sqrt();
+                let dist = (len - *r).max(0.0);
+                if dist * dist > limit_d2 { return None; }
+                let ln = if len > 1e-6 { mul(p_pose, len.recip()) } else { [0.0, 1.0, 0.0] };
+                (mul(ln, *r), ln, dist)
+            }
+            Geom::Capsule { radius, half } => {
+                let ax = [p_pose[0].clamp(-*half, *half), 0.0, 0.0];
+                let diff = sub(p_pose, ax);
+                let len = dot(diff, diff).sqrt();
+                let dist = (len - *radius).max(0.0);
+                if dist * dist > limit_d2 { return None; }
+                let ln = if len > 1e-6 { mul(diff, len.recip()) } else { [0.0, 1.0, 0.0] };
+                (add(ax, mul(ln, *radius)), ln, dist)
+            }
+            Geom::Convex { planes, verts, faces } => {
+                convex_closest(p_pose, planes, verts, faces, self.scale, limit_d2)?
+            }
+            Geom::Mesh(m) => {
+                let (q, fnm, d2) = match self.scale {
+                    None => m.closest_point(p_pose, limit_d2)?,
+                    Some(sc) => {
+                        let (sx, sy, sz) = (sc.0[0].abs(), sc.0[1].abs(), sc.0[2].abs());
+                        if (sx - sy).abs() < 1e-5 && (sx - sz).abs() < 1e-5 && sx > 1e-5 {
+                            let lp = scale_inverse(sc, p_pose);
+                            let (lq, lfnm, ld2) = m.closest_point(lp, limit_d2 / (sx * sx))?;
+                            let q_s = scale_apply(sc, lq);
+                            let n_s = unit_or(scale_inverse(sc, lfnm), [0.0, 1.0, 0.0]);
+                            (q_s, n_s, ld2 * sx * sx)
+                        } else {
+                            m.closest_point_scaled(p_pose, sc, limit_d2)?
+                        }
+                    }
+                };
+                if d2 > limit_d2 { return None; }
+                let dist = d2.sqrt();
+                let n = if dist > 1e-6 { mul(sub(p_pose, q), dist.recip()) } else { fnm };
+                (q, n, dist)
+            }
+            Geom::Height { rows, cols, dx, dz, h, holes } => {
+                height_closest(p_pose, *rows, *cols, *dx, *dz, h, holes, limit_d2)?
+            }
+        };
+        let point = self.pose.apply(q_pose);
+        let normal = unit_or(rot(self.pose.q, n_pose), [0.0, 1.0, 0.0]);
+        Some(ClosestSurface { dist, point, normal })
+    }
+}
+
+/// Точная ближайшая точка на выпуклом многограннике (в пространстве после `scale`, до `pose`).
+fn convex_closest(
+    p: V,
+    planes: &[[f32; 4]],
+    verts: &[V],
+    faces: &[Vec<u8>],
+    scale: Option<(V, [f32; 4])>,
+    limit_d2: f32,
+) -> Option<(V, V, f32)> {
+    let mut norm_pls = [[0.0f32; 4]; 256];
+    let mut m = 0usize;
+    let mut max_sd = f32::NEG_INFINITY;
+    let mut max_idx = 0usize;
+    for pl in planes.iter().take(256) {
+        let n_raw = [pl[0], pl[1], pl[2]];
+        let ns = match scale {
+            Some(sc) => scale_inverse(sc, n_raw),
+            None => n_raw,
+        };
+        let len = dot(ns, ns).sqrt();
+        if len < 1e-8 { continue; }
+        let inv_len = len.recip();
+        let n = mul(ns, inv_len);
+        let d = pl[3] * inv_len;
+        let sd = dot(n, p) + d;
+        if sd > max_sd {
+            max_sd = sd;
+            max_idx = m;
+        }
+        norm_pls[m] = [n[0], n[1], n[2], d];
+        m += 1;
+    }
+
+    let n_best = if m > 0 {
+        [norm_pls[max_idx][0], norm_pls[max_idx][1], norm_pls[max_idx][2]]
+    } else {
+        [0.0, 1.0, 0.0]
+    };
+
+    if m > 0 {
+        if max_sd <= 0.0 {
+            let q = sub(p, mul(n_best, max_sd));
+            return Some((q, n_best, 0.0));
+        }
+        if max_sd * max_sd > limit_d2 {
+            return None;
+        }
+    }
+
+    // При наличии граней и вершин точный обход триангуляции граней (нулевые аллокации).
+    if !faces.is_empty() && !verts.is_empty() {
+        let mut best_d2 = limit_d2;
+        let mut best_q: Option<V> = None;
+        let xform = |v: V| match scale {
+            Some(sc) => scale_apply(sc, v),
+            None => v,
+        };
+        for f in faces {
+            if f.len() < 3 { continue; }
+            let Some(&v0_raw) = verts.get(f[0] as usize) else { continue };
+            let v0 = xform(v0_raw);
+            for k in 1..f.len() - 1 {
+                let (Some(&va_raw), Some(&vb_raw)) = (verts.get(f[k] as usize), verts.get(f[k + 1] as usize)) else {
+                    continue;
+                };
+                let tri = [v0, xform(va_raw), xform(vb_raw)];
+                let (q, d2) = pt_tri_closest(p, &tri);
+                if d2 < best_d2 || (best_q.is_none() && d2 <= best_d2) {
+                    best_d2 = d2;
+                    best_q = Some(q);
+                }
+            }
+        }
+        let q = best_q?;
+        let dist = best_d2.sqrt();
+        let n = if dist > 1e-6 { mul(sub(p, q), dist.recip()) } else { n_best };
+        return Some((q, n, dist));
+    }
+
+    if m == 0 { return None; }
+
+    // Быстрая проверка проекции на единственную наиболее нарушенную грань.
+    let q1 = sub(p, mul(n_best, max_sd));
+    if (0..m).all(|k| {
+        let pl = norm_pls[k];
+        dot([pl[0], pl[1], pl[2]], q1) + pl[3] <= 1e-4
+    }) {
+        return Some((q1, n_best, max_sd));
+    }
+
+    // Двойственный покоординатный спуск (Dykstra в двойственной форме) + точная доводка активного набора (2–3 плоскости).
+    let mut q = p;
+    let mut lambda = [0.0f32; 256];
+    let mut converged = false;
+    for _ in 0..64 {
+        let mut max_delta = 0.0f32;
+        for i in 0..m {
+            let pl = norm_pls[i];
+            let n = [pl[0], pl[1], pl[2]];
+            let viol = dot(n, q) + pl[3];
+            let old = lambda[i];
+            let new = (old + viol).max(0.0);
+            let delta = new - old;
+            if delta.abs() > 1e-7 {
+                lambda[i] = new;
+                q = sub(q, mul(n, delta));
+                max_delta = max_delta.max(delta.abs());
+            }
+        }
+        if max_delta < 1e-6 {
+            converged = true;
+            break;
+        }
+    }
+
+    if !converged {
+        // Собираем до 3 плоскостей с наибольшим `lambda[i]` для точного аналитического решения.
+        let mut top = [(0.0f32, 0usize); 3];
+        let mut n_top = 0usize;
+        for i in 0..m {
+            let l = lambda[i];
+            if l <= 1e-6 { continue; }
+            if n_top < 3 {
+                top[n_top] = (l, i);
+                n_top += 1;
+                top[..n_top].sort_by(|a, b| b.0.total_cmp(&a.0));
+            } else if l > top[2].0 {
+                top[2] = (l, i);
+                top.sort_by(|a, b| b.0.total_cmp(&a.0));
+            }
+        }
+        let feasible = |cand: V| -> bool {
+            (0..m).all(|k| {
+                let pl = norm_pls[k];
+                dot([pl[0], pl[1], pl[2]], cand) + pl[3] <= 1e-4
+            })
+        };
+        let mut polished = false;
+        if n_top >= 2 {
+            let (p0, p1) = (norm_pls[top[0].1], norm_pls[top[1].1]);
+            let (n0, n1) = ([p0[0], p0[1], p0[2]], [p1[0], p1[1], p1[2]]);
+            let g = dot(n0, n1);
+            let det = 1.0 - g * g;
+            if det.abs() > 1e-6 {
+                let s0 = dot(n0, p) + p0[3];
+                let s1 = dot(n1, p) + p1[3];
+                let l0 = (s0 - g * s1) / det;
+                let l1 = (s1 - g * s0) / det;
+                if l0 >= -1e-5 && l1 >= -1e-5 {
+                    let q2 = sub(p, add(mul(n0, l0.max(0.0)), mul(n1, l1.max(0.0))));
+                    if feasible(q2) {
+                        q = q2;
+                        polished = true;
+                    }
+                }
+            }
+        }
+        if !polished && n_top == 3 {
+            let (p0, p1, p2) = (norm_pls[top[0].1], norm_pls[top[1].1], norm_pls[top[2].1]);
+            let (n0, n1, n2) = ([p0[0], p0[1], p0[2]], [p1[0], p1[1], p1[2]], [p2[0], p2[1], p2[2]]);
+            let (c12, c20, c01) = (cross(n1, n2), cross(n2, n0), cross(n0, n1));
+            let denom = dot(n0, c12);
+            if denom.abs() > 1e-6 {
+                let inv = denom.recip();
+                let q3 = mul(add(add(mul(c12, -p0[3]), mul(c20, -p1[3])), mul(c01, -p2[3])), inv);
+                let diff3 = sub(p, q3);
+                let (l0, l1, l2) = (dot(diff3, c12) * inv, dot(diff3, c20) * inv, dot(diff3, c01) * inv);
+                if l0 >= -1e-5 && l1 >= -1e-5 && l2 >= -1e-5 && feasible(q3) {
+                    q = q3;
+                }
+            }
+        }
+    }
+
+    let diff = sub(p, q);
+    let d2 = dot(diff, diff);
+    if d2 > limit_d2 { return None; }
+    let dist = d2.sqrt();
+    let n = if dist > 1e-6 { mul(diff, dist.recip()) } else { n_best };
+    Some((q, n, dist))
+}
+
+/// Ближайшая точка на карте высот `Geom::Height` с пропуском дыр (`holes != 0`).
+#[allow(clippy::too_many_arguments)]
+fn height_closest(
+    lp: V,
+    rows: usize,
+    cols: usize,
+    dx: f32,
+    dz: f32,
+    h: &[f32],
+    holes: &[u8],
+    limit_d2: f32,
+) -> Option<(V, V, f32)> {
+    if rows < 2 || cols < 2 || h.len() < rows * cols { return None; }
+    let at = |r: usize, c: usize| h[r * cols + c];
+    let is_hole = |r: usize, c: usize| holes.get(r * cols + c).copied().unwrap_or(0) != 0;
+    let cell_has_hole = |r: usize, c: usize| {
+        is_hole(r, c) || is_hole(r + 1, c) || is_hole(r, c + 1) || is_hole(r + 1, c + 1)
+    };
+
+    let (fr, fc) = (lp[0] / dx, lp[2] / dz);
+    if fr >= 0.0 && fc >= 0.0 && fr < (rows - 1) as f32 && fc < (cols - 1) as f32 {
+        let (r, c) = (fr as usize, fc as usize);
+        if !cell_has_hole(r, c) {
+            let (u, v) = (fr - r as f32, fc - c as f32);
+            let h00 = at(r, c);
+            let h10 = at(r + 1, c);
+            let h01 = at(r, c + 1);
+            let h11 = at(r + 1, c + 1);
+            let y = h00 * (1.0 - u) * (1.0 - v)
+                + h10 * u * (1.0 - v)
+                + h01 * (1.0 - u) * v
+                + h11 * u * v;
+            if lp[1] <= y {
+                let dh_dx = ((h10 - h00) * (1.0 - v) + (h11 - h01) * v) / dx;
+                let dh_dz = ((h01 - h00) * (1.0 - u) + (h11 - h10) * u) / dz;
+                let n = unit_or([-dh_dx, 1.0, -dh_dz], [0.0, 1.0, 0.0]);
+                return Some(([lp[0], y, lp[2]], n, 0.0));
+            }
+        }
+    }
+
+    let mut best_d2 = limit_d2;
+    let mut best_hit: Option<(V, V)> = None;
+    let test_cell = |r: usize, c: usize, best_d2: &mut f32, best_hit: &mut Option<(V, V)>| {
+        if cell_has_hole(r, c) { return; }
+        let x0 = r as f32 * dx;
+        let x1 = (r + 1) as f32 * dx;
+        let z0 = c as f32 * dz;
+        let z1 = (c + 1) as f32 * dz;
+        let v00 = [x0, at(r, c), z0];
+        let v10 = [x1, at(r + 1, c), z0];
+        let v01 = [x0, at(r, c + 1), z1];
+        let v11 = [x1, at(r + 1, c + 1), z1];
+        for tri in [[v00, v10, v11], [v00, v11, v01]] {
+            let (q, d2) = pt_tri_closest(lp, &tri);
+            if d2 < *best_d2 || (best_hit.is_none() && d2 <= *best_d2) {
+                *best_d2 = d2;
+                let mut nm = unit_or(cross(sub(tri[1], tri[0]), sub(tri[2], tri[0])), [0.0, 1.0, 0.0]);
+                if nm[1] < 0.0 { nm = mul(nm, -1.0); }
+                *best_hit = Some((q, nm));
+            }
+        }
+    };
+
+    // Сначала проверяем ячейку под точкой, чтобы сузить `best_d2` до локальной высоты над землёй.
+    let r_seed = (fr.floor() as isize).clamp(0, rows as isize - 2) as usize;
+    let c_seed = (fc.floor() as isize).clamp(0, cols as isize - 2) as usize;
+    test_cell(r_seed, c_seed, &mut best_d2, &mut best_hit);
+
+    let search_d = best_d2.sqrt();
+    let max_x = (rows - 1) as f32 * dx;
+    let max_z = (cols - 1) as f32 * dz;
+    if lp[0] + search_d < 0.0 || lp[0] - search_d > max_x || lp[2] + search_d < 0.0 || lp[2] - search_d > max_z {
+        return None;
+    }
+    let r0 = (((lp[0] - search_d) / dx).floor() as isize).clamp(0, rows as isize - 2) as usize;
+    let r1 = (((lp[0] + search_d) / dx).floor() as isize).clamp(0, rows as isize - 2) as usize;
+    let c0 = (((lp[2] - search_d) / dz).floor() as isize).clamp(0, cols as isize - 2) as usize;
+    let c1 = (((lp[2] + search_d) / dz).floor() as isize).clamp(0, cols as isize - 2) as usize;
+    for r in r0..=r1 {
+        for c in c0..=c1 {
+            if r == r_seed && c == c_seed { continue; }
+            test_cell(r, c, &mut best_d2, &mut best_hit);
+        }
+    }
+
+    let (lq, fallback_n) = best_hit?;
+    let dist = best_d2.sqrt();
+    let n = if dist > 1e-6 { unit_or(sub(lp, lq), fallback_n) } else { fallback_n };
+    Some((lq, n, dist))
 }
 
 impl Geometry {
     fn from_shapes(mut shapes: Vec<Shape>, skipped: usize) -> Geometry {
-        let (mut grid, mut big) = (HashMap::<(i32, i32), Vec<u32>>::new(), Vec::new());
+        let mut bvh_indices = Vec::with_capacity(shapes.len());
         for (i, s) in shapes.iter_mut().enumerate() {
             let (llo, lhi) = s.local_bounds();
             let (mut lo, mut hi) = ([f32::MAX; 3], [f32::MIN; 3]);
             for c in 0..8 {
-                let mut v = [if c & 1 == 0 { llo[0] } else { lhi[0] }, if c & 2 == 0 { llo[1] } else { lhi[1] }, if c & 4 == 0 { llo[2] } else { lhi[2] }];
+                let mut v = [
+                    if c & 1 == 0 { llo[0] } else { lhi[0] },
+                    if c & 2 == 0 { llo[1] } else { lhi[1] },
+                    if c & 4 == 0 { llo[2] } else { lhi[2] },
+                ];
                 if let Some(sc) = s.scale { v = scale_apply(sc, v); }
                 let w = s.pose.apply(v);
                 for k in 0..3 { lo[k] = lo[k].min(w[k]); hi[k] = hi[k].max(w[k]); }
             }
             s.lo = lo; s.hi = hi;
-            if !lo.iter().chain(&hi).all(|v| v.is_finite()) {
-                big.push(i as u32);
-                continue;
+            if (0..3).all(|k| lo[k].is_finite() && hi[k].is_finite() && lo[k] <= hi[k]) {
+                bvh_indices.push(i as u32);
             }
-            let (c0, c1) = (cell(lo), cell(hi));
-            let dx = (c1.0 as i64) - (c0.0 as i64) + 1;
-            let dz = (c1.1 as i64) - (c0.1 as i64) + 1;
-            if dx <= 0 || dz <= 0 || dx.saturating_mul(dz) > MAX_CELLS { big.push(i as u32); continue; }
-            for x in c0.0..=c1.0 { for z in c0.1..=c1.1 { grid.entry((x, z)).or_default().push(i as u32); } }
         }
-        Geometry { shapes, grid, big, skipped }
+        let bvh_nodes = Self::build_bvh(&shapes, &mut bvh_indices);
+        Geometry { shapes, bvh_nodes, bvh_indices, skipped }
     }
 
-    /// Потокобезопасный thread-local scratch-буфер с generation-stamp (H6.7): 0 аллокаций на raycast/capsule_sweep.
-    fn with_dedup_cands<R>(&self, fill: impl FnOnce(&mut Vec<u32>, &mut Vec<u32>, u32), f: impl FnOnce(&[u32]) -> R) -> R {
-        use std::cell::RefCell;
-        struct Scratch { stamps: Vec<u32>, gen: u32, cands: Vec<u32> }
-        thread_local! {
-            static SCRATCH: RefCell<Scratch> = RefCell::new(Scratch { stamps: Vec::new(), gen: 0, cands: Vec::new() });
-        }
-        SCRATCH.with(|cell| {
-            let mut sc = cell.borrow_mut();
-            if sc.stamps.len() < self.shapes.len() {
-                sc.stamps.resize(self.shapes.len(), 0);
-            }
-            sc.gen = sc.gen.wrapping_add(1);
-            if sc.gen == 0 {
-                sc.stamps.fill(0);
-                sc.gen = 1;
-            }
-            let gen = sc.gen;
-            sc.cands.clear();
-            let Scratch { stamps, cands, .. } = &mut *sc;
-            for &i in &self.big {
-                let idx = i as usize;
-                if stamps[idx] != gen {
-                    stamps[idx] = gen;
-                    cands.push(i);
+    /// Строит верхнеуровневый 3D BVH по AABB форм (8-bin SAH в f64 + median fallback, глубина <= MAX_BVH_DEPTH).
+    fn build_bvh(shapes: &[Shape], indices: &mut [u32]) -> Vec<Node> {
+        if indices.is_empty() { return Vec::new(); }
+        let mut nodes = Vec::with_capacity(indices.len().saturating_mul(2).min(1 << 20));
+        nodes.push(Node { lo: [0.0; 3], hi: [0.0; 3], first: 0, count: 0 });
+        let mut stack = Vec::with_capacity(64);
+        stack.push((0usize, 0usize, indices.len(), 0usize));
+
+        while let Some((at, first, n, depth)) = stack.pop() {
+            let (mut lo, mut hi) = ([f32::MAX; 3], [f32::MIN; 3]);
+            for &idx in &indices[first..first + n] {
+                let s = &shapes[idx as usize];
+                for k in 0..3 {
+                    lo[k] = lo[k].min(s.lo[k]);
+                    hi[k] = hi[k].max(s.hi[k]);
                 }
             }
-            fill(cands, stamps, gen);
-            f(cands)
-        })
-    }
+            nodes[at].lo = lo;
+            nodes[at].hi = hi;
+            if n <= 4 || depth >= MAX_BVH_DEPTH {
+                nodes[at].first = first as u32;
+                nodes[at].count = n as u32;
+                continue;
+            }
 
-    fn query(&self, a: V, b: V, any: bool) -> Option<f32> {
-        let (c0, c1) = (cell([a[0].min(b[0]), 0.0, a[2].min(b[2])]), cell([a[0].max(b[0]), 0.0, a[2].max(b[2])]));
-        let d = sub(b, a);
-        let inv = inv_dir(d);
-        self.with_dedup_cands(|cands, stamps, gen| {
-            for x in c0.0..=c1.0 { for z in c0.1..=c1.1 {
-                let lo = [x as f32 * CELL, f32::MIN / 2.0, z as f32 * CELL];
-                let hi = [lo[0] + CELL, f32::MAX / 2.0, lo[2] + CELL];
-                if seg_box_inv(a, inv, lo, hi).is_none() { continue; }
-                if let Some(v) = self.grid.get(&(x, z)) {
-                    for &i in v {
-                        let idx = i as usize;
-                        if stamps[idx] != gen {
-                            stamps[idx] = gen;
-                            cands.push(i);
+            let centroid = |idx: u32, axis: usize| -> f64 {
+                let s = &shapes[idx as usize];
+                0.5 * (s.lo[axis] as f64 + s.hi[axis] as f64)
+            };
+
+            let mut mid = n / 2;
+            let mut partitioned = false;
+
+            if n >= 32 {
+                const BINS: usize = 8;
+                let area64 = |a: [f64; 3], b: [f64; 3]| {
+                    let dx = (b[0] - a[0]).max(0.0);
+                    let dy = (b[1] - a[1]).max(0.0);
+                    let dz = (b[2] - a[2]).max(0.0);
+                    dx * dy + dy * dz + dz * dx
+                };
+                let mut best_cost = f64::MAX;
+                let mut best_split: Option<(usize, f64)> = None;
+                for axis in 0..3 {
+                    let lo_a = lo[axis] as f64;
+                    let span = hi[axis] as f64 - lo_a;
+                    if !(span > 1e-5 && span.is_finite()) { continue; }
+                    let mut bin_lo = [[f64::MAX; 3]; BINS];
+                    let mut bin_hi = [[f64::MIN; 3]; BINS];
+                    let mut bin_cnt = [0usize; BINS];
+                    let scale = BINS as f64 / span;
+                    for &idx in &indices[first..first + n] {
+                        let s = &shapes[idx as usize];
+                        let c = centroid(idx, axis);
+                        let b = (((c - lo_a) * scale).floor() as isize).clamp(0, (BINS - 1) as isize) as usize;
+                        bin_cnt[b] += 1;
+                        for k in 0..3 {
+                            bin_lo[b][k] = bin_lo[b][k].min(s.lo[k] as f64);
+                            bin_hi[b][k] = bin_hi[b][k].max(s.hi[k] as f64);
+                        }
+                    }
+                    for split in 1..BINS {
+                        let (mut l_lo, mut l_hi, mut l_n) = ([f64::MAX; 3], [f64::MIN; 3], 0usize);
+                        let (mut r_lo, mut r_hi, mut r_n) = ([f64::MAX; 3], [f64::MIN; 3], 0usize);
+                        for b in 0..split {
+                            if bin_cnt[b] == 0 { continue; }
+                            l_n += bin_cnt[b];
+                            for k in 0..3 { l_lo[k] = l_lo[k].min(bin_lo[b][k]); l_hi[k] = l_hi[k].max(bin_hi[b][k]); }
+                        }
+                        for b in split..BINS {
+                            if bin_cnt[b] == 0 { continue; }
+                            r_n += bin_cnt[b];
+                            for k in 0..3 { r_lo[k] = r_lo[k].min(bin_lo[b][k]); r_hi[k] = r_hi[k].max(bin_hi[b][k]); }
+                        }
+                        if l_n == 0 || r_n == 0 { continue; }
+                        let cost = area64(l_lo, l_hi) * l_n as f64 + area64(r_lo, r_hi) * r_n as f64;
+                        if cost < best_cost {
+                            best_cost = cost;
+                            best_split = Some((axis, lo_a + span * (split as f64 / BINS as f64)));
                         }
                     }
                 }
-            }}
-        }, |cand| {
-            let mut best: Option<f32> = None;
-            for &i in cand {
-                let s = &self.shapes[i as usize];
+                if let Some((axis, pivot)) = best_split {
+                    let slice = &mut indices[first..first + n];
+                    let mut i = 0;
+                    let mut j = n;
+                    while i < j {
+                        if centroid(slice[i], axis) < pivot {
+                            i += 1;
+                        } else {
+                            j -= 1;
+                            slice.swap(i, j);
+                        }
+                    }
+                    if i > 0 && i < n {
+                        mid = i;
+                        partitioned = true;
+                    }
+                }
+            }
+
+            if !partitioned {
+                let axis = (0..3)
+                    .max_by(|&a, &b| {
+                        let sa = hi[a] as f64 - lo[a] as f64;
+                        let sb = hi[b] as f64 - lo[b] as f64;
+                        sa.total_cmp(&sb)
+                    })
+                    .unwrap();
+                indices[first..first + n].select_nth_unstable_by(mid, |&a, &b| {
+                    centroid(a, axis).total_cmp(&centroid(b, axis))
+                });
+            }
+
+            let child = nodes.len();
+            nodes.push(Node { lo, hi, first: 0, count: 0 });
+            nodes.push(Node { lo, hi, first: 0, count: 0 });
+            nodes[at].first = child as u32;
+            stack.push((child + 1, first + mid, n - mid, depth + 1));
+            stack.push((child, first, mid, depth + 1));
+        }
+
+        nodes
+    }
+
+    fn query(&self, a: V, b: V, any: bool) -> Option<f32> {
+        if self.bvh_nodes.is_empty() || !a.iter().chain(&b).all(|v| v.is_finite()) {
+            return None;
+        }
+        let d = sub(b, a);
+        let inv = inv_dir(d);
+        let mut best: Option<f32> = None;
+        let mut stack = [0usize; 64];
+        let mut sp = 1usize;
+        while sp > 0 {
+            sp -= 1;
+            let n = &self.bvh_nodes[stack[sp]];
+            let Some((t0, _)) = seg_box_inv(a, inv, n.lo, n.hi) else { continue };
+            if best.is_some_and(|bb| t0 > bb) { continue; }
+            if n.count == 0 {
+                let c0 = n.first as usize;
+                let c1 = c0 + 1;
+                let h0 = seg_box_inv(a, inv, self.bvh_nodes[c0].lo, self.bvh_nodes[c0].hi);
+                let h1 = seg_box_inv(a, inv, self.bvh_nodes[c1].lo, self.bvh_nodes[c1].hi);
+                match (h0, h1) {
+                    (Some((t_a, _)), Some((t_b, _))) => {
+                        let ((far, t_far), (near, t_near)) = if t_a <= t_b {
+                            ((c1, t_b), (c0, t_a))
+                        } else {
+                            ((c0, t_a), (c1, t_b))
+                        };
+                        if best.is_none_or(|bb| t_far <= bb) && sp < stack.len() {
+                            stack[sp] = far; sp += 1;
+                        }
+                        if best.is_none_or(|bb| t_near <= bb) && sp < stack.len() {
+                            stack[sp] = near; sp += 1;
+                        }
+                    }
+                    (Some((t_a, _)), None) => {
+                        if best.is_none_or(|bb| t_a <= bb) && sp < stack.len() {
+                            stack[sp] = c0; sp += 1;
+                        }
+                    }
+                    (None, Some((t_b, _))) => {
+                        if best.is_none_or(|bb| t_b <= bb) && sp < stack.len() {
+                            stack[sp] = c1; sp += 1;
+                        }
+                    }
+                    (None, None) => {}
+                }
+                continue;
+            }
+            for &idx in &self.bvh_indices[n.first as usize..(n.first + n.count) as usize] {
+                let s = &self.shapes[idx as usize];
                 let Some((t0, _)) = seg_box_inv(a, inv, s.lo, s.hi) else { continue };
                 if best.is_some_and(|bb| t0 > bb) { continue; }
                 if let Some(t) = s.hit(a, b, any) {
@@ -1236,96 +1820,207 @@ impl Geometry {
                     best = Some(best.map_or(t, |bb| bb.min(t)));
                 }
             }
-            best
-        })
+        }
+        best
     }
 
     /// Ближайшее пересечение отрезка a→b с геометрией: доля пути t ∈ [0, 1].
     pub fn raycast(&self, a: V, b: V) -> Option<f32> { self.query(a, b, false) }
+
     /// Ближайшее пересечение отрезка a→b с мировой нормалью поверхности (для физического скольжения в `wf-sim`).
     pub fn raycast_normal(&self, a: V, b: V) -> Option<(f32, V)> {
-        let (c0, c1) = (cell([a[0].min(b[0]), 0.0, a[2].min(b[2])]), cell([a[0].max(b[0]), 0.0, a[2].max(b[2])]));
+        if self.bvh_nodes.is_empty() || !a.iter().chain(&b).all(|v| v.is_finite()) {
+            return None;
+        }
         let d = sub(b, a);
         let inv = inv_dir(d);
-        self.with_dedup_cands(|cands, stamps, gen| {
-            for x in c0.0..=c1.0 { for z in c0.1..=c1.1 {
-                let lo = [x as f32 * CELL, f32::MIN / 2.0, z as f32 * CELL];
-                let hi = [lo[0] + CELL, f32::MAX / 2.0, lo[2] + CELL];
-                if seg_box_inv(a, inv, lo, hi).is_none() { continue; }
-                if let Some(v) = self.grid.get(&(x, z)) {
-                    for &i in v {
-                        let idx = i as usize;
-                        if stamps[idx] != gen {
-                            stamps[idx] = gen;
-                            cands.push(i);
+        let mut best: Option<(f32, V)> = None;
+        let mut stack = [0usize; 64];
+        let mut sp = 1usize;
+        while sp > 0 {
+            sp -= 1;
+            let n = &self.bvh_nodes[stack[sp]];
+            let Some((t0, _)) = seg_box_inv(a, inv, n.lo, n.hi) else { continue };
+            if best.is_some_and(|(bb, _)| t0 > bb) { continue; }
+            if n.count == 0 {
+                let c0 = n.first as usize;
+                let c1 = c0 + 1;
+                let h0 = seg_box_inv(a, inv, self.bvh_nodes[c0].lo, self.bvh_nodes[c0].hi);
+                let h1 = seg_box_inv(a, inv, self.bvh_nodes[c1].lo, self.bvh_nodes[c1].hi);
+                match (h0, h1) {
+                    (Some((t_a, _)), Some((t_b, _))) => {
+                        let ((far, t_far), (near, t_near)) = if t_a <= t_b {
+                            ((c1, t_b), (c0, t_a))
+                        } else {
+                            ((c0, t_a), (c1, t_b))
+                        };
+                        if best.is_none_or(|(bb, _)| t_far <= bb) && sp < stack.len() {
+                            stack[sp] = far; sp += 1;
+                        }
+                        if best.is_none_or(|(bb, _)| t_near <= bb) && sp < stack.len() {
+                            stack[sp] = near; sp += 1;
                         }
                     }
+                    (Some((t_a, _)), None) => {
+                        if best.is_none_or(|(bb, _)| t_a <= bb) && sp < stack.len() {
+                            stack[sp] = c0; sp += 1;
+                        }
+                    }
+                    (None, Some((t_b, _))) => {
+                        if best.is_none_or(|(bb, _)| t_b <= bb) && sp < stack.len() {
+                            stack[sp] = c1; sp += 1;
+                        }
+                    }
+                    (None, None) => {}
                 }
-            }}
-        }, |cand| {
-            let mut best: Option<(f32, V)> = None;
-            for &i in cand {
-                let s = &self.shapes[i as usize];
+                continue;
+            }
+            for &idx in &self.bvh_indices[n.first as usize..(n.first + n.count) as usize] {
+                let s = &self.shapes[idx as usize];
                 let Some((t0, _)) = seg_box_inv(a, inv, s.lo, s.hi) else { continue };
                 if best.is_some_and(|(bb, _)| t0 > bb) { continue; }
-                if let Some((t, n)) = s.hit_with_normal(a, b) {
-                    if best.is_none_or(|(bb, _)| t < bb) { best = Some((t, n)); }
-                }
-            }
-            best
-        })
-    }
-    /// Перекрыт ли отрезок a→b хоть одной формой (быстрее `raycast`: выход на первом пересечении).
-    pub fn blocked(&self, a: V, b: V) -> bool { self.query(a, b, true).is_some() }
-
-    fn candidates_box(&self, lo: V, hi: V) -> Vec<u32> {
-        let (c0, c1) = (cell(lo), cell(hi));
-        let mut cand: Vec<u32> = self.big.clone();
-        for x in c0.0..=c1.0 {
-            for z in c0.1..=c1.1 {
-                if let Some(v) = self.grid.get(&(x, z)) {
-                    cand.extend_from_slice(v);
+                if let Some((t, nm)) = s.hit_with_normal(a, b) {
+                    if best.is_none_or(|(bb, _)| t < bb) { best = Some((t, nm)); }
                 }
             }
         }
-        cand.sort_unstable();
-        cand.dedup();
-        cand.retain(|&i| {
-            let s = &self.shapes[i as usize];
-            s.hi[0] >= lo[0] && s.lo[0] <= hi[0]
-                && s.hi[1] >= lo[1] && s.lo[1] <= hi[1]
-                && s.hi[2] >= lo[2] && s.lo[2] <= hi[2]
-        });
-        cand
+        best
+    }
+
+    /// Перекрыт ли отрезок a→b хоть одной формой (быстрее `raycast`: выход на первом пересечении).
+    pub fn blocked(&self, a: V, b: V) -> bool { self.query(a, b, true).is_some() }
+
+    /// Single-pass 3D BVH closest surface query (zero heap allocation via stack/thread-local scratch).
+    pub fn closest_point_and_normal(&self, p: [f32; 3], max_dist: f32) -> Option<ClosestSurface> {
+        if self.bvh_nodes.is_empty()
+            || !(max_dist >= 0.0 && max_dist.is_finite())
+            || !p.iter().all(|v| v.is_finite())
+        {
+            return None;
+        }
+        let max_d2 = max_dist * max_dist;
+        let mut best_d2 = max_d2;
+        let mut best: Option<ClosestSurface> = None;
+        let mut stack = [0usize; 64];
+        let mut sp = 1usize;
+        while sp > 0 {
+            sp -= 1;
+            let n = &self.bvh_nodes[stack[sp]];
+            let nd2 = pt_box_dist_sq(p, n.lo, n.hi);
+            if if best.is_some() { nd2 >= best_d2 } else { nd2 > best_d2 } { continue; }
+            if n.count == 0 {
+                let c0 = n.first as usize;
+                let c1 = c0 + 1;
+                let d0 = pt_box_dist_sq(p, self.bvh_nodes[c0].lo, self.bvh_nodes[c0].hi);
+                let d1 = pt_box_dist_sq(p, self.bvh_nodes[c1].lo, self.bvh_nodes[c1].hi);
+                let keep = |d: f32, has: bool, b: f32| if has { d < b } else { d <= b };
+                if d0 < d1 {
+                    if keep(d1, best.is_some(), best_d2) && sp < stack.len() { stack[sp] = c1; sp += 1; }
+                    if keep(d0, best.is_some(), best_d2) && sp < stack.len() { stack[sp] = c0; sp += 1; }
+                } else {
+                    if keep(d0, best.is_some(), best_d2) && sp < stack.len() { stack[sp] = c0; sp += 1; }
+                    if keep(d1, best.is_some(), best_d2) && sp < stack.len() { stack[sp] = c1; sp += 1; }
+                }
+                continue;
+            }
+            for &idx in &self.bvh_indices[n.first as usize..(n.first + n.count) as usize] {
+                let s = &self.shapes[idx as usize];
+                let sd2 = pt_box_dist_sq(p, s.lo, s.hi);
+                if if best.is_some() { sd2 >= best_d2 } else { sd2 > best_d2 } { continue; }
+                let query_limit = if best.is_some() {
+                    best_d2
+                } else {
+                    max_d2 * (1.0 + 1e-5) + 1e-12
+                };
+                if let Some(cs) = s.closest_point_and_normal(p, query_limit) {
+                    if cs.dist <= max_dist {
+                        let d2 = cs.dist * cs.dist;
+                        if best.is_none() || d2 < best_d2 {
+                            best_d2 = d2;
+                            best = Some(cs);
+                            if best_d2 <= 1e-12 {
+                                return best;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        best
     }
 
     /// Точное расстояние от точки `p` до ближайшей поверхности коллизии (ограничено сверху `max_dist`).
     pub fn point_distance(&self, p: V, max_dist: f32) -> f32 {
-        let lo = [p[0] - max_dist, p[1] - max_dist, p[2] - max_dist];
-        let hi = [p[0] + max_dist, p[1] + max_dist, p[2] + max_dist];
-        let cand = self.candidates_box(lo, hi);
-        let mut best_d2 = max_dist * max_dist;
-        for i in cand {
-            let d2 = self.shapes[i as usize].point_dist_sq(p, best_d2);
-            if d2 < best_d2 { best_d2 = d2; }
-            if best_d2 <= 1e-6 { return 0.0; }
-        }
-        best_d2.sqrt()
+        if !(max_dist > 0.0) { return 0.0; }
+        self.closest_point_and_normal(p, max_dist)
+            .map_or(max_dist, |cs| cs.dist.min(max_dist))
     }
 
-    /// Горизонтальный градиент расстояния до стен в точке `p` (направлен к центру прохода).
+    /// Горизонтальный градиент расстояния до стен в точке `p` (направлен от ближайшей поверхности, 1 проход BVH).
     pub fn clearance_gradient_xz(&self, p: V, max_dist: f32) -> [f32; 2] {
-        let eps = 0.35f32;
-        let dx = self.point_distance([p[0] + eps, p[1], p[2]], max_dist)
-            - self.point_distance([p[0] - eps, p[1], p[2]], max_dist);
-        let dz = self.point_distance([p[0], p[1], p[2] + eps], max_dist)
-            - self.point_distance([p[0], p[1], p[2] - eps], max_dist);
-        [dx / (2.0 * eps), dz / (2.0 * eps)]
+        match self.closest_point_and_normal(p, max_dist) {
+            Some(cs) => [cs.normal[0], cs.normal[2]],
+            None => [0.0, 0.0],
+        }
+    }
+
+    /// Собирает кандидатов из 3D BVH в буфер без аллокаций и сортирует по близости AABB к `origin`.
+    fn with_box_cands<R>(
+        &self,
+        lo: V,
+        hi: V,
+        origin: V,
+        f: impl FnOnce(&[(f32, u32)]) -> R,
+    ) -> R {
+        use std::cell::RefCell;
+        thread_local! {
+            static BOX_CANDS: RefCell<Vec<(f32, u32)>> = const { RefCell::new(Vec::new()) };
+        }
+        BOX_CANDS.with(|cell| {
+            let mut cands = cell.borrow_mut();
+            cands.clear();
+            if !self.bvh_nodes.is_empty() {
+                let mut stack = [0usize; 64];
+                let mut sp = 1usize;
+                while sp > 0 {
+                    sp -= 1;
+                    let n = &self.bvh_nodes[stack[sp]];
+                    if n.hi[0] < lo[0] || n.lo[0] > hi[0]
+                        || n.hi[1] < lo[1] || n.lo[1] > hi[1]
+                        || n.hi[2] < lo[2] || n.lo[2] > hi[2]
+                    {
+                        continue;
+                    }
+                    if n.count == 0 {
+                        let c0 = n.first as usize;
+                        if sp + 2 <= stack.len() {
+                            stack[sp] = c0 + 1; sp += 1;
+                            stack[sp] = c0; sp += 1;
+                        }
+                        continue;
+                    }
+                    for &idx in &self.bvh_indices[n.first as usize..(n.first + n.count) as usize] {
+                        let s = &self.shapes[idx as usize];
+                        if s.hi[0] >= lo[0] && s.lo[0] <= hi[0]
+                            && s.hi[1] >= lo[1] && s.lo[1] <= hi[1]
+                            && s.hi[2] >= lo[2] && s.lo[2] <= hi[2]
+                        {
+                            cands.push((pt_box_dist_sq(origin, s.lo, s.hi), idx));
+                        }
+                    }
+                }
+                cands.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
+            }
+            f(&cands)
+        })
     }
 
     /// 3D sweep вертикальной капсулы `cap` вдоль пути ног `a -> b`. Возвращает `Some(t)` (`t ∈ [0, 1]`)
     /// первого столкновения или `None`, если весь объём пролёта чист.
     pub fn capsule_sweep(&self, a: V, b: V, cap: Capsule) -> Option<f32> {
+        if self.bvh_nodes.is_empty() || !a.iter().chain(&b).all(|v| v.is_finite()) {
+            return None;
+        }
         let r = cap.radius;
         let y_bot = r;
         let y_top = (cap.height - r).max(r);
@@ -1341,65 +2036,60 @@ impl Geometry {
             a[1].max(b[1]) + cap.height + 0.05,
             a[2].max(b[2]) + pad,
         ];
-        let mut cand = self.candidates_box(lo, hi);
-        if cand.is_empty() { return None; }
-        // H6.17: сортируем кандидатов по близости AABB к старту `a` для раннего выхода.
-        cand.sort_unstable_by(|&i, &j| {
-            let da = pt_box_dist_sq(a, self.shapes[i as usize].lo, self.shapes[i as usize].hi);
-            let db = pt_box_dist_sq(a, self.shapes[j as usize].lo, self.shapes[j as usize].hi);
-            da.total_cmp(&db)
-        });
+        self.with_box_cands(lo, hi, a, |cand| {
+            if cand.is_empty() { return None; }
 
-        let d = sub(b, a);
-        let inv = inv_dir(d);
-        let seg_len = dot(d, d).sqrt();
-        let mut best_t: Option<f32> = None;
+            let d = sub(b, a);
+            let inv = inv_dir(d);
+            let seg_len = dot(d, d).sqrt();
+            let mut best_t: Option<f32> = None;
 
-        // 1. Быстрые осевые лучи на 3 высотах капсулы (ловят тонкие перегородки/стекло).
-        if seg_len > 1e-4 {
-            for oy in [y_bot, y_mid, y_top] {
-                let pa = [a[0], a[1] + oy, a[2]];
-                let pb = [b[0], b[1] + oy, b[2]];
-                for &i in &cand {
-                    let s = &self.shapes[i as usize];
-                    let Some((t0, _)) = seg_box_inv(pa, inv, s.lo, s.hi) else { continue };
-                    if best_t.is_some_and(|bt| t0 > bt) { continue; }
-                    if let Some(t) = s.hit(pa, pb, false) {
-                        best_t = Some(best_t.map_or(t, |bt| bt.min(t)));
+            // 1. Быстрые осевые лучи на 3 высотах капсулы (ловят тонкие перегородки/стекло).
+            if seg_len > 1e-4 {
+                for oy in [y_bot, y_mid, y_top] {
+                    let pa = [a[0], a[1] + oy, a[2]];
+                    let pb = [b[0], b[1] + oy, b[2]];
+                    for &(_, i) in cand {
+                        let s = &self.shapes[i as usize];
+                        let Some((t0, _)) = seg_box_inv(pa, inv, s.lo, s.hi) else { continue };
+                        if best_t.is_some_and(|bt| t0 > bt) { continue; }
+                        if let Some(t) = s.hit(pa, pb, false) {
+                            best_t = Some(best_t.map_or(t, |bt| bt.min(t)));
+                        }
                     }
                 }
             }
-        }
 
-        // 2. Объёмное сферо-трассирование вдоль `a -> b` (ловит узкие косяки, углы и притолоки).
-        let r_hit = (r - 0.015).max(0.05);
-        let r_hit2 = r_hit * r_hit;
-        let max_s = seg_len * best_t.unwrap_or(1.0);
-        let min_step = (r * 0.45).max(0.15);
-        let max_step = (r * 0.90).max(0.25);
-        let mut s_cur = 0.0f32;
-        loop {
-            let t = if seg_len > 1e-4 { (s_cur / seg_len).min(1.0) } else { 0.0 };
-            let foot = add(a, mul(d, t));
-            let mut min_d2 = (r + max_step).powi(2);
-            for oy in [y_bot, y_mid, y_top] {
-                let center = [foot[0], foot[1] + oy, foot[2]];
-                for &i in &cand {
-                    let s = &self.shapes[i as usize];
-                    if pt_box_dist_sq(center, s.lo, s.hi) >= min_d2 { continue; }
-                    let d2 = s.point_dist_sq(center, min_d2);
-                    if d2 < min_d2 { min_d2 = d2; }
-                    if min_d2 < r_hit2 {
-                        return Some(best_t.map_or(t, |bt| bt.min(t)));
+            // 2. Объёмное сферо-трассирование вдоль `a -> b` (ловит узкие косяки, углы и притолоки).
+            let r_hit = (r - 0.015).max(0.05);
+            let r_hit2 = r_hit * r_hit;
+            let max_s = seg_len * best_t.unwrap_or(1.0);
+            let min_step = (r * 0.45).max(0.15);
+            let max_step = (r * 0.90).max(0.25);
+            let mut s_cur = 0.0f32;
+            loop {
+                let t = if seg_len > 1e-4 { (s_cur / seg_len).min(1.0) } else { 0.0 };
+                let foot = add(a, mul(d, t));
+                let mut min_d2 = (r + max_step).powi(2);
+                for oy in [y_bot, y_mid, y_top] {
+                    let center = [foot[0], foot[1] + oy, foot[2]];
+                    for &(_, i) in cand {
+                        let s = &self.shapes[i as usize];
+                        if pt_box_dist_sq(center, s.lo, s.hi) >= min_d2 { continue; }
+                        let d2 = s.point_dist_sq(center, min_d2);
+                        if d2 < min_d2 { min_d2 = d2; }
+                        if min_d2 < r_hit2 {
+                            return Some(best_t.map_or(t, |bt| bt.min(t)));
+                        }
                     }
                 }
+                if s_cur >= max_s || seg_len <= 1e-4 { break; }
+                let clear = (min_d2.sqrt() - r).max(0.0);
+                let advance = clear.clamp(min_step, max_step);
+                s_cur = (s_cur + advance).min(max_s);
             }
-            if s_cur >= max_s || seg_len <= 1e-4 { break; }
-            let clear = (min_d2.sqrt() - r).max(0.0);
-            let advance = clear.clamp(min_step, max_step);
-            s_cur = (s_cur + advance).min(max_s);
-        }
-        best_t
+            best_t
+        })
     }
 
     pub fn capsule_blocked(&self, a: V, b: V, cap: Capsule) -> bool {
@@ -1423,24 +2113,26 @@ impl Geometry {
 
     /// Diagnostic helper: returns shapes within `radius` of world point `p` with their `(ShapeInfo, lo, hi, dist)`.
     pub fn shapes_near(&self, p: V, radius: f32) -> Vec<(ShapeInfo, V, V, f32)> {
+        if !(radius > 0.0 && radius.is_finite()) || !p.iter().all(|v| v.is_finite()) {
+            return Vec::new();
+        }
         let lo = [p[0] - radius, p[1] - radius, p[2] - radius];
         let hi = [p[0] + radius, p[1] + radius, p[2] + radius];
-        let cand = self.candidates_box(lo, hi);
         let r2 = radius * radius;
-        let mut out = Vec::new();
-        for i in cand {
-            let s = &self.shapes[i as usize];
-            let d2 = s.point_dist_sq(p, r2);
-            if d2 < r2 {
-                out.push((s.info, s.lo, s.hi, d2.sqrt()));
+        self.with_box_cands(lo, hi, p, |cand| {
+            let mut out = Vec::new();
+            for &(_, i) in cand {
+                let s = &self.shapes[i as usize];
+                let d2 = s.point_dist_sq(p, r2);
+                if d2 < r2 {
+                    out.push((s.info, s.lo, s.hi, d2.sqrt()));
+                }
             }
-        }
-        out.sort_by(|a, b| a.3.total_cmp(&b.3));
-        out
+            out.sort_by(|a, b| a.3.total_cmp(&b.3));
+            out
+        })
     }
 }
-
-fn cell(p: V) -> (i32, i32) { ((p[0] / CELL).floor() as i32, (p[2] / CELL).floor() as i32) }
 
 // ---------- чтение из процесса ----------
 
@@ -2047,7 +2739,11 @@ mod tests {
         };
         let g = Geometry::from_shapes(vec![huge, nan_shape], 0);
         assert_eq!(g.shape_count(), 2);
-        assert_eq!(g.big.len(), 2);
+        assert_eq!(g.bvh_indices.len(), 1);
+        assert!(g.blocked([0.0, 2.0, 0.0], [0.0, -2.0, 0.0]));
+        let cs = g.closest_point_and_normal([0.0, 3.0, 0.0], 5.0).expect("huge box closest surface");
+        assert!((cs.dist - 2.0).abs() < 1e-3);
+        assert!((cs.normal[1] - 1.0).abs() < 1e-3);
     }
 
     #[test]

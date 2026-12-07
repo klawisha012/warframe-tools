@@ -60,6 +60,10 @@ public:
           m_dyn_box_count(dyn_box_count) {
         setIncludeFlags(WF_POLYFLAGS_ALL);
         setExcludeFlags(0);
+        // Time-weighted admissible costs (all >= 1.0 so Detour Euclidean A* heuristic stays admissible).
+        setAreaCost(WF_AREA_WIDE, 1.0f);
+        setAreaCost(WF_AREA_WALKABLE, 1.35f);
+        setAreaCost(WF_AREA_NARROW, 2.0f);
         setAreaCost(WF_AREA_HAZARD, 25.0f);
         setAreaCost(WF_AREA_LOW_CEIL, 12.0f);
     }
@@ -152,6 +156,124 @@ struct RcGuard {
         if (solid) rcFreeHeightField(solid);
     }
 };
+
+// 2-pass chamfer (2-3) geodesic dilation on `rcCompactHeightfield` matching `calculateDistanceField`.
+// Marks every walkable span reachable within `dilate_dist` chamfer units of a span whose
+// `chf.dist >= seed_dist` (morphological opening: exact local corridor-width classification
+// without concentric rings or room-border fragmentation).
+void compute_clearance_opening_mask(
+    const rcCompactHeightfield& chf,
+    uint16_t seed_dist,
+    uint16_t dilate_dist,
+    std::vector<uint8_t>& out_mask
+) {
+    const int n = chf.spanCount;
+    const int w = chf.width;
+    const int h = chf.height;
+    std::vector<uint16_t> d(static_cast<size_t>(n), 0xffff);
+    for (int i = 0; i < n; ++i) {
+        if (chf.areas[i] != RC_NULL_AREA && chf.dist[i] >= seed_dist) {
+            d[i] = 0;
+        }
+    }
+
+    // Forward pass (-x, -z, and diagonals).
+    for (int z = 0; z < h; ++z) {
+        for (int x = 0; x < w; ++x) {
+            const rcCompactCell& c = chf.cells[x + z * w];
+            for (int i = static_cast<int>(c.index), ni = static_cast<int>(c.index + c.count); i < ni; ++i) {
+                if (chf.areas[i] == RC_NULL_AREA) continue;
+                const rcCompactSpan& s = chf.spans[i];
+                if (rcGetCon(s, 0) != RC_NOT_CONNECTED) {
+                    const int ax = x + rcGetDirOffsetX(0);
+                    const int az = z + rcGetDirOffsetY(0);
+                    const int ai = static_cast<int>(chf.cells[ax + az * w].index) + rcGetCon(s, 0);
+                    if (chf.areas[ai] != RC_NULL_AREA) {
+                        if (d[ai] < 0xfffd && d[ai] + 2 < d[i]) d[i] = static_cast<uint16_t>(d[ai] + 2);
+                        const rcCompactSpan& as = chf.spans[ai];
+                        if (rcGetCon(as, 3) != RC_NOT_CONNECTED) {
+                            const int aax = ax + rcGetDirOffsetX(3);
+                            const int aaz = az + rcGetDirOffsetY(3);
+                            const int aai = static_cast<int>(chf.cells[aax + aaz * w].index) + rcGetCon(as, 3);
+                            if (chf.areas[aai] != RC_NULL_AREA && d[aai] < 0xfffc && d[aai] + 3 < d[i]) {
+                                d[i] = static_cast<uint16_t>(d[aai] + 3);
+                            }
+                        }
+                    }
+                }
+                if (rcGetCon(s, 3) != RC_NOT_CONNECTED) {
+                    const int ax = x + rcGetDirOffsetX(3);
+                    const int az = z + rcGetDirOffsetY(3);
+                    const int ai = static_cast<int>(chf.cells[ax + az * w].index) + rcGetCon(s, 3);
+                    if (chf.areas[ai] != RC_NULL_AREA) {
+                        if (d[ai] < 0xfffd && d[ai] + 2 < d[i]) d[i] = static_cast<uint16_t>(d[ai] + 2);
+                        const rcCompactSpan& as = chf.spans[ai];
+                        if (rcGetCon(as, 2) != RC_NOT_CONNECTED) {
+                            const int aax = ax + rcGetDirOffsetX(2);
+                            const int aaz = az + rcGetDirOffsetY(2);
+                            const int aai = static_cast<int>(chf.cells[aax + aaz * w].index) + rcGetCon(as, 2);
+                            if (chf.areas[aai] != RC_NULL_AREA && d[aai] < 0xfffc && d[aai] + 3 < d[i]) {
+                                d[i] = static_cast<uint16_t>(d[aai] + 3);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // Backward pass (+x, +z, and diagonals).
+    for (int z = h - 1; z >= 0; --z) {
+        for (int x = w - 1; x >= 0; --x) {
+            const rcCompactCell& c = chf.cells[x + z * w];
+            for (int i = static_cast<int>(c.index), ni = static_cast<int>(c.index + c.count); i < ni; ++i) {
+                if (chf.areas[i] == RC_NULL_AREA) continue;
+                const rcCompactSpan& s = chf.spans[i];
+                if (rcGetCon(s, 2) != RC_NOT_CONNECTED) {
+                    const int ax = x + rcGetDirOffsetX(2);
+                    const int az = z + rcGetDirOffsetY(2);
+                    const int ai = static_cast<int>(chf.cells[ax + az * w].index) + rcGetCon(s, 2);
+                    if (chf.areas[ai] != RC_NULL_AREA) {
+                        if (d[ai] < 0xfffd && d[ai] + 2 < d[i]) d[i] = static_cast<uint16_t>(d[ai] + 2);
+                        const rcCompactSpan& as = chf.spans[ai];
+                        if (rcGetCon(as, 1) != RC_NOT_CONNECTED) {
+                            const int aax = ax + rcGetDirOffsetX(1);
+                            const int aaz = az + rcGetDirOffsetY(1);
+                            const int aai = static_cast<int>(chf.cells[aax + aaz * w].index) + rcGetCon(as, 1);
+                            if (chf.areas[aai] != RC_NULL_AREA && d[aai] < 0xfffc && d[aai] + 3 < d[i]) {
+                                d[i] = static_cast<uint16_t>(d[aai] + 3);
+                            }
+                        }
+                    }
+                }
+                if (rcGetCon(s, 1) != RC_NOT_CONNECTED) {
+                    const int ax = x + rcGetDirOffsetX(1);
+                    const int az = z + rcGetDirOffsetY(1);
+                    const int ai = static_cast<int>(chf.cells[ax + az * w].index) + rcGetCon(s, 1);
+                    if (chf.areas[ai] != RC_NULL_AREA) {
+                        if (d[ai] < 0xfffd && d[ai] + 2 < d[i]) d[i] = static_cast<uint16_t>(d[ai] + 2);
+                        const rcCompactSpan& as = chf.spans[ai];
+                        if (rcGetCon(as, 0) != RC_NOT_CONNECTED) {
+                            const int aax = ax + rcGetDirOffsetX(0);
+                            const int aaz = az + rcGetDirOffsetY(0);
+                            const int aai = static_cast<int>(chf.cells[aax + aaz * w].index) + rcGetCon(as, 0);
+                            if (chf.areas[aai] != RC_NULL_AREA && d[aai] < 0xfffc && d[aai] + 3 < d[i]) {
+                                d[i] = static_cast<uint16_t>(d[aai] + 3);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    out_mask.assign(static_cast<size_t>(n), 0);
+    for (int i = 0; i < n; ++i) {
+        if (d[i] <= dilate_dist) {
+            out_mask[i] = 1;
+        }
+    }
+}
 
 } // namespace
 
@@ -576,6 +698,12 @@ WfTilePolyMesh* bake_tile_polymesh_internal(
         return nullptr;
     }
 
+    // Build medial-axis distance field before tagging crouch zones so `chf->dist` measures true
+    // lateral clearance to walls/ledges rather than low-ceiling transitions.
+    if (!rcBuildDistanceField(&ctx, *g.chf)) {
+        return nullptr;
+    }
+
     // Penalize crouch-only spans (< 1.75 m headroom) so Detour stays in standing hallways and
     // avoids ducking under stair wedges/slanted walls while keeping mandatory low vents connected.
     const int standing_h = static_cast<int>(std::ceil(1.75f / rcfg.ch));
@@ -583,6 +711,34 @@ WfTilePolyMesh* bake_tile_polymesh_internal(
         for (int i = 0; i < g.chf->spanCount; ++i) {
             if (g.chf->areas[i] == RC_WALKABLE_AREA && g.chf->spans[i].h < standing_h) {
                 g.chf->areas[i] = WF_AREA_LOW_CEIL;
+            }
+        }
+    }
+
+    // Tag remaining standing spans by local corridor half-width via morphological opening on
+    // `chf->dist` (`>= 1.5 m` clearance / `>= 3.0 m` width -> `WF_AREA_WIDE`, `< 0.9 m` / `< 1.8 m`
+    // -> `WF_AREA_NARROW`) while preserving `WF_AREA_LOW_CEIL` and `RC_NULL_AREA`.
+    if (g.chf->dist && g.chf->spanCount > 0) {
+        const float radius_offset = static_cast<float>(rcfg.walkableRadius) + 1.5f;
+        const float wide_raw = (1.5f / rcfg.cs - radius_offset) * 2.0f;
+        const float walk_raw = (0.9f / rcfg.cs - radius_offset) * 2.0f;
+        const uint16_t wide_seed = static_cast<uint16_t>(std::max(0, static_cast<int>(std::ceil(wide_raw))));
+        const uint16_t walk_seed = static_cast<uint16_t>(std::max(0, static_cast<int>(std::ceil(walk_raw))));
+        // +1 chamfer unit compensates for `boxBlur`'s -1 ridge drop so wide rooms reach their walls.
+        const uint16_t wide_dilate = static_cast<uint16_t>(wide_seed + 1);
+        const uint16_t walk_dilate = static_cast<uint16_t>(walk_seed + 1);
+
+        std::vector<uint8_t> wide_mask;
+        std::vector<uint8_t> walk_mask;
+        compute_clearance_opening_mask(*g.chf, wide_seed, wide_dilate, wide_mask);
+        compute_clearance_opening_mask(*g.chf, walk_seed, walk_dilate, walk_mask);
+
+        for (int i = 0; i < g.chf->spanCount; ++i) {
+            if (g.chf->areas[i] != RC_WALKABLE_AREA) continue;
+            if (wide_mask[i]) {
+                g.chf->areas[i] = WF_AREA_WIDE;
+            } else if (!walk_mask[i]) {
+                g.chf->areas[i] = WF_AREA_NARROW;
             }
         }
     }
@@ -626,7 +782,9 @@ WfTilePolyMesh* bake_tile_polymesh_internal(
         if (g.pmesh->areas[i] == RC_WALKABLE_AREA) {
             g.pmesh->areas[i] = WF_AREA_WALKABLE;
             g.pmesh->flags[i] = WF_POLYFLAGS_WALK;
-        } else if (g.pmesh->areas[i] == WF_AREA_LOW_CEIL) {
+        } else if (g.pmesh->areas[i] == WF_AREA_LOW_CEIL ||
+                   g.pmesh->areas[i] == WF_AREA_WIDE ||
+                   g.pmesh->areas[i] == WF_AREA_NARROW) {
             g.pmesh->flags[i] = WF_POLYFLAGS_WALK;
         }
     }
@@ -1280,6 +1438,60 @@ int32_t wf_navmesh_find_portal_corridor(
     }
 
     return written;
+}
+
+int wf_navmesh_move_along_surface(
+    const WfNavMesh* nav,
+    WfNavMeshQuery* query,
+    const float start[3],
+    const float target[3],
+    float out_pos[3]
+) {
+    if (!nav || !nav->mesh || !query || !query->query || !start || !target || !out_pos) {
+        return 0;
+    }
+    if (!wf_navmesh_has_tile_at(nav, start)) {
+        return 0;
+    }
+
+    WfQueryFilter filter(nullptr, nullptr);
+    filter.setIncludeFlags(WF_POLYFLAGS_WALK);
+
+    const float halfExtents[3] = { 4.0f, 6.0f, 4.0f };
+    dtPolyRef startRef = 0;
+    float nearestStart[3] = { 0.0f, 0.0f, 0.0f };
+    if (dtStatusFailed(query->query->findNearestPoly(start, halfExtents, &filter, &startRef, nearestStart)) ||
+        startRef == 0) {
+        return 0;
+    }
+
+    constexpr int MAX_VISITED = 64;
+    dtPolyRef visited[MAX_VISITED];
+    int visitedCount = 0;
+    float resultPos[3] = { 0.0f, 0.0f, 0.0f };
+    dtStatus st = query->query->moveAlongSurface(
+        startRef,
+        nearestStart,
+        target,
+        &filter,
+        resultPos,
+        visited,
+        &visitedCount,
+        MAX_VISITED
+    );
+    if (dtStatusFailed(st)) {
+        return 0;
+    }
+
+    if (visitedCount > 0) {
+        float h = resultPos[1];
+        if (dtStatusSucceed(query->query->getPolyHeight(visited[visitedCount - 1], resultPos, &h))) {
+            resultPos[1] = h;
+        }
+    }
+
+    dtVcopy(out_pos, resultPos);
+    return 1;
 }
 
 } // extern "C"

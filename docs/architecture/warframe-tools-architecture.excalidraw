@@ -18764,13 +18764,13 @@
       "updated": 1,
       "link": null,
       "locked": false,
-      "text": "crates/wf_autopilot/\n├── Cargo.toml                 # deps: wf_spatial, wf_proto\n└── src/\n    ├── lib.rs                 # Экспорт 4-слойного Nav v2 ядра\n    ├── goal_router.rs         # [mod] GoalRouter + TelemetrySanitizer\n    ├── session_hazards.rs     # [mod] HazardDetector (Updraft/Pit/Door)\n    ├── nav_v2/                # [mod] Слои 2-4 Nav v2 (ADR-0028)\n    │   ├── pipeline.rs        # Единый 60Hz NavV2Pipeline\n    │   ├── ahead, executor.rs # AheadWindow + TacticalSkillExecutor\n    │   ├── vertical_recovery  # WallHopShaft + HazardRecovery\n    │   ├── arrival, adapters  # PrecisionArrival + Policy/Landscape\n    │   └── arbiter.rs         # PredictiveInputArbiter (FlatOwner)\n    ├── director/              # [mod] MissionDirector (P0..P7) + Barriers\n    ├── guards/                # [mod] GuardOrchestrator (Safety/Nav)\n    ├── physics, state, abilities.rs # Физика, калибратор, Desync\n    ├── minigames, tas_combat.rs     # Взлом консолей и бой\n    └── tas_arbiter, arbiter_scurve  # KeySequencer + S-Curve",
+      "text": "crates/wf_autopilot/\n├── Cargo.toml                 # deps: wf_spatial, wf_proto\n└── src/\n    ├── lib.rs                 # Экспорт 4-слойного Nav v2 ядра\n    ├── goal_router.rs         # [mod] GoalRouter + Intercept + Sanitizer\n    ├── session_hazards.rs     # [mod] HazardDetector + SpatialFailureMemory\n    ├── nav_v2/                # [mod] Слои 2-4 Nav v2 (ADR-0028/0029)\n    │   ├── pipeline.rs        # Единый 60Hz NavV2Pipeline\n    │   ├── ballistics, corridor_dp # ImpulseCalibrator + 1D Parkour DP\n    │   ├── ahead, executor.rs # AheadWindow + TacticalSkillExecutor\n    │   ├── vertical_recovery  # WallHopShaft + Closed-Loop Climb\n    │   ├── arrival, adapters  # PrecisionArrival + Policy/Landscape\n    │   └── arbiter.rs         # PredictiveInputArbiter (FlatOwner)\n    ├── director/              # [mod] MissionDirector (P0..P7) + Barriers\n    ├── guards/                # [mod] GuardOrchestrator (Safety/Nav)\n    ├── physics, state, abilities.rs # Физика, калибратор, Desync\n    ├── minigames, tas_combat.rs     # Взлом консолей и бой\n    └── tas_arbiter, arbiter_scurve  # KeySequencer + S-Curve",
       "fontSize": 13,
       "fontFamily": 3,
       "textAlign": "left",
       "verticalAlign": "top",
       "containerId": null,
-      "originalText": "crates/wf_autopilot/\n├── Cargo.toml                 # deps: wf_spatial, wf_proto\n└── src/\n    ├── lib.rs                 # Экспорт 4-слойного Nav v2 ядра\n    ├── goal_router.rs         # [mod] GoalRouter + TelemetrySanitizer\n    ├── session_hazards.rs     # [mod] HazardDetector (Updraft/Pit/Door)\n    ├── nav_v2/                # [mod] Слои 2-4 Nav v2 (ADR-0028)\n    │   ├── pipeline.rs        # Единый 60Hz NavV2Pipeline\n    │   ├── ahead, executor.rs # AheadWindow + TacticalSkillExecutor\n    │   ├── vertical_recovery  # WallHopShaft + HazardRecovery\n    │   ├── arrival, adapters  # PrecisionArrival + Policy/Landscape\n    │   └── arbiter.rs         # PredictiveInputArbiter (FlatOwner)\n    ├── director/              # [mod] MissionDirector (P0..P7) + Barriers\n    ├── guards/                # [mod] GuardOrchestrator (Safety/Nav)\n    ├── physics, state, abilities.rs # Физика, калибратор, Desync\n    ├── minigames, tas_combat.rs     # Взлом консолей и бой\n    └── tas_arbiter, arbiter_scurve  # KeySequencer + S-Curve",
+      "originalText": "crates/wf_autopilot/\n├── Cargo.toml                 # deps: wf_spatial, wf_proto\n└── src/\n    ├── lib.rs                 # Экспорт 4-слойного Nav v2 ядра\n    ├── goal_router.rs         # [mod] GoalRouter + Intercept + Sanitizer\n    ├── session_hazards.rs     # [mod] HazardDetector + SpatialFailureMemory\n    ├── nav_v2/                # [mod] Слои 2-4 Nav v2 (ADR-0028/0029)\n    │   ├── pipeline.rs        # Единый 60Hz NavV2Pipeline\n    │   ├── ballistics, corridor_dp # ImpulseCalibrator + 1D Parkour DP\n    │   ├── ahead, executor.rs # AheadWindow + TacticalSkillExecutor\n    │   ├── vertical_recovery  # WallHopShaft + Closed-Loop Climb\n    │   ├── arrival, adapters  # PrecisionArrival + Policy/Landscape\n    │   └── arbiter.rs         # PredictiveInputArbiter (FlatOwner)\n    ├── director/              # [mod] MissionDirector (P0..P7) + Barriers\n    ├── guards/                # [mod] GuardOrchestrator (Safety/Nav)\n    ├── physics, state, abilities.rs # Физика, калибратор, Desync\n    ├── minigames, tas_combat.rs     # Взлом консолей и бой\n    └── tas_arbiter, arbiter_scurve  # KeySequencer + S-Curve",
       "lineHeight": 1.35
     },
     {
@@ -20607,13 +20607,13 @@
       "updated": 1,
       "link": null,
       "locked": false,
-      "text": "Эволюция архитектуры (ADR-0017..ADR-0028, зелёный cargo test на каждом шаге)",
+      "text": "Эволюция архитектуры (ADR-0017..ADR-0029, зелёный cargo test на каждом шаге)",
       "fontSize": 15,
       "fontFamily": 1,
       "textAlign": "left",
       "verticalAlign": "top",
       "containerId": null,
-      "originalText": "Эволюция архитектуры (ADR-0017..ADR-0028, зелёный cargo test на каждом шаге)",
+      "originalText": "Эволюция архитектуры (ADR-0017..ADR-0029, зелёный cargo test на каждом шаге)",
       "lineHeight": 1.25
     },
     {

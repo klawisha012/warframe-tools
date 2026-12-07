@@ -50,6 +50,162 @@ const DOOR_TRACK_STALE_S: f32 = 0.35;
 
 const MAX_SESSION_HAZARDS: usize = 64;
 
+/// Cluster radius (meters) for grouping repeated local navigation failures.
+pub const FAILURE_CLUSTER_RADIUS_M: f32 = 3.5;
+/// Parkour suppression TTL (seconds) on 1st failure in a cluster.
+pub const FAILURE_SUPPRESS_TTL_S: f32 = 12.0;
+/// Detour cost box TTL (seconds) on 2nd+ failure in a cluster.
+pub const FAILURE_DETOUR_TTL_S: f32 = 25.0;
+/// Detour cost multiplier stamped on 2nd+ failure in a cluster.
+pub const FAILURE_DETOUR_COST_MULT: f32 = 50.0;
+const FAILURE_DETOUR_HALF_XZ_M: f32 = 2.0;
+const FAILURE_DETOUR_Y_BELOW_M: f32 = 1.0;
+const FAILURE_DETOUR_Y_ABOVE_M: f32 = 2.5;
+const MAX_FAILURE_CLUSTERS: usize = 32;
+
+/// Cause of a local navigation failure recorded into [`SpatialFailureMemory`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FailureReason {
+    StaticPin,
+    HardWallSlam,
+    FailedJump,
+}
+
+/// Escalation action emitted by [`SpatialFailureMemory::record_failure`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum FailureEscalation {
+    SuppressParkour {
+        center: [f32; 3],
+        radius_m: f32,
+        expires_at_s: f32,
+    },
+    StampDetourBox {
+        center: [f32; 3],
+        box_: DynamicCostBox,
+        hit_count: u8,
+    },
+}
+
+#[derive(Clone, Copy, Debug)]
+struct FailureCluster {
+    center: [f32; 3],
+    radius_m: f32,
+    hit_count: u8,
+    suppress_expires_at_s: f32,
+    detour_expires_at_s: Option<f32>,
+    detour_box: Option<DynamicCostBox>,
+}
+
+impl FailureCluster {
+    #[inline]
+    fn is_active(&self, now_s: f32) -> bool {
+        now_s < self.suppress_expires_at_s
+            || self.detour_expires_at_s.is_some_and(|exp| now_s < exp)
+    }
+
+    #[inline]
+    fn active_detour_box(&self, now_s: f32) -> Option<DynamicCostBox> {
+        self.detour_expires_at_s
+            .filter(|&exp| now_s < exp)
+            .and(self.detour_box)
+    }
+}
+
+/// RAM-only TTL ring/cluster memory tracking repeated local navigation failures (zero disk I/O).
+#[derive(Clone, Debug, Default)]
+pub struct SpatialFailureMemory {
+    clusters: Vec<FailureCluster>,
+}
+
+impl SpatialFailureMemory {
+    pub fn new() -> Self {
+        Self {
+            clusters: Vec::new(),
+        }
+    }
+
+    pub fn reset(&mut self) {
+        self.clusters.clear();
+    }
+
+    /// Records a failure at `pos` and escalates clusters within `3.5 m`:
+    /// - 1st hit -> `SuppressParkour` (`r = 3.5 m`, TTL `12 s`)
+    /// - 2nd+ hit -> `StampDetourBox` (`cost_mult = 50.0`, TTL `25 s`)
+    pub fn record_failure(
+        &mut self,
+        pos: [f32; 3],
+        _reason: FailureReason,
+        now_s: f32,
+    ) -> FailureEscalation {
+        self.clusters.retain(|c| c.is_active(now_s));
+
+        let existing_idx = self
+            .clusters
+            .iter()
+            .enumerate()
+            .filter(|(_, c)| d3(c.center, pos) <= FAILURE_CLUSTER_RADIUS_M)
+            .min_by(|(_, a), (_, b)| d3(a.center, pos).total_cmp(&d3(b.center, pos)))
+            .map(|(i, _)| i);
+
+        if let Some(idx) = existing_idx {
+            let c = &mut self.clusters[idx];
+            c.hit_count = c.hit_count.saturating_add(1);
+            c.suppress_expires_at_s = c.suppress_expires_at_s.max(now_s + FAILURE_SUPPRESS_TTL_S);
+            c.detour_expires_at_s = Some(now_s + FAILURE_DETOUR_TTL_S);
+            let box_ = DynamicCostBox {
+                lo: [
+                    c.center[0] - FAILURE_DETOUR_HALF_XZ_M,
+                    c.center[1] - FAILURE_DETOUR_Y_BELOW_M,
+                    c.center[2] - FAILURE_DETOUR_HALF_XZ_M,
+                ],
+                hi: [
+                    c.center[0] + FAILURE_DETOUR_HALF_XZ_M,
+                    c.center[1] + FAILURE_DETOUR_Y_ABOVE_M,
+                    c.center[2] + FAILURE_DETOUR_HALF_XZ_M,
+                ],
+                cost_mult: FAILURE_DETOUR_COST_MULT,
+            };
+            c.detour_box = Some(box_);
+            return FailureEscalation::StampDetourBox {
+                center: c.center,
+                box_,
+                hit_count: c.hit_count,
+            };
+        }
+
+        if self.clusters.len() >= MAX_FAILURE_CLUSTERS {
+            self.clusters.remove(0);
+        }
+        let expires_at_s = now_s + FAILURE_SUPPRESS_TTL_S;
+        self.clusters.push(FailureCluster {
+            center: pos,
+            radius_m: FAILURE_CLUSTER_RADIUS_M,
+            hit_count: 1,
+            suppress_expires_at_s: expires_at_s,
+            detour_expires_at_s: None,
+            detour_box: None,
+        });
+        FailureEscalation::SuppressParkour {
+            center: pos,
+            radius_m: FAILURE_CLUSTER_RADIUS_M,
+            expires_at_s,
+        }
+    }
+
+    pub fn is_parkour_suppressed(&self, pos: [f32; 3], now_s: f32) -> bool {
+        self.clusters
+            .iter()
+            .any(|c| now_s < c.suppress_expires_at_s && d3(c.center, pos) <= c.radius_m)
+    }
+
+    pub fn to_dynamic_cost_boxes(&self, now_s: f32) -> Vec<DynamicCostBox> {
+        self.clusters
+            .iter()
+            .filter_map(|c| c.active_detour_box(now_s))
+            .collect()
+    }
+}
+
 /// Category of an online-detected in-session environmental hazard.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum SessionHazardKind {
@@ -140,6 +296,7 @@ pub struct HazardDetector {
     prev_vy: f32,
     prev_grounded: bool,
     door_tracks: Vec<DoorApproachTrack>,
+    failure_memory: SpatialFailureMemory,
 }
 
 impl HazardDetector {
@@ -152,6 +309,7 @@ impl HazardDetector {
             prev_vy: 0.0,
             prev_grounded: true,
             door_tracks: Vec::new(),
+            failure_memory: SpatialFailureMemory::new(),
         }
     }
 
@@ -163,6 +321,7 @@ impl HazardDetector {
         self.prev_vy = 0.0;
         self.prev_grounded = true;
         self.door_tracks.clear();
+        self.failure_memory.reset();
     }
 
     /// Updates residual anomaly trackers for one tick and returns any newly stamped hazards.
@@ -477,13 +636,40 @@ impl HazardDetector {
         })
     }
 
-    /// Exports all active hazards as read-only Detour [`DynamicCostBox`]es.
+    /// Records a local navigation failure into RAM-only [`SpatialFailureMemory`].
+    pub fn record_failure(
+        &mut self,
+        pos: [f32; 3],
+        reason: FailureReason,
+        now_s: f32,
+    ) -> FailureEscalation {
+        self.failure_memory.record_failure(pos, reason, now_s)
+    }
+
+    /// Returns `true` when parkour maneuvers are temporarily suppressed near `pos`.
+    pub fn is_parkour_suppressed(&self, pos: [f32; 3], now_s: f32) -> bool {
+        self.failure_memory.is_parkour_suppressed(pos, now_s)
+    }
+
+    pub fn failure_memory(&self) -> &SpatialFailureMemory {
+        &self.failure_memory
+    }
+
+    pub fn failure_memory_mut(&mut self) -> &mut SpatialFailureMemory {
+        &mut self.failure_memory
+    }
+
+    /// Exports all active hazards and escalated failure detour boxes as read-only Detour
+    /// [`DynamicCostBox`]es.
     pub fn to_dynamic_cost_boxes(&self, now_s: f32) -> Vec<DynamicCostBox> {
-        self.hazards
+        let mut out: Vec<DynamicCostBox> = self
+            .hazards
             .iter()
             .filter(|h| h.is_active(now_s))
             .map(SessionHazard::to_dynamic_cost_box)
-            .collect()
+            .collect();
+        out.extend(self.failure_memory.to_dynamic_cost_boxes(now_s));
+        out
     }
 
     /// Exports persistent `RespawnPit` AABBs (for `AREA_PIT` marking and sweep guards).

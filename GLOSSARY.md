@@ -38,6 +38,9 @@ _Avoid_: Margin, gap
 **HazardDetector**:
 Детерминированный детектор **SessionHazard** по телеметрии позиции, скорости, отбрасываний, телепортов и неподвижности (`session_hazards.rs`).
 
+**SpatialFailureMemory**:
+Внутрисессионная RAM-память кластеров отказов (`StaticPin`, `HardWallSlam`, `FailedJump`) с радиусом `3.5 м` (`session_hazards.rs`, без дискового I/O): 1-й удар подавляет `BulletJump`/`curb_hop` (`TTL 12 с`), 2-й+ штампует обходной `DynamicCostBox 50×` (`TTL 25 с`) и форсирует перестроение маршрута.
+
 **3D Spatial Sector**:
 Детерминированная пространственная ячейка 3D-сетки уровня, используемая для группировки **Stall Hotspot** по локации.
 
@@ -49,8 +52,17 @@ _Avoid_: Margin, gap
 ## 2. Навигация и поиск пути (`Nav v2`, слои 1–2)
 
 **Indoor NavMesh**:
-Тайловый полигональный граф проходимых поверхностей закрытой миссии (`Recast + Detour`), строящийся в оперативной памяти поверх **Static World Collision** с **Clearance-Biased Portal Funnel** и богатыми метаданными каждого сегмента (`CorridorSegment`) для построения **Navigation Corridor**.
+Тайловый полигональный граф проходимых поверхностей закрытой миссии (`Recast + Detour`), строящийся в оперативной памяти поверх **Static World Collision** с **Time-Weighted Recast Areas** (`AREA_WIDE`/`AREA_NARROW`), **Elastic Band Funnel** и богатыми метаданными каждого сегмента (`CorridorSegment`) для построения **Navigation Corridor**.
 _Avoid_: игровой Navigation Mesh, TileCache, Local 3D PhysX Router
+
+**Time-Weighted Recast Areas**:
+Разметка проходимых полигонов **Indoor NavMesh** по медиальному зазору (`rcBuildDistanceField`) на `AREA_WIDE` (`cost 1.0`), `AREA_WALKABLE` (`1.35`) и `AREA_NARROW` (`2.0`) для выбора более быстрых широких залов вместо тесных проходов при сохранении строго допустимой эвристики A*.
+
+**Elastic Band Funnel**:
+Ограниченный координатный спуск минимальной кривизны поверх порталов SSFA (`wf_spatial::navmesh::funnel`), сглаживающий резкие повороты широких коридоров с сохранением зазора к стенам, блокировкой `Doorway`/`LowVent`/`step_hop` и строгим откатом клипующих хорд (`wall_clips == 0`).
+
+**Predictive Capture Intercept**:
+Предиктивный расчёт точки перехвата движущейся цели захвата (`predict_intercept_goal` в `goal_router.rs`), проецируемой строго по проходимой поверхности **Indoor NavMesh** через `move_along_surface` без вылета за стены и обрывы.
 
 **Parkour Off-Mesh Link**:
 Направленная внеполигональная связь между поверхностями **Indoor NavMesh** (`Climb`, `Drop`, `Vault`, `GapLeap`, `WallHopShaft`, `FlightOnly`), проверенная по **Static World Collision**, оцениваемая по **Kinodynamic Reachability Table** и поддерживающая O(1) динамические штрафы при срывах.
@@ -108,8 +120,14 @@ _Avoid_: AirField, MacroCorridor
 ## 4. Тактическое движение, физика и ввод (`Nav v2`, слои 3–4)
 
 **NavV2Pipeline**:
-Единый 60 Гц детерминированный конвейер навигации (`nav_v2/pipeline.rs`), объединяющий **HazardDetector**, **GoalRouter**, **LandscapeTopologyBridge**, **AheadWindow**, **TacticalSkillExecutor**, **VerticalAndRecoveryController**, **PrecisionArrivalController** и **PolicyAdapter**.
+Единый 60 Гц детерминированный конвейер навигации (`nav_v2/pipeline.rs`), объединяющий **HazardDetector**, **SpatialFailureMemory**, **GoalRouter**, **LandscapeTopologyBridge**, **ImpulseCalibrator**, **Corridor Velocity DP**, **AheadWindow**, **TacticalSkillExecutor**, **VerticalAndRecoveryController**, **PrecisionArrivalController** и **PolicyAdapter**.
 _Avoid_: TasPlanner, Movement Core
+
+**ImpulseCalibrator**:
+Онлайн-идентификатор реальной кинематики паркура (`nav_v2/ballistics.rs`, ограниченный RLS с забыванием), обновляющий **PhysicsModel** по чистым импульсам `BulletJump`, `AirRoll` и `DoubleJump` и питающий решатель питча `solve_ballistic_pitch`, параболическую трубу `sweep_parabolic_tube`, **Corridor Velocity DP** и пороги **TacticalSkillExecutor**.
+
+**Corridor Velocity DP**:
+1D time-optimal динамическое программирование цепочек паркура вдоль ближайших `45 м` **Navigation Corridor** (`nav_v2/corridor_dp.rs`, `< 0.1 мс`), подбирающее оптимальную по времени связку `Sprint`/`Slide`/`GroundRoll`/`BulletJump`/`AirRoll`/`DoubleJump`/`LandingCancel` с учётом поворотов, потолков, `StopGoal` и 3D-проверки параболической трубы `ParabolicArcChecker`.
 
 **AheadWindow**:
 Геометрический срез ближайших ~35 м активного **Navigation Corridor** (`nav_v2/ahead.rs`): дистанция прямой с пропуском микро-фасок, минимальная высота потолка, ширина проёма, угол предстоящего поворота, дверной проём и ближайший барьер.

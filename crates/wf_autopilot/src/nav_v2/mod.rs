@@ -5,6 +5,8 @@ pub mod adapters;
 pub mod ahead;
 pub mod arbiter;
 pub mod arrival;
+pub mod ballistics;
+pub mod corridor_dp;
 pub mod executor;
 pub mod pipeline;
 pub mod vertical_recovery;
@@ -19,6 +21,8 @@ pub use arbiter::{
     HARD_CAM_ACCEL_RAD_S2, NOMINAL_CAM_ACCEL_RAD_S2,
 };
 pub use arrival::*;
+pub use ballistics::*;
+pub use corridor_dp::*;
 pub use executor::{
     NoopSkillExtension, SkillContext, SkillDirective, SkillExtension, SkillState, SkillTickInput,
     TacticalSkillExecutor,

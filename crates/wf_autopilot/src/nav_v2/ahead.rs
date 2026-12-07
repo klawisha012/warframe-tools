@@ -60,6 +60,41 @@ impl AheadWindow {
         geom: Option<&Geometry>,
         dynamics: &[DynamicObstacle],
     ) -> Self {
+        Self::compute_inner(pos, path, None, stop_goal, lookahead_dist_m, geom, dynamics)
+    }
+
+    /// Windowed variant of [`AheadWindow::compute`] that projects onto a local segment window
+    /// around `hint_seg_idx` first (preventing multi-floor loop jumps and full-path scans),
+    /// falling back to a full scan only when `pos` is off-corridor.
+    pub fn compute_with_hint(
+        pos: [f32; 3],
+        path: &Local3DPath,
+        hint_seg_idx: usize,
+        stop_goal: Option<[f32; 3]>,
+        lookahead_dist_m: f32,
+        geom: Option<&Geometry>,
+        dynamics: &[DynamicObstacle],
+    ) -> Self {
+        Self::compute_inner(
+            pos,
+            path,
+            Some(hint_seg_idx),
+            stop_goal,
+            lookahead_dist_m,
+            geom,
+            dynamics,
+        )
+    }
+
+    fn compute_inner(
+        pos: [f32; 3],
+        path: &Local3DPath,
+        hint_seg_idx: Option<usize>,
+        stop_goal: Option<[f32; 3]>,
+        lookahead_dist_m: f32,
+        geom: Option<&Geometry>,
+        dynamics: &[DynamicObstacle],
+    ) -> Self {
         if path.pts.len() < 2 {
             let target = stop_goal.or_else(|| path.pts.first().copied()).unwrap_or(pos);
             let dir = norm_xz_or([target[0] - pos[0], target[2] - pos[2]], [0.0, 1.0]);
@@ -89,7 +124,10 @@ impl AheadWindow {
         }
 
         let num_segs = path.pts.len() - 1;
-        let (mut active_seg_idx, mut best_t, mut proj) = project_onto_polyline(pos, &path.pts);
+        let (mut active_seg_idx, mut best_t, mut proj) = match hint_seg_idx {
+            Some(hint) => project_onto_polyline_windowed(pos, &path.pts, hint),
+            None => project_onto_polyline(pos, &path.pts),
+        };
 
         // Advance cleanly onto the next leg when sitting right on a corner/junction vertex so
         // `chord_dir_xz` points down the new leg instead of the exhausted previous one.
@@ -110,13 +148,35 @@ impl AheadWindow {
             dist_to_goal_m += d3(path.pts[i], path.pts[i + 1]);
         }
 
-        // Compute forward lookahead point along the centerline.
-        let lookahead_pt = walk_lookahead(
-            &path.pts,
-            active_seg_idx,
-            proj,
-            lookahead_dist_m.clamp(1.0, LOOKAHEAD_HORIZON_M),
-        );
+        // Compute forward lookahead point along the centerline, clamping back toward the active
+        // corridor vertex if pure pursuit would cut through an inner corner wall.
+        let clamped_la = lookahead_dist_m.clamp(1.0, LOOKAHEAD_HORIZON_M);
+        let mut lookahead_pt = walk_lookahead(&path.pts, active_seg_idx, proj, clamped_la);
+        if let Some(g) = geom {
+            let a = [pos[0], pos[1] + SWEEP_LIFT_M, pos[2]];
+            let b = [lookahead_pt[0], lookahead_pt[1] + SWEEP_LIFT_M, lookahead_pt[2]];
+            let cap = Capsule {
+                radius: SWEEP_CAP_R_M,
+                height: SWEEP_CAP_H_M,
+            };
+            if g.capsule_sweep(a, b, cap).is_some() {
+                let next_v = path.pts[active_seg_idx + 1];
+                let seg_rem = d3(proj, next_v);
+                if seg_rem > 0.25 {
+                    let b_next = [next_v[0], next_v[1] + SWEEP_LIFT_M, next_v[2]];
+                    if g.capsule_sweep(a, b_next, cap).is_none() {
+                        lookahead_pt = next_v;
+                    } else {
+                        lookahead_pt = walk_lookahead(
+                            &path.pts,
+                            active_seg_idx,
+                            proj,
+                            (seg_rem * 0.5).max(0.5),
+                        );
+                    }
+                }
+            }
+        }
 
         // Compute initial forward tangent and clearance-centered straight chord direction.
         let base_dir_xz = initial_corridor_dir_xz(path, active_seg_idx, proj)
@@ -471,11 +531,45 @@ pub(crate) fn sweep_corridor_forward(
 }
 
 fn project_onto_polyline(pos: [f32; 3], pts: &[[f32; 3]]) -> (usize, f32, [f32; 3]) {
-    let mut best_seg = 0usize;
+    let (seg, t, proj, _) = project_onto_polyline_range(pos, pts, 0, pts.len() - 1);
+    (seg, t, proj)
+}
+
+fn project_onto_polyline_windowed(
+    pos: [f32; 3],
+    pts: &[[f32; 3]],
+    hint_seg_idx: usize,
+) -> (usize, f32, [f32; 3]) {
+    const WINDOW_BACK: usize = 2;
+    const WINDOW_FWD: usize = 6;
+    const OFF_CORRIDOR_FALLBACK_M2: f32 = 4.5 * 4.5;
+
+    let num_segs = pts.len() - 1;
+    let hint = hint_seg_idx.min(num_segs - 1);
+    let lo = hint.saturating_sub(WINDOW_BACK);
+    let hi_excl = (hint + WINDOW_FWD + 1).min(num_segs);
+    let (seg, t, proj, d2) = project_onto_polyline_range(pos, pts, lo, hi_excl);
+
+    // Fall back to a full scan only if off-corridor or clipped past the forward window edge.
+    let hit_fwd_edge = seg + 1 == hi_excl && hi_excl < num_segs && t >= 0.999 && d2 > 0.25;
+    if d2 <= OFF_CORRIDOR_FALLBACK_M2 && !hit_fwd_edge {
+        (seg, t, proj)
+    } else {
+        project_onto_polyline(pos, pts)
+    }
+}
+
+fn project_onto_polyline_range(
+    pos: [f32; 3],
+    pts: &[[f32; 3]],
+    start_seg: usize,
+    end_seg_excl: usize,
+) -> (usize, f32, [f32; 3], f32) {
+    let mut best_seg = start_seg;
     let mut best_t = 0.0f32;
-    let mut best_proj = pts[0];
+    let mut best_proj = pts[start_seg];
     let mut best_d2 = f32::INFINITY;
-    for i in 0..pts.len() - 1 {
+    for i in start_seg..end_seg_excl {
         let a = pts[i];
         let b = pts[i + 1];
         let d = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
@@ -498,7 +592,7 @@ fn project_onto_polyline(pos: [f32; 3], pts: &[[f32; 3]]) -> (usize, f32, [f32; 
             best_proj = proj;
         }
     }
-    (best_seg, best_t, best_proj)
+    (best_seg, best_t, best_proj, best_d2)
 }
 
 fn walk_lookahead(pts: &[[f32; 3]], start_seg: usize, start_pt: [f32; 3], dist_m: f32) -> [f32; 3] {

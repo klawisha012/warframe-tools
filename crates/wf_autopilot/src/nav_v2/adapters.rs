@@ -565,16 +565,19 @@ impl FlightFollowCorridor {
             cur = next;
         }
 
-        // Scan furthest-first to pick the longest unobstructed 3D LOS chord shortcut.
-        for &raw_cand in samples.iter().rev() {
-            let cand = lift_floor_waypoint_for_flight(raw_cand, cap, geom);
+        // Binary search for the furthest unobstructed 3D LOS chord shortcut (O(log N) sweeps).
+        if let Some(found) = binary_search_furthest_clear(samples.len(), |idx| {
+            let cand = lift_floor_waypoint_for_flight(samples[idx], cap, geom);
             let dist = d3(pos, cand);
             if dist < 0.20 {
-                continue;
+                ChordProbe::TooClose
+            } else if flight_capsule_clear(pos, cand, cap, geom, dynamics) {
+                ChordProbe::Clear((cand, dist))
+            } else {
+                ChordProbe::Blocked
             }
-            if flight_capsule_clear(pos, cand, cap, geom, dynamics) {
-                return (cand, dist);
-            }
+        }) {
+            return found;
         }
 
         let fb = lift_floor_waypoint_for_flight(fallback_target, cap, geom);
@@ -620,6 +623,42 @@ impl FlightFollowCorridor {
             [raw[0] / mag * weight, raw[1] / mag * weight, raw[2] / mag * weight],
         )
     }
+}
+
+#[derive(Clone, Copy)]
+enum ChordProbe<T> {
+    TooClose,
+    Clear(T),
+    Blocked,
+}
+
+/// Finds the largest index in `0..len` returning [`ChordProbe::Clear`] in `O(log N)` probes,
+/// fast-pathing open corridors in 1 probe by checking `len - 1` first.
+fn binary_search_furthest_clear<T>(
+    len: usize,
+    mut probe: impl FnMut(usize) -> ChordProbe<T>,
+) -> Option<T> {
+    if len == 0 {
+        return None;
+    }
+    if let ChordProbe::Clear(val) = probe(len - 1) {
+        return Some(val);
+    }
+    let mut lo = 0usize;
+    let mut hi = len - 1;
+    let mut best: Option<T> = None;
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2;
+        match probe(mid) {
+            ChordProbe::TooClose => lo = mid + 1,
+            ChordProbe::Clear(val) => {
+                best = Some(val);
+                lo = mid + 1;
+            }
+            ChordProbe::Blocked => hi = mid,
+        }
+    }
+    best
 }
 
 fn lift_floor_waypoint_for_flight(
@@ -1376,4 +1415,37 @@ fn resolve_stop_dist(
         return Some(dist_m);
     }
     stop_goal.map(|sg| d3(pos, sg))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{binary_search_furthest_clear, ChordProbe};
+
+    #[test]
+    fn binary_search_furthest_clear_matches_linear_in_log_n_probes() {
+        for len in [0usize, 1, 2, 14, 48] {
+            for clear_prefix in 0..=len {
+                let mut probes = 0usize;
+                let got = binary_search_furthest_clear(len, |idx| {
+                    probes += 1;
+                    if idx < clear_prefix {
+                        ChordProbe::Clear(idx)
+                    } else {
+                        ChordProbe::Blocked
+                    }
+                });
+                let expected = clear_prefix.checked_sub(1);
+                assert_eq!(got, expected, "len={len}, clear_prefix={clear_prefix}");
+                let max_probes = if len == 0 {
+                    0
+                } else {
+                    (usize::BITS - len.leading_zeros()) as usize + 1
+                };
+                assert!(
+                    probes <= max_probes,
+                    "len={len}, clear_prefix={clear_prefix}: probes={probes} exceeded O(log N) bound {max_probes}"
+                );
+            }
+        }
+    }
 }

@@ -36,6 +36,7 @@ fn make_base_input<'a>(
     NavV2TickInput {
         state,
         mission_goal,
+        mission_goal_vel: [0.0; 3],
         hud_waypoint: None,
         stop_goal: None,
         arrival_target_kind: ArrivalTargetKind::InteractX,
@@ -825,5 +826,177 @@ fn predictive_arbiter_handles_all_interact_gates_ui_cursor_and_live_mouse_interv
     assert_ne!(
         resumed.frame.mouse_dx, 0,
         ">= 14 ms after previous mouse delta must emit next delta"
+    );
+}
+
+#[test]
+fn end_to_end_online_impulse_calibration_and_corridor_dp_chain() {
+    // 55 m wide straight hall with 6 m ceiling so a fast 36 m/s BulletJump build can run
+    // multiple clean launches and adapt `ImpulseCalibrator` live through `NavV2Pipeline::tick`.
+    let mut b = LandscapeGeometryBuilder::new();
+    b.add_static_box([-2.0, -0.5, -5.0], [58.0, 0.0, 5.0]);
+    b.add_static_box([-2.0, 6.0, -5.0], [58.0, 6.5, 5.0]);
+    b.add_static_box([-2.0, 0.0, -5.0], [58.0, 6.0, -4.5]);
+    b.add_static_box([-2.0, 0.0, 4.5], [58.0, 6.0, 5.0]);
+    let geom = b.build();
+    let reach = ReachabilityTable::default_calibrated();
+    let nav = IndoorNavMesh::bake_all(&geom, NavMeshBakeConfig::default(), reach)
+        .expect("bake 55m straight hall IndoorNavMesh");
+
+    let mut fast_phys = TasPhysics::default();
+    fast_phys.model.bj_vh = 36.0;
+    fast_phys.model.bj_vv = 12.0;
+    fast_phys.model.air_roll_boost = 7.0;
+    let world = TasWorldRef {
+        geom: Some(&geom),
+        dynamics: &[],
+        pits: &[],
+    };
+
+    let policy = LocomotionPolicy::default();
+    let caps = CapabilitySnapshot::default();
+    let cam = matrix_from_yaw_pitch(std::f32::consts::FRAC_PI_2, 0.0);
+    let mut pipeline = NavV2Pipeline::new();
+    let base_bj_vh = pipeline.calibrated_model().bj_vh;
+    let mut st = AgentState::new_grounded([2.0, 0.0, 0.0]);
+    let goal = [54.0, 0.0, 0.0];
+    let dt = 1.0 / 60.0;
+
+    let mut saw_dp_or_bj = false;
+    for tick in 0..180u64 {
+        let now_s = tick as f32 * dt;
+        let inp = make_base_input(
+            &st,
+            goal,
+            Some(&geom),
+            Some(&nav),
+            &[],
+            &policy,
+            &caps,
+            cam,
+            now_s,
+            dt,
+        );
+        let out = pipeline.tick(&inp);
+        if matches!(out.directive.action, TasAction::BulletJump { .. }) {
+            saw_dp_or_bj = true;
+        }
+        let step = fast_phys.step_action(
+            &st,
+            out.directive.action,
+            dt,
+            dt,
+            MovementProfile::UniversalParkour,
+            &world,
+            false,
+        );
+        st = step.state;
+        if st.grounded {
+            st.air_jumps = 1;
+            st.air_roll_ok = true;
+        }
+        if st.pos[0] >= 50.0 {
+            break;
+        }
+    }
+
+    assert!(saw_dp_or_bj, "expected Corridor DP / ParkourLaunch BulletJump in 55 m hall");
+    assert!(
+        pipeline.impulse_calibrator().sample_count() >= 1,
+        "expected online ImpulseCalibrator to ingest at least 1 clean impulse sample"
+    );
+    assert!(
+        pipeline.calibrated_model().bj_vh > base_bj_vh + 2.0,
+        "expected online calibrated bj_vh to adapt upward from {base_bj_vh:.1}, got {:.1}",
+        pipeline.calibrated_model().bj_vh
+    );
+}
+
+#[test]
+fn end_to_end_moving_capture_intercept_and_repeated_static_pin_detour() {
+    // 40 m hall with central pillar creating two parallel lanes so a 2nd StaticPin at the same
+    // cluster stamps a 50x detour box and forces GoalRouter to rebuild around the trap.
+    let mut b = LandscapeGeometryBuilder::new();
+    b.add_static_box([-2.0, -0.5, -6.0], [42.0, 0.0, 6.0]);
+    b.add_static_box([-2.0, 5.0, -6.0], [42.0, 5.5, 6.0]);
+    b.add_static_box([-2.0, 0.0, -6.0], [42.0, 5.0, -5.5]);
+    b.add_static_box([-2.0, 0.0, 5.5], [42.0, 5.0, 6.0]);
+    b.add_static_box([14.0, 0.0, -1.5], [16.0, 5.0, 1.5]); // central pillar
+    let geom = b.build();
+    let reach = ReachabilityTable::default_calibrated();
+    let nav = IndoorNavMesh::bake_all(&geom, NavMeshBakeConfig::default(), reach)
+        .expect("bake dual-lane hall IndoorNavMesh");
+
+    let policy = LocomotionPolicy::default();
+    let caps = CapabilitySnapshot::default();
+    let cam = matrix_from_yaw_pitch(std::f32::consts::FRAC_PI_2, 0.0);
+    let mut pipeline = NavV2Pipeline::new();
+
+    // 1. Moving Capture target at x=20 moving +X at 8 m/s -> pipeline must lead ahead of x=20.
+    let st_chase = AgentState::new_grounded([2.0, 0.0, 0.0]);
+    let mut inp = make_base_input(
+        &st_chase,
+        [20.0, 0.0, 0.0],
+        Some(&geom),
+        Some(&nav),
+        &[],
+        &policy,
+        &caps,
+        cam,
+        0.0,
+        1.0 / 60.0,
+    );
+    inp.mission_goal_vel = [8.0, 0.0, 0.0];
+    let out_chase = pipeline.tick(&inp);
+    let end_x = out_chase.active_path.pts.last().copied().unwrap_or([0.0; 3])[0];
+    assert!(
+        end_x > 24.0 && end_x <= 41.5,
+        "moving mission_goal_vel must lead Capture target along NavMesh surface, got end_x={end_x:.2}"
+    );
+
+    // 2. Two consecutive StaticPin stalls at the same spot against the central pillar (`x=13.4`)
+    //    must suppress parkour on hit 1 and bypass `redundant_static_pin_replan` on hit 2,
+    //    syncing the 50x detour box into HazardDetector and incrementing route_generation.
+    pipeline.reset();
+    let mut st_pin = AgentState::new_grounded([13.4, 0.0, 0.0]);
+    st_pin.vel = [0.0, 0.0, 0.0];
+    let dt = 0.10;
+    let mut now_s = 0.0f32;
+    let mut initial_gen = 0u64;
+    let mut saw_suppressed = false;
+    let mut saw_detour_box = false;
+
+    for i in 0..85 {
+        now_s += dt;
+        let inp_pin = make_base_input(
+            &st_pin,
+            [38.0, 0.0, 0.0],
+            Some(&geom),
+            Some(&nav),
+            &[],
+            &policy,
+            &caps,
+            cam,
+            now_s,
+            dt,
+        );
+        let out = pipeline.tick(&inp_pin);
+        if i == 0 {
+            initial_gen = out.route_generation;
+        }
+        if pipeline.hazards().is_parkour_suppressed(st_pin.pos, now_s) {
+            saw_suppressed = true;
+        }
+        if !pipeline.hazards().to_dynamic_cost_boxes(now_s).is_empty() {
+            saw_detour_box = true;
+        }
+    }
+
+    assert!(saw_suppressed, "1st StaticPin must suppress parkour locally via SpatialFailureMemory");
+    assert!(saw_detour_box, "2nd StaticPin in same cluster must sync 50x detour box into HazardDetector");
+    assert!(
+        pipeline.route_generation() > initial_gen,
+        "2nd StaticPin (`failure_hit_count >= 2`) must bypass redundant_static_pin_replan and rebuild route (initial={initial_gen}, final={})",
+        pipeline.route_generation()
     );
 }

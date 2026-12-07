@@ -1,9 +1,14 @@
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+use wf_spatial::landscape::LandscapeGeometryBuilder;
 use wf_spatial::navmesh::ffi::{bake_tile, DetourNavMesh};
 use wf_spatial::navmesh::{
-    NavMeshBakeConfig, ParkourLinkKind, ParkourLinkSpec, TileCoord, TriangleSoup, AREA_PIT,
+    IndoorNavMesh, LinkCostFn, NavMeshBakeConfig, NavMeshQueryBackend, ParkourLinkKind,
+    ParkourLinkSpec, StraightPathStep, TileCoord, TriangleSoup, AREA_HAZARD, AREA_LOW_CEIL,
+    AREA_NARROW, AREA_PIT, AREA_WIDE,
 };
+use wf_spatial::physics::PhysicsModel;
+use wf_spatial::reachability::{ReachabilityCapabilities, ReachabilityTable};
 
 /// Appends an axis-aligned solid box `[lo, hi]` with outward-facing CCW triangles (Recast Y-up).
 fn push_box(soup: &mut TriangleSoup, lo: [f32; 3], hi: [f32; 3]) {
@@ -432,5 +437,237 @@ fn portal_corridor_exports_portals_offmesh_links_and_dynamic_cost_detour_without
             .any(|p| p.is_offmesh_link && p.link_user_id == LINK_ID),
         "portal corridor must expose off-mesh link entry with user_id={LINK_ID}, got {:?}",
         link_corridor.portals
+    );
+}
+
+#[test]
+fn time_weighted_areas_prefer_longer_wide_hall_over_shorter_narrow_corridor() {
+    assert_eq!(AREA_WIDE, 6);
+    assert_eq!(AREA_NARROW, 7);
+
+    // Two-branch synthetic level:
+    // - South lobby (z in [1.0, 5.5]) and North lobby (z in [20.5, 25.0]) spanning x in [2.0, 10.0].
+    // - Left branch (shorter, straight 20 m): 1.4 m narrow corridor x in [2.0, 3.4], z in [5.5, 20.5].
+    // - Solid divider: x in [3.4, 6.0], z in [5.5, 20.5].
+    // - Right branch (longer ~26.7 m): 4.0 m wide hall x in [6.0, 10.0], z in [5.5, 20.5].
+    let mut b = LandscapeGeometryBuilder::new();
+    b.add_static_box([0.0, -0.5, 0.0], [12.0, 0.0, 26.0]); // continuous floor
+    b.add_static_box([0.0, 0.0, 0.0], [12.0, 3.5, 1.0]); // south outer wall
+    b.add_static_box([0.0, 0.0, 25.0], [12.0, 3.5, 26.0]); // north outer wall
+    b.add_static_box([0.0, 0.0, 1.0], [2.0, 3.5, 25.0]); // west outer wall
+    b.add_static_box([10.0, 0.0, 1.0], [12.0, 3.5, 25.0]); // east outer wall
+    b.add_static_box([3.4, 0.0, 5.5], [6.0, 3.5, 20.5]); // central divider wall
+    b.add_static_box([0.0, 3.5, 0.0], [12.0, 4.0, 26.0]); // ceiling slab (true indoor halls)
+    let geom = b.build();
+
+    let reach = ReachabilityTable::build(&PhysicsModel::default(), ReachabilityCapabilities::default());
+    let cfg = NavMeshBakeConfig::default();
+    let nav = IndoorNavMesh::bake_all(&geom, cfg, &reach)
+        .expect("IndoorNavMesh::bake_all should succeed on two-branch level");
+
+    let snap = nav.debug_snapshot(0);
+    assert!(
+        snap.polys.iter().any(|p| p.area == AREA_WIDE),
+        "wide 4.0 m hall must bake AREA_WIDE polygons"
+    );
+    assert!(
+        snap.polys.iter().any(|p| p.area == AREA_NARROW),
+        "narrow 1.4 m corridor must bake AREA_NARROW polygons"
+    );
+
+    let start = [2.7, 0.0, 3.0];
+    let goal = [2.7, 0.0, 23.0];
+    let cost_fn = |_uid: u32, _dist: f32| 1.0e6f32;
+    let corridor = nav
+        .find_portal_corridor(start, goal, &cost_fn, &[])
+        .expect("find_portal_corridor should find a route");
+    assert!(corridor.reached_goal, "corridor must reach goal");
+
+    let mid_portals: Vec<_> = corridor
+        .portals
+        .iter()
+        .filter(|p| {
+            let mz = 0.5 * (p.left[2] + p.right[2]);
+            (7.5..=18.5).contains(&mz)
+        })
+        .collect();
+    assert!(
+        !mid_portals.is_empty(),
+        "corridor should cross mid-level portals, got {:?}",
+        corridor.portals
+    );
+    assert!(
+        mid_portals.iter().all(|p| {
+            let mx = 0.5 * (p.left[0] + p.right[0]);
+            mx >= 5.5
+        }),
+        "route must take the 4.0 m wide hall (x >= 5.5) instead of the shorter 1.4 m narrow corridor, got {:?}",
+        mid_portals
+    );
+    assert!(
+        corridor.portals.iter().any(|p| p.area == AREA_WIDE),
+        "corridor through wide hall must traverse AREA_WIDE polygons, got {:?}",
+        corridor.portals
+    );
+}
+
+#[test]
+fn special_areas_low_ceil_hazard_and_pit_semantics_preserved_with_clearance_tagging() {
+    // Same two-branch layout as above, except the 4.0 m wide hall has a 1.35 m low crouch ceiling
+    // in the middle (z in [9.0, 17.0]). AREA_LOW_CEIL (cost 12.0) must NOT be overwritten by
+    // AREA_WIDE (cost 1.0), so Detour routes through the standing 1.4 m narrow corridor (cost 2.0).
+    let mut b = LandscapeGeometryBuilder::new();
+    b.add_static_box([0.0, -0.5, 0.0], [12.0, 0.0, 26.0]);
+    b.add_static_box([0.0, 0.0, 0.0], [12.0, 3.5, 1.0]);
+    b.add_static_box([0.0, 0.0, 25.0], [12.0, 3.5, 26.0]);
+    b.add_static_box([0.0, 0.0, 1.0], [2.0, 3.5, 25.0]);
+    b.add_static_box([10.0, 0.0, 1.0], [12.0, 3.5, 25.0]);
+    b.add_static_box([3.4, 0.0, 5.5], [6.0, 3.5, 20.5]);
+    b.add_static_box([6.0, 1.35, 9.0], [10.0, 3.5, 17.0]); // low crouch ceiling over wide hall
+    b.add_static_box([0.0, 3.5, 0.0], [12.0, 4.0, 26.0]);
+    let geom = b.build();
+
+    let reach = ReachabilityTable::build(&PhysicsModel::default(), ReachabilityCapabilities::default());
+    let mut nav = IndoorNavMesh::bake_all(&geom, NavMeshBakeConfig::default(), &reach)
+        .expect("bake low-ceil two-branch level");
+
+    let snap = nav.debug_snapshot(0);
+    assert!(
+        snap.polys.iter().any(|p| p.area == AREA_LOW_CEIL),
+        "1.35 m crouch zone in wide hall must preserve AREA_LOW_CEIL"
+    );
+    assert!(
+        snap.polys.iter().any(|p| p.area == AREA_NARROW),
+        "1.4 m standing corridor must bake AREA_NARROW"
+    );
+
+    let start = [8.0, 0.0, 3.0];
+    let goal = [8.0, 0.0, 23.0];
+    let cost_fn = |_uid: u32, _dist: f32| 1.0e6f32;
+
+    // Standing narrow corridor (cost 2.0) beats low-ceiling crouch hall (cost 12.0).
+    let standing = nav
+        .find_portal_corridor(start, goal, &cost_fn, &[])
+        .expect("corridor avoiding low ceiling");
+    assert!(standing.reached_goal);
+    assert!(
+        standing.portals.iter().any(|p| {
+            let mx = 0.5 * (p.left[0] + p.right[0]);
+            let mz = 0.5 * (p.left[2] + p.right[2]);
+            (9.0..=17.0).contains(&mz) && mx < 4.0
+        }),
+        "route should avoid AREA_LOW_CEIL (12.0) via standing narrow corridor (2.0), got {:?}",
+        standing.portals
+    );
+
+    // Mark the narrow corridor as AREA_HAZARD (cost 25.0) -> now low-ceiling hall (12.0) wins.
+    nav.mark_box_area([1.5, -1.0, 10.0], [3.6, 2.0, 16.0], AREA_HAZARD);
+    let vs_hazard = nav
+        .find_portal_corridor(start, goal, &cost_fn, &[])
+        .expect("corridor avoiding AREA_HAZARD");
+    assert!(vs_hazard.reached_goal);
+    assert!(
+        vs_hazard.portals.iter().any(|p| p.area == AREA_LOW_CEIL),
+        "AREA_HAZARD (25.0) on narrow corridor must deflect route back to AREA_LOW_CEIL (12.0), got {:?}",
+        vs_hazard.portals
+    );
+
+    // Mark the low-ceiling hall as AREA_PIT -> excluded completely, forcing route through AREA_HAZARD.
+    nav.mark_box_area([5.8, -1.0, 11.0], [10.2, 2.0, 15.0], AREA_PIT);
+    let vs_pit = nav
+        .find_portal_corridor(start, goal, &cost_fn, &[])
+        .expect("corridor excluding AREA_PIT");
+    assert!(vs_pit.reached_goal);
+    assert!(
+        vs_pit.portals.iter().all(|p| p.area != AREA_PIT),
+        "AREA_PIT polygons must never be traversed, got {:?}",
+        vs_pit.portals
+    );
+    assert!(
+        vs_pit.portals.iter().any(|p| p.area == AREA_HAZARD),
+        "excluding wide hall with AREA_PIT must route through AREA_HAZARD branch, got {:?}",
+        vs_pit.portals
+    );
+}
+
+#[test]
+fn move_along_surface_projects_forward_clamps_walls_and_returns_none_without_tile() {
+    // 1) Default trait implementation on mock backend returns None.
+    struct MinimalMockBackend;
+    impl NavMeshQueryBackend for MinimalMockBackend {
+        fn has_tile_at(&self, _pos: [f32; 3]) -> bool {
+            false
+        }
+        fn find_straight_path(
+            &self,
+            _start: [f32; 3],
+            _goal: [f32; 3],
+            _link_cost: LinkCostFn<'_>,
+        ) -> Option<(Vec<StraightPathStep>, bool)> {
+            None
+        }
+        fn mark_box_area(&mut self, _lo: [f32; 3], _hi: [f32; 3], _area: u8) {}
+        fn link_meta(&self, _user_id: u32) -> Option<ParkourLinkSpec> {
+            None
+        }
+    }
+    assert_eq!(
+        MinimalMockBackend.move_along_surface([0.0, 0.0, 0.0], [2.0, 0.0, 0.0]),
+        None
+    );
+
+    // 2) L-shaped indoor corridor:
+    //    - South leg: x in [1, 13], z in [1, 5]
+    //    - West leg:  x in [1, 5],  z in [1, 13]
+    //    - Solid corner block: x in [5, 13], z in [5, 13]
+    let mut b = LandscapeGeometryBuilder::new();
+    b.add_static_box([0.0, -0.5, 0.0], [14.0, 0.0, 14.0]);
+    b.add_static_box([0.0, 0.0, 0.0], [14.0, 3.0, 1.0]);
+    b.add_static_box([0.0, 0.0, 13.0], [14.0, 3.0, 14.0]);
+    b.add_static_box([0.0, 0.0, 1.0], [1.0, 3.0, 13.0]);
+    b.add_static_box([13.0, 0.0, 1.0], [14.0, 3.0, 13.0]);
+    b.add_static_box([5.0, 0.0, 5.0], [13.0, 3.0, 13.0]);
+    let geom = b.build();
+
+    let reach = ReachabilityTable::build(&PhysicsModel::default(), ReachabilityCapabilities::default());
+    let nav = IndoorNavMesh::bake_all(&geom, NavMeshBakeConfig::default(), &reach)
+        .expect("bake L-shaped corridor");
+
+    // Clear forward step stays on floor at target.
+    let fwd = nav
+        .move_along_surface([3.0, 0.0, 3.0], [9.0, 0.0, 3.0])
+        .expect("clear forward move_along_surface should succeed");
+    assert!(
+        (fwd[0] - 9.0).abs() < 0.25 && (fwd[2] - 3.0).abs() < 0.25 && fwd[1].abs() < 0.25,
+        "forward step should project onto [9, 0, 3], got {fwd:?}"
+    );
+
+    // Forward step aimed straight into solid wall at z = 5.0 must clamp before the wall.
+    let wall_clamped = nav
+        .move_along_surface([8.0, 0.0, 3.0], [8.0, 0.0, 10.0])
+        .expect("wall-clamped move_along_surface should succeed");
+    assert!(
+        wall_clamped[2] > 3.5 && wall_clamped[2] < 5.0 && (wall_clamped[0] - 8.0).abs() < 0.5,
+        "step into solid wall z=5 must clamp cleanly before z=5 without tunneling, got {wall_clamped:?}"
+    );
+
+    // Diagonal step aimed into solid inner corner [5..13] x [5..13] must not tunnel into solid block.
+    let corner_clamped = nav
+        .move_along_surface([3.0, 0.0, 3.0], [10.0, 0.0, 10.0])
+        .expect("corner-clamped move_along_surface should succeed");
+    assert!(
+        !(corner_clamped[0] > 5.0 && corner_clamped[2] > 5.0),
+        "diagonal corner step must never tunnel into solid block [5..13]x[5..13], got {corner_clamped:?}"
+    );
+    assert!(
+        corner_clamped[0] > 1.0 && corner_clamped[2] > 1.0,
+        "corner-clamped point must stay inside corridor bounds, got {corner_clamped:?}"
+    );
+
+    // No tile covering start -> returns None.
+    assert_eq!(
+        nav.move_along_surface([80.0, 0.0, 80.0], [85.0, 0.0, 80.0]),
+        None,
+        "move_along_surface must return None when no tile exists at start"
     );
 }

@@ -431,6 +431,9 @@ impl PredictiveInputArbiter {
                     }
                     self.sequencer
                         .sample(inp.now_ms, &mut frame.keys_down, &mut frame.rmb);
+                    if dir.state == SkillState::PrecisionArrival {
+                        frame.keys_down.retain(|&k| k != SCAN_SHIFT);
+                    }
                 }
             }
         }
