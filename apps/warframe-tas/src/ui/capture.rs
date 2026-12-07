@@ -523,6 +523,38 @@ pub fn capture_client_roi(hwnd: isize, roi: NormRect) -> Result<RgbaFrame, &'sta
     })
 }
 
+/// Captures a normalized `[0.0..1.0]^2` sub-rectangle of an explicit screen-space client rect
+/// `[left, top, right, bottom]` via the composited desktop DC (`0`), avoiding `EnumWindows` title checks.
+pub fn capture_rect_roi(rect: [i32; 4], roi: NormRect) -> Result<RgbaFrame, &'static str> {
+    let client_w = rect[2] - rect[0];
+    let client_h = rect[3] - rect[1];
+    if client_w < 64 || client_h < 64 {
+        return Err("client rect too small");
+    }
+    let clamped = roi.clamped().ok_or("empty or invalid NormRect")?;
+    let x0 = ((clamped.min_x * client_w as f32).floor() as i32).clamp(0, client_w - 1);
+    let y0 = ((clamped.min_y * client_h as f32).floor() as i32).clamp(0, client_h - 1);
+    let x1 = ((clamped.max_x * client_w as f32).ceil() as i32).clamp(x0 + 1, client_w);
+    let y1 = ((clamped.max_y * client_h as f32).ceil() as i32).clamp(y0 + 1, client_h);
+    let crop_w = x1 - x0;
+    let crop_h = y1 - y0;
+
+    let pixels = bitblt_rgba(0, rect[0] + x0, rect[1] + y0, crop_w, crop_h)?;
+    Ok(RgbaFrame {
+        width: crop_w as u32,
+        height: crop_h as u32,
+        client_width: client_w as u32,
+        client_height: client_h as u32,
+        roi: NormRect {
+            min_x: x0 as f32 / client_w as f32,
+            min_y: y0 as f32 / client_h as f32,
+            max_x: x1 as f32 / client_w as f32,
+            max_y: y1 as f32 / client_h as f32,
+        },
+        pixels,
+    })
+}
+
 /// Captures an arbitrary screen-space rectangle `(x, y, w, h)` using the unified RAII GDI pipeline
 /// into an `image::RgbImage` (used by `/screenshot` and OCR).
 pub fn capture_screen_region(x: i32, y: i32, w: u32, h: u32) -> Result<image::RgbImage, String> {

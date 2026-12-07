@@ -511,6 +511,7 @@ pub fn release_all() {
 #[link(name = "user32")]
 extern "system" {
     fn GetForegroundWindow() -> isize;
+    fn GetAsyncKeyState(vkey: i32) -> i16;
 }
 
 fn release_all_hardware_immediate() {
@@ -938,14 +939,14 @@ impl Default for AutoIncarnonWatcher {
 }
 
 impl AutoIncarnonWatcher {
-    fn poll(&mut self, now: Instant, pid: u32, enabled: bool, focused: bool) -> u64 {
+    fn poll(&mut self, now: Instant, rect: [i32; 4], enabled: bool, focused: bool) -> u64 {
         if !enabled || !focused {
             self.streak = 0;
             return 0;
         }
         if self
             .last_trigger
-            .is_some_and(|t| now.duration_since(t) < Duration::from_millis(1200))
+            .is_some_and(|t| now.duration_since(t) < Duration::from_millis(1800))
         {
             return 0;
         }
@@ -956,12 +957,10 @@ impl AutoIncarnonWatcher {
             return 0;
         }
         self.last_poll = Some(now);
-        let ready = crate::ui_vision::find_warframe_window(Some(pid))
-            .and_then(|hwnd| {
-                crate::ui_vision::capture_client_roi(hwnd, crate::ui_vision::INCARNON_RETICLE_ROI)
-                    .ok()
-            })
-            .is_some_and(|frame| crate::ui_vision::detect_incarnon_full_charge(&frame));
+        let ready =
+            crate::ui_vision::capture_rect_roi(rect, crate::ui_vision::INCARNON_RETICLE_ROI)
+                .ok()
+                .is_some_and(|frame| crate::ui_vision::detect_incarnon_full_charge(&frame));
         if ready {
             self.streak = self.streak.saturating_add(1);
             if self.streak >= 2 {
@@ -979,24 +978,24 @@ impl AutoIncarnonWatcher {
 
     fn hold_window_active(&self, now: Instant) -> bool {
         self.last_trigger
-            .is_some_and(|t| now.duration_since(t) < Duration::from_millis(320))
+            .is_some_and(|t| now.duration_since(t) < Duration::from_millis(700))
     }
 }
 
 /// Evaluates the 3-phase Incarnon Alt-Fire (`MMB`) pulse so autofire LMB never collides with MMB:
-/// - `0..35 ms`: release LMB before pressing MMB (`suppress_lmb=true, mmb=false`)
-/// - `35..110 ms`: hold MMB cleanly (`suppress_lmb=true, mmb=true`)
-/// - `110..260 ms`: release MMB and keep LMB quiet so transform starts (`suppress_lmb=true, mmb=false`)
+/// - `0..120 ms`: release LMB before pressing MMB (`suppress_lmb=true, mmb=false`)
+/// - `120..220 ms`: hold MMB cleanly (`suppress_lmb=true, mmb=true`)
+/// - `220..650 ms`: release MMB and keep LMB quiet so transform animation locks in (`suppress_lmb=true, mmb=false`)
 fn incarnon_pulse_state(started: Option<Instant>, now: Instant) -> (bool, bool, bool) {
     let Some(t0) = started else {
         return (false, false, false);
     };
     let ms = now.duration_since(t0).as_millis() as u64;
-    if ms < 35 {
+    if ms < 120 {
         (true, true, false)
-    } else if ms < 110 {
+    } else if ms < 220 {
         (true, true, true)
-    } else if ms < 260 {
+    } else if ms < 650 {
         (true, true, false)
     } else {
         (false, false, false)
@@ -1375,6 +1374,7 @@ fn start_arbiter_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
         let mut last_tap_id: u64 = 0;
         let mut last_incarnon_tap_id: u64 = 0;
         let mut incarnon_mmb_until: Option<Instant> = None;
+        let mut manual_altfire_quiet_until: Option<Instant> = None;
         let mut active_tap: Option<(u16, Instant)> = None;
         let mut aux_tap: Option<(u16, Instant)> = None;
         let mut last_melee_ms: u64 = 0;
@@ -1488,6 +1488,18 @@ fn start_arbiter_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
             if !incarnon_active {
                 incarnon_mmb_until = None;
             }
+            // If the human presses Middle Mouse Button (`VK_MBUTTON = 0x04`) manually for Alt-Fire /
+            // Incarnon, pause autofire LMB for 700 ms so it never interrupts the player's trigger.
+            if !want_incarnon_mmb && unsafe { GetAsyncKeyState(0x04) } < 0 {
+                manual_altfire_quiet_until = Some(now_inst + Duration::from_millis(700));
+            }
+            let manual_altfire_quiet = match manual_altfire_quiet_until {
+                Some(until) if now_inst < until => true,
+                _ => {
+                    manual_altfire_quiet_until = None;
+                    false
+                }
+            };
             let current_tap_scan = match active_tap {
                 Some((scan, until)) if now_inst < until => Some(scan),
                 _ => {
@@ -1855,7 +1867,8 @@ fn start_arbiter_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
                         }
                         let in_3d = dir.cursor_mode == wf_proto::CursorMode::Relative3DCamera;
                         let mmb = want_incarnon_mmb && in_3d;
-                        let lmb = frame.lmb && !(suppress_lmb_for_incarnon && in_3d);
+                        let lmb = frame.lmb
+                            && !((suppress_lmb_for_incarnon || manual_altfire_quiet) && in_3d);
                         // Keep LMB released before, during, and briefly after the MMB click so
                         // Warframe reliably registers Alt-Fire and starts the Incarnon transform.
                         let _ = lease.apply_frame(
@@ -2392,7 +2405,7 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
                 since_sling_s = 5.0;
                 let incarnon_tap_id = incarnon_watcher.poll(
                     now,
-                    snap.pid,
+                    snap.rect,
                     cfg.auto_incarnon
                         && !snap.in_operator
                         && dir_cursor_mode == wf_proto::CursorMode::Relative3DCamera,
@@ -3334,7 +3347,7 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
                 sync_live_target_metadata(combat_dir.action, &snap.objects);
             let incarnon_tap_id = incarnon_watcher.poll(
                 now,
-                snap.pid,
+                snap.rect,
                 cfg.auto_incarnon && !guard_release_all && !snap.in_operator,
                 !snap.hidden && aim::game_focused(snap.pid),
             );

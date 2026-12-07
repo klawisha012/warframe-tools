@@ -12,8 +12,8 @@ use wf_autopilot::minigames::{
 use wf_proto::{HackFaction, UiModalState};
 
 pub use crate::ui::capture::{
-    capture_client_roi, capture_screen_region, find_warframe_window, gdi_capture_count, NormRect,
-    RgbaFrame,
+    capture_client_roi, capture_rect_roi, capture_screen_region, find_warframe_window,
+    gdi_capture_count, NormRect, RgbaFrame,
 };
 
 /// Returns the tight normalized ROI to capture for `modal`, or `None` when `UiModalState::None`
@@ -718,8 +718,8 @@ pub fn detect_incarnon_full_charge(frame: &RgbaFrame) -> bool {
     left_white >= 24
         && right_white >= 24
         && chev_cyan >= 18
-        && outer_cyan < 30
-        && outer_white < 260
+        && outer_cyan < 90
+        && outer_white < 400
 }
 
 #[cfg(test)]
