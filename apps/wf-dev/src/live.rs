@@ -881,6 +881,7 @@ pub fn handle_live_cmd(port: u16, json_mode: bool, args: &[String]) -> Result<()
                 visible_only: None,
                 aim_smoothness: None,
                 aim_fov_deg: None,
+                combat_range_m: None,
                 autofire: Some(true),
                 allow_primary: None,
                 allow_secondary: None,

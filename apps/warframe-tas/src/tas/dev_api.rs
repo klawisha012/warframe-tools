@@ -387,6 +387,14 @@ fn apply_ctrl(req: &CtrlRequest) {
                 cfg.aim_fov_deg = fov.clamp(0.0, 360.0);
             }
         }
+        if let Some(range) = req.combat_range_m {
+            if range.is_finite() {
+                let r = range.clamp(0.0, 500.0);
+                cfg.combat_range_m = r;
+                cfg.loadout.primary.range_m = r;
+                cfg.loadout.secondary.range_m = r;
+            }
+        }
         if let Some(af) = req.autofire {
             cfg.autofire = af;
         }
@@ -470,6 +478,7 @@ fn build_state(shared: &RwLock<Shared>) -> StateResponse {
         visible_only: cfg.visible_only,
         aim_smoothness: cfg.aim_smoothness,
         aim_fov_deg: cfg.aim_fov_deg,
+        combat_range_m: cfg.combat_range_m,
         autofire_on: cfg.autofire,
         loadout: LoadoutPolicyDto {
             primary: cfg.loadout.allow_primary,
@@ -632,6 +641,7 @@ fn execute_run(shared: &RwLock<Shared>, req: &RunRequest) -> RunResponse {
         visible_only: req.visible_only,
         aim_smoothness: req.aim_smoothness,
         aim_fov_deg: req.aim_fov_deg,
+        combat_range_m: req.combat_range_m,
         autofire: req.autofire,
         allow_primary: req.allow_primary,
         allow_secondary: req.allow_secondary,

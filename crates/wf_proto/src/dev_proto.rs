@@ -263,6 +263,8 @@ pub struct StateResponse {
     pub aim_smoothness: f32,
     #[serde(default = "default_aim_fov_deg")]
     pub aim_fov_deg: f32,
+    #[serde(default = "default_combat_range_m")]
+    pub combat_range_m: f32,
     #[serde(default)]
     pub autofire_on: bool,
     #[serde(default)]
@@ -431,6 +433,8 @@ pub struct CtrlRequest {
     pub aim_smoothness: Option<f32>,
     #[serde(default)]
     pub aim_fov_deg: Option<f32>,
+    #[serde(default)]
+    pub combat_range_m: Option<f32>,
     pub autofire: Option<bool>,
     #[serde(default)]
     pub allow_primary: Option<bool>,
@@ -674,6 +678,7 @@ pub struct StripResponse {
 fn default_true() -> bool { true }
 fn default_aim_smoothness() -> f32 { 0.25 }
 fn default_aim_fov_deg() -> f32 { 100.0 }
+fn default_combat_range_m() -> f32 { 45.0 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct RunRequest {
@@ -691,6 +696,8 @@ pub struct RunRequest {
     pub aim_smoothness: Option<f32>,
     #[serde(default)]
     pub aim_fov_deg: Option<f32>,
+    #[serde(default)]
+    pub combat_range_m: Option<f32>,
     pub autofire: Option<bool>,
     #[serde(default)]
     pub allow_primary: Option<bool>,
@@ -867,6 +874,7 @@ mod tests {
             visible_only: true,
             aim_smoothness: 0.25,
             aim_fov_deg: 100.0,
+            combat_range_m: 45.0,
             autofire_on: false,
             loadout: LoadoutPolicyDto::default(),
             scenario: ScenarioInfo {
@@ -965,6 +973,7 @@ mod tests {
             visible_only: true,
             aim_smoothness: 0.25,
             aim_fov_deg: 100.0,
+            combat_range_m: 45.0,
             autofire_on: false,
             loadout: LoadoutPolicyDto::default(),
             scenario: ScenarioInfo {
