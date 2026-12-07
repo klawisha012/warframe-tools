@@ -12,6 +12,10 @@ pub const AREA_HAZARD: u8 = 4;
 /// Low-headroom crouch-only area tag (`1.05..1.75 m` ceiling clearance; penalized so standing
 /// hallways are preferred while mandatory crouch vents remain connected).
 pub const AREA_LOW_CEIL: u8 = 5;
+/// Wide high-speed hall area tag (medial-axis clearance `>= 1.5 m` / `>= 3.0 m` corridor width, cost `1.0`).
+pub const AREA_WIDE: u8 = 6;
+/// Narrow corridor area tag (medial-axis clearance `< 0.9 m` / `< 1.8 m` corridor width, cost `2.0`).
+pub const AREA_NARROW: u8 = 7;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct TileCoord {
@@ -236,6 +240,10 @@ pub trait NavMeshQueryBackend: Send + Sync {
     /// Dynamic traversal cost multiplier for an off-mesh link (`1.0` = unpenalized).
     fn link_penalty(&self, _user_id: u32) -> f32 {
         1.0
+    }
+    /// Projects a movement step `start -> target` along walkable NavMesh surface (`dtNavMeshQuery::moveAlongSurface`).
+    fn move_along_surface(&self, _start: [f32; 3], _target: [f32; 3]) -> Option<[f32; 3]> {
+        None
     }
 }
 
