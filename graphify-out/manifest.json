@@ -174,9 +174,9 @@
     "semantic_hash": ""
   },
   "crates/wf_mem/src/lib.rs": {
-    "mtime": 1796661870.1160028,
-    "seen": 1796666051.1349049,
-    "ast_hash": "9c29adb8b504c73a7fa27a3f12b7879c",
+    "mtime": 1796667332.9695613,
+    "seen": 1796667968.3875213,
+    "ast_hash": "fb4ef254c69e25598ac976f572c9b02d",
     "semantic_hash": ""
   },
   "crates/wf_mem/src/names.rs": {
@@ -192,9 +192,9 @@
     "semantic_hash": ""
   },
   "crates/wf_mem/src/reader.rs": {
-    "mtime": 1796665401.8572295,
-    "seen": 1796666051.1349075,
-    "ast_hash": "dc5fb1acd7325700acab168feb6bb2c8",
+    "mtime": 1796667754.397213,
+    "seen": 1796667968.3875246,
+    "ast_hash": "0ff86628d79c5986c629817d2ac30527",
     "semantic_hash": ""
   },
   "crates/wf_mem/src/vitals.rs": {
@@ -204,9 +204,9 @@
     "semantic_hash": ""
   },
   "crates/wf_mem/src/world_shims.rs": {
-    "mtime": 1796665299.1318538,
-    "seen": 1796666051.134909,
-    "ast_hash": "7ccd9a3e30a60fee3f567affce1d92d0",
+    "mtime": 1796667361.1454551,
+    "seen": 1796667968.387531,
+    "ast_hash": "8e333d8ebcda93f61d17b4a1e1b73e6c",
     "semantic_hash": ""
   },
   "crates/wf_proto/src/contracts.rs": {
@@ -954,9 +954,21 @@
     "semantic_hash": ""
   },
   "docs/adr/0029-cross-platform-linux-wayland-kde.md": {
-    "mtime": 1796666803.5243006,
-    "seen": 1796666816.9879682,
-    "ast_hash": "7bb89875c37d0abd64a4f70a5f15a011",
+    "mtime": 1796667956.5649588,
+    "seen": 1796667968.3875847,
+    "ast_hash": "23b20c4e2e744fde4db79e8037fc123d",
+    "semantic_hash": ""
+  },
+  "crates/wf_mem/src/sys_proc_linux.rs": {
+    "mtime": 1796667764.7193532,
+    "seen": 1796667968.3875265,
+    "ast_hash": "e125542c0e258252b6acbddae966c203",
+    "semantic_hash": ""
+  },
+  "crates/wf_mem/src/sys_x11_linux.rs": {
+    "mtime": 1796667744.910084,
+    "seen": 1796667968.3875277,
+    "ast_hash": "c4f0087ad2097c66199a209e093e2442",
     "semantic_hash": ""
   },
   "apps/wf-overlay/pnpm-lock.yaml": {
