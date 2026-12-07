@@ -979,7 +979,27 @@ impl AutoIncarnonWatcher {
 
     fn hold_window_active(&self, now: Instant) -> bool {
         self.last_trigger
-            .is_some_and(|t| now.duration_since(t) < Duration::from_millis(160))
+            .is_some_and(|t| now.duration_since(t) < Duration::from_millis(320))
+    }
+}
+
+/// Evaluates the 3-phase Incarnon Alt-Fire (`MMB`) pulse so autofire LMB never collides with MMB:
+/// - `0..35 ms`: release LMB before pressing MMB (`suppress_lmb=true, mmb=false`)
+/// - `35..110 ms`: hold MMB cleanly (`suppress_lmb=true, mmb=true`)
+/// - `110..260 ms`: release MMB and keep LMB quiet so transform starts (`suppress_lmb=true, mmb=false`)
+fn incarnon_pulse_state(started: Option<Instant>, now: Instant) -> (bool, bool, bool) {
+    let Some(t0) = started else {
+        return (false, false, false);
+    };
+    let ms = now.duration_since(t0).as_millis() as u64;
+    if ms < 35 {
+        (true, true, false)
+    } else if ms < 110 {
+        (true, true, true)
+    } else if ms < 260 {
+        (true, true, false)
+    } else {
+        (false, false, false)
     }
 }
 
@@ -1461,15 +1481,13 @@ fn start_arbiter_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
             }
             if dir.incarnon_tap_id != 0 && dir.incarnon_tap_id != last_incarnon_tap_id {
                 last_incarnon_tap_id = dir.incarnon_tap_id;
-                incarnon_mmb_until = Some(now_inst + Duration::from_millis(65));
+                incarnon_mmb_until = Some(now_inst);
             }
-            let want_incarnon_mmb = match incarnon_mmb_until {
-                Some(until) if now_inst < until => true,
-                _ => {
-                    incarnon_mmb_until = None;
-                    false
-                }
-            };
+            let (incarnon_active, suppress_lmb_for_incarnon, want_incarnon_mmb) =
+                incarnon_pulse_state(incarnon_mmb_until, now_inst);
+            if !incarnon_active {
+                incarnon_mmb_until = None;
+            }
             let current_tap_scan = match active_tap {
                 Some((scan, until)) if now_inst < until => Some(scan),
                 _ => {
@@ -1835,16 +1853,17 @@ fn start_arbiter_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
                             let sy = snap.rect[1] + (ny.clamp(0.0, 1.0) * h).round() as i32;
                             let _ = lease.set_cursor_pos(lease_owner, sx, sy);
                         }
-                        let mmb = want_incarnon_mmb
-                            && dir.cursor_mode == wf_proto::CursorMode::Relative3DCamera;
-                        // Release LMB briefly while clicking Alt-Fire (MMB) so Warframe doesn't
-                        // swallow the Incarnon transform trigger during active firing.
+                        let in_3d = dir.cursor_mode == wf_proto::CursorMode::Relative3DCamera;
+                        let mmb = want_incarnon_mmb && in_3d;
+                        let lmb = frame.lmb && !(suppress_lmb_for_incarnon && in_3d);
+                        // Keep LMB released before, during, and briefly after the MMB click so
+                        // Warframe reliably registers Alt-Fire and starts the Incarnon transform.
                         let _ = lease.apply_frame(
                             lease_owner,
                             &frame.keys_down,
                             frame.mouse_dx,
                             frame.mouse_dy,
-                            frame.lmb && !mmb,
+                            lmb,
                             frame.rmb,
                         );
                         let _ = lease.send_middle_btn(lease_owner, mmb);
