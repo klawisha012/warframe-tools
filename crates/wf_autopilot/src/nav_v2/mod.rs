@@ -6,6 +6,7 @@ pub mod ahead;
 pub mod arbiter;
 pub mod arrival;
 pub mod executor;
+pub mod pipeline;
 pub mod vertical_recovery;
 
 pub use adapters::*;
@@ -22,4 +23,5 @@ pub use executor::{
     NoopSkillExtension, SkillContext, SkillDirective, SkillExtension, SkillState, SkillTickInput,
     TacticalSkillExecutor,
 };
+pub use pipeline::*;
 pub use vertical_recovery::*;

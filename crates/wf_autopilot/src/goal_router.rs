@@ -105,6 +105,8 @@ pub struct GoalRouter {
     using_hud_fallback: bool,
     biased_by_hud: bool,
     last_had_tile_at_start: bool,
+    last_had_tile_at_goal: bool,
+    force_replan: bool,
     considered_hazard_ids: Vec<u32>,
     active_seg_idx: usize,
     last_event: Option<CorridorRebuildEvent>,
@@ -119,6 +121,12 @@ impl GoalRouter {
     /// Clears the cached corridor and counters (call on world/mission change).
     pub fn reset(&mut self) {
         *self = Self::default();
+    }
+
+    /// Schedules an immediate corridor rebuild on the next [`Self::update`] call without resetting
+    /// cumulative rebuild counters (e.g. after hazard recovery step-out or 2-miss link penalty).
+    pub fn request_replan(&mut self) {
+        self.force_replan = true;
     }
 
     pub fn active_path(&self) -> Option<&Local3DPath> {
@@ -155,7 +163,8 @@ impl GoalRouter {
         inp: &GoalRouteInput<'_, B>,
     ) -> GoalRouteUpdate<'_> {
         let nav_has_tile = inp.navmesh.is_some_and(|n| n.has_tile_at(inp.pos));
-        let event = self.decide_rebuild(inp, nav_has_tile);
+        let nav_has_goal_tile = inp.navmesh.is_some_and(|n| n.has_tile_at(inp.mission_goal));
+        let event = self.decide_rebuild(inp, nav_has_tile, nav_has_goal_tile);
 
         if let Some(ev) = event {
             let (path, target, using_hud_fallback, biased_by_hud) =
@@ -166,6 +175,8 @@ impl GoalRouter {
             self.using_hud_fallback = using_hud_fallback;
             self.biased_by_hud = biased_by_hud;
             self.last_had_tile_at_start = nav_has_tile;
+            self.last_had_tile_at_goal = nav_has_goal_tile;
+            self.force_replan = false;
             self.considered_hazard_ids = inp
                 .hazards
                 .active_hazards(inp.now_s)
@@ -182,6 +193,8 @@ impl GoalRouter {
             }
         } else {
             self.last_had_tile_at_start = nav_has_tile;
+            self.last_had_tile_at_goal = nav_has_goal_tile;
+            self.force_replan = false;
             if let Some(p) = &self.active_path {
                 let (seg, _, _, _) = project_polyline(inp.pos, &p.pts);
                 self.active_seg_idx = seg;
@@ -202,6 +215,7 @@ impl GoalRouter {
         &self,
         inp: &GoalRouteInput<'_, B>,
         nav_has_tile: bool,
+        nav_has_goal_tile: bool,
     ) -> Option<CorridorRebuildEvent> {
         let Some(active) = &self.active_path else {
             return Some(CorridorRebuildEvent::Initial);
@@ -211,8 +225,21 @@ impl GoalRouter {
         let remaining = remaining_polyline(&active.pts, seg, proj);
 
         // 1. GoalChanged: mission goal moved > 10 m and is not already on the active corridor,
-        //    OR the navmesh tile at `start` just finished baking while on temporary HUD fallback.
+        //    OR navmesh startup tiles finished baking while on temporary HUD/partial fallback,
+        //    OR temporary HUD fallback target was reached while far from true mission_goal.
         if self.using_hud_fallback && !self.last_had_tile_at_start && nav_has_tile {
+            return Some(CorridorRebuildEvent::GoalChanged);
+        }
+        if (self.using_hud_fallback || active.partial)
+            && !self.last_had_tile_at_goal
+            && nav_has_goal_tile
+        {
+            return Some(CorridorRebuildEvent::GoalChanged);
+        }
+        if self.using_hud_fallback
+            && d3(inp.pos, self.active_target) < 4.5
+            && d3(self.active_target, inp.mission_goal) > 6.0
+        {
             return Some(CorridorRebuildEvent::GoalChanged);
         }
         if d3(inp.mission_goal, self.cached_mission_goal) > GOAL_CHANGED_DIST_M {
@@ -228,8 +255,9 @@ impl GoalRouter {
             return Some(CorridorRebuildEvent::HazardIntersected);
         }
 
-        // 3. OffCorridor: player deviated > 10 m XZ or > 4 m Y from the remaining corridor.
-        if dxz_off > OFF_CORRIDOR_XZ_M || dy_off > OFF_CORRIDOR_Y_M {
+        // 3. OffCorridor: player deviated > 10 m XZ or > 4 m Y from the remaining corridor,
+        //    or recovery/link-penalty requested an immediate replan.
+        if dxz_off > OFF_CORRIDOR_XZ_M || dy_off > OFF_CORRIDOR_Y_M || self.force_replan {
             return Some(CorridorRebuildEvent::OffCorridor);
         }
 

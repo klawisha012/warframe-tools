@@ -467,16 +467,16 @@ fn build_state(shared: &RwLock<Shared>) -> StateResponse {
             parkour: true,
             action: tel.action_name.clone(),
             status: tel.status.clone(),
-            backtracking: false,
+            backtracking: tel.backtracking,
             deadend_attempts: 0,
             stuck_ms: 0,
             bj_clear: tel.min_clearance,
             roll_clear: tel.min_clearance,
-            ceil_ok: true,
-            ceil_above: false,
+            ceil_ok: tel.ceil_ok,
+            ceil_above: !tel.ceil_ok,
             wall_ahead_air: false,
             close_block: tel.min_clearance < 0.45,
-            aligned: true,
+            aligned: tel.goal_angle_deg.abs() <= 15.0,
             aiming: tel.camera_owner == wf_autopilot::CameraOwner::CombatFreeFrame,
             stop_dist: tel.stop_dist,
             stop_dy: tel.goal.map_or(0.0, |g| g[1] - player[1]),
@@ -484,8 +484,8 @@ fn build_state(shared: &RwLock<Shared>) -> StateResponse {
             bj_reject: tel.last_bj_reject.clone(),
             aim_reject: String::new(),
             sector_id: tel.tile_id.clone(),
-            goal_angle_deg: 0.0,
-            leg_idx: 0,
+            goal_angle_deg: tel.goal_angle_deg,
+            leg_idx: tel.leg_idx,
             arc_ok: tel.min_clearance > 0.05,
             cam_vel: tel.cam_vel,
             cam_accel: tel.cam_accel,
@@ -495,11 +495,15 @@ fn build_state(shared: &RwLock<Shared>) -> StateResponse {
             unreachable: 0,
             total_m: tel.stop_dist,
             first_m: tel.stop_dist,
-            jumps: 0,
+            jumps: tel.macro_jumps.iter().filter(|&&j| j).count(),
             objective: tel.goal.is_some(),
             mark_visited: false,
             label: Some(engine::profile_label(cfg.profile).to_owned()),
-            mode: format!("{:?}", tel.mode),
+            mode: if tel.skill_state.is_empty() {
+                format!("{:?}", tel.mode)
+            } else {
+                tel.skill_state.clone()
+            },
             generation: tel.route_gen,
             rebuild_reason: tel.route_rebuild_reason.clone(),
             wall_clips: 0,
@@ -766,6 +770,7 @@ fn build_trace_report(counters: WalkCounters) -> TraceReport {
     let mut grounded_n = 0usize;
     let mut no_route_n = 0usize;
     let mut stuck_s = 0.0f32;
+    let mut backtrack_s = 0.0f32;
     let mut aiming_s = 0.0f32;
     let mut close_block_s = 0.0f32;
     let mut no_route_s = 0.0f32;
@@ -790,6 +795,9 @@ fn build_trace_report(counters: WalkCounters) -> TraceReport {
         }
         if w[1].stuck {
             stuck_s += dt;
+        }
+        if w[1].backtracking {
+            backtrack_s += dt;
         }
         if w[1].aiming {
             aiming_s += dt;
@@ -905,13 +913,13 @@ fn build_trace_report(counters: WalkCounters) -> TraceReport {
         grounded_pct: 100.0 * grounded_n as f32 / n,
         no_route_pct: 100.0 * no_route_n as f32 / n,
         stuck_s,
-        backtrack_s: 0.0,
+        backtrack_s,
         counters,
         phases: phase_acc,
         time_loss: TimeLossBreakdown {
             aiming_s,
             close_block_s,
-            backtrack_s: 0.0,
+            backtrack_s,
             no_route_s,
             slow_s,
             route_refreshes: route_rebuilds,
@@ -1245,7 +1253,12 @@ fn build_route(shared: &RwLock<Shared>, audit: bool) -> RouteResponse {
     } else {
         tel.trajectory.clone()
     };
-    let jumps = vec![false; pts.len()];
+    let mut jumps = if tel.macro_route.len() >= 2 && !tel.macro_jumps.is_empty() {
+        tel.macro_jumps.clone()
+    } else {
+        Vec::new()
+    };
+    jumps.resize(pts.len(), false);
     let stops = tel.goal.into_iter().collect();
 
     let audit_dto = if audit {
@@ -1325,11 +1338,32 @@ fn build_world(shared: &RwLock<Shared>) -> WorldSnapshotResponse {
             });
         }
     }
+    for h in &tel.active_hazards {
+        let kind = match h.kind {
+            wf_autopilot::session_hazards::SessionHazardKind::UpdraftCylinder { .. } => {
+                "UpdraftCylinder"
+            }
+            wf_autopilot::session_hazards::SessionHazardKind::LockedDoor { .. } => "LockedDoor",
+            wf_autopilot::session_hazards::SessionHazardKind::RespawnPit { .. } => continue,
+        };
+        if interactive_barriers.iter().any(|b| d3(b.pos, h.center) < 0.5) {
+            continue;
+        }
+        interactive_barriers.push(InteractiveBarrierDto {
+            kind: kind.to_owned(),
+            pos: h.center,
+            dist_m: d3(player, h.center),
+        });
+    }
     interactive_barriers.sort_by(|a, b| a.dist_m.total_cmp(&b.dist_m));
 
     WorldSnapshotResponse {
         player,
-        route_mode: format!("{:?}", tel.mode),
+        route_mode: if tel.skill_state.is_empty() {
+            format!("{:?}", tel.mode)
+        } else {
+            tel.skill_state.clone()
+        },
         route_gen: tel.route_gen,
         dynamic_obstacles: dyn_dtos,
         interactive_barriers,

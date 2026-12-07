@@ -1,7 +1,7 @@
 //! Live TAS runtime engine for `warframe-tas.exe`:
-//! - 60 Hz planner thread: reads world statics + `MissionDirector`, steps `TasPlanner` + `TasCombat`,
-//!   records `WFS3` `Run Replay` archives via `AsyncReplayWriter`, and publishes directives.
-//! - 250 Hz arbiter thread: tracks `LIVE` matrix sequence counter, steps `TasInputArbiter`, and
+//! - 60 Hz planner thread: reads world statics + `MissionDirector`, steps `NavV2Pipeline` + `TasCombat`,
+//!   records `WFS3` `Run Replay` archives via `AsyncReplayWriter` (throttled ~20 Hz), and publishes directives.
+//! - 250 Hz arbiter thread: tracks `LIVE` matrix sequence counter, steps `PredictiveInputArbiter`, and
 //!   dispatches minimal AT Set 1 scan codes + mouse deltas via Win32 `SendInput`.
 
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -11,11 +11,23 @@ use std::time::{Duration, Instant};
 use wf_spatial::d3;
 use wf_spatial::telemetry::ArcProbe;
 use wf_autopilot::abilities::{DesyncCorrection, DesyncObserver};
+use wf_autopilot::goal_router::{CorridorRebuildEvent, TelemetrySanitizer};
+use wf_autopilot::nav_v2::{
+    ArrivalTargetKind, FlatInputOwner, NavV2Pipeline, NavV2TickInput, NavV2TickOutput,
+    PolicyAdapter, PredictiveArbiterInput, PredictiveInputArbiter, SkillDirective, SkillState,
+    SCAN_ARCHWING_LAUNCHER, SCAN_KDRIVE_LAUNCHER,
+};
+use wf_autopilot::session_hazards::{SessionHazard, SessionHazardKind};
+use wf_autopilot::tas_arbiter::{
+    angular_error_to_dir, camera_basis_from_matrix, compute_ground_wasd, MAX_COMBAT_FLICK_RAD,
+    SCAN_2, SCAN_5, SCAN_A, SCAN_D, SCAN_E, SCAN_F, SCAN_R, SCAN_S, SCAN_SHIFT, SCAN_SPACE,
+    SCAN_W,
+};
+use wf_autopilot::tas_combat::{FireMode, EYE_HEIGHT_M};
 use wf_autopilot::{
-    AgentState, ArbiterTelemetry, ArbiterTickInput, CameraOwner, CombatAction, CombatCandidate,
-    CombatDirective, CombatEvalInput, FlickState, InteractGate, MoveMode, MovementCore,
-    MovementProfile, TargetKind, TasAction, TasCombat, TasInputArbiter, TasMpcPlan,
-    TasPhysics, TasPlanner, TasWorldRef, WeaponSlot, WeaponState,
+    AgentState, ArbiterTelemetry, CameraOwner, CombatAction, CombatCandidate, CombatDirective,
+    CombatEvalInput, FlickState, InteractGate, MoveMode, MovementProfile, SpeedCalibrator,
+    TargetKind, TasAction, TasCombat, TasMpcPlan, TasPhysics, TasWorldRef, WeaponSlot, WeaponState,
 };
 
 use crate::dev_proto::{TraceSample, WalkCounters};
@@ -30,7 +42,6 @@ use wf_autopilot::director::{
     TypedMissionFlags,
 };
 use wf_autopilot::guards::{GuardContext, GuardOrchestrator, GuardOverrideAction, GuardVerdict};
-use wf_autopilot::locomotion::{LocomotionCoordinator, LocomotionCtx, NavDirectionSource};
 use wf_autopilot::minigames::{ConsoleHackingWorker, MinigameObservation, ModalObservation};
 use wf_proto::workers::{TransitionPhase, WorkerId};
 use wf_replay::async_writer::{AsyncReplayWriter, IncidentRecord, ReplayEvent};
@@ -238,9 +249,16 @@ pub struct TasTelemetry {
     pub cam_vel_pitch: f32,
     pub active_barrier: Option<wf_spatial::telemetry::InteractiveBarrier>,
     pub macro_route: Vec<[f32; 3]>,
+    pub macro_jumps: Vec<bool>,
     pub route_gen: u64,
     pub route_rebuild_reason: String,
     pub last_bj_reject: String,
+    pub goal_angle_deg: f32,
+    pub leg_idx: usize,
+    pub ceil_ok: bool,
+    pub backtracking: bool,
+    pub skill_state: String,
+    pub active_hazards: Vec<SessionHazard>,
     pub completed_rotations: u32,
     pub topology: wf_proto::WorldTopology,
     pub active_frame: wf_proto::FrameKind,
@@ -304,9 +322,16 @@ pub static TELEMETRY: RwLock<TasTelemetry> = RwLock::new(TasTelemetry {
     cam_vel_pitch: 0.0,
     active_barrier: None,
     macro_route: Vec::new(),
+    macro_jumps: Vec::new(),
     route_gen: 0,
     route_rebuild_reason: String::new(),
     last_bj_reject: String::new(),
+    goal_angle_deg: 0.0,
+    leg_idx: 0,
+    ceil_ok: true,
+    backtracking: false,
+    skill_state: String::new(),
+    active_hazards: Vec::new(),
     completed_rotations: 0,
     topology: wf_proto::WorldTopology::Indoor,
     active_frame: wf_proto::FrameKind::Generic,
@@ -393,24 +418,21 @@ impl Drop for PlannerPanicGuard {
     }
 }
 
-/// Latest planner directive consumed lock-free by the 250 Hz `TasInputArbiter` thread.
+/// Latest planner directive consumed lock-free by the 250 Hz `PredictiveInputArbiter` thread.
 #[derive(Clone, Debug, Default)]
 struct PlannerDirective {
     active: bool,
-    action: Option<TasAction>,
-    move_dir: [f32; 3],
-    next_impulse_in_ms: f32,
+    directive: Option<SkillDirective>,
     combat: CombatDirective,
     allow_combat_aim: bool,
     allow_combat_fire: bool,
     allow_operator: bool,
     interact_gate: InteractGate,
+    interact_scan: Option<u16>,
     cursor_mode: wf_proto::CursorMode,
     one_shot_scan: Option<u16>,
     hold_ability_scan: Option<u16>,
     tap_id: u64,
-    local_clearance_m: Option<f32>,
-    close_wall_ahead: bool,
 }
 
 fn directive_slot() -> &'static ArcSlot<PlannerDirective> {
@@ -641,6 +663,168 @@ pub fn build_replay_records(
     (route, frame)
 }
 
+/// Computes a conservative `bj_reject` diagnostic string from `NavV2TickOutput` without
+/// polluting `wf-replay` BJ rejection counters during normal arrival, turning, or airborne chains.
+fn nav_v2_bj_reject(nav_out: &NavV2TickOutput, grounded: bool) -> String {
+    if !grounded || nav_out.directive.state == SkillState::ParkourLaunch {
+        return String::new();
+    }
+    if nav_out.recovery_active {
+        nav_out.directive.reason.to_owned()
+    } else if nav_out.ahead.min_ceil_h < 2.3 {
+        "low_ceil".to_owned()
+    } else if nav_out.live_clearance_m < CLOSE_BLOCK_CLEARANCE_M {
+        "narrow_gap".to_owned()
+    } else {
+        String::new()
+    }
+}
+
+/// Maps a [`NavV2TickOutput`] + [`ArbiterTelemetry`] into `wf-replay` (`WFS3`) `RouteSnapshot`
+/// and `DecisionFrame` with full Nav v2 telemetry parity (`goal_angle_deg`, `leg_idx`, `ceil_ok`,
+/// `backtracking`, `SkillState`, exact clearance-biased `active_path`, and sanitized camera kinematics).
+#[allow(clippy::too_many_arguments)]
+pub fn build_nav_v2_replay_records(
+    t_ms: u32,
+    ts_ms: u64,
+    world_version: u32,
+    route_version: u32,
+    player: [f32; 3],
+    vel: [f32; 3],
+    matrix: &[f32; 16],
+    grounded: bool,
+    keys: [bool; 5],
+    phase: &str,
+    tile_id: &str,
+    stop: Option<[f32; 3]>,
+    weapon_slot: WeaponSlot,
+    nav_out: &NavV2TickOutput,
+    arbiter: &ArbiterTelemetry,
+    combat_target: Option<[f32; 3]>,
+    dynamics: Vec<crate::geometry::DynamicObstacle>,
+    cam_vel: f32,
+    cam_accel: f32,
+    macro_route: &[[f32; 3]],
+    macro_jumps: &[bool],
+    rebuild_reason: &str,
+    active_barrier: Option<wf_spatial::telemetry::InteractiveBarrier>,
+    interact_gate: InteractGate,
+    hold_zone_exempt_stuck: bool,
+) -> (RouteSnapshot, DecisionFrame) {
+    let (yaw, pitch) = replay::yaw_pitch_from_matrix(matrix);
+    let speed = (vel[0] * vel[0] + vel[1] * vel[1] + vel[2] * vel[2]).sqrt();
+    let stop_dist = stop.map_or(0.0, |g| d3(player, g));
+
+    let (route_pts, route_jumps) = if macro_route.len() >= 2 {
+        let mut j = macro_jumps.to_vec();
+        j.resize(macro_route.len().saturating_sub(1), false);
+        (macro_route.to_vec(), j)
+    } else if nav_out.active_path.pts.len() >= 2 {
+        let mut j = nav_out.active_path.jumps.clone();
+        j.resize(nav_out.active_path.pts.len().saturating_sub(1), false);
+        (nav_out.active_path.pts.clone(), j)
+    } else if let Some(g) = stop {
+        (vec![player, g], vec![false])
+    } else {
+        (Vec::new(), Vec::new())
+    };
+
+    let state_label = format!("{:?}", nav_out.directive.state);
+    let route = RouteSnapshot {
+        version: route_version,
+        generation: nav_out.route_generation,
+        mode: state_label.clone(),
+        rebuild_reason: rebuild_reason.to_owned(),
+        committed_prefix_len: route_pts.len(),
+        jumps: route_jumps,
+        pts: route_pts,
+        stop,
+    };
+
+    let arc_probes = if nav_out.active_path.pts.len() >= 2 {
+        let start = nav_out
+            .ahead
+            .active_seg_idx
+            .min(nav_out.active_path.pts.len().saturating_sub(2));
+        let end = (start + 12).min(nav_out.active_path.pts.len());
+        vec![ArcProbe {
+            kind: nav_out.directive.action.short_name().to_owned(),
+            points: nav_out.active_path.pts[start..end].to_vec(),
+            clear: nav_out.live_clearance_m > 0.05,
+            hit_pos: None,
+        }]
+    } else {
+        Vec::new()
+    };
+
+    let ceil_ok = nav_out.ahead.min_ceil_h >= 2.3;
+    let bj_reject = nav_v2_bj_reject(nav_out, grounded);
+    let candidates = vec![wf_spatial::telemetry::ManeuverCandidate {
+        name: format!("{state_label}:{}", nav_out.directive.action.short_name()),
+        feasible: !nav_out.recovery_active && nav_out.live_clearance_m >= CLOSE_BLOCK_CLEARANCE_M,
+        reject_reason: nav_out.directive.reason.to_owned(),
+        progress_rate: speed,
+        chosen: true,
+    }];
+
+    let is_kneel = interact_gate != InteractGate::None;
+    let frame = DecisionFrame {
+        idx: 0,
+        t_ms,
+        ts_ms,
+        world_version,
+        route_version,
+        player,
+        vel,
+        eye: [player[0], player[1] + 1.45, player[2]],
+        yaw,
+        pitch,
+        speed,
+        grounded,
+        keys,
+        action: format!("{:?}", nav_out.directive.action),
+        phase: phase.to_owned(),
+        sector_id: tile_id.to_owned(),
+        maneuver_phase: state_label,
+        candidates,
+        camera_owner: format!("{:?}", arbiter.camera_owner),
+        camera_reason: format!("{:?}", arbiter.flick_state),
+        cam_vel,
+        cam_accel,
+        combat_target,
+        weapon_slot: format!("{:?}", weapon_slot),
+        active_barrier,
+        arc_probes,
+        dynamic_obstacles: dynamics,
+        dynamic_obstacles_delta: false,
+        dynamic_targets: Vec::new(),
+        dynamic_targets_delta: false,
+        stuck: speed < 0.5 && !is_kneel && !hold_zone_exempt_stuck,
+        backtracking: nav_out.recovery_active,
+        close_block: nav_out.live_clearance_m < CLOSE_BLOCK_CLEARANCE_M,
+        aiming: arbiter.camera_owner == CameraOwner::CombatFreeFrame,
+        ceil_ok,
+        arc_ok: nav_out.live_clearance_m > 0.05,
+        bj_clear: nav_out.live_clearance_m,
+        roll_clear: nav_out.live_clearance_m,
+        stop_dist,
+        goal_angle_deg: nav_out.goal_angle_deg,
+        leg_idx: nav_out.ahead.active_seg_idx,
+        bj_reject,
+        aim_reject: String::new(),
+        hud_waypoint: wf_mem::latest_hud_waypoint_telemetry(),
+        mpc_ms: nav_out.compute_us as f32 / 1000.0,
+        eval_branches: 1,
+        topology: format!("{:?}", nav_out.topology),
+        active_worker: None,
+        input_lease: InputLeaseOwner::None,
+        guard_verdict: None,
+        transition_state: TransitionPhase::Idle,
+    };
+
+    (route, frame)
+}
+
 // ── Live MissionDirector & combat candidate extraction ──────────────────────────────────────────
 
 fn infer_carry_kind(objects: &[Object], player: [f32; 3], carrying_item: bool) -> Option<CarryItemKind> {
@@ -674,6 +858,7 @@ struct LiveMissionEval {
     phase: String,
     atom: wf_proto::TaskAtomKind,
     interact_gate: InteractGate,
+    interact_radius_m: Option<f32>,
     cursor_mode: wf_proto::CursorMode,
     ui_modal: wf_proto::UiModalState,
     interact_stop: Option<[f32; 3]>,
@@ -689,6 +874,7 @@ impl Default for LiveMissionEval {
             phase: String::new(),
             atom: wf_proto::TaskAtomKind::default(),
             interact_gate: InteractGate::None,
+            interact_radius_m: None,
             cursor_mode: wf_proto::CursorMode::Relative3DCamera,
             ui_modal: wf_proto::UiModalState::None,
             interact_stop: None,
@@ -841,6 +1027,7 @@ fn evaluate_live_mission(
                 phase: dec.directive.phase_label,
                 atom: dec.directive.atom,
                 interact_gate: active_gate,
+                interact_radius_m: dec.directive.interact_radius_m,
                 cursor_mode: dec.cursor_mode,
                 ui_modal: dec.directive.ui_modal,
                 interact_stop: dec.interact_stop,
@@ -1064,21 +1251,28 @@ fn start_arbiter_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
     std::thread::Builder::new()
         .name("tas-arbiter".to_owned())
         .spawn(move || {
-        let mut arbiter = TasInputArbiter::new();
+        let mut arbiter = PredictiveInputArbiter::new();
+        // Match Warframe's ~25 ms mouse transport lag so 144-240 FPS reads never stack deltas.
+        arbiter.set_min_mouse_interval_ms(14);
         let mut last_matrix_bits: Option<[u32; 16]> = None;
         let mut matrix_seq: u64 = 0;
         let mut last_tap_id: u64 = 0;
         let mut active_tap: Option<(u16, Instant)> = None;
+        let mut aux_tap: Option<(u16, Instant)> = None;
+        let mut last_melee_ms: u64 = 0;
+        let mut last_swap_ms: u64 = 0;
+        let mut last_reload_ms: u64 = 0;
+        let mut last_weapon_drop_ms: u64 = 0;
         let mut last_lease_owner = InputLeaseOwner::None;
         let mut modal_lease_started: Option<Instant> = None;
         const MAX_MODAL_LEASE: Duration = Duration::from_millis(15_000);
+        const SEMI_FIRE_HOLD_MS: u64 = 30;
+        const SEMI_FIRE_CYCLE_MS: u64 = 68;
         let t0 = Instant::now();
 
         loop {
             if SHUTDOWN.load(Ordering::Acquire) {
-                arbiter.sequencer.clear();
-                arbiter.flick_state = FlickState::Idle;
-                arbiter.reset_camera_state();
+                arbiter.reset();
                 if let Ok(mut lease) = global_input_lease().lock() {
                     lease.release(last_lease_owner);
                 }
@@ -1087,9 +1281,9 @@ fn start_arbiter_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
             std::thread::sleep(Duration::from_millis(4));
 
             if RELEASE_REQUESTED.swap(false, Ordering::AcqRel) {
-                arbiter.sequencer.clear();
-                arbiter.flick_state = FlickState::Idle;
-                arbiter.reset_camera_state();
+                arbiter.reset();
+                active_tap = None;
+                aux_tap = None;
                 if let Ok(mut lease) = global_input_lease().lock() {
                     lease.release(last_lease_owner);
                 }
@@ -1101,7 +1295,9 @@ fn start_arbiter_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
             let dir = directive_slot().load();
 
             let Some(snap) = snap else {
-                arbiter.reset_camera_state();
+                arbiter.reset();
+                active_tap = None;
+                aux_tap = None;
                 if last_lease_owner != InputLeaseOwner::None {
                     if let Ok(mut lease) = global_input_lease().lock() {
                         lease.release(last_lease_owner);
@@ -1112,7 +1308,9 @@ fn start_arbiter_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
                 continue;
             };
             if !dir.active {
-                arbiter.reset_camera_state();
+                arbiter.reset();
+                active_tap = None;
+                aux_tap = None;
                 if last_lease_owner != InputLeaseOwner::None {
                     if let Ok(mut lease) = global_input_lease().lock() {
                         lease.release(last_lease_owner);
@@ -1123,7 +1321,9 @@ fn start_arbiter_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
                 continue;
             }
             if snap.hidden || !aim::game_focused(snap.pid) {
-                arbiter.reset_camera_state();
+                arbiter.reset();
+                active_tap = None;
+                aux_tap = None;
                 if let Ok(mut lease) = global_input_lease().lock() {
                     lease.abort_focus_guard(Duration::from_millis(250));
                 }
@@ -1140,36 +1340,33 @@ fn start_arbiter_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
             }
 
             let player_pos = LIVE_PLAYER.read().unwrap().unwrap_or(snap.player);
-            let vit = *LIVE_VITALS.read().unwrap();
-            let hp = if vit.dead == Some(true) {
-                0.0
-            } else {
-                vit.hp.map_or(100.0, |h| h as f32)
-            };
             let grounded = TELEMETRY.read().unwrap().grounded;
+            let now_inst = Instant::now();
+            let now_ms = t0.elapsed().as_millis() as u64;
 
             let allow_operator = dir.allow_operator;
+            let in_operator = snap.in_operator && allow_operator;
             arbiter.set_allow_operator(allow_operator);
-            let tick_in = ArbiterTickInput {
-                now_ms: t0.elapsed().as_millis() as u64,
-                matrix_seq,
-                camera_matrix: matrix,
-                player_pos,
-                grounded,
-                in_operator: snap.in_operator && allow_operator,
-                hp,
-                action: dir.action,
-                move_dir: dir.move_dir,
-                next_impulse_in_ms: dir.next_impulse_in_ms,
-                combat: dir.combat,
-                interact_gate: dir.interact_gate,
-            };
 
-            arbiter.hold_ability_scan = dir.hold_ability_scan;
-            arbiter.set_pre_align_context(
-                dir.local_clearance_m.unwrap_or(2.0),
-                dir.close_wall_ahead,
-            );
+            if dir.tap_id != 0 && dir.tap_id != last_tap_id {
+                last_tap_id = dir.tap_id;
+                if let Some(scan) = dir.one_shot_scan {
+                    if allow_operator || scan != SCAN_5 {
+                        active_tap = Some((scan, now_inst + Duration::from_millis(65)));
+                    }
+                }
+            }
+            let current_tap_scan = match active_tap {
+                Some((scan, until)) if now_inst < until => Some(scan),
+                _ => {
+                    active_tap = None;
+                    None
+                }
+            };
+            if aux_tap.is_some_and(|(_, until)| now_inst >= until) {
+                aux_tap = None;
+            }
+
             let lease_owner = if dir.cursor_mode != wf_proto::CursorMode::Relative3DCamera {
                 InputLeaseOwner::UiModalOrConsole
             } else if dir.interact_gate == InteractGate::ReviveDowned {
@@ -1178,38 +1375,252 @@ fn start_arbiter_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
                 InputLeaseOwner::Gameplay
             };
 
-            let (mut frame, ui_step) = arbiter.step_cursor_mode(&tick_in, dir.cursor_mode);
-            if dir.cursor_mode == wf_proto::CursorMode::Relative3DCamera
-                && frame.telemetry.camera_owner == CameraOwner::CombatFreeFrame
-            {
-                if !dir.allow_combat_aim {
-                    frame.mouse_dx = 0;
-                    frame.mouse_dy = 0;
-                }
-                if !dir.allow_combat_fire {
-                    frame.lmb = false;
-                }
-            }
-            if dir.tap_id != 0 && dir.tap_id != last_tap_id {
-                last_tap_id = dir.tap_id;
-                if let Some(scan) = dir.one_shot_scan {
-                    active_tap = Some((scan, Instant::now() + Duration::from_millis(65)));
-                }
-            }
-            if let Some((scan, until)) = active_tap {
-                if Instant::now() < until {
-                    if !frame.keys_down.contains(&scan) {
+            let mut ui_norm_pos: Option<[f32; 2]> = None;
+            let (mut frame, atomic_release) =
+                if dir.cursor_mode != wf_proto::CursorMode::Relative3DCamera {
+                    let mut modal_keys: Vec<u16> = Vec::with_capacity(1);
+                    if let Some(sc) = current_tap_scan {
+                        modal_keys.push(sc);
+                    }
+                    let (out, ui_step) =
+                        arbiter.step_ui_cursor(dir.cursor_mode, now_ms, true, &modal_keys);
+                    ui_norm_pos = ui_step.ui_norm_pos;
+                    (out.frame, out.atomic_release)
+                } else if dir.interact_gate != InteractGate::None {
+                    let p_in = PredictiveArbiterInput {
+                        now_ms,
+                        matrix_seq,
+                        camera_matrix: matrix,
+                        focused: true,
+                        owner: FlatInputOwner::Interact,
+                        directive: None,
+                        combat_aim_dir: None,
+                        combat_fire: false,
+                        interact_scan: dir.interact_scan,
+                        grounded,
+                        owner_keys: &[],
+                    };
+                    let out = arbiter.step_interact_gate(&p_in, dir.interact_gate, in_operator);
+                    (out.frame, out.atomic_release)
+                } else {
+                    let basis = camera_basis_from_matrix(&matrix);
+                    let eye = [player_pos[0], player_pos[1] + EYE_HEIGHT_M, player_pos[2]];
+                    let mov_impulse_active = dir.directive.is_some_and(|d| {
+                        matches!(
+                            d.action,
+                            TasAction::BulletJump { .. }
+                                | TasAction::VoidSling { .. }
+                                | TasAction::WormholeCast { .. }
+                        )
+                    });
+
+                    // Resolve whether `CombatAim` claims the single flat input owner for this tick.
+                    let combat_claim: Option<([f32; 3], f32, Option<([f32; 3], FireMode)>, bool)> =
+                        if dir.allow_combat_aim || dir.allow_combat_fire {
+                            match dir.combat.action {
+                                CombatAction::Shoot { kind, aim_point, fire_mode, .. } => {
+                                    let to_tgt = [
+                                        aim_point[0] - eye[0],
+                                        aim_point[1] - eye[1],
+                                        aim_point[2] - eye[2],
+                                    ];
+                                    let dist = (to_tgt[0] * to_tgt[0]
+                                        + to_tgt[1] * to_tgt[1]
+                                        + to_tgt[2] * to_tgt[2])
+                                        .sqrt();
+                                    let is_priority = matches!(
+                                        kind,
+                                        TargetKind::CaptureTarget
+                                            | TargetKind::DestructibleGrate
+                                            | TargetKind::HostileEnemy { is_objective: true }
+                                    );
+                                    let close_priority = is_priority && dist <= 12.0;
+                                    let ang_err = basis.map_or(0.0, |b| {
+                                        let (ey, ep) = angular_error_to_dir(&b, to_tgt);
+                                        ey.hypot(ep)
+                                    });
+                                    let allow_angle = if close_priority {
+                                        std::f32::consts::PI
+                                    } else {
+                                        MAX_COMBAT_FLICK_RAD
+                                    };
+                                    if ang_err <= allow_angle
+                                        && (close_priority || !mov_impulse_active)
+                                    {
+                                        Some((to_tgt, dist, Some((aim_point, fire_mode)), false))
+                                    } else {
+                                        None
+                                    }
+                                }
+                                CombatAction::Melee { aim_point, .. } => {
+                                    let to_tgt = [
+                                        aim_point[0] - eye[0],
+                                        aim_point[1] - eye[1],
+                                        aim_point[2] - eye[2],
+                                    ];
+                                    let dist = (to_tgt[0] * to_tgt[0]
+                                        + to_tgt[1] * to_tgt[1]
+                                        + to_tgt[2] * to_tgt[2])
+                                        .sqrt();
+                                    Some((to_tgt, dist, None, true))
+                                }
+                                CombatAction::None => None,
+                            }
+                        } else {
+                            None
+                        };
+
+                    if let Some((to_tgt, dist, shoot_spec, is_melee)) = combat_claim {
+                        let mut combat_keys: Vec<u16> = Vec::with_capacity(6);
+                        if let (Some(b), Some(d)) = (basis, dir.directive) {
+                            let [w, a, s, d_key] =
+                                compute_ground_wasd(d.move_dir_xz, b.fwd_xz, b.right_xz);
+                            if w {
+                                combat_keys.push(SCAN_W);
+                            }
+                            if a {
+                                combat_keys.push(SCAN_A);
+                            }
+                            if s {
+                                combat_keys.push(SCAN_S);
+                            }
+                            if d_key {
+                                combat_keys.push(SCAN_D);
+                            }
+                            if (w || a || s || d_key) && d.state != SkillState::PrecisionArrival {
+                                combat_keys.push(SCAN_SHIFT);
+                            }
+                        }
+                        if is_melee && dir.allow_combat_fire && now_ms.saturating_sub(last_melee_ms) >= 140 {
+                            last_melee_ms = now_ms;
+                            aux_tap = Some((SCAN_E, now_inst + Duration::from_millis(45)));
+                        }
+                        if let Some((sc, _)) = aux_tap {
+                            combat_keys.push(sc);
+                        }
+                        let p_in = PredictiveArbiterInput {
+                            now_ms,
+                            matrix_seq,
+                            camera_matrix: matrix,
+                            focused: true,
+                            owner: FlatInputOwner::CombatAim,
+                            directive: dir.directive,
+                            combat_aim_dir: Some(to_tgt),
+                            combat_fire: false,
+                            interact_scan: None,
+                            grounded,
+                            owner_keys: &combat_keys,
+                        };
+                        let mut out = arbiter.step(&p_in);
+                        if !dir.allow_combat_aim {
+                            out.frame.mouse_dx = 0;
+                            out.frame.mouse_dy = 0;
+                        }
+                        if !out.atomic_release {
+                            if let Some((aim_point, fire_mode)) = shoot_spec {
+                                let fire_cone = if dist < 5.5 {
+                                    0.36
+                                } else if dist < 10.0 {
+                                    0.24
+                                } else if dist < 18.0 {
+                                    0.14
+                                } else {
+                                    0.085
+                                };
+                                if dir.allow_combat_fire && out.camera_err_rad <= fire_cone {
+                                    out.frame.lmb = match fire_mode {
+                                        FireMode::Auto => true,
+                                        FireMode::Semi | FireMode::Burst | FireMode::Charge => {
+                                            (now_ms % SEMI_FIRE_CYCLE_MS) < SEMI_FIRE_HOLD_MS
+                                        }
+                                    };
+                                    out.frame.telemetry.flick_state = FlickState::Firing {
+                                        target: aim_point,
+                                        matrix_seq,
+                                        fire_mode,
+                                    };
+                                } else {
+                                    out.frame.lmb = false;
+                                    out.frame.telemetry.flick_state = FlickState::AimingTarget {
+                                        target: aim_point,
+                                        sent_at_ms: now_ms,
+                                        matrix_seq,
+                                        fire_mode,
+                                        frames_waited: 0,
+                                    };
+                                }
+                            }
+                        }
+                        (out.frame, out.atomic_release)
+                    } else {
+                        let p_in = PredictiveArbiterInput {
+                            now_ms,
+                            matrix_seq,
+                            camera_matrix: matrix,
+                            focused: true,
+                            owner: FlatInputOwner::Locomotion,
+                            directive: dir.directive,
+                            combat_aim_dir: None,
+                            combat_fire: false,
+                            interact_scan: None,
+                            grounded,
+                            owner_keys: &[],
+                        };
+                        let mut out = arbiter.step(&p_in);
+                        if !out.atomic_release {
+                            if let Some(hold_sc) = dir.hold_ability_scan {
+                                if allow_operator || hold_sc != SCAN_5 {
+                                    out.frame.keys_down.push(hold_sc);
+                                }
+                            }
+                            if dir.combat.need_warframe_weapons
+                                && now_ms.saturating_sub(last_weapon_drop_ms) >= 500
+                            {
+                                if in_operator && allow_operator {
+                                    last_weapon_drop_ms = now_ms;
+                                    aux_tap = Some((SCAN_5, now_inst + Duration::from_millis(55)));
+                                } else if !snap.in_operator {
+                                    last_weapon_drop_ms = now_ms;
+                                    aux_tap = Some((SCAN_2, now_inst + Duration::from_millis(45)));
+                                }
+                            } else if dir.combat.request_weapon_swap
+                                && now_ms.saturating_sub(last_swap_ms) >= 500
+                            {
+                                last_swap_ms = now_ms;
+                                aux_tap = Some((SCAN_F, now_inst + Duration::from_millis(45)));
+                            } else if dir.combat.request_reload
+                                && !out.pre_align_waiting
+                                && !out.impulse_fired
+                                && now_ms.saturating_sub(last_reload_ms) >= 900
+                            {
+                                last_reload_ms = now_ms;
+                                aux_tap = Some((SCAN_R, now_inst + Duration::from_millis(45)));
+                            }
+                            if let Some((sc, _)) = aux_tap {
+                                if allow_operator || sc != SCAN_5 {
+                                    out.frame.keys_down.push(sc);
+                                }
+                            }
+                        }
+                        (out.frame, out.atomic_release)
+                    }
+                };
+
+            if !atomic_release && dir.cursor_mode == wf_proto::CursorMode::Relative3DCamera {
+                if let Some(scan) = current_tap_scan {
+                    if allow_operator || scan != SCAN_5 {
                         frame.keys_down.push(scan);
                     }
-                } else {
-                    active_tap = None;
                 }
             }
+            if !allow_operator {
+                frame.keys_down.retain(|&sc| sc != SCAN_5);
+            }
+            frame.keys_down.sort_unstable();
+            frame.keys_down.dedup();
+
             *ARBITER_TEL.write().unwrap() = frame.telemetry;
-            HOLDING_ASCEND.store(
-                frame.is_down(wf_autopilot::tas_arbiter::SCAN_SPACE),
-                Ordering::Relaxed,
-            );
+            HOLDING_ASCEND.store(frame.is_down(SCAN_SPACE), Ordering::Relaxed);
 
             let modal_timed_out = if lease_owner == InputLeaseOwner::UiModalOrConsole {
                 let started = *modal_lease_started.get_or_insert_with(Instant::now);
@@ -1231,7 +1642,7 @@ fn start_arbiter_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
                     }
                     if lease.acquire(lease_owner, Duration::from_millis(250)) {
                         last_lease_owner = lease_owner;
-                        if let Some([nx, ny]) = ui_step.ui_norm_pos {
+                        if let Some([nx, ny]) = ui_norm_pos {
                             let w = (snap.rect[2] - snap.rect[0]).max(1) as f32;
                             let h = (snap.rect[3] - snap.rect[1]).max(1) as f32;
                             let sx = snap.rect[0] + (nx.clamp(0.0, 1.0) * w).round() as i32;
@@ -1255,11 +1666,11 @@ fn start_arbiter_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
 
             // Update WASD+Shift indicator for GUI/state.
             let wasd_shift = [
-                frame.is_down(wf_autopilot::tas_arbiter::SCAN_W),
-                frame.is_down(wf_autopilot::tas_arbiter::SCAN_A),
-                frame.is_down(wf_autopilot::tas_arbiter::SCAN_S),
-                frame.is_down(wf_autopilot::tas_arbiter::SCAN_D),
-                frame.is_down(wf_autopilot::tas_arbiter::SCAN_SHIFT),
+                frame.is_down(SCAN_W),
+                frame.is_down(SCAN_A),
+                frame.is_down(SCAN_S),
+                frame.is_down(SCAN_D),
+                frame.is_down(SCAN_SHIFT),
             ];
             if let Ok(mut t) = TELEMETRY.write() {
                 t.keys_wasd_shift = wasd_shift;
@@ -1275,32 +1686,80 @@ fn start_arbiter_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
     .expect("spawn tas-arbiter")
 }
 
+fn resolve_nav_v2_worker_and_family(
+    active_barrier: Option<wf_spatial::telemetry::InteractiveBarrier>,
+    interact_gate: InteractGate,
+    effective_frame: wf_proto::FrameKind,
+    vehicle: wf_proto::VehicleKind,
+    state: SkillState,
+    in_operator: bool,
+    gauss_rush_active: bool,
+    buff_remaining_s: f32,
+) -> (WorkerId, &'static str) {
+    if interact_gate == InteractGate::ReviveDowned {
+        return (WorkerId::ModalRevive, "UniversalParkour");
+    }
+    if active_barrier.is_some() {
+        return (WorkerId::WorldBarrier, "UniversalParkour");
+    }
+    if in_operator {
+        return (WorkerId::Operator, "OperatorParkour");
+    }
+    match vehicle {
+        wf_proto::VehicleKind::Archwing => return (WorkerId::Archwing, "Archwing"),
+        wf_proto::VehicleKind::KDrive => return (WorkerId::KDrive, "KDrive"),
+        wf_proto::VehicleKind::Operator => return (WorkerId::Operator, "OperatorParkour"),
+        wf_proto::VehicleKind::None => {}
+    }
+    if state == SkillState::FlightFollow {
+        return match effective_frame {
+            wf_proto::FrameKind::Titania => (WorkerId::Titania, "TitaniaFlight"),
+            wf_proto::FrameKind::Wukong => (WorkerId::Wukong, "WukongCloud"),
+            _ => (WorkerId::Archwing, "Flight3D"),
+        };
+    }
+    match effective_frame {
+        wf_proto::FrameKind::Volt if buff_remaining_s > 0.0 => (WorkerId::Volt, "VoltSpeed"),
+        wf_proto::FrameKind::Gauss if gauss_rush_active => (WorkerId::Gauss, "GaussRush"),
+        wf_proto::FrameKind::Nova => (WorkerId::Nova, "NovaPortal"),
+        wf_proto::FrameKind::Zephyr => (WorkerId::Zephyr, "ZephyrTailwind"),
+        _ => (WorkerId::Parkour, "UniversalParkour"),
+    }
+}
+
 fn start_planner_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<()> {
     PLANNER_PANICKED.store(false, Ordering::Release);
     std::thread::Builder::new()
         .name("tas-planner".to_owned())
         .spawn(move || {
-        let mut planner = TasPlanner::new(MovementProfile::UniversalParkour, TasPhysics::default());
-        // Require 1.2 s (24 ticks @ 20 Hz) to accept a 180 deg HUD waypoint back-flip during live
-        // runs so Orokin two-door rooms never ping-pong the bot back and forth across the midline.
-        planner.hud_waypoint.cfg.back_flip_confirm_ticks = 24;
-        let mut portal_passthrough = wf_autopilot::PortalPassthrough::new();
+        let mut pipeline = NavV2Pipeline::new();
+        let mut calibrator = SpeedCalibrator::default();
+        let physics_model = TasPhysics::default().model;
         let mut director = MissionDirector::default();
         let mut hack_ctrl = ConsoleHackingWorker::new();
         let guards = GuardOrchestrator::with_default_guards();
-        let mut loco_coord = LocomotionCoordinator::new();
         let mut modal_worker = ModalVisionWorker::start_live(DEFAULT_POLL_HZ);
-        let mut navmesh_worker: Option<crate::runtime::NavMeshWorker<crate::runtime::IndoorNavMeshDriver>> = None;
+
+        // Always-on background `IndoorNavMesh` builder (Stage 1 <=40 m -> Stage 2 -> Stage 3 Pass-2 links).
+        let navmesh_tile_size_m = crate::runtime::IndoorNavMeshDriver::default().tile_size_m();
+        let navmesh_worker =
+            crate::runtime::NavMeshWorker::spawn(crate::runtime::IndoorNavMeshDriver::default());
         let mut last_navmesh_geom_ptr: usize = 0;
-        let mut last_close_combat_ms: Option<u64> = None;
-        let mut last_escape_ms: Option<u64> = None;
+
         let mut modal_incident_logged = false;
         let keybinds = std::fs::read_to_string("config/keybinds.toml")
             .map(|s| wf_proto::KeybindsConfig::parse_toml_subset(&s))
             .unwrap_or_default();
+        let interact_scan = wf_autopilot::minigames::scancode_for_key_name(&keybinds.interact_key);
+        let archwing_scan = wf_autopilot::minigames::scancode_for_key_name(&keybinds.archwing_launcher)
+            .unwrap_or(SCAN_ARCHWING_LAUNCHER);
+        let kdrive_scan = wf_autopilot::minigames::scancode_for_key_name(&keybinds.kdrive_launcher)
+            .unwrap_or(SCAN_KDRIVE_LAUNCHER);
 
-        let mut prev_escape_active = false;
-        let mut pending_transference = false;
+        let mut prev_recovery_active = false;
+        let mut prev_console_gate = false;
+        let mut prev_pressure_plate = false;
+        let mut was_active = false;
 
         // Dedicated non-blocking SPSC/MPSC `AsyncReplayWriter` (#60): 0 filesystem I/O in control loop!
         let async_replay = AsyncReplayWriter::new(replay::replays_root());
@@ -1311,7 +1770,7 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
         let mut active_run_id: Option<(String, String)> = None;
 
         // Background worker for `SceneDump` (`export_snap`): guarantees 0 mesh clones and 0 `std::fs`
-        // calls inside the 20 Hz planner loop!
+        // calls inside the 60 Hz planner loop!
         let (world_io_tx, world_io_rx) = std::sync::mpsc::sync_channel::<ExportWorldJob>(16);
         {
             let replay_tx_bg = replay_tx.clone();
@@ -1332,6 +1791,8 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
         }
 
         let mut prev_pos: Option<[f32; 3]> = None;
+        let mut last_vel: [f32; 3] = [0.0; 3];
+        let mut same_pos_s: f32 = 0.0;
         let mut prev_t = Instant::now();
         let mut prev_action_kind: Option<u8> = None;
         let mut last_cfg_profile = MovementProfile::UniversalParkour;
@@ -1343,45 +1804,45 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
         let mut last_world_coll_ptr: usize = 0;
         let mut modal_interact_until: Option<Instant> = None;
         let mut cached_topology = wf_proto::WorldTopology::Indoor;
-        let mut cached_topology_coll_ptr: usize = 0;
         let mut next_tap_id: u64 = 1;
-        let mut last_one_shot_key: Option<String> = None;
+        let mut last_one_shot_scan: Option<u16> = None;
         let mut one_shot_cd_s: f32 = 0.0;
         let mut desync_observer = DesyncObserver::default();
         let mut tracked_mode = MoveMode::ParkourGround;
         let mut buff_remaining_s = 0.0f32;
+        let mut gauss_rush_active = false;
         let mut persisted_agent = AgentState::default();
         let mut last_impulse_at = Instant::now();
         let mut last_bj_plan_at: Option<Instant> = None;
         let mut last_air_roll_cmd_at: Option<Instant> = None;
-        let mut last_void_sling_cmd_at: Option<Instant> = None;
         let mut air_roll_retried: bool = false;
         let mut prev_directive_kind: Option<u8> = None;
+        let mut prev_action_needs_impulse = false;
+        let mut prev_move_dir_3d: [f32; 3] = [0.0, 0.0, 1.0];
         let mut airborne_since_s: f32 = 0.0;
-        let mut last_upward_cmd_at = Instant::now();
-        let mut updraft_sustained_s = 0.0f32;
-        let mut updraft_blocks: Vec<(wf_spatial::physx::DynamicObstacle, Instant)> = Vec::new();
-        let mut still_ticks: u32 = 0;
+        let mut still_s: f32 = 0.0;
         let mut zero_speed_s: f32 = 0.0;
-        let mut smoothed_move_dir: Option<[f32; 3]> = None;
-        let mut prev_cam_fwd: Option<[f32; 3]> = None;
-        let mut prev_cam_vel: Option<f32> = None;
         let mut prev_cap_pos: Option<[f32; 3]> = None;
         let mut cap_vel_ema: [f32; 3] = [0.0; 3];
         let mut cap_interact_s: f32 = 0.0;
-        let mut op_dry_sling_s: f32 = 0.0;
-        let mut op_no_burst_s: f32 = 0.0;
+        let mut prev_in_operator: bool = false;
         let mut op_elapsed_s: f32 = 0.0;
         let mut op_in_burst: bool = false;
         let mut since_sling_s: f32 = 5.0;
-        let mut prev_urgent_exit_op: bool = false;
-        let mut prev_in_operator: bool = false;
-        let mut hud_missing_s: f32 = 0.0;
+
+        // Dedicated ~20 Hz (`>= 45 ms`) camera telemetry sanitizer so 60 Hz frame phase-beats never
+        // produce synthetic `cam_accel` spikes in `TRACE_SAMPLES` or `DecisionFrame`.
+        let mut trace_cam_sanitizer = TelemetrySanitizer::new();
+        let mut last_trace_cam_at: Option<Instant> = None;
+        let mut last_trace_cam_yp: Option<(f32, f32)> = None;
+        let mut trace_cam_kin: (f32, f32, f32, f32) = (0.0, 0.0, 0.0, 0.0);
+        let mut last_trace_emit_at: Option<Instant> = None;
+        let mut last_trace_action_kind: Option<u8> = None;
+
         let planner_t0 = Instant::now();
         let mut detached_since: Option<Instant> = None;
         let mut last_route_gen: u64 = u64::MAX;
         let mut last_route_phase: String = String::new();
-        let mut prev_eval_atom: Option<wf_proto::TaskAtomKind> = None;
         let mut seen_phases: Vec<String> = Vec::new();
         let mut cached_macro_route: Vec<[f32; 3]> = Vec::new();
         let mut cached_macro_jumps: Vec<bool> = Vec::new();
@@ -1415,38 +1876,27 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
                 let _ = async_replay.shutdown();
                 break;
             }
-            // True 20 Hz (50 ms) Movement Core planner cadence (ADR-0016); TasInputArbiter stays at 250 Hz.
+
+            let cfg = CONFIG.lock().unwrap().clone();
+            // Crisp 60 Hz (16 ms) Nav v2 planner cadence while active (< 0.2 ms compute/tick),
+            // relaxing to 25 Hz (40 ms) while stopped.
+            let tick_dur = Duration::from_millis(if cfg.on { 16 } else { 40 });
             let now_pace = Instant::now();
             if next_tick_at > now_pace {
                 std::thread::sleep(next_tick_at - now_pace);
-                next_tick_at += Duration::from_millis(50);
+                next_tick_at += tick_dur;
             } else {
-                next_tick_at = now_pace + Duration::from_millis(50);
+                next_tick_at = now_pace + tick_dur;
             }
-
-            let cfg = CONFIG.lock().unwrap().clone();
 
             if last_cfg_profile != cfg.profile {
                 last_cfg_profile = cfg.profile;
-                planner.profile = cfg.profile;
-                planner.invalidate_air_field();
                 desync_observer.reset();
                 tracked_mode = MoveMode::ParkourGround;
                 persisted_agent.mode = MoveMode::ParkourGround;
                 buff_remaining_s = 0.0;
-                smoothed_move_dir = None;
+                gauss_rush_active = false;
             }
-            planner.physics.abilities = cfg.abilities;
-            planner.capability_model.set_policy(cfg.locomotion);
-            // Sync live-tuned MPC hyperparameters while preserving per-tick dynamic gates.
-            let prev_interact_stop = planner.mpc_cfg.interact_stop;
-            let prev_combat_stop = planner.mpc_cfg.combat_stop;
-            let prev_suppress_impulse = planner.mpc_cfg.suppress_ballistic_impulse;
-            planner.mpc_cfg = cfg.mpc_cfg;
-            planner.mpc_cfg.interact_stop = prev_interact_stop;
-            planner.mpc_cfg.combat_stop = prev_combat_stop;
-            planner.mpc_cfg.suppress_ballistic_impulse = prev_suppress_impulse;
-            planner.mpc_cfg.allow_melee_slam = cfg.loadout.allow_melee || cfg.mpc_cfg.allow_melee_slam;
 
             let snap = shared.read().unwrap().snapshot.clone();
             let Some(mut snap) = snap else {
@@ -1477,18 +1927,27 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
                             }
                         }
                         if !cfg.on {
+                            pipeline.reset();
+                            trace_cam_sanitizer.reset();
+                            last_trace_cam_at = None;
+                            last_trace_cam_yp = None;
+                            trace_cam_kin = (0.0, 0.0, 0.0, 0.0);
+                            last_trace_emit_at = None;
+                            last_trace_action_kind = None;
                             seen_phases.clear();
                             last_route_gen = u64::MAX;
                             last_route_phase.clear();
                             cached_macro_route.clear();
+                            cached_macro_jumps.clear();
                             director.barriers_mut().clear_session_pits();
                             last_drop_pos = None;
-                            still_ticks = 0;
+                            still_s = 0.0;
                             zero_speed_s = 0.0;
                             run_started = None;
                             speed_sum = 0.0;
                             speed_cnt = 0;
                             max_speed = 0.0;
+                            was_active = false;
                         }
                         detached_since = None;
                     }
@@ -1497,9 +1956,7 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
                 continue;
             };
             detached_since = None;
-            // When Operator is disabled by Locomotion Policy, ignore heuristic `in_operator`
-            // flickers from `wf_mem` so the planner never enters `MoveMode::OperatorSling` or
-            // stalls in a blocked `TasAction::TransferenceToggle` loop.
+
             if !cfg.locomotion.allow_operator {
                 snap.in_operator = false;
             }
@@ -1512,16 +1969,38 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
             let player = LIVE_PLAYER.read().unwrap().unwrap_or(snap.player);
             let matrix = LIVE.read().unwrap().unwrap_or(snap.matrix);
             let prev_player_pos = prev_pos;
-            let vel = if snap.in_operator != prev_in_operator {
-                // Avatar swap (Warframe <-> Operator) shifts root height by ~1.5 m in 1 tick;
-                // zero derived velocity so it never triggers a fake `-30 m/s` LandingCancel.
+            let avatar_swapped = snap.in_operator != prev_in_operator;
+            let vel = if avatar_swapped {
+                // Avatar swap (Warframe <-> Operator) shifts root height by ~1.5 m in 1 tick.
+                same_pos_s = 0.0;
+                last_vel = [0.0; 3];
                 [0.0; 3]
             } else if let Some(pp) = prev_pos {
-                let raw = [(player[0] - pp[0]) / dt, (player[1] - pp[1]) / dt, (player[2] - pp[2]) / dt];
-                if raw[0].hypot(raw[2]) < 120.0 && raw[1].abs() < 120.0 {
-                    raw
+                if player == pp {
+                    // At 60 Hz planner cadence, Warframe at 60 FPS can occasionally present an
+                    // identical position on two adjacent reads; hold `last_vel` for < 45 ms so
+                    // we don't inject synthetic 1-tick `[0, 0, 0]` speed drops.
+                    same_pos_s = (same_pos_s + dt).min(1.0);
+                    if same_pos_s < 0.045 {
+                        last_vel
+                    } else {
+                        last_vel = [0.0; 3];
+                        [0.0; 3]
+                    }
                 } else {
-                    [0.0; 3]
+                    same_pos_s = 0.0;
+                    let raw = [
+                        (player[0] - pp[0]) / dt,
+                        (player[1] - pp[1]) / dt,
+                        (player[2] - pp[2]) / dt,
+                    ];
+                    let clamped = if raw[0].hypot(raw[2]) < 120.0 && raw[1].abs() < 120.0 {
+                        raw
+                    } else {
+                        [0.0; 3]
+                    };
+                    last_vel = clamped;
+                    clamped
                 }
             } else {
                 [0.0; 3]
@@ -1531,25 +2010,23 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
 
             let coll = router::COLLISION.read().unwrap().clone();
             let sight = router::GEOM.read().unwrap().clone();
-            let mut dynamics = router::DYNAMIC_OBSTACLES.read().unwrap().clone();
+            let dynamics = router::DYNAMIC_OBSTACLES.read().unwrap().clone();
 
+            // Time-based grounded confirmation (0.10 s stationary / 0.30 s flat vy) matching 60 Hz cleanly.
             if vel[1].abs() < 0.25 && tracked_mode != MoveMode::Flight3D {
-                still_ticks = still_ticks.saturating_add(1);
+                still_s = (still_s + dt).min(5.0);
             } else {
-                still_ticks = 0;
+                still_s = 0.0;
             }
-            // Sustained near-zero vertical velocity (`|vy| < 0.25 m/s` for >= 6 ticks / 300 ms,
-            // or stationary for >= 2 ticks) is physically impossible in free-fall under 19.6 m/s^2
-            // gravity — treat grates, railings, elevators, and wind-cushion vents as grounded so
-            // `BulletJump` / `air_jumps` unlock instead of trapping the agent in `airborne_no_bj`.
-            let grounded = if (still_ticks >= 2 && cur_speed < 0.35) || still_ticks >= 6 {
+            let grounded = if (still_s >= 0.10 && cur_speed < 0.35) || still_s >= 0.30 {
                 true
             } else {
                 coll.as_deref().map_or(vel[1].abs() < 0.8, |g| {
                     if vel[1].abs() >= 2.5 {
                         return false;
                     }
-                    const OFFSETS: [[f32; 2]; 5] = [[0.0, 0.0], [0.28, 0.0], [-0.28, 0.0], [0.0, 0.28], [0.0, -0.28]];
+                    const OFFSETS: [[f32; 2]; 5] =
+                        [[0.0, 0.0], [0.28, 0.0], [-0.28, 0.0], [0.0, 0.28], [0.0, -0.28]];
                     OFFSETS.iter().any(|&[ox, oz]| {
                         let a = [player[0] + ox, player[1] + 0.45, player[2] + oz];
                         let b = [player[0] + ox, player[1] - 0.55, player[2] + oz];
@@ -1561,7 +2038,6 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
             let tile_id = sector_id_for_pos(player);
             let vit = *LIVE_VITALS.read().unwrap();
             let frame_energy = vit.energy.unwrap_or(150.0);
-            // Read live `PowerSuit` & vehicle capabilities sensed by `wf_mem::reader` (#64)!
             let mut cap_snap = wf_mem::capability_reader::latest_capabilities();
             let obj_cap = wf_mem::capability_reader::sense_capabilities_from_snapshot(&snap, frame_energy);
             if cap_snap.frame == wf_proto::FrameKind::Generic && obj_cap.frame != wf_proto::FrameKind::Generic {
@@ -1582,17 +2058,32 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
             cap_snap.operator_energy = persisted_agent.sling_energy;
             cap_snap.speed_buff_remaining_s = buff_remaining_s;
 
+            // Detect new mission / world collision pointer change -> reset NavV2Pipeline & rebuild IndoorNavMesh.
             let coll_ptr = coll.as_ref().map_or(0, |a| Arc::as_ptr(a) as usize);
-            if coll_ptr != cached_topology_coll_ptr {
+            if coll_ptr != last_navmesh_geom_ptr {
+                last_navmesh_geom_ptr = coll_ptr;
+                pipeline.reset();
+                trace_cam_sanitizer.reset();
+                last_trace_cam_at = None;
+                last_trace_cam_yp = None;
+                trace_cam_kin = (0.0, 0.0, 0.0, 0.0);
+                director.barriers_mut().clear_session_pits();
+                calibrator = SpeedCalibrator::default();
+                last_drop_pos = None;
+                last_route_gen = u64::MAX;
+                last_route_phase.clear();
+                cached_macro_route.clear();
+                cached_macro_jumps.clear();
+                prev_recovery_active = false;
                 cached_topology = coll.as_deref().map_or(
                     wf_proto::WorldTopology::Indoor,
                     wf_spatial::landscape::detect_world_topology,
                 );
-                cached_topology_coll_ptr = coll_ptr;
-                updraft_blocks.clear();
-                director.barriers_mut().clear_session_pits();
-                last_drop_pos = None;
-                planner.invalidate_air_field();
+                if let Some(ref g_arc) = coll {
+                    if let Some((lo, _)) = wf_spatial::navmesh::level_bounds(g_arc) {
+                        navmesh_worker.set_world(Arc::clone(g_arc), lo, navmesh_tile_size_m);
+                    }
+                }
             }
             let topology = cached_topology;
             let ee_state = crate::runtime::eelog::latest_state();
@@ -1617,17 +2108,30 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
             let dir_cursor_mode = eval.cursor_mode;
             let ui_modal = eval.ui_modal;
             let dir_interact_stop = eval.interact_stop;
-            let dir_combat_stop = eval.combat_stop;
+            let interact_radius_m = eval.interact_radius_m.unwrap_or(2.2);
+
+            if coll_ptr != 0 {
+                // Keep IndoorNavMesh tiles pre-baking around the player & current objective even while idle.
+                navmesh_worker.set_focus(player, goal);
+            }
             if interact_gate != InteractGate::None {
                 modal_interact_until = Some(now + Duration::from_secs(6));
             }
             if eval.reset_local_stop_gates {
-                planner.reset_stuck_timer();
+                pipeline.clear_door_hazards();
             }
 
             if !cfg.on {
-                planner.reset_stuck_timer();
-                portal_passthrough.reset();
+                if was_active {
+                    pipeline.reset();
+                    trace_cam_sanitizer.reset();
+                    last_trace_cam_at = None;
+                    last_trace_cam_yp = None;
+                    trace_cam_kin = (0.0, 0.0, 0.0, 0.0);
+                    last_trace_emit_at = None;
+                    last_trace_action_kind = None;
+                    was_active = false;
+                }
                 hack_ctrl.reset();
                 modal_worker.set_modal(wf_proto::UiModalState::None, 0);
                 modal_interact_until = None;
@@ -1655,9 +2159,10 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
                 last_route_gen = u64::MAX;
                 last_route_phase.clear();
                 cached_macro_route.clear();
+                cached_macro_jumps.clear();
                 director.barriers_mut().clear_session_pits();
                 last_drop_pos = None;
-                still_ticks = 0;
+                still_s = 0.0;
                 zero_speed_s = 0.0;
                 run_started = None;
                 speed_sum = 0.0;
@@ -1665,17 +2170,16 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
                 max_speed = 0.0;
                 persisted_agent.sling_energy = 100.0;
                 persisted_agent.transference_cd_s = 0.0;
-                op_dry_sling_s = 0.0;
-                op_no_burst_s = 0.0;
+                tracked_mode = MoveMode::ParkourGround;
+                buff_remaining_s = 0.0;
+                gauss_rush_active = false;
+                prev_recovery_active = false;
+                prev_console_gate = false;
+                prev_pressure_plate = false;
+                prev_in_operator = false;
                 op_elapsed_s = 0.0;
                 op_in_burst = false;
                 since_sling_s = 5.0;
-                prev_urgent_exit_op = false;
-                prev_in_operator = false;
-                pending_transference = false;
-                hud_missing_s = 0.0;
-                updraft_sustained_s = 0.0;
-                updraft_blocks.clear();
                 directive_slot().store(PlannerDirective::default());
                 if let Ok(mut t) = TELEMETRY.write() {
                     t.cur_speed = cur_speed;
@@ -1700,14 +2204,19 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
                     t.guard_verdict = None;
                     t.transition_state = TransitionPhase::Idle;
                     t.hold_zone_exempt_stuck = eval_flags.hold_zone_exempt_stuck;
+                    t.backtracking = false;
+                    t.active_hazards.clear();
+                    t.skill_state.clear();
                 }
                 continue;
             }
+            was_active = true;
 
             // P0: Active 2D UI Modal (`EndlessVote` «Battle / Extract», `HubBountyBoard`, or `ConsoleHack` minigame).
-            // Driven by on-demand 60-120 Hz `ModalVisionWorker` (0% CPU when `UiModalState::None`).
             if ui_modal != wf_proto::UiModalState::None {
-                planner.reset_stuck_timer();
+                pipeline.reset_cam_telemetry();
+                trace_cam_sanitizer.reset();
+                last_trace_cam_yp = None;
                 let hwnd = unsafe { GetForegroundWindow() };
                 modal_worker.set_modal(ui_modal, hwnd);
                 let latest_vis = modal_worker.latest();
@@ -1788,20 +2297,17 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
                 };
                 directive_slot().store(PlannerDirective {
                     active: true,
-                    action: None,
-                    move_dir: [0.0; 3],
-                    next_impulse_in_ms: 1000.0,
+                    directive: None,
                     combat: CombatDirective::default(),
                     allow_combat_aim: false,
                     allow_combat_fire: false,
                     allow_operator: false,
                     interact_gate: InteractGate::None,
+                    interact_scan,
                     cursor_mode: modal_cursor,
                     one_shot_scan: modal_scan,
                     hold_ability_scan: None,
                     tap_id,
-                    local_clearance_m: None,
-                    close_wall_ahead: false,
                 });
                 if let Ok(mut t) = TELEMETRY.write() {
                     t.phase = phase.to_owned();
@@ -1824,8 +2330,6 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
             modal_incident_logged = false;
             hack_ctrl.reset();
 
-            // Start run metrics; only create WFS3 replay once an active mission goal exists
-            // (prevents empty 0-frame `tas_*` replays while toggled in the Orbiter).
             let Some(goal_pos) = goal else {
                 directive_slot().store(PlannerDirective::default());
                 if let Ok(mut t) = TELEMETRY.write() {
@@ -1856,9 +2360,30 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
             max_speed = max_speed.max(cur_speed);
             let avg_speed = (speed_sum / speed_cnt.max(1) as f64) as f32;
 
+            let effective_frame = cfg.locomotion.effective_frame(cap_snap.frame);
+            let live_profile = match effective_frame {
+                wf_proto::FrameKind::Titania if cfg.locomotion.frame_ability_enabled(wf_proto::FrameKind::Titania) => {
+                    MovementProfile::TitaniaFlight
+                }
+                wf_proto::FrameKind::Wukong if cfg.locomotion.frame_ability_enabled(wf_proto::FrameKind::Wukong) => {
+                    MovementProfile::WukongCloud
+                }
+                wf_proto::FrameKind::Volt if cfg.locomotion.frame_ability_enabled(wf_proto::FrameKind::Volt) => {
+                    MovementProfile::VoltSpeed
+                }
+                wf_proto::FrameKind::Gauss if cfg.locomotion.frame_ability_enabled(wf_proto::FrameKind::Gauss) => {
+                    MovementProfile::GaussRush
+                }
+                wf_proto::FrameKind::Nova if cfg.locomotion.frame_ability_enabled(wf_proto::FrameKind::Nova) => {
+                    MovementProfile::NovaPortal
+                }
+                _ if cap_snap.vehicle == wf_proto::VehicleKind::Archwing => MovementProfile::Flight3D,
+                _ => cfg.profile,
+            };
+
             if cfg.record_replay && active_run_id.is_none() {
                 let id = format!("tas_{}", replay::now_unix_ms());
-                let label = format!("TAS {:?}", planner.profile);
+                let label = format!("TAS NavV2 {live_profile:?}");
                 let path_str = replay::replays_root().join(&id).display().to_string();
                 if replay_tx.start_run(&id, &label, "tas") {
                     if coll_ptr != 0
@@ -1893,7 +2418,6 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
                 last_world_coll_ptr = coll_ptr;
             }
 
-            let live_profile = planner.profile;
             buff_remaining_s = (buff_remaining_s - dt).max(0.0);
             if buff_remaining_s <= 0.0
                 && matches!(
@@ -1906,7 +2430,9 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
 
             let mut current_mode = if snap.in_operator {
                 MoveMode::OperatorSling
-            } else if live_profile == MovementProfile::Flight3D {
+            } else if cap_snap.vehicle == wf_proto::VehicleKind::Archwing
+                || live_profile == MovementProfile::Flight3D
+            {
                 MoveMode::Flight3D
             } else if matches!(tracked_mode, MoveMode::Flight3D | MoveMode::SpeedSprint) {
                 tracked_mode
@@ -1928,21 +2454,12 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
                 interact_requested,
             );
             let mut effective_interact_gate = interact_gate;
-            if effective_interact_gate == InteractGate::CaptureTarget {
-                cap_interact_s += dt;
-                // If `[X]` hasn't initiated kneeling after 0.65 s and we're still > 0.85 m away,
-                // briefly step closer (350 ms every 1.00 s) so railings/distance never stall Capture.
-                if cap_interact_s > 0.65 && d3(player, goal_pos) > 0.85 && (cap_interact_s % 1.00) > 0.65 {
-                    effective_interact_gate = InteractGate::None;
-                }
-            } else {
-                cap_interact_s = 0.0;
-            }
             match desync {
                 DesyncCorrection::ResetToParkourAir => {
                     current_mode = MoveMode::ParkourAir;
                     tracked_mode = MoveMode::ParkourAir;
                     buff_remaining_s = 0.0;
+                    gauss_rush_active = false;
                 }
                 DesyncCorrection::ExitFlightForInteract => {
                     effective_interact_gate = InteractGate::ExitFlightForInteract;
@@ -1951,11 +2468,12 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
                 DesyncCorrection::None => {}
             }
 
-            // Persist internal AgentState across live ticks (energy, charges, cooldowns).
+            // Persist internal AgentState across live 60 Hz ticks (energy, charges, cooldowns).
             persisted_agent.pos = player;
             persisted_agent.vel = vel;
             persisted_agent.mode = current_mode;
             persisted_agent.grounded = grounded;
+            persisted_agent.in_water = false;
             if grounded {
                 persisted_agent.grounded_ticks = persisted_agent.grounded_ticks.saturating_add(1);
                 airborne_since_s = 0.0;
@@ -1980,572 +2498,87 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
                 && vel[1] > 2.0
                 && cur_speed < 25.0
             {
-                // An accepted Warframe AirRoll clamps upward vy <= 1.0 and boosts horizontal speed;
-                // if we are still climbing > 2 m/s at < 25 m/s 200 ms later, Warframe swallowed the
-                // Shift tap during BulletJump startup — grant 1 retry before touchdown.
                 persisted_agent.air_roll_ok = true;
                 air_roll_retried = true;
             }
             since_sling_s = (since_sling_s + dt).min(10.0);
-            // The instant Warframe confirms an avatar swap (Warframe <-> Operator), clear any
-            // latched `[5]` pulse and drop the retry timeout down to a 250 ms settle guard so we
-            // NEVER bounce back AND never stay trapped in slow Operator walk for 0.65 s after 1 sling.
-            if snap.in_operator != prev_in_operator {
-                pending_transference = false;
-                // Release action_lock immediately once Warframe confirms the avatar swap so
-                // Warframe can launch BulletJump on frame 1 out of Operator (no 250 ms slow walk).
+            if avatar_swapped {
                 persisted_agent.action_lock_s = 0.0;
-                // When exiting back to Warframe, hold a 0.75 s settle before allowing re-entry so
-                // a corner/wall exit with 50 leftover energy never bounces right back into [5] 150 ms later.
                 persisted_agent.transference_cd_s = if snap.in_operator { 0.18 } else { 0.75 };
                 prev_in_operator = snap.in_operator;
             }
             let holding_space = HOLDING_ASCEND.load(Ordering::Relaxed);
             if snap.in_operator {
                 op_elapsed_s += dt;
-                // Detect real live Void Sling bursts (`cur_speed >= 22 m/s`, ignoring the first 120 ms
-                // avatar-swap position spike): each real sling burns 25 Operator energy (4 slings = 100
-                // -> 75 -> 50 -> 25 -> 0.0, triggering immediate exit after Sling #4 with zero dry Sling #5).
                 if op_elapsed_s > 0.12 && cur_speed >= 22.0 {
                     if !op_in_burst {
                         op_in_burst = true;
-                        let burst_cost = 25.0;
-                        persisted_agent.sling_energy = (persisted_agent.sling_energy - burst_cost).max(0.0);
+                        persisted_agent.sling_energy = (persisted_agent.sling_energy - 25.0).max(0.0);
                     }
                     since_sling_s = 0.0;
-                    op_dry_sling_s = 0.0;
-                    op_no_burst_s = 0.0;
                 } else {
                     if cur_speed < 16.0 || (holding_space && cur_speed < 22.0) {
                         op_in_burst = false;
-                    }
-                    // Advance `op_no_burst_s` only when settled (`op_elapsed_s >= 0.22`), NOT
-                    // actively holding Space to charge the next orb, and not waiting on a DoorLeaf.
-                    let near_door_leaf = dynamics.iter().any(|d| {
-                        d.has_valid_bounds()
-                            && d.kind == wf_spatial::physx::DynamicObstacleKind::DoorLeaf
-                            && (d.hi[1] - d.lo[1]) >= 1.2
-                            && {
-                                let cx = player[0].clamp(d.lo[0], d.hi[0]);
-                                let cy = (player[1] + 0.9).clamp(d.lo[1], d.hi[1]);
-                                let cz = player[2].clamp(d.lo[2], d.hi[2]);
-                                d3([player[0], player[1] + 0.9, player[2]], [cx, cy, cz]) <= 3.8
-                            }
-                    });
-                    if op_elapsed_s >= 0.22 && !near_door_leaf && !holding_space {
-                        op_no_burst_s += dt;
                     }
                     if since_sling_s >= 1.1 && !holding_space {
                         persisted_agent.sling_energy = (persisted_agent.sling_energy + 25.0 * dt).min(100.0);
                     }
                 }
-                if (!holding_space && (op_no_burst_s >= 0.36 || op_dry_sling_s >= 0.34))
-                    || op_no_burst_s >= 0.55
-                {
-                    persisted_agent.sling_energy = 0.0;
-                }
             } else {
-                op_dry_sling_s = 0.0;
-                op_no_burst_s = 0.0;
                 op_elapsed_s = 0.0;
                 op_in_burst = false;
-                // EE.log-calibrated live Operator energy regeneration (~26.0/s while in Warframe:
-                // 3.0 s -> 3 slings = 78 energy, 3.8 s -> 4 slings = 100 energy, zero dry-sling stalls).
                 persisted_agent.sling_energy = (persisted_agent.sling_energy + 26.0 * dt).min(100.0);
             }
 
-            let is_capture_interact_phase =
-                interact_gate == InteractGate::CaptureTarget || dir_interact_stop.is_some();
-            planner.mpc_cfg.interact_stop = dir_interact_stop
-                .or_else(|| interact_requested.then_some(goal_pos));
-            let combat_stop = dir_combat_stop;
-            planner.mpc_cfg.combat_stop = combat_stop;
-            let close_capture_combat = combat_stop.is_some_and(|c| d3(player, c) <= 12.0);
-            let now_ms = planner_t0.elapsed().as_millis() as u64;
-            if close_capture_combat {
-                last_close_combat_ms = Some(now_ms);
-            }
-            planner.mpc_cfg.suppress_ballistic_impulse =
-                MovementCore::should_suppress_ballistic_impulse(
-                    close_capture_combat,
-                    last_close_combat_ms,
-                    last_escape_ms,
-                    now_ms,
-                );
-            let same_floor_goal = (goal_pos[1] - player[1]).abs() <= 3.5;
-            let near_combat_live = wf_autopilot::mpc::is_near_combat(player, combat_stop, coll.as_deref());
-            // Warframe drops `[5]` Transference exit when pressed mid-VoidSling Ctrl-lead/charge/dash;
-            // guard the pre-launch Ctrl+Space lead (`< 240 ms` before burst fires) and active burst,
-            // then release `[5]` within 50 ms once the final sling finishes (saves ~250-350 ms/exit).
-            let sling_ctrl_lead = since_sling_s > 0.25
-                && last_void_sling_cmd_at
-                    .is_some_and(|t| t.elapsed() < Duration::from_millis(240));
-            let mid_sling_flight = snap.in_operator
-                && (op_in_burst || holding_space || sling_ctrl_lead || since_sling_s < 0.05);
-            let combat_or_interact_exit = interact_requested
-                || (is_capture_interact_phase && same_floor_goal && d3(player, goal_pos) <= 12.5)
-                || near_combat_live;
-            if mid_sling_flight && !combat_or_interact_exit {
-                persisted_agent.transference_cd_s = persisted_agent.transference_cd_s.max(0.06);
-            }
-            let urgent_exit_op = snap.in_operator
-                && op_elapsed_s >= 0.18
-                && (combat_or_interact_exit
-                    || (!mid_sling_flight && persisted_agent.sling_energy < 25.0));
-            if urgent_exit_op && !prev_urgent_exit_op {
-                persisted_agent.transference_cd_s = 0.0;
-            }
-            prev_urgent_exit_op = urgent_exit_op;
-
-            // Detect genuine invisible Void wind-tunnel updrafts (e.g. `bdead49a` central shaft):
-            // ONLY trigger when `vy > 9.0 m/s` is SUSTAINED continuously for >= 0.55 s while
-            // airborne in Warframe (physically impossible from BulletJump/WallHop/ramps under
-            // gravity, which decay below 9 m/s in < 0.25 s!), and inject a tight 1.8 m exclusion
-            // core (never 6.4 m wide, which would seal normal 4 m doorways!).
-            updraft_blocks.retain(|(_, exp)| now < *exp);
-            if !grounded && vel[1] > 9.0 && !snap.in_operator && last_upward_cmd_at.elapsed().as_secs_f32() > 0.45 {
-                updraft_sustained_s += dt;
-            } else {
-                updraft_sustained_s = 0.0;
-            }
-            if updraft_sustained_s >= 0.55 && goal_pos[1] < player[1] - 2.0 {
-                let already = updraft_blocks.iter().any(|(obs, _)| {
-                    let cx = 0.5 * (obs.lo[0] + obs.hi[0]);
-                    let cz = 0.5 * (obs.lo[2] + obs.hi[2]);
-                    (player[0] - cx).hypot(player[2] - cz) < 3.5
-                });
-                if !already {
-                    if updraft_blocks.len() >= 2 {
-                        updraft_blocks.remove(0);
-                    }
-                    updraft_blocks.push((
-                        wf_spatial::physx::DynamicObstacle {
-                            lo: [player[0] - 1.8, player[1] - 10.0, player[2] - 1.8],
-                            hi: [player[0] + 1.8, player[1] + 14.0, player[2] + 1.8],
-                            kind: wf_spatial::physx::DynamicObstacleKind::TallPillar,
-                            pose: None,
-                            shape: None,
-                        },
-                        now + Duration::from_secs(10),
-                    ));
-                }
-            }
-            if !updraft_blocks.is_empty() && goal_pos[1] < player[1] - 1.5 {
-                for (obs, _) in &updraft_blocks {
-                    dynamics.push(obs.clone());
-                }
-            }
-
-            let is_downed = vit.dead == Some(true) || vit.hp.is_some_and(|h| h <= 0);
-            let atom_changed = prev_eval_atom.is_some_and(|prev| prev != eval_atom);
-            prev_eval_atom = Some(eval_atom);
-            if effective_interact_gate != InteractGate::None || is_downed || atom_changed {
-                planner.reset_stuck_timer();
-            }
-
-            // Detect Warframe fade-to-black Respawn Pit teleports (RAM-only for current run).
-            // Only track `last_drop_pos` while genuinely falling (`vy < -4.0 m/s`), never while
-            // riding upward wind-tunnels or normal BulletJumps, and clear once back on solid ground.
+            // Track Respawn Pit teleports in `MissionDirector`'s barrier state as well (feeds `pits`).
             if !grounded && vel[1] < -4.0 {
                 last_drop_pos = Some(player);
             } else if grounded {
                 last_drop_pos = None;
             }
-            if director.barriers_mut().track_respawn_pit(
+            let _ = director.barriers_mut().track_respawn_pit(
                 prev_player_pos,
                 player,
                 goal_pos,
                 last_drop_pos,
                 snap.in_operator,
-                prev_in_operator,
-            ) {
-                planner.invalidate_air_field();
+                avatar_swapped ^ snap.in_operator,
+            );
+
+            // Clear temporary locked-door hazards once a console `[X]` activates or pressure plate finishes.
+            let is_pressure_plate_now = eval_flags
+                .active_barrier
+                .is_some_and(|b| matches!(b.kind, wf_spatial::telemetry::InteractiveBarrierKind::PressurePlate));
+            let console_gate_now =
+                effective_interact_gate == InteractGate::ConsoleOrElevator && grounded;
+            if (console_gate_now && !prev_console_gate)
+                || (prev_pressure_plate && !is_pressure_plate_now)
+            {
+                pipeline.clear_door_hazards();
             }
+            prev_console_gate = console_gate_now;
+            prev_pressure_plate = is_pressure_plate_now;
 
             let world_ref = TasWorldRef {
                 geom: coll.as_deref(),
                 dynamics: &dynamics,
                 pits: director.barriers().session_pits(),
             };
-            planner.use_indoor_navmesh = cfg.use_indoor_navmesh;
-            if cfg.use_indoor_navmesh {
-                let tile_size_m = crate::runtime::IndoorNavMeshDriver::default().tile_size_m();
-                let worker = navmesh_worker.get_or_insert_with(|| {
-                    crate::runtime::NavMeshWorker::spawn(crate::runtime::IndoorNavMeshDriver::default())
-                });
-                if let Some(ref g_arc) = coll {
-                    let g_ptr = Arc::as_ptr(g_arc) as usize;
-                    if g_ptr != last_navmesh_geom_ptr {
-                        last_navmesh_geom_ptr = g_ptr;
-                        if let Some((lo, _)) = wf_spatial::navmesh::level_bounds(g_arc) {
-                            worker.set_world(Arc::clone(g_arc), lo, tile_size_m);
-                        }
-                    }
-                }
-                worker.set_focus(player, Some(goal_pos));
-                planner.set_indoor_navmesh(worker.snapshot());
-            } else if navmesh_worker.is_some() {
-                navmesh_worker = None;
-                planner.set_indoor_navmesh(None);
-            }
-
-            // Update bounded EMA speed calibrator only during steady-state collision-free locomotion
-            // (never during transient ballistic `ParkourAir` arcs where drag varies speed 8..24 m/s).
             let local_clr = TasPhysics::sample_clearance(player, &world_ref);
             let since_impulse_ms = last_impulse_at.elapsed().as_millis().min(u32::MAX as u128) as u32;
-            let wall_contact = local_clr < 0.55;
             if matches!(current_mode, MoveMode::ParkourGround | MoveMode::SpeedSprint | MoveMode::Flight3D) {
                 let expected_speed = match current_mode {
-                    MoveMode::ParkourGround => planner.physics.model.sprint_speed,
-                    MoveMode::SpeedSprint => planner.physics.model.sprint_speed * cfg.abilities.speed_multiplier.clamp(1.0, 2.5),
-                    _ => planner.profile.air_speed_m_s(),
+                    MoveMode::ParkourGround => physics_model.sprint_speed,
+                    MoveMode::SpeedSprint => {
+                        physics_model.sprint_speed * cfg.abilities.speed_multiplier.clamp(1.0, 2.5)
+                    }
+                    _ => live_profile.air_speed_m_s(),
                 };
-                planner.calibrator.update(cur_speed, expected_speed, local_clr, since_impulse_ms, wall_contact);
+                calibrator.update(cur_speed, expected_speed, local_clr, since_impulse_ms, local_clr < 0.55);
             }
-
-            // Auto-adapt locomotion profile, abilities, and Open-World vehicles via `CapabilityModel` (#65, #92).
-            if !cfg.locomotion.allow_operator {
-                pending_transference = false;
-            }
-            let mut vehicle_scan_tap: Option<u16> = None;
-            let mut non_blocking_buff_cast = false;
-            let effective_frame = cfg.locomotion.effective_frame(cap_snap.frame);
-            let mut active_family_name = "UniversalParkour".to_owned();
-            let approaching_cave_or_interact = planner.mpc_cfg.interact_stop.is_some()
-                || matches!(
-                    planner.cave_detector.current_zone(),
-                    wf_spatial::landscape::LandscapeZone::CaveEntrance { .. }
-                        | wf_spatial::landscape::LandscapeZone::SubterraneanIndoor
-                );
-            let ceiling_clr = coll
-                .as_deref()
-                .and_then(|g| {
-                    g.raycast(
-                        [player[0], player[1] + 1.0, player[2]],
-                        [player[0] + 0.02, player[1] + 16.0, player[2]],
-                    )
-                    .map(|t| t * 15.0 + 1.0)
-                })
-                .unwrap_or(20.0);
-            let straight_m = coll
-                .as_deref()
-                .and_then(|g| {
-                    let to_g = planner
-                        .air_field()
-                        .map(|af| {
-                            let d = af.descent_dir_los(player, Some(g));
-                            [d[0], d[2]]
-                        })
-                        .filter(|d| d[0].hypot(d[1]) > 1e-3)
-                        .unwrap_or([goal_pos[0] - player[0], goal_pos[2] - player[2]]);
-                    let l = to_g[0].hypot(to_g[1]).max(1e-3);
-                    g.raycast(
-                        [player[0], player[1] + 1.1, player[2]],
-                        [
-                            player[0] + (to_g[0] / l) * 60.0,
-                            player[1] + 1.1,
-                            player[2] + (to_g[1] / l) * 60.0,
-                        ],
-                    )
-                    .map(|t| t * 60.0)
-                })
-                .unwrap_or(60.0);
-            if cfg.auto_capabilities {
-                planner.capability_model.set_policy(cfg.locomotion);
-                planner.capability_model.params = cfg.abilities;
-                planner.capability_model.configure_mpc(&cap_snap, &mut planner.mpc_cfg);
-                let cap_plan = planner.capability_model.select(
-                    cap_snap,
-                    topology,
-                    d3(player, goal_pos),
-                    straight_m,
-                    ceiling_clr,
-                    approaching_cave_or_interact,
-                    &keybinds,
-                );
-                active_family_name = format!("{:?}", cap_plan.family);
-                let base_profile = if effective_frame != wf_proto::FrameKind::Generic
-                    || cap_snap.vehicle != wf_proto::VehicleKind::None
-                    || topology == wf_proto::WorldTopology::Landscape
-                    || cfg.locomotion.frame_source != wf_proto::FrameSourceMode::Auto
-                {
-                    cap_plan.profile
-                } else {
-                    cfg.profile
-                };
-                // Keep `OperatorParkour` active whenever `allow_operator` is enabled and no higher
-                // frame-specific flight/speed profile is active (e.g. when Saryn is low on Warframe
-                // energy or when a 1-ray `straight_m < 5 m` check in `CapabilityModel` falls back
-                // to `UniversalParkour` — 3D MPC `planners/operator.rs` owns Operator entry/exit).
-                planner.profile = if base_profile == wf_autopilot::MovementProfile::UniversalParkour
-                    && cfg.locomotion.allow_operator
-                    && cap_snap.operator_available
-                    && !cap_snap.carrying_item
-                    && topology != wf_proto::WorldTopology::Landscape
-                {
-                    wf_autopilot::MovementProfile::OperatorParkour
-                } else {
-                    base_profile
-                };
-                if cap_plan.action == TasAction::TransferenceToggle {
-                    // Only force-exit Operator via CapabilityModel when Operator is allowed and
-                    // carrying an item or approaching an interact/cave; when `allow_operator == false`,
-                    // never queue `[5]` (a false `in_operator` heuristic tick would ENTER Operator).
-                    let force_exit_op = MovementCore::allow_transference_toggle(
-                        cfg.locomotion.allow_operator,
-                        snap.in_operator,
-                        true,
-                    ) && (cap_snap.carrying_item || approaching_cave_or_interact);
-                    if force_exit_op && persisted_agent.transference_cd_s <= 0.0 {
-                        pending_transference = true;
-                        persisted_agent.transference_cd_s = 0.62;
-                        persisted_agent.action_lock_s = 0.25;
-                    }
-                } else if let Some(ref hk) = cap_plan.hotkey {
-                    let block_frame_buff =
-                        cap_plan.non_blocking_cast && (snap.in_operator || pending_transference);
-                    if cfg.on
-                        && !block_frame_buff
-                        && (one_shot_cd_s <= 0.0 || last_one_shot_key.as_deref() != Some(hk.as_str()))
-                    {
-                        vehicle_scan_tap = wf_autopilot::minigames::scancode_for_key_name(hk);
-                        last_one_shot_key = Some(hk.clone());
-                        one_shot_cd_s = 0.85;
-                        if cap_plan.non_blocking_cast && cap_plan.ability_cast == Some(2) {
-                            buff_remaining_s = if effective_frame == wf_proto::FrameKind::Saryn {
-                                5.2
-                            } else {
-                                cfg.abilities.speed_duration_s
-                            };
-                            persisted_agent.buff_remaining_s = buff_remaining_s;
-                            non_blocking_buff_cast = true;
-                        }
-                    }
-                }
-            }
-
-            planner.nav_mode = wf_autopilot::NavigationMode::HudWaypointLocal3D;
-            let use_hud_local_3d = topology != wf_proto::WorldTopology::Landscape;
-            // Defer AirRoll for the first ~180 ms after a BulletJump takeoff so Warframe finishes
-            // the Ctrl+Space startup spin and stacks full ~36 m/s AirRoll momentum instead of
-            // swallowing the Shift tap and burning `air_roll_ok` early.
-            let mut plan_agent = persisted_agent;
-            let defer_post_bj_roll = !grounded
-                && airborne_since_s < 0.18
-                && last_bj_plan_at.is_some_and(|t| t.elapsed() < Duration::from_millis(500));
-            if defer_post_bj_roll {
-                plan_agent.air_roll_ok = false;
-            }
-            let plan = if use_hud_local_3d {
-                // Inside the final room (`<= 14 m` to objective/extraction pad) or kneeling `[X]`,
-                // steer directly to the exact entity `goal_pos`; across rooms, follow Warframe's
-                // live `+0x6A8` HUD doorway waypoint matching the active mission phase, projecting
-                // intermediate doorway portals cleanly past the threshold so we never orbit a door.
-                let is_extraction_phase = eval_atom == wf_proto::TaskAtomKind::Extract;
-                let is_exterminate_phase = eval_flags.objective_exterminate;
-                let close_interact_goal = is_capture_interact_phase
-                    && d3(player, goal_pos) <= 18.0
-                    && (goal_pos[1] - player[1]).abs() <= 4.0;
-                let close_direct_dist = if is_exterminate_phase { 22.0 } else { 14.0 };
-                let raw_hud = if dir_interact_stop.is_some()
-                    || close_interact_goal
-                    || d3(player, goal_pos) <= close_direct_dist
-                {
-                    hud_missing_s = 0.0;
-                    portal_passthrough.reset();
-                    Some(goal_pos)
-                } else if let Some(w) = wf_mem::latest_hud_waypoint().filter(|w| {
-                    if is_extraction_phase {
-                        w.kind == wf_proto::HudWaypointKind::Extraction
-                    } else {
-                        w.kind != wf_proto::HudWaypointKind::Extraction
-                    }
-                }) {
-                    hud_missing_s = 0.0;
-                    Some(portal_passthrough.project(player, w.pos, goal_pos, dt, coll.as_deref()))
-                } else {
-                    hud_missing_s = (hud_missing_s + dt).min(10.0);
-                    let cur_opt = planner.hud_waypoint.current();
-                    // Hold inertia ONLY across brief (< 0.45 s) dropouts of an intermediate
-                    // doorway waypoint; once already on `goal_pos`, arrived at the held doorway,
-                    // or missing for >= 0.45 s (e.g. inside the final Extraction hall where +0x6A8
-                    // clears), steer continuously to `goal_pos` instead of cycling 2.5 s Hold stops.
-                    let already_fallback = cur_opt.is_none_or(|c| d3(c, goal_pos) <= 2.5 || d3(player, c) <= 4.0);
-                    if already_fallback || hud_missing_s >= 0.45 {
-                        portal_passthrough.reset();
-                        Some(goal_pos)
-                    } else {
-                        None
-                    }
-                };
-                planner.plan_step_hud_dt(&plan_agent, raw_hud, dt, &world_ref)
-            } else {
-                portal_passthrough.reset();
-                planner.plan_step_dt(&plan_agent, goal_pos, dt, &world_ref)
-            };
-
-            // Update persistent charges/cooldowns from committed action (air charges applied
-            // after GuardOrchestrator so guarded downgrades never burn AirRoll/DoubleJump).
-            if plan.action.needs_camera_impulse() {
-                last_impulse_at = Instant::now();
-            }
-            match plan.action {
-                TasAction::BulletJump { .. } => {
-                    last_upward_cmd_at = Instant::now();
-                    last_bj_plan_at = Some(Instant::now());
-                    persisted_agent.transference_cd_s = persisted_agent.transference_cd_s.max(0.14);
-                }
-                TasAction::DoubleJump { .. } | TasAction::BrakeDoubleJump => {
-                    last_upward_cmd_at = Instant::now();
-                }
-                TasAction::AirRoll { .. } | TasAction::GlideRoll { .. } => {
-                    // EE.log verified: Warframe DoDodgeRoll sets PM_DODGE=true for ~0.88 s, blocking [5].
-                    persisted_agent.transference_cd_s = persisted_agent.transference_cd_s.max(0.88);
-                }
-                TasAction::GroundRoll { .. } => {
-                    persisted_agent.transference_cd_s = persisted_agent.transference_cd_s.max(0.88);
-                }
-                TasAction::WallHop { .. } => {
-                    last_upward_cmd_at = Instant::now();
-                    persisted_agent.air_jumps = 1;
-                    persisted_agent.air_roll_ok = true;
-                    persisted_agent.wall_hop_cd_s = 0.25;
-                }
-                TasAction::VoidSling { .. } => {
-                    last_upward_cmd_at = Instant::now();
-                    last_void_sling_cmd_at = Some(Instant::now());
-                    // Only count dry-sling time once Operator has finished spawn + Ctrl lead
-                    // (`op_elapsed_s >= 0.34`), is aligned (`prev_cam_vel <= 4.5 rad/s`), and is
-                    // NOT actively holding Space to charge — otherwise Sling #1 gets aborted early.
-                    if snap.in_operator
-                        && op_elapsed_s >= 0.34
-                        && cur_speed < 22.0
-                        && !holding_space
-                        && prev_cam_vel.unwrap_or(0.0) <= 4.5
-                    {
-                        op_dry_sling_s += dt;
-                    }
-                }
-                TasAction::FlightThrust3D { .. } => {
-                    last_upward_cmd_at = Instant::now();
-                }
-                TasAction::TransferenceToggle => {
-                    if MovementCore::allow_transference_toggle(
-                        cfg.locomotion.allow_operator,
-                        snap.in_operator,
-                        false,
-                    ) {
-                        // EE.log verified: Operator->Warframe swap + AvatarTracker confirmation takes
-                        // ~500-700 ms; use 0.85 s retry guard so a slow exit NEVER double-toggles [5]
-                        // back into Operator (swap confirmation immediately unlocks Warframe at L2253).
-                        persisted_agent.transference_cd_s = if snap.in_operator { 0.85 } else { 0.90 };
-                        persisted_agent.action_lock_s = 0.20;
-                    }
-                }
-                _ => {}
-            }
-
-            // Track modeled speed-frame toggle/duration ability state across live ticks.
-            if let TasAction::AbilityCast(slot) = plan.action {
-                match (planner.profile, slot) {
-                    (MovementProfile::TitaniaFlight, 4) => {
-                        tracked_mode = if current_mode == MoveMode::Flight3D {
-                            MoveMode::ParkourAir
-                        } else {
-                            MoveMode::Flight3D
-                        };
-                    }
-                    (MovementProfile::WukongCloud, 2) => {
-                        tracked_mode = MoveMode::Flight3D;
-                        buff_remaining_s = cfg.abilities.cloud_duration_s;
-                    }
-                    (MovementProfile::VoltSpeed, 2) => {
-                        tracked_mode = MoveMode::SpeedSprint;
-                        buff_remaining_s = cfg.abilities.speed_duration_s;
-                    }
-                    (MovementProfile::GaussRush, 1) => {
-                        tracked_mode = MoveMode::SpeedSprint;
-                        buff_remaining_s = 1.5;
-                    }
-                    _ => {}
-                }
-            }
-
-            // Measure live camera angular velocity (rad/s) and acceleration (rad/s²) for trace telemetry.
-            // Reset finite-diff state during `[X]` interact animations (e.g. Capture kneeling) or
-            // Transference swaps so Warframe's scripted camera snap isn't attributed to Camera Arbiter.
-            let suppress_cam_kin = effective_interact_gate != InteractGate::None
-                || persisted_agent.transference_cd_s > 0.18;
-            let (cam_vel_now, cam_accel_now, cam_vel_yaw_now, cam_vel_pitch_now) =
-                sample_camera_kinematics(
-                    &mut prev_cam_fwd,
-                    &mut prev_cam_vel,
-                    wf_autopilot::tas_arbiter::camera_basis_from_matrix(&matrix),
-                    dt,
-                    suppress_cam_kin,
-                );
-
-            // Corridor-stable forward camera look direction:
-            // Derive from AirField gradient + local_goal instead of transient 1-tick trajectory bounces,
-            // and freeze camera look during close wall-contact sidesteps (WASD already strafes/backpedals
-            // in camera coordinates without spinning the camera 180° backwards!).
-            // While flying mid-air (`!grounded && cur_speed > 8 m/s`), pre-aim down the 13.5 m LOS
-            // corridor ahead so touchdown lands already inside BulletJump's PreAlignGate cone (0 ms wait).
-            let corridor_dir = if let Some(af) = planner.air_field() {
-                let d0 = if !grounded && cur_speed > 8.0 {
-                    af.descent_dir_los_range(player, coll.as_deref(), 13.5)
-                } else {
-                    af.descent_dir_los(player, coll.as_deref())
-                };
-                let lg = af.local_goal();
-                let to_lg = [lg[0] - player[0], lg[1] - player[1], lg[2] - player[2]];
-                let lgn = (to_lg[0] * to_lg[0] + to_lg[1] * to_lg[1] + to_lg[2] * to_lg[2]).sqrt();
-                if lgn > 2.0 {
-                    let ul = [to_lg[0] / lgn, to_lg[1] / lgn, to_lg[2] / lgn];
-                    // If local_goal is broadly forward of descent_dir, blend gently to smooth 1.5 m grid steps.
-                    if d0[0] * ul[0] + d0[2] * ul[2] > 0.25 {
-                        [d0[0] * 0.7 + ul[0] * 0.3, d0[1] * 0.7 + ul[1] * 0.3, d0[2] * 0.7 + ul[2] * 0.3]
-                    } else {
-                        d0
-                    }
-                } else {
-                    d0
-                }
-            } else {
-                [goal_pos[0] - player[0], goal_pos[1] - player[1], goal_pos[2] - player[2]]
-            };
-            let hold_cam_on_sidestep = plan.min_clearance < 0.25 && cur_speed < 3.0 && smoothed_move_dir.is_some();
-            let raw_norm = (corridor_dir[0] * corridor_dir[0]
-                + corridor_dir[1] * corridor_dir[1]
-                + corridor_dir[2] * corridor_dir[2])
-            .sqrt();
-            let move_dir = if hold_cam_on_sidestep {
-                smoothed_move_dir.unwrap()
-            } else if raw_norm > 1e-3 {
-                let unit = [corridor_dir[0] / raw_norm, corridor_dir[1] / raw_norm, corridor_dir[2] / raw_norm];
-                let sm = match smoothed_move_dir {
-                    Some(prev) => {
-                        let a = if !grounded && cur_speed > 8.0 { 0.52f32 } else { 0.35f32 };
-                        let blend = [
-                            prev[0] * (1.0 - a) + unit[0] * a,
-                            prev[1] * (1.0 - a) + unit[1] * a,
-                            prev[2] * (1.0 - a) + unit[2] * a,
-                        ];
-                        let bn = (blend[0] * blend[0] + blend[1] * blend[1] + blend[2] * blend[2]).sqrt();
-                        if bn > 1e-3 { [blend[0] / bn, blend[1] / bn, blend[2] / bn] } else { unit }
-                    }
-                    None => unit,
-                };
-                smoothed_move_dir = Some(sm);
-                sm
-            } else {
-                smoothed_move_dir.unwrap_or(corridor_dir)
-            };
 
             // Track EMA velocity of the live CaptureTarget for projectile lead.
-            if eval_atom == wf_proto::TaskAtomKind::ChaseKill
-                && !eval_flags.objective_exterminate
-            {
+            if eval_atom == wf_proto::TaskAtomKind::ChaseKill && !eval_flags.objective_exterminate {
                 if let Some(prev_cp) = prev_cap_pos {
                     let rv = [
                         (goal_pos[0] - prev_cp[0]) / dt,
@@ -2566,10 +2599,9 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
                 cap_vel_ema = [0.0; 3];
             }
 
-            // Mid-flight integrated combat evaluation (using CURRENT mode, never horizon-end mode).
-            // `suppress_side_combat` suppresses trash mobs inside `collect_combat_candidates` while
-            // keeping primary objective targets (`CaptureTarget`) and `DestructibleGrate` active!
-            let in_wukong_cloud = planner.profile == MovementProfile::WukongCloud
+            // Evaluate `TasCombat` BEFORE `NavV2Pipeline::tick` so live `combat_target` and
+            // `combat_owns_camera` drive `PrecisionArrival`'s smooth `5..=8 m` Capture standoff.
+            let in_wukong_cloud = live_profile == MovementProfile::WukongCloud
                 && tracked_mode == MoveMode::Flight3D
                 && buff_remaining_s > 0.0;
             let weapon_state = map_weapon_state(*LIVE_WEAPON.read().unwrap());
@@ -2585,14 +2617,14 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
                 let mut evaluated = combat_eval.evaluate(&CombatEvalInput {
                     player_pos: player,
                     player_vel: vel,
-                    move_dir,
+                    move_dir: prev_move_dir_3d,
                     mode: current_mode,
                     in_wukong_cloud,
                     sight_geom: sight.as_deref(),
                     coll_geom: coll.as_deref(),
                     weapon: weapon_state,
                     candidates: &candidates,
-                    allow_idle_reload: !plan.action.needs_camera_impulse(),
+                    allow_idle_reload: !prev_action_needs_impulse,
                 });
                 if !cfg.autofire && matches!(evaluated.action, CombatAction::Melee { .. }) {
                     evaluated.action = CombatAction::None;
@@ -2606,50 +2638,203 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
                     tracked_mode = MoveMode::ParkourAir;
                     buff_remaining_s = 0.0;
                 } else if !snap.in_operator {
-                    // Never emit spurious [2] cancel taps on non-Wukong frames.
                     combat_dir.need_warframe_weapons = false;
                 }
             }
-
-            if matches!(
-                combat_dir.action,
-                CombatAction::Shoot {
-                    kind: TargetKind::CaptureTarget
-                        | TargetKind::DestructibleGrate
-                        | TargetKind::HostileEnemy { is_objective: true },
-                    ..
-                }
-            ) {
-                planner.reset_stuck_timer();
-            }
-
             let combat_target = match combat_dir.action {
                 CombatAction::Shoot { aim_point, .. } | CombatAction::Melee { aim_point, .. } => {
                     Some(aim_point)
                 }
                 CombatAction::None => None,
             };
+            let combat_owns_camera = cfg.combat_on
+                && (cfg.auto_aim || cfg.autofire)
+                && combat_target.is_some();
 
-            let next_impulse_in_ms = if plan.action.needs_camera_impulse() { 0.0 } else { 180.0 };
-            // Evaluate deterministic 2-tier GuardOrchestrator (SafetySession -> Transition -> ActionNavigation).
-            // Only flag `arc_blocked` when a non-escape ballistic launch was itself infeasible in 3D PhysX,
-            // never merely because standing torso clearance next to a barrier/railing is <= 0.05 m.
+            // Map MissionDirector objective into NavV2 `stop_goal` + `ArrivalTargetKind`.
+            let is_extraction_phase = eval_atom == wf_proto::TaskAtomKind::Extract;
+            let stop_goal = if is_extraction_phase {
+                Some(goal_pos)
+            } else {
+                dir_interact_stop.or_else(|| interact_requested.then_some(goal_pos))
+            };
+            let arrival_target_kind = if is_extraction_phase {
+                ArrivalTargetKind::ExtractionPad
+            } else if is_pressure_plate_now {
+                ArrivalTargetKind::PressurePlate
+            } else if eval_atom == wf_proto::TaskAtomKind::EmergencyUnblock
+                || effective_interact_gate == InteractGate::ConsoleOrElevator
+            {
+                ArrivalTargetKind::Console
+            } else {
+                ArrivalTargetKind::InteractX
+            };
+
+            // Raw phase-matched HUD Waypoint branch tie-breaker (NO `PortalPassthrough`!).
+            let hud_waypoint = wf_mem::latest_hud_waypoint()
+                .filter(|w| {
+                    if is_extraction_phase {
+                        w.kind == wf_proto::HudWaypointKind::Extraction
+                    } else {
+                        w.kind != wf_proto::HudWaypointKind::Extraction
+                    }
+                })
+                .map(|w| w.pos);
+
+            // Defer AirRoll for ~180 ms after BulletJump takeoff so Warframe completes the BJ spin.
+            let mut plan_agent = persisted_agent;
+            let defer_post_bj_roll = !grounded
+                && airborne_since_s < 0.18
+                && last_bj_plan_at.is_some_and(|t| t.elapsed() < Duration::from_millis(500));
+            if defer_post_bj_roll {
+                plan_agent.air_roll_ok = false;
+            }
+
+            let navmesh_snap = navmesh_worker.snapshot();
+            let pit_boxes: Vec<([f32; 3], [f32; 3])> = director
+                .barriers()
+                .session_pits()
+                .iter()
+                .map(|p| (p.lo, p.hi))
+                .collect();
+            let suppress_cam_kin = effective_interact_gate != InteractGate::None
+                || persisted_agent.transference_cd_s > 0.18;
+            let nav_inp = NavV2TickInput {
+                state: &plan_agent,
+                mission_goal: goal_pos,
+                hud_waypoint,
+                stop_goal,
+                arrival_target_kind,
+                interact_radius_m,
+                combat_target: combat_target.or(eval.combat_stop),
+                combat_owns_camera,
+                camera_matrix: matrix,
+                now_s: planner_t0.elapsed().as_secs_f32(),
+                dt_s: dt,
+                geom: coll.as_deref(),
+                navmesh: navmesh_snap.as_deref(),
+                dynamics: &dynamics,
+                pits: &pit_boxes,
+                policy: &cfg.locomotion,
+                capabilities: &cap_snap,
+                profile: live_profile,
+                ability_params: cfg.abilities,
+                speed_scale: calibrator.speed_scale,
+                interact_active: effective_interact_gate != InteractGate::None,
+                waiting_for_opening_door: false,
+                suppress_teleport: avatar_swapped,
+                suppress_cam_kinematics: suppress_cam_kin,
+                gauss_rush_active,
+                in_operator: snap.in_operator && cfg.locomotion.allow_operator,
+                in_archwing: cap_snap.vehicle == wf_proto::VehicleKind::Archwing,
+                in_kdrive: cap_snap.vehicle == wf_proto::VehicleKind::KDrive,
+            };
+            let nav_out = pipeline.tick(&nav_inp);
+            let live_topology = nav_out.topology;
+
+            // Gate `InteractGate::CaptureTarget` behind `PrecisionArrival`'s `ready_to_interact`
+            // (or slow grounded proximity) so the Warframe stops cleanly before pressing `[X]`,
+            // while keeping the 0.65 s step-closer fallback if railings block kneeling.
+            if effective_interact_gate == InteractGate::CaptureTarget {
+                let settled_for_x = nav_out.ready_to_interact
+                    || (grounded && cur_speed <= 2.5 && d3(player, goal_pos) <= 2.4);
+                if !settled_for_x {
+                    effective_interact_gate = InteractGate::None;
+                    cap_interact_s = 0.0;
+                } else {
+                    cap_interact_s += dt;
+                    if cap_interact_s > 0.65
+                        && d3(player, goal_pos) > 0.85
+                        && (cap_interact_s % 1.00) > 0.65
+                    {
+                        effective_interact_gate = InteractGate::None;
+                    }
+                }
+            } else {
+                cap_interact_s = 0.0;
+            }
+
+            // Update `prev_move_dir_3d` for next tick's `TasCombat` trajectory grate filter.
+            prev_move_dir_3d = [
+                nav_out.directive.move_dir_xz[0],
+                nav_out.directive.look_dir[1],
+                nav_out.directive.move_dir_xz[1],
+            ];
+
+            // Translate `NavV2TickOutput::ability_trigger` into non-blocking taps, hold scans, and
+            // local mode/buff timers (blocking casts already live inside `nav_out.directive.action`).
+            let mut raw_one_shot_scan: Option<u16> = None;
+            let mut raw_hold_scan: Option<u16> = None;
+            let mut speed_buff_fired = false;
+            if let Some(trig) = nav_out.ability_trigger {
+                let is_archwing_launch = trig.scan_code == Some(SCAN_ARCHWING_LAUNCHER);
+                let is_kdrive_launch = trig.scan_code == Some(SCAN_KDRIVE_LAUNCHER);
+                let is_vehicle_launcher = is_archwing_launch || is_kdrive_launch;
+                if trig.hold {
+                    raw_hold_scan = trig.scan_code;
+                    gauss_rush_active = trig.scan_code.is_some();
+                } else {
+                    if trig.reason == "gauss_mach_rush_cancel" {
+                        gauss_rush_active = false;
+                    } else if trig.reason == "gauss_mach_rush_start" {
+                        gauss_rush_active = true;
+                        tracked_mode = MoveMode::SpeedSprint;
+                    }
+                    if trig.non_blocking || is_vehicle_launcher {
+                        let mapped_scan = if is_archwing_launch {
+                            Some(archwing_scan)
+                        } else if is_kdrive_launch {
+                            Some(kdrive_scan)
+                        } else {
+                            trig.scan_code
+                        };
+                        if let Some(sc) = mapped_scan {
+                            if one_shot_cd_s <= 0.0 || last_one_shot_scan != Some(sc) {
+                                raw_one_shot_scan = Some(sc);
+                                last_one_shot_scan = Some(sc);
+                                one_shot_cd_s = 0.85;
+                                match trig.reason {
+                                    "volt_speed_refresh" => {
+                                        buff_remaining_s = cfg.abilities.speed_duration_s;
+                                        tracked_mode = MoveMode::SpeedSprint;
+                                        speed_buff_fired = true;
+                                    }
+                                    "saryn_molt_refresh" => {
+                                        buff_remaining_s = 5.2;
+                                        speed_buff_fired = true;
+                                    }
+                                    _ => {}
+                                }
+                            }
+                        }
+                    } else {
+                        match trig.reason {
+                            "titania_razorwing_enter" => {
+                                tracked_mode = MoveMode::Flight3D;
+                            }
+                            "titania_razorwing_exit" => {
+                                tracked_mode = MoveMode::ParkourAir;
+                            }
+                            "wukong_cloud_walker" => {
+                                tracked_mode = MoveMode::Flight3D;
+                                buff_remaining_s = cfg.abilities.cloud_duration_s;
+                                speed_buff_fired = true;
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+            } else {
+                gauss_rush_active = false;
+            }
+
+            // Evaluate session-level `GuardOrchestrator` (Focus Guard, downed revive, nullifier, desync).
+            let is_downed = vit.dead == Some(true) || vit.hp.is_some_and(|h| h <= 0);
             let window_focused = !snap.hidden && aim::game_focused(snap.pid);
-            let plan_is_escape = plan
-                .candidates
-                .first()
-                .is_some_and(|c| c.reject_reason.starts_with("stuck_escape"));
-            let plan_is_flat_ballistic = matches!(
-                plan.action,
-                TasAction::BulletJump { pitch, .. } if pitch <= 0.15
-            ) || matches!(plan.action, TasAction::VoidSling { .. });
-            let plan_arc_blocked = !plan_is_escape
-                && plan_is_flat_ballistic
-                && plan.candidates.first().is_some_and(|c| !c.feasible)
-                && plan.candidates.iter().any(|c| c.feasible);
-            if !cfg.on {
-                zero_speed_s = 0.0;
-            } else if cur_speed < 0.5 && !eval_flags.hold_zone_exempt_stuck {
+            if cur_speed < 0.5
+                && !eval_flags.hold_zone_exempt_stuck
+                && effective_interact_gate == InteractGate::None
+            {
                 zero_speed_s = (zero_speed_s + dt).min(60.0);
             } else {
                 zero_speed_s = 0.0;
@@ -2661,11 +2846,11 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
                 in_cinematic: ee_state.pending_skip_key.is_some(),
                 in_nullifier_bubble: cap_snap.nullified,
                 mode_desynced: desync != DesyncCorrection::None,
-                arc_blocked: plan_arc_blocked,
-                landing_has_support: !plan_arc_blocked,
-                proposed_landing: plan.trajectory.last().copied(),
+                arc_blocked: false,
+                landing_has_support: true,
+                proposed_landing: None,
                 respawn_pits: director.barriers().session_pits().to_vec(),
-                requires_pre_align: plan.action.needs_camera_impulse(),
+                requires_pre_align: nav_out.directive.action.needs_camera_impulse(),
                 camera_angular_error_rad: 0.0,
                 stuck_duration_s: zero_speed_s,
                 hold_zone_exempt_stuck: eval_flags.hold_zone_exempt_stuck,
@@ -2708,13 +2893,9 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
                     }
                     GuardOverrideAction::ExitFlightOrOperator => {
                         guard_clear_hold = true;
-                        if MovementCore::allow_transference_toggle(
-                            cfg.locomotion.allow_operator,
-                            snap.in_operator,
-                            true,
-                        ) {
-                            pending_transference = true;
-                        } else if !snap.in_operator {
+                        if cfg.locomotion.allow_operator && snap.in_operator {
+                            raw_one_shot_scan = Some(SCAN_5);
+                        } else if !snap.in_operator && tracked_mode == MoveMode::Flight3D {
                             effective_interact_gate = InteractGate::ExitFlightForInteract;
                         }
                     }
@@ -2722,108 +2903,78 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
                 },
             }
 
-            // Evaluate LocomotionCoordinator (unified Indoor/Landscape Group A workers + TransitionGate).
-            let nav_source = if topology == wf_proto::WorldTopology::Landscape {
-                NavDirectionSource::LandscapeSky {
-                    dir: move_dir,
-                    local_goal: goal_pos,
-                    sky_clear_m: straight_m,
-                    ceiling_clearance_m: ceiling_clr,
-                }
-            } else {
-                NavDirectionSource::IndoorCorridor {
-                    dir: move_dir,
-                    local_goal: planner.air_field().map_or(goal_pos, |af| af.local_goal()),
-                    corridor_straight_m: straight_m,
-                    ceiling_clearance_m: ceiling_clr,
-                }
-            };
-            let fast_pose = wf_proto::FastPose {
-                seq: 0,
-                timestamp_ms: planner_t0.elapsed().as_millis() as u64,
-                camera_matrix: matrix,
-                player_pos: player,
-                avatar_addr: 0,
-                in_operator: snap.in_operator,
-                in_archwing: cap_snap.vehicle == wf_proto::VehicleKind::Archwing,
-                in_vehicle: cap_snap.vehicle != wf_proto::VehicleKind::None,
-                hp: vit.hp.map_or(100.0, |h| h as f32),
-                shield: vit.shield.map_or(100.0, |s| s as f32),
-                energy: frame_energy,
-            };
-            let loco_ctx = LocomotionCtx {
-                state: persisted_agent,
-                pose: fast_pose,
-                snapshot: cap_snap,
-                policy: cfg.locomotion,
-                nav: nav_source,
-                params: cfg.abilities,
-                dist_to_goal_m: d3(player, goal_pos),
-                upcoming_turn_deg: 0.0,
-                los_clear_m: straight_m,
-                valid_landing_floor: true,
-                approaching_cave_or_interact,
-                cave_or_interact_dist_m: approaching_cave_or_interact
-                    .then(|| d3(player, goal_pos)),
-                small_obstacle_ahead: plan.min_clearance < 0.65,
-                now_ms: planner_t0.elapsed().as_millis() as u64,
-                dt_s: dt,
-            };
-            let coord_out = loco_coord.tick(&loco_ctx);
-            let active_worker_id = if eval_flags.active_barrier.is_some() {
-                Some(WorkerId::WorldBarrier)
-            } else {
-                Some(coord_out.active_worker)
-            };
-            let transition_state = coord_out.transition_phase;
-            let hold_ability_scan = coord_out.hold_scan_code;
-            let lease_owner_now = global_input_lease()
-                .lock()
-                .map(|mut l| l.current_owner())
-                .unwrap_or(InputLeaseOwner::None);
+            // Apply Guard & LocomotionPolicy sanitization unconditionally.
+            let mut final_directive = nav_out.directive;
+            if guard_sprint_only
+                && matches!(
+                    final_directive.action,
+                    TasAction::BulletJump { .. }
+                        | TasAction::VoidSling { .. }
+                        | TasAction::WormholeCast { .. }
+                        | TasAction::AbilityCast(_)
+                )
+            {
+                final_directive.action = TasAction::Sprint {
+                    dir: final_directive.move_dir_xz,
+                };
+            }
+            if PolicyAdapter::sanitize_action(final_directive.action, &cfg.locomotion).is_none() {
+                final_directive.action = TasAction::Sprint {
+                    dir: final_directive.move_dir_xz,
+                };
+            }
+            let published_directive = (!guard_release_all).then_some(final_directive);
 
-            let raw_action = if pending_transference && effective_interact_gate == InteractGate::None {
-                pending_transference = false;
-                TasAction::TransferenceToggle
-            } else {
-                plan.action
-            };
-            let directive_action = MovementCore::enforce_action_policy(
-                raw_action,
-                move_dir,
-                guard_release_all,
-                guard_sprint_only,
-                cfg.locomotion.allow_operator,
-            );
-            if !guard_release_all {
-                match directive_action {
-                    Some(TasAction::DoubleJump { .. } | TasAction::BrakeDoubleJump) => {
+            // Update persistent charges/cooldowns from committed action.
+            if let Some(d) = published_directive {
+                prev_action_needs_impulse = d.action.needs_camera_impulse();
+                if prev_action_needs_impulse {
+                    last_impulse_at = Instant::now();
+                }
+                match d.action {
+                    TasAction::BulletJump { .. } => {
+                        last_bj_plan_at = Some(Instant::now());
+                        persisted_agent.transference_cd_s = persisted_agent.transference_cd_s.max(0.14);
+                    }
+                    TasAction::DoubleJump { .. } | TasAction::BrakeDoubleJump => {
                         persisted_agent.air_jumps = persisted_agent.air_jumps.saturating_sub(1);
                     }
-                    Some(TasAction::AirRoll { .. } | TasAction::GlideRoll { .. }) => {
+                    TasAction::AirRoll { .. } | TasAction::GlideRoll { .. } => {
                         persisted_agent.air_roll_ok = false;
                         last_air_roll_cmd_at = Some(Instant::now());
+                        persisted_agent.transference_cd_s = persisted_agent.transference_cd_s.max(0.88);
                     }
-                    Some(act @ TasAction::GroundRoll { .. }) => {
-                        // Track GroundRoll's brief BJ lockout on the rising edge ONLY so
-                        // consecutive GroundRoll ticks never keep extending the lock for 600+ ms.
-                        if prev_directive_kind != Some(act.kind_id()) {
+                    TasAction::GroundRoll { .. } => {
+                        if prev_directive_kind != Some(d.action.kind_id()) {
                             persisted_agent.action_lock_s = persisted_agent.action_lock_s.max(0.24);
                         }
+                        persisted_agent.transference_cd_s = persisted_agent.transference_cd_s.max(0.88);
+                    }
+                    TasAction::WallHop { .. } => {
+                        persisted_agent.air_jumps = 1;
+                        persisted_agent.air_roll_ok = true;
+                        persisted_agent.wall_hop_cd_s = 0.25;
+                    }
+                    TasAction::TransferenceToggle => {
+                        persisted_agent.transference_cd_s = if snap.in_operator { 0.85 } else { 0.90 };
+                        persisted_agent.action_lock_s = 0.20;
                     }
                     _ => {}
                 }
-                prev_directive_kind = directive_action.map(TasAction::kind_id);
+                prev_directive_kind = Some(d.action.kind_id());
             } else {
+                prev_action_needs_impulse = false;
                 prev_directive_kind = None;
             }
 
-            let one_shot_scan = MovementCore::filter_one_shot_scan(
-                guard_release_all,
-                guard_suppress_abilities,
-                vehicle_scan_tap,
-                coord_out.transition_key_down,
-            );
+            let one_shot_scan = (!guard_release_all && !guard_suppress_abilities)
+                .then_some(raw_one_shot_scan)
+                .flatten()
+                .and_then(|sc| PolicyAdapter::sanitize_scan_code(sc, &cfg.locomotion));
+            let hold_ability_scan = (!guard_release_all && !guard_suppress_abilities && !guard_clear_hold)
+                .then_some(raw_hold_scan)
+                .flatten()
+                .and_then(|sc| PolicyAdapter::sanitize_scan_code(sc, &cfg.locomotion));
             let tap_id = if one_shot_scan.is_some() {
                 let id = next_tap_id;
                 next_tap_id = next_tap_id.wrapping_add(1);
@@ -2832,40 +2983,55 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
                 0
             };
 
-            let move_xz_len = move_dir[0].hypot(move_dir[2]);
-            let wall_ahead_lt_1_5m = move_xz_len > 1e-3 && {
-                let probe_end = [
-                    player[0] + move_dir[0] / move_xz_len * 1.5,
-                    player[1],
-                    player[2] + move_dir[2] / move_xz_len * 1.5,
-                ];
-                TasPhysics::sweep_segment(player, probe_end, 0.36, 1.15, true, &world_ref).is_some()
-            };
-            let close_wall_ahead = local_clr < CLOSE_BLOCK_CLEARANCE_M
-                || plan.min_clearance < CLOSE_BLOCK_CLEARANCE_M
-                || wall_ahead_lt_1_5m;
-
             directive_slot().store(PlannerDirective {
                 active: !guard_release_all,
-                action: directive_action,
-                move_dir,
-                next_impulse_in_ms,
+                directive: published_directive,
                 combat: combat_dir,
                 allow_combat_aim: cfg.auto_aim,
                 allow_combat_fire: cfg.autofire,
                 allow_operator: cfg.locomotion.allow_operator,
                 interact_gate: effective_interact_gate,
+                interact_scan,
                 cursor_mode: wf_proto::CursorMode::Relative3DCamera,
                 one_shot_scan,
-                hold_ability_scan: (!guard_release_all
-                    && !guard_suppress_abilities
-                    && !guard_clear_hold)
-                    .then_some(hold_ability_scan)
-                    .flatten(),
+                hold_ability_scan,
                 tap_id,
-                local_clearance_m: Some(local_clr),
-                close_wall_ahead,
             });
+
+            // Sample ~20 Hz (`>= 45 ms`) `TelemetrySanitizer` camera kinematics to avoid 60 Hz phase-beat jitter.
+            if suppress_cam_kin {
+                trace_cam_sanitizer.reset();
+                last_trace_cam_at = None;
+                last_trace_cam_yp = None;
+                trace_cam_kin = (0.0, 0.0, 0.0, 0.0);
+            } else if last_trace_cam_at.is_none_or(|t| now.duration_since(t) >= Duration::from_millis(45)) {
+                let cam_dt = last_trace_cam_at
+                    .map_or(0.05, |t| now.duration_since(t).as_secs_f32().clamp(0.045, 0.25));
+                last_trace_cam_at = Some(now);
+                if let Some(b) = camera_basis_from_matrix(&matrix) {
+                    let yaw = b.fwd_xz[0].atan2(b.fwd_xz[1]);
+                    let pitch = b.pitch_rad;
+                    let (cv, ca) = trace_cam_sanitizer.sample_cam_accel(yaw, pitch, cam_dt, false);
+                    let (vyaw, vpitch) = if let Some((py, pp)) = last_trace_cam_yp {
+                        let mut dyaw = yaw - py;
+                        if dyaw > std::f32::consts::PI {
+                            dyaw -= std::f32::consts::TAU;
+                        } else if dyaw < -std::f32::consts::PI {
+                            dyaw += std::f32::consts::TAU;
+                        }
+                        (dyaw / cam_dt, (pitch - pp) / cam_dt)
+                    } else {
+                        (0.0, 0.0)
+                    };
+                    last_trace_cam_yp = Some((yaw, pitch));
+                    trace_cam_kin = (cv, ca, vyaw, vpitch);
+                } else {
+                    trace_cam_sanitizer.reset();
+                    last_trace_cam_yp = None;
+                    trace_cam_kin = (0.0, 0.0, 0.0, 0.0);
+                }
+            }
+            let (cam_vel_now, cam_accel_now, cam_vel_yaw_now, cam_vel_pitch_now) = trace_cam_kin;
 
             let arb = *ARBITER_TEL.read().unwrap();
             let snap_line = match arb.flick_state {
@@ -2879,27 +3045,24 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
                 seen_phases.push(phase.to_owned());
             }
 
-            // Single source of truth for route telemetry & replay: the exact `Local3DPath` / `AirField`
-            // polyline that `TasMpc` is steering along (zero NavMesh / AirField divergence!).
-            let corridor_gen = planner.air_field_gen();
+            // Route snapshot & rebuild tracking from NavV2Pipeline's exact clearance-biased `active_path`.
+            let corridor_gen = nav_out.route_generation;
+            let nav_reason = nav_out
+                .route_rebuilt
+                .map(CorridorRebuildEvent::as_str)
+                .unwrap_or("replan");
             let route_rebuild_reason = resolve_route_rebuild_reason(
                 last_route_gen,
                 corridor_gen,
                 &last_route_phase,
                 phase,
-                planner.last_rebuild_reason(),
+                nav_reason,
             );
             if let Some(reason) = route_rebuild_reason {
-                if let Some(local) = planner.last_local_3d_path() {
-                    if local.pts.len() >= 2 {
-                        cached_macro_route = local.pts.clone();
-                        cached_macro_jumps = local.jumps.clone();
-                    }
-                } else if let Some(af) = planner.air_field() {
-                    if af.pts().len() >= 2 {
-                        cached_macro_route = af.pts().to_vec();
-                        cached_macro_jumps = vec![false; cached_macro_route.len().saturating_sub(1)];
-                    }
+                if nav_out.active_path.pts.len() >= 2 {
+                    cached_macro_route = nav_out.active_path.pts.clone();
+                    cached_macro_jumps = nav_out.active_path.jumps.clone();
+                    cached_macro_jumps.resize(cached_macro_route.len().saturating_sub(1), false);
                 } else {
                     cached_macro_route = vec![player, goal_pos];
                     cached_macro_jumps = vec![false];
@@ -2908,6 +3071,7 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
                 last_route_phase = phase.to_owned();
                 if let Ok(mut t) = TELEMETRY.write() {
                     t.macro_route = cached_macro_route.clone();
+                    t.macro_jumps = cached_macro_jumps.clone();
                     t.route_gen = corridor_gen;
                     t.route_rebuild_reason = reason.to_owned();
                     t.counters.route_refreshes = t.counters.route_refreshes.saturating_add(1);
@@ -2925,54 +3089,64 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
                 _ => eval_flags.active_barrier,
             };
 
-            let bj_reject_now = plan
-                .candidates
-                .iter()
-                .find(|c| !c.chosen && !c.reject_reason.is_empty())
-                .map(|c| c.reject_reason.clone())
-                .unwrap_or_default();
+            let (active_worker_id, active_family_name) = resolve_nav_v2_worker_and_family(
+                active_barrier,
+                effective_interact_gate,
+                effective_frame,
+                cap_snap.vehicle,
+                final_directive.state,
+                snap.in_operator,
+                gauss_rush_active,
+                buff_remaining_s,
+            );
+            let lease_owner_now = global_input_lease()
+                .lock()
+                .map(|mut l| l.current_owner())
+                .unwrap_or(InputLeaseOwner::None);
 
-            let escape_active = plan.candidates.iter().any(|c| {
-                c.chosen
-                    && (c.reject_reason == "stuck_escape"
-                        || c.reject_reason == "vertical_pit_escape"
-                        || c.reject_reason == "crouch_overhang_escape"
-                        || c.reject_reason == "shaft_lip_exit"
-                        || c.name.contains('@'))
-            });
-            let horiz_escape_active = plan.candidates.iter().any(|c| {
-                c.chosen
-                    && (c.reject_reason == "stuck_escape"
-                        || c.reject_reason == "crouch_overhang_escape"
-                        || c.name.contains('@'))
-            });
-            if horiz_escape_active {
-                last_escape_ms = Some(planner_t0.elapsed().as_millis() as u64);
-            }
-            // Update telemetry & counters.
+            let bj_reject_now = nav_v2_bj_reject(&nav_out, grounded);
+            let ceil_ok_now = nav_out.ahead.min_ceil_h >= 2.3;
+            let skill_state_label = format!("{:?}", final_directive.state);
+            let hazard_pit_count = nav_out
+                .active_hazards
+                .iter()
+                .filter(|h| matches!(h.kind, SessionHazardKind::RespawnPit { .. }))
+                .count();
+            let respawn_pits_count = director.barriers().session_pits().len().max(hazard_pit_count);
+            let traj_preview = if nav_out.active_path.pts.len() >= 2 {
+                let start = nav_out
+                    .ahead
+                    .active_seg_idx
+                    .min(nav_out.active_path.pts.len().saturating_sub(2));
+                let end = (start + 10).min(nav_out.active_path.pts.len());
+                nav_out.active_path.pts[start..end].to_vec()
+            } else {
+                Vec::new()
+            };
+
             let keys_wasd = {
                 let mut t = TELEMETRY.write().unwrap();
-                update_action_counters(&mut t.counters, prev_action_kind, plan.action);
-                if non_blocking_buff_cast {
+                update_action_counters(&mut t.counters, prev_action_kind, final_directive.action);
+                if speed_buff_fired {
                     t.counters.speed_buffs = t.counters.speed_buffs.saturating_add(1);
                 }
-                if escape_active && !prev_escape_active {
+                if nav_out.recovery_active && !prev_recovery_active {
                     t.counters.backtracks = t.counters.backtracks.saturating_add(1);
                 }
-                prev_escape_active = escape_active;
-                prev_action_kind = Some(plan.action.kind_id());
-                t.mode = plan.mode;
-                t.action_name = plan.action.short_name().to_owned();
-                t.mpc_ms = plan.compute_us as f32 / 1000.0;
-                t.eval_branches = plan.eval_branches;
-                t.min_clearance = plan.min_clearance;
-                t.speed_scale = planner.calibrator.speed_scale;
+                prev_recovery_active = nav_out.recovery_active;
+                prev_action_kind = Some(final_directive.action.kind_id());
+                t.mode = current_mode;
+                t.action_name = final_directive.action.short_name().to_owned();
+                t.mpc_ms = nav_out.compute_us as f32 / 1000.0;
+                t.eval_branches = 1;
+                t.min_clearance = nav_out.live_clearance_m;
+                t.speed_scale = calibrator.speed_scale;
                 t.cur_speed = cur_speed;
                 t.avg_speed = avg_speed;
                 t.max_speed = max_speed;
                 t.vy = vel[1];
                 t.grounded = grounded;
-                t.trajectory = plan.trajectory.clone();
+                t.trajectory = traj_preview;
                 t.combat_snap_line = snap_line;
                 t.goal = Some(goal_pos);
                 t.stop_dist = d3(player, goal_pos);
@@ -2984,124 +3158,142 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
                 t.cam_vel_pitch = cam_vel_pitch_now;
                 t.active_barrier = active_barrier;
                 t.last_bj_reject = bj_reject_now.clone();
+                t.goal_angle_deg = nav_out.goal_angle_deg;
+                t.leg_idx = nav_out.ahead.active_seg_idx;
+                t.ceil_ok = ceil_ok_now;
+                t.backtracking = nav_out.recovery_active;
+                t.skill_state = skill_state_label.clone();
+                t.active_hazards = nav_out.active_hazards.clone();
                 t.completed_rotations = ee_state.completed_rotations;
-                t.topology = topology;
+                t.topology = live_topology;
                 t.active_frame = effective_frame;
                 t.detected_frame = cap_snap.frame;
                 t.effective_frame = effective_frame;
                 t.active_vehicle = cap_snap.vehicle;
-                t.active_family = active_family_name;
-                t.respawn_pits = director.barriers().session_pits().len();
-                t.active_worker = active_worker_id;
+                t.active_family = active_family_name.to_owned();
+                t.respawn_pits = respawn_pits_count;
+                t.active_worker = Some(active_worker_id);
                 t.input_lease = lease_owner_now;
                 t.guard_verdict = guard_verdict_str.clone();
-                t.transition_state = transition_state;
+                t.transition_state = TransitionPhase::Idle;
                 t.hold_zone_exempt_stuck = eval_flags.hold_zone_exempt_stuck;
                 t.status = format!(
-                    "{:?} · {} · {:.1} м/с",
-                    plan.mode,
-                    plan.action.short_name(),
+                    "{} · {} · {:.1} м/с",
+                    skill_state_label,
+                    final_directive.action.short_name(),
                     cur_speed
                 );
                 t.keys_wasd_shift
             };
 
-            let t_ms = run_t0.elapsed().as_millis() as u32;
-            let ts_ms = replay::now_unix_ms();
-            let dyn_obs_near = dynamics
-                .iter()
-                .filter(|d| {
-                    let mid = [
-                        (d.lo[0] + d.hi[0]) * 0.5,
-                        (d.lo[1] + d.hi[1]) * 0.5,
-                        (d.lo[2] + d.hi[2]) * 0.5,
-                    ];
-                    d3(player, mid) <= 5.0
-                })
-                .count();
+            // Throttle `AsyncReplayWriter` (`DecisionFrame`) & `TRACE_SAMPLES` pushes to ~20 Hz
+            // (every >= 50 ms, or immediately on route rebuild / action transition).
+            let action_changed = last_trace_action_kind != Some(final_directive.action.kind_id());
+            let emit_replay_and_trace = route_rebuild_reason.is_some()
+                || action_changed
+                || last_trace_emit_at
+                    .is_none_or(|t| now.duration_since(t) >= Duration::from_millis(50));
 
-            // Stream into WFS3 Run Replay via non-blocking `AsyncReplayWriter` (`0` FS I/O in control loop!).
-            if active_run_id.is_some() {
-                let world_ver = replay_tx.current_world_version();
-                let route_ver = replay_tx.current_route_version();
-                let (route_snap, mut dec_frame) = build_replay_records(
-                    t_ms,
-                    ts_ms,
-                    world_ver,
-                    route_ver,
-                    player,
-                    vel,
-                    &matrix,
-                    grounded,
-                    keys_wasd,
-                    phase,
-                    &tile_id,
-                    Some(goal_pos),
-                    weapon_state.active_slot,
-                    &plan,
-                    &arb,
-                    combat_target,
-                    dynamics,
-                    cam_vel_now,
-                    cam_accel_now,
-                    &cached_macro_route,
-                    &cached_macro_jumps,
-                    route_rebuild_reason.unwrap_or(""),
-                    active_barrier,
-                    topology,
-                    effective_interact_gate,
-                );
-                dec_frame.dynamic_targets = collect_dynamic_targets(&snap.objects, player);
-                dec_frame.active_worker = active_worker_id;
-                dec_frame.input_lease = lease_owner_now;
-                dec_frame.guard_verdict = guard_verdict_str;
-                dec_frame.transition_state = transition_state;
-                if route_rebuild_reason.is_some() {
-                    if let Some(new_ver) = replay_tx.push_route(route_snap) {
-                        dec_frame.route_version = new_ver;
+            if emit_replay_and_trace {
+                last_trace_emit_at = Some(now);
+                last_trace_action_kind = Some(final_directive.action.kind_id());
+                let t_ms = run_t0.elapsed().as_millis() as u32;
+                let ts_ms = replay::now_unix_ms();
+                let dyn_obs_near = dynamics
+                    .iter()
+                    .filter(|d| {
+                        let mid = [
+                            (d.lo[0] + d.hi[0]) * 0.5,
+                            (d.lo[1] + d.hi[1]) * 0.5,
+                            (d.lo[2] + d.hi[2]) * 0.5,
+                        ];
+                        d3(player, mid) <= 5.0
+                    })
+                    .count();
+
+                // Stream into WFS3 Run Replay via non-blocking `AsyncReplayWriter` (0 FS I/O in loop).
+                if active_run_id.is_some() {
+                    let world_ver = replay_tx.current_world_version();
+                    let route_ver = replay_tx.current_route_version();
+                    let (route_snap, mut dec_frame) = build_nav_v2_replay_records(
+                        t_ms,
+                        ts_ms,
+                        world_ver,
+                        route_ver,
+                        player,
+                        vel,
+                        &matrix,
+                        grounded,
+                        keys_wasd,
+                        phase,
+                        &tile_id,
+                        Some(goal_pos),
+                        weapon_state.active_slot,
+                        &nav_out,
+                        &arb,
+                        combat_target,
+                        dynamics,
+                        cam_vel_now,
+                        cam_accel_now,
+                        &cached_macro_route,
+                        &cached_macro_jumps,
+                        route_rebuild_reason.unwrap_or(""),
+                        active_barrier,
+                        effective_interact_gate,
+                        eval_flags.hold_zone_exempt_stuck,
+                    );
+                    dec_frame.dynamic_targets = collect_dynamic_targets(&snap.objects, player);
+                    dec_frame.active_worker = Some(active_worker_id);
+                    dec_frame.input_lease = lease_owner_now;
+                    dec_frame.guard_verdict = guard_verdict_str;
+                    dec_frame.transition_state = TransitionPhase::Idle;
+                    if route_rebuild_reason.is_some() {
+                        if let Some(new_ver) = replay_tx.push_route(route_snap) {
+                            dec_frame.route_version = new_ver;
+                        }
                     }
+                    let _ = replay_tx.try_send(ReplayEvent::DecisionTick(dec_frame));
                 }
-                let _ = replay_tx.try_send(ReplayEvent::DecisionTick(dec_frame));
-            }
 
-            // Record TraceSample for `wf-dev trace summary` and `POST /run`.
-            if TRACE_RECORDING.load(Ordering::Relaxed) {
-                let mut samples = TRACE_SAMPLES.lock().unwrap();
-                if samples.len() >= MAX_TRACE_SAMPLES {
-                    samples.remove(0);
+                // Record TraceSample for `wf-dev trace summary` and `POST /run`.
+                if TRACE_RECORDING.load(Ordering::Relaxed) {
+                    let mut samples = TRACE_SAMPLES.lock().unwrap();
+                    if samples.len() >= MAX_TRACE_SAMPLES {
+                        samples.remove(0);
+                    }
+                    samples.push(TraceSample {
+                        ts_ms,
+                        t_s: t_ms as f32 / 1000.0,
+                        player,
+                        speed: cur_speed,
+                        grounded,
+                        has_route: !nav_out.active_path.pts.is_empty(),
+                        stuck: cur_speed < 0.5
+                            && effective_interact_gate == InteractGate::None
+                            && !eval_flags.hold_zone_exempt_stuck,
+                        backtracking: nav_out.recovery_active,
+                        close_block: nav_out.live_clearance_m < CLOSE_BLOCK_CLEARANCE_M,
+                        aiming: arb.camera_owner == CameraOwner::CombatFreeFrame,
+                        bj_clear: nav_out.live_clearance_m,
+                        roll_clear: nav_out.live_clearance_m,
+                        stop_dist: d3(player, goal_pos),
+                        keys: keys_wasd,
+                        action: final_directive.action.short_name().to_owned(),
+                        phase: phase.to_owned(),
+                        bj_reject: bj_reject_now,
+                        aim_reject: String::new(),
+                        sector_id: tile_id,
+                        goal_angle_deg: nav_out.goal_angle_deg,
+                        leg_idx: nav_out.ahead.active_seg_idx,
+                        ceil_ok: ceil_ok_now,
+                        arc_ok: nav_out.live_clearance_m > 0.05,
+                        route_mode: skill_state_label,
+                        route_gen: corridor_gen,
+                        cam_vel: cam_vel_now,
+                        cam_accel: cam_accel_now,
+                        dyn_obs_near,
+                    });
                 }
-                samples.push(TraceSample {
-                    ts_ms,
-                    t_s: t_ms as f32 / 1000.0,
-                    player,
-                    speed: cur_speed,
-                    grounded,
-                    has_route: !plan.trajectory.is_empty(),
-                    stuck: cur_speed < 0.5
-                        && effective_interact_gate == InteractGate::None
-                        && !eval_flags.hold_zone_exempt_stuck,
-                    backtracking: false,
-                    close_block: plan.min_clearance < CLOSE_BLOCK_CLEARANCE_M,
-                    aiming: arb.camera_owner == CameraOwner::CombatFreeFrame,
-                    bj_clear: plan.min_clearance,
-                    roll_clear: plan.min_clearance,
-                    stop_dist: d3(player, goal_pos),
-                    keys: keys_wasd,
-                    action: plan.action.short_name().to_owned(),
-                    phase: phase.to_owned(),
-                    bj_reject: bj_reject_now,
-                    aim_reject: String::new(),
-                    sector_id: tile_id,
-                    goal_angle_deg: 0.0,
-                    leg_idx: 0,
-                    ceil_ok: true,
-                    arc_ok: plan.min_clearance > 0.05,
-                    route_mode: format!("{:?}", plan.mode),
-                    route_gen: corridor_gen,
-                    cam_vel: cam_vel_now,
-                    cam_accel: cam_accel_now,
-                    dyn_obs_near,
-                });
             }
         }
     })
@@ -3111,6 +3303,7 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
 /// Finite-difference camera angular kinematics `(vel, accel, vel_yaw, vel_pitch)` with clean
 /// two-sample warmup after `suppress` resets (`InteractGate` / `Transference`) so the first
 /// resumed velocity sample never produces a synthetic `v / dt` acceleration spike.
+#[cfg(test)]
 fn sample_camera_kinematics(
     prev_fwd: &mut Option<[f32; 3]>,
     prev_vel: &mut Option<f32>,
@@ -3153,6 +3346,7 @@ fn sample_camera_kinematics(
 mod tests {
     use super::*;
     use crate::replay::{ReplayStore, ReplayWriter};
+    use wf_autopilot::{ArbiterTickInput, MovementCore, TasInputArbiter, TasPlanner};
 
     #[test]
     fn planner_panic_guard_finalizes_replay_and_flags_panic() {
@@ -3857,5 +4051,133 @@ mod tests {
             !MovementCore::should_suppress_ballistic_impulse(false, None, Some(t0), t0 + 600),
             "at 0.60 s after EscapeSolver finishes, post-escape suppression must expire"
         );
+    }
+
+    #[test]
+    fn wfs3_replay_round_trip_from_nav_v2_output() {
+        let tmp = std::env::temp_dir().join(format!(
+            "wf_tas_nav_v2_wfs3_test_{}_{}",
+            std::process::id(),
+            replay::now_unix_ms()
+        ));
+        let _ = std::fs::remove_dir_all(&tmp);
+
+        let mut writer = ReplayWriter::create(&tmp, "tas_nav_v2_01", "TAS NavV2 Test", "tas")
+            .expect("create ReplayWriter");
+
+        let path = wf_spatial::local_3d::Local3DPath {
+            pts: vec![[0.0, 0.0, 0.0], [10.0, 0.0, 0.0], [20.0, 2.0, 0.0]],
+            jumps: vec![false, true],
+            segments: Vec::new(),
+            reached_goal: true,
+            partial: false,
+            expanded_nodes: 4,
+            compute_us: 120,
+        };
+        let mut ahead = wf_autopilot::nav_v2::AheadWindow::compute(
+            [10.0, 0.0, 0.0],
+            &path,
+            Some([20.0, 2.0, 0.0]),
+            16.0,
+            None,
+            &[],
+        );
+        ahead.active_seg_idx = 1;
+        ahead.min_ceil_h = 4.2;
+        let nav_out = NavV2TickOutput {
+            directive: SkillDirective {
+                state: SkillState::ParkourLaunch,
+                action: TasAction::BulletJump { yaw: 1.57, pitch: 0.35 },
+                move_dir_xz: [1.0, 0.0],
+                look_dir: [0.94, 0.34, 0.0],
+                pre_turn_camera: false,
+                reason: "parkour_launch_clear_straight",
+            },
+            active_path: path.clone(),
+            route_rebuilt: Some(CorridorRebuildEvent::Initial),
+            route_generation: 1,
+            ahead,
+            live_clearance_m: 1.65,
+            goal_angle_deg: -14.5,
+            cam_vel: 2.1,
+            cam_accel: 8.4,
+            cam_vel_yaw: 1.9,
+            cam_vel_pitch: 0.2,
+            hold_keys_released: false,
+            ready_to_interact: false,
+            ability_trigger: None,
+            active_hazards: Vec::new(),
+            recovery_active: false,
+            needs_door_console_escalation: false,
+            locked_door_center: None,
+            topology: wf_proto::WorldTopology::Indoor,
+            should_dismount_vehicle: false,
+            compute_us: 140,
+        };
+        let arb = ArbiterTelemetry {
+            camera_owner: CameraOwner::MovementImpulse,
+            flick_state: FlickState::Idle,
+            frame_dt_ms: 8.0,
+            phase_ms: 16.0,
+            px_per_rad_x: 420.0,
+            px_per_rad_y: 420.0,
+            interact_gate: InteractGate::None,
+            flick_suppressed_by_impulse: false,
+            flick_timed_out: false,
+        };
+        let matrix = wf_autopilot::matrix_from_yaw_pitch(1.3, 0.1);
+        let (route, frame) = build_nav_v2_replay_records(
+            100,
+            1_700_000_000_100,
+            0,
+            0,
+            [10.0, 0.0, 0.0],
+            [12.0, 0.0, 0.0],
+            &matrix,
+            true,
+            [true, false, false, false, true],
+            "Захват",
+            "sec_0_0",
+            Some([20.0, 2.0, 0.0]),
+            WeaponSlot::Primary,
+            &nav_out,
+            &arb,
+            None,
+            Vec::new(),
+            2.1,
+            8.4,
+            &path.pts,
+            &path.jumps,
+            CorridorRebuildEvent::Initial.as_str(),
+            None,
+            InteractGate::None,
+            false,
+        );
+
+        writer.push_route(route).expect("push_route");
+        writer.push_frame(frame).expect("push_frame");
+        let dir = writer.dir().to_path_buf();
+        writer.finish("test_ok").expect("finish");
+
+        let loaded = ReplayStore::load(&dir).expect("ReplayStore::load");
+        assert_eq!(loaded.routes.len(), 1);
+        assert_eq!(loaded.routes[0].pts, path.pts);
+        assert_eq!(loaded.routes[0].jumps, vec![false, true]);
+        assert_eq!(loaded.routes[0].rebuild_reason, "initial");
+        assert_eq!(loaded.routes[0].mode, "ParkourLaunch");
+
+        let f = &loaded.frames[0];
+        assert_eq!(f.maneuver_phase, "ParkourLaunch");
+        assert_eq!(f.leg_idx, 1);
+        assert!(f.ceil_ok);
+        assert!(!f.close_block);
+        assert!(!f.backtracking);
+        assert!((f.goal_angle_deg - (-14.5)).abs() < 1e-3);
+        assert!((f.mpc_ms - 0.14).abs() < 1e-3);
+        assert_eq!(f.candidates.len(), 1);
+        assert_eq!(f.candidates[0].reject_reason, "parkour_launch_clear_straight");
+        assert!(f.bj_reject.is_empty());
+
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 }

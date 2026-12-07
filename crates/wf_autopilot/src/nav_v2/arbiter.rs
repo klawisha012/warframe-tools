@@ -6,10 +6,10 @@
 use serde::{Deserialize, Serialize};
 
 use crate::arbiter_scurve::{
-    SCurveCameraArbiter, SCurveConfig, SCurveStepOutput, DEFAULT_MAX_ACCEL_RAD_S2,
-    DEFAULT_PRE_ALIGN_CONE_RAD, HARD_MAX_ACCEL_RAD_S2,
+    CursorModeStepOutput, SCurveCameraArbiter, SCurveConfig, SCurveStepOutput,
+    DEFAULT_MAX_ACCEL_RAD_S2, DEFAULT_PRE_ALIGN_CONE_RAD, HARD_MAX_ACCEL_RAD_S2,
 };
-use crate::nav_v2::executor::SkillDirective;
+use crate::nav_v2::executor::{SkillDirective, SkillState};
 use crate::state::TasAction;
 use crate::tas_arbiter::{
     angular_error_to_dir, camera_basis_from_matrix, compute_ground_wasd, matrix_from_yaw_pitch,
@@ -105,8 +105,10 @@ pub struct PredictiveInputArbiter {
     was_focused: bool,
     had_held_input: bool,
     allow_operator: bool,
+    min_mouse_interval_ms: u64,
     last_slew_ms: Option<u64>,
     last_mouse_seq: Option<u64>,
+    last_mouse_ms: Option<u64>,
     prev_shift_down: bool,
     pending_dx: i32,
     pending_dy: i32,
@@ -135,14 +137,22 @@ impl PredictiveInputArbiter {
             was_focused: true,
             had_held_input: false,
             allow_operator: false,
+            min_mouse_interval_ms: 0,
             last_slew_ms: None,
             last_mouse_seq: None,
+            last_mouse_ms: None,
             prev_shift_down: false,
             pending_dx: 0,
             pending_dy: 0,
             pending_sent_ms: 0,
             pending_base_basis: None,
         }
+    }
+
+    /// Sets the minimum wall-clock interval (ms) between non-zero mouse deltas (e.g. `14 ms` live
+    /// so 144–240 FPS frames never stack deltas inside Warframe's ~25 ms mouse transport lag).
+    pub fn set_min_mouse_interval_ms(&mut self, ms: u64) {
+        self.min_mouse_interval_ms = ms;
     }
 
     pub fn reset(&mut self) {
@@ -223,9 +233,18 @@ impl PredictiveInputArbiter {
         self.active_owner = Some(inp.owner);
 
         // 3. Observe live camera frame and update settled px_per_rad self-calibration.
+        if inp.owner != FlatInputOwner::UiModal {
+            self.scurve.leave_ui_cursor_if_active();
+        }
         let matrix_updated = self.sequencer.observe_live_frame(inp.matrix_seq, inp.now_ms);
         let basis = camera_basis_from_matrix(&inp.camera_matrix);
         self.update_calibration(matrix_updated, basis, inp.now_ms);
+
+        let interval_ok = self.min_mouse_interval_ms == 0
+            || self
+                .last_mouse_ms
+                .is_none_or(|t| inp.now_ms.saturating_sub(t) >= self.min_mouse_interval_ms);
+        let can_send_mouse = self.last_mouse_seq != Some(inp.matrix_seq) && interval_ok;
 
         let mut frame = TasInputFrame::default();
         let mut camera_step = SCurveStepOutput::default();
@@ -255,7 +274,7 @@ impl PredictiveInputArbiter {
                 if let (Some(b), Some(aim)) = (basis, inp.combat_aim_dir.and_then(nonzero_dir3)) {
                     let (ey, ep) = angular_error_to_dir(&b, aim);
                     camera_err_rad = ey.hypot(ep);
-                    if self.last_mouse_seq != Some(inp.matrix_seq) {
+                    if can_send_mouse {
                         camera_step = self.slew_camera(
                             &mut frame,
                             b,
@@ -300,7 +319,7 @@ impl PredictiveInputArbiter {
                             }
                         }
 
-                        if self.last_mouse_seq != Some(inp.matrix_seq) {
+                        if can_send_mouse {
                             let (max_vel, max_accel, deadzone) = if pre_align_waiting {
                                 (
                                     URGENT_CAM_VEL_RAD_S,
@@ -334,9 +353,12 @@ impl PredictiveInputArbiter {
                         }
 
                         // Camera-relative WASD tracks `move_dir_xz` cleanly even while the camera
-                        // smoothly pre-turns toward `post_corner_dir_xz`.
-                        if !pre_align_waiting || !matches!(dir.action, TasAction::VoidSling { pitch, .. } if pitch > 0.40)
-                        {
+                        // smoothly pre-turns toward `post_corner_dir_xz`. Hold the launch pad during
+                        // steep vertical climb pre-align so we don't sprint past the wall lip.
+                        let suppress_prealign_wasd = pre_align_waiting
+                            && (matches!(dir.action, TasAction::VoidSling { pitch, .. } if pitch > 0.40)
+                                || matches!(dir.action, TasAction::BulletJump { pitch, .. } if pitch > 0.35));
+                        if !suppress_prealign_wasd {
                             let [w, a, s, d] =
                                 compute_ground_wasd(dir.move_dir_xz, b.fwd_xz, b.right_xz);
                             if w {
@@ -353,7 +375,10 @@ impl PredictiveInputArbiter {
                             }
                             let roll_combo_active = self.sequencer.is_combo_active(2, inp.now_ms)
                                 || self.sequencer.is_combo_active(3, inp.now_ms);
+                            // Omit Shift during PrecisionArrival to prevent accidental short-tap
+                            // dodge rolls when braking/settling beside [X] targets or extraction.
                             let want_sprint = (w || a || s || d)
+                                && dir.state != SkillState::PrecisionArrival
                                 && !matches!(
                                     dir.action,
                                     TasAction::GroundRoll { .. }
@@ -399,6 +424,168 @@ impl PredictiveInputArbiter {
             camera_err_rad,
             impulse_fired,
             pre_align_waiting,
+        }
+    }
+
+    /// Steps a 2D `CursorMode::AbsoluteUiCursor` modal (`EndlessVote`, `HubBountyBoard`,
+    /// `ConsoleHack`) under `FlatInputOwner::UiModal` with atomic release on handoff or Focus Guard.
+    pub fn step_ui_cursor(
+        &mut self,
+        cursor_mode: wf_proto::CursorMode,
+        now_ms: u64,
+        focused: bool,
+        owner_keys: &[u16],
+    ) -> (PredictiveArbiterOutput, CursorModeStepOutput) {
+        let empty_ui = CursorModeStepOutput {
+            mode: cursor_mode,
+            camera: SCurveStepOutput::default(),
+            ui_norm_pos: None,
+            ui_click_left: false,
+            ui_click_right: false,
+        };
+        if !focused {
+            let triggered = self.was_focused || self.had_held_input;
+            self.flush_all();
+            self.was_focused = false;
+            return (
+                PredictiveArbiterOutput {
+                    frame: self.empty_frame(CameraOwner::Idle, InteractGate::None),
+                    active_owner: self.active_owner.unwrap_or(FlatInputOwner::UiModal),
+                    atomic_release: triggered,
+                    camera_step: SCurveStepOutput::default(),
+                    camera_err_rad: 0.0,
+                    impulse_fired: false,
+                    pre_align_waiting: false,
+                },
+                empty_ui,
+            );
+        }
+        self.was_focused = true;
+        if self.active_owner.is_some_and(|prev| prev != FlatInputOwner::UiModal) {
+            self.flush_all();
+            self.active_owner = Some(FlatInputOwner::UiModal);
+            return (
+                PredictiveArbiterOutput {
+                    frame: self.empty_frame(CameraOwner::Idle, InteractGate::None),
+                    active_owner: FlatInputOwner::UiModal,
+                    atomic_release: true,
+                    camera_step: SCurveStepOutput::default(),
+                    camera_err_rad: 0.0,
+                    impulse_fired: false,
+                    pre_align_waiting: false,
+                },
+                empty_ui,
+            );
+        }
+        self.active_owner = Some(FlatInputOwner::UiModal);
+
+        let dt = self
+            .last_slew_ms
+            .map_or(0.004, |prev| (now_ms.saturating_sub(prev) as f32 / 1000.0).clamp(0.001, 0.05));
+        self.last_slew_ms = Some(now_ms);
+        let ui = self.scurve.step_cursor_mode(cursor_mode, 0.0, 0.0, dt);
+        let mut frame = TasInputFrame {
+            lmb: ui.ui_click_left,
+            rmb: ui.ui_click_right,
+            ..TasInputFrame::default()
+        };
+        frame.keys_down.extend_from_slice(owner_keys);
+        frame.keys_down.sort_unstable();
+        frame.keys_down.dedup();
+        self.prev_shift_down = frame.is_down(SCAN_SHIFT);
+        self.had_held_input = !frame.keys_down.is_empty() || frame.lmb || frame.rmb;
+        frame.telemetry = self.build_telemetry(CameraOwner::Idle, InteractGate::None);
+        (
+            PredictiveArbiterOutput {
+                frame,
+                active_owner: FlatInputOwner::UiModal,
+                atomic_release: false,
+                camera_step: SCurveStepOutput::default(),
+                camera_err_rad: 0.0,
+                impulse_fired: false,
+                pre_align_waiting: false,
+            },
+            ui,
+        )
+    }
+
+    /// Steps all [`InteractGate`] variants (`CaptureTarget`, `ConsoleOrElevator`, `ReviveDowned`
+    /// 2200 ms hold, `HoldPosition`, `ExitFlightForInteract`) under `FlatInputOwner::Interact`
+    /// with atomic key release on owner transition or Focus Guard loss.
+    pub fn step_interact_gate(
+        &mut self,
+        inp: &PredictiveArbiterInput<'_>,
+        gate: InteractGate,
+        in_operator: bool,
+    ) -> PredictiveArbiterOutput {
+        if !inp.focused {
+            let triggered = self.was_focused || self.had_held_input;
+            self.flush_all();
+            self.was_focused = false;
+            return PredictiveArbiterOutput {
+                frame: self.empty_frame(CameraOwner::Idle, InteractGate::None),
+                active_owner: self.active_owner.unwrap_or(FlatInputOwner::Interact),
+                atomic_release: triggered,
+                camera_step: SCurveStepOutput::default(),
+                camera_err_rad: 0.0,
+                impulse_fired: false,
+                pre_align_waiting: false,
+            };
+        }
+        self.was_focused = true;
+        if self.active_owner.is_some_and(|prev| prev != FlatInputOwner::Interact) {
+            self.flush_all();
+            self.active_owner = Some(FlatInputOwner::Interact);
+            return PredictiveArbiterOutput {
+                frame: self.empty_frame(CameraOwner::Idle, gate),
+                active_owner: FlatInputOwner::Interact,
+                atomic_release: true,
+                camera_step: SCurveStepOutput::default(),
+                camera_err_rad: 0.0,
+                impulse_fired: false,
+                pre_align_waiting: false,
+            };
+        }
+        self.active_owner = Some(FlatInputOwner::Interact);
+        self.scurve.leave_ui_cursor_if_active();
+        let _ = self.sequencer.observe_live_frame(inp.matrix_seq, inp.now_ms);
+
+        let mut frame = TasInputFrame::default();
+        match gate {
+            InteractGate::ReviveDowned => {
+                self.sequencer.schedule_revive_hold(inp.now_ms);
+            }
+            InteractGate::CaptureTarget | InteractGate::ConsoleOrElevator => {
+                if in_operator && self.allow_operator {
+                    self.sequencer.schedule_transference_urgent(inp.now_ms);
+                } else if inp.grounded {
+                    if let Some(scan) = inp.interact_scan {
+                        self.sequencer.schedule_tap(scan, 21, inp.now_ms, Some(75));
+                    } else {
+                        self.sequencer.schedule_interact_tap(inp.now_ms);
+                    }
+                }
+            }
+            InteractGate::ExitFlightForInteract => {
+                self.sequencer.schedule_tap(SCAN_4, 13, inp.now_ms, None);
+            }
+            InteractGate::None | InteractGate::HoldPosition => {}
+        }
+        self.sequencer
+            .sample(inp.now_ms, &mut frame.keys_down, &mut frame.rmb);
+        frame.keys_down.sort_unstable();
+        frame.keys_down.dedup();
+        self.prev_shift_down = frame.is_down(SCAN_SHIFT);
+        self.had_held_input = !frame.keys_down.is_empty() || frame.lmb || frame.rmb;
+        frame.telemetry = self.build_telemetry(CameraOwner::Idle, gate);
+        PredictiveArbiterOutput {
+            frame,
+            active_owner: FlatInputOwner::Interact,
+            atomic_release: false,
+            camera_step: SCurveStepOutput::default(),
+            camera_err_rad: 0.0,
+            impulse_fired: false,
+            pre_align_waiting: false,
         }
     }
 
@@ -498,6 +685,7 @@ impl PredictiveInputArbiter {
         frame.mouse_dy = out.mouse_dy;
         if out.mouse_dx != 0 || out.mouse_dy != 0 {
             self.last_mouse_seq = Some(matrix_seq);
+            self.last_mouse_ms = Some(now_ms);
             if self.pending_base_basis.is_none() {
                 self.pending_base_basis = Some(basis);
                 self.pending_sent_ms = now_ms;
@@ -543,6 +731,7 @@ impl PredictiveInputArbiter {
         self.scurve.reset_3d_state();
         self.last_slew_ms = None;
         self.last_mouse_seq = None;
+        self.last_mouse_ms = None;
         self.prev_shift_down = false;
         self.pending_dx = 0;
         self.pending_dy = 0;

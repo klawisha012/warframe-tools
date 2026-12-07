@@ -267,6 +267,10 @@ impl IndoorNavMesh {
         self.inner.read().unwrap().baked_tiles
     }
 
+    pub fn link_count(&self) -> usize {
+        self.links.read().unwrap().len()
+    }
+
     /// Returns all non-empty `TileCoord`s covering `geom`'s static collision shapes.
     pub fn tile_grid(&self, geom: &Geometry) -> Vec<TileCoord> {
         non_empty_tile_grid(geom, self.origin, self.cfg.tile_size_m)
@@ -821,6 +825,11 @@ impl IndoorNavMesh {
         for &(lo, hi) in pit_aabbs {
             inner.mesh.mark_box_area(lo, hi, AREA_PIT);
         }
+    }
+
+    /// Marks an arbitrary 3D AABB with `area` (`AREA_PIT` / `AREA_HAZARD`) in O(1) via shared `&self`.
+    pub fn mark_box_area_shared(&self, lo: [f32; 3], hi: [f32; 3], area: u8) {
+        self.inner.write().unwrap().mesh.mark_box_area(lo, hi, area);
     }
 
     /// Sets an O(1) dynamic cost multiplier on an off-mesh link without rebaking any tile.
