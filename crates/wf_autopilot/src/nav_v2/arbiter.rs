@@ -396,6 +396,7 @@ impl PredictiveInputArbiter {
                     if !pre_align_waiting {
                         self.apply_locomotion_action(
                             dir.action,
+                            dir.reason,
                             inp.now_ms,
                             inp.grounded,
                             &mut frame,
@@ -593,6 +594,7 @@ impl PredictiveInputArbiter {
     fn apply_locomotion_action(
         &mut self,
         action: TasAction,
+        reason: &str,
         now_ms: u64,
         grounded: bool,
         frame: &mut TasInputFrame,
@@ -603,10 +605,17 @@ impl PredictiveInputArbiter {
             TasAction::GroundRoll { .. } | TasAction::AirRoll { .. } => {
                 self.sequencer.schedule_roll_tap(now_ms, self.prev_shift_down);
             }
-            TasAction::Slide { .. } | TasAction::LandingCancel { .. } => {
-                // Hold Ctrl continuously while Slide/LandingCancel is commanded so low vents never
-                // prematurely release crouch before ceiling clears >= 2.0 m.
+            TasAction::Slide { .. } => {
+                if reason == "low_vent_slide" {
+                    // Hold Ctrl continuously inside low vents until live ceiling clears >= 2.0 m.
+                    frame.keys_down.push(SCAN_CTRL);
+                } else {
+                    self.sequencer.schedule_slide_burst(now_ms);
+                }
+            }
+            TasAction::LandingCancel { .. } => {
                 frame.keys_down.push(SCAN_CTRL);
+                self.sequencer.schedule_landing_cancel(now_ms);
             }
             TasAction::DoubleJump { .. }
             | TasAction::BrakeDoubleJump

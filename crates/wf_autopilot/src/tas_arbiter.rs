@@ -463,6 +463,30 @@ impl KeySequencer {
         self.mark_combo(TAG, start + tap + 65);
     }
 
+    /// Schedules a crisp `180 ms` `Ctrl` slide burst with `340 ms` cadence so corner/recovery
+    /// slides keep high momentum and never decay into `2.8 m/s` crouch-walk.
+    pub fn schedule_slide_burst(&mut self, now_ms: u64) {
+        const TAG: u8 = 4;
+        if self.is_combo_active(TAG, now_ms) {
+            return;
+        }
+        let hold = self.phase_u64().max(180);
+        self.push_key(SCAN_CTRL, now_ms, now_ms + hold);
+        self.mark_combo(TAG, now_ms + hold + 160);
+    }
+
+    /// Schedules a `240 ms` `Ctrl` hold across touchdown so a 1-frame transition to Sprint never
+    /// releases slide before impact and leaks Warframe's `1.0 s` heavy-landing stagger.
+    pub fn schedule_landing_cancel(&mut self, now_ms: u64) {
+        const TAG: u8 = 4;
+        if self.is_combo_active(TAG, now_ms) {
+            return;
+        }
+        let hold = self.phase_u64().max(240);
+        self.push_key(SCAN_CTRL, now_ms, now_ms + hold);
+        self.mark_combo(TAG, now_ms + 120);
+    }
+
     /// Schedules a single-key tap of duration `phase_ms` (or custom `hold_ms`).
     pub fn schedule_tap(&mut self, scan: u16, tag: u8, now_ms: u64, hold_ms: Option<u64>) {
         if self.is_combo_active(tag, now_ms) {

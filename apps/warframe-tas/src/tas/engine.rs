@@ -2379,7 +2379,11 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
                 wf_proto::FrameKind::Nova if cfg.locomotion.frame_ability_enabled(wf_proto::FrameKind::Nova) => {
                     MovementProfile::NovaPortal
                 }
-                _ if cap_snap.vehicle == wf_proto::VehicleKind::Archwing => MovementProfile::Flight3D,
+                _ if cfg.locomotion.allow_archwing
+                    && cap_snap.vehicle == wf_proto::VehicleKind::Archwing =>
+                {
+                    MovementProfile::Flight3D
+                }
                 _ => cfg.profile,
             };
 
@@ -2432,7 +2436,8 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
 
             let mut current_mode = if snap.in_operator {
                 MoveMode::OperatorSling
-            } else if cap_snap.vehicle == wf_proto::VehicleKind::Archwing
+            } else if (cfg.locomotion.allow_archwing
+                && cap_snap.vehicle == wf_proto::VehicleKind::Archwing)
                 || live_profile == MovementProfile::Flight3D
             {
                 MoveMode::Flight3D
