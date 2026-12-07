@@ -969,6 +969,55 @@ fn collect_combat_candidates(
     out
 }
 
+/// Evaluates standalone combat (auto-aim / autofire) while auto-movement (`cfg.on`) is off.
+/// Leaves `directive: None` so the 250 Hz arbiter never presses or releases the human's WASD keys.
+fn build_standalone_combat_directive(
+    cfg: &TasConfig,
+    objects: &[Object],
+    player: [f32; 3],
+    vel: [f32; 3],
+    sight_geom: Option<&wf_mem::geometry::Geometry>,
+    coll_geom: Option<&wf_mem::geometry::Geometry>,
+    weapon: WeaponState,
+) -> PlannerDirective {
+    let candidates: Vec<CombatCandidate> = collect_combat_candidates(
+        objects,
+        [0.0; 3],
+        wf_proto::TaskAtomKind::HoldOrClearZone,
+        &TypedMissionFlags::default(),
+        InteractGate::None,
+    )
+    .into_iter()
+    .filter(|c| !matches!(c.kind, TargetKind::DestructibleGrate))
+    .collect();
+    let combat_eval = TasCombat::new(cfg.loadout);
+    let mut evaluated = combat_eval.evaluate(&CombatEvalInput {
+        player_pos: player,
+        player_vel: vel,
+        move_dir: [0.0; 3],
+        mode: MoveMode::ParkourGround,
+        in_wukong_cloud: false,
+        sight_geom,
+        coll_geom,
+        weapon,
+        candidates: &candidates,
+        allow_idle_reload: false,
+        weakpoint_only: cfg.weakpoint_only,
+    });
+    if !cfg.autofire && matches!(evaluated.action, CombatAction::Melee { .. }) {
+        evaluated.action = CombatAction::None;
+    }
+    PlannerDirective {
+        active: true,
+        directive: None,
+        combat: evaluated,
+        allow_combat_aim: cfg.auto_aim,
+        allow_combat_fire: cfg.autofire,
+        allow_operator: false,
+        ..PlannerDirective::default()
+    }
+}
+
 /// Собирает живые динамические цели кадра (`LotusNpcAvatar`, враги, цели захвата, маркеры, решётки) для `wf-replay`.
 fn collect_dynamic_targets(objects: &[Object], player: [f32; 3]) -> Vec<replay::DynamicTarget> {
     use replay::{DynamicTarget, DynamicTargetKind};
@@ -1444,11 +1493,13 @@ fn start_arbiter_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
                                     aux_tap = Some((SCAN_2, now_inst + Duration::from_millis(45)));
                                 }
                             } else if dir.combat.request_weapon_swap
+                                && (dir.allow_combat_fire || dir.directive.is_some())
                                 && now_ms.saturating_sub(last_swap_ms) >= 500
                             {
                                 last_swap_ms = now_ms;
                                 aux_tap = Some((SCAN_F, now_inst + Duration::from_millis(45)));
                             } else if dir.combat.request_reload
+                                && (dir.allow_combat_fire || dir.directive.is_some())
                                 && !out.pre_align_waiting
                                 && !out.impulse_fired
                                 && now_ms.saturating_sub(last_reload_ms) >= 900
@@ -1738,9 +1789,10 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
             }
 
             let cfg = CONFIG.lock().unwrap().clone();
-            // Crisp 60 Hz (16 ms) Nav v2 planner cadence while active (< 0.2 ms compute/tick),
-            // relaxing to 25 Hz (40 ms) while stopped.
-            let tick_dur = Duration::from_millis(if cfg.on { 16 } else { 40 });
+            let standalone_combat = !cfg.on && cfg.combat_on && (cfg.auto_aim || cfg.autofire);
+            // Crisp 60 Hz (16 ms) planner cadence while auto-walk or standalone combat is active,
+            // relaxing to 25 Hz (40 ms) while fully stopped.
+            let tick_dur = Duration::from_millis(if cfg.on || standalone_combat { 16 } else { 40 });
             let now_pace = Instant::now();
             if next_tick_at > now_pace {
                 std::thread::sleep(next_tick_at - now_pace);
@@ -2038,7 +2090,26 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
                 op_elapsed_s = 0.0;
                 op_in_burst = false;
                 since_sling_s = 5.0;
-                directive_slot().store(PlannerDirective::default());
+                let (standalone_dir, standalone_snap) = if standalone_combat {
+                    let dir = build_standalone_combat_directive(
+                        &cfg,
+                        &snap.objects,
+                        player,
+                        vel,
+                        sight.as_deref(),
+                        coll.as_deref(),
+                        map_weapon_state(*LIVE_WEAPON.read().unwrap()),
+                    );
+                    let snap_line = match dir.combat.action {
+                        CombatAction::Shoot { aim_point, .. }
+                        | CombatAction::Melee { aim_point, .. } => Some((player, aim_point)),
+                        CombatAction::None => None,
+                    };
+                    (dir, snap_line)
+                } else {
+                    (PlannerDirective::default(), None)
+                };
+                directive_slot().store(standalone_dir);
                 if let Ok(mut t) = TELEMETRY.write() {
                     t.cur_speed = cur_speed;
                     t.vy = vel[1];
@@ -2047,8 +2118,12 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
                     t.stop_dist = goal.map_or(0.0, |g| d3(player, g));
                     t.phase = phase.to_owned();
                     t.tile_id = tile_id;
-                    t.status = "остановлен".to_owned();
-                    t.combat_snap_line = None;
+                    t.status = if standalone_combat {
+                        "бой (ручной)".to_owned()
+                    } else {
+                        "остановлен".to_owned()
+                    };
+                    t.combat_snap_line = standalone_snap;
                     t.completed_rotations = ee_state.completed_rotations;
                     t.topology = topology;
                     let eff = cfg.locomotion.effective_frame(cap_snap.frame);
@@ -3416,6 +3491,53 @@ mod tests {
         assert_eq!(cands.len(), 1, "only CaptureTarget must remain, got {cands:?}");
         assert_eq!(cands[0].kind, TargetKind::CaptureTarget);
         assert_eq!(cands[0].vel, [2.0, 0.0, 0.0]);
+    }
+
+    #[test]
+    fn standalone_combat_targets_enemy_without_locomotion_and_skips_grates() {
+        let mk = |kind: &str, pos: [f32; 3], cats: &[&str]| Object {
+            pos,
+            head: Some([pos[0], pos[1] + 1.6, pos[2]]),
+            weakpoints: vec![wf_mem::Weakpoint {
+                pos: [pos[0], pos[1] + 1.6, pos[2]],
+                multiplier: 3.0,
+            }],
+            kind: kind.to_owned(),
+            hierarchy: vec![kind.to_owned()],
+            categories: cats.iter().map(|s| (*s).to_owned()).collect(),
+            rarity: wf_mem::Rarity::Common,
+            projected: None,
+            distance: 10.0,
+            service: false,
+        };
+        let objs = vec![
+            mk("OrokinVentGrate", [0.0, 1.5, 6.0], &[]),
+            mk("RifleLancerAvatar", [0.0, 0.0, 12.0], &["enemies"]),
+        ];
+        let mut cfg = TasConfig::default_const();
+        cfg.on = false;
+        cfg.combat_on = true;
+        cfg.auto_aim = true;
+        cfg.autofire = false;
+        cfg.weakpoint_only = true;
+        let weapon = WeaponState {
+            active_slot: WeaponSlot::Primary,
+            ammo_in_clip: 20,
+            clip_size: 30,
+            reserve_ammo: 100,
+        };
+        let dir = build_standalone_combat_directive(&cfg, &objs, [0.0; 3], [0.0; 3], None, None, weapon);
+        assert!(dir.active);
+        assert!(dir.directive.is_none(), "standalone combat must not emit locomotion directive");
+        assert!(dir.allow_combat_aim);
+        assert!(!dir.allow_combat_fire);
+        assert!(matches!(
+            dir.combat.action,
+            CombatAction::Shoot {
+                kind: TargetKind::HostileEnemy { .. },
+                ..
+            }
+        ));
     }
 
     #[test]
