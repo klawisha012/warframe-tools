@@ -4,6 +4,7 @@
 pub mod ahead;
 pub mod arbiter;
 pub mod executor;
+pub mod vertical_recovery;
 
 pub use ahead::{
     AheadWindow, CorridorEvent, DOORWAY_LINTEL_DEFAULT_H_M, LOOKAHEAD_HORIZON_M,
@@ -17,3 +18,4 @@ pub use executor::{
     NoopSkillExtension, SkillContext, SkillDirective, SkillExtension, SkillState, SkillTickInput,
     TacticalSkillExecutor,
 };
+pub use vertical_recovery::*;
