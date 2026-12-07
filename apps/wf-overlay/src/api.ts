@@ -63,6 +63,8 @@ export function normalizeStateResponse(raw: Partial<StateResponse>): OverlaySnap
     aimOn: Boolean(raw.aim_on),
     autoAimOn: raw.auto_aim_on ?? true,
     weakpointOnly: Boolean(raw.weakpoint_only),
+    visibleOnly: raw.visible_only ?? true,
+    aimSmoothness: finiteNumber(raw.aim_smoothness, 0.25),
     autofireOn: Boolean(raw.autofire_on),
     directorEnabled,
     loadout: {

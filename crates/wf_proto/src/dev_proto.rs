@@ -257,6 +257,10 @@ pub struct StateResponse {
     pub auto_aim_on: bool,
     #[serde(default)]
     pub weakpoint_only: bool,
+    #[serde(default = "default_true")]
+    pub visible_only: bool,
+    #[serde(default = "default_aim_smoothness")]
+    pub aim_smoothness: f32,
     #[serde(default)]
     pub autofire_on: bool,
     #[serde(default)]
@@ -419,6 +423,10 @@ pub struct CtrlRequest {
     pub auto_aim: Option<bool>,
     #[serde(default)]
     pub weakpoint_only: Option<bool>,
+    #[serde(default)]
+    pub visible_only: Option<bool>,
+    #[serde(default)]
+    pub aim_smoothness: Option<f32>,
     pub autofire: Option<bool>,
     #[serde(default)]
     pub allow_primary: Option<bool>,
@@ -660,6 +668,7 @@ pub struct StripResponse {
 }
 
 fn default_true() -> bool { true }
+fn default_aim_smoothness() -> f32 { 0.25 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct RunRequest {
@@ -671,6 +680,10 @@ pub struct RunRequest {
     pub auto_aim: Option<bool>,
     #[serde(default)]
     pub weakpoint_only: Option<bool>,
+    #[serde(default)]
+    pub visible_only: Option<bool>,
+    #[serde(default)]
+    pub aim_smoothness: Option<f32>,
     pub autofire: Option<bool>,
     #[serde(default)]
     pub allow_primary: Option<bool>,
@@ -844,6 +857,8 @@ mod tests {
             aim_on: false,
             auto_aim_on: true,
             weakpoint_only: false,
+            visible_only: true,
+            aim_smoothness: 0.25,
             autofire_on: false,
             loadout: LoadoutPolicyDto::default(),
             scenario: ScenarioInfo {
@@ -939,6 +954,8 @@ mod tests {
             aim_on: false,
             auto_aim_on: true,
             weakpoint_only: false,
+            visible_only: true,
+            aim_smoothness: 0.25,
             autofire_on: false,
             loadout: LoadoutPolicyDto::default(),
             scenario: ScenarioInfo {

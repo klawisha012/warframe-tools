@@ -20,7 +20,6 @@ import {
   RadioIcon,
   RefreshIcon,
   SearchIcon,
-  ShieldIcon,
   StopIcon,
 } from "./Icons";
 
@@ -533,7 +532,19 @@ export interface CombatTabProps {
   onTune: (patch: TunePatch) => void;
 }
 
+function aimSmoothnessLabel(smoothness: number): string {
+  const pct = Math.round(Math.min(1, Math.max(0, smoothness)) * 100);
+  if (pct <= 1) return "Моментальная";
+  if (pct <= 25) return "Быстрая";
+  if (pct <= 60) return "Средняя";
+  if (pct <= 85) return "Плавная";
+  return "Очень плавная";
+}
+
 export const CombatTab: Component<CombatTabProps> = (props) => {
+  const smoothnessPct = () =>
+    Math.round(Math.min(1, Math.max(0, props.snapshot.aimSmoothness)) * 100);
+
   return (
     <div
       id="panel-combat"
@@ -545,14 +556,9 @@ export const CombatTab: Component<CombatTabProps> = (props) => {
       <section class="wf-surface-card rounded-lg p-3 space-y-2.5">
         <div class="flex items-center justify-between">
           <div>
-            <h2 class="text-xs font-semibold text-[var(--wf-ink)]">Бой и наведение</h2>
+            <h2 class="text-xs font-semibold text-[var(--wf-ink)]">Наведение и стрельба</h2>
             <p class="mt-0.5 text-[11px] text-[var(--wf-muted)]">
-              <Show
-                when={props.snapshot.aimOn}
-                fallback="Автобой — главный переключатель: пока он выключен, наведение, огонь и снос решёток неактивны"
-              >
-                Автобой активен: наведение и огонь можно переключать раздельно
-              </Show>
+              Автонаведение и автострельба работают независимо, в том числе без автопередвижения
             </p>
           </div>
           <span class="wf-mono shrink-0 text-[11px] text-[var(--wf-muted)]">
@@ -560,19 +566,7 @@ export const CombatTab: Component<CombatTabProps> = (props) => {
           </span>
         </div>
 
-        <div class="grid grid-cols-1 gap-2 sm:grid-cols-3">
-          <button
-            type="button"
-            data-testid="combat-aim-toggle"
-            disabled={!props.connected}
-            aria-pressed={props.snapshot.aimOn}
-            onClick={() => props.onCtrl({ aim: !props.snapshot.aimOn })}
-            class="wf-btn py-2 text-xs font-medium"
-            classList={{ "wf-btn-accent": props.snapshot.aimOn }}
-          >
-            <ShieldIcon />
-            Автобой: {props.snapshot.aimOn ? "Вкл" : "Выкл"}
-          </button>
+        <div class="grid grid-cols-1 gap-2 sm:grid-cols-2">
           <button
             type="button"
             data-testid="combat-autoaim-toggle"
@@ -595,9 +589,56 @@ export const CombatTab: Component<CombatTabProps> = (props) => {
             classList={{ "wf-btn-warn": props.snapshot.autofireOn }}
           >
             <FlameIcon />
-            Автоогонь: {props.snapshot.autofireOn ? "Вкл" : "Выкл"}
+            Автострельба: {props.snapshot.autofireOn ? "Вкл" : "Выкл"}
           </button>
         </div>
+
+        <div class="rounded-md px-2 py-1.5 space-y-1">
+          <div class="flex items-center justify-between text-[11px]">
+            <span>Плавность наводки</span>
+            <span class="wf-mono text-[var(--wf-accent)]" data-testid="aim-smoothness-label">
+              {aimSmoothnessLabel(props.snapshot.aimSmoothness)} ({smoothnessPct()}%)
+            </span>
+          </div>
+          <input
+            type="range"
+            min="0"
+            max="100"
+            step="5"
+            disabled={!props.connected}
+            data-testid="slider-aim-smoothness"
+            value={smoothnessPct()}
+            onInput={(e) =>
+              props.onCtrl({
+                aim_smoothness: Number(e.currentTarget.value) / 100,
+              })
+            }
+            class="w-full accent-[var(--wf-accent)]"
+          />
+          <div class="flex justify-between text-[10px] text-[var(--wf-muted)]">
+            <span>Моментальная</span>
+            <span>Средняя</span>
+            <span>Очень плавная</span>
+          </div>
+        </div>
+
+        <label
+          class="flex items-center justify-between rounded-md px-2 py-1.5"
+          classList={{
+            "cursor-pointer hover:bg-[var(--wf-surface-hi)]": props.connected,
+            "cursor-not-allowed opacity-60": !props.connected,
+          }}
+        >
+          <span>Только видимые (наводиться и стрелять без прострела стен)</span>
+          <input
+            type="checkbox"
+            disabled={!props.connected}
+            data-testid="toggle-visible-only"
+            checked={props.snapshot.visibleOnly}
+            onChange={(e) => props.onCtrl({ visible_only: e.currentTarget.checked })}
+            class="wf-checkbox h-3.5 w-3.5"
+          />
+        </label>
 
         <label
           class="flex items-center justify-between rounded-md px-2 py-1.5"

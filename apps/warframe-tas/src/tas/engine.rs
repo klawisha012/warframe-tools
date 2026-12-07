@@ -411,6 +411,7 @@ struct PlannerDirective {
     allow_combat_aim: bool,
     allow_combat_fire: bool,
     weakpoint_only: bool,
+    aim_smoothness: f32,
     allow_operator: bool,
     interact_gate: InteractGate,
     interact_scan: Option<u16>,
@@ -1017,8 +1018,8 @@ fn build_standalone_combat_directive(
         move_dir: [0.0; 3],
         mode: MoveMode::ParkourGround,
         in_wukong_cloud: false,
-        sight_geom,
-        coll_geom,
+        sight_geom: if cfg.visible_only { sight_geom } else { None },
+        coll_geom: if cfg.visible_only { coll_geom } else { None },
         weapon,
         candidates: &candidates,
         allow_idle_reload: false,
@@ -1034,6 +1035,7 @@ fn build_standalone_combat_directive(
         allow_combat_aim: cfg.auto_aim,
         allow_combat_fire: cfg.autofire,
         weakpoint_only: cfg.weakpoint_only,
+        aim_smoothness: cfg.aim_smoothness,
         allow_operator: false,
         ..PlannerDirective::default()
     }
@@ -1277,6 +1279,7 @@ fn start_arbiter_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
             let allow_operator = dir.allow_operator;
             let in_operator = snap.in_operator && allow_operator;
             arbiter.set_allow_operator(allow_operator);
+            arbiter.set_combat_aim_smoothness(dir.aim_smoothness);
 
             if dir.tap_id != 0 && dir.tap_id != last_tap_id {
                 last_tap_id = dir.tap_id;
@@ -1809,7 +1812,7 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
             }
 
             let cfg = CONFIG.lock().unwrap().clone();
-            let standalone_combat = !cfg.on && cfg.combat_on && (cfg.auto_aim || cfg.autofire);
+            let standalone_combat = !cfg.on && (cfg.auto_aim || cfg.autofire);
             // Crisp 60 Hz (16 ms) planner cadence while auto-walk or standalone combat is active,
             // relaxing to 25 Hz (40 ms) while fully stopped.
             let tick_dur = Duration::from_millis(if cfg.on || standalone_combat { 16 } else { 40 });
@@ -2261,6 +2264,7 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
                     allow_combat_aim: false,
                     allow_combat_fire: false,
                     weakpoint_only: false,
+                    aim_smoothness: cfg.aim_smoothness,
                     allow_operator: false,
                     interact_gate: InteractGate::None,
                     interact_scan,
@@ -2570,7 +2574,7 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
                 && tracked_mode == MoveMode::Flight3D
                 && buff_remaining_s > 0.0;
             let weapon_state = map_weapon_state(*LIVE_WEAPON.read().unwrap());
-            let mut combat_dir = if cfg.combat_on && (cfg.auto_aim || cfg.autofire) {
+            let mut combat_dir = if cfg.auto_aim || cfg.autofire {
                 let candidates = collect_combat_candidates(
                     &snap.objects,
                     cap_vel_ema,
@@ -2585,8 +2589,8 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
                     move_dir: prev_move_dir_3d,
                     mode: current_mode,
                     in_wukong_cloud,
-                    sight_geom: sight.as_deref(),
-                    coll_geom: coll.as_deref(),
+                    sight_geom: if cfg.visible_only { sight.as_deref() } else { None },
+                    coll_geom: if cfg.visible_only { coll.as_deref() } else { None },
                     weapon: weapon_state,
                     candidates: &candidates,
                     allow_idle_reload: !prev_action_needs_impulse,
@@ -2613,9 +2617,7 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
                 }
                 CombatAction::None => None,
             };
-            let combat_owns_camera = cfg.combat_on
-                && (cfg.auto_aim || cfg.autofire)
-                && combat_target.is_some();
+            let combat_owns_camera = (cfg.auto_aim || cfg.autofire) && combat_target.is_some();
 
             // Map MissionDirector objective into NavV2 `stop_goal` + `ArrivalTargetKind`.
             let is_extraction_phase = eval_atom == wf_proto::TaskAtomKind::Extract;
@@ -2972,6 +2974,7 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
                 allow_combat_aim: cfg.auto_aim,
                 allow_combat_fire: cfg.autofire,
                 weakpoint_only: cfg.weakpoint_only,
+                aim_smoothness: cfg.aim_smoothness,
                 allow_operator: cfg.locomotion.allow_operator,
                 interact_gate: effective_interact_gate,
                 interact_scan,
@@ -3580,6 +3583,44 @@ mod tests {
                 ..
             }
         ));
+
+        // Verify `visible_only` toggles LOS occlusion gating, and `aim_smoothness = 0.0` snaps faster than `1.0`.
+        let wall = wf_mem::geometry::Geometry::from_tris(vec![
+            [[-5.0, -1.0, 5.0], [5.0, -1.0, 5.0], [5.0, 5.0, 5.0]],
+            [[-5.0, -1.0, 5.0], [5.0, 5.0, 5.0], [-5.0, 5.0, 5.0]],
+        ]);
+        cfg.visible_only = true;
+        let blocked = build_standalone_combat_directive(
+            &cfg, &objs, [0.0; 3], [0.0; 3], cam_origin, &cam_matrix, Some(&wall), None, weapon,
+        );
+        assert_eq!(blocked.combat.action, CombatAction::None);
+        cfg.visible_only = false;
+        let through_wall = build_standalone_combat_directive(
+            &cfg, &objs, [0.0; 3], [0.0; 3], cam_origin, &cam_matrix, Some(&wall), None, weapon,
+        );
+        assert!(matches!(through_wall.combat.action, CombatAction::Shoot { target_id: 2, .. }));
+
+        let mut snap_arb = PredictiveInputArbiter::new();
+        snap_arb.set_combat_aim_smoothness(0.0);
+        let mut smooth_arb = PredictiveInputArbiter::new();
+        smooth_arb.set_combat_aim_smoothness(1.0);
+        let p_in = PredictiveArbiterInput {
+            now_ms: 100,
+            matrix_seq: 1,
+            camera_matrix: cam_matrix,
+            focused: true,
+            owner: FlatInputOwner::CombatAim,
+            combat_aim_dir: Some([0.3, 0.0, 1.0]),
+            ..PredictiveArbiterInput::default()
+        };
+        let snap_out = snap_arb.step(&p_in);
+        let smooth_out = smooth_arb.step(&p_in);
+        assert!(
+            snap_out.frame.mouse_dx > smooth_out.frame.mouse_dx * 5,
+            "instant snap dx={} must far exceed ultra-smooth dx={}",
+            snap_out.frame.mouse_dx,
+            smooth_out.frame.mouse_dx
+        );
     }
 
     #[test]

@@ -39,6 +39,8 @@ pub struct UnifiedTasConfig {
     pub combat_on: bool,
     pub auto_aim: bool,
     pub weakpoint_only: bool,
+    pub visible_only: bool,
+    pub aim_smoothness: f32,
     pub autofire: bool,
     pub loadout: LoadoutPolicy,
     pub record_replay: bool,
@@ -58,6 +60,8 @@ impl UnifiedTasConfig {
             combat_on: true,
             auto_aim: true,
             weakpoint_only: false,
+            visible_only: true,
+            aim_smoothness: 0.25,
             autofire: true,
             loadout: LoadoutPolicy {
                 allow_primary: true,
@@ -335,6 +339,14 @@ impl UnifiedTasConfig {
             "weakpoint_only" => {
                 let Some(b) = val.as_bool() else { return false };
                 self.weakpoint_only = b;
+            }
+            "visible_only" => {
+                let Some(b) = val.as_bool() else { return false };
+                self.visible_only = b;
+            }
+            "aim_smoothness" => {
+                let Some(f) = val.as_f32() else { return false };
+                self.aim_smoothness = f.clamp(0.0, 1.0);
             }
             "autofire" => {
                 let Some(b) = val.as_bool() else { return false };

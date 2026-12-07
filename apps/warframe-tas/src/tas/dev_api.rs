@@ -361,12 +361,26 @@ fn apply_ctrl(req: &CtrlRequest) {
         }
         if let Some(a) = req.aim {
             cfg.combat_on = a;
+            if !a {
+                cfg.auto_aim = false;
+                cfg.autofire = false;
+            } else if !cfg.auto_aim && !cfg.autofire {
+                cfg.auto_aim = true;
+            }
         }
         if let Some(aa) = req.auto_aim {
             cfg.auto_aim = aa;
         }
         if let Some(wo) = req.weakpoint_only {
             cfg.weakpoint_only = wo;
+        }
+        if let Some(vo) = req.visible_only {
+            cfg.visible_only = vo;
+        }
+        if let Some(sm) = req.aim_smoothness {
+            if sm.is_finite() {
+                cfg.aim_smoothness = sm.clamp(0.0, 1.0);
+            }
         }
         if let Some(af) = req.autofire {
             cfg.autofire = af;
@@ -445,9 +459,11 @@ fn build_state(shared: &RwLock<Shared>) -> StateResponse {
         cam_forward,
         cam_right,
         radar_on: true,
-        aim_on: cfg.combat_on,
+        aim_on: cfg.auto_aim || cfg.autofire,
         auto_aim_on: cfg.auto_aim,
         weakpoint_only: cfg.weakpoint_only,
+        visible_only: cfg.visible_only,
+        aim_smoothness: cfg.aim_smoothness,
         autofire_on: cfg.autofire,
         loadout: LoadoutPolicyDto {
             primary: cfg.loadout.allow_primary,
@@ -607,6 +623,8 @@ fn execute_run(shared: &RwLock<Shared>, req: &RunRequest) -> RunResponse {
         aim: req.aim,
         auto_aim: req.auto_aim,
         weakpoint_only: req.weakpoint_only,
+        visible_only: req.visible_only,
+        aim_smoothness: req.aim_smoothness,
         autofire: req.autofire,
         allow_primary: req.allow_primary,
         allow_secondary: req.allow_secondary,

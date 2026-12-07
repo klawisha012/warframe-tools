@@ -130,7 +130,7 @@ export const ControlPanel: Component<ControlPanelProps> = (props) => {
     if (id === "autorun" && props.snapshot.walkOn) {
       return { text: "ON", tone: "ok" };
     }
-    if (id === "combat" && (props.snapshot.aimOn || props.snapshot.autofireOn)) {
+    if (id === "combat" && (props.snapshot.autoAimOn || props.snapshot.autofireOn)) {
       return { text: "ON", tone: "accent" };
     }
     if (id === "tune" && props.snapshot.traceRecording) {
@@ -184,13 +184,13 @@ export const ControlPanel: Component<ControlPanelProps> = (props) => {
         type="button"
         data-testid="ctrl-aim-btn"
         disabled={!props.connected}
-        aria-pressed={props.snapshot.aimOn}
-        onClick={() => props.onCtrl({ aim: !props.snapshot.aimOn })}
+        aria-pressed={props.snapshot.autoAimOn}
+        onClick={() => props.onCtrl({ auto_aim: !props.snapshot.autoAimOn })}
         class="wf-btn px-2.5 py-2 text-xs font-medium"
-        classList={{ "wf-btn-accent": props.snapshot.aimOn }}
+        classList={{ "wf-btn-accent": props.snapshot.autoAimOn }}
       >
         <CrosshairIcon />
-        Автобой
+        Автонаведение
       </button>
 
       <button
@@ -203,7 +203,7 @@ export const ControlPanel: Component<ControlPanelProps> = (props) => {
         classList={{ "wf-btn-warn": props.snapshot.autofireOn }}
       >
         <FlameIcon />
-        Автоогонь
+        Автострельба
       </button>
     </section>
   );

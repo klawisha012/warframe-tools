@@ -621,6 +621,8 @@ mod tests {
             aim_on: true,
             auto_aim_on: false,
             weakpoint_only: false,
+            visible_only: true,
+            aim_smoothness: 0.25,
             autofire_on: true,
             loadout: LoadoutPolicyDto::default(),
             scenario: ScenarioInfo {

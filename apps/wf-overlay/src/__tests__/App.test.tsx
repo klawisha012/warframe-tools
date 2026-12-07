@@ -93,7 +93,7 @@ describe("App overlay UI", () => {
       .filter(([url]) => String(url).endsWith("/ctrl"))
       .map(([, init]) => JSON.parse(String(init?.body)));
 
-    expect(ctrlBodies).toEqual([{ walk: true }, { aim: true }, { autofire: true }]);
+    expect(ctrlBodies).toEqual([{ walk: true }, { auto_aim: false }, { autofire: true }]);
   });
 
   it("keeps Warframe parkour locked on and sends exact Contract D keys via POST /tune", async () => {
