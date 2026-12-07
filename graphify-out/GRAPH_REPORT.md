@@ -1,7 +1,7 @@
 # Graph Report - warframe-tools  (2026-12-07)
 
 ## Corpus Check
-- 158 files · ~310,163 words
+- 158 files · ~310,240 words
 - Verdict: corpus is large enough that graph structure adds value.
 - Unclassified: 1 file(s) not represented in the graph (top: .ico 1)
 
@@ -11,7 +11,7 @@
 - Token cost: 0 input · 0 output
 
 ## Graph Freshness
-- Built from commit: `200fd0fe`
+- Built from commit: `6286b8f4`
 - Run `git rev-parse HEAD` and compare to check if the graph is stale.
 - Run `graphify update .` after code changes (no API cost).
 
@@ -219,14 +219,14 @@
 - 2-file cycle: `crates/wf_replay/src/geometry_audit.rs -> crates/wf_replay/src/lib.rs -> crates/wf_replay/src/geometry_audit.rs`
 - 2-file cycle: `crates/wf_autopilot/src/director/entity_predicates.rs -> crates/wf_autopilot/src/director/mod.rs -> crates/wf_autopilot/src/director/entity_predicates.rs`
 - 2-file cycle: `crates/wf_proto/src/contracts.rs -> crates/wf_proto/src/lib.rs -> crates/wf_proto/src/contracts.rs`
-- 2-file cycle: `crates/wf_autopilot/src/abilities.rs -> crates/wf_autopilot/src/physics.rs -> crates/wf_autopilot/src/abilities.rs`
-- 2-file cycle: `apps/wf-dev/src/replay_cmd.rs -> apps/wf-dev/src/replay_geo.rs -> apps/wf-dev/src/replay_cmd.rs`
-- 2-file cycle: `crates/wf_autopilot/src/director/barriers.rs -> crates/wf_autopilot/src/director/mod.rs -> crates/wf_autopilot/src/director/barriers.rs`
 - 2-file cycle: `crates/wf_mem/src/hud_waypoint.rs -> crates/wf_mem/src/lib.rs -> crates/wf_mem/src/hud_waypoint.rs`
 - 2-file cycle: `crates/wf_proto/src/dev_proto.rs -> crates/wf_proto/src/lib.rs -> crates/wf_proto/src/dev_proto.rs`
+- 2-file cycle: `apps/wf-dev/src/replay_cmd.rs -> apps/wf-dev/src/replay_geo.rs -> apps/wf-dev/src/replay_cmd.rs`
+- 2-file cycle: `crates/wf_autopilot/src/director/barriers.rs -> crates/wf_autopilot/src/director/mod.rs -> crates/wf_autopilot/src/director/barriers.rs`
+- 2-file cycle: `crates/wf_autopilot/src/abilities.rs -> crates/wf_autopilot/src/physics.rs -> crates/wf_autopilot/src/abilities.rs`
 - 2-file cycle: `crates/wf_autopilot/src/guards/mod.rs -> crates/wf_autopilot/src/guards/safety.rs -> crates/wf_autopilot/src/guards/mod.rs`
-- 2-file cycle: `crates/wf_replay/src/lib.rs -> crates/wf_replay/src/root_cause.rs -> crates/wf_replay/src/lib.rs`
 - 2-file cycle: `crates/wf_replay/src/lib.rs -> crates/wf_replay/src/replay.rs -> crates/wf_replay/src/lib.rs`
+- 2-file cycle: `crates/wf_replay/src/lib.rs -> crates/wf_replay/src/root_cause.rs -> crates/wf_replay/src/lib.rs`
 - 2-file cycle: `crates/wf_proto/src/lib.rs -> crates/wf_proto/src/workers.rs -> crates/wf_proto/src/lib.rs`
 - 2-file cycle: `apps/wf-dev/src/live.rs -> apps/wf-dev/src/main.rs -> apps/wf-dev/src/live.rs`
 - 3-file cycle: `crates/wf_replay/src/lib.rs -> crates/wf_replay/src/replay.rs -> crates/wf_replay/src/scene.rs -> crates/wf_replay/src/lib.rs`
@@ -874,16 +874,16 @@ Nodes (5): WfBorderEdge, a, b, outward_xz, poly_ref
 _Questions this graph is uniquely positioned to answer:_
 
 - **Why does `Geometry` connect `Geometry` to `level_render.rs`, `vertical_recovery.rs`, `V`, `pipeline.rs`, `ffi.rs`, `landscape/mod.rs`, `wf_autopilot/src/lib.rs`, `make_base_input`, `eval_single`, `adapters.rs`, `abilities.rs`, `landscape/mod.rs`, `indoor_navmesh_router_tests.rs`, `PolicyAdapter`, `navmesh_overlay.rs`, `ReachabilityTable`, `arrival.rs`, `executor.rs`, `nav_v2_executor_tests.rs`, `triangulate.rs`, `DecisionFrame`, `replay_3d.rs`, `TileCoord`, `physx.rs`, `GeometrySnap`, `wfs3_navmesh_bench.rs`, `Kind`, `d3`, `Local3DPath`, `.read_dynamic_near`?**
-  _High betweenness centrality (0.108) - this node is a cross-community bridge._
+  _High betweenness centrality (0.113) - this node is a cross-community bridge._
 - **What connects `Current`, `Lower`, `Upper` to the rest of the system?**
   _393 weakly-connected nodes found - possible documentation gaps or missing edges._
 - **Should `level_render.rs` be split into smaller, more focused modules?**
   _Cohesion score 0.09465891062929667 - nodes in this community are weakly interconnected._
 - **Why does `d3()` connect `d3` to `vertical_recovery.rs`, `InteractiveBarrier`, `pipeline.rs`, `ffi.rs`, `engine.rs`, `wf_autopilot/src/lib.rs`, `landscape/mod.rs`, `make_base_input`, `session_hazards.rs`, `adapters.rs`, `abilities.rs`, `landscape/mod.rs`, `ReachabilityTable`, `executor.rs`, `SensedEntity`, `Geometry`, `dev_api.rs`, `director/mod.rs`, `wfs3_navmesh_bench.rs`, `Local3DPath`, `nav_v2_world_tests.rs`?**
-  _High betweenness centrality (0.034) - this node is a cross-community bridge._
+  _High betweenness centrality (0.042) - this node is a cross-community bridge._
 - **Should `vertical_recovery.rs` be split into smaller, more focused modules?**
   _Cohesion score 0.07226107226107226 - nodes in this community are weakly interconnected._
-- **Why does `WorkerId` connect `WorkerId` to `dev_proto.rs`, `minigames.rs`, `engine.rs`, `guard_orchestrator_tests.rs`?**
-  _High betweenness centrality (0.033) - this node is a cross-community bridge._
+- **Why does `SessionHazard` connect `session_hazards.rs` to `pipeline.rs`, `engine.rs`, `vertical_recovery.rs`, `NavV2Pipeline`?**
+  _High betweenness centrality (0.023) - this node is a cross-community bridge._
 - **Should `Warframe — смещения игровых сущностей (локальный read-only разбор)` be split into smaller, more focused modules?**
   _Cohesion score 0.13333333333333333 - nodes in this community are weakly interconnected._
