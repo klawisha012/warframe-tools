@@ -954,9 +954,9 @@
     "semantic_hash": ""
   },
   "docs/adr/0029-cross-platform-linux-wayland-kde.md": {
-    "mtime": 1796666042.7499816,
-    "seen": 1796666051.1349566,
-    "ast_hash": "0c88df59fa2578b577413a567a095f37",
+    "mtime": 1796666530.7565985,
+    "seen": 1796666538.5793786,
+    "ast_hash": "3a7130cebbc58f89d6f715d4e4d28119",
     "semantic_hash": ""
   },
   "apps/wf-overlay/pnpm-lock.yaml": {
