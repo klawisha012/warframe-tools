@@ -15,7 +15,17 @@ pub const ARRIVAL_MAX_DY_M: f32 = 2.2;
 /// Default `[X]` interact radius (m) for Capture targets, consoles, and pressure plates.
 pub const INTERACT_RADIUS_DEFAULT_M: f32 = 1.6;
 /// Default extraction pad settle radius (m).
-pub const EXTRACTION_PAD_RADIUS_M: f32 = 2.2;
+pub const EXTRACTION_PAD_RADIUS_M: f32 = 0.65;
+/// Stationary hold duration (s) on an extraction pad before starting the monotonic spiral sweep.
+const EXTRACT_SWEEP_DELAY_S: f32 = 1.5;
+/// Initial and maximum spiral sweep radius (m) around the extraction marker.
+const EXTRACT_SWEEP_MIN_R_M: f32 = 0.85;
+const EXTRACT_SWEEP_MAX_R_M: f32 = 2.5;
+/// Distance (m) from the extraction marker beyond which an active sweep resets.
+const EXTRACT_SWEEP_KEEP_DIST_M: f32 = 4.5;
+/// Duration (s) per 90 deg spiral quadrant and radial expansion rate (m/s).
+const EXTRACT_SWEEP_QUADRANT_S: f32 = 0.65;
+const EXTRACT_SWEEP_RADIAL_RATE_M_S: f32 = 0.45;
 /// Speed threshold (m/s) inside `interact_radius_m` above which counter-WASD braking stays active.
 pub const HOLD_STOP_SPEED_M_S: f32 = 2.0;
 /// Airborne horizontal speed threshold (m/s) within `10 m` triggering `AimGlide` counter-braking.
@@ -116,6 +126,9 @@ pub struct PrecisionArrivalController {
     braking_active: bool,
     hop_cd_s: f32,
     extract_hold_s: f32,
+    extract_sweep_active: bool,
+    extract_sweep_s: f32,
+    extract_anchor: Option<[f32; 3]>,
     standoff_band: StandoffBand,
     strafe_sign: f32,
     last_decision: Option<ArrivalDecision>,
@@ -133,6 +146,9 @@ impl PrecisionArrivalController {
             braking_active: false,
             hop_cd_s: 0.0,
             extract_hold_s: 0.0,
+            extract_sweep_active: false,
+            extract_sweep_s: 0.0,
+            extract_anchor: None,
             standoff_band: StandoffBand::Neutral,
             strafe_sign: 1.0,
             last_decision: None,
@@ -206,6 +222,7 @@ impl PrecisionArrivalController {
         let decision = if st.grounded {
             self.eval_grounded_arrival(
                 ctx,
+                goal,
                 inp.target_kind,
                 dt,
                 dist_xz,
@@ -216,7 +233,9 @@ impl PrecisionArrivalController {
                 speed_xz,
             )
         } else {
-            self.extract_hold_s = 0.0;
+            if !self.extract_sweep_active {
+                self.extract_hold_s = 0.0;
+            }
             self.eval_airborne_arrival(
                 ctx,
                 dist_xz,
@@ -323,6 +342,7 @@ impl PrecisionArrivalController {
     fn eval_grounded_arrival(
         &mut self,
         ctx: &SkillContext<'_>,
+        goal: [f32; 3],
         target_kind: ArrivalTargetKind,
         dt_s: f32,
         dist_xz: f32,
@@ -332,6 +352,21 @@ impl PrecisionArrivalController {
         vel_xz: [f32; 2],
         speed_xz: f32,
     ) -> ArrivalDecision {
+        // Keep extraction sweep state monotonic across minor radius crossings (0.65 m -> 2.5 m);
+        // only reset when leaving the extraction pad envelope or switching targets.
+        let anchor_shifted = self.extract_anchor.is_some_and(|a| {
+            (a[0] - goal[0]).hypot(a[2] - goal[2]) > 2.0 || (a[1] - goal[1]).abs() > 2.0
+        });
+        if target_kind != ArrivalTargetKind::ExtractionPad
+            || dist_xz > EXTRACT_SWEEP_KEEP_DIST_M
+            || anchor_shifted
+        {
+            self.reset_extraction_sweep();
+        } else if self.extract_sweep_active {
+            self.braking_active = false;
+            return self.eval_extraction_spiral_sweep(ctx, goal, dt_s, look_dir);
+        }
+
         // 1. Inside interact radius: brake residual high speed, else release keys cleanly.
         if dist_xz <= interact_r {
             if speed_xz > HOLD_STOP_SPEED_M_S {
@@ -353,38 +388,18 @@ impl PrecisionArrivalController {
             }
             self.braking_active = false;
             if target_kind == ArrivalTargetKind::ExtractionPad {
+                self.extract_anchor.get_or_insert(goal);
                 self.extract_hold_s += dt_s;
-                // Void extraction markers can float ~1.5 m offset from the physical trigger pad:
-                // after 3.0 s motionless without completing, gently probe open cardinal directions.
-                if self.extract_hold_s >= 3.0 {
-                    const DIRS: [[f32; 2]; 4] = [[1.0, 0.0], [0.0, 1.0], [-1.0, 0.0], [0.0, -1.0]];
-                    let phase = (((self.extract_hold_s - 3.0) / 0.85) as usize) % DIRS.len();
-                    for offset in 0..DIRS.len() {
-                        let dir = DIRS[(phase + offset) % DIRS.len()];
-                        if !horizontal_wall_blocked(
-                            ctx.input.state.pos,
-                            dir,
-                            1.2,
-                            ctx.input.geom,
-                            ctx.input.dynamics,
-                        ) {
-                            return ArrivalDecision {
-                                directive: SkillDirective {
-                                    state: SkillState::PrecisionArrival,
-                                    action: TasAction::Sprint { dir },
-                                    move_dir_xz: dir,
-                                    look_dir: [dir[0], 0.0, dir[1]],
-                                    pre_turn_camera: false,
-                                    reason: "precision_extraction_sweep",
-                                },
-                                hold_keys_released: false,
-                                ready_to_interact: true,
-                            };
-                        }
-                    }
+                // Extraction markers can float offset from the physical trigger pad:
+                // after 1.5 s motionless without completing, start a monotonic expanding spiral
+                // up to ±2.5 m without resetting when stepping past 0.65 m.
+                if self.extract_hold_s >= EXTRACT_SWEEP_DELAY_S {
+                    self.extract_sweep_active = true;
+                    self.extract_sweep_s = 0.0;
+                    return self.eval_extraction_spiral_sweep(ctx, goal, dt_s, look_dir);
                 }
             } else {
-                self.extract_hold_s = 0.0;
+                self.reset_extraction_sweep();
             }
             return ArrivalDecision {
                 directive: SkillDirective {
@@ -399,7 +414,9 @@ impl PrecisionArrivalController {
                 ready_to_interact: true,
             };
         }
-        self.extract_hold_s = 0.0;
+        if dist_xz > interact_r + 0.5 {
+            self.extract_hold_s = 0.0;
+        }
 
         let goal_dir = to_goal.unwrap_or(ctx.ahead.chord_dir_xz);
         let speed_toward = vel_xz[0] * goal_dir[0] + vel_xz[1] * goal_dir[1];
@@ -581,9 +598,75 @@ impl PrecisionArrivalController {
         }
     }
 
+    fn eval_extraction_spiral_sweep(
+        &mut self,
+        ctx: &SkillContext<'_>,
+        goal: [f32; 3],
+        dt_s: f32,
+        fallback_look: [f32; 3],
+    ) -> ArrivalDecision {
+        let anchor = *self.extract_anchor.get_or_insert(goal);
+        let theta = self.extract_sweep_s * (std::f32::consts::FRAC_PI_2 / EXTRACT_SWEEP_QUADRANT_S);
+        let radius = (EXTRACT_SWEEP_MIN_R_M + EXTRACT_SWEEP_RADIAL_RATE_M_S * self.extract_sweep_s)
+            .min(EXTRACT_SWEEP_MAX_R_M);
+        self.extract_sweep_s += dt_s;
+
+        let spiral_pt = [
+            anchor[0] + radius * theta.cos(),
+            anchor[1],
+            anchor[2] + radius * theta.sin(),
+        ];
+        let pos = ctx.input.state.pos;
+        let primary = norm_xz([spiral_pt[0] - pos[0], spiral_pt[2] - pos[2]])
+            .unwrap_or([-theta.sin(), theta.cos()]);
+        let candidates = [
+            primary,
+            [primary[1], -primary[0]],
+            [-primary[1], primary[0]],
+            [-primary[0], -primary[1]],
+        ];
+
+        for dir in candidates {
+            if !horizontal_wall_blocked(pos, dir, 0.9, ctx.input.geom, ctx.input.dynamics) {
+                return ArrivalDecision {
+                    directive: SkillDirective {
+                        state: SkillState::PrecisionArrival,
+                        action: TasAction::Sprint { dir },
+                        move_dir_xz: dir,
+                        look_dir: [dir[0], 0.0, dir[1]],
+                        pre_turn_camera: false,
+                        reason: "precision_extraction_sweep",
+                    },
+                    hold_keys_released: false,
+                    ready_to_interact: true,
+                };
+            }
+        }
+
+        ArrivalDecision {
+            directive: SkillDirective {
+                state: SkillState::PrecisionArrival,
+                action: TasAction::Sprint { dir: [0.0, 0.0] },
+                move_dir_xz: [0.0, 0.0],
+                look_dir: fallback_look,
+                pre_turn_camera: false,
+                reason: "precision_interact_hold",
+            },
+            hold_keys_released: true,
+            ready_to_interact: true,
+        }
+    }
+
+    fn reset_extraction_sweep(&mut self) {
+        self.extract_hold_s = 0.0;
+        self.extract_sweep_active = false;
+        self.extract_sweep_s = 0.0;
+        self.extract_anchor = None;
+    }
+
     fn clear_active_state(&mut self) {
         self.braking_active = false;
-        self.extract_hold_s = 0.0;
+        self.reset_extraction_sweep();
         self.standoff_band = StandoffBand::Neutral;
         self.last_decision = None;
     }

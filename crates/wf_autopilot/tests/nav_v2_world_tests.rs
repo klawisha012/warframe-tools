@@ -1,5 +1,5 @@
 use wf_autopilot::goal_router::{
-    CorridorRebuildEvent, GoalRouteInput, GoalRouter, TelemetrySanitizer,
+    predict_intercept_goal, CorridorRebuildEvent, GoalRouteInput, GoalRouter, TelemetrySanitizer,
 };
 use wf_autopilot::session_hazards::{HazardDetector, HazardTickInput, SessionHazardKind};
 use wf_spatial::d3;
@@ -911,4 +911,263 @@ fn goal_router_scales_goal_changed_deadband_for_far_moving_capture_target() {
         allow_flight_los: false,
     });
     assert_eq!(u2.rebuilt, Some(CorridorRebuildEvent::GoalChanged));
+}
+
+#[test]
+fn goal_router_windowed_projection_stays_on_current_floor_loop_and_detects_true_off_corridor() {
+    struct MultiFloorSpiralBackend;
+    impl NavMeshQueryBackend for MultiFloorSpiralBackend {
+        fn has_tile_at(&self, _pos: [f32; 3]) -> bool {
+            true
+        }
+        fn find_straight_path(
+            &self,
+            _start: [f32; 3],
+            _goal: [f32; 3],
+            _link_cost: LinkCostFn<'_>,
+        ) -> Option<(Vec<StraightPathStep>, bool)> {
+            // Floor 1 (y = 0.0): segs 0..2, spiral ramp: segs 2..8, Floor 2 directly overhead (y = 3.2): segs 8..10.
+            let pts = [
+                [0.0, 0.0, 0.0],
+                [10.0, 0.0, 0.0],
+                [20.0, 0.0, 0.0],
+                [20.0, 0.0, 10.0],
+                [20.0, 1.0, 18.0],
+                [10.0, 2.0, 18.0],
+                [0.0, 2.8, 18.0],
+                [0.0, 3.2, 10.0],
+                [0.0, 3.2, 0.0],
+                [10.0, 3.2, 0.0],
+                [20.0, 3.2, 0.0],
+            ];
+            let steps = pts
+                .into_iter()
+                .map(|pos| StraightPathStep {
+                    pos,
+                    is_offmesh_link: false,
+                    link_user_id: 0,
+                })
+                .collect();
+            Some((steps, true))
+        }
+        fn mark_box_area(&mut self, _lo: [f32; 3], _hi: [f32; 3], _area: u8) {}
+        fn link_meta(&self, _user_id: u32) -> Option<ParkourLinkSpec> {
+            None
+        }
+    }
+
+    let mut b = LandscapeGeometryBuilder::new();
+    b.add_static_box([-5.0, -0.5, -20.0], [25.0, 0.0, 25.0]);
+    let geom = b.build();
+    let reach = ReachabilityTable::default_calibrated();
+    let hazards = HazardDetector::new();
+    let nav = MultiFloorSpiralBackend;
+    let mut router = GoalRouter::new();
+    let goal = [20.0, 3.2, 0.0];
+
+    let u0 = router.update(&GoalRouteInput {
+        pos: [1.0, 0.0, 0.0],
+        mission_goal: goal,
+        hud_waypoint: None,
+        now_s: 0.0,
+        geom: Some(&geom),
+        navmesh: Some(&nav),
+        dynamics: &[],
+        pits: &[],
+        hazards: &hazards,
+        reach,
+        allow_flight_los: false,
+    });
+    assert_eq!(u0.rebuilt, Some(CorridorRebuildEvent::Initial));
+    assert_eq!(router.active_seg_idx(), 0);
+
+    // Jump 2.0 m up while still on Floor 1: closer in 3D to Floor 2 (y = 3.2, dy = 1.2 m)
+    // than Floor 1 (y = 0.0, dy = 2.0 m). Windowed projection must NOT jump to seg 8..9!
+    let u1 = router.update(&GoalRouteInput {
+        pos: [6.0, 2.0, 0.0],
+        mission_goal: goal,
+        hud_waypoint: None,
+        now_s: 0.10,
+        geom: Some(&geom),
+        navmesh: Some(&nav),
+        dynamics: &[],
+        pits: &[],
+        hazards: &hazards,
+        reach,
+        allow_flight_los: false,
+    });
+    assert_eq!(u1.rebuilt, None);
+    assert!(
+        router.active_seg_idx() <= 1,
+        "windowed projection must stay on Floor 1 (seg <= 1), jumped to seg {}",
+        router.active_seg_idx()
+    );
+
+    // True OffCorridor deviation (> 10 m XZ from every segment) still falls back and rebuilds.
+    let u2 = router.update(&GoalRouteInput {
+        pos: [6.0, 0.0, -14.0],
+        mission_goal: goal,
+        hud_waypoint: None,
+        now_s: 0.20,
+        geom: Some(&geom),
+        navmesh: Some(&nav),
+        dynamics: &[],
+        pits: &[],
+        hazards: &hazards,
+        reach,
+        allow_flight_los: false,
+    });
+    assert_eq!(u2.rebuilt, Some(CorridorRebuildEvent::OffCorridor));
+}
+
+#[test]
+fn predict_intercept_goal_leads_moving_target_clamps_to_walls_and_navmesh_and_collapses_when_slow() {
+    // Open floor x in [-2, 42], z in [-6, 6] with a side wall blocking at x in [26, 27] in a second scene.
+    let mut b_open = LandscapeGeometryBuilder::new();
+    b_open.add_static_box([-2.0, -0.5, -6.0], [42.0, 0.0, 6.0]);
+    let geom_open = b_open.build();
+    let reach = ReachabilityTable::default_calibrated();
+    let nav_open = IndoorNavMesh::bake_all(&geom_open, NavMeshBakeConfig::default(), reach)
+        .expect("open floor navmesh must bake");
+
+    // 1. Slow / stationary target (|v| < 0.5 m/s) collapses cleanly to exact target.
+    let target = [20.0, 0.0, 0.0];
+    let slow = predict_intercept_goal(
+        [0.0, 0.0, 0.0],
+        target,
+        [0.3, 0.0, 0.2],
+        10.0,
+        Some(&nav_open),
+        Some(&geom_open),
+    );
+    assert_eq!(slow, target, "|target_vel| < 0.5 m/s must collapse to target");
+
+    // 2. Moving target on open floor: dist=20, closing_speed=10 -> t_lead = 2.0 s -> x = 20 + 5*2 = 30.
+    let open_lead = predict_intercept_goal(
+        [0.0, 0.0, 0.0],
+        target,
+        [5.0, 0.0, 0.0],
+        10.0,
+        Some(&nav_open),
+        Some(&geom_open),
+    );
+    assert!(
+        (open_lead[0] - 30.0).abs() < 0.5 && open_lead[2].abs() < 0.5,
+        "expected lead ~[30, 0, 0], got {open_lead:?}"
+    );
+
+    // 3. Lead time clamps cleanly to [0.5, 2.8] s.
+    let min_lead = predict_intercept_goal::<IndoorNavMesh>(
+        [18.0, 0.0, 0.0], // dist = 2 m -> 2/20 = 0.1 clamped to 0.5 s -> x = 22.5
+        target,
+        [5.0, 0.0, 0.0],
+        20.0,
+        None,
+        Some(&geom_open),
+    );
+    assert!(
+        (min_lead[0] - 22.5).abs() < 0.1,
+        "expected min t_lead=0.5s -> x=22.5, got {min_lead:?}"
+    );
+    let max_lead = predict_intercept_goal::<IndoorNavMesh>(
+        [-80.0, 0.0, 0.0], // dist = 100 m -> 100/10 = 10 clamped to 2.8 s -> x = 20 + 5*2.8 = 34.0
+        target,
+        [5.0, 0.0, 0.0],
+        10.0,
+        None,
+        Some(&geom_open),
+    );
+    assert!(
+        (max_lead[0] - 34.0).abs() < 0.1,
+        "expected max t_lead=2.8s -> x=34.0, got {max_lead:?}"
+    );
+
+    // 4. Blocking wall at x = 26.0: predicted intercept must clamp on target's side (never clip through).
+    let mut b_wall = LandscapeGeometryBuilder::new();
+    b_wall.add_static_box([-2.0, -0.5, -6.0], [42.0, 0.0, 6.0]);
+    b_wall.add_static_box([26.0, 0.0, -6.0], [27.0, 4.0, 6.0]);
+    let geom_wall = b_wall.build();
+    let nav_wall = IndoorNavMesh::bake_all(&geom_wall, NavMeshBakeConfig::default(), reach)
+        .expect("walled floor navmesh must bake");
+    let wall_lead = predict_intercept_goal(
+        [0.0, 0.0, 0.0],
+        target,
+        [5.0, 0.0, 0.0],
+        10.0,
+        Some(&nav_wall),
+        Some(&geom_wall),
+    );
+    assert!(
+        wall_lead[0] > target[0] + 2.0 && wall_lead[0] <= 25.6,
+        "intercept must lead target without clipping wall at x=26, got {wall_lead:?}"
+    );
+
+    // 5. Cliff edge at x = 28.0 (floor/NavMesh ends, no wall): must never leave walkable NavMesh surface.
+    let mut b_cliff = LandscapeGeometryBuilder::new();
+    b_cliff.add_static_box([-2.0, -0.5, -6.0], [28.0, 0.0, 6.0]);
+    let geom_cliff = b_cliff.build();
+    let nav_cliff = IndoorNavMesh::bake_all(&geom_cliff, NavMeshBakeConfig::default(), reach)
+        .expect("cliff floor navmesh must bake");
+    let cliff_lead = predict_intercept_goal(
+        [0.0, 0.0, 0.0],
+        [24.0, 0.0, 0.0],
+        [10.0, 0.0, 0.0],
+        10.0,
+        Some(&nav_cliff),
+        Some(&geom_cliff),
+    );
+    assert!(
+        cliff_lead[0] <= 28.0 && cliff_lead[0] >= 24.0,
+        "intercept must stay on walkable floor/NavMesh before cliff x=28, got {cliff_lead:?}"
+    );
+    assert!(
+        nav_cliff.has_tile_at(cliff_lead),
+        "intercept {cliff_lead:?} must remain inside baked NavMesh tiles"
+    );
+}
+
+#[test]
+fn goal_router_flight_shortcut_simplifies_dense_l_corridor_without_clipping_inner_wall() {
+    // Walled L-corridor: Leg 1 (+Z) x in [-2, 2], z in [-2, 16]; Leg 2 (+X) x in [-2, 26], z in [12, 16].
+    let mut b = LandscapeGeometryBuilder::new();
+    b.add_static_box([-3.0, -0.5, -3.0], [27.0, 0.0, 17.0]); // floor
+    b.add_static_box([-3.0, 5.0, -3.0], [27.0, 5.5, 17.0]);  // ceiling
+    b.add_static_box([-3.0, 0.0, -3.0], [-2.0, 5.0, 17.0]);  // west wall
+    b.add_static_box([-3.0, 0.0, 16.0], [27.0, 5.0, 17.0]);  // north wall
+    b.add_static_box([2.0, 0.0, -3.0], [27.0, 5.0, 12.0]);   // inner corner block
+    let geom = b.build();
+    let reach = ReachabilityTable::default_calibrated();
+    let nav = IndoorNavMesh::bake_all(&geom, NavMeshBakeConfig::default(), reach)
+        .expect("L-corridor navmesh must bake");
+    let hazards = HazardDetector::new();
+    let mut router = GoalRouter::new();
+
+    let upd = router.update(&GoalRouteInput {
+        pos: [0.0, 0.0, 0.0],
+        mission_goal: [24.0, 0.0, 14.0],
+        hud_waypoint: None,
+        now_s: 0.0,
+        geom: Some(&geom),
+        navmesh: Some(&nav),
+        dynamics: &[],
+        pits: &[],
+        hazards: &hazards,
+        reach,
+        allow_flight_los: true,
+    });
+    assert!(upd.path.reached_goal && !upd.path.partial);
+    assert!(
+        upd.path.pts.len() >= 3 && upd.path.pts.len() <= 5,
+        "flight shortcutting should keep clean minimal L-corner path, got {} pts: {:?}",
+        upd.path.pts.len(),
+        upd.path.pts
+    );
+    for w in upd.path.pts.windows(2) {
+        let a = [w[0][0], w[0][1] + 0.35, w[0][2]];
+        let b = [w[1][0], w[1][1] + 0.35, w[1][2]];
+        assert!(
+            geom.capsule_sweep(a, b, wf_spatial::physx::Capsule::AIRBORNE).is_none(),
+            "flight-shortcutted segment {a:?}->{b:?} clipped wall!"
+        );
+    }
 }

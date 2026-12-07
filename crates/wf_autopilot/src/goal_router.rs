@@ -195,7 +195,8 @@ impl GoalRouter {
     ) -> GoalRouteUpdate<'_> {
         let nav_has_tile = inp.navmesh.is_some_and(|n| n.has_tile_at(inp.pos));
         let nav_has_goal_tile = inp.navmesh.is_some_and(|n| n.has_tile_at(inp.mission_goal));
-        let mut event = self.decide_rebuild(inp, nav_has_tile, nav_has_goal_tile);
+        let (mut event, projected_seg) =
+            self.decide_rebuild(inp, nav_has_tile, nav_has_goal_tile);
 
         if let Some(ev) = event {
             let (path, target, using_hud_fallback, biased_by_hud) =
@@ -218,10 +219,7 @@ impl GoalRouter {
                 self.force_replan = false;
                 self.last_rebuild_s = inp.now_s;
                 self.last_rebuild_pos = Some(inp.pos);
-                if let Some(p) = &self.active_path {
-                    let (seg, _, _, _) = project_polyline(inp.pos, &p.pts);
-                    self.active_seg_idx = seg;
-                }
+                self.active_seg_idx = projected_seg;
                 event = None;
             } else {
                 self.active_path = Some(path);
@@ -253,10 +251,7 @@ impl GoalRouter {
             self.last_had_tile_at_start = nav_has_tile;
             self.last_had_tile_at_goal = nav_has_goal_tile;
             self.force_replan = false;
-            if let Some(p) = &self.active_path {
-                let (seg, _, _, _) = project_polyline(inp.pos, &p.pts);
-                self.active_seg_idx = seg;
-            }
+            self.active_seg_idx = projected_seg;
         }
 
         GoalRouteUpdate {
@@ -274,25 +269,32 @@ impl GoalRouter {
         inp: &GoalRouteInput<'_, B>,
         nav_has_tile: bool,
         nav_has_goal_tile: bool,
-    ) -> Option<CorridorRebuildEvent> {
+    ) -> (Option<CorridorRebuildEvent>, usize) {
         let Some(active) = &self.active_path else {
-            return Some(CorridorRebuildEvent::Initial);
+            return (Some(CorridorRebuildEvent::Initial), 0);
         };
 
-        let (seg, proj, dxz_off, dy_off) = project_polyline(inp.pos, &active.pts);
-        let remaining = remaining_polyline(&active.pts, seg, proj);
+        let dxz_limit = if self.grounded { OFF_CORRIDOR_XZ_M } else { 14.0 };
+        let dy_limit = if self.grounded { OFF_CORRIDOR_Y_M } else { 14.0 };
+        let (seg, proj, dxz_off, dy_off) = project_polyline_windowed(
+            inp.pos,
+            &active.pts,
+            self.active_seg_idx,
+            dxz_limit,
+            dy_limit,
+        );
 
         // 1. GoalChanged: mission goal moved > 10 m and is not already on the active corridor,
         //    OR navmesh startup tiles finished baking while on temporary HUD/partial fallback,
         //    OR temporary HUD fallback target was reached while far from true mission_goal.
         if self.using_hud_fallback && !self.last_had_tile_at_start && nav_has_tile {
-            return Some(CorridorRebuildEvent::GoalChanged);
+            return (Some(CorridorRebuildEvent::GoalChanged), seg);
         }
         if (self.using_hud_fallback || active.partial)
             && !self.last_had_tile_at_goal
             && nav_has_goal_tile
         {
-            return Some(CorridorRebuildEvent::GoalChanged);
+            return (Some(CorridorRebuildEvent::GoalChanged), seg);
         }
         let since_rebuild_s = if self.last_rebuild_s.is_finite() && inp.now_s >= self.last_rebuild_s
         {
@@ -305,7 +307,7 @@ impl GoalRouter {
             && d3(self.active_target, inp.mission_goal) > 6.0
             && since_rebuild_s >= 1.0
         {
-            return Some(CorridorRebuildEvent::GoalChanged);
+            return (Some(CorridorRebuildEvent::GoalChanged), seg);
         }
         let goal_shift = d3(inp.mission_goal, self.cached_mission_goal);
         let dist_to_cached = d3(inp.pos, self.cached_mission_goal);
@@ -314,16 +316,24 @@ impl GoalRouter {
         let move_thresh = ((dist_to_cached - 10.0).max(0.0) * 0.45).clamp(GOAL_CHANGED_DIST_M, 30.0);
         let chase_cd = dist_to_cached > 32.0 && goal_shift <= 35.0 && since_rebuild_s < 2.5;
         if goal_shift > move_thresh && !chase_cd {
-            let (_, _, g_dxz, g_dy) = project_polyline(inp.mission_goal, &remaining);
+            let (g_dxz, g_dy) =
+                project_remaining_polyline_offsets(inp.mission_goal, &active.pts, seg, proj);
             if g_dxz > GOAL_ON_CORRIDOR_XZ_M || g_dy > GOAL_ON_CORRIDOR_Y_M {
-                return Some(CorridorRebuildEvent::GoalChanged);
+                return (Some(CorridorRebuildEvent::GoalChanged), seg);
             }
         }
 
-        // 2. HazardIntersected: a newly stamped active SessionHazard intersects remaining corridor.
-        let hit_ids = inp.hazards.intersecting_hazard_ids(&remaining, inp.now_s);
-        if hit_ids.iter().any(|id| !self.considered_hazard_ids.contains(id)) {
-            return Some(CorridorRebuildEvent::HazardIntersected);
+        // 2. HazardIntersected: a newly stamped active SessionHazard intersects remaining corridor
+        //    (checked via zero-alloc slices without cloning `remaining_polyline`).
+        if has_unconsidered_hazard_on_remaining(
+            inp.hazards,
+            &self.considered_hazard_ids,
+            &active.pts,
+            seg,
+            proj,
+            inp.now_s,
+        ) {
+            return (Some(CorridorRebuildEvent::HazardIntersected), seg);
         }
 
         // 3. OffCorridor: player deviated > 10 m XZ or > 4 m Y from the remaining corridor
@@ -335,13 +345,11 @@ impl GoalRouter {
                 .last_rebuild_pos
                 .is_some_and(|p| d3(inp.pos, p) < 3.0)
             && since_rebuild_s < 4.0;
-        let dxz_limit = if self.grounded { OFF_CORRIDOR_XZ_M } else { 14.0 };
-        let dy_limit = if self.grounded { OFF_CORRIDOR_Y_M } else { 14.0 };
         if !in_place_cd && (dxz_off > dxz_limit || dy_off > dy_limit || self.force_replan) {
-            return Some(CorridorRebuildEvent::OffCorridor);
+            return (Some(CorridorRebuildEvent::OffCorridor), seg);
         }
 
-        None
+        (None, seg)
     }
 
     fn build_corridor<B: NavMeshQueryBackend + ?Sized>(
@@ -603,6 +611,164 @@ fn stitch_paths(mut a: Local3DPath, b: Local3DPath) -> Option<Local3DPath> {
     Some(a)
 }
 
+/// Projects a fleeing moving target forward by `t_lead = clamp(dist / closing_speed, 0.5, 2.8) s`
+/// so `GoalRouter` intercepts moving `CaptureTarget`s instead of chasing their tail.
+///
+/// Collapses cleanly to `target` when `|target_vel| < 0.5 m/s`, clamps against static `Geometry`
+/// walls and floor drop-offs, and keeps the intercept point on walkable `NavMesh` surfaces.
+pub fn predict_intercept_goal<B: NavMeshQueryBackend + ?Sized>(
+    pos: [f32; 3],
+    target: [f32; 3],
+    target_vel: [f32; 3],
+    closing_speed_m_s: f32,
+    navmesh: Option<&B>,
+    geom: Option<&Geometry>,
+) -> [f32; 3] {
+    if !finite3(pos) || !finite3(target) || !finite3(target_vel) {
+        return target;
+    }
+    let speed = (target_vel[0] * target_vel[0]
+        + target_vel[1] * target_vel[1]
+        + target_vel[2] * target_vel[2])
+        .sqrt();
+    if !speed.is_finite() || speed < 0.5 {
+        return target;
+    }
+
+    let dist = d3(pos, target);
+    let eff_closing = if closing_speed_m_s.is_finite() && closing_speed_m_s > 0.5 {
+        closing_speed_m_s
+    } else {
+        10.0
+    };
+    let t_lead = (dist / eff_closing).clamp(0.5, 2.8);
+    let mut predicted = [
+        target[0] + target_vel[0] * t_lead,
+        target[1] + target_vel[1] * t_lead,
+        target[2] + target_vel[2] * t_lead,
+    ];
+
+    if let Some(g) = geom {
+        let a = [target[0], target[1] + 0.85, target[2]];
+        let b = [predicted[0], predicted[1] + 0.85, predicted[2]];
+        if let Some(t_hit) = g.raycast(a, b) {
+            let seg_len = d3(target, predicted).max(1e-4);
+            let backoff = (0.65 / seg_len).min(t_hit);
+            let t_safe = (t_hit - backoff).clamp(0.0, 1.0);
+            predicted = lerp3(target, predicted, t_safe);
+        }
+
+        let has_floor = |pt: [f32; 3]| -> bool {
+            g.raycast([pt[0], pt[1] + 0.50, pt[2]], [pt[0], pt[1] - 1.80, pt[2]])
+                .is_some()
+        };
+        if has_floor(target) && !has_floor(predicted) {
+            let mut lo = 0.0f32;
+            let mut hi = 1.0f32;
+            for _ in 0..6 {
+                let mid = 0.5 * (lo + hi);
+                if has_floor(lerp3(target, predicted, mid)) {
+                    lo = mid;
+                } else {
+                    hi = mid;
+                }
+            }
+            predicted = lerp3(target, predicted, (lo - 0.05).max(0.0));
+        }
+    }
+
+    // shortcut: swap find_straight_path surface clamp for NavMeshQueryBackend::move_along_surface in Integration Wiring (Slice 02)
+    if let Some(nav) = navmesh {
+        if nav.has_tile_at(target) {
+            let no_links = |_uid: u32, _dist: f32| 1.0e6f32;
+            let walk_clamp = |cand: [f32; 3]| -> Option<[f32; 3]> {
+                if !nav.has_tile_at(cand) {
+                    return None;
+                }
+                let (steps, _) = nav.find_straight_path(target, cand, &no_links)?;
+                let mut last = target;
+                for step in steps {
+                    if step.is_offmesh_link {
+                        break;
+                    }
+                    last = step.pos;
+                }
+                Some(last)
+            };
+            if let Some(clamped) = walk_clamp(predicted) {
+                predicted = clamped;
+            } else {
+                let mut lo = 0.0f32;
+                let mut hi = 1.0f32;
+                let mut best = target;
+                for _ in 0..5 {
+                    let mid = 0.5 * (lo + hi);
+                    if let Some(clamped) = walk_clamp(lerp3(target, predicted, mid)) {
+                        best = clamped;
+                        lo = mid;
+                    } else {
+                        hi = mid;
+                    }
+                }
+                predicted = best;
+            }
+        }
+    }
+
+    predicted
+}
+
+#[inline]
+fn finite3(v: [f32; 3]) -> bool {
+    v[0].is_finite() && v[1].is_finite() && v[2].is_finite()
+}
+
+#[inline]
+fn lerp3(a: [f32; 3], b: [f32; 3], t: f32) -> [f32; 3] {
+    [
+        a[0] + (b[0] - a[0]) * t,
+        a[1] + (b[1] - a[1]) * t,
+        a[2] + (b[2] - a[2]) * t,
+    ]
+}
+
+fn exp_binary_search_furthest(
+    start: usize,
+    last: usize,
+    mut is_clear: impl FnMut(usize) -> bool,
+) -> usize {
+    let mut lo = start + 1;
+    if lo >= last {
+        return last;
+    }
+    let mut hi: Option<usize> = None;
+    let mut step = 1usize;
+    while lo < last {
+        let probe = (lo + step).min(last);
+        if is_clear(probe) {
+            lo = probe;
+            if probe == last {
+                break;
+            }
+            step = step.saturating_mul(2);
+        } else {
+            hi = Some(probe);
+            break;
+        }
+    }
+    if let Some(mut upper) = hi {
+        while lo + 1 < upper {
+            let mid = lo + (upper - lo) / 2;
+            if is_clear(mid) {
+                lo = mid;
+            } else {
+                upper = mid;
+            }
+        }
+    }
+    lo
+}
+
 fn shortcut_flight_3d(geom: &Geometry, pts: &mut Vec<[f32; 3]>, jumps: &mut Vec<bool>) {
     let cap = Capsule::AIRBORNE;
     let n = pts.len();
@@ -612,17 +778,13 @@ fn shortcut_flight_3d(geom: &Geometry, pts: &mut Vec<[f32; 3]>, jumps: &mut Vec<
 
     let mut i = 0usize;
     while i + 1 < n {
-        let mut best_j = i + 1;
         let a = pts[i];
         let a_air = [a[0], a[1] + 0.35, a[2]];
-        for j in (i + 2..n).rev() {
+        let best_j = exp_binary_search_furthest(i, n - 1, |j| {
             let b = pts[j];
             let b_air = [b[0], b[1] + 0.35, b[2]];
-            if geom.capsule_sweep(a_air, b_air, cap).is_none() {
-                best_j = j;
-                break;
-            }
-        }
+            geom.capsule_sweep(a_air, b_air, cap).is_none()
+        });
         let seg_jump = if best_j == i + 1 {
             jumps.get(i).copied().unwrap_or(false)
         } else {
@@ -650,6 +812,38 @@ fn direct_fallback_path(start: [f32; 3], goal: [f32; 3]) -> Local3DPath {
 }
 
 fn project_polyline(p: [f32; 3], pts: &[[f32; 3]]) -> (usize, [f32; 3], f32, f32) {
+    project_polyline_range(p, pts, 0, pts.len().saturating_sub(1))
+}
+
+/// Projects `p` onto a local window around `hint_seg`, falling back to a full corridor scan
+/// only when outside `(dxz_limit, dy_limit)` so overlapping multi-floor loops never hijack tracking.
+fn project_polyline_windowed(
+    p: [f32; 3],
+    pts: &[[f32; 3]],
+    hint_seg: usize,
+    dxz_limit: f32,
+    dy_limit: f32,
+) -> (usize, [f32; 3], f32, f32) {
+    let seg_count = pts.len().saturating_sub(1);
+    if seg_count <= 6 {
+        return project_polyline(p, pts);
+    }
+    let clamped_hint = hint_seg.min(seg_count - 1);
+    let win_lo = clamped_hint.saturating_sub(2);
+    let win_hi = (clamped_hint + 4).min(seg_count);
+    let local = project_polyline_range(p, pts, win_lo, win_hi);
+    if local.2 <= dxz_limit && local.3 <= dy_limit {
+        return local;
+    }
+    project_polyline(p, pts)
+}
+
+fn project_polyline_range(
+    p: [f32; 3],
+    pts: &[[f32; 3]],
+    seg_lo: usize,
+    seg_hi: usize,
+) -> (usize, [f32; 3], f32, f32) {
     if pts.is_empty() {
         return (0, p, f32::MAX, f32::MAX);
     }
@@ -657,11 +851,14 @@ fn project_polyline(p: [f32; 3], pts: &[[f32; 3]]) -> (usize, [f32; 3], f32, f32
         let q = pts[0];
         return (0, q, (p[0] - q[0]).hypot(p[2] - q[2]), (p[1] - q[1]).abs());
     }
-    let mut best_seg = 0usize;
-    let mut best_proj = pts[0];
+    let max_seg = pts.len() - 1;
+    let lo = seg_lo.min(max_seg);
+    let hi = seg_hi.min(max_seg);
+    let mut best_seg = lo;
+    let mut best_proj = pts[lo];
     let mut best_d2 = f32::INFINITY;
-    for (i, w) in pts.windows(2).enumerate() {
-        let (a, b) = (w[0], w[1]);
+    for i in lo..hi {
+        let (a, b) = (pts[i], pts[i + 1]);
         let ab = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
         let l2 = ab[0] * ab[0] + ab[1] * ab[1] + ab[2] * ab[2];
         let t = if l2 > 1e-6 {
@@ -686,15 +883,56 @@ fn project_polyline(p: [f32; 3], pts: &[[f32; 3]]) -> (usize, [f32; 3], f32, f32
     (best_seg, best_proj, dxz_off, dy_off)
 }
 
-fn remaining_polyline(pts: &[[f32; 3]], seg: usize, proj: [f32; 3]) -> Vec<[f32; 3]> {
+fn project_remaining_polyline_offsets(
+    p: [f32; 3],
+    pts: &[[f32; 3]],
+    seg: usize,
+    proj: [f32; 3],
+) -> (f32, f32) {
     if pts.len() < 2 {
-        return pts.to_vec();
+        let (_, _, dxz, dy) = project_polyline(p, pts);
+        return (dxz, dy);
     }
-    let next_idx = (seg + 1).min(pts.len());
-    let mut rem = Vec::with_capacity(pts.len().saturating_sub(next_idx) + 1);
-    rem.push(proj);
-    rem.extend_from_slice(&pts[next_idx..]);
-    rem
+    let next_idx = (seg + 1).min(pts.len() - 1);
+    let first_seg = [proj, pts[next_idx]];
+    let (_, _, d1_xz, d1_y) = project_polyline(p, &first_seg);
+    let tail = &pts[next_idx..];
+    if tail.len() < 2 {
+        return (d1_xz, d1_y);
+    }
+    let (_, _, d2_xz, d2_y) = project_polyline(p, tail);
+    if d2_xz * d2_xz + d2_y * d2_y < d1_xz * d1_xz + d1_y * d1_y {
+        (d2_xz, d2_y)
+    } else {
+        (d1_xz, d1_y)
+    }
+}
+
+fn has_unconsidered_hazard_on_remaining(
+    hazards: &HazardDetector,
+    considered_ids: &[u32],
+    pts: &[[f32; 3]],
+    seg: usize,
+    proj: [f32; 3],
+    now_s: f32,
+) -> bool {
+    let check_slice = |slice: &[[f32; 3]]| -> bool {
+        if !hazards.intersects_corridor(slice, now_s) {
+            return false;
+        }
+        hazards
+            .intersecting_hazard_ids(slice, now_s)
+            .iter()
+            .any(|id| !considered_ids.contains(id))
+    };
+
+    if pts.len() < 2 {
+        return check_slice(pts);
+    }
+    let next_idx = (seg + 1).min(pts.len() - 1);
+    let first_seg = [proj, pts[next_idx]];
+    let tail = &pts[next_idx..];
+    check_slice(&first_seg) || (tail.len() >= 2 && check_slice(tail))
 }
 
 fn polyline_len(pts: &[[f32; 3]]) -> f32 {
@@ -813,5 +1051,30 @@ impl TelemetrySanitizer {
         self.prev_yaw_pitch = Some((yaw, pitch));
         self.prev_cam_vel = Some(cam_vel);
         (cam_vel, cam_accel)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::exp_binary_search_furthest;
+
+    #[test]
+    fn exp_binary_search_furthest_matches_linear_in_o_log_jump_probes() {
+        for last in [1usize, 2, 5, 16, 64] {
+            for max_clear in 1..=last {
+                let mut probes = 0usize;
+                let got = exp_binary_search_furthest(0, last, |j| {
+                    probes += 1;
+                    j <= max_clear
+                });
+                assert_eq!(got, max_clear, "last={last}, max_clear={max_clear}");
+                let jump_len = max_clear.max(1);
+                let bound = 2 * (usize::BITS - jump_len.leading_zeros()) as usize + 2;
+                assert!(
+                    probes <= bound,
+                    "last={last}, max_clear={max_clear}: probes={probes} exceeded O(log jump) bound {bound}"
+                );
+            }
+        }
     }
 }

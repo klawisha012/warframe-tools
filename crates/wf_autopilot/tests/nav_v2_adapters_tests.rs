@@ -1142,3 +1142,53 @@ fn non_blocking_frame_modifiers_preserve_parkour_execution_and_titania_exits_for
     assert_eq!(exit_trig.scan_code, Some(SCAN_4));
     assert_eq!(exit_trig.reason, "titania_razorwing_exit");
 }
+
+#[test]
+fn flight_follow_corridor_binary_search_finds_exact_furthest_clear_chord_before_wall() {
+    // 60 m corridor along +Z with a full blocking wall placed at several distances (8, 18, 30, none).
+    let path = make_corridor(vec![[0.0, 2.0, 0.0], [0.0, 2.0, 60.0]]);
+    let ctrl = FlightFollowCorridor {
+        scan_horizon_m: 48.0,
+        sample_step_m: 1.0, // 48 samples -> exercises binary search depth cleanly
+        ..FlightFollowCorridor::default()
+    };
+
+    for wall_z in [8.0f32, 18.0, 30.0] {
+        let mut b = LandscapeGeometryBuilder::new();
+        b.add_static_box([-4.0, -0.5, -2.0], [4.0, 0.0, 62.0]);
+        b.add_static_box([-4.0, 6.0, -2.0], [4.0, 6.5, 62.0]);
+        b.add_static_box([-4.0, 0.0, wall_z], [4.0, 6.0, wall_z + 1.0]);
+        let geom = b.build();
+
+        let dec = eval_flight(&ctrl, FlightKind::Archwing, [0.0, 2.0, 0.0], &path, Some(&geom));
+        // Archwing capsule radius is 0.45 m, sample step 1.0 m -> furthest clear sample sits
+        // in [wall_z - 1.5, wall_z - 0.45], never clipping through wall_z.
+        assert!(
+            dec.shortcut_target[2] < wall_z - 0.40 && dec.shortcut_target[2] >= wall_z - 2.0,
+            "wall_z={wall_z}: expected furthest clear sample right before wall, got target={:?} (chord={})",
+            dec.shortcut_target,
+            dec.chord_dist_m
+        );
+        assert!(
+            geom.capsule_sweep([0.0, 2.0, 0.0], dec.shortcut_target, FlightKind::Archwing.capsule())
+                .is_none(),
+            "wall_z={wall_z}: returned chord must be capsule-clear"
+        );
+        assert_eq!(
+            matches!(dec.directive.action, TasAction::FlightThrust3D { boost: true, .. }),
+            dec.chord_dist_m >= ctrl.boost_min_chord_m
+        );
+    }
+
+    // Completely unobstructed 60 m hall: hits full 48 m scan horizon in 1 check.
+    let mut open = LandscapeGeometryBuilder::new();
+    open.add_static_box([-4.0, -0.5, -2.0], [4.0, 0.0, 62.0]);
+    open.add_static_box([-4.0, 6.0, -2.0], [4.0, 6.5, 62.0]);
+    let open_geom = open.build();
+    let dec_open = eval_flight(&ctrl, FlightKind::Archwing, [0.0, 2.0, 0.0], &path, Some(&open_geom));
+    assert!(
+        (dec_open.chord_dist_m - 48.0).abs() < 0.5,
+        "open corridor must reach full 48 m horizon, got {}",
+        dec_open.chord_dist_m
+    );
+}
