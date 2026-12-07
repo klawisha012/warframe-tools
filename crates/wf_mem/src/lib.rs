@@ -254,6 +254,11 @@ pub fn is_non_hostile_npc(name: &str, hierarchy: &[String]) -> bool {
             "forcespecter",
             "cosmicspecter",
             "syndicatespecter",
+            "maggot",
+            "infestedlarva",
+            "niduslarva",
+            "infestedgrub",
+            "broodmotherpod",
         ]
         .iter()
         .any(|k| low.contains(k))
@@ -522,6 +527,8 @@ mod weakpoint_tests {
         assert!(is_non_hostile_npc("RescueHostageAvatar", &["LotusNpcAvatar".into()]));
         assert!(is_non_hostile_npc("EntratiTechAvatar", &["EntratiTechAvatar".into(), "LotusVehicleAvatar".into(), "LotusNpcAvatar".into()]));
         assert!(is_non_hostile_npc("WukongClone", &["LotusCloneAvatar".into(), "LotusNpcAvatar".into()]));
+        assert!(is_non_hostile_npc("InfestedMaggotAvatar", &["InfestedMaggotAvatar".into(), "LotusNpcAvatar".into()]));
+        assert!(is_non_hostile_npc("NidusMaggotAvatar", &["NidusMaggotAvatar".into(), "LotusNpcAvatar".into()]));
         assert!(!is_non_hostile_npc("RifleLancerAvatar", &["RifleLancerAvatar".into(), "LotusNpcAvatar".into()]));
         assert!(!is_non_hostile_npc("OrokinShieldDroneAvatar", &["OrokinShieldDroneAvatar".into(), "LotusNpcAvatar".into()]));
     }
