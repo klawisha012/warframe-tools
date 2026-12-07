@@ -232,6 +232,7 @@ pub struct NavV2Pipeline {
     landscape_goal: [f32; 3],
     landscape_rebuilds: u64,
     model_vy: f32,
+    jump_expected_grace_s: f32,
     last_move_dir_xz: [f32; 2],
     last_navmesh_baked_tiles: usize,
     last_navmesh_link_count: usize,
@@ -266,6 +267,7 @@ impl NavV2Pipeline {
             landscape_goal: [f32::NAN; 3],
             landscape_rebuilds: 0,
             model_vy: 0.0,
+            jump_expected_grace_s: 0.0,
             last_move_dir_xz: [0.0, 0.0],
             last_navmesh_baked_tiles: 0,
             last_navmesh_link_count: 0,
@@ -290,6 +292,7 @@ impl NavV2Pipeline {
         self.landscape_goal = [f32::NAN; 3];
         self.landscape_rebuilds = 0;
         self.model_vy = 0.0;
+        self.jump_expected_grace_s = 0.0;
         self.last_move_dir_xz = [0.0, 0.0];
         self.last_navmesh_baked_tiles = 0;
         self.last_navmesh_link_count = 0;
@@ -453,6 +456,7 @@ impl NavV2Pipeline {
         {
             self.update_landscape_corridor(inp)
         } else {
+            self.goal_router.set_grounded(st.grounded);
             let upd = self.goal_router.update(&GoalRouteInput {
                 pos: st.pos,
                 mission_goal: inp.mission_goal,
@@ -648,12 +652,20 @@ impl NavV2Pipeline {
     }
 
     fn advance_expected_vy(&mut self, grounded: bool, dt: f32) -> f32 {
+        self.jump_expected_grace_s = (self.jump_expected_grace_s - dt).max(0.0);
         if grounded {
+            // Preserve commanded BulletJump/WallHop expected_vy across KeySequencer's ~150 ms
+            // launch latency so our own steep climb BulletJump never false-stamps an Updraft.
+            if self.jump_expected_grace_s > 0.0 {
+                return self.model_vy;
+            }
             self.model_vy = 0.0;
             return 0.0;
         }
         let expected = self.model_vy;
-        self.model_vy = (self.model_vy - GRAVITY_M_S2 * dt).max(-40.0);
+        if self.jump_expected_grace_s <= 0.25 {
+            self.model_vy = (self.model_vy - GRAVITY_M_S2 * dt).max(-40.0);
+        }
         expected
     }
 
@@ -662,18 +674,22 @@ impl NavV2Pipeline {
             TasAction::BulletJump { pitch, .. } if grounded => {
                 let vy = 10.5 + 9.0 * pitch.clamp(0.0, 1.45).sin();
                 self.model_vy = self.model_vy.max(vy);
+                self.jump_expected_grace_s = 0.45;
             }
             TasAction::DoubleJump { .. }
             | TasAction::BrakeDoubleJump
             | TasAction::WallHop { .. } => {
                 self.model_vy = self.model_vy.max(11.5);
+                self.jump_expected_grace_s = self.jump_expected_grace_s.max(0.35);
             }
             TasAction::VoidSling { pitch, .. } => {
                 let vy = (24.0 * pitch.clamp(-0.5, 1.45).sin()).max(6.0);
                 self.model_vy = self.model_vy.max(vy);
+                self.jump_expected_grace_s = self.jump_expected_grace_s.max(0.40);
             }
             TasAction::FlightThrust3D { dir, .. } => {
                 self.model_vy = self.model_vy.max((dir[1] * 22.0).max(4.0));
+                self.jump_expected_grace_s = self.jump_expected_grace_s.max(0.25);
             }
             _ => {}
         }

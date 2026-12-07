@@ -97,7 +97,7 @@ pub struct GoalRouteUpdate<'a> {
 
 /// Full-mission `Indoor NavMesh` router with `HUD Waypoint` branch tie-breaking and strict
 /// 3-event corridor invalidation.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug)]
 pub struct GoalRouter {
     active_path: Option<Local3DPath>,
     active_target: [f32; 3],
@@ -106,21 +106,52 @@ pub struct GoalRouter {
     biased_by_hud: bool,
     last_had_tile_at_start: bool,
     last_had_tile_at_goal: bool,
+    grounded: bool,
     force_replan: bool,
+    last_rebuild_s: f32,
+    last_rebuild_pos: Option<[f32; 3]>,
     considered_hazard_ids: Vec<u32>,
     active_seg_idx: usize,
     last_event: Option<CorridorRebuildEvent>,
     counts: RebuildEventCounts,
 }
 
+impl Default for GoalRouter {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl GoalRouter {
     pub fn new() -> Self {
-        Self::default()
+        Self {
+            active_path: None,
+            active_target: [0.0; 3],
+            cached_mission_goal: [0.0; 3],
+            using_hud_fallback: false,
+            biased_by_hud: false,
+            last_had_tile_at_start: false,
+            last_had_tile_at_goal: false,
+            grounded: true,
+            force_replan: false,
+            last_rebuild_s: f32::NEG_INFINITY,
+            last_rebuild_pos: None,
+            considered_hazard_ids: Vec::new(),
+            active_seg_idx: 0,
+            last_event: None,
+            counts: RebuildEventCounts::default(),
+        }
     }
 
     /// Clears the cached corridor and counters (call on world/mission change).
     pub fn reset(&mut self) {
-        *self = Self::default();
+        *self = Self::new();
+    }
+
+    /// Informs `GoalRouter` whether the agent is currently grounded so airborne jumps/climbs
+    /// above the NavMesh floor do not trigger rapid `OffCorridor` vertical rebuild storms.
+    pub fn set_grounded(&mut self, grounded: bool) {
+        self.grounded = grounded;
     }
 
     /// Schedules an immediate corridor rebuild on the next [`Self::update`] call without resetting
@@ -177,6 +208,8 @@ impl GoalRouter {
             self.last_had_tile_at_start = nav_has_tile;
             self.last_had_tile_at_goal = nav_has_goal_tile;
             self.force_replan = false;
+            self.last_rebuild_s = inp.now_s;
+            self.last_rebuild_pos = Some(inp.pos);
             self.considered_hazard_ids = inp
                 .hazards
                 .active_hazards(inp.now_s)
@@ -236,9 +269,16 @@ impl GoalRouter {
         {
             return Some(CorridorRebuildEvent::GoalChanged);
         }
+        let since_rebuild_s = if self.last_rebuild_s.is_finite() && inp.now_s >= self.last_rebuild_s
+        {
+            inp.now_s - self.last_rebuild_s
+        } else {
+            f32::INFINITY
+        };
         if self.using_hud_fallback
             && d3(inp.pos, self.active_target) < 4.5
             && d3(self.active_target, inp.mission_goal) > 6.0
+            && since_rebuild_s >= 1.0
         {
             return Some(CorridorRebuildEvent::GoalChanged);
         }
@@ -255,9 +295,16 @@ impl GoalRouter {
             return Some(CorridorRebuildEvent::HazardIntersected);
         }
 
-        // 3. OffCorridor: player deviated > 10 m XZ or > 4 m Y from the remaining corridor,
+        // 3. OffCorridor: player deviated > 10 m XZ or > 4 m Y from the remaining corridor
+        //    (relaxed while airborne so normal jumps/climbs/drops never spam 60 Hz rebuilds),
         //    or recovery/link-penalty requested an immediate replan.
-        if dxz_off > OFF_CORRIDOR_XZ_M || dy_off > OFF_CORRIDOR_Y_M || self.force_replan {
+        let in_place_cd = self
+            .last_rebuild_pos
+            .is_some_and(|p| d3(inp.pos, p) < 2.5)
+            && since_rebuild_s < 0.75;
+        let dxz_limit = if self.grounded { OFF_CORRIDOR_XZ_M } else { 14.0 };
+        let dy_limit = if self.grounded { OFF_CORRIDOR_Y_M } else { 14.0 };
+        if !in_place_cd && (dxz_off > dxz_limit || dy_off > dy_limit || self.force_replan) {
             return Some(CorridorRebuildEvent::OffCorridor);
         }
 

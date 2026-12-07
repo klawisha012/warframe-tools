@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::arbiter_scurve::{
     CursorModeStepOutput, SCurveCameraArbiter, SCurveConfig, SCurveStepOutput,
-    DEFAULT_MAX_ACCEL_RAD_S2, DEFAULT_PRE_ALIGN_CONE_RAD, HARD_MAX_ACCEL_RAD_S2,
+    DEFAULT_PRE_ALIGN_CONE_RAD, HARD_MAX_ACCEL_RAD_S2,
 };
 use crate::nav_v2::executor::{SkillDirective, SkillState};
 use crate::state::TasAction;
@@ -19,12 +19,13 @@ use crate::tas_arbiter::{
 };
 
 /// Nominal smooth S-curve angular acceleration (`rad/s^2`) for corridor & predictive pre-turn.
-pub const NOMINAL_CAM_ACCEL_RAD_S2: f32 = 45.0;
+pub const NOMINAL_CAM_ACCEL_RAD_S2: f32 = 38.0;
 /// Hard physical S-curve angular acceleration ceiling (`rad/s^2`).
 pub const HARD_CAM_ACCEL_RAD_S2: f32 = HARD_MAX_ACCEL_RAD_S2;
 
-const NOMINAL_CAM_VEL_RAD_S: f32 = 9.0;
-const URGENT_CAM_VEL_RAD_S: f32 = 13.5;
+const NOMINAL_CAM_VEL_RAD_S: f32 = 8.5;
+const URGENT_CAM_VEL_RAD_S: f32 = 10.5;
+const URGENT_CAM_ACCEL_RAD_S2: f32 = 56.0;
 const PRE_TURN_DEADZONE_RAD: f32 = 0.012;
 const IDLE_DEADZONE_RAD: f32 = 0.035;
 const CALIB_SETTLE_MS: u64 = 48;
@@ -283,7 +284,7 @@ impl PredictiveInputArbiter {
                             inp.now_ms,
                             inp.matrix_seq,
                             URGENT_CAM_VEL_RAD_S,
-                            DEFAULT_MAX_ACCEL_RAD_S2.min(HARD_CAM_ACCEL_RAD_S2),
+                            URGENT_CAM_ACCEL_RAD_S2.min(HARD_CAM_ACCEL_RAD_S2),
                             0.015,
                         );
                     }
@@ -323,7 +324,7 @@ impl PredictiveInputArbiter {
                             let (max_vel, max_accel, deadzone) = if pre_align_waiting {
                                 (
                                     URGENT_CAM_VEL_RAD_S,
-                                    DEFAULT_MAX_ACCEL_RAD_S2.min(HARD_CAM_ACCEL_RAD_S2),
+                                    URGENT_CAM_ACCEL_RAD_S2.min(HARD_CAM_ACCEL_RAD_S2),
                                     PRE_TURN_DEADZONE_RAD,
                                 )
                             } else if dir.pre_turn_camera {
@@ -670,7 +671,7 @@ impl PredictiveInputArbiter {
         if elapsed_ms.is_some_and(|ms| ms >= 60) {
             self.scurve.reset_3d_state();
         }
-        let dt = elapsed_ms.map_or(0.004, |ms| (ms as f32 / 1000.0).clamp(0.002, 0.025));
+        let dt = elapsed_ms.map_or(0.004, |ms| (ms as f32 / 1000.0).clamp(0.002, 0.018));
         self.last_slew_ms = Some(now_ms);
 
         self.scurve

@@ -319,7 +319,7 @@ fn crouch_corridor_sweep(geom: &Geometry, a: [f32; 3], b: [f32; 3], radius: f32)
 fn is_clear_walkable_step_riser(geom: &Geometry, a: [f32; 3], b: [f32; 3]) -> bool {
     let dy = (b[1] - a[1]).abs();
     let horiz = dxz(a, b);
-    if !(0.22..=0.90).contains(&dy) || horiz > 2.0 {
+    if !(0.22..=2.20).contains(&dy) || horiz > 2.2 {
         return false;
     }
     let top_y = a[1].max(b[1]);
@@ -389,77 +389,6 @@ fn nudge_point_clear(geom: &Geometry, p: [f32; 3]) -> [f32; 3] {
     p
 }
 
-/// Fast capsule-inscribed ray pre-filter (~3–5 us vs ~40 us for `corridor_sweep`).
-/// Checks ankle (`y_bot - 0.34`), head (`1.66`), and capsule-inscribed lateral rays (`±0.34` at
-/// `y_bot`, plus `y_top` on narrow corridors), plus end-cap extensions on run endpoints and a
-/// midpoint ramp-crest ray when `|dy| > 0.15 m`.
-#[inline]
-fn fast_capsule_rays_clear(
-    geom: &Geometry,
-    a: [f32; 3],
-    b: [f32; 3],
-    a_ceil: f32,
-    b_ceil: f32,
-    horiz: f32,
-    wide: bool,
-    interior: bool,
-    _portal_span: usize,
-) -> bool {
-    let dy_abs = (b[1] - a[1]).abs();
-    let lift = if dy_abs > 0.8 { 0.55f32 } else { 0.35f32 };
-    // Sit 12 cm below `corridor_sweep`'s bottom sphere on ramps so stepped risers hit solidly
-    // while smooth constant-slope ramps pass in ~2 us without falling into `corridor_sweep`.
-    let y_ankle = if dy_abs > 0.15 { lift - 0.12 } else { lift + 0.02 };
-    let y_bot = lift + 0.36;
-    let y_top = 1.32f32;
-    let y_head = 1.66f32;
-
-    // Centerline ankle ray catches low floor bumps/steps; skip head ray on short high-ceiling chords.
-    if geom.raycast([a[0], a[1] + y_ankle, a[2]], [b[0], b[1] + y_ankle, b[2]]).is_some() {
-        return false;
-    }
-    let need_head = horiz > 4.0 || a_ceil < 2.5 || b_ceil < 2.5 || dy_abs > 0.15;
-    if need_head
-        && geom.raycast([a[0], a[1] + y_head, a[2]], [b[0], b[1] + y_head, b[2]]).is_some()
-    {
-        return false;
-    }
-
-    // Wide flat interior chords stay well inside >= 1.2 m wall-cleared convex polygons.
-    if wide && interior && dy_abs <= 0.05 && horiz <= 2.5 {
-        return true;
-    }
-
-    let inv = 1.0 / horiz.max(1e-4);
-    let dx = (b[0] - a[0]) * inv;
-    let dz = (b[2] - a[2]) * inv;
-    let r = 0.34f32;
-    let (px, pz) = (-dz * r, dx * r);
-
-    // Lateral lower-sphere rays catch narrow doorway jambs and nearby walls/pillars.
-    if geom.raycast([a[0] + px, a[1] + y_bot, a[2] + pz], [b[0] + px, b[1] + y_bot, b[2] + pz]).is_some()
-        || geom.raycast([a[0] - px, a[1] + y_bot, a[2] - pz], [b[0] - px, b[1] + y_bot, b[2] - pz]).is_some()
-    {
-        return false;
-    }
-
-    // Run start/end anchors may sit close to a wall behind or beside `a`/`b`.
-    if !interior {
-        let ex = dx * r;
-        let ez = dz * r;
-        if geom.raycast([a[0] - ex, a[1] + y_bot, a[2] - ez], [a[0] + ex, a[1] + y_bot, a[2] + ez]).is_some()
-            || geom.raycast([a[0] - px, a[1] + y_bot, a[2] - pz], [a[0] + px, a[1] + y_bot, a[2] + pz]).is_some()
-            || geom.raycast([a[0] - ex, a[1] + y_top, a[2] - ez], [a[0] + ex, a[1] + y_top, a[2] + ez]).is_some()
-            || geom.raycast([b[0] - ex, b[1] + y_bot, b[2] - ez], [b[0] + ex, b[1] + y_bot, b[2] + ez]).is_some()
-            || geom.raycast([b[0] - ex, b[1] + y_top, b[2] - ez], [b[0] + ex, b[1] + y_top, b[2] + ez]).is_some()
-        {
-            return false;
-        }
-    }
-
-    true
-}
-
 /// Ensures segment `a -> b` (spanning portal indices `[p_start, p_end]`) passes
 /// `Geometry::corridor_sweep` with `TIGHT_CAPSULE_R`, inserting portal midpoints or a cleared
 /// midpoint nudge if static geometry clips the chord.
@@ -477,36 +406,7 @@ fn verify_and_subdivide_segment(
     out: &mut Vec<FunnelVertex>,
 ) {
     let horiz = dxz(a, b);
-    if horiz < 0.15 || ((b[1] - a[1]).abs() > 2.2 && horiz < 2.5) {
-        out.push(FunnelVertex { pos: b, portal_idx: p_end, step_hop: false, ceil_h: b_ceil });
-        return;
-    }
-
-    let dy_abs = (b[1] - a[1]).abs();
-    let prev_step = out.last().is_some_and(|v| v.step_hop);
-    let a_ceil = out.last().map_or(0.0, |v| v.ceil_h);
-    let interior = !prev_step && p_start.is_some() && p_end.is_some();
-    let min_w = if p_start.is_some() && p_end.is_some() {
-        let (ps, pe) = (p_start.unwrap(), p_end.unwrap());
-        let lo = ps.min(portals.len());
-        let hi = (pe + 1).min(portals.len());
-        if lo < hi {
-            portals[lo..hi].iter().map(|sp| sp.width_m).fold(f32::INFINITY, f32::min)
-        } else {
-            0.0
-        }
-    } else {
-        1.5
-    };
-    let allow_fast = !prev_step
-        && if dy_abs <= 0.20 {
-            horiz <= 32.0 && min_w >= 0.8
-        } else {
-            dy_abs <= 1.50 && horiz >= 1.2 && horiz <= 32.0 && dy_abs <= horiz * 0.30 && min_w >= 1.2
-        };
-    if allow_fast
-        && fast_capsule_rays_clear(geom, a, b, a_ceil, b_ceil, horiz, min_w >= 2.2, interior, 0)
-    {
+    if horiz < 0.15 && (b[1] - a[1]).abs() < 0.25 {
         out.push(FunnelVertex { pos: b, portal_idx: p_end, step_hop: false, ceil_h: b_ceil });
         return;
     }
@@ -918,7 +818,7 @@ fn funnel_walking_run(
     verified.push(raw_verts[0]);
     for next in &raw_verts[1..] {
         let prev = *verified.last().unwrap();
-        let mut budget: u8 = 4;
+        let mut budget: u8 = 8;
         verify_and_subdivide_segment(
             geom,
             prev.pos,

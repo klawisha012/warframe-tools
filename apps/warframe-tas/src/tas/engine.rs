@@ -806,7 +806,7 @@ pub fn build_nav_v2_replay_records(
         ceil_ok,
         arc_ok: nav_out.live_clearance_m > 0.05,
         bj_clear: nav_out.live_clearance_m,
-        roll_clear: nav_out.live_clearance_m,
+        roll_clear: nav_out.ahead.straight_clear_m,
         stop_dist,
         goal_angle_deg: nav_out.goal_angle_deg,
         leg_idx: nav_out.ahead.active_seg_idx,
@@ -1836,6 +1836,7 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
         let mut last_trace_cam_at: Option<Instant> = None;
         let mut last_trace_cam_yp: Option<(f32, f32)> = None;
         let mut trace_cam_kin: (f32, f32, f32, f32) = (0.0, 0.0, 0.0, 0.0);
+        let mut cam_suppress_until: Option<Instant> = None;
         let mut last_trace_emit_at: Option<Instant> = None;
         let mut last_trace_action_kind: Option<u8> = None;
 
@@ -2217,6 +2218,7 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
                 pipeline.reset_cam_telemetry();
                 trace_cam_sanitizer.reset();
                 last_trace_cam_yp = None;
+                cam_suppress_until = Some(now + Duration::from_millis(300));
                 let hwnd = unsafe { GetForegroundWindow() };
                 modal_worker.set_modal(ui_modal, hwnd);
                 let latest_vis = modal_worker.latest();
@@ -2697,8 +2699,13 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
                 .iter()
                 .map(|p| (p.lo, p.hi))
                 .collect();
-            let suppress_cam_kin = effective_interact_gate != InteractGate::None
+            let scripted_cam_now = effective_interact_gate != InteractGate::None
                 || persisted_agent.transference_cd_s > 0.18;
+            if scripted_cam_now {
+                cam_suppress_until = Some(now + Duration::from_millis(300));
+            }
+            let suppress_cam_kin =
+                scripted_cam_now || cam_suppress_until.is_some_and(|until| now < until);
             let nav_inp = NavV2TickInput {
                 state: &plan_agent,
                 mission_goal: goal_pos,
@@ -3275,7 +3282,7 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
                         close_block: nav_out.live_clearance_m < CLOSE_BLOCK_CLEARANCE_M,
                         aiming: arb.camera_owner == CameraOwner::CombatFreeFrame,
                         bj_clear: nav_out.live_clearance_m,
-                        roll_clear: nav_out.live_clearance_m,
+                        roll_clear: nav_out.ahead.straight_clear_m,
                         stop_dist: d3(player, goal_pos),
                         keys: keys_wasd,
                         action: final_directive.action.short_name().to_owned(),

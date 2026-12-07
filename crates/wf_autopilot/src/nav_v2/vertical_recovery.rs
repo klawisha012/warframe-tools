@@ -39,8 +39,9 @@ pub const STATIC_RECOVERY_COOLDOWN_S: f32 = 1.5;
 /// Target single-step separation distance (m) for deterministic static-pin recovery.
 pub const STATIC_RECOVERY_STEP_M: f32 = 2.0;
 
-const CLIMB_ENGAGE_DIST_M: f32 = 4.5;
-const VAULT_ENGAGE_DIST_M: f32 = 3.5;
+const CLIMB_ENGAGE_DIST_M: f32 = 3.0;
+const VAULT_ENGAGE_DIST_M: f32 = 2.8;
+const CLIMB_APPROACH_TIMEOUT_S: f32 = 2.0;
 
 /// Read-only world context handed alongside [`SkillContext`] on each 60 Hz tick.
 #[derive(Clone, Copy, Default)]
@@ -78,6 +79,7 @@ struct ActiveClimb {
     launched: bool,
     left_ground: bool,
     local_misses: u8,
+    approach_s: f32,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -219,49 +221,53 @@ impl VerticalAndRecoveryController {
         self.recovery_cooldown_s = (self.recovery_cooldown_s - dt).max(0.0);
 
         // 1. Updraft column exit: single lateral AirRoll (if available) or lateral air-steer
-        //    outside `h.radius_m + 1.0`, zero vertical oscillation.
-        if let Some(updraft) = env
-            .hazards
-            .and_then(|hd| hd.contains_updraft(st.pos, env.now_s))
-        {
-            self.active_climb = None;
-            self.active_drop = None;
-            self.active_static_recovery = None;
-            self.reset_pin_tracker();
-            let goal_dir = norm_xz_or(
-                [
-                    ctx.ahead.lookahead_pt[0] - st.pos[0],
-                    ctx.ahead.lookahead_pt[2] - st.pos[2],
-                ],
-                ctx.ahead.chord_dir_xz,
-            );
-            let exit_dir = self.resolve_updraft_exit_dir(
-                updraft,
-                st.pos,
-                goal_dir,
-                ctx.input.geom,
-                ctx.input.dynamics,
-            );
-            if !st.grounded && st.air_roll_ok {
+        //    outside `h.radius_m + 1.0`, zero vertical oscillation. Only engage while actually
+        //    airborne and lifted (`!st.grounded && st.vel[1] > 1.5`) so walking on solid floor
+        //    never ping-pongs against a nearby shaft boundary.
+        if !st.grounded && st.vel[1] > 1.5 {
+            if let Some(updraft) = env
+                .hazards
+                .and_then(|hd| hd.contains_updraft(st.pos, env.now_s))
+            {
+                self.active_climb = None;
+                self.active_drop = None;
+                self.active_static_recovery = None;
+                self.reset_pin_tracker();
+                let goal_dir = norm_xz_or(
+                    [
+                        ctx.ahead.lookahead_pt[0] - st.pos[0],
+                        ctx.ahead.lookahead_pt[2] - st.pos[2],
+                    ],
+                    ctx.ahead.chord_dir_xz,
+                );
+                let exit_dir = self.resolve_updraft_exit_dir(
+                    updraft,
+                    st.pos,
+                    goal_dir,
+                    ctx.input.geom,
+                    ctx.input.dynamics,
+                );
+                if st.air_roll_ok {
+                    return Some(SkillDirective {
+                        state: SkillState::HazardRecovery,
+                        action: TasAction::AirRoll {
+                            yaw: yaw_from_xz(exit_dir),
+                        },
+                        move_dir_xz: exit_dir,
+                        look_dir: dir3_from_xz_pitch(exit_dir, 0.0),
+                        pre_turn_camera: false,
+                        reason: "hazard_updraft_air_roll_exit",
+                    });
+                }
                 return Some(SkillDirective {
                     state: SkillState::HazardRecovery,
-                    action: TasAction::AirRoll {
-                        yaw: yaw_from_xz(exit_dir),
-                    },
+                    action: TasAction::Sprint { dir: exit_dir },
                     move_dir_xz: exit_dir,
                     look_dir: dir3_from_xz_pitch(exit_dir, 0.0),
                     pre_turn_camera: false,
-                    reason: "hazard_updraft_air_roll_exit",
+                    reason: "hazard_updraft_lateral_steer",
                 });
             }
-            return Some(SkillDirective {
-                state: SkillState::HazardRecovery,
-                action: TasAction::Sprint { dir: exit_dir },
-                move_dir_xz: exit_dir,
-                look_dir: dir3_from_xz_pitch(exit_dir, 0.0),
-                pre_turn_camera: false,
-                reason: "hazard_updraft_lateral_steer",
-            });
         }
         self.active_updraft_exit = None;
 
@@ -497,13 +503,37 @@ impl VerticalAndRecoveryController {
                     reason: "guided_climb_miss_retry_reset",
                 });
             }
-            if st.grounded
-                && !active.launched
-                && dxz(st.pos, active.spec.start) > 6.5
-                && dxz(st.pos, active.spec.end) > 6.5
-            {
-                self.active_climb = None;
+            if st.grounded && !active.launched {
+                active.approach_s += sanitize_dt(ctx.input.dt_s);
+                let end_still_on_path = ctx
+                    .input
+                    .path
+                    .pts
+                    .iter()
+                    .skip(ctx.ahead.active_seg_idx)
+                    .any(|&p| d3(p, active.spec.end) <= 4.5);
+                if (!end_still_on_path && active.spec.user_id != 0)
+                    || active.approach_s >= CLIMB_APPROACH_TIMEOUT_S
+                    || (dxz(st.pos, active.spec.start) > 6.5 && dxz(st.pos, active.spec.end) > 6.5)
+                {
+                    if active.approach_s >= CLIMB_APPROACH_TIMEOUT_S && active.spec.user_id != 0 {
+                        let entry = self.climb_misses.entry(active.spec.user_id).or_insert(0);
+                        *entry = entry.saturating_add(1);
+                        if *entry >= CLIMB_MAX_MISSES {
+                            if let Some(nav) = env.navmesh {
+                                nav.penalize_link(active.spec.user_id, LINK_PENALTY_COST_MULT);
+                            }
+                            self.penalized_links.insert(active.spec.user_id);
+                            self.signals.penalized_link_id = Some(active.spec.user_id);
+                            self.signals.request_replan = true;
+                        }
+                    }
+                    self.active_climb = None;
+                } else {
+                    self.active_climb = Some(active);
+                }
             } else {
+                active.approach_s = 0.0;
                 self.active_climb = Some(active);
             }
         }
@@ -544,6 +574,7 @@ impl VerticalAndRecoveryController {
                     launched: false,
                     left_ground: false,
                     local_misses: 0,
+                    approach_s: 0.0,
                 });
             }
         }
@@ -834,7 +865,12 @@ fn step_guided_climb(
 
     if st.grounded {
         let dist_to_launch = dxz(st.pos, spec.start);
-        if dist_to_launch > CLIMB_LAUNCH_PAD_TOL_M {
+        let launch_tol = if spec.kind == ParkourLinkKind::GapLeap && spec.dy <= 1.0 {
+            2.2
+        } else {
+            CLIMB_LAUNCH_PAD_TOL_M
+        };
+        if dist_to_launch > launch_tol {
             let to_start_xz = norm_xz_or(
                 [spec.start[0] - st.pos[0], spec.start[2] - st.pos[2]],
                 to_end_xz,

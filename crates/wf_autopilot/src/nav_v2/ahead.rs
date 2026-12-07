@@ -10,12 +10,12 @@ use crate::air_field::seg_aabb_hit;
 pub const LOOKAHEAD_HORIZON_M: f32 = 30.0;
 pub const STRAIGHT_TURN_LIMIT_RAD: f32 = 25.0 * std::f32::consts::PI / 180.0;
 pub const STRAIGHT_MIN_WIDTH_M: f32 = 1.1;
-pub const STRAIGHT_MIN_CEIL_H_M: f32 = 2.65;
+pub const STRAIGHT_MIN_CEIL_H_M: f32 = 2.25;
 pub const LOW_VENT_CEIL_H_M: f32 = 1.85;
 pub const DOORWAY_LINTEL_DEFAULT_H_M: f32 = 2.40;
 
 const NEAR_ENVELOPE_M: f32 = 3.5;
-const SWEEP_LIFT_M: f32 = 0.40;
+const SWEEP_LIFT_M: f32 = 0.55;
 const SWEEP_CAP_R_M: f32 = 0.36;
 const SWEEP_CAP_H_M: f32 = 1.15;
 const DOORWAY_WIDTH_M: f32 = 2.20;
@@ -311,7 +311,7 @@ impl AheadWindow {
 
         // Single forward 3D capsule sweep confirmation against Geometry + blocking Dynamics.
         if straight_clear_m > 0.25 && (geom.is_some() || !dynamics.is_empty()) {
-            let sweep_len = straight_clear_m.min(LOOKAHEAD_HORIZON_M);
+            let sweep_len = straight_clear_m.min(18.0);
             // Apply +0.40 m ankle lift only relative to floor (`proj[1]`), never stacked on top of
             // airborne jump altitude (otherwise airborne sweeps false-hit 2.4 m doorway lintels).
             let start_y = pos[1].max(proj[1] + SWEEP_LIFT_M);

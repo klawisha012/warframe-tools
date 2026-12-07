@@ -14,11 +14,11 @@ use crate::physics::{TasPhysics, TasWorldRef};
 use crate::state::{AgentState, MoveMode, MovementProfile, TasAction};
 
 /// Minimum unbroken straight clearance (m) required for standard `ParkourLaunch` `BulletJump`.
-pub const BJ_MIN_STRAIGHT_M: f32 = 9.5;
+pub const BJ_MIN_STRAIGHT_M: f32 = 8.0;
 /// Reduced straight clearance (m) when launching cleanly through an open doorway exit.
-pub const BJ_DOORWAY_EXIT_STRAIGHT_M: f32 = 6.5;
-/// StopGoal distance (m) below which `ParkourLaunch` suppresses `BulletJump`.
-pub const BJ_STOP_GOAL_GUARD_M: f32 = 12.0;
+pub const BJ_DOORWAY_EXIT_STRAIGHT_M: f32 = 6.0;
+/// StopGoal distance (m) below which `ParkourLaunch` suppresses `BulletJump` (a low-pitch BJ covers ~14–16 m).
+pub const BJ_STOP_GOAL_GUARD_M: f32 = 14.5;
 /// Low-pitch `BulletJump` elevation bounds (`rad`), clearing `2.4 m` doorway lintels.
 pub const BJ_PITCH_MIN_RAD: f32 = 0.02;
 pub const BJ_PITCH_MAX_RAD: f32 = 0.08;
@@ -26,13 +26,13 @@ pub const BJ_PITCH_MAX_RAD: f32 = 0.08;
 /// Airborne time threshold (s) before chaining `AirRoll` after launch.
 pub const AIR_ROLL_MIN_T_AIR_S: f32 = 0.18;
 /// Minimum straight clearance (m) required to chain mid-air `AirRoll`.
-pub const AIR_ROLL_MIN_STRAIGHT_M: f32 = 10.0;
+pub const AIR_ROLL_MIN_STRAIGHT_M: f32 = 8.0;
 /// Turn angle (`30 deg`) triggering mid-air `DoubleJump` redirection.
 pub const AIR_DJ_TURN_RAD: f32 = 30.0 * std::f32::consts::PI / 180.0;
 /// Lateral drift threshold (m) triggering mid-air `DoubleJump` correction.
 pub const AIR_DJ_LATERAL_ERR_M: f32 = 1.2;
 /// Velocity lookahead horizon (s) for imminent airborne wall-collision braking.
-pub const AIR_BRAKE_HORIZON_S: f32 = 0.35;
+pub const AIR_BRAKE_HORIZON_S: f32 = 0.24;
 /// Fast descent vertical speed (m/s) and floor height (m) for `LandingCancel` (`Ctrl`).
 pub const LANDING_CANCEL_VY_M_S: f32 = -5.0;
 pub const LANDING_CANCEL_FLOOR_M: f32 = 2.5;
@@ -436,11 +436,16 @@ impl TacticalSkillExecutor {
             }
         }
 
-        // 3. Imminent wall hit (vel * 0.35 s capsule check) or fast StopGoal < 10 m -> AimGlide brake.
+        // 3. Imminent wall hit (vel * 0.24 s capsule check) or fast StopGoal < 10 m -> AimGlide brake.
+        //    Only brake mid-flight for walls when approaching a real turn/obstruction (`straight_clear_m < 5.5`)
+        //    or flying off-corridor (`> 18 deg`) so straight ramps/doorways never trigger RMB drag.
         let fast_stop_approach =
             stop_goal_dist.is_some_and(|d| d < 10.0) && speed_xz > 8.0;
-        let vel_wall_hit =
-            speed_xz > 4.0 && predicts_air_wall_hit(st, ahead.projected_pt[1], input.geom, input.dynamics);
+        let vel_diverges = vel_dir
+            .is_some_and(|vd| angle_between_xz(vd, ahead.chord_dir_xz) > 18.0_f32.to_radians());
+        let vel_wall_hit = speed_xz > 4.0
+            && (ahead.straight_clear_m < 5.5 || vel_diverges)
+            && predicts_air_wall_hit(st, ahead.projected_pt[1], input.geom, input.dynamics);
         if vel_wall_hit || fast_stop_approach {
             let brake_dir = vel_dir
                 .map(|vd| [-vd[0], -vd[1]])
@@ -533,11 +538,11 @@ impl TacticalSkillExecutor {
             };
         }
 
-        // 3. GroundRoll on moderate clear runs (>= 6.0 m, ceil >= 1.5 m, live clearance >= 0.60 m).
-        if ahead.straight_clear_m >= 6.0
+        // 3. GroundRoll on moderate clear runs (>= 4.5 m, ceil >= 1.5 m, live clearance >= 0.45 m).
+        if ahead.straight_clear_m >= 4.5
             && ahead.min_ceil_h >= 1.5
             && live_ceil_h >= 1.5
-            && live_clr >= 0.60
+            && live_clr >= 0.45
             && stop_goal_dist.is_none_or(|d| d >= 6.0)
         {
             return SkillDirective {
@@ -639,10 +644,10 @@ fn predicts_air_wall_hit(
     // linear-tangent false positives against 2.4 m doorway lintels while rising, and clamps
     // slightly above floor so descending cleanly toward open ground never counts as a wall hit.
     const GRAVITY_M_S2: f32 = 19.6;
-    let start_y = st.pos[1].max(corridor_y + 0.15);
+    let start_y = st.pos[1].max(corridor_y + 0.50);
     let a = [st.pos[0], start_y, st.pos[2]];
     let dy = st.vel[1] * AIR_BRAKE_HORIZON_S - 0.5 * GRAVITY_M_S2 * AIR_BRAKE_HORIZON_S * AIR_BRAKE_HORIZON_S;
-    let end_y = (start_y + dy).max(corridor_y + 0.15);
+    let end_y = (start_y + dy).max(corridor_y + 0.50);
     let b = [
         st.pos[0] + st.vel[0] * AIR_BRAKE_HORIZON_S,
         end_y,

@@ -358,6 +358,133 @@ WfTilePolyMesh* bake_tile_polymesh_internal(
     }
 
     rcFilterLowHangingWalkableObstacles(&ctx, rcfg.walkableClimb, *g.solid);
+
+    // Bridge narrow static floor seams (<= 0.85 m, e.g. 0.25..0.75 m Void tile-connector door sills)
+    // where walkable floor exists on both opposite sides at matching height and open headroom
+    // >= walkableHeight (or >= 1.75 m for wider 0.50..0.85 m seams) exists above (never bridges
+    // walls, railings, barriers, or cliffs).
+    {
+        const int w = g.solid->width;
+        const int h = g.solid->height;
+        const int max_gap = std::min(7, std::max(2, static_cast<int>(std::ceil(0.875f / rcfg.cs))));
+        const int climb = rcfg.walkableClimb;
+        const int req_h = rcfg.walkableHeight;
+        const int standing_req_h = std::max(req_h, static_cast<int>(std::ceil(1.75f / rcfg.ch)));
+        struct SeamSpan {
+            int x;
+            int z;
+            uint16_t smin;
+            uint16_t smax;
+        };
+        std::vector<SeamSpan> fills;
+        auto col_headroom_clear = [&](int cx, int cz, int y_lo, int y_hi, int need_h) -> bool {
+            const int ceil_req = y_hi + need_h;
+            for (const rcSpan* sp = g.solid->spans[cx + cz * w]; sp; sp = sp->next) {
+                const int smin = static_cast<int>(sp->smin);
+                const int smax = static_cast<int>(sp->smax);
+                if (smax > y_lo + 1 && smin < ceil_req) {
+                    return false;
+                }
+            }
+            return true;
+        };
+        auto col_has_walkable_near = [&](int cx, int cz, int y_ref) -> bool {
+            for (const rcSpan* sp = g.solid->spans[cx + cz * w]; sp; sp = sp->next) {
+                if (sp->area == RC_NULL_AREA) continue;
+                const int smax = static_cast<int>(sp->smax);
+                if (std::abs(smax - y_ref) <= climb) {
+                    const int next_min = sp->next ? static_cast<int>(sp->next->smin) : RC_SPAN_MAX_HEIGHT;
+                    if (next_min - smax >= req_h) return true;
+                }
+            }
+            return false;
+        };
+        const int dirs[2][2] = { {1, 0}, {0, 1} };
+        for (int z = 1; z < h - 1; ++z) {
+            for (int x = 1; x < w - 1; ++x) {
+                int filled_ys[8];
+                int filled_cnt = 0;
+                for (int axis = 0; axis < 2; ++axis) {
+                    const int dx = dirs[axis][0];
+                    const int dz = dirs[axis][1];
+                    for (int dL = 1; dL <= max_gap; ++dL) {
+                        const int lx = x - dL * dx;
+                        const int lz = z - dL * dz;
+                        if (lx < 0 || lz < 0 || lx >= w || lz >= h) break;
+                        const int max_r = max_gap + 1 - dL;
+                        if (max_r <= 0) break;
+
+                        for (const rcSpan* sL = g.solid->spans[lx + lz * w]; sL; sL = sL->next) {
+                            if (sL->area == RC_NULL_AREA) continue;
+                            const int yL = static_cast<int>(sL->smax);
+                            const int nextL = sL->next ? static_cast<int>(sL->next->smin) : RC_SPAN_MAX_HEIGHT;
+                            if (nextL - yL < req_h) continue;
+                            if (col_has_walkable_near(x, z, yL)) continue;
+
+                            bool already_filled = false;
+                            for (int fi = 0; fi < filled_cnt; ++fi) {
+                                if (std::abs(filled_ys[fi] - yL) <= climb) {
+                                    already_filled = true;
+                                    break;
+                                }
+                            }
+                            if (already_filled) continue;
+
+                            int matched_yR = -1;
+                            int matched_dR = 0;
+                            for (int kr = 1; kr <= max_r; ++kr) {
+                                const int rx = x + kr * dx;
+                                const int rz = z + kr * dz;
+                                if (rx < 0 || rz < 0 || rx >= w || rz >= h) break;
+                                for (const rcSpan* sR = g.solid->spans[rx + rz * w]; sR; sR = sR->next) {
+                                    if (sR->area == RC_NULL_AREA) continue;
+                                    const int yR = static_cast<int>(sR->smax);
+                                    if (std::abs(yR - yL) > climb) continue;
+                                    const int nextR = sR->next ? static_cast<int>(sR->next->smin) : RC_SPAN_MAX_HEIGHT;
+                                    if (nextR - yR >= req_h) {
+                                        matched_yR = yR;
+                                        matched_dR = kr;
+                                        break;
+                                    }
+                                }
+                                if (matched_yR >= 0) break;
+                            }
+                            if (matched_yR < 0) continue;
+
+                            const int y_lo = std::min(yL, matched_yR);
+                            const int y_hi = std::max(yL, matched_yR);
+                            const int gap_cells = dL + matched_dR - 1;
+                            const int need_h = gap_cells > 4 ? standing_req_h : req_h;
+                            bool gap_clear = true;
+                            for (int m = -dL + 1; m <= matched_dR - 1; ++m) {
+                                if (!col_headroom_clear(x + m * dx, z + m * dz, y_lo, y_hi, need_h)) {
+                                    gap_clear = false;
+                                    break;
+                                }
+                            }
+                            if (!gap_clear) continue;
+
+                            const int y_mid = (yL + matched_yR) / 2;
+                            const int smin = std::max(0, y_mid - 1);
+                            fills.push_back(SeamSpan{
+                                x,
+                                z,
+                                static_cast<uint16_t>(smin),
+                                static_cast<uint16_t>(y_mid)
+                            });
+                            if (filled_cnt < 8) {
+                                filled_ys[filled_cnt++] = y_mid;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        for (const SeamSpan& f : fills) {
+            rcAddSpan(&ctx, *g.solid, f.x, f.z, f.smin, f.smax, RC_WALKABLE_AREA, climb);
+        }
+    }
+
     rcFilterLedgeSpans(&ctx, rcfg.walkableHeight, rcfg.walkableClimb, *g.solid);
     rcFilterWalkableLowHeightSpans(&ctx, rcfg.walkableHeight, *g.solid);
 
