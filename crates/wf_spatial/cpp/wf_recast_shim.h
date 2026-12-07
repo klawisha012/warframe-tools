@@ -12,6 +12,8 @@ extern "C" {
 #define WF_AREA_PARKOUR  3
 #define WF_AREA_HAZARD   4
 #define WF_AREA_LOW_CEIL 5
+#define WF_AREA_WIDE     6
+#define WF_AREA_NARROW   7
 
 typedef struct WfNavMesh WfNavMesh;
 typedef struct WfNavMeshQuery WfNavMeshQuery;
@@ -224,6 +226,16 @@ int32_t wf_navmesh_find_portal_corridor(
     int32_t max_portals,
     int32_t* out_poly_count,
     uint8_t* out_reached_goal
+);
+
+// Projects a movement step `start -> target` along walkable NavMesh surface (`dtNavMeshQuery::moveAlongSurface`).
+// Returns 1 and writes clamped position to `out_pos` on success, 0 if no tile/polygon covers `start`.
+int wf_navmesh_move_along_surface(
+    const WfNavMesh* nav,
+    WfNavMeshQuery* query,
+    const float start[3],
+    const float target[3],
+    float out_pos[3]
 );
 
 #ifdef __cplusplus

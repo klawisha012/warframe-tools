@@ -998,4 +998,12 @@ impl NavMeshQueryBackend for IndoorNavMesh {
     fn link_penalty(&self, user_id: u32) -> f32 {
         IndoorNavMesh::link_penalty(self, user_id)
     }
+
+    fn move_along_surface(&self, start: [f32; 3], target: [f32; 3]) -> Option<[f32; 3]> {
+        self.inner
+            .read()
+            .unwrap()
+            .mesh
+            .move_along_surface(start, target)
+    }
 }
