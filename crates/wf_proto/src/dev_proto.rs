@@ -386,6 +386,8 @@ pub struct WorldSnapshotResponse {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ObjectEntry {
     pub kind: String,
+    #[serde(default)]
+    pub label: String,
     pub distance: f32,
     pub pos: [f32; 3],
     pub dy: f32,

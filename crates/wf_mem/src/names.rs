@@ -90,6 +90,194 @@ pub static NAMES: &[(&str, &str)] = &[
     ("Zone", "Зона уровня"),
     ("Spawner", "Создатель объектов"),
     ("Cinematic", "Кат-сцена"),
+    // ── Растения и ресурсы Дувири ─────────────────────────────────────────────
+    ("DuviriPlantAContainer", "Ковник"),
+    ("DuviriPlantItemA", "Ковник"),
+    ("DuviriPlantBContainer", "Эвани"),
+    ("DuviriPlantItemB", "Эвани"),
+    ("DuviriPlantCContainer", "Росток Конлы"),
+    ("DuviriPlantItemC", "Росток Конлы"),
+    ("DuviriPlantDContainer", "Куст Яо"),
+    ("DuviriPlantItemD", "Куст Яо"),
+    ("DuviriPlantEContainer", "Сильфсела"),
+    ("DuviriPlantEAerialContainer", "Сильфсела"),
+    ("DuviriPlantEItemPickup", "Сильфсела"),
+    ("DuviriPlantItemE", "Сильфсела"),
+    ("DuviriPlantFContainer", "Дракорень"),
+    ("DuviriPlantItemF", "Дракорень"),
+    ("DuviriPlantGContainer", "Юмаг"),
+    ("DuviriPlantItemG", "Юмаг"),
+    ("DuviriMushroomItemContainer", "Экстракт тасомы"),
+    ("DuviriMushroomItem", "Экстракт тасомы"),
+    ("DuviriRockItemContainer", "Аггри-камень"),
+    ("DuviriRockItem", "Аггри-камень"),
+    ("DuviriProcessedItemContainer", "Жемчужина Саггена"),
+    ("DuviriProcessedItem", "Жемчужина Саггена"),
+    ("DuviriFractalItemContainer", "Руническая сущность"),
+    ("DuviriFractalContainer", "Руническая сущность"),
+    ("DuviriFractalItem", "Руническая сущность"),
+    ("DuviriCrateItemContainerA", "Ящик Дувири"),
+    ("DuviriCrateItemContainerB", "Ящик Дувири"),
+    ("DuviriCollectibleDeco", "Заблудший фрагмент"),
+    ("DuviriCollectibleDecoHitSwitch", "Заблудший фрагмент"),
+    ("DuviriAshigaruAvatar", "Дакс-пехотинец"),
+    ("DuviriDaxAvatar", "Дакс Дувири"),
+    ("DuviriDaxHeavyAvatar", "Тяжёлый дакс Дувири"),
+    ("LockedChestAction", "Запертый сундук"),
+    ("SongFragmentHitSwitch", "Фрагмент песни"),
+    // ── Растения Серебряной рощи и звёздной карты ────────────────────────────
+    ("CommonDayPlantItem", "Солнечный зерномол"),
+    ("CommonNightPlantItem", "Лунный зерномол"),
+    ("UnCommonDayPlantItem", "Солнечная драконья лилия"),
+    ("UnCommonNightPlantItem", "Лунная драконья лилия"),
+    ("RareDayPlantItem", "Солнечный зеленоцвет"),
+    ("RareNightPlantItem", "Лунный зеленоцвет"),
+    ("GftPlantSequoiaConeYoung", "Солнечный зерномол"),
+    ("GftPlantSequoiaConeMature", "Лунный зерномол"),
+    ("GftPlantLilyDayGrpA", "Солнечная драконья лилия"),
+    ("GftPlantLilyNightGrpA", "Лунная драконья лилия"),
+    ("GftPlantSkunkCabbageYoung", "Солнечный зеленоцвет"),
+    ("GftPlantSkunkCabbageMature", "Лунный зеленоцвет"),
+    ("GftPlantRuksClawMaturePlantItem", "Коготь Рука"),
+    ("GftPlantRuksClawMature", "Коготь Рука"),
+    ("IresPlantItem", "Экстракт скаторняка"),
+    ("MossGroundCoverAPlantItem", "Вестанов мох"),
+    ("MossGroundCoverA", "Вестанов мох"),
+    ("OroFungusAPlantItem", "Экстракт лазурной плесени"),
+    ("OroPorcelainBushAPlantItem", "Экстракт призрачной кисточки"),
+    ("WildGingerBPlantItem", "Хладнолист"),
+    ("ZenGardenWildGingerB", "Хладнолист"),
+    ("ZenCobraLotusPlantItem", "Сумеречная саррацения"),
+    ("ZenCobraLotus", "Сумеречная саррацения"),
+    ("ZenPitcherPlantItem", "Лунный кувшин"),
+    ("ZenPitcherPlant", "Лунный кувшин"),
+    // ── Открытые миры (Цетус / Фортуна / Деймос / Зариман / Санктум / 1999) ──
+    ("EidolonFruitItem", "Маприко"),
+    ("EidolonFruitContainer", "Маприко"),
+    ("NistlebrushItem", "Нистлпод"),
+    ("NistlebrushContainer", "Нистлпод"),
+    ("IraditeItem", "Ирадит"),
+    ("IraditeContainer", "Ирадит"),
+    ("GrokdrulItem", "Грокдрул"),
+    ("GrokdrulContainer", "Грокдрул"),
+    ("CetusWispItem", "Огонёк Цетуса"),
+    ("CetusWisp", "Огонёк Цетуса"),
+    ("InfGorgaricusSeedItem", "Пустулит"),
+    ("InfMapricoFruitItem", "Ганглий"),
+    ("EntratiWispItem", "Сцинтиллятор"),
+    ("OrbStoneItem", "Сияющая теросфера"),
+    ("ZarimanDogTagCommon", "Перо Бездны: Пух"),
+    ("ZarimanDogTagUncommon", "Перо Бездны: Флюгер"),
+    ("ZarimanDogTagRare", "Перо Бездны: Гребень"),
+    ("ZarimanDogTagBounty", "Перо Бездны: Стержень"),
+    ("VoidAngelItem", "Перо Бездны: Маховое"),
+    ("ZarimanMiscItemA", "Сфера со слизью Бездны"),
+    ("ZarimanMiscItemB", "Лампа Энтрати"),
+    ("EntratiLabDogTagCommon", "Вока: Крик"),
+    ("EntratiLabDogTagUncommon", "Вока: Стон"),
+    ("EntratiLabDogTagRare", "Вока: Эхо"),
+    ("EntratiLabMiscItemA", "Оболы Энтрати"),
+    ("EntratiLabMiscItemB", "Катушка Нетры"),
+    ("HexDogTagAmir", "Комикс «Графиня»"),
+    ("HexDogTagAoi", "Компакт-диск On-lyne"),
+    ("HexDogTagArthur", "Шестёрка банок"),
+    ("HexDogTagEleanor", "Кристалл Настроения"),
+    ("HexDogTagLettie", "Хлопья «Сырные короны»"),
+    ("HexDogTagQuincy", "35-мм плёнка"),
+    ("HexDogTagUncommon", "Аргоновый бургер"),
+    ("HexDogTagRare", "Пицца «Биг байтс»"),
+    // ── Контейнеры ресурсов и Аятан ──────────────────────────────────────────
+    ("ArgonCrystal", "Кристалл аргона"),
+    ("ArgonCrystalContainer", "Кристалл аргона"),
+    ("OrokinCell", "Элемент питания Орокин"),
+    ("OrokinCellContainer", "Элемент питания Орокин"),
+    ("OrokinCellArray", "Элемент питания Орокин"),
+    ("GalliumContainer", "Галлий"),
+    ("MorphicsContainer", "Морфиды"),
+    ("NeurodesContainer", "Нейроды"),
+    ("NeuralSensorsContainer", "Нейронные датчики"),
+    ("RubedoContainer", "Рубедо"),
+    ("FerriteContainer", "Феррит"),
+    ("AlloyPlateContainer", "Сплавы"),
+    ("PolymerBundleContainer", "Полимеры"),
+    ("CircuitsContainer", "Схемы"),
+    ("SalvageContainer", "Вторсырьё"),
+    ("ControlModuleContainer", "Модуль контроля"),
+    ("AyatanStarCyanPickup", "Звезда Аятан: Циан"),
+    ("AyatanStarAmberPickup", "Звезда Аятан: Янтарь"),
 ];
 
+pub static PREFIX_ALIASES: &[(&str, &str)] = &[
+    ("DuviriPlantA", "Ковник"),
+    ("DuviriPlantB", "Эвани"),
+    ("DuviriPlantC", "Росток Конлы"),
+    ("DuviriPlantD", "Куст Яо"),
+    ("DuviriPlantE", "Сильфсела"),
+    ("DuviriPlantF", "Дракорень"),
+    ("DuviriPlantG", "Юмаг"),
+    ("DuviriMushroom", "Экстракт тасомы"),
+    ("DuviriRock", "Аггри-камень"),
+    ("DuviriProcessed", "Жемчужина Саггена"),
+    ("DuviriFractal", "Руническая сущность"),
+    ("DuviriCrate", "Ящик Дувири"),
+    ("DuviriCollectible", "Заблудший фрагмент"),
+    ("ArgonCrystal", "Кристалл аргона"),
+    ("OrokinCell", "Элемент питания Орокин"),
+    ("AyatanStarCyan", "Звезда Аятан: Циан"),
+    ("AyatanStarAmber", "Звезда Аятан: Янтарь"),
+    ("Ayatan", "Скульптура Аятан"),
+    ("GftPlantRuksClaw", "Коготь Рука"),
+    ("MossGroundCover", "Вестанов мох"),
+    ("OroFungus", "Экстракт лазурной плесени"),
+    ("OroPorcelainBush", "Экстракт призрачной кисточки"),
+    ("WildGinger", "Хладнолист"),
+    ("ZenCobraLotus", "Сумеречная саррацения"),
+    ("ZenPitcherPlant", "Лунный кувшин"),
+    ("Maprico", "Маприко"),
+    ("Nistlebrush", "Нистлпод"),
+    ("Iradite", "Ирадит"),
+    ("Grokdrul", "Грокдрул"),
+    ("CetusWisp", "Огонёк Цетуса"),
+    ("Mytocardia", "Споры митокардии"),
+    ("Gorgaricus", "Споры горгарикуса"),
+    ("TepaNodule", "Узелок тепа"),
+    ("EntratiLanthorn", "Лампа Энтрати"),
+    ("ZarimanDogTag", "Перо Бездны"),
+    ("EntratiLabDogTag", "Вока"),
+    ("HexDogTag", "Жетон Гекс"),
+];
+
+/// Resolves a Russian alias for an internal entity class name by exact match or known prefix.
+pub fn lookup_alias(name: &str) -> Option<&'static str> {
+    if let Some((_, v)) = NAMES.iter().find(|(k, _)| *k == name) {
+        return Some(*v);
+    }
+    if let Some((_, v)) = PREFIX_ALIASES.iter().find(|(p, _)| name.starts_with(p)) {
+        return Some(*v);
+    }
+    None
+}
+
 pub static PUBLIC_INFERRED: &[&str] = &["EliteSpacemanAvatar", "LASxSafeDepositCaseMergedDeco", "SafeDepositKeyPickup", "NewLokaAllyAvatarA", "NewLokaAllyAvatarB", "ShotgunSpacemanAvatar"];
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn duviri_and_plant_aliases_resolve_cleanly() {
+        assert_eq!(lookup_alias("DuviriPlantAContainer"), Some("Ковник"));
+        assert_eq!(lookup_alias("DuviriPlantBContainer"), Some("Эвани"));
+        assert_eq!(lookup_alias("DuviriPlantCContainer"), Some("Росток Конлы"));
+        assert_eq!(lookup_alias("DuviriPlantDContainer"), Some("Куст Яо"));
+        assert_eq!(lookup_alias("DuviriPlantEAerialContainer"), Some("Сильфсела"));
+        assert_eq!(lookup_alias("DuviriPlantEItemPickup"), Some("Сильфсела"));
+        assert_eq!(lookup_alias("DuviriPlantFContainer"), Some("Дракорень"));
+        assert_eq!(lookup_alias("DuviriPlantGContainer"), Some("Юмаг"));
+        assert_eq!(lookup_alias("DuviriMushroomItemContainer"), Some("Экстракт тасомы"));
+        assert_eq!(lookup_alias("DuviriRockItemContainer"), Some("Аггри-камень"));
+        assert_eq!(lookup_alias("DuviriProcessedItemContainer"), Some("Жемчужина Саггена"));
+        assert_eq!(lookup_alias("CommonDayPlantItem"), Some("Солнечный зерномол"));
+        assert_eq!(lookup_alias("AyatanSculptureAnasa"), Some("Скульптура Аятан"));
+    }
+}

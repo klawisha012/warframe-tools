@@ -1010,18 +1010,20 @@ export const ObjectsTab: Component<ObjectsTabProps> = (props) => {
                     >
                       <div class="min-w-0">
                         <div class="flex items-center gap-1.5">
-                          <span class="truncate font-medium text-[var(--wf-ink)]">{item.kind}</span>
+                          <span class="truncate font-medium text-[var(--wf-ink)]">
+                            {item.label || item.kind}
+                          </span>
                           <Show when={drawn()}>
                             <span class="shrink-0 rounded bg-emerald-500/20 px-1 py-0.5 text-[9px] font-semibold text-emerald-300">
                               ESP
                             </span>
                           </Show>
                         </div>
-                        <Show when={item.categories.length > 0}>
-                          <div class="truncate text-[10px] text-[var(--wf-subtle)]">
-                            {item.categories.join(", ")}
-                          </div>
-                        </Show>
+                        <div class="truncate text-[10px] text-[var(--wf-subtle)]">
+                          {item.label && item.label !== item.kind
+                            ? `${item.kind}${item.categories.length > 0 ? ` · ${item.categories.join(", ")}` : ""}`
+                            : item.categories.join(", ")}
+                        </div>
                       </div>
                       <div class="wf-mono shrink-0 text-right text-[11px]">
                         <div class="text-[var(--wf-accent-text)]">{item.distance.toFixed(1)} м</div>

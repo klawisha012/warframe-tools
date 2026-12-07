@@ -158,13 +158,13 @@ pub fn project(m: &[f32; 16], p: &[f32; 3]) -> Option<[f32; 2]> {
 }
 
 pub fn label(name: &str, names: &HashMap<String, Name>) -> String {
+    if let Some(alias) = names::lookup_alias(name) {
+        return alias.to_owned();
+    }
     match names.get(name) {
-        Some(info) => format!(
-            "{}{}",
-            if info.kind == "description" { "" } else { "≈ " },
-            info.name_ru
-        ),
-        None => format!("≈ {name}"),
+        Some(info) if info.kind == "description" => info.name_ru.clone(),
+        Some(info) if info.kind != "unknown" => format!("≈ {}", info.name_ru),
+        _ => name.to_owned(),
     }
 }
 

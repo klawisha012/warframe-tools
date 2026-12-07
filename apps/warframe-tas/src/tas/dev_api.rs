@@ -155,15 +155,41 @@ fn format_http_response(status: u16, resp_body: &str) -> String {
     )
 }
 
+fn percent_decode(s: &str) -> String {
+    let bytes = s.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'+' {
+            out.push(b' ');
+            i += 1;
+        } else if bytes[i] == b'%' && i + 2 < bytes.len() {
+            if let Ok(hex) = std::str::from_utf8(&bytes[i + 1..i + 3]) {
+                if let Ok(b) = u8::from_str_radix(hex, 16) {
+                    out.push(b);
+                    i += 3;
+                    continue;
+                }
+            }
+            out.push(bytes[i]);
+            i += 1;
+        } else {
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8(out).unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned())
+}
+
 fn parse_query(q: &str) -> BTreeMap<String, String> {
     let mut map = BTreeMap::new();
     for pair in q.split('&') {
         if let Some((k, v)) = pair.split_once('=') {
             if !k.is_empty() {
-                map.insert(k.to_owned(), v.to_owned());
+                map.insert(percent_decode(k), percent_decode(v));
             }
         } else if !pair.is_empty() {
-            map.insert(pair.to_owned(), "1".to_owned());
+            map.insert(percent_decode(pair), "1".to_owned());
         }
     }
     map
@@ -1484,32 +1510,33 @@ fn build_objects(shared: &RwLock<Shared>, q: &BTreeMap<String, String>) -> Objec
         return ObjectsResponse { total_matched: 0, items: Vec::new() };
     };
     let player = LIVE_PLAYER.read().unwrap().unwrap_or(snap.player);
-    let filter = q.get("filter").map(|v| v.to_ascii_lowercase());
+    let filter = q.get("filter").map(|v| v.to_lowercase());
     let category = q.get("category").map(|v| v.to_ascii_lowercase());
     let limit = q.get("limit").and_then(|v| v.parse::<usize>().ok()).unwrap_or(40).clamp(1, 300);
 
     let mut items: Vec<ObjectEntry> = snap
         .objects
         .iter()
-        .filter(|o| {
-            if let Some(ref f) = filter {
-                if !o.kind.to_ascii_lowercase().contains(f) {
-                    return false;
-                }
-            }
+        .filter_map(|o| {
             if let Some(ref c) = category {
                 if !o.categories.iter().any(|cat| cat.eq_ignore_ascii_case(c)) {
-                    return false;
+                    return None;
                 }
             }
-            true
-        })
-        .map(|o| ObjectEntry {
-            kind: o.kind.clone(),
-            distance: d3(player, o.pos),
-            pos: o.pos,
-            dy: o.pos[1] - player[1],
-            categories: o.categories.clone(),
+            let obj_label = label(&o.kind, &snap.names);
+            if let Some(ref f) = filter {
+                if !o.kind.to_lowercase().contains(f) && !obj_label.to_lowercase().contains(f) {
+                    return None;
+                }
+            }
+            Some(ObjectEntry {
+                kind: o.kind.clone(),
+                label: obj_label,
+                distance: d3(player, o.pos),
+                pos: o.pos,
+                dy: o.pos[1] - player[1],
+                categories: o.categories.clone(),
+            })
         })
         .collect();
     items.sort_by(|a, b| a.distance.total_cmp(&b.distance));

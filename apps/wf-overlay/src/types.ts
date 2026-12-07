@@ -211,6 +211,7 @@ export type TunePatch = Partial<TuneState>;
 
 export interface ObjectEntry {
   kind: string;
+  label?: string;
   distance: number;
   pos: [number, number, number];
   dy: number;

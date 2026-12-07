@@ -708,18 +708,17 @@ struct Frame {
 struct Registry { frame: Option<Arc<Frame>>, error: Option<String> }
 
 fn describe(name: &str, hierarchy: &[&String]) -> Name {
-    let find = |n: &str| names::NAMES.iter().find(|(k, _)| *k == n).map(|(_, v)| *v);
-    if let Some(label) = find(name) {
+    if let Some(label) = names::lookup_alias(name) {
         let kind = if names::PUBLIC_INFERRED.contains(&name) { "inferred" } else { "description" };
         return Name { name_ru: label.into(), kind: kind.into() };
     }
     for parent in hierarchy {
         // Общие корни ничего не говорят о роли объекта.
         if parent.as_str() != name && !matches!(parent.as_str(), "Entity" | "BaseEntity" | "Object") {
-            if let Some(label) = find(parent) { return Name { name_ru: label.into(), kind: "category".into() }; }
+            if let Some(label) = names::lookup_alias(parent) { return Name { name_ru: label.into(), kind: "category".into() }; }
         }
     }
-    Name { name_ru: "Неизвестный объект".into(), kind: "unknown".into() }
+    Name { name_ru: name.into(), kind: "unknown".into() }
 }
 
 /// Родитель берётся только если он общий для всех вхождений класса, иначе категория не угадывается.
