@@ -181,17 +181,137 @@ pub fn is_selected(
             || object.categories.iter().any(|c| categories.contains(c)))
 }
 
-/// Classifies a live `HitProxy` entity as an enemy weakspot and returns its damage multiplier.
-/// Returns `None` for non-weakpoint proxies (doors, shields, full-body shells, player/railjack proxies).
+/// Returns `true` for non-hostile `LotusNpcAvatar` subclasses (defense pods/objectives,
+/// hostages, excavators, vehicles, player clones/decoys, specters, syndicate allies, hub/ship NPCs).
+pub fn is_non_hostile_npc(name: &str, hierarchy: &[String]) -> bool {
+    let has_exact = |s: &str| hierarchy.iter().any(|x| x == s);
+    if has_exact("DefenseAvatar")
+        || has_exact("BaseSyndicateAllyAvatar")
+        || has_exact("MotorcycleAvatar")
+        || has_exact("LotusVehicleAvatar")
+        || has_exact("LotusCloneAvatar")
+        || has_exact("LotusMirrorAvatar")
+        || has_exact("TennoReplicantChromaAvatar")
+        || has_exact("QuadrupedVIPAvatar")
+        || has_exact("ShipBaseAvatar")
+        || has_exact("CrewShipAvatar")
+        || has_exact("DropshipAvatar")
+        || has_exact("Orbiter")
+    {
+        return true;
+    }
+    let matches_any = |s: &str| {
+        let low = s.to_ascii_lowercase();
+        [
+            "ally",
+            "friendly",
+            "defense",
+            "cryopod",
+            "excavator",
+            "miningdrill",
+            "hostage",
+            "prisoner",
+            "defector",
+            "operative",
+            "rescuetarget",
+            "protectiontarget",
+            "tennotarget",
+            "hijackcore",
+            "hijackrover",
+            "escort",
+            "decoy",
+            "sarynmolt",
+            "rumbler",
+            "effigy",
+            "replicant",
+            "hubavatar",
+            "shipavatar",
+            "displayavatar",
+            "vendor",
+            "railjackcrew",
+            "kahl",
+            "clem",
+            "tennospecter",
+            "vaporspecter",
+            "phasespecter",
+            "forcespecter",
+            "cosmicspecter",
+            "syndicatespecter",
+        ]
+        .iter()
+        .any(|k| low.contains(k))
+    };
+    matches_any(name) || hierarchy.iter().any(|h| matches_any(h))
+}
+
+fn is_low_profile_enemy(kind: &str, hierarchy: &[String]) -> bool {
+    let has = |needle: &str| {
+        kind.to_ascii_lowercase().contains(needle)
+            || hierarchy.iter().any(|h| h.to_ascii_lowercase().contains(needle))
+    };
+    has("crawler")
+        || has("charger")
+        || has("quadruped")
+        || has("hyekka")
+        || has("drahk")
+        || has("roller")
+        || has("latcher")
+        || has("maggot")
+        || has("osprey")
+        || has("drone")
+        || has("regulator")
+        || has("turret")
+        || has("camera")
+        || has("sentinel")
+        || has("moa")
+        || has("walker")
+        || has("biped")
+}
+
+/// Validates that `Avatar.headPosition` (`+0x4B0`) height above `Entity.position` (`+0x70`)
+/// is anatomically plausible for the enemy class (rejects knee/pelvis LOD artifacts on humanoids).
+pub fn is_valid_head_dy(kind: &str, hierarchy: &[String], dy: f32) -> bool {
+    if !dy.is_finite() || dy > 4.0 {
+        return false;
+    }
+    if is_low_profile_enemy(kind, hierarchy) {
+        dy >= 0.25
+    } else {
+        // Bipedal humanoids: standing/crouched head sits >= 1.05 m above feet (never knees/hips).
+        dy >= 1.05
+    }
+}
+
+/// Estimated head height above `Entity.position` when `+0x4B0` is un-animated (e.g. behind walls).
+pub fn estimate_head_height(kind: &str, hierarchy: &[String]) -> f32 {
+    let has = |needle: &str| {
+        kind.to_ascii_lowercase().contains(needle)
+            || hierarchy.iter().any(|h| h.to_ascii_lowercase().contains(needle))
+    };
+    if has("osprey") || has("drone") || has("regulator") || has("sentinel") || has("camera") {
+        0.0
+    } else if has("crawler") || has("maggot") || has("roller") || has("latcher") {
+        0.40
+    } else if has("charger") || has("quadruped") || has("hyekka") || has("drahk") {
+        0.85
+    } else if has("moa") || has("walker") || has("biped") {
+        1.05
+    } else {
+        1.60
+    }
+}
+
+/// Classifies a live `HitProxy` entity as a genuine enemy/boss weakspot and returns its damage multiplier.
+/// Rejects generic level/prop/door/shield/full-body proxies so map props never pull aim to the floor.
 pub fn classify_hitproxy_weakpoint_multiplier(name: &str, hierarchy: &[String]) -> Option<f32> {
+    let low = name.to_ascii_lowercase();
     let is_hitproxy = hierarchy.iter().any(|h| h == "HitProxy")
-        || name.to_ascii_lowercase().contains("hitproxy")
-        || name.to_ascii_lowercase().contains("weakspot")
-        || name.to_ascii_lowercase().contains("weakpoint");
+        || low.contains("hitproxy")
+        || low.contains("weakspot")
+        || low.contains("weakpoint");
     if !is_hitproxy {
         return None;
     }
-    let low = name.to_ascii_lowercase();
     if low.contains("fullbody")
         || low.contains("door")
         || low.contains("shield")
@@ -205,16 +325,35 @@ pub fn classify_hitproxy_weakpoint_multiplier(name: &str, hierarchy: &[String]) 
         || low.contains("kavat")
         || low.contains("deathorb")
         || low.contains("valve")
+        || low.contains("grate")
     {
         return None;
     }
-    if low.contains("weakspot")
-        || low.contains("weakpoint")
-        || low.contains("synovia")
-        || low.contains("vent")
-        || low.contains("face")
-        || low.contains("head")
-    {
+    if low.contains("weakspot") || low.contains("weakpoint") || low.contains("synovia") {
+        return Some(4.0);
+    }
+    let is_boss_proxy = [
+        "boss",
+        "sargas",
+        "kril",
+        "juggernaut",
+        "lephantis",
+        "golem",
+        "thumper",
+        "jackal",
+        "exploiter",
+        "profittaker",
+        "eidolon",
+        "teralyst",
+        "gantulyst",
+        "hydrolyst",
+    ]
+    .iter()
+    .any(|k| low.contains(k));
+    if !is_boss_proxy {
+        return None;
+    }
+    if low.contains("vent") || low.contains("face") || low.contains("head") {
         return Some(4.0);
     }
     if low.contains("backpack")
@@ -229,21 +368,15 @@ pub fn classify_hitproxy_weakpoint_multiplier(name: &str, hierarchy: &[String]) 
     {
         return Some(3.0);
     }
-    if low.contains("leg")
-        || low.contains("limb")
-        || low.contains("cable")
-        || low.contains("barrel")
-        || low.contains("gun")
-        || low.contains("tendril")
-        || low.contains("tentacle")
-    {
+    if low.contains("leg") || low.contains("limb") || low.contains("cable") {
         return Some(2.0);
     }
     None
 }
 
 /// Resolves all known vulnerable hit locations for an enemy avatar, sorted by damage multiplier descending.
-/// Combines live attached `HitProxy` weakspots with `Avatar.headPosition` (`+0x4B0`) and archetype rules.
+/// Combines live owner-attached `HitProxy` weakspots with `Avatar.headPosition` (`+0x4B0`) or
+/// anatomically estimated head height when occluded/behind walls so aim never drops to feet/legs.
 pub fn resolve_enemy_weakpoints(
     kind: &str,
     hierarchy: &[String],
@@ -275,24 +408,18 @@ pub fn resolve_enemy_weakpoints(
         || has("profittaker");
 
     if !proxy_only_boss {
+        let head_pt = head.unwrap_or([pos[0], pos[1] + estimate_head_height(kind, hierarchy), pos[2]]);
         if has("nox") || has("chemstrike") {
-            if let Some(h) = head {
-                out.push(Weakpoint { pos: h, multiplier: 4.0 });
-            }
+            out.push(Weakpoint { pos: head_pt, multiplier: 4.0 });
         } else if has("moa") || has("walker") || has("biped") {
-            // MOA fanny-pack/head weakpoint (3.0x); legs are 0.5x.
-            let wp = head.unwrap_or([pos[0], pos[1] + 0.95, pos[2]]);
-            out.push(Weakpoint { pos: wp, multiplier: 3.0 });
+            out.push(Weakpoint { pos: head_pt, multiplier: 3.0 });
         } else if has("osprey") || has("drone") || has("regulator") {
-            let wp = head.unwrap_or(pos);
-            out.push(Weakpoint { pos: wp, multiplier: 2.0 });
+            out.push(Weakpoint { pos: head_pt, multiplier: 2.0 });
         } else if has("corpus") || has("infested") || has("ancient") || has("charger") || has("sentient") {
-            if let Some(h) = head {
-                out.push(Weakpoint { pos: h, multiplier: 2.0 });
-            }
-        } else if let Some(h) = head {
+            out.push(Weakpoint { pos: head_pt, multiplier: 2.0 });
+        } else {
             // Standard humanoid head weakpoint (Grineer / Corrupted / Scaldra / generic Avatar).
-            out.push(Weakpoint { pos: h, multiplier: 3.0 });
+            out.push(Weakpoint { pos: head_pt, multiplier: 3.0 });
         }
     }
 
@@ -305,11 +432,37 @@ mod weakpoint_tests {
     use super::*;
 
     #[test]
-    fn hitproxy_classifier_filters_generic_and_ranks_weakspots() {
+    fn non_hostile_npc_excludes_defense_allies_and_keeps_enemies() {
+        assert!(is_non_hostile_npc("OrokinDefensePod", &["OrokinDefensePod".into(), "DefenseAvatar".into(), "LotusNpcAvatar".into()]));
+        assert!(is_non_hostile_npc("ArtifactDefenseAvatar", &["ArtifactDefenseAvatar".into(), "LotusNpcAvatar".into()]));
+        assert!(is_non_hostile_npc("GrineerCryopodAvatar", &["LotusNpcAvatar".into()]));
+        assert!(is_non_hostile_npc("RescueHostageAvatar", &["LotusNpcAvatar".into()]));
+        assert!(is_non_hostile_npc("EntratiTechAvatar", &["EntratiTechAvatar".into(), "LotusVehicleAvatar".into(), "LotusNpcAvatar".into()]));
+        assert!(is_non_hostile_npc("WukongClone", &["LotusCloneAvatar".into(), "LotusNpcAvatar".into()]));
+        assert!(!is_non_hostile_npc("RifleLancerAvatar", &["RifleLancerAvatar".into(), "LotusNpcAvatar".into()]));
+        assert!(!is_non_hostile_npc("OrokinShieldDroneAvatar", &["OrokinShieldDroneAvatar".into(), "LotusNpcAvatar".into()]));
+    }
+
+    #[test]
+    fn head_dy_rejects_humanoid_knee_artifacts_and_estimates_through_walls() {
+        assert!(!is_valid_head_dy("RifleLancerAvatar", &[], 0.55));
+        assert!(is_valid_head_dy("RifleLancerAvatar", &[], 1.65));
+        assert!(is_valid_head_dy("InfestedCrawlerAvatar", &[], 0.40));
+
+        let pos = [10.0, 0.0, 0.0];
+        let behind_wall = resolve_enemy_weakpoints("RifleLancerAvatar", &[], pos, None, &[]);
+        assert_eq!(behind_wall.len(), 1);
+        assert!((behind_wall[0].pos[1] - 1.60).abs() < 0.01);
+    }
+
+    #[test]
+    fn hitproxy_classifier_filters_generic_map_props_and_ranks_boss_weakspots() {
         let hp = vec!["HitProxy".to_owned()];
         assert_eq!(classify_hitproxy_weakpoint_multiplier("GrineerFullBody", &hp), None);
         assert_eq!(classify_hitproxy_weakpoint_multiplier("OperatorDoorHitProxy", &hp), None);
         assert_eq!(classify_hitproxy_weakpoint_multiplier("LasrianEmplacemenShieldHitproxy", &hp), None);
+        assert_eq!(classify_hitproxy_weakpoint_multiplier("OrokinVentHitProxy", &hp), None);
+        assert_eq!(classify_hitproxy_weakpoint_multiplier("DefensePodHitProxy", &hp), None);
         assert_eq!(classify_hitproxy_weakpoint_multiplier("BossVentHitProxy", &hp), Some(4.0));
         assert_eq!(classify_hitproxy_weakpoint_multiplier("JuggernautBellyWeakSpotProxy", &hp), Some(4.0));
         assert_eq!(classify_hitproxy_weakpoint_multiplier("SargasChestHitProxy", &hp), Some(3.0));

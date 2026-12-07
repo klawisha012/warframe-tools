@@ -1005,7 +1005,7 @@ fn build_standalone_combat_directive(
             .next()
             .map(|w| w.pos)
             .or(c.head)
-            .unwrap_or([c.pos[0], c.pos[1] + 1.0, c.pos[2]]);
+            .unwrap_or([c.pos[0], c.pos[1] + 1.55, c.pos[2]]);
         let to = [aim[0] - cam_origin[0], aim[1] - cam_origin[1], aim[2] - cam_origin[2]];
         let (ey, ep) = angular_error_to_dir(&b, to);
         ey.hypot(ep) <= MAX_COMBAT_FLICK_RAD

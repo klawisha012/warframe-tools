@@ -362,11 +362,11 @@ impl TasCombat {
 fn target_base_aim(c: &CombatCandidate) -> [f32; 3] {
     match c.kind {
         TargetKind::DestructibleGrate => c.pos,
-        // Aim CaptureTarget at lower torso / knees (+0.72 m) for reliable hitscan hits & AoE splash.
-        TargetKind::CaptureTarget => [c.pos[0], c.pos[1] + 0.72, c.pos[2]],
-        TargetKind::HostileEnemy { .. } => {
-            c.head.unwrap_or([c.pos[0], c.pos[1] + 1.0, c.pos[2]])
-        }
+        TargetKind::CaptureTarget => c.head.unwrap_or([c.pos[0], c.pos[1] + 1.50, c.pos[2]]),
+        TargetKind::HostileEnemy { .. } => c
+            .head
+            .or_else(|| c.weakpoints.iter().flatten().next().map(|w| w.pos))
+            .unwrap_or([c.pos[0], c.pos[1] + 1.55, c.pos[2]]),
     }
 }
 
@@ -467,9 +467,8 @@ fn select_clear_aim_point(
         return None;
     }
     let fallbacks = [
-        [c.pos[0], c.pos[1] + 0.95, c.pos[2]],
-        [c.pos[0], c.pos[1] + 1.35, c.pos[2]],
-        [c.pos[0], c.pos[1] + 0.55, c.pos[2]],
+        [c.pos[0], c.pos[1] + 1.40, c.pos[2]],
+        [c.pos[0], c.pos[1] + 1.20, c.pos[2]],
     ];
     fallbacks
         .into_iter()

@@ -584,7 +584,7 @@ fn categories(name: &str, h: &[String]) -> Vec<String> {
                     .iter()
                     .any(|k| x.contains(k))
             }));
-    if has("LotusNpcAvatar") && !companion && !has("BaseSyndicateAllyAvatar") && !has("MotorcycleAvatar") && !has("Orbiter") && !name.contains("Ally") {
+    if has("LotusNpcAvatar") && !companion && !crate::is_non_hostile_npc(name, h) {
         c.push("enemies");
     }
     c.sort();
@@ -1088,9 +1088,9 @@ fn tick(p: &Process, hwnd: isize, pid: u32, registry: &RwLock<Registry>) -> R<Sn
         }
     }
     if !finite(&matrix) || !finite(&player) { return Err("Invalid camera or player coordinates".into()); }
-    // Live HitProxy weakspot sub-entities (boss vents/legs/synovias/weakspots): read position and owner handle (+0x388/+0x3A0).
+    // Live boss HitProxy weakspot sub-entities: attach ONLY by verified owner handle (+0x388/+0x3A0)
+    // so unrelated map props/floor proxies never pull aim to enemies' feet.
     let mut proxy_by_owner: HashMap<u64, Vec<crate::Weakpoint>> = HashMap::new();
-    let mut loose_proxies: Vec<crate::Weakpoint> = Vec::new();
     for e in &frame.objects {
         let Some(mult) = crate::classify_hitproxy_weakpoint_multiplier(&e.info.names[0], &e.info.names) else {
             continue;
@@ -1104,13 +1104,13 @@ fn tick(p: &Process, hwnd: isize, pid: u32, registry: &RwLock<Registry>) -> R<Sn
         if !finite(&wpos) {
             continue;
         }
-        let wp = crate::Weakpoint { pos: wpos, multiplier: mult };
         let owner = p.q(e.address + 0x388).ok().and_then(|h| p.q(h).ok()).filter(|&a| a != 0)
             .or_else(|| p.q(e.address + 0x3A0).ok().and_then(|h| p.q(h).ok()).filter(|&a| a != 0));
         if let Some(owner_addr) = owner {
-            proxy_by_owner.entry(owner_addr).or_default().push(wp);
-        } else {
-            loose_proxies.push(wp);
+            proxy_by_owner
+                .entry(owner_addr)
+                .or_default()
+                .push(crate::Weakpoint { pos: wpos, multiplier: mult });
         }
     }
     // Каждый тик читаем только категоризированные игровые объекты (цели, враги, маркеры, консоли): сущностей на миссии десятки тысяч.
@@ -1130,21 +1130,27 @@ fn tick(p: &Process, hwnd: isize, pid: u32, registry: &RwLock<Registry>) -> R<Sn
         }
         let pos = p.pos(e.address + 0x70).ok()?;
         if !finite(&pos) { return None; }
-        // Голова (+0x4B0, вектор x,y,z,1 в мире): у рядовых Гринир на 1,8–1,9 м над ступнями, у командира 2,0, у игрока ровно 1,6;
-        // следует за анимацией. Отбрасываем, если точка не над персонажем (другой тип NPC с иной раскладкой).
-        let head = enemy.then(|| p.pos(e.address + HEAD_OFFSET).ok()).flatten()
-            .filter(|h| finite(h) && (0.3..4.0).contains(&(h[1] - pos[1])) && (h[0] - pos[0]).hypot(h[2] - pos[2]) < 1.5);
+        // Голова (+0x4B0, вектор x,y,z,1 в мире): фильтруем по анатомической высоте архетипа
+        // (отсеиваем коленные/тазовые LOD-артефакты у гуманоидов за стенами).
+        let head = enemy.then(|| p.pos(e.address + HEAD_OFFSET).ok()).flatten().filter(|h| {
+            finite(h)
+                && crate::is_valid_head_dy(&e.info.names[0], &e.info.names, h[1] - pos[1])
+                && (h[0] - pos[0]).hypot(h[2] - pos[2]) < 1.5
+        });
         let weakpoints = if enemy {
-            let mut attached: Vec<crate::Weakpoint> = proxy_by_owner
+            let attached: Vec<crate::Weakpoint> = proxy_by_owner
                 .get(&e.address)
-                .cloned()
+                .map(|list| {
+                    list.iter()
+                        .copied()
+                        .filter(|wp| {
+                            // Reject root/feet-origin proxies that share the avatar's ground anchor.
+                            (wp.pos[1] - pos[1]).abs() >= 0.25
+                                || (wp.pos[0] - pos[0]).hypot(wp.pos[2] - pos[2]) >= 0.25
+                        })
+                        .collect()
+                })
                 .unwrap_or_default();
-            for lp in &loose_proxies {
-                let d2 = (0..3).map(|i| (lp.pos[i] - pos[i]).powi(2)).sum::<f32>();
-                if d2 <= 4.5 * 4.5 {
-                    attached.push(*lp);
-                }
-            }
             crate::resolve_enemy_weakpoints(&e.info.names[0], &e.info.names, pos, head, &attached)
         } else {
             Vec::new()
