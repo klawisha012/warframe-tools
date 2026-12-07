@@ -122,6 +122,14 @@ _Avoid_: MovementProfile, MoveMode, LocomotionFamily как разрозненн
 Предвычисленная таблица достижимости, сопоставляющая смещение по высоте и горизонтали с оптимальной связкой манёвров, временем перелёта, углом запуска и требуемой высотой дуги для текущего **Locomotion Worker** и модификаторов скорости.
 _Avoid_: jump cache, LUT map
 
+**Corridor Maneuver Plan**:
+Первичная предскомпилированная последовательность паркурных и полётных манёвров (скользящее окно поверх **Navigation Corridor**), где каждое действие прошло проверку в **Action Safety Tube** и перепроверяется по фактической позиции на каждом тике; при сходе с трубы или отказе компилятора управление передаётся **Maneuver Planner**.
+_Avoid_: Compiled Path, Action Queue
+
+**Action Safety Tube**:
+3D-оболочка проверки столкновений вдоль предсказанной дуги конкретного манёвра, построенная поверх реальной капсулы этого действия с добавлением радиального и высотного запаса безопасности.
+_Avoid_: Safety Envelope, Collision Box
+
 **Maneuver Planner**:
 Короткогоризонтный предиктивный планировщик, оценивающий кандидатов активного **Locomotion Worker** через **PhysicsModel**, **Kinodynamic Reachability Table**, **Ballistic Arc Check** и единый `CorridorSafetyEnvelope` (`planners/safety.rs`).
 
