@@ -365,6 +365,9 @@ fn apply_ctrl(req: &CtrlRequest) {
         if let Some(aa) = req.auto_aim {
             cfg.auto_aim = aa;
         }
+        if let Some(wo) = req.weakpoint_only {
+            cfg.weakpoint_only = wo;
+        }
         if let Some(af) = req.autofire {
             cfg.autofire = af;
         }
@@ -444,6 +447,7 @@ fn build_state(shared: &RwLock<Shared>) -> StateResponse {
         radar_on: true,
         aim_on: cfg.combat_on,
         auto_aim_on: cfg.auto_aim,
+        weakpoint_only: cfg.weakpoint_only,
         autofire_on: cfg.autofire,
         loadout: LoadoutPolicyDto {
             primary: cfg.loadout.allow_primary,
@@ -602,6 +606,7 @@ fn execute_run(shared: &RwLock<Shared>, req: &RunRequest) -> RunResponse {
         walk: Some(true),
         aim: req.aim,
         auto_aim: req.auto_aim,
+        weakpoint_only: req.weakpoint_only,
         autofire: req.autofire,
         allow_primary: req.allow_primary,
         allow_secondary: req.allow_secondary,

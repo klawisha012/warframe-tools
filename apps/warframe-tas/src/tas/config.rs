@@ -38,6 +38,7 @@ pub struct UnifiedTasConfig {
     pub locomotion: LocomotionPolicy,
     pub combat_on: bool,
     pub auto_aim: bool,
+    pub weakpoint_only: bool,
     pub autofire: bool,
     pub loadout: LoadoutPolicy,
     pub record_replay: bool,
@@ -56,6 +57,7 @@ impl UnifiedTasConfig {
             locomotion: LocomotionPolicy::default_const(),
             combat_on: true,
             auto_aim: true,
+            weakpoint_only: false,
             autofire: true,
             loadout: LoadoutPolicy {
                 allow_primary: true,
@@ -329,6 +331,10 @@ impl UnifiedTasConfig {
             "auto_aim" => {
                 let Some(b) = val.as_bool() else { return false };
                 self.auto_aim = b;
+            }
+            "weakpoint_only" => {
+                let Some(b) = val.as_bool() else { return false };
+                self.weakpoint_only = b;
             }
             "autofire" => {
                 let Some(b) = val.as_bool() else { return false };

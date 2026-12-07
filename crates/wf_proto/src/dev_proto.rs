@@ -256,6 +256,8 @@ pub struct StateResponse {
     #[serde(default = "default_true")]
     pub auto_aim_on: bool,
     #[serde(default)]
+    pub weakpoint_only: bool,
+    #[serde(default)]
     pub autofire_on: bool,
     #[serde(default)]
     pub loadout: LoadoutPolicyDto,
@@ -415,6 +417,8 @@ pub struct CtrlRequest {
     pub aim: Option<bool>,
     #[serde(default)]
     pub auto_aim: Option<bool>,
+    #[serde(default)]
+    pub weakpoint_only: Option<bool>,
     pub autofire: Option<bool>,
     #[serde(default)]
     pub allow_primary: Option<bool>,
@@ -665,6 +669,8 @@ pub struct RunRequest {
     pub aim: Option<bool>,
     #[serde(default)]
     pub auto_aim: Option<bool>,
+    #[serde(default)]
+    pub weakpoint_only: Option<bool>,
     pub autofire: Option<bool>,
     #[serde(default)]
     pub allow_primary: Option<bool>,
@@ -837,6 +843,7 @@ mod tests {
             radar_on: true,
             aim_on: false,
             auto_aim_on: true,
+            weakpoint_only: false,
             autofire_on: false,
             loadout: LoadoutPolicyDto::default(),
             scenario: ScenarioInfo {
@@ -931,6 +938,7 @@ mod tests {
             radar_on: false,
             aim_on: false,
             auto_aim_on: true,
+            weakpoint_only: false,
             autofire_on: false,
             loadout: LoadoutPolicyDto::default(),
             scenario: ScenarioInfo {

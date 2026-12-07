@@ -949,11 +949,19 @@ fn collect_combat_candidates(
         } else {
             continue;
         };
+        let mut weakpoints = [None; wf_autopilot::tas_combat::MAX_WEAKPOINTS];
+        for (slot, wp) in weakpoints.iter_mut().zip(o.weakpoints.iter()) {
+            *slot = Some(wf_autopilot::tas_combat::Weakpoint {
+                pos: wp.pos,
+                multiplier: wp.multiplier,
+            });
+        }
         out.push(CombatCandidate {
             id: idx as u64,
             kind,
             pos: o.pos,
             head: o.head,
+            weakpoints,
             vel: if kind == TargetKind::CaptureTarget { cap_vel } else { [0.0; 3] },
             alive: true,
         });
@@ -2481,6 +2489,7 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
                     weapon: weapon_state,
                     candidates: &candidates,
                     allow_idle_reload: !prev_action_needs_impulse,
+                    weakpoint_only: cfg.weakpoint_only,
                 });
                 if !cfg.autofire && matches!(evaluated.action, CombatAction::Melee { .. }) {
                     evaluated.action = CombatAction::None;
@@ -3380,6 +3389,7 @@ mod tests {
         let mk = |kind: &str, pos: [f32; 3], cats: &[&str]| Object {
             pos,
             head: Some([pos[0], pos[1] + 1.5, pos[2]]),
+            weakpoints: Vec::new(),
             kind: kind.to_owned(),
             hierarchy: vec![kind.to_owned()],
             categories: cats.iter().map(|s| (*s).to_owned()).collect(),
@@ -3413,6 +3423,7 @@ mod tests {
         let mk = |kind: &str, pos: [f32; 3], cats: &[&str]| Object {
             pos,
             head: Some([pos[0], pos[1] + 1.5, pos[2]]),
+            weakpoints: Vec::new(),
             kind: kind.to_owned(),
             hierarchy: vec![kind.to_owned()],
             categories: cats.iter().map(|s| (*s).to_owned()).collect(),

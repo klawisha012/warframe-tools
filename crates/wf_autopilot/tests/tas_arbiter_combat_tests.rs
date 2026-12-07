@@ -143,6 +143,7 @@ fn combat_priority_and_non_weapon_mode_suppression() {
         pos: [0.0, 1.5, 10.0],
         head: None,
         vel: [0.0; 3],
+        weakpoints: [None; 4],
         alive: true,
     };
     let capture = CombatCandidate {
@@ -151,6 +152,7 @@ fn combat_priority_and_non_weapon_mode_suppression() {
         pos: [3.0, 0.0, 12.0],
         head: Some([3.0, 1.6, 12.0]),
         vel: [0.0; 3],
+        weakpoints: [None; 4],
         alive: true,
     };
     let hidden_enemy = CombatCandidate {
@@ -159,6 +161,7 @@ fn combat_priority_and_non_weapon_mode_suppression() {
         pos: [-3.0, 0.0, 9.0],
         head: Some([-3.0, 1.6, 9.0]),
         vel: [0.0; 3],
+        weakpoints: [None; 4],
         alive: true,
     };
     let moving_enemy = CombatCandidate {
@@ -167,6 +170,7 @@ fn combat_priority_and_non_weapon_mode_suppression() {
         pos: [4.0, 0.0, 20.0],
         head: Some([4.0, 1.6, 20.0]),
         vel: [10.0, 0.0, 0.0],
+        weakpoints: [None; 4],
         alive: true,
     };
     let weapon_ok = WeaponState {
@@ -187,6 +191,7 @@ fn combat_priority_and_non_weapon_mode_suppression() {
         weapon: weapon_ok,
         candidates: &[moving_enemy, capture, grate],
         allow_idle_reload: false,
+        weakpoint_only: false,
     });
     assert!(matches!(
         d1.action,
@@ -208,6 +213,7 @@ fn combat_priority_and_non_weapon_mode_suppression() {
         weapon: weapon_ok,
         candidates: &[moving_enemy, capture],
         allow_idle_reload: false,
+        weakpoint_only: false,
     });
     assert!(matches!(
         d2.action,
@@ -229,6 +235,7 @@ fn combat_priority_and_non_weapon_mode_suppression() {
         weapon: weapon_ok,
         candidates: &[hidden_enemy, moving_enemy],
         allow_idle_reload: false,
+        weakpoint_only: false,
     });
     match d3.action {
         CombatAction::Shoot {
@@ -253,6 +260,7 @@ fn combat_priority_and_non_weapon_mode_suppression() {
         weapon: weapon_ok,
         candidates: &[moving_enemy],
         allow_idle_reload: false,
+        weakpoint_only: false,
     });
     assert_eq!(d_op_trash.action, CombatAction::None);
     assert!(!d_op_trash.need_warframe_weapons);
@@ -268,6 +276,7 @@ fn combat_priority_and_non_weapon_mode_suppression() {
         weapon: weapon_ok,
         candidates: &[moving_enemy, capture],
         allow_idle_reload: false,
+        weakpoint_only: false,
     });
     assert_eq!(d_cloud_cap.action, CombatAction::None);
     assert!(d_cloud_cap.need_warframe_weapons);
@@ -294,6 +303,7 @@ fn combat_priority_and_non_weapon_mode_suppression() {
         },
         candidates: &[close_enemy],
         allow_idle_reload: false,
+        weakpoint_only: false,
     });
     assert_eq!(d_no_melee.action, CombatAction::None);
     assert!(d_no_melee.request_weapon_swap);
@@ -314,6 +324,7 @@ fn combat_priority_and_non_weapon_mode_suppression() {
         },
         candidates: &[close_enemy],
         allow_idle_reload: false,
+        weakpoint_only: false,
     });
     assert_eq!(d_held_melee.action, CombatAction::None);
     assert!(d_held_melee.request_weapon_swap);
@@ -338,6 +349,7 @@ fn combat_priority_and_non_weapon_mode_suppression() {
         },
         candidates: &[close_enemy],
         allow_idle_reload: false,
+        weakpoint_only: false,
     });
     assert!(matches!(d_melee.action, CombatAction::Melee { target_id: 3, .. }));
     assert!(d_melee.request_weapon_swap);
@@ -359,6 +371,7 @@ fn combat_does_not_shoot_through_balcony_fence_in_coll_geom() {
         pos: [0.0, 1.8, 20.0],
         head: Some([0.0, 3.3, 20.0]),
         vel: [0.0; 3],
+        weakpoints: [None; 4],
         alive: true,
     };
 
@@ -373,6 +386,7 @@ fn combat_does_not_shoot_through_balcony_fence_in_coll_geom() {
         weapon: weapon_ok,
         candidates: &[capture],
         allow_idle_reload: false,
+        weakpoint_only: false,
     });
     assert_eq!(d_railing.action, CombatAction::None);
 
@@ -383,6 +397,7 @@ fn combat_does_not_shoot_through_balcony_fence_in_coll_geom() {
         pos: [0.0, 1.5, 10.0],
         head: None,
         vel: [0.0; 3],
+        weakpoints: [None; 4],
         alive: true,
     };
     let d_grate = combat.evaluate(&CombatEvalInput {
@@ -396,6 +411,7 @@ fn combat_does_not_shoot_through_balcony_fence_in_coll_geom() {
         weapon: weapon_ok,
         candidates: &[grate],
         allow_idle_reload: false,
+        weakpoint_only: false,
     });
     assert!(matches!(
         d_grate.action,
@@ -405,4 +421,115 @@ fn combat_does_not_shoot_through_balcony_fence_in_coll_geom() {
             ..
         }
     ));
+}
+
+#[test]
+fn weakpoint_only_aims_at_max_multiplier_and_never_falls_back_to_body() {
+    use wf_autopilot::tas_combat::Weakpoint;
+
+    let combat = TasCombat::new(LoadoutPolicy::default());
+    let weapon_ok = WeaponState {
+        active_slot: WeaponSlot::Primary,
+        ammo_in_clip: 20,
+        clip_size: 30,
+        reserve_ammo: 100,
+    };
+
+    // Enemy has two weakpoints: leg (2.0x, closer) and glowing vent (4.0x, slightly farther).
+    let boss = CombatCandidate {
+        id: 50,
+        kind: TargetKind::HostileEnemy { is_objective: true },
+        pos: [0.0, 0.0, 12.0],
+        head: Some([0.0, 2.0, 12.0]),
+        weakpoints: [
+            Some(Weakpoint { pos: [0.0, 0.6, 11.5], multiplier: 2.0 }),
+            Some(Weakpoint { pos: [0.0, 2.4, 12.2], multiplier: 4.0 }),
+            None,
+            None,
+        ],
+        vel: [0.0; 3],
+        alive: true,
+    };
+
+    let d_max = combat.evaluate(&CombatEvalInput {
+        player_pos: [0.0; 3],
+        player_vel: [0.0; 3],
+        move_dir: [0.0, 0.0, 1.0],
+        mode: MoveMode::ParkourGround,
+        in_wukong_cloud: false,
+        sight_geom: None,
+        coll_geom: None,
+        weapon: weapon_ok,
+        candidates: &[boss],
+        allow_idle_reload: false,
+        weakpoint_only: true,
+    });
+    match d_max.action {
+        CombatAction::Shoot { target_id: 50, aim_point, .. } => {
+            assert!((aim_point[1] - 2.4).abs() < 0.01, "expected 4.0x weakpoint at y=2.4, got {:?}", aim_point);
+        }
+        other => panic!("expected Shoot on 4.0x weakpoint, got {:?}", other),
+    }
+
+    // Wall blocks y >= 1.8 (hides the 4.0x vent), leaves the 2.0x leg visible.
+    let high_cover = Geometry::from_tris(box_tris([-3.0, 1.8, 5.8], [3.0, 4.0, 6.2]));
+    let d_next_wp = combat.evaluate(&CombatEvalInput {
+        player_pos: [0.0; 3],
+        player_vel: [0.0; 3],
+        move_dir: [0.0, 0.0, 1.0],
+        mode: MoveMode::ParkourGround,
+        in_wukong_cloud: false,
+        sight_geom: Some(&high_cover),
+        coll_geom: None,
+        weapon: weapon_ok,
+        candidates: &[boss],
+        allow_idle_reload: false,
+        weakpoint_only: true,
+    });
+    match d_next_wp.action {
+        CombatAction::Shoot { target_id: 50, aim_point, .. } => {
+            assert!((aim_point[1] - 0.6).abs() < 0.01, "expected fallback to visible 2.0x weakpoint at y=0.6, got {:?}", aim_point);
+        }
+        other => panic!("expected Shoot on 2.0x weakpoint, got {:?}", other),
+    }
+
+    // Enemy whose ONLY weakpoint (head at y=2.2) is occluded by high_cover; torso at y=0.95 is visible.
+    let head_hidden = CombatCandidate {
+        id: 51,
+        kind: TargetKind::HostileEnemy { is_objective: false },
+        pos: [0.0, 0.0, 12.0],
+        head: Some([0.0, 2.2, 12.0]),
+        weakpoints: [Some(Weakpoint { pos: [0.0, 2.2, 12.0], multiplier: 3.0 }), None, None, None],
+        vel: [0.0; 3],
+        alive: true,
+    };
+    let d_strict = combat.evaluate(&CombatEvalInput {
+        player_pos: [0.0; 3],
+        player_vel: [0.0; 3],
+        move_dir: [0.0, 0.0, 1.0],
+        mode: MoveMode::ParkourGround,
+        in_wukong_cloud: false,
+        sight_geom: Some(&high_cover),
+        coll_geom: None,
+        weapon: weapon_ok,
+        candidates: &[head_hidden],
+        allow_idle_reload: false,
+        weakpoint_only: true,
+    });
+    assert_eq!(d_strict.action, CombatAction::None, "weakpoint_only must never fall back to body");
+
+    let d_normal = combat.evaluate(&CombatEvalInput {
+        player_pos: [0.0; 3],
+        player_vel: [0.0; 3],
+        move_dir: [0.0, 0.0, 1.0],
+        mode: MoveMode::ParkourGround,
+        in_wukong_cloud: false,
+        sight_geom: Some(&high_cover),
+        coll_geom: None,
+        weapon: weapon_ok,
+        candidates: &[head_hidden],
+        allow_idle_reload: false,
+        weakpoint_only: false,
+    });
+    assert!(matches!(d_normal.action, CombatAction::Shoot { target_id: 51, .. }));
 }

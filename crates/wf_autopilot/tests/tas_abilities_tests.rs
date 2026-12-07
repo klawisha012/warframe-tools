@@ -164,6 +164,7 @@ fn wukong_cloud_walker_ghost_flight_and_combat_filtering() {
         kind: TargetKind::HostileEnemy { is_objective: false },
         pos: [0.0, 0.0, 12.0],
         head: Some([0.0, 1.6, 12.0]),
+        weakpoints: [None; 4],
         vel: [0.0; 3],
         alive: true,
     }];
@@ -183,6 +184,7 @@ fn wukong_cloud_walker_ghost_flight_and_combat_filtering() {
         },
         candidates: &trash,
         allow_idle_reload: true,
+        weakpoint_only: false,
     });
     assert_eq!(dir_trash.action, CombatAction::None);
     assert!(!dir_trash.need_warframe_weapons);
@@ -192,6 +194,7 @@ fn wukong_cloud_walker_ghost_flight_and_combat_filtering() {
         kind: TargetKind::CaptureTarget,
         pos: [0.0, 0.0, 14.0],
         head: Some([0.0, 1.6, 14.0]),
+        weakpoints: [None; 4],
         vel: [0.0; 3],
         alive: true,
     }];
@@ -211,6 +214,7 @@ fn wukong_cloud_walker_ghost_flight_and_combat_filtering() {
         },
         candidates: &capture,
         allow_idle_reload: true,
+        weakpoint_only: false,
     });
     assert!(dir_cap.need_warframe_weapons);
 }

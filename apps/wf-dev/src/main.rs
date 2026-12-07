@@ -620,6 +620,7 @@ mod tests {
             radar_on: false,
             aim_on: true,
             auto_aim_on: false,
+            weakpoint_only: false,
             autofire_on: true,
             loadout: LoadoutPolicyDto::default(),
             scenario: ScenarioInfo {

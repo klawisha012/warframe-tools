@@ -116,6 +116,16 @@ pub enum TargetKind {
     HostileEnemy { is_objective: bool },
 }
 
+/// Maximum number of tracked vulnerable hit locations per candidate (inline, zero-alloc).
+pub const MAX_WEAKPOINTS: usize = 4;
+
+/// A single vulnerable hit location on a target with its damage multiplier.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Weakpoint {
+    pub pos: [f32; 3],
+    pub multiplier: f32,
+}
+
 /// Single candidate entity evaluated by `TasCombat`.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct CombatCandidate {
@@ -123,6 +133,7 @@ pub struct CombatCandidate {
     pub kind: TargetKind,
     pub pos: [f32; 3],
     pub head: Option<[f32; 3]>,
+    pub weakpoints: [Option<Weakpoint>; MAX_WEAKPOINTS],
     pub vel: [f32; 3],
     pub alive: bool,
 }
@@ -143,6 +154,8 @@ pub struct CombatEvalInput<'a> {
     pub candidates: &'a [CombatCandidate],
     /// True during Free Frames / between rooms when topping up a partial magazine is safe.
     pub allow_idle_reload: bool,
+    /// When true, aim strictly at visible weakpoints with the highest damage multiplier (no body fallback).
+    pub weakpoint_only: bool,
 }
 
 /// Concrete offensive action chosen by `TasCombat`.
@@ -206,12 +219,12 @@ impl TasCombat {
 
         let traj_dir = normalize3_or(inp.move_dir, inp.player_vel);
 
-        // Select best candidate by (priority_rank, distance):
+        // Select best candidate by (priority_rank, weakpoint_mult desc when weakpoint_only, distance asc):
         // rank 0: DestructibleGrate blocking next grate_range_m
         // rank 1: CaptureTarget in range + LOS
         // rank 2: Objective HostileEnemy in range + LOS
         // rank 3: Non-objective HostileEnemy in range + LOS (skipped in non-weapon modes)
-        let mut best: Option<(u8, f32, &CombatCandidate, [f32; 3])> = None;
+        let mut best: Option<(u8, f32, f32, &CombatCandidate, [f32; 3])> = None;
 
         for c in inp.candidates {
             if !c.alive {
@@ -247,37 +260,58 @@ impl TasCombat {
                 }
             };
 
-            // Skip LOS raycast if a strictly better-ranked or closer same-rank candidate already exists.
-            if let Some((best_rank, best_dist, _, _)) = best {
-                if rank > best_rank || (rank == best_rank && dist >= best_dist) {
+            // Skip LOS raycast if a strictly better-ranked candidate already exists
+            // (and in non-weakpoint mode, if a closer same-rank candidate already exists).
+            if let Some((best_rank, _, best_dist, _, _)) = best {
+                if rank > best_rank || (!inp.weakpoint_only && rank == best_rank && dist >= best_dist) {
                     continue;
                 }
             }
 
-            // Multi-point LOS check (head + center-mass torso + low torso) from both eye and muzzle
-            // so we neither skip enemies behind low cover nor fire into balcony railings/fences.
-            let Some(clear_aim) = select_clear_aim_point(
-                inp.sight_geom,
-                inp.coll_geom,
-                eye,
-                muzzle,
-                c,
-                base_aim,
-            ) else {
-                continue;
+            let (clear_aim, wp_mult) = if inp.weakpoint_only && !matches!(c.kind, TargetKind::DestructibleGrate) {
+                let Some(wp) = select_best_weakpoint(inp.sight_geom, inp.coll_geom, eye, muzzle, c) else {
+                    continue;
+                };
+                (wp.pos, wp.multiplier)
+            } else {
+                // Multi-point LOS check (head + center-mass torso + low torso) from both eye and muzzle
+                // so we neither skip enemies behind low cover nor fire into balcony railings/fences.
+                let Some(pt) = select_clear_aim_point(
+                    inp.sight_geom,
+                    inp.coll_geom,
+                    eye,
+                    muzzle,
+                    c,
+                    base_aim,
+                ) else {
+                    continue;
+                };
+                (pt, 1.0)
             };
+
+            let aim_dist = d3(eye, clear_aim);
+            if let Some((best_rank, best_mult, best_dist, _, _)) = best {
+                if rank == best_rank {
+                    let worse_mult = inp.weakpoint_only && wp_mult + 0.05 < best_mult;
+                    let same_mult_farther = (!inp.weakpoint_only || (wp_mult - best_mult).abs() <= 0.05)
+                        && aim_dist >= best_dist;
+                    if worse_mult || same_mult_farther {
+                        continue;
+                    }
+                }
+            }
 
             let aim_point = match (c.kind, active_spec) {
                 (TargetKind::DestructibleGrate, _) => clear_aim,
-                (_, Some(spec)) => lead_aim_point(clear_aim, c.vel, dist, spec.proj_speed_m_s),
+                (_, Some(spec)) => lead_aim_point(clear_aim, c.vel, aim_dist, spec.proj_speed_m_s),
                 (_, None) => clear_aim,
             };
-            best = Some((rank, dist, c, aim_point));
+            best = Some((rank, wp_mult, aim_dist, c, aim_point));
         }
 
         // Handle non-weapon mode rule (`OperatorSling` / `WukongCloud`).
         if non_weapon_mode {
-            if let Some((rank, _, _, _)) = best {
+            if let Some((rank, _, _, _, _)) = best {
                 // Only ranks 0..=2 (DestructibleGrate, CaptureTarget, Objective HostileEnemy)
                 // reach here because rank 3 was filtered above.
                 debug_assert!(rank <= 2);
@@ -297,7 +331,7 @@ impl TasCombat {
             out.request_reload = true;
         }
 
-        if let Some((_, dist, c, aim_point)) = best {
+        if let Some((_, _, dist, c, aim_point)) = best {
             if dist < self.policy.melee_range_m && self.policy.allow_melee {
                 out.action = CombatAction::Melee { target_id: c.id, kind: c.kind, aim_point };
             } else if let Some(spec) = active_spec {
@@ -378,6 +412,44 @@ fn los_clear(
         return false;
     }
     true
+}
+
+fn select_best_weakpoint(
+    sight_geom: Option<&Geometry>,
+    coll_geom: Option<&Geometry>,
+    eye: [f32; 3],
+    muzzle: [f32; 3],
+    c: &CombatCandidate,
+) -> Option<Weakpoint> {
+    let mut best: Option<(Weakpoint, f32)> = None;
+    let mut has_explicit = false;
+    for wp in c.weakpoints.into_iter().flatten() {
+        has_explicit = true;
+        if !wp.multiplier.is_finite() || wp.multiplier <= 1.0 {
+            continue;
+        }
+        if !los_clear(sight_geom, coll_geom, c.kind, eye, muzzle, wp.pos) {
+            continue;
+        }
+        let dist = d3(eye, wp.pos);
+        let better = match best {
+            None => true,
+            Some((b, b_dist)) => {
+                wp.multiplier > b.multiplier + 1e-3
+                    || ((wp.multiplier - b.multiplier).abs() <= 1e-3 && dist < b_dist)
+            }
+        };
+        if better {
+            best = Some((wp, dist));
+        }
+    }
+    if best.is_some() || has_explicit {
+        return best.map(|(wp, _)| wp);
+    }
+    // Legacy fallback when caller only populated `head` without `weakpoints`.
+    c.head
+        .filter(|&h| los_clear(sight_geom, coll_geom, c.kind, eye, muzzle, h))
+        .map(|pos| Weakpoint { pos, multiplier: 2.0 })
 }
 
 fn select_clear_aim_point(

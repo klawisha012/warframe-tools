@@ -81,6 +81,12 @@ pub struct Name {
     pub kind: String,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Weakpoint {
+    pub pos: [f32; 3],
+    pub multiplier: f32,
+}
+
 #[derive(Clone)]
 pub struct Object {
     pub pos: [f32; 3],
@@ -91,6 +97,8 @@ pub struct Object {
     pub distance: f32,
     pub rarity: Rarity,
     pub head: Option<[f32; 3]>,
+    /// Vulnerable hit locations sorted by damage multiplier descending (highest multiplier first).
+    pub weakpoints: Vec<Weakpoint>,
     pub service: bool,
 }
 
@@ -170,4 +178,160 @@ pub fn is_selected(
         && (exact.contains(&object.kind)
             || object.hierarchy.iter().any(|h| hierarchy.contains(h))
             || object.categories.iter().any(|c| categories.contains(c)))
+}
+
+/// Classifies a live `HitProxy` entity as an enemy weakspot and returns its damage multiplier.
+/// Returns `None` for non-weakpoint proxies (doors, shields, full-body shells, player/railjack proxies).
+pub fn classify_hitproxy_weakpoint_multiplier(name: &str, hierarchy: &[String]) -> Option<f32> {
+    let is_hitproxy = hierarchy.iter().any(|h| h == "HitProxy")
+        || name.to_ascii_lowercase().contains("hitproxy")
+        || name.to_ascii_lowercase().contains("weakspot")
+        || name.to_ascii_lowercase().contains("weakpoint");
+    if !is_hitproxy {
+        return None;
+    }
+    let low = name.to_ascii_lowercase();
+    if low.contains("fullbody")
+        || low.contains("door")
+        || low.contains("shield")
+        || low.contains("melee")
+        || low.contains("tenno")
+        || low.contains("railjack")
+        || low.contains("operator")
+        || low.contains("pet")
+        || low.contains("sentinel")
+        || low.contains("kubrow")
+        || low.contains("kavat")
+        || low.contains("deathorb")
+        || low.contains("valve")
+    {
+        return None;
+    }
+    if low.contains("weakspot")
+        || low.contains("weakpoint")
+        || low.contains("synovia")
+        || low.contains("vent")
+        || low.contains("face")
+        || low.contains("head")
+    {
+        return Some(4.0);
+    }
+    if low.contains("backpack")
+        || low.contains("battery")
+        || low.contains("belly")
+        || low.contains("back")
+        || low.contains("shoulder")
+        || low.contains("chest")
+        || low.contains("core")
+        || low.contains("tumor")
+        || low.contains("pod")
+    {
+        return Some(3.0);
+    }
+    if low.contains("leg")
+        || low.contains("limb")
+        || low.contains("cable")
+        || low.contains("barrel")
+        || low.contains("gun")
+        || low.contains("tendril")
+        || low.contains("tentacle")
+    {
+        return Some(2.0);
+    }
+    None
+}
+
+/// Resolves all known vulnerable hit locations for an enemy avatar, sorted by damage multiplier descending.
+/// Combines live attached `HitProxy` weakspots with `Avatar.headPosition` (`+0x4B0`) and archetype rules.
+pub fn resolve_enemy_weakpoints(
+    kind: &str,
+    hierarchy: &[String],
+    pos: [f32; 3],
+    head: Option<[f32; 3]>,
+    attached_proxies: &[Weakpoint],
+) -> Vec<Weakpoint> {
+    let mut out: Vec<Weakpoint> = attached_proxies
+        .iter()
+        .copied()
+        .filter(|w| w.multiplier > 1.0 && w.pos.iter().all(|v| v.is_finite()))
+        .collect();
+
+    let low = kind.to_ascii_lowercase();
+    let has = |needle: &str| {
+        low.contains(needle)
+            || hierarchy.iter().any(|h| h.to_ascii_lowercase().contains(needle))
+    };
+
+    // Weakspot-gated bosses: only vulnerable on active HitProxy weakspots (vents/legs/belly/synovia).
+    let proxy_only_boss = has("sargasruk")
+        || has("lechkril")
+        || has("juggernaut")
+        || has("lephantis")
+        || has("golem")
+        || has("thumper")
+        || has("jackal")
+        || has("exploiter")
+        || has("profittaker");
+
+    if !proxy_only_boss {
+        if has("nox") || has("chemstrike") {
+            if let Some(h) = head {
+                out.push(Weakpoint { pos: h, multiplier: 4.0 });
+            }
+        } else if has("moa") || has("walker") || has("biped") {
+            // MOA fanny-pack/head weakpoint (3.0x); legs are 0.5x.
+            let wp = head.unwrap_or([pos[0], pos[1] + 0.95, pos[2]]);
+            out.push(Weakpoint { pos: wp, multiplier: 3.0 });
+        } else if has("osprey") || has("drone") || has("regulator") {
+            let wp = head.unwrap_or(pos);
+            out.push(Weakpoint { pos: wp, multiplier: 2.0 });
+        } else if has("corpus") || has("infested") || has("ancient") || has("charger") || has("sentient") {
+            if let Some(h) = head {
+                out.push(Weakpoint { pos: h, multiplier: 2.0 });
+            }
+        } else if let Some(h) = head {
+            // Standard humanoid head weakpoint (Grineer / Corrupted / Scaldra / generic Avatar).
+            out.push(Weakpoint { pos: h, multiplier: 3.0 });
+        }
+    }
+
+    out.sort_by(|a, b| b.multiplier.total_cmp(&a.multiplier));
+    out
+}
+
+#[cfg(test)]
+mod weakpoint_tests {
+    use super::*;
+
+    #[test]
+    fn hitproxy_classifier_filters_generic_and_ranks_weakspots() {
+        let hp = vec!["HitProxy".to_owned()];
+        assert_eq!(classify_hitproxy_weakpoint_multiplier("GrineerFullBody", &hp), None);
+        assert_eq!(classify_hitproxy_weakpoint_multiplier("OperatorDoorHitProxy", &hp), None);
+        assert_eq!(classify_hitproxy_weakpoint_multiplier("LasrianEmplacemenShieldHitproxy", &hp), None);
+        assert_eq!(classify_hitproxy_weakpoint_multiplier("BossVentHitProxy", &hp), Some(4.0));
+        assert_eq!(classify_hitproxy_weakpoint_multiplier("JuggernautBellyWeakSpotProxy", &hp), Some(4.0));
+        assert_eq!(classify_hitproxy_weakpoint_multiplier("SargasChestHitProxy", &hp), Some(3.0));
+        assert_eq!(classify_hitproxy_weakpoint_multiplier("JackalLegHitProxy", &hp), Some(2.0));
+    }
+
+    #[test]
+    fn resolve_weakpoints_sorts_by_max_multiplier_and_gates_bosses() {
+        let pos = [10.0, 0.0, 0.0];
+        let head = Some([10.0, 1.8, 0.0]);
+        let proxy = [Weakpoint { pos: [10.0, 1.2, 0.3], multiplier: 4.0 }];
+        let wps = resolve_enemy_weakpoints("RifleLancerAvatar", &[], pos, head, &proxy);
+        assert_eq!(wps.len(), 2);
+        assert_eq!(wps[0].multiplier, 4.0);
+        assert_eq!(wps[1].multiplier, 3.0);
+
+        // Weakspot-gated boss with no active HitProxy produces zero weakpoints (do not aim at invulnerable body).
+        let boss = resolve_enemy_weakpoints("SargasRukAvatar", &[], pos, head, &[]);
+        assert!(boss.is_empty());
+
+        // Nox helmet gets 4.0x.
+        let nox = resolve_enemy_weakpoints("GrineerNoxAvatar", &[], pos, head, &[]);
+        assert_eq!(nox.len(), 1);
+        assert_eq!(nox[0].multiplier, 4.0);
+    }
 }

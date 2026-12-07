@@ -812,7 +812,7 @@ fn build_frame_with(p: &Process, base: u64, rvas: &RuntimeRvas, cache: &mut Hash
     let catalog = cap.objects.iter().filter(positioned).filter_map(|o| o.position.map(|pos| Object {
         pos, kind: o.info.names[0].clone(), hierarchy: o.info.names.clone(), categories: o.info.categories.clone(),
         projected: None, distance: (0..3).map(|i| (pos[i] - me[i]).powi(2)).sum::<f32>().sqrt(),
-        rarity: rarity(&o.info.names[0]), head: None, service: o.info.service })).collect();
+        rarity: rarity(&o.info.names[0]), head: None, weakpoints: Vec::new(), service: o.info.service })).collect();
     let door_hints = cap.objects.iter().filter(|o| o.info.is_door_hint).map(|o| (o.address, o.handle)).collect();
     let avatars = cap.objects.iter()
         .filter(|o| o.id >= 0 && o.position.is_some() && o.info.names.iter().any(|n| n == "TennoAvatar"))
@@ -1088,6 +1088,31 @@ fn tick(p: &Process, hwnd: isize, pid: u32, registry: &RwLock<Registry>) -> R<Sn
         }
     }
     if !finite(&matrix) || !finite(&player) { return Err("Invalid camera or player coordinates".into()); }
+    // Live HitProxy weakspot sub-entities (boss vents/legs/synovias/weakspots): read position and owner handle (+0x388/+0x3A0).
+    let mut proxy_by_owner: HashMap<u64, Vec<crate::Weakpoint>> = HashMap::new();
+    let mut loose_proxies: Vec<crate::Weakpoint> = Vec::new();
+    for e in &frame.objects {
+        let Some(mult) = crate::classify_hitproxy_weakpoint_multiplier(&e.info.names[0], &e.info.names) else {
+            continue;
+        };
+        if p.q(e.handle).ok() != Some(e.address) {
+            continue;
+        }
+        let Ok(wpos) = p.pos(e.address + 0x70) else {
+            continue;
+        };
+        if !finite(&wpos) {
+            continue;
+        }
+        let wp = crate::Weakpoint { pos: wpos, multiplier: mult };
+        let owner = p.q(e.address + 0x388).ok().and_then(|h| p.q(h).ok()).filter(|&a| a != 0)
+            .or_else(|| p.q(e.address + 0x3A0).ok().and_then(|h| p.q(h).ok()).filter(|&a| a != 0));
+        if let Some(owner_addr) = owner {
+            proxy_by_owner.entry(owner_addr).or_default().push(wp);
+        } else {
+            loose_proxies.push(wp);
+        }
+    }
     // Каждый тик читаем только категоризированные игровые объекты (цели, враги, маркеры, консоли): сущностей на миссии десятки тысяч.
     let objects: Vec<Object> = frame.objects.par_iter().filter(|e| !e.info.categories.is_empty()).filter_map(|e| {
         if p.q(e.handle).ok()? != e.address { return None; }
@@ -1109,6 +1134,21 @@ fn tick(p: &Process, hwnd: isize, pid: u32, registry: &RwLock<Registry>) -> R<Sn
         // следует за анимацией. Отбрасываем, если точка не над персонажем (другой тип NPC с иной раскладкой).
         let head = enemy.then(|| p.pos(e.address + HEAD_OFFSET).ok()).flatten()
             .filter(|h| finite(h) && (0.3..4.0).contains(&(h[1] - pos[1])) && (h[0] - pos[0]).hypot(h[2] - pos[2]) < 1.5);
+        let weakpoints = if enemy {
+            let mut attached: Vec<crate::Weakpoint> = proxy_by_owner
+                .get(&e.address)
+                .cloned()
+                .unwrap_or_default();
+            for lp in &loose_proxies {
+                let d2 = (0..3).map(|i| (lp.pos[i] - pos[i]).powi(2)).sum::<f32>();
+                if d2 <= 4.5 * 4.5 {
+                    attached.push(*lp);
+                }
+            }
+            crate::resolve_enemy_weakpoints(&e.info.names[0], &e.info.names, pos, head, &attached)
+        } else {
+            Vec::new()
+        };
         let distance = (0..3).map(|i| (pos[i] - player[i]).powi(2)).sum::<f32>().sqrt();
         let mut cats = e.info.categories.clone();
         if cats.iter().any(|c| c == "exit_pad")
@@ -1119,7 +1159,7 @@ fn tick(p: &Process, hwnd: isize, pid: u32, registry: &RwLock<Registry>) -> R<Sn
         }
         Some(Object { pos, kind: e.info.names[0].clone(), hierarchy: e.info.names.clone(),
                       categories: cats, projected: project(&matrix, &pos),
-                      distance, rarity: rarity(&e.info.names[0]), head, service: e.info.service })
+                      distance, rarity: rarity(&e.info.names[0]), head, weakpoints, service: e.info.service })
     }).collect();
     let cap_objects: Vec<Object> = frame.objects.par_iter()
         .filter(|e| e.info.capability_relevant)
@@ -1142,6 +1182,7 @@ fn tick(p: &Process, hwnd: isize, pid: u32, registry: &RwLock<Registry>) -> R<Sn
                 distance,
                 rarity: rarity(&e.info.names[0]),
                 head: None,
+                weakpoints: Vec::new(),
                 service: e.info.service,
             })
         })

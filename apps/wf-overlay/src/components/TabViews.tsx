@@ -606,6 +606,24 @@ export const CombatTab: Component<CombatTabProps> = (props) => {
             "cursor-not-allowed opacity-60": !props.connected,
           }}
         >
+          <span>Наводиться только на слабые места (макс. множитель урона)</span>
+          <input
+            type="checkbox"
+            disabled={!props.connected}
+            data-testid="toggle-weakpoint-only"
+            checked={props.snapshot.weakpointOnly}
+            onChange={(e) => props.onCtrl({ weakpoint_only: e.currentTarget.checked })}
+            class="wf-checkbox h-3.5 w-3.5"
+          />
+        </label>
+
+        <label
+          class="flex items-center justify-between rounded-md px-2 py-1.5"
+          classList={{
+            "cursor-pointer hover:bg-[var(--wf-surface-hi)]": props.connected,
+            "cursor-not-allowed opacity-60": !props.connected,
+          }}
+        >
           <span>Разрешить Melee Slam в паркуре</span>
           <input
             type="checkbox"

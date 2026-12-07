@@ -39,7 +39,19 @@ describe("api client", () => {
     expect(snap.speed).toBe(14.5);
     expect(snap.walkOn).toBe(true);
     expect(snap.aimOn).toBe(true);
+    expect(snap.weakpointOnly).toBe(false);
     expect(snap.autofireOn).toBe(false);
+    expect(
+      normalizeStateResponse({
+        attached: true,
+        speed: 0,
+        aim_on: true,
+        weakpoint_only: true,
+        autofire_on: false,
+        scenario: { mode: "auto", active: null, switched_from: null, phase: "Idle" },
+        walk: { on: false, status: "", action: "idle" },
+      }).weakpointOnly,
+    ).toBe(true);
     expect(snap.phase).toBe("Extract");
     expect(snap.locomotion.policy.allow_operator).toBe(false);
     expect(snap.locomotion.policy.allow_archwing).toBe(true);
