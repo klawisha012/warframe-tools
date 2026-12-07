@@ -1,7 +1,5 @@
 import {
-  Match,
   Show,
-  Switch,
   batch,
   createEffect,
   createSignal,
@@ -25,13 +23,6 @@ import {
 } from "./api";
 import { ControlPanel } from "./components/ControlPanel";
 import { HudBadge } from "./components/HudBadge";
-import {
-  PROTOTYPE_VARIANTS,
-  VariantA,
-  VariantB,
-  VariantC,
-} from "./prototype/OverlayPrototypes";
-import { PrototypeSwitcher } from "./prototype/PrototypeSwitcher";
 import {
   getDaemonPort,
   isTauriRuntime,
@@ -71,18 +62,6 @@ export interface AppProps {
 
 export const App: Component<AppProps> = (props) => {
   const tauri = isTauriRuntime();
-  const initialProtoVariant =
-    import.meta.env.DEV && !tauri && typeof window !== "undefined"
-      ? new URLSearchParams(window.location.search).get("variant")
-      : null;
-  const [protoVariant, setProtoVariant] = createSignal<string | null>(initialProtoVariant);
-
-  const selectProtoVariant = (next: string) => {
-    setProtoVariant(next);
-    const url = new URL(window.location.href);
-    url.searchParams.set("variant", next);
-    window.history.replaceState(null, "", url.toString());
-  };
   const [port, setPort] = createSignal<number>(
     (!tauri ? readStoredPort() : null) ?? DEFAULT_DAEMON_PORT,
   );
@@ -463,24 +442,7 @@ export const App: Component<AppProps> = (props) => {
         "min-h-full": !tauri,
       }}
     >
-      <Show when={import.meta.env.DEV && !tauri && protoVariant() !== null} fallback={renderProductionApp()}>
-        <Switch fallback={renderProductionApp()}>
-          <Match when={protoVariant() === "A"}>
-            <VariantA connected={connected()} snapshot={snapshot} objects={inspectorObjects()} />
-          </Match>
-          <Match when={protoVariant() === "B"}>
-            <VariantB connected={connected()} snapshot={snapshot} objects={inspectorObjects()} />
-          </Match>
-          <Match when={protoVariant() === "C"}>
-            <VariantC connected={connected()} snapshot={snapshot} objects={inspectorObjects()} />
-          </Match>
-        </Switch>
-        <PrototypeSwitcher
-          variants={PROTOTYPE_VARIANTS}
-          current={protoVariant() ?? "A"}
-          onChange={selectProtoVariant}
-        />
-      </Show>
+      {renderProductionApp()}
     </main>
   );
 };
