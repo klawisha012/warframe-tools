@@ -939,9 +939,13 @@ fn step_guided_climb(
         // Climb / GapLeap / HighClimbOrFlight: reachability-pitched BulletJump.
         let mut pitch = resolve_climb_pitch(spec, reach);
         if spec.dy > 2.5 && front_wall_blocks_climb(st.pos, to_end_xz, spec.dy, ctx.input.geom) {
-            // Solid balcony face below the landing pad: launch steep so we rise clear of the wall
-            // before crossing horizontally over the lip.
-            pitch = pitch.max(1.28).min(1.45);
+            // Solid balcony face below the landing pad: scale steep floor with `spec.dy` so
+            // 3-4.5 m ledges clear cleanly without rocketing +14 m onto isolated upper galleries.
+            if spec.dy <= 4.5 {
+                pitch = pitch.max(0.85).min(1.05);
+            } else {
+                pitch = pitch.max(1.22).min(1.42);
+            }
         }
         return SkillDirective {
             state: SkillState::GuidedClimb,
@@ -1050,6 +1054,21 @@ fn step_guided_climb(
             look_dir: dir3_from_xz_pitch(land_dir, 0.02),
             pre_turn_camera: false,
             reason: "guided_gap_leap_air_steer",
+        };
+    }
+
+    // Already cleared the target landing pad height while still rising strongly: cancel excess
+    // upward flight with an AirRoll onto the target ledge so we don't overshoot onto upper balconies.
+    if spec.dy <= 6.5 && st.pos[1] >= spec.end[1] + 0.6 && st.vel[1] > 1.5 && st.air_roll_ok {
+        return SkillDirective {
+            state: SkillState::GuidedClimb,
+            action: TasAction::AirRoll {
+                yaw: yaw_from_xz(land_dir),
+            },
+            move_dir_xz: land_dir,
+            look_dir: dir3_from_xz_pitch(land_dir, 0.02),
+            pre_turn_camera: false,
+            reason: "guided_climb_level_off_air_roll",
         };
     }
 

@@ -552,12 +552,17 @@ impl TacticalSkillExecutor {
             };
         }
 
-        // 3. GroundRoll on moderate clear runs (>= 4.5 m, ceil >= 1.5 m, live clearance >= 0.45 m).
-        if ahead.straight_clear_m >= 4.5
+        // 3. GroundRoll on aligned moderate clear runs (>= 6.8 m, ceil >= 1.5 m, live clearance >= 0.55 m).
+        //    A GroundRoll travels ~9-11 m; requiring centerline alignment prevents sideways ping-pong
+        //    overshoots across narrow corridors when rejoining from off-axis.
+        let aligned_for_roll = ahead.lateral_err_m.abs() <= 1.2
+            && angle_between_xz(move_dir_xz, ahead.chord_dir_xz) <= 25.0_f32.to_radians();
+        if ahead.straight_clear_m >= 6.8
             && ahead.min_ceil_h >= 1.5
             && live_ceil_h >= 1.5
-            && live_clr >= 0.45
-            && stop_goal_dist.is_none_or(|d| d >= 6.0)
+            && live_clr >= 0.55
+            && aligned_for_roll
+            && stop_goal_dist.is_none_or(|d| d >= 8.5)
         {
             return SkillDirective {
                 state: SkillState::CornerSlideRoll,

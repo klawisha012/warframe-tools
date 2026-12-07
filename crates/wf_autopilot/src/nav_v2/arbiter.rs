@@ -19,13 +19,13 @@ use crate::tas_arbiter::{
 };
 
 /// Nominal smooth S-curve angular acceleration (`rad/s^2`) for corridor & predictive pre-turn.
-pub const NOMINAL_CAM_ACCEL_RAD_S2: f32 = 38.0;
+pub const NOMINAL_CAM_ACCEL_RAD_S2: f32 = 34.0;
 /// Hard physical S-curve angular acceleration ceiling (`rad/s^2`).
 pub const HARD_CAM_ACCEL_RAD_S2: f32 = HARD_MAX_ACCEL_RAD_S2;
 
-const NOMINAL_CAM_VEL_RAD_S: f32 = 8.5;
-const URGENT_CAM_VEL_RAD_S: f32 = 10.5;
-const URGENT_CAM_ACCEL_RAD_S2: f32 = 56.0;
+const NOMINAL_CAM_VEL_RAD_S: f32 = 7.5;
+const URGENT_CAM_VEL_RAD_S: f32 = 7.8;
+const URGENT_CAM_ACCEL_RAD_S2: f32 = 44.0;
 const PRE_TURN_DEADZONE_RAD: f32 = 0.012;
 const IDLE_DEADZONE_RAD: f32 = 0.035;
 const CALIB_SETTLE_MS: u64 = 48;
