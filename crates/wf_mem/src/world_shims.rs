@@ -30,6 +30,7 @@ pub mod aim_shim {
             && s.query[0] & VIEW_BITS != 0
     }
 
+    #[cfg(windows)]
     #[link(name = "user32")]
     extern "system" {
         fn GetAsyncKeyState(key: i32) -> i16;
@@ -38,9 +39,13 @@ pub mod aim_shim {
     }
 
     /// First currently pressed keyboard VK (excluding mouse buttons), for GUI hotkey binding.
+    #[cfg(windows)]
     pub fn pressed_key() -> Option<u32> {
         (0x08..0xFF).find(|&k| unsafe { GetAsyncKeyState(k as i32) } < 0)
     }
+    // stub: key state (GetAsyncKeyState) backend lands in phase 3.
+    #[cfg(not(windows))]
+    pub fn pressed_key() -> Option<u32> { None }
 
     pub fn key_name(k: u32) -> String {
         match k {
@@ -51,6 +56,7 @@ pub mod aim_shim {
         }
     }
 
+    #[cfg(windows)]
     pub fn foreground_pid() -> u32 {
         let mut p = 0;
         unsafe {
@@ -61,8 +67,15 @@ pub mod aim_shim {
             }
         }
     }
+    // stub: window focus (GetForegroundWindow) backend lands in phase 3.
+    #[cfg(not(windows))]
+    pub fn foreground_pid() -> u32 { 0 }
 
+    #[cfg(windows)]
     pub fn game_focused(pid: u32) -> bool {
         foreground_pid() == pid
     }
+    // stub: window focus backend lands in phase 3.
+    #[cfg(not(windows))]
+    pub fn game_focused(_: u32) -> bool { false }
 }

@@ -484,6 +484,7 @@ pub fn release_all() {
 
 // ── Win32 foreground handle + unified InputLease release (ADR-0022) ──────────────────────────────
 
+#[cfg(windows)]
 #[link(name = "user32")]
 extern "system" {
     fn GetForegroundWindow() -> isize;
@@ -2076,7 +2077,11 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
                 trace_cam_sanitizer.reset();
                 last_trace_cam_yp = None;
                 cam_suppress_until = Some(now + Duration::from_millis(300));
+                #[cfg(windows)]
                 let hwnd = unsafe { GetForegroundWindow() };
+                // stub: Linux has no HWND (phase 3); only the modal capturer consumes it.
+                #[cfg(not(windows))]
+                let hwnd = 0;
                 modal_worker.set_modal(ui_modal, hwnd);
                 let latest_vis = modal_worker.latest();
                 if !modal_incident_logged {
@@ -3230,6 +3235,8 @@ mod tests {
 
     #[test]
     fn planner_panic_guard_finalizes_replay_and_flags_panic() {
+        // Shares `TELEMETRY` with the `dev_api` tests: serialize on their lock.
+        let _guard = crate::tas::dev_api::tests::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         struct RestoreGlobals {
             prev_active: Option<String>,
             prev_last: Option<String>,

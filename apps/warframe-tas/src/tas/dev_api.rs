@@ -547,6 +547,7 @@ fn build_state(shared: &RwLock<Shared>) -> StateResponse {
     }
 }
 
+#[cfg(windows)]
 fn execute_reload(req: &ReloadRequest, port: u16) -> Result<ReloadResponse, String> {
     use std::os::windows::process::CommandExt;
     let exe = std::env::current_exe().map_err(|e| format!("current_exe: {e}"))?;
@@ -594,6 +595,12 @@ fn execute_reload(req: &ReloadRequest, port: u16) -> Result<ReloadResponse, Stri
             "relaunching warframe-tas headless".into()
         },
     })
+}
+
+// stub: Linux daemon reload (replace + relaunch helper) lands in phase 3.
+#[cfg(not(windows))]
+fn execute_reload(_req: &ReloadRequest, _port: u16) -> Result<ReloadResponse, String> {
+    Err("reload: not implemented on this platform yet (Linux backend lands in phase 3)".into())
 }
 
 fn execute_run(shared: &RwLock<Shared>, req: &RunRequest) -> RunResponse {
@@ -1810,10 +1817,11 @@ fn build_trace_events() -> Vec<TraceEvent> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
-    static TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    // Also taken by `engine` tests that mutate the shared `TELEMETRY` / planner globals.
+    pub(crate) static TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
     fn sample(ts_ms: u64, t_s: f32, speed: f32) -> TraceSample {
         TraceSample {

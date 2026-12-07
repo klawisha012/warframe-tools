@@ -6,4 +6,11 @@ edition = "2021"
 [dependencies]
 wf_spatial = { path = "../../crates/wf_spatial" }
 wf_replay = { path = "../../crates/wf_replay" }
+
+# `winit` refuses to build without a window-system backend, so non-Windows hosts
+# must pick one up explicitly; the Windows dependency is unchanged.
+[target.'cfg(windows)'.dependencies]
 eframe = { version = "0.31", default-features = false, features = ["glow", "default_fonts"] }
+
+[target.'cfg(not(windows))'.dependencies]
+eframe = { version = "0.31", default-features = false, features = ["glow", "default_fonts", "wayland", "x11"] }

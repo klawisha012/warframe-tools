@@ -287,14 +287,18 @@ fn refine_vtables_from_memory<M: crate::geometry::Memory>(
     }
 }
 
+#[cfg(windows)]
 #[repr(C)]
 struct ModuleEntry {
     size: u32, module_id: u32, pid: u32, glbl: u32, proc_cnt: u32, base: usize, base_size: u32, module: isize,
     name: [u16; 256], path: [u16; 260],
 }
+#[cfg(windows)]
 #[repr(C)] struct Rect { left: i32, top: i32, right: i32, bottom: i32 }
+#[cfg(windows)]
 #[repr(C)] struct Point { x: i32, y: i32 }
 
+#[cfg(windows)]
 #[link(name = "kernel32")]
 extern "system" {
     fn OpenProcess(access: u32, inherit: i32, pid: u32) -> isize;
@@ -306,6 +310,7 @@ extern "system" {
     fn QueryFullProcessImageNameW(process: isize, flags: u32, buffer: *mut u16, len: *mut u32) -> i32;
 }
 
+#[cfg(windows)]
 #[link(name = "user32")]
 extern "system" {
     fn EnumWindows(callback: extern "system" fn(isize, isize) -> i32, param: isize) -> i32;
@@ -319,21 +324,34 @@ extern "system" {
 }
 
 /// Дескриптор с правами PROCESS_QUERY_INFORMATION | PROCESS_VM_READ; ReadProcessMemory потокобезопасен.
+#[cfg(windows)]
 struct Process(isize);
+#[cfg(windows)]
 impl Drop for Process { fn drop(&mut self) { unsafe { CloseHandle(self.0); } } }
+// stub: no process handle without Win32; the Linux backend lands in phase 2.
+#[cfg(not(windows))]
+struct Process;
 
 impl Process {
+    #[cfg(windows)]
     fn open(pid: u32) -> R<Self> {
         let handle = unsafe { OpenProcess(0x0400 | 0x0010, 0, pid) };
         if handle == 0 { Err(format!("Не удалось открыть процесс {pid} (права или игра закрыта)")) } else { Ok(Self(handle)) }
     }
+    // stub: process memory / module lookup backend lands in phase 2.
+    #[cfg(not(windows))]
+    fn open(_: u32) -> R<Self> { Err("Process::open: not implemented on this platform yet (Linux backend lands in phase 2)".into()) }
 
+    #[cfg(windows)]
     fn read_into(&self, address: u64, out: &mut [u8]) -> R<()> {
         if address == 0 { return Err("null pointer".into()); }
         let mut got = 0usize;
         let ok = unsafe { ReadProcessMemory(self.0, address as usize, out.as_mut_ptr(), out.len(), &mut got) };
         if ok == 0 || got != out.len() { Err(format!("cannot read {} bytes at {address:#x}", out.len())) } else { Ok(()) }
     }
+    // stub: process memory / module lookup backend lands in phase 2.
+    #[cfg(not(windows))]
+    fn read_into(&self, _: u64, _: &mut [u8]) -> R<()> { Err("Process::read_into: not implemented on this platform yet (Linux backend lands in phase 2)".into()) }
 
     fn bytes(&self, address: u64, len: usize) -> R<Vec<u8>> {
         let mut buf = vec![0u8; len];
@@ -353,13 +371,21 @@ impl Process {
         Ok([f32_at(&b, 0), f32_at(&b, 4), f32_at(&b, 8)])
     }
 
-    fn exe_sha256_and_path(&self) -> R<(String, String)> {
+    #[cfg(windows)]
+    fn exe_path(&self) -> R<String> {
         let mut buf = vec![0u16; 32768];
         let mut len = buf.len() as u32;
         if unsafe { QueryFullProcessImageNameW(self.0, 0, buf.as_mut_ptr(), &mut len) } == 0 {
             return Err("Не удалось определить exe игры".into());
         }
-        let path = String::from_utf16_lossy(&buf[..len as usize]);
+        Ok(String::from_utf16_lossy(&buf[..len as usize]))
+    }
+    // stub: process memory / module lookup backend lands in phase 2.
+    #[cfg(not(windows))]
+    fn exe_path(&self) -> R<String> { Err("Process::exe_path: not implemented on this platform yet (Linux backend lands in phase 2)".into()) }
+
+    fn exe_sha256_and_path(&self) -> R<(String, String)> {
+        let path = self.exe_path()?;
         let mut file = std::fs::File::open(&path).map_err(|e| format!("Не удалось прочитать {path}: {e}"))?;
         let mut hasher = Sha256::new();
         std::io::copy(&mut file, &mut hasher).map_err(|e| format!("Ошибка чтения {path}: {e}"))?;
@@ -406,16 +432,19 @@ impl Process {
     }
 
     #[cfg(test)]
+    #[cfg(windows)]
     fn verify_build(&self) -> R<()> {
         let (digest, _) = self.exe_sha256_and_path()?;
         if digest == EXPECTED_SHA256 { Ok(()) } else { Err(format!("Неподдерживаемая сборка игры: {digest}")) }
     }
 
     #[cfg(test)]
+    #[cfg(windows)]
     fn module_base(&self, pid: u32) -> R<u64> { self.module(pid, "Warframe.x64.exe") }
 
     fn module(&self, pid: u32, name: &str) -> R<u64> { self.module_info(pid, name).map(|(b, _)| b) }
 
+    #[cfg(windows)]
     fn module_info(&self, pid: u32, name: &str) -> R<(u64, u64)> {
         unsafe {
             let snap = CreateToolhelp32Snapshot(0x08 | 0x10, pid);
@@ -436,6 +465,9 @@ impl Process {
             found.ok_or_else(|| format!("Модуль {name} не найден"))
         }
     }
+    // stub: process memory / module lookup backend lands in phase 2.
+    #[cfg(not(windows))]
+    fn module_info(&self, _: u32, _: &str) -> R<(u64, u64)> { Err("Process::module_info: not implemented on this platform yet (Linux backend lands in phase 2)".into()) }
 }
 
 impl crate::geometry::Memory for Process {
@@ -446,6 +478,7 @@ fn f32_at(b: &[u8], i: usize) -> f32 { f32::from_le_bytes(b[i..i + 4].try_into()
 fn u64_at(b: &[u8], i: usize) -> u64 { u64::from_le_bytes(b[i..i + 8].try_into().unwrap()) }
 fn finite(v: &[f32]) -> bool { v.iter().all(|x| x.is_finite()) }
 
+#[cfg(windows)]
 extern "system" fn collect_window(window: isize, out: isize) -> i32 {
     unsafe {
         if IsWindowVisible(window) != 0 {
@@ -461,6 +494,7 @@ extern "system" fn collect_window(window: isize, out: isize) -> i32 {
     1
 }
 
+#[cfg(windows)]
 fn game_window(pid: Option<u32>) -> R<(isize, u32)> {
     let mut found: Vec<(isize, u32)> = Vec::new();
     unsafe { EnumWindows(collect_window, &mut found as *mut _ as isize); }
@@ -470,6 +504,34 @@ fn game_window(pid: Option<u32>) -> R<(isize, u32)> {
         _ => Err(format!("Ожидалось одно окно Warframe, найдено {}; укажите --pid", found.len())),
     }
 }
+// stub: window lookup (EnumWindows) backend lands in phase 2.
+#[cfg(not(windows))]
+fn game_window(_: Option<u32>) -> R<(isize, u32)> { Err("game_window: not implemented on this platform yet (Linux backend lands in phase 2)".into()) }
+
+/// Прямоугольник клиентской области окна `[x, y, ширина, высота]` в экранных координатах.
+#[cfg(windows)]
+fn client_rect(hwnd: isize) -> R<[i32; 4]> {
+    let (mut rect, mut origin) = (Rect { left: 0, top: 0, right: 0, bottom: 0 }, Point { x: 0, y: 0 });
+    if unsafe { GetClientRect(hwnd, &mut rect) == 0 || ClientToScreen(hwnd, &mut origin) == 0 } {
+        return Err("Не удалось получить размер окна игры".into());
+    }
+    Ok([origin.x, origin.y, rect.right, rect.bottom])
+}
+// stub: window lookup backend lands in phase 2.
+#[cfg(not(windows))]
+fn client_rect(_: isize) -> R<[i32; 4]> { Err("client_rect: not implemented on this platform yet (Linux backend lands in phase 2)".into()) }
+
+#[cfg(windows)]
+fn window_minimized(hwnd: isize) -> R<bool> { Ok(unsafe { IsIconic(hwnd) } != 0) }
+// stub: window state backend lands in phase 2.
+#[cfg(not(windows))]
+fn window_minimized(_: isize) -> R<bool> { Err("window_minimized: not implemented on this platform yet (Linux backend lands in phase 2)".into()) }
+
+#[cfg(windows)]
+fn window_alive(hwnd: isize) -> R<bool> { Ok(unsafe { IsWindow(hwnd) } != 0) }
+// stub: window state backend lands in phase 2.
+#[cfg(not(windows))]
+fn window_alive(_: isize) -> R<bool> { Err("window_alive: not implemented on this platform yet (Linux backend lands in phase 2)".into()) }
 
 // ---------- снимок реестра ----------
 
@@ -639,6 +701,7 @@ struct Capture { objects: Vec<Obj>, errors: usize, stable: bool }
 enum Item { Skip, Err, Obj(Obj) }
 
 #[cfg(test)]
+#[cfg(windows)]
 fn capture(p: &Process, base: u64, cache: &mut HashMap<u64, Arc<TypeInfo>>, camera: u64) -> R<Capture> {
     capture_with(p, base, &RuntimeRvas::static_known(), cache, camera)
 }
@@ -737,6 +800,7 @@ fn snapshot_names(entries: &[Entry]) -> HashMap<String, Name> {
 }
 
 #[cfg(test)]
+#[cfg(windows)]
 fn build_frame(p: &Process, base: u64, cache: &mut HashMap<u64, Arc<TypeInfo>>) -> R<Frame> {
     build_frame_with(p, base, &RuntimeRvas::static_known(), cache)
 }
@@ -992,10 +1056,7 @@ fn tick(p: &Process, hwnd: isize, pid: u32, registry: &RwLock<Registry>) -> R<Sn
     if p.q(frame.camera_handle)? != frame.camera || p.q(frame.player_handle)? != frame.player {
         return Err("Camera or player changed; refreshing".into());
     }
-    let (mut rect, mut origin) = (Rect { left: 0, top: 0, right: 0, bottom: 0 }, Point { x: 0, y: 0 });
-    if unsafe { GetClientRect(hwnd, &mut rect) == 0 || ClientToScreen(hwnd, &mut origin) == 0 } {
-        return Err("Не удалось получить размер окна игры".into());
-    }
+    let rect = client_rect(hwnd)?;
     let raw = p.bytes(frame.camera + 0x4F0, 64)?;
     let matrix: [f32; 16] = std::array::from_fn(|i| f32_at(&raw, i * 4));
     // 20 Гц выбор активного аватара (Варфрейм vs Оператор) по отрезку луча 3rd-person камеры
@@ -1211,9 +1272,9 @@ fn tick(p: &Process, hwnd: isize, pid: u32, registry: &RwLock<Registry>) -> R<Sn
         .collect();
     let live_hud_wp = crate::hud_waypoint::extract_hud_waypoint_with_mem(p, &marker_cands, player, Instant::now());
     crate::hud_waypoint::publish_live_hud_waypoint(live_hud_wp);
-    Ok(Snapshot { pid, rect: [origin.x, origin.y, rect.right, rect.bottom], objects: Arc::new(objects),
+    Ok(Snapshot { pid, rect, objects: Arc::new(objects),
                   catalog: frame.catalog.clone(), names: frame.names.clone(), partial: frame.partial || watch_error.is_some(),
-                  hidden: unsafe { IsIconic(hwnd) != 0 }, updated: Instant::now(),
+                  hidden: window_minimized(hwnd)?, updated: Instant::now(),
                   frame_captured, in_operator,
                   camera: frame.camera, avatar: active_avatar, matrix, player })
 }
@@ -1342,7 +1403,8 @@ pub fn start(shared: Arc<RwLock<Shared>>, pid: Option<u32>) {
                     std::thread::sleep(Duration::from_millis(1));
                 }
             });
-            while unsafe { IsWindow(hwnd) } != 0 {
+            // Ошибка `window_alive` возможна только у не-Windows заглушки, но без окна (см. `game_window` выше) сюда не дойти.
+            while window_alive(hwnd).unwrap_or(false) {
                 let started = Instant::now();
                 let res = tick(&process, hwnd, pid, &registry);
                 if let Ok(ref snap) = res {
@@ -1549,6 +1611,7 @@ mod tests {
         assert_eq!(rvas.camera_vtable, 0x20B_A2A8);
     }
 
+    #[cfg(windows)]
     #[test]
     #[ignore]
     fn live_enemies() {
@@ -1569,6 +1632,7 @@ mod tests {
 
     /// Геометрия PhysX: время чтения, число форм и лучи от глаз игрока по кругу и вниз для двух наборов форм —
     /// «видимые» меши (aim::VIEW_BITS) и коллизия движения (без этих битов). Нужна запущенная игра.
+    #[cfg(windows)]
     #[test]
     #[ignore]
     fn live_geometry() {
@@ -1615,6 +1679,7 @@ mod tests {
         }
     }
 
+    #[cfg(windows)]
     #[test]
     #[ignore]
     fn live_dynamic_masks() {
@@ -1638,6 +1703,7 @@ mod tests {
     }
 
     /// Нужна запущенная поддерживаемая игра: `cargo test --release live -- --ignored --nocapture`.
+    #[cfg(windows)]
     #[test]
     #[ignore]
     fn live_snapshot() {
@@ -1662,7 +1728,7 @@ mod tests {
         println!("door boxes read: {}/{} ; first: {:?}", boxes.len(), door_hints.len(), boxes.first());
     }
 }
-#[cfg(test)] mod tmp_probe { // TEMPPROBE
+#[cfg(test)] #[cfg(windows)] mod tmp_probe { // TEMPPROBE
     use super::*;
     #[test] #[ignore] fn all_types() {
         let (_h, pid) = game_window(None).unwrap(); let p = Process::open(pid).unwrap(); let base = p.module_base(pid).unwrap();

@@ -16,9 +16,11 @@ pub trait InputBackend: Send {
     fn send_unicode_char(&mut self, ch: u16);
 }
 
+#[cfg(windows)]
 #[derive(Default)]
 pub struct Win32InputBackend;
 
+#[cfg(windows)]
 #[repr(C)]
 #[derive(Clone, Copy)]
 struct MouseIn {
@@ -31,6 +33,7 @@ struct MouseIn {
     extra: usize,
 }
 
+#[cfg(windows)]
 #[repr(C)]
 #[derive(Clone, Copy)]
 struct KeyIn {
@@ -43,12 +46,14 @@ struct KeyIn {
     _tail: u64,
 }
 
+#[cfg(windows)]
 #[repr(C)]
 union RawInData {
     mouse: MouseIn,
     kb: KeyIn,
 }
 
+#[cfg(windows)]
 #[repr(C)]
 struct RawIn {
     kind: u32,
@@ -56,12 +61,14 @@ struct RawIn {
     data: RawInData,
 }
 
+#[cfg(windows)]
 #[link(name = "user32")]
 extern "system" {
     fn SendInput(n: u32, inputs: *const RawIn, size: i32) -> u32;
     fn SetCursorPos(x: i32, y: i32) -> i32;
 }
 
+#[cfg(windows)]
 impl InputBackend for Win32InputBackend {
     fn send_key(&mut self, scan: u16, down: bool) {
         let inp = RawIn {
@@ -162,6 +169,26 @@ impl InputBackend for Win32InputBackend {
     }
 }
 
+/// Backend behind the global lease: Win32 `SendInput` on Windows, a no-op stub elsewhere.
+#[cfg(windows)]
+pub type PlatformInputBackend = Win32InputBackend;
+#[cfg(not(windows))]
+pub type PlatformInputBackend = StubInputBackend;
+
+// stub: Linux input backend lands in phase 3; no-ops are correct because nothing can be pressed without a backend.
+#[cfg(not(windows))]
+#[derive(Default)]
+pub struct StubInputBackend;
+
+#[cfg(not(windows))]
+impl InputBackend for StubInputBackend {
+    fn send_key(&mut self, _scan: u16, _down: bool) {}
+    fn send_mouse_move_rel(&mut self, _dx: i32, _dy: i32) {}
+    fn send_mouse_btn(&mut self, _left: bool, _down: bool) {}
+    fn set_cursor_pos(&mut self, _x: i32, _y: i32) {}
+    fn send_unicode_char(&mut self, _ch: u16) {}
+}
+
 /// Converts a key name to its AT Set 1 hardware scan code.
 pub fn key_to_scancode(k: &str) -> Option<u16> {
     Some(match k.to_ascii_lowercase().as_str() {
@@ -204,7 +231,7 @@ pub fn key_to_scancode(k: &str) -> Option<u16> {
 }
 
 /// Monopolistic input lease manager enforcing `FocusGuard > DevApiOrLauncher > UiModalOrConsole > CinematicSkip > Revive > Gameplay > None`.
-pub struct InputLeaseManager<B: InputBackend = Win32InputBackend> {
+pub struct InputLeaseManager<B: InputBackend = PlatformInputBackend> {
     backend: B,
     owner: InputLeaseOwner,
     expires_at: Option<Instant>,
@@ -213,13 +240,21 @@ pub struct InputLeaseManager<B: InputBackend = Win32InputBackend> {
     rmb: bool,
 }
 
-impl InputLeaseManager<Win32InputBackend> {
+#[cfg(windows)]
+impl InputLeaseManager<PlatformInputBackend> {
     pub fn new() -> Self {
         Self::with_backend(Win32InputBackend)
     }
 }
 
-impl Default for InputLeaseManager<Win32InputBackend> {
+#[cfg(not(windows))]
+impl InputLeaseManager<PlatformInputBackend> {
+    pub fn new() -> Self {
+        Self::with_backend(StubInputBackend)
+    }
+}
+
+impl Default for InputLeaseManager<PlatformInputBackend> {
     fn default() -> Self {
         Self::new()
     }
@@ -468,8 +503,8 @@ impl<B: InputBackend> InputLeaseManager<B> {
     }
 }
 
-pub fn global_input_lease() -> &'static Mutex<InputLeaseManager<Win32InputBackend>> {
-    static LEASE: OnceLock<Mutex<InputLeaseManager<Win32InputBackend>>> = OnceLock::new();
+pub fn global_input_lease() -> &'static Mutex<InputLeaseManager<PlatformInputBackend>> {
+    static LEASE: OnceLock<Mutex<InputLeaseManager<PlatformInputBackend>>> = OnceLock::new();
     LEASE.get_or_init(|| Mutex::new(InputLeaseManager::new()))
 }
 

@@ -201,6 +201,7 @@ impl RgbaFrame {
 
 // ── Win32 GDI RAII Primitives ───────────────────────────────────────────────────────────────────
 
+#[cfg(windows)]
 #[repr(C)]
 struct WinRect {
     left: i32,
@@ -209,6 +210,7 @@ struct WinRect {
     bottom: i32,
 }
 
+#[cfg(windows)]
 #[repr(C)]
 struct BitmapInfoHeader {
     bi_size: u32,
@@ -224,12 +226,17 @@ struct BitmapInfoHeader {
     bi_clr_important: u32,
 }
 
+#[cfg(windows)]
 const _: () = assert!(std::mem::size_of::<BitmapInfoHeader>() == 40);
 
+#[cfg(windows)]
 const SRCCOPY: u32 = 0x00CC_0020;
+#[cfg(windows)]
 const BI_RGB: u32 = 0;
+#[cfg(windows)]
 const DIB_RGB_COLORS: u32 = 0;
 
+#[cfg(windows)]
 #[link(name = "user32")]
 extern "system" {
     fn EnumWindows(cb: extern "system" fn(isize, isize) -> i32, param: isize) -> i32;
@@ -243,6 +250,7 @@ extern "system" {
     fn ReleaseDC(hwnd: isize, hdc: isize) -> i32;
 }
 
+#[cfg(windows)]
 #[link(name = "gdi32")]
 extern "system" {
     fn CreateCompatibleDC(hdc: isize) -> isize;
@@ -272,11 +280,13 @@ extern "system" {
     ) -> i32;
 }
 
+#[cfg(windows)]
 struct WindowDcGuard {
     hwnd: isize,
     hdc: isize,
 }
 
+#[cfg(windows)]
 impl WindowDcGuard {
     fn acquire(hwnd: isize) -> Result<Self, &'static str> {
         let hdc = unsafe { GetDC(hwnd) };
@@ -288,6 +298,7 @@ impl WindowDcGuard {
     }
 }
 
+#[cfg(windows)]
 impl Drop for WindowDcGuard {
     fn drop(&mut self) {
         if self.hdc != 0 {
@@ -298,8 +309,10 @@ impl Drop for WindowDcGuard {
     }
 }
 
+#[cfg(windows)]
 struct MemDcGuard(isize);
 
+#[cfg(windows)]
 impl MemDcGuard {
     fn create(src_hdc: isize) -> Result<Self, &'static str> {
         let hdc = unsafe { CreateCompatibleDC(src_hdc) };
@@ -311,6 +324,7 @@ impl MemDcGuard {
     }
 }
 
+#[cfg(windows)]
 impl Drop for MemDcGuard {
     fn drop(&mut self) {
         if self.0 != 0 {
@@ -321,8 +335,10 @@ impl Drop for MemDcGuard {
     }
 }
 
+#[cfg(windows)]
 struct BitmapGuard(isize);
 
+#[cfg(windows)]
 impl BitmapGuard {
     fn create(src_hdc: isize, w: i32, h: i32) -> Result<Self, &'static str> {
         let hbm = unsafe { CreateCompatibleBitmap(src_hdc, w, h) };
@@ -334,6 +350,7 @@ impl BitmapGuard {
     }
 }
 
+#[cfg(windows)]
 impl Drop for BitmapGuard {
     fn drop(&mut self) {
         if self.0 != 0 {
@@ -344,11 +361,13 @@ impl Drop for BitmapGuard {
     }
 }
 
+#[cfg(windows)]
 struct SelectedObjGuard {
     mem_dc: isize,
     old_obj: isize,
 }
 
+#[cfg(windows)]
 impl SelectedObjGuard {
     fn select(mem_dc: isize, obj: isize) -> Result<Self, &'static str> {
         let old = unsafe { SelectObject(mem_dc, obj) };
@@ -363,6 +382,7 @@ impl SelectedObjGuard {
     }
 }
 
+#[cfg(windows)]
 impl Drop for SelectedObjGuard {
     fn drop(&mut self) {
         if self.old_obj != 0 {
@@ -373,6 +393,7 @@ impl Drop for SelectedObjGuard {
     }
 }
 
+#[cfg(windows)]
 extern "system" fn collect_warframe_hwnd(hwnd: isize, out: isize) -> i32 {
     unsafe {
         if IsWindowVisible(hwnd) != 0 && IsIconic(hwnd) == 0 {
@@ -389,6 +410,7 @@ extern "system" fn collect_warframe_hwnd(hwnd: isize, out: isize) -> i32 {
 }
 
 /// Locates the visible, non-minimized Warframe window handle (`HWND`), optionally filtered by `pid`.
+#[cfg(windows)]
 pub fn find_warframe_window(pid: Option<u32>) -> Option<isize> {
     let mut found: Vec<(isize, u32)> = Vec::new();
     unsafe {
@@ -400,7 +422,15 @@ pub fn find_warframe_window(pid: Option<u32>) -> Option<isize> {
         .map(|(hwnd, _)| hwnd)
 }
 
+// stub: no Linux window enumeration yet (Linux backend lands in phase 4)
+#[cfg(not(windows))]
+pub fn find_warframe_window(pid: Option<u32>) -> Option<isize> {
+    let _ = pid;
+    None
+}
+
 /// Shared RAII GDI `BitBlt` + `GetDIBits` core returning top-down RGBA8 bytes.
+#[cfg(windows)]
 fn bitblt_rgba(
     hwnd: isize,
     src_x: i32,
@@ -453,23 +483,51 @@ fn bitblt_rgba(
     }
 
     // Convert BGRA -> RGBA in-place.
-    for px in pixels.chunks_exact_mut(4) {
-        px.swap(0, 2);
-        px[3] = 255;
-    }
+    bgra_to_rgba(&mut pixels);
 
     Ok(pixels)
 }
 
-/// Captures a normalized `[0.0..1.0]^2` client-area sub-rectangle of `hwnd` into a top-down `RgbaFrame`.
-/// Uses strict RAII guards so `SelectObject`, `DeleteObject`, `DeleteDC`, and `ReleaseDC` always run
-/// in reverse order with zero GDI handle leaks on any error path.
-pub fn capture_client_roi(hwnd: isize, roi: NormRect) -> Result<RgbaFrame, &'static str> {
+// stub: no Linux screen grab yet (Linux backend lands in phase 4)
+#[cfg(not(windows))]
+fn bitblt_rgba(
+    hwnd: isize,
+    src_x: i32,
+    src_y: i32,
+    w: i32,
+    h: i32,
+) -> Result<Vec<u8>, &'static str> {
+    let _ = (hwnd, src_x, src_y, w, h);
+    Err("bitblt_rgba: not implemented on this platform yet (Linux backend lands in phase 4)")
+}
+
+/// Converts a captured BGRA byte buffer to opaque RGBA in-place.
+fn bgra_to_rgba(pixels: &mut [u8]) {
+    for px in pixels.chunks_exact_mut(4) {
+        px.swap(0, 2);
+        px[3] = 255;
+    }
+}
+
+/// `Err` unless `hwnd` is a valid, non-minimized window.
+#[cfg(windows)]
+fn check_window(hwnd: isize) -> Result<(), &'static str> {
     if hwnd == 0 || unsafe { IsWindow(hwnd) == 0 || IsIconic(hwnd) != 0 } {
         return Err("invalid or minimized window");
     }
-    let clamped = roi.clamped().ok_or("empty or invalid NormRect")?;
+    Ok(())
+}
 
+// stub: no Linux window-system binding yet (Linux backend lands in phase 4)
+#[cfg(not(windows))]
+fn check_window(hwnd: isize) -> Result<(), &'static str> {
+    let _ = hwnd;
+    Err("capture_client_roi: not implemented on this platform yet (Linux backend lands in phase 4)")
+}
+
+/// Client-area `(width, height)` in pixels.
+#[cfg(windows)]
+fn client_size(hwnd: isize) -> Result<(i32, i32), &'static str> {
     let mut rc = WinRect {
         left: 0,
         top: 0,
@@ -479,8 +537,24 @@ pub fn capture_client_roi(hwnd: isize, roi: NormRect) -> Result<RgbaFrame, &'sta
     if unsafe { GetClientRect(hwnd, &mut rc) } == 0 {
         return Err("GetClientRect failed");
     }
-    let client_w = rc.right - rc.left;
-    let client_h = rc.bottom - rc.top;
+    Ok((rc.right - rc.left, rc.bottom - rc.top))
+}
+
+// stub: no Linux window-system binding yet (Linux backend lands in phase 4)
+#[cfg(not(windows))]
+fn client_size(hwnd: isize) -> Result<(i32, i32), &'static str> {
+    let _ = hwnd;
+    Err("client_size: not implemented on this platform yet (Linux backend lands in phase 4)")
+}
+
+/// Captures a normalized `[0.0..1.0]^2` client-area sub-rectangle of `hwnd` into a top-down `RgbaFrame`.
+/// Uses strict RAII guards so `SelectObject`, `DeleteObject`, `DeleteDC`, and `ReleaseDC` always run
+/// in reverse order with zero GDI handle leaks on any error path.
+pub fn capture_client_roi(hwnd: isize, roi: NormRect) -> Result<RgbaFrame, &'static str> {
+    check_window(hwnd)?;
+    let clamped = roi.clamped().ok_or("empty or invalid NormRect")?;
+
+    let (client_w, client_h) = client_size(hwnd)?;
     if client_w < 64 || client_h < 64 {
         return Err("client rect too small");
     }

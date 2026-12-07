@@ -24,17 +24,22 @@ pub mod walk {
     }
 }
 
+#[cfg(windows)]
 const VK_F8: i32 = 0x77;
+#[cfg(windows)]
 const VK_END: i32 = 0x23;
 
+#[cfg(windows)]
 #[link(name = "winmm")]
 extern "system" {
     fn timeBeginPeriod(ms: u32) -> u32;
 }
+#[cfg(windows)]
 #[link(name = "gdi32")]
 extern "system" {
     fn D3DKMTSetProcessSchedulingPriorityClass(process: isize, class: i32) -> i32;
 }
+#[cfg(windows)]
 #[link(name = "kernel32")]
 extern "system" {
     fn GetCurrentProcess() -> isize;
@@ -43,10 +48,13 @@ extern "system" {
     fn CloseHandle(handle: isize) -> i32;
 }
 
+#[cfg(windows)]
 const ERROR_ALREADY_EXISTS: u32 = 183;
 
+#[cfg(windows)]
 struct InstanceLock(isize);
 
+#[cfg(windows)]
 impl InstanceLock {
     fn acquire_named(name: &str) -> Result<Self, String> {
         let wide: Vec<u16> = name.encode_utf16().chain(std::iter::once(0)).collect();
@@ -62,6 +70,7 @@ impl InstanceLock {
     }
 }
 
+#[cfg(windows)]
 impl Drop for InstanceLock {
     fn drop(&mut self) {
         if self.0 != 0 {
@@ -69,12 +78,51 @@ impl Drop for InstanceLock {
         }
     }
 }
+
+#[cfg(not(windows))]
+struct InstanceLock {
+    // Leading underscore: the file is held only so its `Drop` (close → unlock) runs.
+    _file: std::fs::File,
+}
+
+#[cfg(not(windows))]
+impl InstanceLock {
+    /// Holds an exclusive advisory lock on `<name>.lock` (non-alphanumerics → `_`) in
+    /// `$XDG_RUNTIME_DIR`, else the temp dir. Dropping the lock closes the file.
+    fn acquire_named(name: &str) -> Result<Self, String> {
+        let file_name: String = name
+            .chars()
+            .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
+            .collect();
+        let dir = std::env::var_os("XDG_RUNTIME_DIR")
+            .map(std::path::PathBuf::from)
+            .filter(|p| p.is_dir())
+            .unwrap_or_else(std::env::temp_dir);
+        let file = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .open(dir.join(format!("{file_name}.lock")))
+            .map_err(|e| format!("open lock file for {name} failed: {e}"))?;
+        // Every failure returns from here, dropping `file` and with it any lock we hold.
+        match file.try_lock() {
+            Ok(()) => Ok(Self { _file: file }),
+            Err(std::fs::TryLockError::WouldBlock) => {
+                Err(format!("another warframe-tas instance already holds {name}"))
+            }
+            Err(std::fs::TryLockError::Error(e)) => Err(format!("try_lock({name}) failed: {e}")),
+        }
+    }
+}
+
+#[cfg(windows)]
 #[link(name = "user32")]
 extern "system" {
     fn GetAsyncKeyState(key: i32) -> i16;
     fn SetProcessDpiAwarenessContext(value: isize) -> i32;
 }
 
+#[cfg(windows)]
 fn spawn_hotkeys() {
     std::thread::spawn(|| {
         let (mut f8_prev, mut cfg_prev, mut end_prev) = (false, false, false);
@@ -114,6 +162,12 @@ fn spawn_hotkeys() {
             }
         }
     });
+}
+
+// stub: Linux global-hotkey backend lands in phase 3 (the daemon stays controllable via wf-dev HTTP).
+#[cfg(not(windows))]
+fn spawn_hotkeys() {
+    eprintln!("[warframe-tas] hotkeys: Linux backend lands in phase 3");
 }
 
 fn cli_arg_value(flag: &str) -> Option<String> {
@@ -173,6 +227,7 @@ fn install_panic_hook() {
 
 fn main() {
     install_panic_hook();
+    #[cfg(windows)]
     unsafe {
         SetProcessDpiAwarenessContext(-4);
         timeBeginPeriod(1);
