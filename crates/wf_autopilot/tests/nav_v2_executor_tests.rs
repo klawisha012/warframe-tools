@@ -1043,3 +1043,40 @@ fn flat_input_owner_handoff_and_focus_guard_atomically_release_all_held_keys() {
     assert_eq!((unfocused.frame.mouse_dx, unfocused.frame.mouse_dy), (0, 0));
     assert_eq!(arb.scurve().omega(), (0.0, 0.0), "Focus Guard must zero S-curve velocity");
 }
+
+#[test]
+fn air_chain_brakes_high_speed_wall_slam_even_with_air_jump_remaining() {
+    let mut b = LandscapeGeometryBuilder::new();
+    b.add_static_box([-4.0, -0.5, -2.0], [4.0, 0.0, 20.0]);
+    // Dead-end wall at z = 14.0 m blocking a 26 m/s airborne bullet-jump+roll.
+    b.add_static_box([-4.0, 0.0, 14.0], [4.0, 5.0, 15.0]);
+    let geom = b.build();
+
+    let path = make_path(
+        vec![[0.0, 0.0, 0.0], [0.0, 0.0, 13.5]],
+        vec![seg_walk(4.0, 5.0, 0.0)],
+    );
+    let mut exec = TacticalSkillExecutor::new();
+    let mut st = AgentState::new_grounded([0.0, 1.5, 11.2]);
+    st.grounded = false;
+    st.air_jumps = 1;
+    st.air_roll_ok = false;
+    st.vel = [0.0, -1.0, 26.0];
+
+    let dir = exec.tick(&SkillTickInput {
+        state: &st,
+        path: &path,
+        geom: Some(&geom),
+        dynamics: &[],
+        profile: MovementProfile::UniversalParkour,
+        stop_goal: None,
+        dt_s: 1.0 / 60.0,
+        ahead: None,
+    });
+    assert_eq!(dir.state, SkillState::AirChain);
+    assert!(
+        matches!(dir.action, TasAction::AimGlide { .. }),
+        "26 m/s airborne approach into wall < 3.5 m ahead must brake with AimGlide even when air_jumps > 0, got {:?}",
+        dir
+    );
+}

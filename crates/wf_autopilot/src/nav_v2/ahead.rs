@@ -354,15 +354,33 @@ impl AheadWindow {
                 if sweep_len > 6.5 && clear < 6.5 {
                     // Cap fallback below `BJ_MIN_STRAIGHT_M` (7.5 m) so curves/stairs whose 18 m
                     // sweep clipped recover fast GroundRoll (>= 4.5 m) without launching blind BJs
-                    // into walls.
+                    // into walls. If slightly off-center near a jamb, shift start <= 0.25 m toward
+                    // `proj` (raycast-verified) so doorway grazes don't zero out GroundRoll.
+                    let mut short_a = sweep_a;
+                    if lateral_err_m.abs() > 0.30 {
+                        let to_proj_x = proj[0] - pos[0];
+                        let to_proj_z = proj[2] - pos[2];
+                        let to_proj_len = to_proj_x.hypot(to_proj_z);
+                        if to_proj_len > 0.10 {
+                            let step = to_proj_len.min(0.25);
+                            let cand = [
+                                pos[0] + (to_proj_x / to_proj_len) * step,
+                                start_y,
+                                pos[2] + (to_proj_z / to_proj_len) * step,
+                            ];
+                            if geom.is_none_or(|g| g.raycast(sweep_a, cand).is_none()) {
+                                short_a = cand;
+                            }
+                        }
+                    }
                     let short_len = straight_clear_m.min(6.8);
                     let short_target = walk_lookahead(&path.pts, active_seg_idx, proj, short_len);
                     let short_end_y = (short_target[1] + SWEEP_LIFT_M)
                         .clamp(start_y - short_len * 0.35, start_y + short_len * 0.35);
                     let short_b = [short_target[0], short_end_y, short_target[2]];
-                    let short_clear = match sweep_corridor_forward(sweep_a, short_b, geom, dynamics) {
+                    let short_clear = match sweep_corridor_forward(short_a, short_b, geom, dynamics) {
                         None => short_len,
-                        Some(ts) => (ts * d3(sweep_a, short_b).max(0.1) - SWEEP_CAP_R_M).max(0.0),
+                        Some(ts) => (ts * d3(short_a, short_b).max(0.1) - SWEEP_CAP_R_M).max(0.0),
                     };
                     clear = clear.max(short_clear);
                 }

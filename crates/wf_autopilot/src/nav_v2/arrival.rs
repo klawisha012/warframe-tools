@@ -115,6 +115,7 @@ enum StandoffBand {
 pub struct PrecisionArrivalController {
     braking_active: bool,
     hop_cd_s: f32,
+    extract_hold_s: f32,
     standoff_band: StandoffBand,
     strafe_sign: f32,
     last_decision: Option<ArrivalDecision>,
@@ -131,6 +132,7 @@ impl PrecisionArrivalController {
         Self {
             braking_active: false,
             hop_cd_s: 0.0,
+            extract_hold_s: 0.0,
             standoff_band: StandoffBand::Neutral,
             strafe_sign: 1.0,
             last_decision: None,
@@ -202,8 +204,19 @@ impl PrecisionArrivalController {
         let speed_xz = vel_xz[0].hypot(vel_xz[1]);
 
         let decision = if st.grounded {
-            self.eval_grounded_arrival(ctx, dist_xz, interact_r, to_goal, look_dir, vel_xz, speed_xz)
+            self.eval_grounded_arrival(
+                ctx,
+                inp.target_kind,
+                dt,
+                dist_xz,
+                interact_r,
+                to_goal,
+                look_dir,
+                vel_xz,
+                speed_xz,
+            )
         } else {
+            self.extract_hold_s = 0.0;
             self.eval_airborne_arrival(
                 ctx,
                 dist_xz,
@@ -310,6 +323,8 @@ impl PrecisionArrivalController {
     fn eval_grounded_arrival(
         &mut self,
         ctx: &SkillContext<'_>,
+        target_kind: ArrivalTargetKind,
+        dt_s: f32,
         dist_xz: f32,
         interact_r: f32,
         to_goal: Option<[f32; 2]>,
@@ -321,6 +336,7 @@ impl PrecisionArrivalController {
         if dist_xz <= interact_r {
             if speed_xz > HOLD_STOP_SPEED_M_S {
                 self.braking_active = true;
+                self.extract_hold_s = 0.0;
                 let brake_dir = norm_xz([-vel_xz[0], -vel_xz[1]]).unwrap_or([0.0, 0.0]);
                 return ArrivalDecision {
                     directive: SkillDirective {
@@ -336,6 +352,40 @@ impl PrecisionArrivalController {
                 };
             }
             self.braking_active = false;
+            if target_kind == ArrivalTargetKind::ExtractionPad {
+                self.extract_hold_s += dt_s;
+                // Void extraction markers can float ~1.5 m offset from the physical trigger pad:
+                // after 3.0 s motionless without completing, gently probe open cardinal directions.
+                if self.extract_hold_s >= 3.0 {
+                    const DIRS: [[f32; 2]; 4] = [[1.0, 0.0], [0.0, 1.0], [-1.0, 0.0], [0.0, -1.0]];
+                    let phase = (((self.extract_hold_s - 3.0) / 0.85) as usize) % DIRS.len();
+                    for offset in 0..DIRS.len() {
+                        let dir = DIRS[(phase + offset) % DIRS.len()];
+                        if !horizontal_wall_blocked(
+                            ctx.input.state.pos,
+                            dir,
+                            1.2,
+                            ctx.input.geom,
+                            ctx.input.dynamics,
+                        ) {
+                            return ArrivalDecision {
+                                directive: SkillDirective {
+                                    state: SkillState::PrecisionArrival,
+                                    action: TasAction::Sprint { dir },
+                                    move_dir_xz: dir,
+                                    look_dir: [dir[0], 0.0, dir[1]],
+                                    pre_turn_camera: false,
+                                    reason: "precision_extraction_sweep",
+                                },
+                                hold_keys_released: false,
+                                ready_to_interact: true,
+                            };
+                        }
+                    }
+                }
+            } else {
+                self.extract_hold_s = 0.0;
+            }
             return ArrivalDecision {
                 directive: SkillDirective {
                     state: SkillState::PrecisionArrival,
@@ -349,6 +399,7 @@ impl PrecisionArrivalController {
                 ready_to_interact: true,
             };
         }
+        self.extract_hold_s = 0.0;
 
         let goal_dir = to_goal.unwrap_or(ctx.ahead.chord_dir_xz);
         let speed_toward = vel_xz[0] * goal_dir[0] + vel_xz[1] * goal_dir[1];
@@ -532,6 +583,7 @@ impl PrecisionArrivalController {
 
     fn clear_active_state(&mut self) {
         self.braking_active = false;
+        self.extract_hold_s = 0.0;
         self.standoff_band = StandoffBand::Neutral;
         self.last_decision = None;
     }

@@ -1,13 +1,9 @@
-use wf_autopilot::guards::navigation::{
-    BallisticArcGuard, PreAlignGuard, RespawnPitGuard, StuckGuard,
-};
 use wf_autopilot::guards::safety::{
     AttachGuard, CinematicGuard, DesyncGuard, DownedGuard, FocusGuard, NullifierGuard,
 };
 use wf_autopilot::guards::{
     GuardContext, GuardOrchestrator, GuardOverrideAction, GuardTier, GuardVerdict, GuardWorker,
 };
-use wf_autopilot::RespawnPit;
 
 struct StubGuard {
     name: &'static str,
@@ -144,12 +140,11 @@ fn constraints_across_tiers_merge_strictest_flags() {
 }
 
 #[test]
-fn focus_loss_overrides_stuck_escape_and_downed_in_default_orchestrator() {
+fn focus_loss_overrides_downed_in_default_orchestrator() {
     let orch = GuardOrchestrator::with_default_guards();
     let ctx = GuardContext {
         window_focused: false,
         is_downed: true,
-        stuck_duration_s: 5.0,
         ..GuardContext::default()
     };
 
@@ -292,141 +287,4 @@ fn desync_guard_overrides_with_exit_flight_or_operator_when_desynced() {
             reason: "locomotion mode desynced".into(),
         }
     );
-}
-
-// ---------------------------------------------------------------------------
-// Tier 3: ActionNavigation guards (5)
-// ---------------------------------------------------------------------------
-
-#[test]
-fn ballistic_arc_guard_denies_blocked_arc_or_missing_landing_support() {
-    let g = BallisticArcGuard;
-    assert_eq!(g.name(), "ballistic_arc");
-    assert_eq!(g.tier(), GuardTier::ActionNavigation);
-    assert_eq!(g.evaluate(&GuardContext::default()), GuardVerdict::Allow);
-
-    let blocked_ctx = GuardContext {
-        arc_blocked: true,
-        ..GuardContext::default()
-    };
-    assert!(matches!(
-        g.evaluate(&blocked_ctx),
-        GuardVerdict::Deny { ref guard, .. } if guard == "ballistic_arc"
-    ));
-
-    let unsupported_ctx = GuardContext {
-        landing_has_support: false,
-        ..GuardContext::default()
-    };
-    assert!(matches!(
-        g.evaluate(&unsupported_ctx),
-        GuardVerdict::Deny { ref guard, .. } if guard == "ballistic_arc"
-    ));
-}
-
-#[test]
-fn respawn_pit_guard_denies_landing_inside_known_pit() {
-    let g = RespawnPitGuard;
-    assert_eq!(g.name(), "respawn_pit");
-    assert_eq!(g.tier(), GuardTier::ActionNavigation);
-    assert_eq!(g.evaluate(&GuardContext::default()), GuardVerdict::Allow);
-
-    let pit = RespawnPit {
-        lo: [10.0, -5.0, 10.0],
-        hi: [20.0, 2.0, 20.0],
-    };
-    let safe_ctx = GuardContext {
-        proposed_landing: Some([0.0, 0.0, 0.0]),
-        respawn_pits: vec![pit],
-        ..GuardContext::default()
-    };
-    assert_eq!(g.evaluate(&safe_ctx), GuardVerdict::Allow);
-
-    let pit_ctx = GuardContext {
-        proposed_landing: Some([15.0, 0.0, 15.0]),
-        respawn_pits: vec![pit],
-        ..GuardContext::default()
-    };
-    assert_eq!(
-        g.evaluate(&pit_ctx),
-        GuardVerdict::Deny {
-            guard: "respawn_pit".into(),
-            reason: "landing inside known respawn pit".into(),
-        }
-    );
-}
-
-#[test]
-fn pre_align_guard_denies_when_directional_launch_exceeds_cone() {
-    let g = PreAlignGuard::default();
-    assert_eq!(g.name(), "pre_align");
-    assert_eq!(g.tier(), GuardTier::ActionNavigation);
-    assert_eq!(g.evaluate(&GuardContext::default()), GuardVerdict::Allow);
-
-    // Large error ignored when action does not require pre-align.
-    let no_pre_align_ctx = GuardContext {
-        requires_pre_align: false,
-        camera_angular_error_rad: 1.0,
-        ..GuardContext::default()
-    };
-    assert_eq!(g.evaluate(&no_pre_align_ctx), GuardVerdict::Allow);
-
-    // Within cone -> Allow.
-    let aligned_ctx = GuardContext {
-        requires_pre_align: true,
-        camera_angular_error_rad: 0.10,
-        ..GuardContext::default()
-    };
-    assert_eq!(g.evaluate(&aligned_ctx), GuardVerdict::Allow);
-
-    // Outside cone -> Deny.
-    let misaligned_ctx = GuardContext {
-        requires_pre_align: true,
-        camera_angular_error_rad: 0.35,
-        ..GuardContext::default()
-    };
-    assert_eq!(
-        g.evaluate(&misaligned_ctx),
-        GuardVerdict::Deny {
-            guard: "pre_align".into(),
-            reason: "camera not aligned within pre-align cone".into(),
-        }
-    );
-}
-
-#[test]
-fn stuck_guard_triggers_escape_and_respects_exemptions() {
-    let g = StuckGuard::default();
-    assert_eq!(g.name(), "stuck");
-    assert_eq!(g.tier(), GuardTier::ActionNavigation);
-    assert_eq!(g.evaluate(&GuardContext::default()), GuardVerdict::Allow);
-
-    // Exceeds base threshold -> TriggerEscape.
-    let stuck_ctx = GuardContext {
-        stuck_duration_s: 0.90,
-        ..GuardContext::default()
-    };
-    assert_eq!(
-        g.evaluate(&stuck_ctx),
-        GuardVerdict::Override {
-            guard: "stuck".into(),
-            action: GuardOverrideAction::TriggerEscape,
-            reason: "stuck threshold exceeded".into(),
-        }
-    );
-
-    // Hold-zone and near-goal suppress stuck escape.
-    let hold_zone_ctx = GuardContext {
-        stuck_duration_s: 5.0,
-        hold_zone_exempt_stuck: true,
-        ..GuardContext::default()
-    };
-    assert_eq!(g.evaluate(&hold_zone_ctx), GuardVerdict::Allow);
-
-    let near_goal_ctx = GuardContext {
-        stuck_duration_s: 5.0,
-        near_goal: true,
-        ..GuardContext::default()
-    };
-    assert_eq!(g.evaluate(&near_goal_ctx), GuardVerdict::Allow);
 }

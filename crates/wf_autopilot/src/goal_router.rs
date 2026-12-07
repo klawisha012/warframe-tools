@@ -307,7 +307,13 @@ impl GoalRouter {
         {
             return Some(CorridorRebuildEvent::GoalChanged);
         }
-        if d3(inp.mission_goal, self.cached_mission_goal) > GOAL_CHANGED_DIST_M {
+        let goal_shift = d3(inp.mission_goal, self.cached_mission_goal);
+        let dist_to_cached = d3(inp.pos, self.cached_mission_goal);
+        // Keep exact 10 m sensitivity within ~32 m, scale deadband with range for moving Capture
+        // targets 40–100+ m ahead, and still rebuild immediately on phase switches (> 35 m jump).
+        let move_thresh = ((dist_to_cached - 10.0).max(0.0) * 0.45).clamp(GOAL_CHANGED_DIST_M, 30.0);
+        let chase_cd = dist_to_cached > 32.0 && goal_shift <= 35.0 && since_rebuild_s < 2.5;
+        if goal_shift > move_thresh && !chase_cd {
             let (_, _, g_dxz, g_dy) = project_polyline(inp.mission_goal, &remaining);
             if g_dxz > GOAL_ON_CORRIDOR_XZ_M || g_dy > GOAL_ON_CORRIDOR_Y_M {
                 return Some(CorridorRebuildEvent::GoalChanged);

@@ -1,20 +1,15 @@
-//! Deterministic 2-tier `GuardOrchestrator` (`SafetySession -> Transition -> ActionNavigation`)
-//! and isolated `GuardWorker` trait (ADR-0022). Pure domain logic with zero OS/Win32/FS imports.
+//! Deterministic session safety `GuardOrchestrator` (`SafetySession` tier)
+//! and isolated `GuardWorker` trait (ADR-0022 / ADR-0028). Pure domain logic with zero OS/Win32/FS imports.
 
-pub mod navigation;
 pub mod safety;
 
-use crate::physics::RespawnPit;
-use crate::guards::navigation::{
-    BallisticArcGuard, PreAlignGuard, RespawnPitGuard, StuckGuard,
-};
 use crate::guards::safety::{
     AttachGuard, CinematicGuard, DesyncGuard, DownedGuard, FocusGuard, NullifierGuard,
 };
 
 pub use wf_proto::workers::{GuardOverrideAction, GuardTier, GuardVerdict};
 
-/// Snapshot of pure domain state evaluated by [`GuardWorker`]s on each tick.
+/// Snapshot of pure domain session state evaluated by [`GuardWorker`]s on each tick.
 #[derive(Clone, Debug, PartialEq)]
 pub struct GuardContext {
     pub window_focused: bool,
@@ -23,15 +18,6 @@ pub struct GuardContext {
     pub in_cinematic: bool,
     pub in_nullifier_bubble: bool,
     pub mode_desynced: bool,
-    pub arc_blocked: bool,
-    pub landing_has_support: bool,
-    pub proposed_landing: Option<[f32; 3]>,
-    pub respawn_pits: Vec<RespawnPit>,
-    pub requires_pre_align: bool,
-    pub camera_angular_error_rad: f32,
-    pub stuck_duration_s: f32,
-    pub hold_zone_exempt_stuck: bool,
-    pub near_goal: bool,
 }
 
 impl Default for GuardContext {
@@ -43,15 +29,6 @@ impl Default for GuardContext {
             in_cinematic: false,
             in_nullifier_bubble: false,
             mode_desynced: false,
-            arc_blocked: false,
-            landing_has_support: true,
-            proposed_landing: None,
-            respawn_pits: Vec::new(),
-            requires_pre_align: false,
-            camera_angular_error_rad: 0.0,
-            stuck_duration_s: 0.0,
-            hold_zone_exempt_stuck: false,
-            near_goal: false,
         }
     }
 }
@@ -89,11 +66,6 @@ impl GuardOrchestrator {
         orch.register(Box::new(CinematicGuard));
         orch.register(Box::new(DesyncGuard));
         orch.register(Box::new(NullifierGuard));
-        // Tier 3: ActionNavigation
-        orch.register(Box::new(BallisticArcGuard));
-        orch.register(Box::new(RespawnPitGuard));
-        orch.register(Box::new(PreAlignGuard::default()));
-        orch.register(Box::new(StuckGuard::default()));
         orch
     }
 

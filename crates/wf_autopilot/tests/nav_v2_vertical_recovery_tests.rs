@@ -1332,3 +1332,43 @@ fn guided_climb_gap_leap_crosses_chasm_without_premature_completion() {
         st.grounded
     );
 }
+
+#[test]
+fn guided_climb_refuses_to_latch_when_far_off_launch_floor() {
+    let path = make_path(
+        vec![[0.0, 0.0, 0.0], [0.0, 5.5, 2.0], [0.0, 5.5, 16.0]],
+        vec![
+            seg_parkour(ParkourLinkKind::Climb, 8.0, None),
+            seg_walk(4.0, 8.0),
+        ],
+    );
+    let mut exec = TacticalSkillExecutor::new();
+    let mut ctrl = VerticalAndRecoveryController::new();
+    // Overshot onto a decorative catwalk +13 m above and 12.6 m away from `spec.start`.
+    let st = AgentState::new_grounded([12.6, 13.0, 0.0]);
+    let env = VerticalRecoveryContext {
+        now_s: 1.0,
+        ..Default::default()
+    };
+    let mut ext = ctrl.as_extension(env);
+    let dir = exec.tick_with_extension(
+        &SkillTickInput {
+            state: &st,
+            path: &path,
+            geom: None,
+            dynamics: &[],
+            profile: MovementProfile::UniversalParkour,
+            stop_goal: None,
+            dt_s: 1.0 / 60.0,
+            ahead: None,
+        },
+        &mut ext,
+    );
+    assert_ne!(
+        dir.state,
+        SkillState::GuidedClimb,
+        "must not re-latch GuidedClimb when far off launch floor, got {:?}",
+        dir
+    );
+    assert_eq!(ctrl.active_climb_link_id(), None);
+}

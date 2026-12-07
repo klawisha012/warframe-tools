@@ -829,3 +829,86 @@ fn locked_door_triggers_hazard_intersected_detour_and_180m_initial_hud_glitch_is
     });
     assert!(u_unlocked.path.pts.iter().any(|p| p[2] > 4.0));
 }
+
+#[test]
+fn goal_router_scales_goal_changed_deadband_for_far_moving_capture_target() {
+    struct StraightMockBackend;
+    impl NavMeshQueryBackend for StraightMockBackend {
+        fn has_tile_at(&self, _pos: [f32; 3]) -> bool {
+            true
+        }
+        fn find_straight_path(
+            &self,
+            start: [f32; 3],
+            goal: [f32; 3],
+            _link_cost: LinkCostFn<'_>,
+        ) -> Option<(Vec<StraightPathStep>, bool)> {
+            Some((
+                vec![
+                    StraightPathStep { pos: start, is_offmesh_link: false, link_user_id: 0 },
+                    StraightPathStep { pos: goal, is_offmesh_link: false, link_user_id: 0 },
+                ],
+                true,
+            ))
+        }
+        fn mark_box_area(&mut self, _lo: [f32; 3], _hi: [f32; 3], _area: u8) {}
+        fn link_meta(&self, _user_id: u32) -> Option<ParkourLinkSpec> {
+            None
+        }
+    }
+
+    let mut b = LandscapeGeometryBuilder::new();
+    b.add_static_box([-10.0, -0.5, -10.0], [220.0, 0.0, 220.0]);
+    let geom = b.build();
+    let reach = ReachabilityTable::default_calibrated();
+    let hazards = HazardDetector::new();
+    let nav = StraightMockBackend;
+    let mut router = GoalRouter::new();
+
+    let u0 = router.update(&GoalRouteInput {
+        pos: [0.0, 0.0, 0.0],
+        mission_goal: [60.0, 0.0, 0.0],
+        hud_waypoint: None,
+        now_s: 0.0,
+        geom: Some(&geom),
+        navmesh: Some(&nav),
+        dynamics: &[],
+        pits: &[],
+        hazards: &hazards,
+        reach,
+        allow_flight_los: false,
+    });
+    assert_eq!(u0.rebuilt, Some(CorridorRebuildEvent::Initial));
+
+    // Target 60 m away shifts 12 m sideways in 1.25 s -> suppressed by far deadband & chase cooldown.
+    let u1 = router.update(&GoalRouteInput {
+        pos: [4.0, 0.0, 0.0],
+        mission_goal: [60.0, 0.0, 12.0],
+        hud_waypoint: None,
+        now_s: 1.25,
+        geom: Some(&geom),
+        navmesh: Some(&nav),
+        dynamics: &[],
+        pits: &[],
+        hazards: &hazards,
+        reach,
+        allow_flight_los: false,
+    });
+    assert_eq!(u1.rebuilt, None, "12 m shift at 60 m range must not spam GoalChanged");
+
+    // Capture -> Extraction phase jump (> 35 m) rebuilds immediately without waiting on cooldown.
+    let u2 = router.update(&GoalRouteInput {
+        pos: [6.0, 0.0, 0.0],
+        mission_goal: [200.0, 0.0, 180.0],
+        hud_waypoint: None,
+        now_s: 1.30,
+        geom: Some(&geom),
+        navmesh: Some(&nav),
+        dynamics: &[],
+        pits: &[],
+        hazards: &hazards,
+        reach,
+        allow_flight_los: false,
+    });
+    assert_eq!(u2.rebuilt, Some(CorridorRebuildEvent::GoalChanged));
+}

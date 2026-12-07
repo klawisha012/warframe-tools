@@ -26,13 +26,13 @@ pub const BJ_PITCH_MAX_RAD: f32 = 0.08;
 /// Airborne time threshold (s) before chaining `AirRoll` after launch.
 pub const AIR_ROLL_MIN_T_AIR_S: f32 = 0.21;
 /// Minimum straight clearance (m) required to chain mid-air `AirRoll`.
-pub const AIR_ROLL_MIN_STRAIGHT_M: f32 = 6.5;
+pub const AIR_ROLL_MIN_STRAIGHT_M: f32 = 8.5;
 /// Turn angle (`30 deg`) triggering mid-air `DoubleJump` redirection.
 pub const AIR_DJ_TURN_RAD: f32 = 30.0 * std::f32::consts::PI / 180.0;
 /// Lateral drift threshold (m) triggering mid-air `DoubleJump` correction when not already converging.
 pub const AIR_DJ_LATERAL_ERR_M: f32 = 1.2;
 /// Velocity lookahead horizon (s) for imminent airborne wall-collision braking.
-pub const AIR_BRAKE_HORIZON_S: f32 = 0.24;
+pub const AIR_BRAKE_HORIZON_S: f32 = 0.30;
 /// Fast descent vertical speed (m/s) and floor height (m) for `LandingCancel` (`Ctrl`).
 pub const LANDING_CANCEL_VY_M_S: f32 = -6.0;
 pub const LANDING_CANCEL_FLOOR_M: f32 = 1.8;
@@ -405,7 +405,7 @@ impl TacticalSkillExecutor {
         // 2. Mid-air DoubleJump redirection for imminent corners (> 30 deg) or sharp velocity turns.
         if st.air_jumps > 0 {
             let vel_turn = vel_dir.map_or(0.0, |vd| angle_between_xz(vd, ahead.chord_dir_xz));
-            let corner_trigger_m = (speed_xz * 0.22).clamp(3.0, 6.5);
+            let corner_trigger_m = (speed_xz * 0.28).clamp(3.2, 8.5);
             let imminent_corner = match ahead.next_event {
                 CorridorEvent::Corner { angle_rad, dist_m }
                     if angle_rad > AIR_DJ_TURN_RAD && dist_m <= corner_trigger_m =>
@@ -519,7 +519,8 @@ impl TacticalSkillExecutor {
         );
         let vel_diverges_hard = vel_dir
             .is_some_and(|vd| angle_between_xz(vd, ahead.chord_dir_xz) > 45.0_f32.to_radians());
-        let vel_wall_hit = (st.air_jumps == 0 || sharp_corner_wall)
+        let high_speed_wall_slam = speed_xz > 18.0 && ahead.straight_clear_m < 3.5;
+        let vel_wall_hit = (st.air_jumps == 0 || sharp_corner_wall || high_speed_wall_slam)
             && st.vel[1] <= 3.0
             && speed_xz > 12.0
             && (ahead.straight_clear_m < 4.5 || vel_diverges_hard)
@@ -596,15 +597,15 @@ impl TacticalSkillExecutor {
             };
         }
 
-        // 3. GroundRoll on aligned moderate clear runs (>= 4.5 m, ceil >= 1.5 m, live clearance >= 0.52 m).
+        // 3. GroundRoll on aligned moderate clear runs (>= 4.5 m, ceil >= 1.5 m, live clearance >= 0.40 m).
         //    Threads cleanly under low doorway lintels at ~16 m/s without upward bounce, while
         //    centerline alignment prevents sideways ping-pong across narrow corridors.
-        let aligned_for_roll = ahead.lateral_err_m.abs() <= 1.2
-            && angle_between_xz(move_dir_xz, ahead.chord_dir_xz) <= 25.0_f32.to_radians();
+        let aligned_for_roll = ahead.lateral_err_m.abs() <= 1.5
+            && angle_between_xz(move_dir_xz, ahead.chord_dir_xz) <= 38.0_f32.to_radians();
         if ahead.straight_clear_m >= 4.5
             && ahead.min_ceil_h >= 1.5
             && live_ceil_h >= 1.5
-            && live_clr >= 0.52
+            && live_clr >= 0.40
             && aligned_for_roll
             && stop_goal_dist.is_none_or(|d| d >= 6.5)
         {
@@ -707,7 +708,7 @@ fn predicts_air_wall_hit(
     // linear-tangent false positives against 2.4 m doorway lintels while rising, and clamps
     // slightly above floor so descending cleanly toward open ground never counts as a wall hit.
     const GRAVITY_M_S2: f32 = 19.6;
-    const MAX_AIR_BRAKE_PROBE_M: f32 = 6.2;
+    const MAX_AIR_BRAKE_PROBE_M: f32 = 8.0;
     let speed_xz = st.vel[0].hypot(st.vel[2]);
     let dt_probe = if speed_xz > 1e-3 {
         AIR_BRAKE_HORIZON_S.min(MAX_AIR_BRAKE_PROBE_M / speed_xz)

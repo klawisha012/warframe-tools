@@ -7,10 +7,8 @@
 use serde::{Deserialize, Serialize};
 
 pub use crate::arbiter_scurve::{
-    CursorModeStepOutput, DirectionalImpulse, PreAlignDecision, PreAlignGate, PreAlignState,
-    SCurveCameraArbiter, SCurveConfig, SCurveStepOutput, TransitionGate, TransitionKind,
-    TransitionStatus, TransitionStepOutput, DEFAULT_PRE_ALIGN_CONE_RAD, HARD_MAX_ACCEL_RAD_S2,
-    NARROW_CORRIDOR_CLEARANCE_M, NARROW_PRE_ALIGN_CONE_RAD,
+    CursorModeStepOutput, SCurveCameraArbiter, SCurveConfig, SCurveStepOutput,
+    DEFAULT_PRE_ALIGN_CONE_RAD, HARD_MAX_ACCEL_RAD_S2,
 };
 use crate::tas_combat::FireMode;
 
@@ -450,16 +448,17 @@ impl KeySequencer {
         self.mark_combo(TAG, now_ms + hold + 160);
     }
 
-    /// Schedules a `240 ms` `Ctrl` hold across touchdown so a 1-frame transition to Sprint never
-    /// releases slide before impact and leaks Warframe's `1.0 s` heavy-landing stagger.
+    /// Schedules a `170 ms` `Ctrl` hold across touchdown so a 1-frame transition to Sprint never
+    /// releases slide before impact and leaks Warframe's `1.0 s` heavy-landing stagger, while
+    /// avoiding prolonged post-landing crouch-walk drag.
     pub fn schedule_landing_cancel(&mut self, now_ms: u64) {
         const TAG: u8 = 4;
         if self.is_combo_active(TAG, now_ms) {
             return;
         }
-        let hold = self.phase_u64().max(240);
+        let hold = self.phase_u64().max(170);
         self.push_key(SCAN_CTRL, now_ms, now_ms + hold);
-        self.mark_combo(TAG, now_ms + 120);
+        self.mark_combo(TAG, now_ms + 110);
     }
 
     /// Schedules a single-key tap of duration `phase_ms` (or custom `hold_ms`).

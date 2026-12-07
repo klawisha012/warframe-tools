@@ -1673,7 +1673,6 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
         let mut prev_move_dir_3d: [f32; 3] = [0.0, 0.0, 1.0];
         let mut airborne_since_s: f32 = 0.0;
         let mut still_s: f32 = 0.0;
-        let mut zero_speed_s: f32 = 0.0;
         let mut prev_cap_pos: Option<[f32; 3]> = None;
         let mut cap_vel_ema: [f32; 3] = [0.0; 3];
         let mut cap_interact_s: f32 = 0.0;
@@ -1795,7 +1794,6 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
                             director.barriers_mut().clear_session_pits();
                             last_drop_pos = None;
                             still_s = 0.0;
-                            zero_speed_s = 0.0;
                             run_started = None;
                             speed_sum = 0.0;
                             speed_cnt = 0;
@@ -2016,7 +2014,6 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
                 director.barriers_mut().clear_session_pits();
                 last_drop_pos = None;
                 still_s = 0.0;
-                zero_speed_s = 0.0;
                 run_started = None;
                 speed_sum = 0.0;
                 speed_cnt = 0;
@@ -2723,14 +2720,6 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
 
             // Evaluate session-level `GuardOrchestrator` (Focus Guard, downed revive, nullifier, desync).
             let window_focused = !snap.hidden && aim::game_focused(snap.pid);
-            if cur_speed < 0.5
-                && !eval_flags.hold_zone_exempt_stuck
-                && effective_interact_gate == InteractGate::None
-            {
-                zero_speed_s = (zero_speed_s + dt).min(60.0);
-            } else {
-                zero_speed_s = 0.0;
-            }
             let guard_ctx = GuardContext {
                 window_focused,
                 process_attached: true,
@@ -2738,15 +2727,6 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
                 in_cinematic: ee_state.pending_skip_key.is_some(),
                 in_nullifier_bubble: cap_snap.nullified,
                 mode_desynced: desync != DesyncCorrection::None,
-                arc_blocked: false,
-                landing_has_support: true,
-                proposed_landing: None,
-                respawn_pits: director.barriers().session_pits().to_vec(),
-                requires_pre_align: nav_out.directive.action.needs_camera_impulse(),
-                camera_angular_error_rad: 0.0,
-                stuck_duration_s: zero_speed_s,
-                hold_zone_exempt_stuck: eval_flags.hold_zone_exempt_stuck,
-                near_goal: d3(player, goal_pos) <= 4.0,
             };
             let guard_verdict = guards.evaluate(&guard_ctx);
             let guard_verdict_str = match &guard_verdict {

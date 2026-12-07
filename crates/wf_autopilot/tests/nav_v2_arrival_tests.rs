@@ -834,3 +834,36 @@ fn tactical_skill_executor_extension_dispatches_precision_arrival_and_suppresses
     let dec = ext.ctrl.last_decision().expect("last_decision populated");
     assert!(dec.hold_keys_released && dec.ready_to_interact);
 }
+
+#[test]
+fn extraction_pad_sweeps_after_3s_motionless_hold() {
+    let mut ctrl = PrecisionArrivalController::new();
+    let goal = [10.0, 0.0, 0.0];
+    let path = straight_path([0.0, 0.0, 0.0], goal);
+    let st = AgentState::new_grounded([9.7, 0.0, 0.0]);
+    let inp = ArrivalInput {
+        stop_goal: Some(goal),
+        target_kind: ArrivalTargetKind::ExtractionPad,
+        interact_radius_m: 0.60,
+        combat_target: None,
+        combat_owns_camera: false,
+    };
+
+    let mut saw_hold = false;
+    let mut saw_sweep = false;
+    for _ in 0..220 {
+        let dec = eval_single(&mut ctrl, &st, &path, None, &[], &inp, 1.0 / 60.0)
+            .expect("must stay active on extraction pad");
+        if dec.directive.reason == "precision_interact_hold" {
+            saw_hold = true;
+        }
+        if dec.directive.reason == "precision_extraction_sweep" {
+            saw_sweep = true;
+            assert!(dec.directive.move_dir_xz[0].hypot(dec.directive.move_dir_xz[1]) > 0.9);
+            assert!(!dec.hold_keys_released);
+            break;
+        }
+    }
+    assert!(saw_hold, "must initially hold still on extraction pad");
+    assert!(saw_sweep, "must micro-sweep after >= 3.0 s motionless on extraction pad");
+}

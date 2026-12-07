@@ -636,6 +636,12 @@ impl VerticalAndRecoveryController {
                 if recently_completed {
                     return None;
                 }
+                // Never latch a ParkourEdge when far off its launch floor (e.g. after overshooting
+                // onto a decorative catwalk +13 m above `spec.start`): let normal locomotion drop
+                // back to the corridor instead of walking into a railing trying to reach `start`.
+                if dxz(st.pos, spec.start) > 5.0 || (st.pos[1] - spec.start[1]).abs() > 3.5 {
+                    return None;
+                }
                 if spec.kind == ParkourLinkKind::Drop {
                     // Never hijack a rising high-speed BulletJump+AirRoll arc before reaching the drop lip.
                     if !st.grounded && st.speed_xz() >= 18.0 && st.vel[1] > 2.0 {
