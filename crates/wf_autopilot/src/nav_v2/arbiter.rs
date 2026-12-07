@@ -106,6 +106,7 @@ pub struct PredictiveInputArbiter {
     was_focused: bool,
     had_held_input: bool,
     allow_operator: bool,
+    combat_aim_smoothness: f32,
     min_mouse_interval_ms: u64,
     last_slew_ms: Option<u64>,
     last_mouse_seq: Option<u64>,
@@ -138,6 +139,7 @@ impl PredictiveInputArbiter {
             was_focused: true,
             had_held_input: false,
             allow_operator: false,
+            combat_aim_smoothness: 0.25,
             min_mouse_interval_ms: 0,
             last_slew_ms: None,
             last_mouse_seq: None,
@@ -154,6 +156,16 @@ impl PredictiveInputArbiter {
     /// so 144–240 FPS frames never stack deltas inside Warframe's ~25 ms mouse transport lag).
     pub fn set_min_mouse_interval_ms(&mut self, ms: u64) {
         self.min_mouse_interval_ms = ms;
+    }
+
+    /// Sets combat aiming smoothness in `[0.0, 1.0]`: `0.0` = instant 1-frame snap,
+    /// `0.25` = fast, `0.5` = medium, `1.0` = very smooth tracking.
+    pub fn set_combat_aim_smoothness(&mut self, smoothness: f32) {
+        self.combat_aim_smoothness = if smoothness.is_finite() {
+            smoothness.clamp(0.0, 1.0)
+        } else {
+            0.25
+        };
     }
 
     pub fn reset(&mut self) {
@@ -276,17 +288,32 @@ impl PredictiveInputArbiter {
                     let (ey, ep) = angular_error_to_dir(&b, aim);
                     camera_err_rad = ey.hypot(ep);
                     if can_send_mouse {
-                        camera_step = self.slew_camera(
-                            &mut frame,
-                            b,
-                            ey,
-                            ep,
-                            inp.now_ms,
-                            inp.matrix_seq,
-                            URGENT_CAM_VEL_RAD_S,
-                            URGENT_CAM_ACCEL_RAD_S2.min(HARD_CAM_ACCEL_RAD_S2),
-                            0.003,
-                        );
+                        if self.combat_aim_smoothness <= 0.01 {
+                            camera_step = self.snap_camera(
+                                &mut frame,
+                                b,
+                                ey,
+                                ep,
+                                inp.now_ms,
+                                inp.matrix_seq,
+                                0.003,
+                            );
+                        } else {
+                            let t = self.combat_aim_smoothness.clamp(0.0, 1.0);
+                            let vel = 22.0 * (1.2_f32 / 22.0).powf(t);
+                            let accel = 75.0 * (6.0_f32 / 75.0).powf(t);
+                            camera_step = self.slew_camera(
+                                &mut frame,
+                                b,
+                                ey,
+                                ep,
+                                inp.now_ms,
+                                inp.matrix_seq,
+                                vel,
+                                accel.min(HARD_CAM_ACCEL_RAD_S2),
+                                0.003,
+                            );
+                        }
                     }
                     if inp.combat_fire && camera_err_rad <= 0.14 {
                         frame.lmb = true;
@@ -704,6 +731,50 @@ impl PredictiveInputArbiter {
             self.pending_dy = self.pending_dy.saturating_add(out.mouse_dy);
         }
         out
+    }
+
+    /// Direct 1-tick snap for `combat_aim_smoothness == 0.0` (instant aiming).
+    #[allow(clippy::too_many_arguments)]
+    fn snap_camera(
+        &mut self,
+        frame: &mut TasInputFrame,
+        basis: CameraBasis,
+        err_yaw: f32,
+        err_pitch: f32,
+        now_ms: u64,
+        matrix_seq: u64,
+        deadzone: f32,
+    ) -> SCurveStepOutput {
+        self.last_slew_ms = Some(now_ms);
+        self.scurve.reset_3d_state();
+        if err_yaw.hypot(err_pitch) <= deadzone {
+            return SCurveStepOutput::default();
+        }
+        let dx = (err_yaw * self.calibrator.px_per_rad_x)
+            .round()
+            .clamp(-1800.0, 1800.0) as i32;
+        let dy = (-err_pitch * self.calibrator.px_per_rad_y)
+            .round()
+            .clamp(-1800.0, 1800.0) as i32;
+        frame.mouse_dx = dx;
+        frame.mouse_dy = dy;
+        if dx != 0 || dy != 0 {
+            self.last_mouse_seq = Some(matrix_seq);
+            self.last_mouse_ms = Some(now_ms);
+            if self.pending_base_basis.is_none() {
+                self.pending_base_basis = Some(basis);
+                self.pending_sent_ms = now_ms;
+            }
+            self.pending_dx = self.pending_dx.saturating_add(dx);
+            self.pending_dy = self.pending_dy.saturating_add(dy);
+        }
+        SCurveStepOutput {
+            dyaw_rad: err_yaw,
+            dpitch_rad: err_pitch,
+            mouse_dx: dx,
+            mouse_dy: dy,
+            ..SCurveStepOutput::default()
+        }
     }
 
     fn update_calibration(&mut self, matrix_updated: bool, basis: Option<CameraBasis>, now_ms: u64) {
