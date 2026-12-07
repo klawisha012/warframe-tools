@@ -1404,14 +1404,20 @@ fn step_wall_hop_shaft_air(
     }
 
     let live_wall_n = TasPhysics::find_wall_hop_normal(st.pos, ctx.input.geom, 1.45);
-    let wn = spec
-        .wall_normal_xz
-        .and_then(norm_xz)
-        .or_else(|| live_wall_n.and_then(|n| norm_xz([n[0], n[2]])))
-        .unwrap_or([-to_end_xz[0], -to_end_xz[1]]);
-    let into_wall = [-wn[0], -wn[1]];
+    let spec_wn = spec.wall_normal_xz.and_then(norm_xz);
+    let live_wn = live_wall_n.and_then(|n| norm_xz([n[0], n[2]]));
     let wp = spec.wall_pos.unwrap_or(spec.end);
-    let wall_dist = (st.pos[0] - wp[0]) * wn[0] + (st.pos[2] - wp[2]) * wn[1];
+    let spec_wall_dist = spec_wn.map_or(f32::INFINITY, |w| {
+        (st.pos[0] - wp[0]) * w[0] + (st.pos[2] - wp[2]) * w[1]
+    });
+    let wn = if spec_wall_dist <= 1.35 {
+        spec_wn.or(live_wn)
+    } else {
+        live_wn.or(spec_wn)
+    }
+    .unwrap_or([-to_end_xz[0], -to_end_xz[1]]);
+    let into_wall = [-wn[0], -wn[1]];
+    let wall_dist = spec_wall_dist;
 
     // Hold tangent alignment strictly on the verified open shaft column (`spec.wall_pos`) while
     // climbing so we never drift underneath an upper-deck overhang before reaching `spec.end[1]`.

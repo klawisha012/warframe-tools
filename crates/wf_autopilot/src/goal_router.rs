@@ -677,40 +677,44 @@ pub fn predict_intercept_goal<B: NavMeshQueryBackend + ?Sized>(
         }
     }
 
-    // shortcut: swap find_straight_path surface clamp for NavMeshQueryBackend::move_along_surface in Integration Wiring (Slice 02)
     if let Some(nav) = navmesh {
         if nav.has_tile_at(target) {
-            let no_links = |_uid: u32, _dist: f32| 1.0e6f32;
-            let walk_clamp = |cand: [f32; 3]| -> Option<[f32; 3]> {
-                if !nav.has_tile_at(cand) {
-                    return None;
-                }
-                let (steps, _) = nav.find_straight_path(target, cand, &no_links)?;
-                let mut last = target;
-                for step in steps {
-                    if step.is_offmesh_link {
-                        break;
-                    }
-                    last = step.pos;
-                }
-                Some(last)
-            };
-            if let Some(clamped) = walk_clamp(predicted) {
+            if let Some(clamped) = nav.move_along_surface(target, predicted) {
                 predicted = clamped;
             } else {
-                let mut lo = 0.0f32;
-                let mut hi = 1.0f32;
-                let mut best = target;
-                for _ in 0..5 {
-                    let mid = 0.5 * (lo + hi);
-                    if let Some(clamped) = walk_clamp(lerp3(target, predicted, mid)) {
-                        best = clamped;
-                        lo = mid;
-                    } else {
-                        hi = mid;
+                // Fallback for mock NavMeshQueryBackend implementations that leave move_along_surface default.
+                let no_links = |_uid: u32, _dist: f32| 1.0e6f32;
+                let walk_clamp = |cand: [f32; 3]| -> Option<[f32; 3]> {
+                    if !nav.has_tile_at(cand) {
+                        return None;
                     }
+                    let (steps, _) = nav.find_straight_path(target, cand, &no_links)?;
+                    let mut last = target;
+                    for step in steps {
+                        if step.is_offmesh_link {
+                            break;
+                        }
+                        last = step.pos;
+                    }
+                    Some(last)
+                };
+                if let Some(clamped) = walk_clamp(predicted) {
+                    predicted = clamped;
+                } else {
+                    let mut lo = 0.0f32;
+                    let mut hi = 1.0f32;
+                    let mut best = target;
+                    for _ in 0..5 {
+                        let mid = 0.5 * (lo + hi);
+                        if let Some(clamped) = walk_clamp(lerp3(target, predicted, mid)) {
+                            best = clamped;
+                            lo = mid;
+                        } else {
+                            hi = mid;
+                        }
+                    }
+                    predicted = best;
                 }
-                predicted = best;
             }
         }
     }
@@ -962,29 +966,34 @@ impl TelemetrySanitizer {
         self.prev_cam_vel = None;
     }
 
-    /// Measures true torso-height lateral `Wall Clearance` strictly at `pos` (16 horizontal rays
-    /// at `+0.85 m` and `+1.15 m`, filtering near-vertical wall normals `|ny| < 0.55` so floors,
-    /// low ceilings, and depth-1..3 horizon lookahead hits never contaminate live clearance).
+    /// Measures true torso-height lateral `Wall Clearance` strictly at `pos` via single-pass
+    /// 3D BVH `Geometry::closest_point_and_normal` (returning immediately when the closest surface
+    /// is a near-vertical wall `|ny| < 0.55`), falling back to a single 8-ray horizontal torso ring
+    /// only in wide open rooms where the floor or ceiling is closer than any wall.
     pub fn live_clearance(pos: [f32; 3], geom: Option<&Geometry>) -> f32 {
         let Some(g) = geom else {
             return Self::MAX_LIVE_CLEARANCE_M;
         };
-        const RAYS: usize = 16;
-        const TORSO_HEIGHTS: [f32; 2] = [0.85, 1.15];
+        let torso = [pos[0], pos[1] + 1.0, pos[2]];
+        if let Some(surf) = g.closest_point_and_normal(torso, Self::MAX_LIVE_CLEARANCE_M) {
+            if surf.normal[1].abs() < 0.55 {
+                return surf.dist.clamp(0.0, Self::MAX_LIVE_CLEARANCE_M);
+            }
+        } else {
+            return Self::MAX_LIVE_CLEARANCE_M;
+        }
 
+        const RAYS: usize = 8;
         let mut min_d = Self::MAX_LIVE_CLEARANCE_M;
-        for dy in TORSO_HEIGHTS {
-            let origin = [pos[0], pos[1] + dy, pos[2]];
-            for i in 0..RAYS {
-                let ang = (i as f32) * (std::f32::consts::TAU / RAYS as f32);
-                let (ux, uz) = ang.sin_cos();
-                let end = [origin[0] + ux * min_d, origin[1], origin[2] + uz * min_d];
-                if let Some((t, n)) = g.raycast_normal(origin, end) {
-                    if n[1].abs() < 0.55 {
-                        min_d = (t * min_d).min(min_d);
-                        if min_d <= 1e-3 {
-                            return 0.0;
-                        }
+        for i in 0..RAYS {
+            let ang = (i as f32) * (std::f32::consts::TAU / RAYS as f32);
+            let (ux, uz) = ang.sin_cos();
+            let end = [torso[0] + ux * min_d, torso[1], torso[2] + uz * min_d];
+            if let Some((t, n)) = g.raycast_normal(torso, end) {
+                if n[1].abs() < 0.55 {
+                    min_d = (t * min_d).min(min_d);
+                    if min_d <= 1e-3 {
+                        return 0.0;
                     }
                 }
             }

@@ -144,6 +144,7 @@ pub struct TacticalSkillExecutor {
     calibrated_model: PhysicsModel,
     parkour_suppressed: bool,
     dp_hint_action: Option<(TasAction, &'static str)>,
+    live_clearance_hint: Option<f32>,
 }
 
 impl Default for TacticalSkillExecutor {
@@ -167,11 +168,18 @@ impl TacticalSkillExecutor {
             calibrated_model: TasPhysics::default().model,
             parkour_suppressed: false,
             dp_hint_action: None,
+            live_clearance_hint: None,
         }
     }
 
     pub fn reset(&mut self) {
         *self = Self::new();
+    }
+
+    /// Reuses a precomputed per-tick torso-height wall clearance measurement so the executor
+    /// does not duplicate `TasPhysics::sample_clearance` on every tick.
+    pub fn set_live_clearance_hint(&mut self, clearance_m: Option<f32>) {
+        self.live_clearance_hint = clearance_m.filter(|v| v.is_finite() && *v >= 0.0);
     }
 
     /// Updates the calibrated kinematic [`PhysicsModel`] used to scale parkour clearance and
@@ -320,7 +328,9 @@ impl TacticalSkillExecutor {
             pits: &[],
         };
         let live_ceil_h = probe_live_ceiling_h(st.pos, input.geom, ahead.min_ceil_h);
-        let live_clr = TasPhysics::sample_clearance(st.pos, &world);
+        let live_clr = self
+            .live_clearance_hint
+            .unwrap_or_else(|| TasPhysics::sample_clearance(st.pos, &world));
         let stop_goal_dist = resolve_stop_goal_dist(st.pos, input.stop_goal, &ahead);
 
         // Update timers & low-vent crouch latch.
@@ -881,6 +891,9 @@ impl TacticalSkillExecutor {
                 })
             }
             TasAction::LandingCancel { dir } => {
+                if st.vel[1] > -3.5 {
+                    return None;
+                }
                 let l_dir = norm_xz_or(dir, pursuit_dir);
                 Some(SkillDirective {
                     state: SkillState::AirChain,

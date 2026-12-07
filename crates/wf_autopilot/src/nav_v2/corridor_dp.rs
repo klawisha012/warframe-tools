@@ -556,8 +556,13 @@ pub fn plan_parkour_chain(
                 }
             }
 
-            // 4d. BulletJump (Ground -> AirAfterBj): forbidden when parkour_suppressed or LowVent.
-            if !parkour_suppressed && !st_i.is_low_vent {
+            // 4d. BulletJump (Ground -> AirAfterBj): forbidden when parkour_suppressed, LowVent,
+            // or inside the StopGoal precision-braking buffer (where mid-flight AimGlide floats
+            // past the stop pad).
+            let stop_bj_guard_m = 16.0 * (model.bj_vh.clamp(12.0, 50.0) / 21.0).max(1.0);
+            let clear_of_stop_goal =
+                stop_s_m.is_none_or(|ss| ss - st_i.s >= stop_bj_guard_m);
+            if !parkour_suppressed && !st_i.is_low_vent && clear_of_stop_goal {
                 let pitch = BJ_PITCH_FLAT_RAD;
                 let launch = model.bj_launch(st_i.dir_xz, pitch);
                 let vh0 = launch[0].hypot(launch[2]).max(1.0);

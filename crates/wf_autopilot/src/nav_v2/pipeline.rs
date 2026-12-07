@@ -26,7 +26,8 @@ use wf_spatial::reachability::{ReachabilityCapabilities, ReachabilityTable};
 
 use crate::abilities::AbilityBuildParams;
 use crate::goal_router::{
-    CorridorRebuildEvent, GoalRouteInput, GoalRouter, TelemetrySanitizer, GOAL_CHANGED_DIST_M,
+    predict_intercept_goal, CorridorRebuildEvent, GoalRouteInput, GoalRouter, TelemetrySanitizer,
+    GOAL_CHANGED_DIST_M,
 };
 use crate::nav_v2::adapters::{
     AbilityTrigger, LandscapeTopologyBridge, PolicyAdapter, PolicyAdapterInput,
@@ -36,6 +37,12 @@ use crate::nav_v2::ahead::AheadWindow;
 use crate::nav_v2::arrival::{
     ArrivalDecision, ArrivalInput, ArrivalTargetKind, PrecisionArrivalController,
 };
+use crate::nav_v2::ballistics::{
+    sweep_parabolic_tube, ImpulseCalibrator, ImpulseKind, ImpulseObservation,
+};
+use crate::nav_v2::corridor_dp::{
+    plan_parkour_chain, CorridorDpConfig, ParabolicArcChecker,
+};
 use crate::nav_v2::executor::{
     SkillContext, SkillDirective, SkillExtension, SkillState, SkillTickInput,
     TacticalSkillExecutor,
@@ -44,7 +51,9 @@ use crate::nav_v2::vertical_recovery::{
     VerticalAndRecoveryController, VerticalRecoveryContext,
 };
 use crate::physics::TasPhysics;
-use crate::session_hazards::{HazardDetector, HazardTickInput, SessionHazard, SessionHazardKind};
+use crate::session_hazards::{
+    FailureReason, HazardDetector, HazardTickInput, SessionHazard, SessionHazardKind,
+};
 use crate::state::{AgentState, MoveMode, MovementProfile, TasAction};
 use crate::tas_arbiter::camera_basis_from_matrix;
 
@@ -56,6 +65,8 @@ const LANDSCAPE_OFF_CORRIDOR_XZ_M: f32 = 15.0;
 pub struct NavV2TickInput<'a> {
     pub state: &'a AgentState,
     pub mission_goal: [f32; 3],
+    /// Live EMA velocity of a moving objective (e.g. Capture target) for predictive NavMesh intercept.
+    pub mission_goal_vel: [f32; 3],
     pub hud_waypoint: Option<[f32; 3]>,
     pub stop_goal: Option<[f32; 3]>,
     pub arrival_target_kind: ArrivalTargetKind,
@@ -212,6 +223,33 @@ impl SkillExtension for CompositeNavV2Extension<'_, '_> {
     }
 }
 
+#[derive(Clone, Copy, Debug)]
+struct PendingImpulse {
+    kind: ImpulseKind,
+    pitch_rad: f32,
+    launched_at_s: f32,
+    wall_contact: bool,
+    in_updraft: bool,
+}
+
+struct BallisticTubeArcChecker<'a> {
+    geom: Option<&'a Geometry>,
+    dynamics: &'a [DynamicObstacle],
+}
+
+impl ParabolicArcChecker for BallisticTubeArcChecker<'_> {
+    fn is_arc_clear(
+        &self,
+        start: [f32; 3],
+        yaw: f32,
+        pitch: f32,
+        model: &PhysicsModel,
+        t_max_s: f32,
+    ) -> bool {
+        sweep_parabolic_tube(start, yaw, pitch, model, t_max_s, self.geom, self.dynamics).clear
+    }
+}
+
 /// Clean-slate single-pipeline Nav v2 coordinator owning all routing, skill execution,
 /// hazard detection, policy enforcement, and telemetry sanitization state.
 pub struct NavV2Pipeline {
@@ -225,6 +263,11 @@ pub struct NavV2Pipeline {
     policy_adapter: PolicyAdapter,
     reachability: ReachabilityTable,
     physics_model: PhysicsModel,
+    impulse_calibrator: ImpulseCalibrator,
+    pending_impulse: Option<PendingImpulse>,
+    last_reach_bj_vh: f32,
+    prev_speed_xz: f32,
+    last_slam_recorded_s: f32,
     last_geom_ptr: usize,
     base_topology: WorldTopology,
     active_topology: WorldTopology,
@@ -260,6 +303,11 @@ impl NavV2Pipeline {
             policy_adapter: PolicyAdapter::default(),
             reachability: ReachabilityTable::default_calibrated().clone(),
             physics_model,
+            impulse_calibrator: ImpulseCalibrator::new(physics_model),
+            pending_impulse: None,
+            last_reach_bj_vh: physics_model.bj_vh,
+            prev_speed_xz: 0.0,
+            last_slam_recorded_s: -10.0,
             last_geom_ptr: 0,
             base_topology: WorldTopology::Indoor,
             active_topology: WorldTopology::Indoor,
@@ -288,6 +336,13 @@ impl NavV2Pipeline {
         self.executor.reset();
         self.vertical_recovery.reset();
         self.arrival.reset();
+        let base_model = TasPhysics::default().model;
+        self.physics_model = base_model;
+        self.impulse_calibrator.reset(base_model);
+        self.pending_impulse = None;
+        self.last_reach_bj_vh = base_model.bj_vh;
+        self.prev_speed_xz = 0.0;
+        self.last_slam_recorded_s = -10.0;
         self.landscape_corridor = None;
         self.landscape_goal = [f32::NAN; 3];
         self.landscape_rebuilds = 0;
@@ -340,6 +395,14 @@ impl NavV2Pipeline {
         &self.reachability
     }
 
+    pub fn impulse_calibrator(&self) -> &ImpulseCalibrator {
+        &self.impulse_calibrator
+    }
+
+    pub fn calibrated_model(&self) -> PhysicsModel {
+        self.physics_model
+    }
+
     pub fn active_topology(&self) -> WorldTopology {
         self.active_topology
     }
@@ -358,7 +421,9 @@ impl NavV2Pipeline {
         };
         let st = inp.state;
 
-        // 1. Update physics-residual HazardDetector and stamp permanent session hazards onto IndoorNavMesh.
+        // 1. Measure single-pass torso-height Wall Clearance, update physics-residual HazardDetector,
+        //    observe online ImpulseCalibrator samples, and stamp permanent session hazards.
+        let live_clearance_m = TelemetrySanitizer::live_clearance(st.pos, inp.geom);
         let expected_vy = self.advance_expected_vy(st.grounded, dt);
         let newly_stamped = self.hazards.update(&HazardTickInput {
             now_s: inp.now_s,
@@ -372,6 +437,30 @@ impl NavV2Pipeline {
             dynamics: inp.dynamics,
         });
         self.sync_hazards_to_navmesh(inp.navmesh, &newly_stamped, inp.now_s);
+
+        let near_updraft_now = self.hazards.active_hazards(inp.now_s).iter().any(|h| {
+            h.kind == SessionHazardKind::UpdraftCylinder
+                && d3(st.pos, h.center) <= h.radius_m + 3.0
+        });
+        self.update_impulse_calibration(st, inp.now_s, live_clearance_m, near_updraft_now);
+
+        let cur_speed_xz = st.speed_xz();
+        if self.prev_speed_xz >= 14.0
+            && cur_speed_xz <= 2.5
+            && live_clearance_m < 0.75
+            && (inp.now_s - self.last_slam_recorded_s) >= 1.0
+        {
+            self.last_slam_recorded_s = inp.now_s;
+            self.vertical_recovery.failure_memory_mut().record_failure(
+                st.pos,
+                FailureReason::HardWallSlam,
+                inp.now_s,
+            );
+            self.hazards
+                .failure_memory_mut()
+                .clone_from(self.vertical_recovery.failure_memory());
+        }
+        self.prev_speed_xz = cur_speed_xz;
 
         // 2. Refresh world topology & LandscapeTopologyBridge on geometry pointer change.
         let geom_ptr = inp.geom.map_or(0, |g| g as *const Geometry as usize);
@@ -446,11 +535,30 @@ impl NavV2Pipeline {
             },
             sling_range_m: 20.0,
         };
-        if self.reachability.needs_rebuild(reach_caps) {
+        if self.reachability.needs_rebuild(reach_caps)
+            || (self.physics_model.bj_vh - self.last_reach_bj_vh).abs() >= 1.5
+        {
             self.reachability = ReachabilityTable::build(&self.physics_model, reach_caps);
+            self.last_reach_bj_vh = self.physics_model.bj_vh;
         }
 
-        // 4. Route corridor: LandscapeTopologyBridge outdoors, GoalRouter indoors.
+        // 4. Route corridor: LandscapeTopologyBridge outdoors, GoalRouter indoors
+        //    (with predictive NavMesh surface intercept for moving objectives like CaptureTarget).
+        let effective_mission_goal = if inp.stop_goal.is_none()
+            && inp.mission_goal_vel[0].hypot(inp.mission_goal_vel[2]) >= 0.5
+        {
+            let closing_speed = self.physics_model.bj_vh.clamp(12.0, 40.0);
+            predict_intercept_goal(
+                st.pos,
+                inp.mission_goal,
+                inp.mission_goal_vel,
+                closing_speed,
+                inp.navmesh,
+                inp.geom,
+            )
+        } else {
+            inp.mission_goal
+        };
         let (mut active_path, mut route_rebuilt) = if effective_topology == WorldTopology::Landscape
             && self.landscape_bridge.is_some()
         {
@@ -459,7 +567,7 @@ impl NavV2Pipeline {
             self.goal_router.set_grounded(st.grounded);
             let upd = self.goal_router.update(&GoalRouteInput {
                 pos: st.pos,
-                mission_goal: inp.mission_goal,
+                mission_goal: effective_mission_goal,
                 hud_waypoint: inp.hud_waypoint,
                 now_s: inp.now_s,
                 geom: inp.geom,
@@ -478,17 +586,47 @@ impl NavV2Pipeline {
             self.vertical_recovery.clear_active_parkour();
         }
 
-        // 5. Measure live torso-height Wall Clearance and 30 m AheadWindow.
-        let live_clearance_m = TelemetrySanitizer::live_clearance(st.pos, inp.geom);
+        // 5. Compute windowed 30 m AheadWindow and 1D time-optimal corridor parkour chain DP.
         let lookahead_m = (st.speed_xz() * 0.30).clamp(2.2, 5.5);
-        let mut ahead = AheadWindow::compute(
+        let mut ahead = AheadWindow::compute_with_hint(
             st.pos,
             &active_path,
+            self.goal_router.active_seg_idx(),
             inp.stop_goal,
             lookahead_m,
             inp.geom,
             inp.dynamics,
         );
+
+        let parkour_suppressed = self
+            .vertical_recovery
+            .failure_memory()
+            .is_parkour_suppressed(st.pos, inp.now_s)
+            || self.hazards.is_parkour_suppressed(st.pos, inp.now_s);
+        let dp_hint = if effective_topology == WorldTopology::Indoor && active_path.pts.len() >= 2 {
+            let arc_checker = BallisticTubeArcChecker {
+                geom: inp.geom,
+                dynamics: inp.dynamics,
+            };
+            plan_parkour_chain(
+                st,
+                &active_path,
+                ahead.active_seg_idx,
+                &self.physics_model,
+                inp.stop_goal,
+                parkour_suppressed,
+                &arc_checker,
+                &CorridorDpConfig::default(),
+            )
+            .and_then(|plan| plan.steps.first().copied())
+            .map(|step| (step.action, dp_step_reason(step.action)))
+        } else {
+            None
+        };
+        self.executor.set_calibrated_model(self.physics_model);
+        self.executor.set_parkour_suppressed(parkour_suppressed);
+        self.executor.set_dp_hint_action(dp_hint);
+        self.executor.set_live_clearance_hint(Some(live_clearance_m));
 
         // 6. Execute TacticalSkillExecutor with strict-priority CompositeNavV2Extension.
         let policy_ctx = PolicyAdapterInput {
@@ -536,21 +674,25 @@ impl NavV2Pipeline {
 
         // 7. Drain VerticalAndRecoveryController signals (immediate replan & locked-door escalation).
         let signals = self.vertical_recovery.take_signals();
+        if signals.failure_hit_count > 0 {
+            self.hazards
+                .failure_memory_mut()
+                .clone_from(self.vertical_recovery.failure_memory());
+        }
         if signals.request_replan {
             let duplicate_door_replan = signals.needs_door_console_escalation
                 && signals.locked_door_center.is_some_and(|c| {
                     self.last_locked_door_replan_center
                         .is_some_and(|prev| d3(prev, c) < 2.0)
                 });
-            let near_updraft = self.hazards.active_hazards(inp.now_s).iter().any(|h| {
-                h.kind == SessionHazardKind::UpdraftCylinder
-                    && d3(st.pos, h.center) <= h.radius_m + 3.0
-            });
             // A completed StaticPin step-out when still squarely on a valid full-mission corridor
-            // does not need to throw away and rebuild the entire route.
+            // does not need to throw away the route on the first hit, but a 2nd+ failure in the
+            // same cluster (`failure_hit_count >= 2`) must bypass this guard to detour around the
+            // newly stamped 50x DynamicCostBox.
             let redundant_static_pin_replan = !signals.needs_door_console_escalation
                 && signals.penalized_link_id.is_none()
-                && !near_updraft
+                && signals.failure_hit_count < 2
+                && !near_updraft_now
                 && !active_path.partial
                 && !self.goal_router.using_hud_fallback()
                 && ahead.lateral_err_m.abs() <= 5.5
@@ -563,7 +705,7 @@ impl NavV2Pipeline {
                 if route_rebuilt.is_none() && effective_topology == WorldTopology::Indoor {
                     let upd = self.goal_router.update(&GoalRouteInput {
                         pos: st.pos,
-                        mission_goal: inp.mission_goal,
+                        mission_goal: effective_mission_goal,
                         hud_waypoint: inp.hud_waypoint,
                         now_s: inp.now_s,
                         geom: inp.geom,
@@ -579,9 +721,10 @@ impl NavV2Pipeline {
                     if route_rebuilt.is_some() {
                         self.vertical_recovery.clear_active_parkour();
                     }
-                    ahead = AheadWindow::compute(
+                    ahead = AheadWindow::compute_with_hint(
                         st.pos,
                         &active_path,
+                        self.goal_router.active_seg_idx(),
                         inp.stop_goal,
                         lookahead_m,
                         inp.geom,
@@ -630,7 +773,7 @@ impl NavV2Pipeline {
         }
 
         // 9. Advance expected vertical kinematics & desired direction for next tick's HazardDetector.
-        self.record_commanded_action(directive.action, st.grounded);
+        self.record_commanded_action(directive.action, st.grounded, inp.now_s);
         self.last_move_dir_xz = directive.move_dir_xz;
 
         // 10. Compute sanitized telemetry via TelemetrySanitizer.
@@ -690,16 +833,86 @@ impl NavV2Pipeline {
         expected
     }
 
-    fn record_commanded_action(&mut self, action: TasAction, grounded: bool) {
+    fn update_impulse_calibration(
+        &mut self,
+        st: &AgentState,
+        now_s: f32,
+        live_clearance_m: f32,
+        near_updraft: bool,
+    ) {
+        let Some(mut pending) = self.pending_impulse else {
+            return;
+        };
+        let elapsed_s = now_s - pending.launched_at_s;
+        if !elapsed_s.is_finite() || elapsed_s < 0.0 || elapsed_s > 0.25 {
+            self.pending_impulse = None;
+            return;
+        }
+        pending.wall_contact |= live_clearance_m < 0.75;
+        pending.in_updraft |= near_updraft;
+        if elapsed_s >= 0.08 && !st.grounded {
+            let obs = ImpulseObservation {
+                kind: pending.kind,
+                pitch_rad: pending.pitch_rad,
+                elapsed_s,
+                measured_vh: st.speed_xz(),
+                measured_vy: st.vel[1],
+                clearance_m: live_clearance_m,
+                wall_contact: pending.wall_contact,
+                in_updraft: pending.in_updraft,
+            };
+            if self.impulse_calibrator.observe(obs) {
+                self.physics_model = self.impulse_calibrator.calibrated_model();
+                self.executor.set_calibrated_model(self.physics_model);
+            }
+            self.pending_impulse = None;
+            return;
+        }
+        self.pending_impulse = Some(pending);
+    }
+
+    fn record_commanded_action(&mut self, action: TasAction, grounded: bool, now_s: f32) {
         match action {
             TasAction::BulletJump { pitch, .. } if grounded => {
-                let vy = 10.5 + 9.0 * pitch.clamp(0.0, 1.45).sin();
+                let model_vy = self.physics_model.bj_launch([1.0, 0.0], pitch)[1];
+                let vy = model_vy.max(10.5 + 9.0 * pitch.clamp(0.0, 1.45).sin());
                 self.model_vy = self.model_vy.max(vy);
                 self.jump_expected_grace_s = 0.45;
+                if self.pending_impulse.is_none() {
+                    self.pending_impulse = Some(PendingImpulse {
+                        kind: ImpulseKind::BulletJump,
+                        pitch_rad: pitch,
+                        launched_at_s: now_s,
+                        wall_contact: false,
+                        in_updraft: false,
+                    });
+                }
             }
-            TasAction::DoubleJump { .. }
-            | TasAction::BrakeDoubleJump
-            | TasAction::WallHop { .. } => {
+            TasAction::AirRoll { .. } if !grounded => {
+                if self.pending_impulse.is_none() {
+                    self.pending_impulse = Some(PendingImpulse {
+                        kind: ImpulseKind::AirRoll,
+                        pitch_rad: 0.0,
+                        launched_at_s: now_s,
+                        wall_contact: false,
+                        in_updraft: false,
+                    });
+                }
+            }
+            TasAction::DoubleJump { .. } => {
+                self.model_vy = self.model_vy.max(self.physics_model.double_jump_vv.max(11.5));
+                self.jump_expected_grace_s = self.jump_expected_grace_s.max(0.35);
+                if !grounded && self.pending_impulse.is_none() {
+                    self.pending_impulse = Some(PendingImpulse {
+                        kind: ImpulseKind::DoubleJump,
+                        pitch_rad: 0.0,
+                        launched_at_s: now_s,
+                        wall_contact: false,
+                        in_updraft: false,
+                    });
+                }
+            }
+            TasAction::BrakeDoubleJump | TasAction::WallHop { .. } => {
                 self.model_vy = self.model_vy.max(11.5);
                 self.jump_expected_grace_s = self.jump_expected_grace_s.max(0.35);
             }
@@ -853,6 +1066,18 @@ impl NavV2Pipeline {
         };
         self.prev_cam_yaw_pitch = Some((yaw, pitch));
         (cam_vel, cam_accel, vel_yaw, vel_pitch)
+    }
+}
+
+fn dp_step_reason(action: TasAction) -> &'static str {
+    match action {
+        TasAction::BulletJump { .. } => "dp_corridor_bullet_jump",
+        TasAction::AirRoll { .. } => "dp_corridor_air_roll",
+        TasAction::DoubleJump { .. } => "dp_corridor_double_jump",
+        TasAction::GroundRoll { .. } => "dp_corridor_ground_roll",
+        TasAction::Slide { .. } => "dp_corridor_slide",
+        TasAction::LandingCancel { .. } => "dp_corridor_landing_cancel",
+        _ => "dp_corridor_sprint",
     }
 }
 

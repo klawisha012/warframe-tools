@@ -148,13 +148,35 @@ impl AheadWindow {
             dist_to_goal_m += d3(path.pts[i], path.pts[i + 1]);
         }
 
-        // Compute forward lookahead point along the centerline.
-        let lookahead_pt = walk_lookahead(
-            &path.pts,
-            active_seg_idx,
-            proj,
-            lookahead_dist_m.clamp(1.0, LOOKAHEAD_HORIZON_M),
-        );
+        // Compute forward lookahead point along the centerline, clamping back toward the active
+        // corridor vertex if pure pursuit would cut through an inner corner wall.
+        let clamped_la = lookahead_dist_m.clamp(1.0, LOOKAHEAD_HORIZON_M);
+        let mut lookahead_pt = walk_lookahead(&path.pts, active_seg_idx, proj, clamped_la);
+        if let Some(g) = geom {
+            let a = [pos[0], pos[1] + SWEEP_LIFT_M, pos[2]];
+            let b = [lookahead_pt[0], lookahead_pt[1] + SWEEP_LIFT_M, lookahead_pt[2]];
+            let cap = Capsule {
+                radius: SWEEP_CAP_R_M,
+                height: SWEEP_CAP_H_M,
+            };
+            if g.capsule_sweep(a, b, cap).is_some() {
+                let next_v = path.pts[active_seg_idx + 1];
+                let seg_rem = d3(proj, next_v);
+                if seg_rem > 0.25 {
+                    let b_next = [next_v[0], next_v[1] + SWEEP_LIFT_M, next_v[2]];
+                    if g.capsule_sweep(a, b_next, cap).is_none() {
+                        lookahead_pt = next_v;
+                    } else {
+                        lookahead_pt = walk_lookahead(
+                            &path.pts,
+                            active_seg_idx,
+                            proj,
+                            (seg_rem * 0.5).max(0.5),
+                        );
+                    }
+                }
+            }
+        }
 
         // Compute initial forward tangent and clearance-centered straight chord direction.
         let base_dir_xz = initial_corridor_dir_xz(path, active_seg_idx, proj)
