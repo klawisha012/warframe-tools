@@ -24,7 +24,6 @@
   "54": "UnifiedTasConfig",
   "57": "FakeMem",
   "62": "tauri.conf.json",
-  "63": "ARCHITECTURE.md",
   "65": "SensedEntity",
   "68": "guard_orchestrator_tests.rs",
   "69": "build.rs",
@@ -53,6 +52,5 @@
   "134": "Issue tracker: GitHub",
   "135": "wf_recast_shim.h",
   "143": "Domain Docs",
-  "157": "eval_single",
-  "158": "nav_v2_adapters_tests.rs"
+  "157": "eval_single"
 }
