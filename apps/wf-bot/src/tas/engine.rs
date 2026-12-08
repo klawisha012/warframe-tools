@@ -943,12 +943,13 @@ fn incarnon_memory_needs_pause(read: vitals::IncarnonRead) -> bool {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum IncarnonPhase {
     Idle,
-    /// Brief all-input release so firing/sprinting/abilities never eat the Alt-Fire (`MMB`) press.
-    PreQuiet { started: Instant },
-    /// Holding Alt-Fire (`MMB`) until memory reports `MODE_SWITCH`/`RELOAD` or active Incarnon.
-    PressMmb { started: Instant },
-    /// All bot actions paused until Warframe finishes the Incarnon reload/transformation animation.
-    Transforming { started: Instant, saw_anim: bool },
+    /// All-input release before the first MMB press and between MMB retries while waiting for
+    /// `FIRE`/`REFIRE_WAIT` or reload recovery to clear; never unpauses `autofire` mid-retry.
+    WaitQuiet { started: Instant, attempt_started: Instant, first: bool },
+    /// Holding Alt-Fire (`MMB`) until memory reports `MODE_SWITCH` (`0x12`) or active Incarnon.
+    PressMmb { started: Instant, attempt_started: Instant },
+    /// `MODE_SWITCH` animation confirmed running; keep all actions paused until it completes.
+    Transforming { started: Instant },
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -961,10 +962,10 @@ struct IncarnonStepOutput {
 
 /// 250 Hz memory-driven Incarnon transformation state machine.
 ///
-/// Reads `LotusWeapon` charge (`+0x3218/+0x3220`), active flag (`+0x1DC8`), unlocked flag
-/// (`+0x1DCA`), and weapon state (`+0xCEA`, `0x12 = MODE_SWITCH`) directly via `wf_mem::LIVE_INCARNON`
-/// so transformation triggers immediately at 100% charge while pausing all actions until the
-/// transform animation completes.
+/// Reads `LotusWeapon` charge (`+0x3218/+0x3220`), active form (`+0x1DC8` or charge-consuming
+/// behavior `+0x8A8`), unlocked flag (`+0x1DCA`), and weapon state (`+0xCEA`, `0x12 = MODE_SWITCH`)
+/// directly via `wf_mem::LIVE_INCARNON`. Holds `pause_all` continuously across MMB retries so
+/// `autofire` can never fire another shot during `REFIRE_WAIT` before the transform starts.
 struct IncarnonController {
     phase: IncarnonPhase,
     cooldown_until: Option<Instant>,
@@ -978,10 +979,12 @@ impl Default for IncarnonController {
 
 impl IncarnonController {
     const PRE_QUIET_MS: u64 = 30;
-    const MMB_HOLD_MAX_MS: u64 = 85;
-    const ANIM_START_TIMEOUT_MS: u64 = 350;
+    const MMB_HOLD_MS: u64 = 50;
+    const RETRY_GAP_MS: u64 = 70;
+    const RETRY_BUDGET_MS: u64 = 1_800;
     const TRANSFORM_MAX_MS: u64 = 3_500;
     const RETRY_COOLDOWN_MS: u64 = 250;
+    const BAILOUT_COOLDOWN_MS: u64 = 400;
 
     fn reset(&mut self) {
         self.phase = IncarnonPhase::Idle;
@@ -1014,39 +1017,24 @@ impl IncarnonController {
                     self.cooldown_until = Some(now + Duration::from_millis(Self::RETRY_COOLDOWN_MS));
                     return IncarnonStepOutput::default();
                 }
-                if s.unlocked && !s.active && s.switching {
-                    self.phase = IncarnonPhase::Transforming { started: now, saw_anim: true };
+                if s.unlocked && !s.active && in_anim {
+                    self.phase = IncarnonPhase::Transforming { started: now };
                     return IncarnonStepOutput { pause_all: true, press_mmb: false };
                 }
                 if s.is_ready() && self.cooldown_until.is_none_or(|t| now >= t) {
-                    self.phase = IncarnonPhase::PreQuiet { started: now };
+                    self.phase = IncarnonPhase::WaitQuiet {
+                        started: now,
+                        attempt_started: now,
+                        first: true,
+                    };
                     return IncarnonStepOutput { pause_all: true, press_mmb: false };
                 }
                 IncarnonStepOutput::default()
             }
-            IncarnonPhase::PreQuiet { started } => {
-                if s.active && !in_anim {
-                    self.phase = IncarnonPhase::Idle;
-                    return IncarnonStepOutput::default();
-                }
-                if s.switching {
-                    self.phase = IncarnonPhase::Transforming { started: now, saw_anim: true };
-                    return IncarnonStepOutput { pause_all: true, press_mmb: false };
-                }
-                if !s.is_ready() {
-                    self.phase = IncarnonPhase::Idle;
-                    return IncarnonStepOutput::default();
-                }
-                if now.duration_since(started) >= Duration::from_millis(Self::PRE_QUIET_MS) {
-                    self.phase = IncarnonPhase::PressMmb { started: now };
-                    return IncarnonStepOutput { pause_all: true, press_mmb: true };
-                }
-                IncarnonStepOutput { pause_all: true, press_mmb: false }
-            }
-            IncarnonPhase::PressMmb { started } => {
+            IncarnonPhase::WaitQuiet { started, attempt_started, first } => {
                 if s.active {
                     if in_anim {
-                        self.phase = IncarnonPhase::Transforming { started: now, saw_anim: true };
+                        self.phase = IncarnonPhase::Transforming { started: now };
                         return IncarnonStepOutput { pause_all: true, press_mmb: false };
                     }
                     self.cooldown_until = Some(now + Duration::from_millis(Self::RETRY_COOLDOWN_MS));
@@ -1054,8 +1042,38 @@ impl IncarnonController {
                     return IncarnonStepOutput::default();
                 }
                 if in_anim {
-                    // Warframe accepted MMB and started the transform/reload animation; release MMB now.
-                    self.phase = IncarnonPhase::Transforming { started: now, saw_anim: true };
+                    self.phase = IncarnonPhase::Transforming { started: now };
+                    return IncarnonStepOutput { pause_all: true, press_mmb: false };
+                }
+                if !s.is_ready() {
+                    self.phase = IncarnonPhase::Idle;
+                    return IncarnonStepOutput::default();
+                }
+                if now.duration_since(attempt_started) >= Duration::from_millis(Self::RETRY_BUDGET_MS) {
+                    self.cooldown_until = Some(now + Duration::from_millis(Self::BAILOUT_COOLDOWN_MS));
+                    self.phase = IncarnonPhase::Idle;
+                    return IncarnonStepOutput::default();
+                }
+                let wait_ms = if first { Self::PRE_QUIET_MS } else { Self::RETRY_GAP_MS };
+                if now.duration_since(started) >= Duration::from_millis(wait_ms) {
+                    self.phase = IncarnonPhase::PressMmb { started: now, attempt_started };
+                    return IncarnonStepOutput { pause_all: true, press_mmb: true };
+                }
+                IncarnonStepOutput { pause_all: true, press_mmb: false }
+            }
+            IncarnonPhase::PressMmb { started, attempt_started } => {
+                if s.active {
+                    if in_anim {
+                        self.phase = IncarnonPhase::Transforming { started: now };
+                        return IncarnonStepOutput { pause_all: true, press_mmb: false };
+                    }
+                    self.cooldown_until = Some(now + Duration::from_millis(Self::RETRY_COOLDOWN_MS));
+                    self.phase = IncarnonPhase::Idle;
+                    return IncarnonStepOutput::default();
+                }
+                if in_anim {
+                    // Warframe accepted MMB and entered MODE_SWITCH; release MMB immediately.
+                    self.phase = IncarnonPhase::Transforming { started: now };
                     return IncarnonStepOutput { pause_all: true, press_mmb: false };
                 }
                 if !s.is_ready() {
@@ -1063,27 +1081,24 @@ impl IncarnonController {
                     self.phase = IncarnonPhase::Idle;
                     return IncarnonStepOutput::default();
                 }
-                if now.duration_since(started) >= Duration::from_millis(Self::MMB_HOLD_MAX_MS) {
-                    self.phase = IncarnonPhase::Transforming { started: now, saw_anim: false };
+                if now.duration_since(started) >= Duration::from_millis(Self::MMB_HOLD_MS) {
+                    // Keep `pause_all` locked on and retry MMB once REFIRE_WAIT clears.
+                    self.phase = IncarnonPhase::WaitQuiet {
+                        started: now,
+                        attempt_started,
+                        first: false,
+                    };
                     return IncarnonStepOutput { pause_all: true, press_mmb: false };
                 }
                 IncarnonStepOutput { pause_all: true, press_mmb: true }
             }
-            IncarnonPhase::Transforming { started, mut saw_anim } => {
-                if in_anim {
-                    saw_anim = true;
-                    self.phase = IncarnonPhase::Transforming { started, saw_anim };
-                }
+            IncarnonPhase::Transforming { started } => {
                 if s.active && !in_anim {
                     self.cooldown_until = Some(now + Duration::from_millis(Self::RETRY_COOLDOWN_MS));
                     self.phase = IncarnonPhase::Idle;
                     return IncarnonStepOutput::default();
                 }
-                let elapsed = now.duration_since(started);
-                let anim_ended = saw_anim && !in_anim;
-                let never_started = !saw_anim && elapsed >= Duration::from_millis(Self::ANIM_START_TIMEOUT_MS);
-                let timed_out = elapsed >= Duration::from_millis(Self::TRANSFORM_MAX_MS);
-                if anim_ended || never_started || timed_out {
+                if !in_anim || now.duration_since(started) >= Duration::from_millis(Self::TRANSFORM_MAX_MS) {
                     self.cooldown_until = Some(now + Duration::from_millis(Self::RETRY_COOLDOWN_MS));
                     self.phase = IncarnonPhase::Idle;
                     return IncarnonStepOutput::default();
@@ -2153,12 +2168,17 @@ fn start_arbiter_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
                         if suppress_lmb_for_incarnon
                             && in_3d
                             && !incarnon_phys_lmb_released
-                            && key_down(0x01)
+                            && (key_down(0x01) || key_down(0x02))
                         {
-                            // Release a physically held manual LMB once so manual shooting does
-                            // not block Warframe from accepting Alt-Fire.
+                            // Release physically held LMB/RMB once on entering Incarnon pause so
+                            // manual shooting/ADS does not block Warframe from accepting Alt-Fire.
                             incarnon_phys_lmb_released = true;
-                            let _ = lease.send_mouse_btn(lease_owner, true, false);
+                            if key_down(0x01) {
+                                let _ = lease.send_mouse_btn(lease_owner, true, false);
+                            }
+                            if key_down(0x02) {
+                                let _ = lease.send_mouse_btn(lease_owner, false, false);
+                            }
                         }
                         let _ = lease.send_middle_btn(lease_owner, mmb);
                     }
@@ -4743,7 +4763,7 @@ mod tests {
         // Partial charge does nothing.
         assert_eq!(ctrl.step(t0, true, partial, false), IncarnonStepOutput::default());
 
-        // Instant trigger on first tick at 100% charge: pauses all actions immediately (PreQuiet).
+        // Instant trigger on first tick at 100% charge: pauses all actions immediately (WaitQuiet).
         assert_eq!(
             ctrl.step(t0 + Duration::from_millis(4), true, ready, false),
             IncarnonStepOutput { pause_all: true, press_mmb: false }
@@ -4753,9 +4773,20 @@ mod tests {
             ctrl.step(t0 + Duration::from_millis(36), true, ready, false),
             IncarnonStepOutput { pause_all: true, press_mmb: true }
         );
+        // If weapon is still in REFIRE_WAIT when first MMB ends (50 ms), releases MMB while
+        // KEEPING `pause_all = true` so autofire cannot fire another shot before retry.
+        assert_eq!(
+            ctrl.step(t0 + Duration::from_millis(88), true, ready, false),
+            IncarnonStepOutput { pause_all: true, press_mmb: false }
+        );
+        // After 70 ms retry gap, pulses MMB again without ever dropping `pause_all`.
+        assert_eq!(
+            ctrl.step(t0 + Duration::from_millis(160), true, ready, false),
+            IncarnonStepOutput { pause_all: true, press_mmb: true }
+        );
         // As soon as memory enters MODE_SWITCH (0x12), releases MMB immediately and stays paused.
         assert_eq!(
-            ctrl.step(t0 + Duration::from_millis(48), true, switching, false),
+            ctrl.step(t0 + Duration::from_millis(172), true, switching, false),
             IncarnonStepOutput { pause_all: true, press_mmb: false }
         );
         // Even if active flag flips mid-animation while MODE_SWITCH is still playing, stay paused.

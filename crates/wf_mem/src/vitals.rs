@@ -15,6 +15,10 @@ const VT_INVENTORY_CTRL: u64 = 0x233_1A78;
 const VT_POWER_SUIT: u64 = 0x239_2E10;
 
 // Confirmed LotusWeapon Incarnon & weapon-state offsets (Warframe.x64.exe, image base 0x140000000).
+const WEAPON_BEHAVIORS_PTR_OFF: u64 = 0x7D0; // ptr to 0x60-byte behavior records
+const WEAPON_BEHAVIORS_LEN_OFF: u64 = 0x7D8; // u32 byte length of behavior array
+const WEAPON_ACTIVE_BEHAVIOR_OFF: u64 = 0x8A8; // u64 active behavior index (0 = base, 1+ = Incarnon/alt)
+const BEHAVIOR_DATA_USES_CHARGES_OFF: u64 = 0x14B; // u8 bool: behavior consumes weapon charges (0x140A2172D)
 const WEAPON_STATE_OFF: u64 = 0xCEA; // u8: 0x07 = RELOAD, 0x11 = HOLSTERED, 0x12 = MODE_SWITCH
 pub const WEAPON_STATE_RELOAD: u8 = 0x07;
 pub const WEAPON_STATE_MODE_SWITCH: u8 = 0x12;
@@ -82,9 +86,11 @@ impl IncarnonState {
             && self.charges >= self.max_charges
     }
 
-    /// True while the weapon is in `MODE_SWITCH` (`0x12`) or reload (`0x07`) animation.
+    /// True while the weapon is in `MODE_SWITCH` (`0x12`) animation.
+    /// Excludes normal reload (`0x07`) so an empty-mag auto-reload right as charge hits 100%
+    /// never fools the controller into skipping Alt-Fire (`MMB`).
     pub fn is_transforming_anim(&self) -> bool {
-        self.switching || self.weapon_state == WEAPON_STATE_RELOAD
+        self.switching
     }
 }
 
@@ -300,7 +306,7 @@ pub fn read_active_incarnon<M: Memory>(mem: &M, module_base: u64, avatar: u64) -
     if vt == 0 || vt == module_base.wrapping_add(VT_POWER_SUIT) {
         return IncarnonRead::Holstered;
     }
-    let (Some(unlocked), Some(active), Some(weapon_state), Some(charges), Some(max_charges)) = (
+    let (Some(unlocked), Some(raw_active), Some(weapon_state), Some(charges), Some(max_charges)) = (
         read_u8(mem, weapon.wrapping_add(WEAPON_INCARNON_UNLOCKED_OFF)),
         read_u8(mem, weapon.wrapping_add(WEAPON_INCARNON_ACTIVE_OFF)),
         read_u8(mem, weapon.wrapping_add(WEAPON_STATE_OFF)),
@@ -309,17 +315,45 @@ pub fn read_active_incarnon<M: Memory>(mem: &M, module_base: u64, avatar: u64) -
     ) else {
         return IncarnonRead::Unavailable;
     };
-    if unlocked > 1 || active > 1 || max_charges > MAX_SANE_INCARNON_CHARGES {
+    if unlocked > 1 || raw_active > 1 || max_charges > MAX_SANE_INCARNON_CHARGES {
         return IncarnonRead::Weapon(IncarnonState::default());
     }
+    // Scripted Incarnon weapons (e.g. Torid `InfVomitGunWep`) leave `+0x1DC8 == 0` while active
+    // and switch `+0x8A8` to the charge-consuming Incarnon behavior (`beh_data + 0x14B == 1`).
+    let active = raw_active != 0 || (unlocked != 0 && active_behavior_uses_charges(mem, weapon));
     IncarnonRead::Weapon(IncarnonState {
         unlocked: unlocked != 0,
-        active: active != 0,
+        active,
         switching: weapon_state == WEAPON_STATE_MODE_SWITCH,
         weapon_state,
         charges,
         max_charges,
     })
+}
+
+fn active_behavior_uses_charges<M: Memory>(mem: &M, weapon: u64) -> bool {
+    let Some(beh_idx) = read_u64(mem, weapon.wrapping_add(WEAPON_ACTIVE_BEHAVIOR_OFF)) else {
+        return false;
+    };
+    if beh_idx == 0 {
+        return false;
+    }
+    let (Some(records), Some(records_bytes)) = (
+        read_u64(mem, weapon.wrapping_add(WEAPON_BEHAVIORS_PTR_OFF)),
+        read_u32(mem, weapon.wrapping_add(WEAPON_BEHAVIORS_LEN_OFF)),
+    ) else {
+        return false;
+    };
+    let Some(entry_off) = beh_idx.checked_mul(0x60) else {
+        return false;
+    };
+    if records == 0 || entry_off.saturating_add(0x20) > records_bytes as u64 {
+        return false;
+    }
+    let Some(beh_data) = read_u64(mem, records.wrapping_add(entry_off + 0x18)) else {
+        return false;
+    };
+    beh_data != 0 && read_u8(mem, beh_data.wrapping_add(BEHAVIOR_DATA_USES_CHARGES_OFF)) == Some(1)
 }
 
 fn read_reserve_ammo<M: Memory>(mem: &M, ic: u64, weapon: u64) -> Option<u16> {
@@ -591,7 +625,28 @@ mod tests {
         };
         assert!(s_sw.switching && s_sw.is_transforming_anim() && !s_sw.is_ready());
 
-        // Active Incarnon form (`weapon + 0x1DC8 == 1`, idle state) -> active, not ready.
+        // Normal reload (`weapon + 0xCEA == 0x07`) is NOT a transform animation and stays ready.
+        mem.write_u8(weap + WEAPON_STATE_OFF, WEAPON_STATE_RELOAD);
+        let IncarnonRead::Weapon(s_rel) = read_active_incarnon(&mem, base, avatar) else {
+            panic!("expected weapon");
+        };
+        assert!(!s_rel.switching && !s_rel.is_transforming_anim() && s_rel.is_ready());
+
+        // Scripted Incarnon active form (Torid: `+0x1DC8 == 0`, `+0x8A8 == 1`, `beh[1]+0x14B == 1`).
+        let records = 0x0000_0282_5000_0100_u64;
+        let beh1 = 0x0000_0282_5000_0500_u64;
+        mem.write_u8(weap + WEAPON_STATE_OFF, 0);
+        mem.write_u32(weap + WEAPON_BEHAVIORS_LEN_OFF, 0xC0); // 2 behaviors
+        mem.write_u64(records + 0x60 + 0x18, beh1);
+        mem.write_u8(beh1 + BEHAVIOR_DATA_USES_CHARGES_OFF, 1);
+        mem.write_u64(weap + WEAPON_ACTIVE_BEHAVIOR_OFF, 1);
+        let IncarnonRead::Weapon(s_scripted_act) = read_active_incarnon(&mem, base, avatar) else {
+            panic!("expected weapon");
+        };
+        assert!(s_scripted_act.active && !s_scripted_act.is_ready());
+        mem.write_u64(weap + WEAPON_ACTIVE_BEHAVIOR_OFF, 0);
+
+        // Non-scripted active Incarnon form (`weapon + 0x1DC8 == 1`, idle state) -> active, not ready.
         mem.write_u8(weap + WEAPON_STATE_OFF, 0);
         mem.write_u8(weap + WEAPON_INCARNON_ACTIVE_OFF, 1);
         let IncarnonRead::Weapon(s_act) = read_active_incarnon(&mem, base, avatar) else {

@@ -6,9 +6,9 @@
     "semantic_hash": ""
   },
   "docs/Warframe_anticheat_analysis.md": {
-    "mtime": 1796740967.362647,
-    "seen": 1796741094.5076988,
-    "ast_hash": "03369c29f8cac8c9a7c85c47af1f962b",
+    "mtime": 1796761563.9066308,
+    "seen": 1796761571.5609713,
+    "ast_hash": "69dddadcf1f63e0a9fd266b9eda8a633",
     "semantic_hash": ""
   },
   "docs/entity_names_ru_sources.md": {
@@ -132,9 +132,9 @@
     "semantic_hash": ""
   },
   "crates/wf_mem/src/vitals.rs": {
-    "mtime": 1796739338.7442205,
-    "seen": 1796740651.4557953,
-    "ast_hash": "70780440630e11867f522bfc058f5ce4",
+    "mtime": 1796761392.969349,
+    "seen": 1796761416.021906,
+    "ast_hash": "eaf2248b5f2364d7e0b08caf2665e888",
     "semantic_hash": ""
   },
   "crates/wf_mem/src/world_shims.rs": {
@@ -186,9 +186,9 @@
     "semantic_hash": ""
   },
   "crates/wf_spatial/src/landscape/mod.rs": {
-    "mtime": 1796739237.8465142,
-    "seen": 1796740651.4557953,
-    "ast_hash": "6126e1722a25c9f9c2d662bdb483ebd8",
+    "mtime": 1796744291.6138034,
+    "seen": 1796744298.6966505,
+    "ast_hash": "0636b95e501885cefb426d6a409e267b",
     "semantic_hash": ""
   },
   "crates/wf_spatial/src/level_render.rs": {
@@ -762,9 +762,9 @@
     "semantic_hash": ""
   },
   "apps/wf-bot/src/tas/engine.rs": {
-    "mtime": 1796740039.5691876,
-    "seen": 1796740651.4557953,
-    "ast_hash": "314955a1c455c22160eb053f4b5d6006",
+    "mtime": 1796761544.917932,
+    "seen": 1796761563.1708488,
+    "ast_hash": "964f62113e2f0d87f56aa239121cc5a1",
     "semantic_hash": ""
   },
   "apps/wf-bot/src/tas/mod.rs": {
@@ -792,9 +792,9 @@
     "semantic_hash": ""
   },
   "apps/wf-bot/src/ui/modal_worker.rs": {
-    "mtime": 1796321068.968058,
-    "seen": 1796740651.4557953,
-    "ast_hash": "46e92bd8102ad441508059f4361d997a",
+    "mtime": 1796744284.2760818,
+    "seen": 1796744291.402289,
+    "ast_hash": "c795e1a4756d1f8fae12d54115a6a676",
     "semantic_hash": ""
   },
   "apps/wf-bot/src/ui/ocr_worker.rs": {
@@ -1062,9 +1062,9 @@
     "semantic_hash": ""
   },
   ".github/workflows/release.yml": {
-    "mtime": 1796740804.5862727,
-    "seen": 1796740812.1674054,
-    "ast_hash": "67657debf30b269dbce217a12b0ae34f",
+    "mtime": 1796745032.038969,
+    "seen": 1796745039.128675,
+    "ast_hash": "ce3c9b3e5b6a73a20e292aa2bdb94c76",
     "semantic_hash": ""
   }
 }
