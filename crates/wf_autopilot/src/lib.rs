@@ -16,6 +16,7 @@
 //!   `GuardOrchestrator`, and console hack minigame solvers.
 
 pub mod abilities;
+pub mod ability_controller;
 pub mod arbiter_scurve;
 pub mod director;
 pub mod goal_router;
