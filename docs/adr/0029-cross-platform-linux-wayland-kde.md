@@ -31,7 +31,7 @@
 | D8 | `EE.log` — по пути exe из `maps` (`<префикс>/drive_c/users/*/AppData/Local/Warframe/EE.log`) или по явной настройке; `/proc/<pid>/environ` не читается. Данные — `LOCALAPPDATA`, затем `XDG_DATA_HOME`, затем `~/.local/share` (общий резолвер в `wf_replay`). |
 | D9 | Оверлей — слой overlay через `gtk-layer-shell`, клавиша `Insert` — через портал GlobalShortcuts (`ashpd`); `set_ignore_cursor_events` вызывается только после показа окна. |
 
-Новые зависимости — только под Linux, в `[target.'cfg(...)'.dependencies]`: `libc`, `zbus`, `x11rb` (демон и `wf_mem`), `gtk-layer-shell`, `ashpd` (оверлей), системный пакет `gtk-layer-shell`.
+Новые зависимости — только под Linux, в `[target.'cfg(...)'.dependencies]`: `libc`, `zbus`, `x11rb` (демон и `wf_mem`), `gtk-layer-shell`, `ashpd` (оверлей), системный пакет `gtk-layer-shell`. Уточнение при внедрении (Фаза 6): крейт `gtk-layer-shell` неприменим — 0.8.2 собран против gtk 0.18, а Tauri 2.13 использует gtk 0.19; функции `gtk_layer_*` объявлены руками в `apps/wf-overlay/src-tauri/src/wayland.rs`, зависимостями оверлея стали `ashpd`, `gtk` и `futures-util`.
 
 ### Правила для кода (действуют с Фазы 1)
 
@@ -68,11 +68,22 @@ Linux-версия не уведомляет процесс игры о дост
 | 3. Ввод, клавиши, перезапуск — выполнена | Бэкенд `InputBackend` на uinput, таблица «сканкод, evdev, VK», `EVIOCGKEY`, перезапуск через `sh` | `wf-dev input` двигает камеру; F8 и End работают; `reload --build` перезапускает демона |
 | 4. Захват и OCR — выполнена | `CaptureArea`/`CaptureActiveWindow`, фокус через `_NET_ACTIVE_WINDOW`; `python3` и onnxruntime без DirectML; `EE.log` из префикса игры | Захват окна игры проверён живьём (`wf-dev screenshot`); OCR-воркер стартует; launcher и modal worker по-настоящему работают только вместе с вводом (Фаза 5) |
 | 5. Калибровка и живые прогоны | Перекалибровка камеры (ускорение мыши в libinput), `wf-dev bench` по протоколу из `AGENTS.md` | Миссия проходится, `stuck_timeout = 0`, `wall_clips = 0` |
-| 6. Оверлей под Wayland | Слой overlay, портал GlobalShortcuts, порядок вызовов по D9 | HUD и панель работают в Wayland-сессии |
+| 6. Оверлей под Wayland — код написан | Слой overlay, портал GlobalShortcuts, порядок вызовов по D9 | HUD и панель работают в Wayland-сессии; слой проверен живьём, клавиша `Insert` через портал — за владельцем |
 
 ### Реестр платформенных заглушек после Фазы 4
 
 Заглушек не осталось: все пары под Linux — настоящие бэкенды. Ниже — что осталось проверить живьём (см. списки в концах описаний Фаз 3 и 4).
+
+### Что сделано в Фазе 6
+
+- **Слой** — `apps/wf-overlay/src-tauri/src/wayland.rs` (только `target_os = "linux"`): окно из `tauri.conf.json` создаётся скрытым (`visible: false`), в `setup` превращается в слой `overlay` (якоря сверху и слева, отступ 24, режим клавиатуры `on-demand` — иначе раскрытая панель не получает ввод), затем показывается, и только потом применяется `set_ignore_cursor_events`. На X11 слой не создаётся, окно позиционирует tao как раньше.
+- **Без крейта `gtk-layer-shell`.** Его последняя версия 0.8.2 собрана против gtk 0.18, а Tauri 2.13 использует gtk 0.19, типы не совпадают. Шесть функций `gtk_layer_*` объявлены руками по заголовку 0.10.1 и ссылаются на системную библиотеку; системный пакет `gtk-layer-shell` остаётся обязательным.
+- **Размер** — на Wayland `gtk_widget_set_size_request` + `gtk_window_resize(1, 1)` (способ из заголовка библиотеки), на остальных платформах прежний `set_size`.
+- **Клавиша `Insert`** — портал GlobalShortcuts через `ashpd` 0.14 (`create_session` → `bind_shortcuts` → `receive_activated`), регистрация в фоновой задаче, ошибка портала не фатальна. На X11 и Windows остался `tauri-plugin-global-shortcut`.
+- **Зависимости** (Linux): `ashpd`, `gtk`, `futures-util`; `Cargo.lock` оверлея пополнился 12 пакетами, ни один не входит в дерево Windows.
+- **Сборка** — в `bundle.icon` добавлен `icons/32x32.png`: codegen для Unix без PNG падал в `generate_context!` ещё до порта. Windows берёт `icons/icon.ico`, как раньше.
+- **Проверено живьём** (8 декабря 2026): окно — слой на мониторе игры с отступом 24, HUD и панель с прозрачностью, размер `320×56 ⇄ 420×620`. **Не проверено:** сама клавиша — портал требует app id (systemd-юнит `app-*` и `.desktop` у вызывающего процесса) и подтверждение владельца; `set_focus()` слой не активирует, панель получает фокус кликом. Подробности — в `docs/handoff-linux-wayland-kde.md`.
+- **Hot-plug клавиатур** (пункт Фазы 5, `153bba3`) — читатель `/dev/input` перечитывает список не чаще раза в секунду и переоткрывает устройства при изменении списка или ошибке опроса; живьём не проверялось.
 
 ### Что сделано в Фазе 4
 

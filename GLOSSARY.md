@@ -177,8 +177,12 @@ _Avoid_: headshot-only (у части врагов и боссов максим�
 Локальный программный интерфейс управления и телеметрии headless-демона (`:17845`) для CLI-инструментов (`wf-dev`) и **WF Overlay**.
 
 **WF Overlay**:
-Интерфейс оператора в двух режимах — компактный оверлей поверх окна игры и браузерная консоль для управления **Locomotion Policy**, **MissionDirector**, **Combat System** и живой телеметрией через **Dev HTTP API**.
+Интерфейс оператора в двух режимах — компактный оверлей поверх окна игры и браузерная консоль для управления **Locomotion Policy**, **MissionDirector**, **Combat System** и живой телеметрией через **Dev HTTP API**. В Linux/Wayland окно оверлея — **слой overlay**, клавиша `Insert` — через портал GlobalShortcuts (ADR-0029).
 _Avoid_: Web Overlay
+
+**Слой overlay (Layer Shell)**:
+Wayland-поверхность `zwlr_layer_shell_v1` в слое `overlay`: рисуется поверх обычных окон и панелей, не попадает в панель задач и в переключатель окон. В Wayland-сессии так оформлено окно **WF Overlay**; `always-on-top` для обычного окна KWin игнорирует.
+_Avoid_: always-on-top окно (о Wayland-окне оверлея), layer window
 
 ---
 
