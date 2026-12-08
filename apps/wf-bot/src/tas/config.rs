@@ -34,6 +34,7 @@ pub struct UnifiedTasConfig {
     pub on: bool,
     pub hotkey: u32,
     pub combat_hotkey: u32,
+    pub abilities_hotkey: Option<u32>,
     pub profile: MovementProfile,
     pub abilities: AbilityBuildParams,
     pub locomotion: LocomotionPolicy,
@@ -60,6 +61,7 @@ impl UnifiedTasConfig {
             on: false,
             hotkey: 0x75, // F6
             combat_hotkey: 0x76, // F7
+            abilities_hotkey: None,
             profile: MovementProfile::UniversalParkour,
             abilities: AbilityBuildParams::default_const(),
             locomotion: LocomotionPolicy::default_const(),
@@ -338,6 +340,10 @@ impl UnifiedTasConfig {
                 let Some(vk) = val.as_str().and_then(parse_vk_code) else { return false };
                 self.combat_hotkey = vk;
             }
+            "toggle_abilities" | "abilities_hotkey" => {
+                let Some(vk) = val.as_str().and_then(parse_vk_code) else { return false };
+                self.abilities_hotkey = Some(vk);
+            }
             "profile" => {
                 let Some(p) = val.as_str().and_then(parse_profile) else { return false };
                 self.profile = p;
@@ -408,6 +414,17 @@ impl Default for UnifiedTasConfig {
     fn default() -> Self {
         Self::default_const()
     }
+}
+
+/// Resolves optional `KeybindsConfig::toggle_abilities` into a virtual-key code
+/// (polled via `GetAsyncKeyState` on Windows and `wf_mem::keys::vk_down` on Linux).
+pub fn parse_toggle_abilities_hotkey(keybinds: &wf_proto::KeybindsConfig) -> Option<u32> {
+    keybinds
+        .toggle_abilities
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .and_then(parse_vk_code)
 }
 
 enum ConfigVal<'a> {
@@ -708,5 +725,30 @@ mod tests {
         assert_eq!(reloaded.locomotion, cfg.locomotion);
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn toggle_abilities_hotkey_parses_optional_keybinds_and_toml() {
+        let mut cfg = UnifiedTasConfig::default();
+        assert_eq!(cfg.abilities_hotkey, None);
+
+        cfg.apply_toml_str("toggle_abilities = \"F9\"\n");
+        assert_eq!(cfg.abilities_hotkey, Some(0x78));
+
+        cfg.apply_toml_str("abilities_hotkey = \"g\"\n");
+        assert_eq!(cfg.abilities_hotkey, Some(0x47));
+
+        // Invalid key does not corrupt previously parsed hotkey.
+        cfg.apply_toml_str("toggle_abilities = \"not_a_key\"\n");
+        assert_eq!(cfg.abilities_hotkey, Some(0x47));
+
+        let mut kb = wf_proto::KeybindsConfig::default();
+        assert_eq!(parse_toggle_abilities_hotkey(&kb), None);
+
+        kb.toggle_abilities = Some("F11".to_owned());
+        assert_eq!(parse_toggle_abilities_hotkey(&kb), Some(0x7A));
+
+        kb.toggle_abilities = Some("   ".to_owned());
+        assert_eq!(parse_toggle_abilities_hotkey(&kb), None);
     }
 }
