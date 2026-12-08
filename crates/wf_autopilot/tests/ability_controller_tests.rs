@@ -762,8 +762,15 @@ fn gesture_hold_clamping_min_energy_and_guard_blocking() {
         })
     );
 
-    // Energy 80 after inter-slot gap: slot 0 casts with hold_ms clamped to 150.
-    let mut ok = base_input(1_250, &profile, slots);
+    // Energy 80 during slot 1's 2000 ms hold + 250 ms gap: slot 0 must stay locked out until 3250 ms.
+    let mut still_holding = base_input(1_250, &profile, slots);
+    still_holding.energy = 80.0;
+    let out = ctrl.step(&still_holding);
+    assert_eq!(out.cast, None);
+    assert_eq!(out.state.slots[0].status, SlotRuntimeStatus::Lockout);
+
+    // After hold completes + inter-slot gap (1000 + 2000 + 250 = 3250 ms): slot 0 casts with hold_ms clamped to 150.
+    let mut ok = base_input(3_250, &profile, slots);
     ok.energy = 80.0;
     let out = ctrl.step(&ok);
     assert_eq!(
@@ -771,6 +778,97 @@ fn gesture_hold_clamping_min_energy_and_guard_blocking() {
         Some(AbilityCastCommand {
             slot_idx: 0,
             hold_ms: 150,
+            reason: "upkeep_cast",
+        })
+    );
+}
+
+#[test]
+fn hold_cast_extends_inter_slot_gap_so_other_slots_cannot_truncate_hold() {
+    let mut ctrl = AbilityController::new();
+    let mut profile = AbilityProfile::default();
+    profile.slots[0] = AbilitySlotRule {
+        mode: AbilityRuleMode::Upkeep { threshold_s: 2.0 },
+        gesture: CastGesture::Hold { hold_ms: 500 },
+        min_energy: 25.0,
+        auto_start: true,
+    };
+    profile.slots[1] = rule(AbilityRuleMode::Upkeep { threshold_s: 2.0 }, true);
+
+    let both_need = [
+        ready(false, 0.0, true),
+        ready(false, 0.0, true),
+        AbilitySlotTelemetry::Unavailable,
+        AbilitySlotTelemetry::Unavailable,
+    ];
+
+    // t=0: slot 0 starts a 500 ms Hold.
+    let out = ctrl.step(&base_input(0, &profile, both_need));
+    assert_eq!(
+        out.cast,
+        Some(AbilityCastCommand {
+            slot_idx: 0,
+            hold_ms: 500,
+            reason: "upkeep_cast",
+        })
+    );
+
+    // t=250 (old bug point) and t=749 (< 500 + 250): slot 1 must remain locked out.
+    for t in [250, 500, 749] {
+        let locked = ctrl.step(&base_input(t, &profile, both_need));
+        assert_eq!(locked.cast, None, "slot 1 must not truncate slot 0 hold at t={t}");
+        assert_eq!(locked.state.slots[1].status, SlotRuntimeStatus::Lockout);
+    }
+
+    // t=750 (== 500 + 250): slot 1 can now fire cleanly.
+    let out = ctrl.step(&base_input(750, &profile, both_need));
+    assert_eq!(out.cast.map(|c| c.slot_idx), Some(1));
+    assert_eq!(out.state.slots[1].status, SlotRuntimeStatus::Casting);
+}
+
+#[test]
+fn hold_cast_extends_same_slot_lockout_until_hold_plus_600ms() {
+    let mut ctrl = AbilityController::new();
+    let mut profile = AbilityProfile::default();
+    profile.slots[0] = AbilitySlotRule {
+        mode: AbilityRuleMode::Upkeep { threshold_s: 2.0 },
+        gesture: CastGesture::Hold { hold_ms: 1200 },
+        min_energy: 25.0,
+        auto_start: true,
+    };
+
+    let need = [
+        ready(false, 0.0, true),
+        AbilitySlotTelemetry::Unavailable,
+        AbilitySlotTelemetry::Unavailable,
+        AbilitySlotTelemetry::Unavailable,
+    ];
+
+    // t=0: slot 0 starts a 1200 ms Hold.
+    let out = ctrl.step(&base_input(0, &profile, need));
+    assert_eq!(
+        out.cast,
+        Some(AbilityCastCommand {
+            slot_idx: 0,
+            hold_ms: 1200,
+            reason: "upkeep_cast",
+        })
+    );
+
+    // t=600 (old bug point) and t=1799 (< 1200 + 600): must not re-emit mid-hold.
+    for t in [600, 1_200, 1_799] {
+        let locked = ctrl.step(&base_input(t, &profile, need));
+        assert_eq!(locked.cast, None, "slot 0 must not re-emit mid-hold at t={t}");
+        assert_eq!(locked.state.slots[0].status, SlotRuntimeStatus::Lockout);
+    }
+
+    // t=1800 (== 1200 + 600): slot 0 may recast again.
+    let out = ctrl.step(&base_input(1_800, &profile, need));
+    assert_eq!(
+        out.cast,
+        Some(AbilityCastCommand {
+            slot_idx: 0,
+            hold_ms: 1200,
             reason: "upkeep_cast",
         })
     );

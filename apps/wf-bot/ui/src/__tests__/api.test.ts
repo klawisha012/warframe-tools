@@ -287,7 +287,7 @@ describe("api client", () => {
             status: "policy_owned",
             armed: false,
             rule: {
-              mode: { kind: "periodic", interval_s: 12 },
+              mode: { kind: "periodic", interval_s: 0.05 },
               gesture: { kind: "tap" },
               min_energy: 0,
               auto_start: false,
@@ -322,6 +322,7 @@ describe("api client", () => {
     });
     expect(live.abilities.slots[0].rule.gesture).toEqual({ kind: "hold", hold_ms: 2000 });
     expect(live.abilities.slots[2].status).toBe("policy_owned");
+    expect(live.abilities.slots[2].rule.mode).toEqual({ kind: "periodic", interval_s: 0.25 });
   });
 
   it("calls GET /abilities, POST /abilities, DELETE /abilities/profile, and setCtrl({ abilities })", async () => {

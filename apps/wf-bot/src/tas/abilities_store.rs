@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock, RwLock};
 
+use wf_autopilot::ability_controller::{HOLD_MAX_MS, HOLD_MIN_MS, PERIODIC_MIN_INTERVAL_S};
 use wf_proto::{
     default_profile_key, normalize_suit_key, AbilityProfile, AbilityRuleMode, AbilitySlotRule,
     AbilitySystemConfig, AbilitySystemStateDto, AvatarForm, CastGesture,
@@ -73,14 +74,14 @@ fn sanitize_slot_rule(rule: &mut AbilitySlotRule) {
         }
         AbilityRuleMode::Periodic { interval_s } => {
             *interval_s = if interval_s.is_finite() {
-                interval_s.max(0.25)
+                interval_s.max(PERIODIC_MIN_INTERVAL_S)
             } else {
-                0.25
+                PERIODIC_MIN_INTERVAL_S
             };
         }
     }
     if let CastGesture::Hold { hold_ms } = &mut rule.gesture {
-        *hold_ms = (*hold_ms).clamp(150, 2000);
+        *hold_ms = (*hold_ms).clamp(HOLD_MIN_MS, HOLD_MAX_MS);
     }
     rule.min_energy = if rule.min_energy.is_finite() {
         rule.min_energy.max(0.0)

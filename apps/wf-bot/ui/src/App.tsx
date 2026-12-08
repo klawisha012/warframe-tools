@@ -41,7 +41,6 @@ import {
 import {
   type AbilityProfile,
   type AbilitySystemConfig,
-  type AbilitySystemStateDto,
   type CtrlPayload,
   type EspConfig,
   type EspConfigPatch,
@@ -110,20 +109,6 @@ export const App: Component<AppProps> = (props) => {
   let objectsController: AbortController | null = null;
   let inspectorController: AbortController | null = null;
   let abilitiesController: AbortController | null = null;
-
-  const hasPopulatedAbilityState = (state: AbilitySystemStateDto): boolean =>
-    state.enabled ||
-    state.form !== "warframe" ||
-    state.suit_class !== null ||
-    state.active_profile_key !== "warframe:default" ||
-    state.in_combat_zone ||
-    state.guard_reason !== null ||
-    state.slots.some(
-      (slot) =>
-        slot.status !== "disabled" ||
-        slot.telemetry.status !== "unavailable" ||
-        slot.rule.mode.kind !== "off",
-    );
 
   const reportError = (err: unknown) => {
     setLastError(err instanceof Error ? err.message : String(err));
@@ -306,9 +291,7 @@ export const App: Component<AppProps> = (props) => {
       .then((res) => {
         batch(() => {
           setAbilitiesConfig(res.config);
-          if (hasPopulatedAbilityState(res.state)) {
-            setSnapshot("abilities", reconcile(res.state));
-          }
+          setSnapshot("abilities", reconcile(res.state));
           setLastError(null);
         });
       })
@@ -323,7 +306,7 @@ export const App: Component<AppProps> = (props) => {
         const refreshed = await getAbilities(targetPort).catch(() => null);
         batch(() => {
           setAbilitiesConfig(refreshed ? refreshed.config : res.config);
-          if (refreshed && hasPopulatedAbilityState(refreshed.state)) {
+          if (refreshed) {
             setSnapshot("abilities", reconcile(refreshed.state));
           }
           setLastError(null);
@@ -402,9 +385,7 @@ export const App: Component<AppProps> = (props) => {
       if (!controller.signal.aborted) {
         batch(() => {
           setAbilitiesConfig(res.config);
-          if (hasPopulatedAbilityState(res.state)) {
-            setSnapshot("abilities", reconcile(res.state));
-          }
+          setSnapshot("abilities", reconcile(res.state));
         });
       }
     } catch (err: unknown) {

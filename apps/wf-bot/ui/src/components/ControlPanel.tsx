@@ -36,6 +36,7 @@ import {
   RadioIcon,
   ShieldIcon,
   SlidersIcon,
+  SparkIcon,
   ZapIcon,
 } from "./Icons";
 import {
@@ -86,21 +87,6 @@ export interface ControlPanelProps {
   onUpdateAbilityProfile: (profileKey: string, profile: AbilityProfile) => void;
   onResetAbilityProfile: (profileKey: string) => void;
 }
-
-const SparkIcon: Component<{ class?: string }> = (props) => (
-  <svg
-    viewBox="0 0 16 16"
-    fill="none"
-    stroke="currentColor"
-    stroke-width="1.6"
-    stroke-linecap="round"
-    stroke-linejoin="round"
-    aria-hidden="true"
-    class={props.class ?? "h-3.5 w-3.5 shrink-0"}
-  >
-    <path d="M8 1.8 9.7 6.3 14.2 8 9.7 9.7 8 14.2 6.3 9.7 1.8 8 6.3 6.3Z" />
-  </svg>
-);
 
 interface NavTabDef {
   id: OverlayTab;

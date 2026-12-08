@@ -94,6 +94,10 @@ function parseSlotRuntimeStatus(value: unknown): SlotRuntimeStatus {
   return "disabled";
 }
 
+export const PERIODIC_MIN_INTERVAL_S = 0.25;
+export const HOLD_MIN_MS = 150;
+export const HOLD_MAX_MS = 2000;
+
 function normalizeAbilityRuleMode(raw: unknown): AbilityRuleMode {
   if (!raw || typeof raw !== "object") return { kind: "off" };
   const mode = raw as Record<string, unknown>;
@@ -104,7 +108,10 @@ function normalizeAbilityRuleMode(raw: unknown): AbilityRuleMode {
     return { kind: "keep_active" };
   }
   if (mode.kind === "periodic") {
-    return { kind: "periodic", interval_s: Math.max(0.1, finiteNumber(mode.interval_s, 10.0)) };
+    return {
+      kind: "periodic",
+      interval_s: Math.max(PERIODIC_MIN_INTERVAL_S, finiteNumber(mode.interval_s, 10.0)),
+    };
   }
   return { kind: "off" };
 }
@@ -114,7 +121,7 @@ function normalizeCastGesture(raw: unknown): CastGesture {
   const gesture = raw as Record<string, unknown>;
   if (gesture.kind === "hold") {
     const holdMs = Math.round(finiteNumber(gesture.hold_ms, 500));
-    return { kind: "hold", hold_ms: Math.min(2000, Math.max(150, holdMs)) };
+    return { kind: "hold", hold_ms: Math.min(HOLD_MAX_MS, Math.max(HOLD_MIN_MS, holdMs)) };
   }
   return { kind: "tap" };
 }

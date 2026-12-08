@@ -599,4 +599,110 @@ describe("App overlay UI", () => {
       });
     });
   });
+
+  it("applies default abilities state after DELETE /abilities/profile without keeping stale rules", async () => {
+    let resetDone = false;
+    const initialState: AbilitySystemStateDto = {
+      enabled: false,
+      form: "warframe",
+      suit_class: null,
+      active_profile_key: "warframe:default",
+      in_combat_zone: false,
+      guard_reason: null,
+      slots: [
+        {
+          slot: 1,
+          telemetry: { status: "unavailable" },
+          status: "disabled",
+          armed: false,
+          rule: {
+            mode: { kind: "periodic", interval_s: 2.0 },
+            gesture: { kind: "tap" },
+            min_energy: 25,
+            auto_start: false,
+          },
+        },
+        {
+          slot: 2,
+          telemetry: { status: "unavailable" },
+          status: "disabled",
+          armed: false,
+          rule: { mode: { kind: "off" }, gesture: { kind: "tap" }, min_energy: 25, auto_start: false },
+        },
+        {
+          slot: 3,
+          telemetry: { status: "unavailable" },
+          status: "disabled",
+          armed: false,
+          rule: { mode: { kind: "off" }, gesture: { kind: "tap" }, min_energy: 25, auto_start: false },
+        },
+        {
+          slot: 4,
+          telemetry: { status: "unavailable" },
+          status: "disabled",
+          armed: false,
+          rule: { mode: { kind: "off" }, gesture: { kind: "tap" }, min_energy: 25, auto_start: false },
+        },
+      ],
+    };
+    const defaultState: AbilitySystemStateDto = {
+      ...initialState,
+      slots: initialState.slots.map((s) => ({
+        ...s,
+        rule: { mode: { kind: "off" }, gesture: { kind: "tap" }, min_energy: 25, auto_start: false },
+      })) as AbilitySystemStateDto["slots"],
+    };
+
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const url = String(input);
+      const method = init?.method ?? "GET";
+      if (url.endsWith("/state")) {
+        return new Response(
+          JSON.stringify(makeLiveState({ abilities: resetDone ? defaultState : initialState })),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (url.endsWith("/abilities") && method === "GET") {
+        return new Response(
+          JSON.stringify({
+            config: {
+              version: 1,
+              enabled: false,
+              profiles: resetDone
+                ? {}
+                : { "warframe:default": { slots: initialState.slots.map((s) => s.rule) } },
+            },
+            state: resetDone ? defaultState : initialState,
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (url.includes("/abilities/profile?") && method === "DELETE") {
+        resetDone = true;
+        return new Response(
+          JSON.stringify({ ok: true, config: { version: 1, enabled: false, profiles: {} } }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      return new Response("{}", { status: 200 });
+    });
+
+    const { getByTestId } = render(() => (
+      <App initialExpanded={true} pollIntervalMs={60_000} />
+    ));
+
+    await waitFor(() => {
+      expect(getByTestId("telemetry-phase").textContent).toBe("Objective");
+    });
+
+    fireEvent.click(getByTestId("tab-btn-abilities"));
+    await waitFor(() => {
+      expect((getByTestId("ability-slot-1-mode") as HTMLSelectElement).value).toBe("periodic");
+    });
+
+    fireEvent.click(getByTestId("abilities-reset-profile-btn"));
+    await waitFor(() => {
+      expect((getByTestId("ability-slot-1-mode") as HTMLSelectElement).value).toBe("off");
+    });
+  });
 });

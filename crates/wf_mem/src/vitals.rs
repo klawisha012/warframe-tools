@@ -13,6 +13,7 @@ const VT_TENNO_AVATAR: u64 = 0x22F_5230;
 const VT_DAMAGE_CTRL: u64 = 0x23D_1880;
 const VT_INVENTORY_CTRL: u64 = 0x233_1A78;
 const VT_POWER_SUIT: u64 = 0x239_2E10;
+const POWER_SUIT_DELEGATION_HANDLE_OFF: u64 = 0x3F18;
 
 // Confirmed LotusWeapon Incarnon & weapon-state offsets (Warframe.x64.exe, image base 0x140000000).
 const WEAPON_BEHAVIORS_PTR_OFF: u64 = 0x7D0; // ptr to 0x60-byte behavior records
@@ -282,10 +283,20 @@ fn read_suit_energy<M: Memory>(
     }
     let vt_ok = allow_delegated_suit || suit_vt == module_base.wrapping_add(VT_POWER_SUIT);
     let owner_ok = deref_handle(mem, suit.wrapping_add(0xF8)) == Some(avatar);
+    let deleg_flag = read_u8(mem, suit.wrapping_add(0x3F10));
     // Boundary: skip when delegation flag suit+0x3F10 != 0 unless caller explicitly allows delegated forms.
-    let delegation_ok = allow_delegated_suit || read_u8(mem, suit.wrapping_add(0x3F10)) == Some(0);
+    let delegation_ok = allow_delegated_suit || deleg_flag == Some(0);
     if !(vt_ok && owner_ok && delegation_ok) {
         return None;
+    }
+    if allow_delegated_suit && deleg_flag.is_some_and(|b| b != 0) {
+        if let Some(deleg_suit) =
+            deref_handle(mem, suit.wrapping_add(POWER_SUIT_DELEGATION_HANDLE_OFF))
+        {
+            if read_u64(mem, deleg_suit).is_some_and(|vt| vt != 0) {
+                return read_enc_f32(mem, deleg_suit.wrapping_add(0x39F8)).filter(|&e| e >= 0.0);
+            }
+        }
     }
     read_enc_f32(mem, suit.wrapping_add(0x39F8)).filter(|&e| e >= 0.0)
 }
@@ -671,6 +682,35 @@ mod tests {
         assert_eq!(read_active_form_energy(&mem, base, avatar, true), Some(100.0));
         mem.write_u64(0x0000_0282_4000_0040_u64, avatar + 0x100);
         assert_eq!(read_active_form_energy(&mem, base, avatar, true), None);
+    }
+
+    #[test]
+    fn read_active_form_energy_follows_delegation_handle_when_delegated() {
+        let (mut mem, base, avatar) = build_full_fixture();
+        let suit = 0x0000_0282_4DB0_DF90_u64;
+        let deleg_h = 0x0000_0282_4000_0090_u64;
+        let deleg_suit = 0x0000_0282_6000_1000_u64;
+
+        // Direct suit holds stale energy 10.0 with delegation flag == 1 and **(suit + 0x3F18) -> deleg_suit (140.0).
+        mem.write_u8(suit + 0x3F10, 1);
+        mem.write_enc_f32(suit + 0x39F8, 10.0);
+        mem.write_u64(suit + POWER_SUIT_DELEGATION_HANDLE_OFF, deleg_h);
+        mem.write_u64(deleg_h, deleg_suit);
+        mem.write_u64(deleg_suit, base + 0x239_8880);
+        mem.write_enc_f32(deleg_suit + 0x39F8, 140.0);
+
+        assert_eq!(
+            read_active_form_energy(&mem, base, avatar, true),
+            Some(140.0),
+            "delegated mode must read energy from **(suit + 0x3F18)"
+        );
+        // Strict read_vitals_and_weapon path remains unchanged (returns None when suit+0x3F10 != 0).
+        let (v_strict, _) = read_vitals_and_weapon(&mem, base, avatar, Some(1), false);
+        assert_eq!(v_strict.energy, None);
+
+        // Zero vtable on delegated suit falls back to direct suit energy.
+        mem.write_u64(deleg_suit, 0);
+        assert_eq!(read_active_form_energy(&mem, base, avatar, true), Some(10.0));
     }
 
     #[test]

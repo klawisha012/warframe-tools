@@ -80,7 +80,7 @@ struct SlotRuntime {
     armed: bool,
     prev_active: bool,
     prev_abnormal: bool,
-    last_cast_ms: Option<u64>,
+    lockout_until_ms: Option<u64>,
     periodic_next_due_ms: Option<u64>,
 }
 
@@ -98,7 +98,7 @@ impl SlotRuntime {
 #[derive(Clone, Debug, Default)]
 pub struct AbilityController {
     slots: [SlotRuntime; 4],
-    last_any_cast_ms: Option<u64>,
+    global_lockout_until_ms: Option<u64>,
     last_form: Option<AvatarForm>,
     last_profile_key: Option<String>,
 }
@@ -113,7 +113,7 @@ impl AbilityController {
 
     pub fn reset_mission(&mut self) {
         self.slots = [SlotRuntime::default(); 4];
-        self.last_any_cast_ms = None;
+        self.global_lockout_until_ms = None;
         self.last_form = None;
         self.last_profile_key = None;
     }
@@ -126,11 +126,11 @@ impl AbilityController {
 
     fn in_lockout(&self, slot_idx: usize, now_ms: u64) -> bool {
         let slot_locked = self.slots[slot_idx]
-            .last_cast_ms
-            .is_some_and(|t| now_ms < t.saturating_add(Self::SLOT_LOCKOUT_MS));
+            .lockout_until_ms
+            .is_some_and(|until| now_ms < until);
         let gap_locked = self
-            .last_any_cast_ms
-            .is_some_and(|t| now_ms < t.saturating_add(Self::INTER_SLOT_GAP_MS));
+            .global_lockout_until_ms
+            .is_some_and(|until| now_ms < until);
         slot_locked || gap_locked
     }
 
@@ -400,11 +400,14 @@ impl AbilityController {
             return SlotRuntimeStatus::Lockout;
         }
 
-        self.slots[idx].last_cast_ms = Some(input.now_ms);
-        self.last_any_cast_ms = Some(input.now_ms);
+        let hold_ms = resolve_hold_ms(rule.gesture);
+        // Lockouts measure from cast completion (`now_ms + hold_ms`) so holds are never truncated or re-emitted mid-hold.
+        let cast_end_ms = input.now_ms.saturating_add(u64::from(hold_ms));
+        self.slots[idx].lockout_until_ms = Some(cast_end_ms.saturating_add(Self::SLOT_LOCKOUT_MS));
+        self.global_lockout_until_ms = Some(cast_end_ms.saturating_add(Self::INTER_SLOT_GAP_MS));
         *emitted_cast = Some(AbilityCastCommand {
             slot_idx: idx as u8,
-            hold_ms: resolve_hold_ms(rule.gesture),
+            hold_ms,
             reason,
         });
         SlotRuntimeStatus::Casting

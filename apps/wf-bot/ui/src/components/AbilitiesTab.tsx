@@ -1,4 +1,5 @@
 import { For, Match, Show, Switch, createMemo, type Component } from "solid-js";
+import { HOLD_MAX_MS, HOLD_MIN_MS, PERIODIC_MIN_INTERVAL_S } from "../api";
 import type {
   AbilityProfile,
   AbilityRuleMode,
@@ -323,8 +324,8 @@ export const AbilitiesTab: Component<AbilitiesTabProps> = (props) => {
                         <span>Интервал, с</span>
                         <input
                           type="number"
-                          min="0.5"
-                          step="0.5"
+                          min={String(PERIODIC_MIN_INTERVAL_S)}
+                          step="0.25"
                           aria-label={`Слот ${slotNum}: интервал`}
                           data-testid={`ability-slot-${slotNum}-interval`}
                           disabled={controlsDisabled()}
@@ -336,7 +337,9 @@ export const AbilitiesTab: Component<AbilitiesTabProps> = (props) => {
                           }
                           onChange={(e) => {
                             const parsed = Number.parseFloat(e.currentTarget.value);
-                            const clamped = Number.isFinite(parsed) ? Math.max(0.5, parsed) : 10.0;
+                            const clamped = Number.isFinite(parsed)
+                              ? Math.max(PERIODIC_MIN_INTERVAL_S, parsed)
+                              : 10.0;
                             e.currentTarget.value = String(clamped);
                             updateRule({ mode: { kind: "periodic", interval_s: clamped } });
                           }}
@@ -386,8 +389,8 @@ export const AbilitiesTab: Component<AbilitiesTabProps> = (props) => {
                       <span>Длительность удержания, мс (150–2000)</span>
                       <input
                         type="number"
-                        min="150"
-                        max="2000"
+                        min={String(HOLD_MIN_MS)}
+                        max={String(HOLD_MAX_MS)}
                         step="50"
                         aria-label={`Слот ${slotNum}: удержание в миллисекундах`}
                         data-testid={`ability-slot-${slotNum}-hold-ms`}
@@ -400,7 +403,7 @@ export const AbilitiesTab: Component<AbilitiesTabProps> = (props) => {
                         onChange={(e) => {
                           const parsed = Number.parseInt(e.currentTarget.value, 10);
                           const clamped = Number.isFinite(parsed)
-                            ? Math.min(2000, Math.max(150, parsed))
+                            ? Math.min(HOLD_MAX_MS, Math.max(HOLD_MIN_MS, parsed))
                             : 500;
                           e.currentTarget.value = String(clamped);
                           updateRule({ gesture: { kind: "hold", hold_ms: clamped } });

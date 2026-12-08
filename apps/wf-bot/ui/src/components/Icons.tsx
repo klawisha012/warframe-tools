@@ -260,3 +260,18 @@ export const PanelLeftOpenIcon: Component<IconProps> = (props) => (
     <path d="M8.7 6.2 10.5 8l-1.8 1.8" />
   </svg>
 );
+
+export const SparkIcon: Component<IconProps> = (props) => (
+  <svg
+    viewBox="0 0 16 16"
+    fill="none"
+    stroke="currentColor"
+    stroke-width="1.6"
+    stroke-linecap="round"
+    stroke-linejoin="round"
+    aria-hidden="true"
+    class={props.class ?? DEFAULT_ICON_CLASS}
+  >
+    <path d="M8 1.8 9.7 6.3 14.2 8 9.7 9.7 8 14.2 6.3 9.7 1.8 8 6.3 6.3Z" />
+  </svg>
+);

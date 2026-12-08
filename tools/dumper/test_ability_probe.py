@@ -119,12 +119,16 @@ def _make_suit_pair_fixture():
         # Real 4-slot ability bar at PowerSuit + 0x1200 (ptr) and + 0x1208 (byte_len = 4 * 0x48).
         mem.put_bytes(suit_addr + 0x1200, struct.pack("<QI", ability_arr, 4 * stride))
         slots = bytearray(4 * stride)
+        # All 4 slots start usable=1 @ +0x24.
+        for i in range(4):
+            slots[i * stride + 0x24] = 1
         if cast:
-            # Slot 0 (ability 1): active=1 @ +0x08, remaining=18.5 @ +0x10, cooldown=1.5 @ +0x14
+            # Slot 0 (ability 1): active=1 @ +0x08, remaining=18.5 @ +0x10, cooldown=1.5 @ +0x14, usable=0 @ +0x24
             s0 = 0 * stride
             slots[s0 + 0x08] = 1
             struct.pack_into("<f", slots, s0 + 0x10, 18.5)
             struct.pack_into("<f", slots, s0 + 0x14, 1.5)
+            slots[s0 + 0x24] = 0
             # Slot 2 (ability 3, channeled): active=1 @ +0x08, channeled=1 @ +0x20
             s2 = 2 * stride
             slots[s2 + 0x08] = 1
@@ -155,6 +159,7 @@ class AbilityDiffProbeTests(unittest.TestCase):
         self.assertEqual(offs["ABILITY_REMAINING_OFF"], 0x10)
         self.assertEqual(offs["ABILITY_COOLDOWN_OFF"], 0x14)
         self.assertEqual(offs["ABILITY_CHANNELED_OFF"], 0x20)
+        self.assertEqual(offs["ABILITY_USABLE_OFF"], 0x24)
         self.assertEqual(report["best_candidate"]["changed_slots"], [0, 2])
         self.assertAlmostEqual(report["energy"]["before"]["effective_energy"], 150.0, places=4)
         self.assertAlmostEqual(report["energy"]["after"]["effective_energy"], 100.0, places=4)
@@ -228,6 +233,28 @@ class AbilityDiffProbeTests(unittest.TestCase):
         self.assertIsNone(unchanged["best_candidate"])
         self.assertTrue(all(v is None for v in unchanged["resolved_offsets"].values()))
 
+    def test_infers_static_usable_byte_when_all_slots_stay_usable(self):
+        suit_addr = 0x2300_0000
+        arr_addr = 0x3300_0000
+        stride = 0x40
+        before = probe.BufferMem()
+        after = probe.BufferMem()
+        for mem in (before, after):
+            mem.put_bytes(suit_addr, b"\x00" * 0x800)
+            mem.put_bytes(suit_addr + 0x140, struct.pack("<QI", arr_addr, 4 * stride))
+
+        b_slots = bytearray(4 * stride)
+        for i in range(4):
+            b_slots[i * stride + 0x1E] = 1  # static usable=1 on every slot
+        a_slots = bytearray(b_slots)
+        a_slots[0x04] = 1
+        struct.pack_into("<f", a_slots, 0x08, 12.0)
+        before.put_bytes(arr_addr, bytes(b_slots))
+        after.put_bytes(arr_addr, bytes(a_slots))
+
+        report = probe.diff_ability_snapshots(before, after, suit_addr, suit_size=0x800, cast_slot=0)
+        self.assertEqual(report["resolved_offsets"]["ABILITY_USABLE_OFF"], 0x1E)
+
 
 class OutputAndCliTests(unittest.TestCase):
     def test_render_json_is_deterministic_and_rust_snippet_has_all_constants(self):
@@ -251,6 +278,7 @@ class OutputAndCliTests(unittest.TestCase):
             "pub const ABILITY_REMAINING_OFF: usize = 0x10;",
             "pub const ABILITY_COOLDOWN_OFF: usize = 0x14;",
             "pub const ABILITY_CHANNELED_OFF: usize = 0x20;",
+            "pub const ABILITY_USABLE_OFF: usize = 0x24;",
             "pub const powerSuitEnergyDelegationHandle: usize = 0x3F18;",
             'pub const VEHICLE_NECRAMECH: &[&str] = &["Voidrig", "Bonewidow", "Necramech", "MechAvatar", "LotusMechAvatar"];',
         ):
@@ -259,6 +287,7 @@ class OutputAndCliTests(unittest.TestCase):
         empty_report = probe.diff_ability_snapshots(before, before, suit_addr)
         empty_rs = probe.render_rust_snippet(empty_report)
         self.assertIn("pub const ABILITY_BAR_PTR_OFF: usize = 0x0; // UNVERIFIED", empty_rs)
+        self.assertIn("pub const ABILITY_USABLE_OFF: usize = 0x0; // UNVERIFIED", empty_rs)
         self.assertIn("pub const VEHICLE_NECRAMECH:", empty_rs)
 
     def test_offline_fixture_roundtrip_and_cli_emits_json_and_rust(self):

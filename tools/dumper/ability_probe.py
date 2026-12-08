@@ -284,9 +284,10 @@ def _analyze_slot_diff(
             "delta": round(deltas[primary_slot], 4),
         })
 
-    # 2. Scan u8 boolean flag fields (active, channeled), ignoring bytes inside changed f32 timers.
+    # 2. Scan u8 boolean flag fields (active, channeled, usable), ignoring bytes inside changed f32 timers.
     dynamic_flags: list[dict] = []
     static_channeled_flags: list[int] = []
+    static_usable_flags: list[int] = []
     for off in range(stride):
         if off in float_byte_mask:
             continue
@@ -302,14 +303,17 @@ def _analyze_slot_diff(
                 "after": a_bytes,
                 "changed_slots": changed_on,
             })
+        elif all(v == 1 for v in b_bytes) and all(v == 1 for v in a_bytes):
+            static_usable_flags.append(off)
         elif channeled_slot is not None and all(
             a_bytes[i] == (1 if i == channeled_slot else 0) for i in range(ABILITY_BAR_SLOT_COUNT)
         ):
             static_channeled_flags.append(off)
 
-    # 3. Disambiguate active vs channeled flags.
+    # 3. Disambiguate active vs channeled vs usable flags.
     active_off: int | None = None
     channeled_off: int | None = None
+    usable_off: int | None = None
     cast_rise = [
         f["offset"]
         for f in dynamic_flags
@@ -349,6 +353,19 @@ def _analyze_slot_diff(
         if channeled_off is None and static_channeled_flags:
             channeled_off = static_channeled_flags[0]
 
+    # Prefer a flag that dropped 1 -> 0 on the cast slot (usable -> on-cooldown/active), else static 1 across all slots.
+    cast_drop = [
+        f["offset"]
+        for f in dynamic_flags
+        if f["offset"] not in (active_off, channeled_off)
+        and f["before"][primary_slot] == 1
+        and f["after"][primary_slot] == 0
+    ]
+    if cast_drop:
+        usable_off = cast_drop[0]
+    elif static_usable_flags:
+        usable_off = static_usable_flags[0]
+
     # 4. Disambiguate remaining_s vs cooldown_s f32 timers.
     remaining_off: int | None = None
     cooldown_off: int | None = None
@@ -372,7 +389,13 @@ def _analyze_slot_diff(
         if cooldown_off is None and ordered:
             cooldown_off = ordered.pop(0)["offset"]
 
-    if active_off is None and remaining_off is None and cooldown_off is None and channeled_off is None:
+    if (
+        active_off is None
+        and remaining_off is None
+        and cooldown_off is None
+        and channeled_off is None
+        and usable_off is None
+    ):
         return None
 
     return {
@@ -382,9 +405,11 @@ def _analyze_slot_diff(
         "remaining_off": remaining_off,
         "cooldown_off": cooldown_off,
         "channeled_off": channeled_off,
+        "usable_off": usable_off,
         "f32_candidates": f32_candidates,
         "flag_candidates": dynamic_flags,
         "static_channeled_candidates": static_channeled_flags,
+        "static_usable_candidates": static_usable_flags,
     }
 
 
@@ -433,6 +458,7 @@ def diff_ability_snapshots(
             + (4 if analysis["remaining_off"] is not None else 0)
             + (3 if analysis["cooldown_off"] is not None else 0)
             + (3 if analysis["channeled_off"] is not None else 0)
+            + (2 if analysis["usable_off"] is not None else 0)
             + (2 if arr["len_kind"] == "bytes" else 0)
             + (2 if len(analysis["changed_slots"]) <= 2 else 0)
         )
@@ -463,6 +489,7 @@ def diff_ability_snapshots(
         "ABILITY_REMAINING_OFF": best["remaining_off"] if best else None,
         "ABILITY_COOLDOWN_OFF": best["cooldown_off"] if best else None,
         "ABILITY_CHANNELED_OFF": best["channeled_off"] if best else None,
+        "ABILITY_USABLE_OFF": best["usable_off"] if best else None,
     }
     return {
         "suit_addr": hex(suit_addr),
@@ -566,6 +593,7 @@ def probe_live_snapshot(
             "ABILITY_REMAINING_OFF": None,
             "ABILITY_COOLDOWN_OFF": None,
             "ABILITY_CHANNELED_OFF": None,
+            "ABILITY_USABLE_OFF": None,
         },
         "vehicle_necramech": list(VEHICLE_NECRAMECH),
     }
@@ -650,6 +678,7 @@ def render_rust_snippet(report: dict) -> str:
         _const_line("ABILITY_REMAINING_OFF"),
         _const_line("ABILITY_COOLDOWN_OFF"),
         _const_line("ABILITY_CHANNELED_OFF"),
+        _const_line("ABILITY_USABLE_OFF"),
         f"pub const powerSuitEnergyDelegationHandle: usize = 0x{POWER_SUIT_ENERGY_DELEGATION_HANDLE_OFF:X};",
         "",
         "// Paste into generated/offsets/offsets.rs -> pub mod entity_catalog",

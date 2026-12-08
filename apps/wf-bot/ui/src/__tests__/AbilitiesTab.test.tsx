@@ -196,7 +196,12 @@ describe("AbilitiesTab", () => {
       hold_ms: 150,
     });
 
-    // Edit slot 3 interval
+    // Edit slot 3 interval (clamps below 0.25 up to 0.25, matching Rust)
+    fireEvent.change(getByTestId("ability-slot-3-interval"), { target: { value: "0.05" } });
+    expect(onUpdateProfile.mock.lastCall?.[1].slots[2].mode).toEqual({
+      kind: "periodic",
+      interval_s: 0.25,
+    });
     fireEvent.change(getByTestId("ability-slot-3-interval"), { target: { value: "15.5" } });
     expect(onUpdateProfile.mock.lastCall?.[1].slots[2].mode).toEqual({
       kind: "periodic",
