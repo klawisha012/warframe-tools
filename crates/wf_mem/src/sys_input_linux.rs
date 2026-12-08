@@ -93,14 +93,20 @@ fn global_bitmap() -> [u8; BITMAP_LEN] {
         Mutex::new(opened)
     }).lock().unwrap_or_else(|e| e.into_inner());
     for dev in devices.iter() {
-        let mut one = [0u8; BITMAP_LEN];
-        // Безопасно: ядро пишет не больше `BITMAP_LEN` байт и только в `one`.
-        let read = unsafe { libc::ioctl(dev.as_raw_fd(), eviocgkey(BITMAP_LEN) as libc::Ioctl, one.as_mut_ptr()) } == 0;
-        if read {
+        if let Some(one) = device_bitmap(dev) {
             all.iter_mut().zip(one).for_each(|(a, b)| *a |= b);
         }
     }
     all
+}
+
+/// Карта клавиш устройства; `None`, если запрос не удался. Найдено живьём: `EVIOCGKEY` возвращает число
+/// скопированных байт (96), а не 0, поэтому успех — неотрицательное значение.
+fn device_bitmap(dev: &File) -> Option<[u8; BITMAP_LEN]> {
+    let mut one = [0u8; BITMAP_LEN];
+    // Безопасно: ядро пишет не больше `BITMAP_LEN` байт и только в `one`.
+    let read = unsafe { libc::ioctl(dev.as_raw_fd(), eviocgkey(BITMAP_LEN) as libc::Ioctl, one.as_mut_ptr()) };
+    (read >= 0).then_some(one)
 }
 
 /// Коды установленных битов карты (`bit n` = код `n`), по возрастанию.
@@ -127,6 +133,23 @@ pub fn vk_down(vk: u32) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `EVIOCGKEY` возвращает число байт (96), а не 0; неудача — отрицательное значение (`ENOTTY`).
+    #[test]
+    fn device_bitmap_rejects_a_file_that_is_not_an_evdev_node() {
+        assert!(device_bitmap(&File::open("/dev/null").unwrap()).is_none());
+    }
+
+    /// Нужен доступ к `/dev/input` (группа `input`): `cargo test -p wf_mem live_device_bitmap -- --ignored`.
+    #[test]
+    #[ignore]
+    fn live_device_bitmap_reads_evdev_nodes() {
+        let devices = open_devices();
+        assert!(!devices.is_empty(), "нет доступных /dev/input/event*");
+        let ok = devices.iter().filter(|d| device_bitmap(d).is_some()).count();
+        println!("evdev nodes: {} opened, {} readable via EVIOCGKEY", devices.len(), ok);
+        assert!(ok > 0, "EVIOCGKEY не удался ни на одном устройстве");
+    }
 
     /// `(общий VK, левый VK, правый VK, левый код, правый код)`: общий видит оба кода.
     const MODIFIERS: [(u32, u32, u32, u16, u16); 3] = [(0x10, 0xA0, 0xA1, 42, 54), (0x11, 0xA2, 0xA3, 29, 97), (0x12, 0xA4, 0xA5, 56, 100)];
