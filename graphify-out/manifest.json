@@ -983,6 +983,12 @@
     "ast_hash": "4cb78c66ede888347426404f43a60939",
     "semantic_hash": ""
   },
+  "docs/handoff-linux-wayland-kde.md": {
+    "mtime": 1796711765.7738647,
+    "seen": 1796711775.7624114,
+    "ast_hash": "dca2ad54a20cbee730a12f721fd0f9ef",
+    "semantic_hash": ""
+  },
   "apps/wf-overlay/pnpm-lock.yaml": {
     "mtime": 1796631970.8155353,
     "seen": 1796666051.1349664,
