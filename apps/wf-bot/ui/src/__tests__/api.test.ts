@@ -2,18 +2,22 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   DEFAULT_DAEMON_PORT,
   buildDaemonBaseUrl,
+  deleteAbilityProfile,
   fetchObjects,
   fetchRouteAudit,
   fetchState,
   fetchTune,
+  getAbilities,
   normalizeStateResponse,
   postCancel,
   postCtrl,
   postTrace,
   postTune,
   postTuneReset,
+  setCtrl,
+  updateAbilities,
 } from "../api";
-import { resolveFrameSource } from "../types";
+import { defaultAbilityProfile, resolveFrameSource } from "../types";
 
 afterEach(() => {
   vi.restoreAllMocks();
@@ -226,5 +230,197 @@ describe("api client", () => {
     expect(calledUrls).toContain("http://127.0.0.1:17845/trace/start");
     expect(calledUrls).toContain("http://127.0.0.1:17845/trace/stop");
     expect(calledUrls).toContain("http://127.0.0.1:17845/cancel");
+  });
+
+  it("normalizes abilities defaults and full telemetry in GET /state", () => {
+    const empty = normalizeStateResponse({});
+    expect(empty.abilities.enabled).toBe(false);
+    expect(empty.abilities.form).toBe("warframe");
+    expect(empty.abilities.active_profile_key).toBe("warframe:default");
+    expect(empty.abilities.slots).toHaveLength(4);
+    expect(empty.abilities.slots[0].telemetry).toEqual({ status: "unavailable" });
+    expect(empty.abilities.slots[0].rule.min_energy).toBe(25);
+
+    const live = normalizeStateResponse({
+      abilities: {
+        enabled: true,
+        form: "necramech",
+        suit_class: "Voidrig",
+        active_profile_key: "necramech:voidrig",
+        in_combat_zone: true,
+        guard_reason: null,
+        slots: [
+          {
+            slot: 1,
+            telemetry: {
+              status: "ready",
+              active: true,
+              remaining_s: 3.4,
+              cooldown_s: 0,
+              channeled: false,
+              usable: true,
+            },
+            status: "armed",
+            armed: true,
+            rule: {
+              mode: { kind: "upkeep", threshold_s: 2.0 },
+              gesture: { kind: "hold", hold_ms: 5000 },
+              min_energy: 30,
+              auto_start: true,
+            },
+          },
+          {
+            slot: 2,
+            telemetry: { status: "unavailable" },
+            status: "mem_unavailable",
+            armed: false,
+            rule: {
+              mode: { kind: "keep_active" },
+              gesture: { kind: "tap" },
+              min_energy: 25,
+              auto_start: false,
+            },
+          },
+          {
+            slot: 3,
+            telemetry: { status: "unavailable" },
+            status: "policy_owned",
+            armed: false,
+            rule: {
+              mode: { kind: "periodic", interval_s: 12 },
+              gesture: { kind: "tap" },
+              min_energy: 0,
+              auto_start: false,
+            },
+          },
+          {
+            slot: 4,
+            telemetry: { status: "unavailable" },
+            status: "disabled",
+            armed: false,
+            rule: {
+              mode: { kind: "off" },
+              gesture: { kind: "tap" },
+              min_energy: 25,
+              auto_start: false,
+            },
+          },
+        ],
+      },
+    });
+
+    expect(live.abilities.enabled).toBe(true);
+    expect(live.abilities.form).toBe("necramech");
+    expect(live.abilities.suit_class).toBe("Voidrig");
+    expect(live.abilities.slots[0].telemetry).toEqual({
+      status: "ready",
+      active: true,
+      remaining_s: 3.4,
+      cooldown_s: 0,
+      channeled: false,
+      usable: true,
+    });
+    expect(live.abilities.slots[0].rule.gesture).toEqual({ kind: "hold", hold_ms: 2000 });
+    expect(live.abilities.slots[2].status).toBe("policy_owned");
+  });
+
+  it("calls GET /abilities, POST /abilities, DELETE /abilities/profile, and setCtrl({ abilities })", async () => {
+    const profile = defaultAbilityProfile();
+    profile.slots[0] = {
+      mode: { kind: "upkeep", threshold_s: 2.5 },
+      gesture: { kind: "hold", hold_ms: 600 },
+      min_energy: 35,
+      auto_start: true,
+    };
+
+    const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const url = String(input);
+      const method = init?.method ?? "GET";
+      if (url.endsWith("/abilities") && method === "GET") {
+        return new Response(
+          JSON.stringify({
+            config: { version: 1, enabled: true, profiles: { "warframe:saryn": profile } },
+            state: {
+              enabled: true,
+              form: "warframe",
+              suit_class: "SarynPrime",
+              active_profile_key: "warframe:saryn",
+              in_combat_zone: true,
+              guard_reason: null,
+              slots: [],
+            },
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (url.endsWith("/abilities") && method === "POST") {
+        return new Response(
+          JSON.stringify({
+            ok: true,
+            config: { version: 1, enabled: true, profiles: { "warframe:saryn": profile } },
+            state: {
+              enabled: true,
+              form: "warframe",
+              suit_class: "SarynPrime",
+              active_profile_key: "warframe:saryn",
+              in_combat_zone: true,
+              guard_reason: null,
+              slots: [],
+            },
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (url.includes("/abilities/profile?") && method === "DELETE") {
+        return new Response(
+          JSON.stringify({
+            ok: true,
+            config: { version: 1, enabled: true, profiles: {} },
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      return new Response("{}", { status: 200 });
+    });
+
+    const baseUrl = "http://127.0.0.1:17845";
+    const initial = await getAbilities(baseUrl);
+    expect(initial.config.enabled).toBe(true);
+    expect(initial.config.profiles["warframe:saryn"].slots[0].mode).toEqual({
+      kind: "upkeep",
+      threshold_s: 2.5,
+    });
+    expect(initial.state.active_profile_key).toBe("warframe:saryn");
+
+    const updated = await updateAbilities(baseUrl, {
+      profile_key: "warframe:saryn",
+      profile,
+    });
+    expect(updated.ok).toBe(true);
+    expect(fetchMock).toHaveBeenCalledWith(
+      "http://127.0.0.1:17845/abilities",
+      expect.objectContaining({
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ profile_key: "warframe:saryn", profile }),
+      }),
+    );
+
+    const deleted = await deleteAbilityProfile(baseUrl, "warframe:saryn");
+    expect(deleted.ok).toBe(true);
+    expect(deleted.config.profiles).toEqual({});
+    expect(fetchMock).toHaveBeenCalledWith(
+      "http://127.0.0.1:17845/abilities/profile?key=warframe%3Asaryn",
+      expect.objectContaining({ method: "DELETE" }),
+    );
+
+    await setCtrl(baseUrl, { abilities: true });
+    expect(fetchMock).toHaveBeenCalledWith(
+      "http://127.0.0.1:17845/ctrl",
+      expect.objectContaining({
+        method: "POST",
+        body: JSON.stringify({ abilities: true }),
+      }),
+    );
   });
 });

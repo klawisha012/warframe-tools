@@ -9,6 +9,8 @@ import {
   type JSX,
 } from "solid-js";
 import type {
+  AbilityProfile,
+  AbilitySystemConfig,
   CtrlPayload,
   EspConfig,
   EspConfigPatch,
@@ -20,6 +22,7 @@ import type {
   TunePatch,
   TuneState,
 } from "../types";
+import { AbilitiesTab } from "./AbilitiesTab";
 import {
   CloseIcon,
   CompassIcon,
@@ -60,6 +63,8 @@ export interface ControlPanelProps {
   espConfig: EspConfig;
   presets: PresetsListResponse;
   presetBusy: boolean;
+  abilitiesConfig: AbilitySystemConfig;
+  abilitiesBusy: boolean;
   activeTab: OverlayTab;
   lastError: string | null;
   onSelectTab: (tab: OverlayTab) => void;
@@ -78,7 +83,24 @@ export interface ControlPanelProps {
   onSavePreset: (name: string) => void;
   onLoadPreset: (name: string) => void;
   onDeletePreset: (name: string) => void;
+  onUpdateAbilityProfile: (profileKey: string, profile: AbilityProfile) => void;
+  onResetAbilityProfile: (profileKey: string) => void;
 }
+
+const SparkIcon: Component<{ class?: string }> = (props) => (
+  <svg
+    viewBox="0 0 16 16"
+    fill="none"
+    stroke="currentColor"
+    stroke-width="1.6"
+    stroke-linecap="round"
+    stroke-linejoin="round"
+    aria-hidden="true"
+    class={props.class ?? "h-3.5 w-3.5 shrink-0"}
+  >
+    <path d="M8 1.8 9.7 6.3 14.2 8 9.7 9.7 8 14.2 6.3 9.7 1.8 8 6.3 6.3Z" />
+  </svg>
+);
 
 interface NavTabDef {
   id: OverlayTab;
@@ -97,6 +119,7 @@ const NAV_GROUPS: readonly NavGroupDef[] = [
       { id: "locomotion", label: "Локомоция", icon: () => <ZapIcon /> },
       { id: "autorun", label: "Автоход", icon: () => <CompassIcon /> },
       { id: "combat", label: "Бой", icon: () => <ShieldIcon /> },
+      { id: "abilities", label: "Способности", icon: () => <SparkIcon /> },
     ],
   },
   {
@@ -145,6 +168,9 @@ export const ControlPanel: Component<ControlPanelProps> = (props) => {
     }
     if (id === "combat" && (props.snapshot.autoAimOn || props.snapshot.autofireOn)) {
       return { text: "ON", tone: "accent" };
+    }
+    if (id === "abilities" && props.snapshot.abilities.enabled) {
+      return { text: "ON", tone: "ok" };
     }
     if (id === "tune" && props.snapshot.traceRecording) {
       return { text: "REC", tone: "err" };
@@ -218,6 +244,19 @@ export const ControlPanel: Component<ControlPanelProps> = (props) => {
         <FlameIcon />
         Автострельба
       </button>
+
+      <button
+        type="button"
+        data-testid="ctrl-abilities-btn"
+        disabled={!props.connected}
+        aria-pressed={props.snapshot.abilities.enabled}
+        onClick={() => props.onCtrl({ abilities: !props.snapshot.abilities.enabled })}
+        class="wf-btn px-2.5 py-2 text-xs font-medium"
+        classList={{ "wf-btn-ok": props.snapshot.abilities.enabled }}
+      >
+        <SparkIcon />
+        Способности
+      </button>
     </section>
   );
 
@@ -251,6 +290,17 @@ export const ControlPanel: Component<ControlPanelProps> = (props) => {
           tune={props.tune}
           onCtrl={props.onCtrl}
           onTune={props.onTune}
+        />
+      </Match>
+      <Match when={props.activeTab === "abilities"}>
+        <AbilitiesTab
+          connected={props.connected}
+          state={props.snapshot.abilities}
+          config={props.abilitiesConfig}
+          busy={props.abilitiesBusy}
+          onToggleEnabled={(enabled) => props.onCtrl({ abilities: enabled })}
+          onUpdateProfile={props.onUpdateAbilityProfile}
+          onResetProfile={props.onResetAbilityProfile}
         />
       </Match>
       <Match when={props.activeTab === "objects"}>

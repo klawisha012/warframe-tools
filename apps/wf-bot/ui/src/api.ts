@@ -1,4 +1,16 @@
 import {
+  type AbilitiesResponse,
+  type AbilitiesUpdateRequest,
+  type AbilityProfile,
+  type AbilityProfileDeleteResponse,
+  type AbilityRuleMode,
+  type AbilitySlotRule,
+  type AbilitySlotStateDto,
+  type AbilitySlotTelemetry,
+  type AbilitySystemConfig,
+  type AbilitySystemStateDto,
+  type AvatarForm,
+  type CastGesture,
   type CtrlPayload,
   type EspConfig,
   type EspConfigPatch,
@@ -8,9 +20,15 @@ import {
   type OverlaySnapshot,
   type PresetsListResponse,
   type RouteResponse,
+  type SlotRuntimeStatus,
   type StateResponse,
   type TunePatch,
   type TuneState,
+  defaultAbilityProfile,
+  defaultAbilitySlotRule,
+  defaultAbilitySlotState,
+  defaultAbilitySystemConfig,
+  defaultAbilitySystemState,
   defaultEspConfig,
   defaultFrameAbilityToggles,
   defaultLocomotionPolicy,
@@ -28,6 +46,12 @@ export function buildDaemonBaseUrl(port: number): string {
   return `http://127.0.0.1:${port}`;
 }
 
+function resolveBaseUrl(baseUrlOrPort: string | number): string {
+  return typeof baseUrlOrPort === "number"
+    ? buildDaemonBaseUrl(baseUrlOrPort)
+    : baseUrlOrPort.replace(/\/+$/, "");
+}
+
 function finiteNumber(value: unknown, fallback = 0): number {
   return typeof value === "number" && Number.isFinite(value) ? value : fallback;
 }
@@ -37,6 +61,161 @@ function parseHackMode(value: unknown): HackMode {
     return value;
   }
   return "auto";
+}
+
+function parseAvatarForm(value: unknown): AvatarForm {
+  if (
+    value === "warframe" ||
+    value === "archwing" ||
+    value === "necramech" ||
+    value === "operator"
+  ) {
+    return value;
+  }
+  return "warframe";
+}
+
+const VALID_SLOT_STATUSES: ReadonlySet<SlotRuntimeStatus> = new Set([
+  "disabled",
+  "mem_unavailable",
+  "waiting_for_manual_cast",
+  "armed",
+  "policy_owned",
+  "guard_blocked",
+  "low_energy",
+  "lockout",
+  "casting",
+]);
+
+function parseSlotRuntimeStatus(value: unknown): SlotRuntimeStatus {
+  if (typeof value === "string" && VALID_SLOT_STATUSES.has(value as SlotRuntimeStatus)) {
+    return value as SlotRuntimeStatus;
+  }
+  return "disabled";
+}
+
+function normalizeAbilityRuleMode(raw: unknown): AbilityRuleMode {
+  if (!raw || typeof raw !== "object") return { kind: "off" };
+  const mode = raw as Record<string, unknown>;
+  if (mode.kind === "upkeep") {
+    return { kind: "upkeep", threshold_s: Math.max(0, finiteNumber(mode.threshold_s, 2.0)) };
+  }
+  if (mode.kind === "keep_active") {
+    return { kind: "keep_active" };
+  }
+  if (mode.kind === "periodic") {
+    return { kind: "periodic", interval_s: Math.max(0.1, finiteNumber(mode.interval_s, 10.0)) };
+  }
+  return { kind: "off" };
+}
+
+function normalizeCastGesture(raw: unknown): CastGesture {
+  if (!raw || typeof raw !== "object") return { kind: "tap" };
+  const gesture = raw as Record<string, unknown>;
+  if (gesture.kind === "hold") {
+    const holdMs = Math.round(finiteNumber(gesture.hold_ms, 500));
+    return { kind: "hold", hold_ms: Math.min(2000, Math.max(150, holdMs)) };
+  }
+  return { kind: "tap" };
+}
+
+export function normalizeAbilitySlotRule(raw: unknown): AbilitySlotRule {
+  const defaults = defaultAbilitySlotRule();
+  if (!raw || typeof raw !== "object") return defaults;
+  const r = raw as Partial<AbilitySlotRule>;
+  return {
+    mode: normalizeAbilityRuleMode(r.mode),
+    gesture: normalizeCastGesture(r.gesture),
+    min_energy: Math.max(0, finiteNumber(r.min_energy, defaults.min_energy)),
+    auto_start: Boolean(r.auto_start),
+  };
+}
+
+export function normalizeAbilityProfile(raw: unknown): AbilityProfile {
+  const defaults = defaultAbilityProfile();
+  if (!raw || typeof raw !== "object") return defaults;
+  const slots = (raw as Partial<AbilityProfile>).slots;
+  if (!Array.isArray(slots)) return defaults;
+  return {
+    slots: [
+      normalizeAbilitySlotRule(slots[0]),
+      normalizeAbilitySlotRule(slots[1]),
+      normalizeAbilitySlotRule(slots[2]),
+      normalizeAbilitySlotRule(slots[3]),
+    ],
+  };
+}
+
+function normalizeAbilitySlotTelemetry(raw: unknown): AbilitySlotTelemetry {
+  if (!raw || typeof raw !== "object") return { status: "unavailable" };
+  const t = raw as Record<string, unknown>;
+  if (t.status === "ready") {
+    return {
+      status: "ready",
+      active: Boolean(t.active),
+      remaining_s: Math.max(0, finiteNumber(t.remaining_s, 0)),
+      cooldown_s: Math.max(0, finiteNumber(t.cooldown_s, 0)),
+      channeled: Boolean(t.channeled),
+      usable: t.usable !== undefined ? Boolean(t.usable) : true,
+    };
+  }
+  return { status: "unavailable" };
+}
+
+function normalizeAbilitySlotState(raw: unknown, fallbackSlot: number): AbilitySlotStateDto {
+  const defaults = defaultAbilitySlotState(fallbackSlot);
+  if (!raw || typeof raw !== "object") return defaults;
+  const s = raw as Partial<AbilitySlotStateDto>;
+  return {
+    slot: finiteNumber(s.slot, fallbackSlot),
+    telemetry: normalizeAbilitySlotTelemetry(s.telemetry),
+    status: parseSlotRuntimeStatus(s.status),
+    armed: Boolean(s.armed),
+    rule: normalizeAbilitySlotRule(s.rule),
+  };
+}
+
+export function normalizeAbilitySystemState(
+  raw?: Partial<AbilitySystemStateDto> | null,
+): AbilitySystemStateDto {
+  const defaults = defaultAbilitySystemState();
+  if (!raw || typeof raw !== "object") return defaults;
+  const rawSlots = Array.isArray(raw.slots) ? raw.slots : [];
+  return {
+    enabled: Boolean(raw.enabled),
+    form: parseAvatarForm(raw.form),
+    suit_class: typeof raw.suit_class === "string" ? raw.suit_class : null,
+    active_profile_key:
+      typeof raw.active_profile_key === "string" && raw.active_profile_key.length > 0
+        ? raw.active_profile_key
+        : defaults.active_profile_key,
+    in_combat_zone: Boolean(raw.in_combat_zone),
+    guard_reason: typeof raw.guard_reason === "string" ? raw.guard_reason : null,
+    slots: [
+      normalizeAbilitySlotState(rawSlots[0], 1),
+      normalizeAbilitySlotState(rawSlots[1], 2),
+      normalizeAbilitySlotState(rawSlots[2], 3),
+      normalizeAbilitySlotState(rawSlots[3], 4),
+    ],
+  };
+}
+
+export function normalizeAbilitySystemConfig(
+  raw?: Partial<AbilitySystemConfig> | null,
+): AbilitySystemConfig {
+  const defaults = defaultAbilitySystemConfig();
+  if (!raw || typeof raw !== "object") return defaults;
+  const profiles: Record<string, AbilityProfile> = {};
+  if (raw.profiles && typeof raw.profiles === "object") {
+    for (const [key, value] of Object.entries(raw.profiles)) {
+      profiles[key] = normalizeAbilityProfile(value);
+    }
+  }
+  return {
+    version: finiteNumber(raw.version, defaults.version),
+    enabled: Boolean(raw.enabled),
+    profiles,
+  };
 }
 
 export function normalizeStateResponse(raw: Partial<StateResponse>): OverlaySnapshot {
@@ -129,6 +308,7 @@ export function normalizeStateResponse(raw: Partial<StateResponse>): OverlaySnap
       active_vehicle: rawLoc?.active_vehicle ?? defaults.locomotion.active_vehicle,
       active_family: rawLoc?.active_family || defaults.locomotion.active_family,
     },
+    abilities: normalizeAbilitySystemState(raw.abilities),
   };
 }
 
@@ -189,8 +369,11 @@ export async function fetchTune(port: number, signal?: AbortSignal): Promise<Tun
   return normalizeTuneResponse(payload);
 }
 
-export async function postCtrl(port: number, payload: CtrlPayload): Promise<void> {
-  const response = await fetch(`${buildDaemonBaseUrl(port)}/ctrl`, {
+export async function setCtrl(
+  baseUrlOrPort: string | number,
+  payload: CtrlPayload,
+): Promise<void> {
+  const response = await fetch(`${resolveBaseUrl(baseUrlOrPort)}/ctrl`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(payload),
@@ -198,6 +381,10 @@ export async function postCtrl(port: number, payload: CtrlPayload): Promise<void
   if (!response.ok) {
     throw new Error(`POST /ctrl failed with HTTP ${response.status}`);
   }
+}
+
+export async function postCtrl(port: number, payload: CtrlPayload): Promise<void> {
+  return setCtrl(port, payload);
 }
 
 export async function postTune(port: number, patch: TunePatch): Promise<void> {
@@ -416,4 +603,66 @@ export function postPresetLoad(port: number, name: string): Promise<PresetsListR
 
 export function postPresetDelete(port: number, name: string): Promise<PresetsListResponse> {
   return postPresetAction(port, "delete", name);
+}
+
+export async function getAbilities(
+  baseUrl: string | number,
+  signal?: AbortSignal,
+): Promise<AbilitiesResponse> {
+  const response = await fetch(`${resolveBaseUrl(baseUrl)}/abilities`, {
+    method: "GET",
+    headers: { Accept: "application/json" },
+    signal,
+  });
+  if (!response.ok) {
+    throw new Error(`GET /abilities failed with HTTP ${response.status}`);
+  }
+  const payload = (await response.json()) as Partial<AbilitiesResponse>;
+  return {
+    ok: payload.ok,
+    config: normalizeAbilitySystemConfig(payload.config),
+    state: normalizeAbilitySystemState(payload.state),
+  };
+}
+
+export async function updateAbilities(
+  baseUrl: string | number,
+  payload: AbilitiesUpdateRequest,
+): Promise<AbilitiesResponse> {
+  const response = await fetch(`${resolveBaseUrl(baseUrl)}/abilities`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+  if (!response.ok) {
+    throw new Error(`POST /abilities failed with HTTP ${response.status}`);
+  }
+  const body = (await response.json()) as Partial<AbilitiesResponse>;
+  return {
+    ok: body.ok ?? true,
+    config: normalizeAbilitySystemConfig(body.config),
+    state: normalizeAbilitySystemState(body.state),
+  };
+}
+
+export async function deleteAbilityProfile(
+  baseUrl: string | number,
+  key: string,
+): Promise<AbilityProfileDeleteResponse> {
+  const params = new URLSearchParams({ key });
+  const response = await fetch(
+    `${resolveBaseUrl(baseUrl)}/abilities/profile?${params.toString()}`,
+    {
+      method: "DELETE",
+      headers: { Accept: "application/json" },
+    },
+  );
+  if (!response.ok) {
+    throw new Error(`DELETE /abilities/profile failed with HTTP ${response.status}`);
+  }
+  const body = (await response.json()) as Partial<AbilityProfileDeleteResponse>;
+  return {
+    ok: body.ok ?? true,
+    config: normalizeAbilitySystemConfig(body.config),
+  };
 }
