@@ -918,11 +918,14 @@ fn evaluate_live_mission(
     LiveMissionEval::default()
 }
 
-/// Polls the center reticle ROI at ~10 Hz when `auto_incarnon` is enabled and emits a debounced
-/// one-shot MMB (`Alt-Fire`) trigger once the Incarnon charge gauge reaches 100%.
+/// Polls the center reticle ROI at ~10 Hz when `auto_incarnon` is enabled and emits a latched,
+/// debounced one-shot MMB (`Alt-Fire`) trigger once the Incarnon charge gauge reaches 100%,
+/// while locking out whenever the active cyan Incarnon bar is observed.
 struct AutoIncarnonWatcher {
     last_poll: Option<Instant>,
     last_trigger: Option<Instant>,
+    last_active_seen: Option<Instant>,
+    active_tap_id: u64,
     streak: u8,
     next_id: u64,
 }
@@ -932,6 +935,8 @@ impl Default for AutoIncarnonWatcher {
         Self {
             last_poll: None,
             last_trigger: None,
+            last_active_seen: None,
+            active_tap_id: 0,
             streak: 0,
             next_id: 1,
         }
@@ -942,12 +947,19 @@ impl AutoIncarnonWatcher {
     fn poll(&mut self, now: Instant, rect: [i32; 4], enabled: bool, focused: bool) -> u64 {
         if !enabled || !focused {
             self.streak = 0;
+            self.active_tap_id = 0;
             return 0;
         }
-        if self
-            .last_trigger
-            .is_some_and(|t| now.duration_since(t) < Duration::from_millis(1800))
-        {
+        // Keep the trigger ID latched for the entire hold window so the arbiter thread can never
+        // miss a 1-tick pulse between planner frames.
+        if self.hold_window_active(now) {
+            return self.active_tap_id;
+        }
+        self.active_tap_id = 0;
+        let manual_mmb = unsafe { GetAsyncKeyState(0x04) } < 0;
+        if manual_mmb {
+            self.streak = 0;
+            self.last_trigger = Some(now);
             return 0;
         }
         if self
@@ -957,28 +969,61 @@ impl AutoIncarnonWatcher {
             return 0;
         }
         self.last_poll = Some(now);
-        let ready =
+        let state =
             crate::ui_vision::capture_rect_roi(rect, crate::ui_vision::INCARNON_RETICLE_ROI)
                 .ok()
-                .is_some_and(|frame| crate::ui_vision::detect_incarnon_full_charge(&frame));
-        if ready {
-            self.streak = self.streak.saturating_add(1);
-            if self.streak >= 2 {
+                .map_or(crate::ui_vision::IncarnonReticleState::NotReady, |frame| {
+                    crate::ui_vision::classify_incarnon_reticle(&frame)
+                });
+        self.observe_sample(now, state)
+    }
+
+    fn observe_sample(
+        &mut self,
+        now: Instant,
+        state: crate::ui_vision::IncarnonReticleState,
+    ) -> u64 {
+        use crate::ui_vision::IncarnonReticleState;
+        match state {
+            IncarnonReticleState::Active => {
                 self.streak = 0;
-                self.last_trigger = Some(now);
-                let id = self.next_id;
-                self.next_id = self.next_id.wrapping_add(1).max(1);
-                return id;
+                self.last_active_seen = Some(now);
+                0
             }
-        } else {
-            self.streak = 0;
+            IncarnonReticleState::NotReady => {
+                self.streak = 0;
+                0
+            }
+            IncarnonReticleState::Ready => {
+                if self
+                    .last_trigger
+                    .is_some_and(|t| now.duration_since(t) < Duration::from_millis(2200))
+                    || self
+                        .last_active_seen
+                        .is_some_and(|t| now.duration_since(t) < Duration::from_millis(1200))
+                {
+                    self.streak = 0;
+                    return 0;
+                }
+                self.streak = self.streak.saturating_add(1);
+                if self.streak >= 2 {
+                    self.streak = 0;
+                    self.last_trigger = Some(now);
+                    let id = self.next_id;
+                    self.next_id = self.next_id.wrapping_add(1).max(1);
+                    self.active_tap_id = id;
+                    return id;
+                }
+                0
+            }
         }
-        0
     }
 
     fn hold_window_active(&self, now: Instant) -> bool {
-        self.last_trigger
-            .is_some_and(|t| now.duration_since(t) < Duration::from_millis(700))
+        self.active_tap_id != 0
+            && self
+                .last_trigger
+                .is_some_and(|t| now.duration_since(t) < Duration::from_millis(750))
     }
 }
 
@@ -1655,9 +1700,20 @@ fn start_arbiter_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
                                 combat_keys.push(SCAN_SHIFT);
                             }
                         }
-                        if is_melee && dir.allow_combat_fire && now_ms.saturating_sub(last_melee_ms) >= 140 {
+                        if is_melee
+                            && !(suppress_lmb_for_incarnon || manual_altfire_quiet)
+                            && dir.allow_combat_fire
+                            && now_ms.saturating_sub(last_melee_ms) >= 140
+                        {
                             last_melee_ms = now_ms;
                             aux_tap = Some((SCAN_E, now_inst + Duration::from_millis(45)));
+                        }
+                        if (suppress_lmb_for_incarnon || manual_altfire_quiet)
+                            && aux_tap.is_some_and(|(sc, _)| {
+                                sc == SCAN_R || sc == SCAN_F || sc == SCAN_E
+                            })
+                        {
+                            aux_tap = None;
                         }
                         if let Some((sc, _)) = aux_tap {
                             combat_keys.push(sc);
@@ -1779,7 +1835,8 @@ fn start_arbiter_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
                                         }
                                     }
                                     CombatAction::Melee { .. }
-                                        if now_ms.saturating_sub(last_melee_ms) >= 140 =>
+                                        if !(suppress_lmb_for_incarnon || manual_altfire_quiet)
+                                            && now_ms.saturating_sub(last_melee_ms) >= 140 =>
                                     {
                                         last_melee_ms = now_ms;
                                         aux_tap = Some((SCAN_E, now_inst + Duration::from_millis(45)));
@@ -1787,7 +1844,15 @@ fn start_arbiter_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
                                     _ => {}
                                 }
                             }
-                            if dir.combat.need_warframe_weapons
+                            let incarnon_quiet =
+                                suppress_lmb_for_incarnon || manual_altfire_quiet;
+                            if incarnon_quiet {
+                                if aux_tap.is_some_and(|(sc, _)| {
+                                    sc == SCAN_R || sc == SCAN_F || sc == SCAN_E
+                                }) {
+                                    aux_tap = None;
+                                }
+                            } else if dir.combat.need_warframe_weapons
                                 && now_ms.saturating_sub(last_weapon_drop_ms) >= 500
                             {
                                 if in_operator && allow_operator {
@@ -4369,5 +4434,37 @@ mod tests {
         assert!(f.bj_reject.is_empty());
 
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn auto_incarnon_watcher_latches_tap_and_locks_out_during_active_form() {
+        use crate::ui_vision::IncarnonReticleState;
+
+        let mut w = AutoIncarnonWatcher::default();
+        let t0 = Instant::now();
+
+        // Needs 2 consecutive Ready samples to fire.
+        assert_eq!(w.observe_sample(t0, IncarnonReticleState::Ready), 0);
+        let id1 = w.observe_sample(t0 + Duration::from_millis(100), IncarnonReticleState::Ready);
+        assert_eq!(id1, 1);
+
+        // Hold window stays active and latched across planner ticks for 750 ms.
+        assert!(w.hold_window_active(t0 + Duration::from_millis(500)));
+        assert_eq!(w.active_tap_id, 1);
+        assert!(!w.hold_window_active(t0 + Duration::from_millis(900)));
+
+        // Cooldown (< 2200 ms) prevents double-tapping during transform animation.
+        assert_eq!(w.observe_sample(t0 + Duration::from_millis(1800), IncarnonReticleState::Ready), 0);
+        assert_eq!(w.observe_sample(t0 + Duration::from_millis(1900), IncarnonReticleState::Ready), 0);
+
+        // Seeing Active Incarnon locks out triggering for 1200 ms even after the 2200 ms cooldown.
+        assert_eq!(w.observe_sample(t0 + Duration::from_millis(2100), IncarnonReticleState::Active), 0);
+        assert_eq!(w.observe_sample(t0 + Duration::from_millis(2500), IncarnonReticleState::Ready), 0);
+        assert_eq!(w.observe_sample(t0 + Duration::from_millis(2600), IncarnonReticleState::Ready), 0);
+
+        // Once Active has cleared for >= 1200 ms and weapon recharges to Ready, triggers again.
+        assert_eq!(w.observe_sample(t0 + Duration::from_millis(3400), IncarnonReticleState::Ready), 0);
+        let id2 = w.observe_sample(t0 + Duration::from_millis(3500), IncarnonReticleState::Ready);
+        assert_eq!(id2, 2);
     }
 }

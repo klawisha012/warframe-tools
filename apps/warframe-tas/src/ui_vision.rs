@@ -663,9 +663,22 @@ pub const INCARNON_RETICLE_ROI: NormRect = NormRect {
     max_y: 0.58,
 };
 
-/// Detects whether an Incarnon weapon reticle shows a full bottom charge arc AND the glowing
-/// cyan ready-to-transform chevron beneath it (works across 16:9 / 21:9 and 720p..4K via `vh`).
-pub fn detect_incarnon_full_charge(frame: &RgbaFrame) -> bool {
+/// Visual state of an Incarnon weapon reticle beneath the crosshair.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum IncarnonReticleState {
+    NotReady,
+    /// Full white bottom charge arc (`dy 25..=39`) + cyan ready chevron below (`dy 40..=54`),
+    /// with no cyan fill inside the bar itself.
+    Ready,
+    /// Active Incarnon form: the bottom gauge bar itself (`dy 25..=39`) is cyan.
+    Active,
+}
+
+/// Classifies the Incarnon reticle gauge beneath the crosshair across 16:9 / 21:9 and 720p..4K via `vh`.
+///
+/// Separating the gauge bar (`dy 25..=39`) from the ready chevron (`dy 40..=54`) prevents active
+/// Incarnon form (cyan bar) from ever matching `Ready` even over bright white backgrounds.
+pub fn classify_incarnon_reticle(frame: &RgbaFrame) -> IncarnonReticleState {
     #[inline]
     fn is_white(rgba: [u8; 4]) -> bool {
         let [r, g, b, _] = rgba;
@@ -676,17 +689,20 @@ pub fn detect_incarnon_full_charge(frame: &RgbaFrame) -> bool {
     #[inline]
     fn is_incarnon_cyan(rgba: [u8; 4]) -> bool {
         let [r, g, b, _] = rgba;
-        g >= 150 && b >= 130 && g.min(b).saturating_sub(r) >= 70
+        g >= 115 && b >= 100 && g.min(b).saturating_sub(r) >= 38
     }
 
     const INV_1080: f32 = 1.0 / 1080.0;
-    let mut left_white = 0u32;
-    let mut right_white = 0u32;
+    let mut bar_left_white = 0u32;
+    let mut bar_mid_white = 0u32;
+    let mut bar_right_white = 0u32;
+    let mut bar_cyan = 0u32;
+    let mut bar_wing_cyan = 0u32;
     let mut chev_cyan = 0u32;
     let mut outer_cyan = 0u32;
     let mut outer_white = 0u32;
 
-    for dy in 20..=62i32 {
+    for dy in 22..=54i32 {
         let v_h = dy as f32 * INV_1080;
         for dx in -56..=56i32 {
             let Some(px) = frame.sample_centered_vh(dx as f32 * INV_1080, v_h) else {
@@ -694,14 +710,32 @@ pub fn detect_incarnon_full_charge(frame: &RgbaFrame) -> bool {
             };
             let white = is_white(px);
             let cyan = is_incarnon_cyan(px);
-            if dy <= 48 {
-                if (-40..=-10).contains(&dx) && white {
-                    left_white += 1;
-                } else if (10..=40).contains(&dx) && white {
-                    right_white += 1;
+            if (25..=39).contains(&dy) {
+                if (-40..=-14).contains(&dx) {
+                    if white {
+                        bar_left_white += 1;
+                    }
+                    if cyan {
+                        bar_cyan += 1;
+                        bar_wing_cyan += 1;
+                    }
+                } else if (14..=40).contains(&dx) {
+                    if white {
+                        bar_right_white += 1;
+                    }
+                    if cyan {
+                        bar_cyan += 1;
+                        bar_wing_cyan += 1;
+                    }
+                } else if (-13..=13).contains(&dx) {
+                    if white {
+                        bar_mid_white += 1;
+                    }
+                    if cyan {
+                        bar_cyan += 1;
+                    }
                 }
-            }
-            if dy >= 30 && (-20..=20).contains(&dx) && cyan {
+            } else if (40..=54).contains(&dy) && (-16..=16).contains(&dx) && cyan {
                 chev_cyan += 1;
             }
             if dx <= -44 || dx >= 44 {
@@ -715,11 +749,28 @@ pub fn detect_incarnon_full_charge(frame: &RgbaFrame) -> bool {
         }
     }
 
-    left_white >= 24
-        && right_white >= 24
-        && chev_cyan >= 18
-        && outer_cyan < 90
+    if outer_cyan >= 90 {
+        return IncarnonReticleState::NotReady;
+    }
+    if bar_cyan >= 20 || bar_wing_cyan >= 12 {
+        return IncarnonReticleState::Active;
+    }
+    if bar_left_white >= 20
+        && bar_right_white >= 20
+        && bar_mid_white >= 24
+        && chev_cyan >= 12
+        && bar_cyan < 12
         && outer_white < 400
+    {
+        IncarnonReticleState::Ready
+    } else {
+        IncarnonReticleState::NotReady
+    }
+}
+
+/// Convenience wrapper returning `true` iff the reticle is in `IncarnonReticleState::Ready`.
+pub fn detect_incarnon_full_charge(frame: &RgbaFrame) -> bool {
+    classify_incarnon_reticle(frame) == IncarnonReticleState::Ready
 }
 
 #[cfg(test)]
@@ -1198,36 +1249,59 @@ mod tests {
     }
 
     #[test]
-    fn detect_incarnon_full_charge_distinguishes_full_partial_red_glow_and_flash() {
+    fn detect_incarnon_full_charge_distinguishes_full_active_partial_red_glow_and_flash() {
         let white = [245, 245, 245, 255];
-        let cyan = [22, 233, 203, 255];
+        let cyan = [62, 185, 160, 255];
         let dark_bg = [40, 48, 48, 255];
 
-        // 1) Partial charge (left white arc only, no cyan chevron) -> false
+        // 1) Partial charge (left white arc only, no cyan chevron) -> NotReady
         let mut partial = RgbaFrame::new_full(1920, 1080, dark_bg);
-        paint_segment_vh(&mut partial, -0.033, 0.028, -0.010, 0.036, 0.0022, white);
+        paint_segment_vh(&mut partial, -0.033, 0.028, -0.010, 0.034, 0.0022, white);
         let partial_roi = partial.crop_norm_roi(INCARNON_RETICLE_ROI).unwrap();
+        assert_eq!(classify_incarnon_reticle(&partial_roi), IncarnonReticleState::NotReady);
         assert!(!detect_incarnon_full_charge(&partial_roi));
 
-        // 2) Full charge (both left+right white arcs + cyan ready chevron) -> true on 1080p & 1440p
+        // 2) Full charge (white bar + cyan ready chevron below) -> Ready on 1080p & 1440p
         for (w, h) in [(1920, 1080), (2560, 1440)] {
             let mut full = RgbaFrame::new_full(w, h, dark_bg);
             paint_segment_vh(&mut full, -0.034, 0.028, 0.034, 0.034, 0.0022, white);
-            paint_segment_vh(&mut full, -0.011, 0.041, 0.011, 0.041, 0.0028, cyan);
+            paint_segment_vh(&mut full, -0.008, 0.041, 0.008, 0.041, 0.0026, cyan);
             let roi = full.crop_norm_roi(INCARNON_RETICLE_ROI).unwrap();
-            assert!(detect_incarnon_full_charge(&roi), "expected full charge at {w}x{h}");
+            assert_eq!(
+                classify_incarnon_reticle(&roi),
+                IncarnonReticleState::Ready,
+                "expected Ready at {w}x{h}"
+            );
+            assert!(detect_incarnon_full_charge(&roi));
         }
 
-        // 3) Full white arc with bright red enemy highlight underneath (no cyan) -> false
+        // 3) Active Incarnon form (cyan bar + cyan chevron, even over bright white background) -> Active
+        let mut active = RgbaFrame::new_full(1920, 1080, dark_bg);
+        paint_segment_vh(&mut active, -0.035, 0.026, 0.035, 0.026, 0.005, white);
+        paint_segment_vh(&mut active, -0.034, 0.030, 0.034, 0.035, 0.0025, cyan);
+        paint_segment_vh(&mut active, -0.009, 0.042, 0.009, 0.042, 0.0026, cyan);
+        let active_roi = active.crop_norm_roi(INCARNON_RETICLE_ROI).unwrap();
+        assert_eq!(classify_incarnon_reticle(&active_roi), IncarnonReticleState::Active);
+        assert!(!detect_incarnon_full_charge(&active_roi));
+
+        // 4) Drained Active Incarnon (only left cyan wing remaining over bright white bg) -> Active
+        let mut drained = RgbaFrame::new_full(1920, 1080, dark_bg);
+        paint_segment_vh(&mut drained, -0.034, 0.032, 0.034, 0.032, 0.004, white);
+        paint_segment_vh(&mut drained, -0.034, 0.028, -0.016, 0.034, 0.0025, cyan);
+        paint_segment_vh(&mut drained, -0.008, 0.042, 0.008, 0.042, 0.0026, cyan);
+        let drained_roi = drained.crop_norm_roi(INCARNON_RETICLE_ROI).unwrap();
+        assert_eq!(classify_incarnon_reticle(&drained_roi), IncarnonReticleState::Active);
+
+        // 5) Full white arc with bright red enemy highlight underneath (no cyan) -> NotReady
         let mut red_bg = RgbaFrame::new_full(1920, 1080, dark_bg);
         paint_segment_vh(&mut red_bg, -0.034, 0.028, 0.034, 0.034, 0.0022, white);
         paint_segment_vh(&mut red_bg, -0.014, 0.042, 0.014, 0.042, 0.004, [245, 30, 30, 255]);
         let red_roi = red_bg.crop_norm_roi(INCARNON_RETICLE_ROI).unwrap();
-        assert!(!detect_incarnon_full_charge(&red_roi));
+        assert_eq!(classify_incarnon_reticle(&red_roi), IncarnonReticleState::NotReady);
 
-        // 4) Bright cyan flashbang flooding the whole ROI -> rejected by outer background guard
+        // 6) Bright cyan flashbang flooding the whole ROI -> rejected by outer background guard
         let flash = RgbaFrame::new_full(1920, 1080, cyan);
         let flash_roi = flash.crop_norm_roi(INCARNON_RETICLE_ROI).unwrap();
-        assert!(!detect_incarnon_full_charge(&flash_roi));
+        assert_eq!(classify_incarnon_reticle(&flash_roi), IncarnonReticleState::NotReady);
     }
 }
