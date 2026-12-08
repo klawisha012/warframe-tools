@@ -1,0 +1,24 @@
+[package]
+name = "wf-bot"
+version = "0.2.0"
+edition = "2021"
+description = "Unified Warframe autopilot daemon and click-through Tauri v2 overlay"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[features]
+default = ["custom-protocol"]
+custom-protocol = ["tauri/custom-protocol"]
+
+[dependencies]
+wf_proto = { path = "../../crates/wf_proto" }
+wf_spatial = { path = "../../crates/wf_spatial" }
+wf_mem = { path = "../../crates/wf_mem" }
+wf_autopilot = { path = "../../crates/wf_autopilot" }
+wf_replay = { path = "../../crates/wf_replay" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
+tauri = { version = "2", features = [] }
+tauri-plugin-global-shortcut = "2"

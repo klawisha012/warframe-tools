@@ -104,7 +104,7 @@ _Avoid_: AirField, MacroCorridor
 Изолированный детерминированный модуль внутри чистого ядра без зависимостей от ОС и потоков (`Console Hacking Worker`, `UI Modal Worker`, `World Barrier Worker`).
 
 **Runtime Worker**:
-Отдельный асинхронный исполнитель уровня процесса в `warframe-tas` только для I/O и фоновых вычислений (`NavMeshWorker`, `ModalVisionWorker`, `StarChartLauncherWorker`, `OcrWorker`, `AsyncReplayWriter`, парсер `eelog`).
+Отдельный асинхронный исполнитель уровня процесса в `wf-bot` только для I/O и фоновых вычислений (`NavMeshWorker`, `ModalVisionWorker`, `StarChartLauncherWorker`, `OcrWorker`, `AsyncReplayWriter`, парсер `eelog`).
 
 **Console Hacking Worker**:
 Семейство **Domain Worker** для взлома консолей (`minigames.rs`), разделённое на решатели по фракциям (дешифратор, Гринир, Корпус, Нармер).
@@ -192,7 +192,7 @@ _Avoid_: headshot-only (у части врагов и боссов максим�
 Высший по приоритету **Guard Worker**, мгновенно отзывающий **Input Lease** и сбрасывающий все зажатые клавиши и кнопки мыши при потере фокуса окна игры.
 
 **Dev HTTP API**:
-Локальный программный интерфейс управления и телеметрии headless-демона (`:17845`) для CLI-инструментов (`wf-dev`) и **WF Overlay**.
+Локальный программный интерфейс управления и телеметрии `wf-bot` (`:17845`) для CLI/отладчика `wf-debug` и встроенного **WF Overlay**.
 
 **WF Overlay**:
 Интерфейс оператора в двух режимах — компактный оверлей поверх окна игры (включая прозрачное click-through ESP-окно проекции объектов) и браузерная консоль для управления **Locomotion Policy**, **MissionDirector**, **Combat System**, 3D ESP, конфигурациями настроек (`config/presets/*.json`) и живой телеметрией через **Dev HTTP API**.
@@ -212,7 +212,7 @@ _Avoid_: Web Overlay
 Снимок одного тика **NavV2Pipeline** с позой, **3D Spatial Sector**, состоянием **HUD Waypoint Pipeline**, активным навыком, владельцем **Input Lease**, вердиктом **Guard Orchestrator**, выбранным действием, диагностикой отказов, владельцем **Camera Arbiter**, активным **Interactive Barrier** и списком **Dynamic Target**.
 
 **Dynamic Target**:
-Живая динамическая цель кадра (`LotusNpcAvatar`, враг, цель захвата, активный маркер цели или разрушаемая решётка), записываемая с дельта-кодированием в поток **Decision Frame** и отображаемая в 3D-вьюпорте `wf-replay`.
+Живая динамическая цель кадра (`LotusNpcAvatar`, враг, цель захвата, активный маркер цели или разрушаемая решётка), записываемая с дельта-кодированием в поток **Decision Frame** и отображаемая в 3D-вьюпорте `wf-debug view`.
 
 **Stall Hotspot**:
 Непрерывный интервал забега без продвижения вперёд, сгруппированный по **3D Spatial Sector** и классифицированный по первопричине.

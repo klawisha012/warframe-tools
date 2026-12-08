@@ -5,9 +5,7 @@ members = [
     "crates/wf_mem",
     "crates/wf_autopilot",
     "crates/wf_replay",
-    "apps/warframe-tas",
-    "apps/wf-replay",
-    "apps/wf-dev",
+    "apps/wf-bot",
+    "apps/wf-debug",
 ]
-exclude = ["apps/wf-overlay/src-tauri"]
 resolver = "2"

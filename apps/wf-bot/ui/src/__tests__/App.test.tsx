@@ -1,0 +1,440 @@
+import { cleanup, fireEvent, render, waitFor } from "@solidjs/testing-library";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { App } from "../App";
+import { SUPPORTED_FRAMES, type StateResponse } from "../types";
+
+function makeLiveState(overrides: Partial<StateResponse> = {}): StateResponse {
+  return {
+    attached: true,
+    error: "",
+    speed: 18.4,
+    aim_on: false,
+    autofire_on: false,
+    scenario: {
+      mode: "capture",
+      active: "capture",
+      switched_from: null,
+      phase: "Objective",
+    },
+    walk: {
+      on: false,
+      status: "paused",
+      action: "idle",
+    },
+    locomotion: {
+      policy: {
+        allow_operator: false,
+        allow_archwing: true,
+        allow_kdrive: true,
+        frame_source: "auto",
+        frames: {
+          titania: true,
+          wukong: true,
+          nova: true,
+          volt: true,
+          gauss: true,
+          zephyr: true,
+        },
+      },
+      detected_frame: "Titania",
+      effective_frame: "Titania",
+      active_vehicle: "None",
+      active_family: "Razorwing",
+    },
+    ...overrides,
+  };
+}
+
+afterEach(() => {
+  cleanup();
+  vi.restoreAllMocks();
+});
+
+describe("App overlay UI", () => {
+  it("renders collapsed HUD badge and shows waiting indicator when daemon is offline", async () => {
+    vi.spyOn(globalThis, "fetch").mockRejectedValue(new Error("ECONNREFUSED"));
+
+    const { getByTestId, findByText } = render(() => (
+      <App initialExpanded={false} pollIntervalMs={60_000} />
+    ));
+
+    expect(getByTestId("hud-badge")).toBeTruthy();
+    expect(await findByText(/Ожидание wf-bot/i)).toBeTruthy();
+  });
+
+  it("renders live telemetry and sends POST /ctrl for Start/Pause, Combat, and Autofire", async () => {
+    const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.endsWith("/state")) {
+        return new Response(JSON.stringify(makeLiveState()), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      return new Response("{}", { status: 200 });
+    });
+
+    const { getByTestId } = render(() => (
+      <App initialExpanded={true} pollIntervalMs={60_000} />
+    ));
+
+    await waitFor(() => {
+      expect(getByTestId("telemetry-phase").textContent).toBe("Objective");
+      expect(getByTestId("telemetry-speed").textContent).toBe("18.4 m/s");
+      expect(getByTestId("telemetry-frame").textContent).toBe("Titania");
+      expect(getByTestId("telemetry-vehicle").textContent).toBe("None");
+    });
+
+    fireEvent.click(getByTestId("ctrl-walk-btn"));
+    fireEvent.click(getByTestId("ctrl-aim-btn"));
+    fireEvent.click(getByTestId("ctrl-autofire-btn"));
+
+    const ctrlBodies = fetchMock.mock.calls
+      .filter(([url]) => String(url).endsWith("/ctrl"))
+      .map(([, init]) => JSON.parse(String(init?.body)));
+
+    expect(ctrlBodies).toEqual([{ walk: true }, { auto_aim: false }, { autofire: true }]);
+  });
+
+  it("keeps Warframe parkour locked on and sends exact Contract D keys via POST /tune", async () => {
+    const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.endsWith("/state")) {
+        return new Response(JSON.stringify(makeLiveState()), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      return new Response("{}", { status: 200 });
+    });
+
+    const { getByTestId } = render(() => (
+      <App initialExpanded={true} pollIntervalMs={60_000} />
+    ));
+
+    await waitFor(() => {
+      expect(getByTestId("telemetry-phase").textContent).toBe("Objective");
+    });
+
+    const parkour = getByTestId("toggle-warframe-parkour") as HTMLInputElement;
+    expect(parkour.checked).toBe(true);
+    expect(parkour.disabled).toBe(true);
+
+    const operator = getByTestId("toggle-operator") as HTMLInputElement;
+    expect(operator.checked).toBe(false);
+    fireEvent.click(operator);
+
+    fireEvent.click(getByTestId("toggle-archwing"));
+    fireEvent.click(getByTestId("toggle-kdrive"));
+
+    // Switch frame_source to manual -> select Volt -> switch to abilities_off -> back to auto
+    fireEvent.click(getByTestId("frame-source-manual"));
+    const frameSelect = getByTestId("manual-frame-select") as HTMLSelectElement;
+    fireEvent.change(frameSelect, { target: { value: "Volt" } });
+    fireEvent.click(getByTestId("frame-source-off"));
+    fireEvent.click(getByTestId("frame-source-auto"));
+
+    // Toggle all 6 supported warframes
+    for (const frame of SUPPORTED_FRAMES) {
+      fireEvent.click(getByTestId(`toggle-frame-${frame.toLowerCase()}`));
+    }
+
+    const tuneBodies = fetchMock.mock.calls
+      .filter(([url, init]) => String(url).endsWith("/tune") && init?.method === "POST")
+      .map(([, init]) => JSON.parse(String(init?.body)));
+
+    expect(tuneBodies).toEqual([
+      { allow_operator: true },
+      { allow_archwing: false },
+      { allow_kdrive: false },
+      { frame_source: "titania" },
+      { frame_source: "volt" },
+      { frame_source: "abilities_off" },
+      { frame_source: "auto" },
+      { allow_titania: false },
+      { allow_wukong: false },
+      { allow_nova: false },
+      { allow_volt: false },
+      { allow_gauss: false },
+      { allow_zephyr: false },
+    ]);
+  });
+
+  it("switches across Autorun, Combat/Loadout, Objects, and Tune tabs and invokes live daemon APIs", async () => {
+    const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.endsWith("/state")) {
+        return new Response(
+          JSON.stringify(
+            makeLiveState({
+              loadout: { primary: true, secondary: true, melee: true },
+              counts: {
+                objects: 42,
+                enemies: 7,
+                objectives: 1,
+                exits: 1,
+                coll_shapes: 180,
+                view_shapes: 240,
+              },
+            }),
+          ),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (url.includes("/objects?")) {
+        return new Response(
+          JSON.stringify({
+            total_matched: 1,
+            items: [
+              {
+                kind: "CaptureTarget",
+                distance: 15.5,
+                pos: [10, 2, -4],
+                dy: 1.2,
+                categories: ["objectives"],
+              },
+            ],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (url.endsWith("/route?audit=1")) {
+        return new Response(
+          JSON.stringify({
+            summary: {
+              stops: 2,
+              unreachable: 0,
+              total_m: 64,
+              first_m: 15.5,
+              jumps: 0,
+              objective: true,
+              mark_visited: false,
+              label: null,
+              mode: "local_3d",
+              generation: 2,
+              rebuild_reason: "target_moved",
+              wall_clips: 0,
+            },
+            stops: [],
+            audit: {
+              checked_segments: 9,
+              wall_clips: [],
+              min_clearance_m: 0.91,
+              avg_clearance_m: 1.5,
+            },
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (url.endsWith("/tune") || url.endsWith("/tune/reset")) {
+        return new Response(
+          JSON.stringify({ hack_mode: "auto", beam_width: 8, target_rotations: 1 }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      return new Response("{}", { status: 200 });
+    });
+
+    const { getByTestId, findAllByText } = render(() => (
+      <App initialExpanded={true} pollIntervalMs={60_000} />
+    ));
+
+    await waitFor(() => {
+      expect(getByTestId("telemetry-phase").textContent).toBe("Objective");
+    });
+
+    // Autorun tab: hack_mode, MissionDirector toggle, route audit, emergency cancel
+    fireEvent.click(getByTestId("tab-btn-autorun"));
+    fireEvent.click(getByTestId("hack-mode-cipher"));
+    fireEvent.click(getByTestId("toggle-director-btn"));
+    fireEvent.click(getByTestId("route-audit-btn"));
+    await waitFor(() => {
+      expect(getByTestId("route-audit-result").textContent).toContain("0.91");
+    });
+    fireEvent.click(getByTestId("ctrl-cancel-btn"));
+
+    // Combat tab: auto-aim and loadout slot toggles
+    fireEvent.click(getByTestId("tab-btn-combat"));
+    fireEvent.click(getByTestId("combat-autoaim-toggle"));
+    fireEvent.click(getByTestId("loadout-secondary-btn"));
+
+    // Objects tab: loads /objects and filters by category
+    fireEvent.click(getByTestId("tab-btn-objects"));
+    expect((await findAllByText("CaptureTarget")).length).toBeGreaterThanOrEqual(1);
+    fireEvent.click(getByTestId("objects-cat-enemies"));
+
+    // Tune tab: trace toggle and tune reset
+    fireEvent.click(getByTestId("tab-btn-tune"));
+    fireEvent.click(getByTestId("trace-toggle-btn"));
+    fireEvent.click(getByTestId("tune-reset-btn"));
+
+    const calls = fetchMock.mock.calls.map(([u, init]) => ({
+      url: String(u),
+      method: init?.method ?? "GET",
+      body: init?.body ? JSON.parse(String(init.body)) : null,
+    }));
+
+    expect(calls).toContainEqual({
+      url: "http://127.0.0.1:17845/tune",
+      method: "POST",
+      body: { hack_mode: "cipher" },
+    });
+    expect(calls).toContainEqual({
+      url: "http://127.0.0.1:17845/ctrl",
+      method: "POST",
+      body: { scenario: "off" },
+    });
+    expect(calls).toContainEqual({
+      url: "http://127.0.0.1:17845/ctrl",
+      method: "POST",
+      body: { auto_aim: false },
+    });
+    expect(calls).toContainEqual({
+      url: "http://127.0.0.1:17845/ctrl",
+      method: "POST",
+      body: { allow_secondary: false },
+    });
+    expect(calls).toContainEqual({
+      url: "http://127.0.0.1:17845/cancel",
+      method: "POST",
+      body: {},
+    });
+    expect(calls).toContainEqual({
+      url: "http://127.0.0.1:17845/trace/start",
+      method: "POST",
+      body: {},
+    });
+    expect(calls).toContainEqual({
+      url: "http://127.0.0.1:17845/tune/reset",
+      method: "POST",
+      body: {},
+    });
+  });
+
+  it("toggles collapsible dashboard sidebar and updates top breadcrumb on navigation", async () => {
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(
+      new Response(JSON.stringify(makeLiveState()), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      }),
+    );
+
+    const { getByTestId } = render(() => (
+      <App initialExpanded={true} pollIntervalMs={60_000} />
+    ));
+
+    const toggleBtn = getByTestId("sidebar-toggle-btn");
+    expect(toggleBtn.getAttribute("aria-expanded")).toBe("true");
+    expect(getByTestId("active-breadcrumb").textContent).toContain("Локомоция");
+
+    fireEvent.click(getByTestId("tab-btn-combat"));
+    expect(getByTestId("active-breadcrumb").textContent).toContain("Бой");
+
+    fireEvent.click(toggleBtn);
+    expect(toggleBtn.getAttribute("aria-expanded")).toBe("false");
+    fireEvent.click(toggleBtn);
+    expect(toggleBtn.getAttribute("aria-expanded")).toBe("true");
+  });
+
+  it("toggles ESP settings in ObjectsTab and saves/loads presets in TuneTab", async () => {
+    const calls: { url: string; method: string; body?: unknown }[] = [];
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const url = String(input);
+      const method = init?.method ?? "GET";
+      const body = init?.body ? JSON.parse(String(init.body)) : undefined;
+      calls.push({ url, method, body });
+
+      if (url.endsWith("/state")) {
+        return new Response(JSON.stringify(makeLiveState()), { status: 200 });
+      }
+      if (url.endsWith("/esp/config") && method === "POST") {
+        return new Response(
+          JSON.stringify({ enabled: true, categories: ["containers"], exact: [], max_dist_m: 250 }),
+          { status: 200 },
+        );
+      }
+      if (url.endsWith("/esp/config")) {
+        return new Response(
+          JSON.stringify({ enabled: false, categories: [], exact: [], max_dist_m: 250 }),
+          { status: 200 },
+        );
+      }
+      if (url.endsWith("/presets/save")) {
+        return new Response(JSON.stringify({ active: "Duviri", presets: ["Duviri"] }), {
+          status: 200,
+        });
+      }
+      if (url.endsWith("/presets/load")) {
+        return new Response(JSON.stringify({ active: "Duviri", presets: ["Duviri"] }), {
+          status: 200,
+        });
+      }
+      if (url.endsWith("/presets")) {
+        return new Response(JSON.stringify({ active: null, presets: [] }), { status: 200 });
+      }
+      if (url.includes("/objects")) {
+        return new Response(
+          JSON.stringify({
+            total_matched: 1,
+            items: [
+              {
+                kind: "DuviriRockItemContainer",
+                distance: 84.7,
+                pos: [1, 2, 3],
+                dy: -61.5,
+                categories: ["containers"],
+              },
+            ],
+          }),
+          { status: 200 },
+        );
+      }
+      return new Response("{}", { status: 200 });
+    });
+
+    const { getByTestId, findByTestId } = render(() => (
+      <App initialExpanded={true} pollIntervalMs={60_000} />
+    ));
+
+    await waitFor(() => {
+      expect(getByTestId("telemetry-phase").textContent).toBe("Objective");
+    });
+
+    fireEvent.click(getByTestId("tab-btn-objects"));
+    fireEvent.click(getByTestId("esp-toggle-btn"));
+    fireEvent.click(getByTestId("esp-cat-containers"));
+
+    expect(calls).toContainEqual({
+      url: "http://127.0.0.1:17845/esp/config",
+      method: "POST",
+      body: { enabled: true },
+    });
+    expect(calls).toContainEqual({
+      url: "http://127.0.0.1:17845/esp/config",
+      method: "POST",
+      body: { categories: ["containers"] },
+    });
+
+    fireEvent.click(getByTestId("tab-btn-tune"));
+    const input = getByTestId("preset-name-input") as HTMLInputElement;
+    fireEvent.input(input, { target: { value: "Duviri" } });
+    fireEvent.click(getByTestId("preset-save-btn"));
+
+    const loadBtn = (await findByTestId("preset-load-Duviri")) as HTMLButtonElement;
+    await waitFor(() => {
+      expect(loadBtn.disabled).toBe(false);
+    });
+    fireEvent.click(loadBtn);
+
+    expect(calls).toContainEqual({
+      url: "http://127.0.0.1:17845/presets/save",
+      method: "POST",
+      body: { name: "Duviri" },
+    });
+    expect(calls).toContainEqual({
+      url: "http://127.0.0.1:17845/presets/load",
+      method: "POST",
+      body: { name: "Duviri" },
+    });
+  });
+});

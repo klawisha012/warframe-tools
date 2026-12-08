@@ -43,6 +43,6 @@ mission_stats.jsonl.tmp
 /target/
 runs.jsonl
 
-# Node / frontend build artifacts (apps/wf-overlay)
+# Node / frontend build artifacts (apps/wf-bot/ui)
 node_modules/
-apps/wf-overlay/dist/
+apps/wf-bot/ui/dist/

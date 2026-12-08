@@ -1,9 +1,0 @@
-[package]
-name = "wf-replay"
-version = "0.2.0"
-edition = "2021"
-
-[dependencies]
-wf_spatial = { path = "../../crates/wf_spatial" }
-wf_replay = { path = "../../crates/wf_replay" }
-eframe = { version = "0.31", default-features = false, features = ["glow", "default_fonts"] }

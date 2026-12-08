@@ -1,0 +1,52 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "wf-bot",
+  "version": "0.2.0",
+  "identifier": "dev.warframe-tools.wf-bot",
+  "build": {
+    "devUrl": "http://localhost:1420",
+    "frontendDist": "ui/dist"
+  },
+  "app": {
+    "withGlobalTauri": false,
+    "windows": [
+      {
+        "label": "main",
+        "title": "WF Bot",
+        "width": 320,
+        "height": 56,
+        "x": 24,
+        "y": 24,
+        "resizable": false,
+        "decorations": false,
+        "transparent": true,
+        "alwaysOnTop": true,
+        "skipTaskbar": true,
+        "shadow": false
+      },
+      {
+        "label": "esp",
+        "title": "WF ESP",
+        "url": "index.html?view=esp",
+        "width": 1280,
+        "height": 720,
+        "x": 0,
+        "y": 0,
+        "visible": false,
+        "focus": false,
+        "resizable": false,
+        "decorations": false,
+        "transparent": true,
+        "alwaysOnTop": true,
+        "skipTaskbar": true,
+        "shadow": false
+      }
+    ],
+    "security": {
+      "csp": null
+    }
+  },
+  "bundle": {
+    "active": false
+  }
+}
