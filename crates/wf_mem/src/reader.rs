@@ -578,7 +578,10 @@ fn categories(name: &str, h: &[String]) -> Vec<String> {
         || name.contains("Corrupted")
         || name.contains("Orokin")
         || name.contains("Grineer")
-        || name.contains("Corpus");
+        || name.contains("Corpus")
+        || name.contains("EliteAlert")
+        || name.contains("Arbitration")
+        || name.contains("ShieldDrone");
     let companion = !is_hostile_sentinel
         && (has("PetAvatar")
             || has("LotusRoboPetAvatar")
@@ -1541,6 +1544,8 @@ mod tests {
         let rogue = h(&["LotusRogueSentinelAvatar", "LotusSentinelAvatar", "LotusNpcAvatar", "LotusAvatar", "Avatar", "BaseAvatar", "Entity"]);
         assert_eq!(categories(&rogue[0], &rogue), ["enemies"]);
         assert!(!service(&rogue, &categories(&rogue[0], &rogue)));
+        let arb_drone = h(&["EliteAlertShieldDroneAvatar", "LotusSentinelAvatar", "LotusNpcAvatar", "LotusAvatar", "Avatar", "BaseAvatar", "Entity"]);
+        assert_eq!(categories(&arb_drone[0], &arb_drone), ["enemies"]);
         // Маркер цели остаётся в внутренней категории `objectives` для маршрутизатора, но в списке считается служебным.
         let mark = h(&["CaptureTargetObjectiveMarker", "AttackMarkerInfo", "ObjectiveMarkerInfo", "MarkerInfo", "BaseMarkerInfo", "Entity"]);
         assert_eq!(categories(&mark[0], &mark), ["objectives"]);

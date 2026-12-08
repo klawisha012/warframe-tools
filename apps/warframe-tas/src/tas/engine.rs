@@ -1269,6 +1269,55 @@ fn build_standalone_combat_directive(
     }
 }
 
+/// Builds the combat + auto-Incarnon directive used whenever locomotion is inactive
+/// (either auto-walk is paused or the current mission phase has no navigation goal, e.g. Arbitration).
+#[allow(clippy::too_many_arguments)]
+fn build_no_locomotion_directive(
+    cfg: &TasConfig,
+    objects: &[Object],
+    player: [f32; 3],
+    vel: [f32; 3],
+    cam_origin: [f32; 3],
+    cam_matrix: &[f32; 16],
+    sight_geom: Option<&wf_mem::geometry::Geometry>,
+    coll_geom: Option<&wf_mem::geometry::Geometry>,
+    weapon: WeaponState,
+    incarnon_tap_id: u64,
+    hold_incarnon: bool,
+) -> (PlannerDirective, Option<([f32; 3], [f32; 3])>) {
+    if cfg.auto_aim || cfg.autofire {
+        let mut dir = build_standalone_combat_directive(
+            cfg,
+            objects,
+            player,
+            vel,
+            cam_origin,
+            cam_matrix,
+            sight_geom,
+            coll_geom,
+            weapon,
+        );
+        dir.incarnon_tap_id = incarnon_tap_id;
+        let snap_line = match dir.combat.action {
+            CombatAction::Shoot { aim_point, .. } | CombatAction::Melee { aim_point, .. } => {
+                Some((player, aim_point))
+            }
+            CombatAction::None => None,
+        };
+        (dir, snap_line)
+    } else {
+        *wf_mem::LIVE_TARGET_REF.write().unwrap() = None;
+        (
+            PlannerDirective {
+                active: hold_incarnon,
+                incarnon_tap_id,
+                ..PlannerDirective::default()
+            },
+            None,
+        )
+    }
+}
+
 /// Собирает живые динамические цели кадра (`LotusNpcAvatar`, враги, цели захвата, маркеры, решётки) для `wf-replay`.
 fn collect_dynamic_targets(objects: &[Object], player: [f32; 3]) -> Vec<replay::DynamicTarget> {
     use replay::{DynamicTarget, DynamicTargetKind};
@@ -2476,40 +2525,24 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
                         && dir_cursor_mode == wf_proto::CursorMode::Relative3DCamera,
                     !snap.hidden && aim::game_focused(snap.pid),
                 );
-                let (standalone_dir, standalone_snap) = if standalone_combat {
-                    let live_mat = LIVE.read().unwrap().unwrap_or(snap.matrix);
-                    let eye = [player[0], player[1] + EYE_HEIGHT_M, player[2]];
-                    let cam_origin = wf_mem::LIVE_CAMERA_POS.read().unwrap().unwrap_or(eye);
-                    let mut dir = build_standalone_combat_directive(
-                        &cfg,
-                        &snap.objects,
-                        player,
-                        vel,
-                        cam_origin,
-                        &live_mat,
-                        sight.as_deref(),
-                        coll.as_deref(),
-                        map_weapon_state(*LIVE_WEAPON.read().unwrap()),
-                    );
-                    dir.incarnon_tap_id = incarnon_tap_id;
-                    let snap_line = match dir.combat.action {
-                        CombatAction::Shoot { aim_point, .. }
-                        | CombatAction::Melee { aim_point, .. } => Some((player, aim_point)),
-                        CombatAction::None => None,
-                    };
-                    (dir, snap_line)
-                } else {
-                    *wf_mem::LIVE_TARGET_REF.write().unwrap() = None;
-                    let hold_incarnon = incarnon_tap_id != 0 || incarnon_watcher.hold_window_active(now);
-                    (
-                        PlannerDirective {
-                            active: hold_incarnon,
-                            incarnon_tap_id,
-                            ..PlannerDirective::default()
-                        },
-                        None,
-                    )
-                };
+                let live_mat = LIVE.read().unwrap().unwrap_or(snap.matrix);
+                let eye = [player[0], player[1] + EYE_HEIGHT_M, player[2]];
+                let cam_origin = wf_mem::LIVE_CAMERA_POS.read().unwrap().unwrap_or(eye);
+                let hold_incarnon =
+                    incarnon_tap_id != 0 || incarnon_watcher.hold_window_active(now);
+                let (standalone_dir, standalone_snap) = build_no_locomotion_directive(
+                    &cfg,
+                    &snap.objects,
+                    player,
+                    vel,
+                    cam_origin,
+                    &live_mat,
+                    sight.as_deref(),
+                    coll.as_deref(),
+                    map_weapon_state(*LIVE_WEAPON.read().unwrap()),
+                    incarnon_tap_id,
+                    hold_incarnon,
+                );
                 directive_slot().store(standalone_dir);
                 if let Ok(mut t) = TELEMETRY.write() {
                     t.cur_speed = cur_speed;
@@ -2672,16 +2705,46 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
             hack_ctrl.reset();
 
             let Some(goal_pos) = goal else {
-                directive_slot().store(PlannerDirective::default());
+                let incarnon_tap_id = incarnon_watcher.poll(
+                    now,
+                    snap.rect,
+                    cfg.auto_incarnon
+                        && !snap.in_operator
+                        && dir_cursor_mode == wf_proto::CursorMode::Relative3DCamera,
+                    !snap.hidden && aim::game_focused(snap.pid),
+                );
+                let live_mat = LIVE.read().unwrap().unwrap_or(snap.matrix);
+                let eye = [player[0], player[1] + EYE_HEIGHT_M, player[2]];
+                let cam_origin = wf_mem::LIVE_CAMERA_POS.read().unwrap().unwrap_or(eye);
+                let hold_incarnon =
+                    incarnon_tap_id != 0 || incarnon_watcher.hold_window_active(now);
+                let (no_goal_dir, no_goal_snap) = build_no_locomotion_directive(
+                    &cfg,
+                    &snap.objects,
+                    player,
+                    vel,
+                    cam_origin,
+                    &live_mat,
+                    sight.as_deref(),
+                    coll.as_deref(),
+                    map_weapon_state(*LIVE_WEAPON.read().unwrap()),
+                    incarnon_tap_id,
+                    hold_incarnon,
+                );
+                directive_slot().store(no_goal_dir);
                 if let Ok(mut t) = TELEMETRY.write() {
                     t.cur_speed = cur_speed;
                     t.vy = vel[1];
                     t.grounded = grounded;
                     t.phase = phase.to_owned();
                     t.tile_id = tile_id;
-                    t.status = "нет цели".to_owned();
+                    t.status = if cfg.auto_aim || cfg.autofire {
+                        "бой (нет цели)".to_owned()
+                    } else {
+                        "нет цели".to_owned()
+                    };
                     t.trajectory.clear();
-                    t.combat_snap_line = None;
+                    t.combat_snap_line = no_goal_snap;
                     t.completed_rotations = ee_state.completed_rotations;
                     t.topology = topology;
                     let eff = cfg.locomotion.effective_frame(cap_snap.frame);
@@ -4466,5 +4529,56 @@ mod tests {
         assert_eq!(w.observe_sample(t0 + Duration::from_millis(3400), IncarnonReticleState::Ready), 0);
         let id2 = w.observe_sample(t0 + Duration::from_millis(3500), IncarnonReticleState::Ready);
         assert_eq!(id2, 2);
+    }
+
+    #[test]
+    fn no_locomotion_directive_keeps_combat_and_incarnon_active_when_walk_has_no_goal() {
+        let mut cfg = TasConfig::default();
+        cfg.on = true;
+        cfg.auto_aim = true;
+        cfg.autofire = true;
+        cfg.weakpoint_only = true;
+        cfg.aim_fov_deg = 360.0;
+        let drone = Object {
+            address: 0xAA01,
+            handle: 1,
+            kind: "EliteAlertShieldDroneAvatar".into(),
+            hierarchy: vec!["EliteAlertShieldDroneAvatar".into(), "LotusNpcAvatar".into()],
+            categories: vec!["enemies".into()],
+            rarity: wf_mem::Rarity::Common,
+            service: false,
+            pos: [0.0, 2.0, 8.0],
+            bounds: None,
+            head: Some([0.0, 2.0, 8.0]),
+            weakpoints: vec![wf_mem::Weakpoint { pos: [0.0, 2.0, 8.0], multiplier: 2.0 }],
+            distance: 8.0,
+            projected: None,
+        };
+        let weapon = WeaponState {
+            active_slot: WeaponSlot::Primary,
+            clip_size: 10,
+            ammo_in_clip: 10,
+            reserve_ammo: 60,
+        };
+        let mat = wf_autopilot::matrix_from_yaw_pitch(0.0, 0.0);
+        let (dir, snap_line) = build_no_locomotion_directive(
+            &cfg,
+            &[drone],
+            [0.0, 0.0, 0.0],
+            [0.0; 3],
+            [0.0, EYE_HEIGHT_M, 0.0],
+            &mat,
+            None,
+            None,
+            weapon,
+            7,
+            true,
+        );
+        assert!(dir.active);
+        assert!(dir.directive.is_none());
+        assert!(dir.allow_combat_aim && dir.allow_combat_fire);
+        assert_eq!(dir.incarnon_tap_id, 7);
+        assert!(matches!(dir.combat.action, CombatAction::Shoot { target_id: 0xAA01, .. }));
+        assert!(snap_line.is_some());
     }
 }
