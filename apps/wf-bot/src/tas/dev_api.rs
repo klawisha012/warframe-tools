@@ -163,7 +163,7 @@ fn format_http_response(status: u16, resp_body: &str) -> String {
         "HTTP/1.1 {status} {reason}\r\n\
          Content-Type: application/json\r\n\
          Access-Control-Allow-Origin: *\r\n\
-         Access-Control-Allow-Methods: GET, POST, OPTIONS\r\n\
+         Access-Control-Allow-Methods: GET, POST, OPTIONS, DELETE\r\n\
          Access-Control-Allow-Headers: Content-Type\r\n\
          Content-Length: {}\r\n\
          Connection: close\r\n\r\n{resp_body}",
@@ -281,6 +281,15 @@ fn route_request(method: &str, path: &str, query_str: &str, body: &str, shared: 
             },
             Err(e) => (400, format!(r#"{{"error":"invalid preset json: {e}"}}"#)),
         },
+        ("GET", "/abilities") => {
+            let resp = AbilitiesResponse {
+                config: crate::tas::abilities_store::current_config(),
+                state: crate::tas::abilities_store::latest_state(),
+            };
+            (200, serde_json::to_string(&resp).unwrap())
+        }
+        ("POST", "/abilities") => handle_post_abilities(body),
+        ("DELETE", "/abilities/profile") => handle_delete_ability_profile(&q),
         ("POST", "/raycast") => match serde_json::from_str::<RaycastRequest>(body) {
             Ok(req) => (200, serde_json::to_string(&execute_raycast(&req)).unwrap()),
             Err(e) => (400, format!(r#"{{"error":"invalid raycast json: {e}"}}"#)),
@@ -525,6 +534,11 @@ fn apply_ctrl(req: &CtrlRequest) {
         let mut cfg = engine::CONFIG.lock().unwrap();
         cfg.director_enabled = !sc.trim().eq_ignore_ascii_case("off");
     }
+    if let Some(ab) = req.abilities {
+        if let Err(e) = crate::tas::abilities_store::set_enabled(ab) {
+            eprintln!("[wf-bot] /ctrl set abilities={ab} failed: {e}");
+        }
+    }
 }
 
 fn build_state(shared: &RwLock<Shared>) -> StateResponse {
@@ -682,6 +696,7 @@ fn build_state(shared: &RwLock<Shared>) -> StateResponse {
         input_lease: global_input_lease().lock().unwrap().current_owner(),
         guard_verdict: tel.guard_verdict.clone(),
         transition_state: tel.transition_state,
+        abilities: crate::tas::abilities_store::latest_state(),
     }
 }
 
@@ -1833,6 +1848,142 @@ impl Default for SavedCtrlConfig {
     }
 }
 
+#[derive(Clone, Debug, serde::Serialize)]
+struct AbilitiesResponse {
+    config: AbilitySystemConfig,
+    state: AbilitySystemStateDto,
+}
+
+#[derive(Clone, Debug, serde::Serialize)]
+struct AbilitiesMutationResponse {
+    ok: bool,
+    config: AbilitySystemConfig,
+    state: AbilitySystemStateDto,
+}
+
+#[derive(Clone, Debug, serde::Serialize)]
+struct AbilitiesDeleteResponse {
+    ok: bool,
+    config: AbilitySystemConfig,
+}
+
+#[derive(Clone, Debug, serde::Deserialize)]
+struct AbilitiesPatchRequest {
+    enabled: Option<bool>,
+    profile_key: Option<String>,
+    profile: Option<AbilityProfile>,
+}
+
+fn handle_post_abilities(body: &str) -> (u16, String) {
+    let val: serde_json::Value = match serde_json::from_str(body) {
+        Ok(v) => v,
+        Err(e) => {
+            return (
+                400,
+                serde_json::json!({ "error": format!("invalid abilities json: {e}") }).to_string(),
+            );
+        }
+    };
+    let Some(obj) = val.as_object() else {
+        return (
+            400,
+            serde_json::json!({ "error": "invalid abilities json: expected object" }).to_string(),
+        );
+    };
+
+    let res = if obj.contains_key("profiles") {
+        let cfg: AbilitySystemConfig = match serde_json::from_value(val) {
+            Ok(c) => c,
+            Err(e) => {
+                return (
+                    400,
+                    serde_json::json!({ "error": format!("invalid abilities config: {e}") })
+                        .to_string(),
+                );
+            }
+        };
+        crate::tas::abilities_store::update_config(cfg)
+    } else {
+        let patch: AbilitiesPatchRequest = match serde_json::from_value(val) {
+            Ok(p) => p,
+            Err(e) => {
+                return (
+                    400,
+                    serde_json::json!({ "error": format!("invalid abilities patch: {e}") })
+                        .to_string(),
+                );
+            }
+        };
+        match (patch.enabled, patch.profile_key, patch.profile) {
+            (_, Some(_), None) | (_, None, Some(_)) => {
+                return (
+                    400,
+                    serde_json::json!({ "error": "profile_key and profile must be provided together" })
+                        .to_string(),
+                );
+            }
+            (None, None, None) => {
+                return (
+                    400,
+                    serde_json::json!({ "error": "expected enabled, profile_key+profile, or full config with profiles" })
+                        .to_string(),
+                );
+            }
+            (Some(enabled), None, None) => crate::tas::abilities_store::set_enabled(enabled),
+            (None, Some(key), Some(profile)) => {
+                if key.trim().is_empty() {
+                    return (
+                        400,
+                        serde_json::json!({ "error": "profile_key must not be empty" }).to_string(),
+                    );
+                }
+                crate::tas::abilities_store::upsert_profile(key, profile)
+            }
+            (Some(enabled), Some(key), Some(profile)) => {
+                let clean_key = key.trim().to_owned();
+                if clean_key.is_empty() {
+                    return (
+                        400,
+                        serde_json::json!({ "error": "profile_key must not be empty" }).to_string(),
+                    );
+                }
+                let mut cfg = crate::tas::abilities_store::current_config();
+                cfg.enabled = enabled;
+                cfg.profiles.insert(clean_key, profile);
+                crate::tas::abilities_store::update_config(cfg)
+            }
+        }
+    };
+
+    match res {
+        Ok(config) => {
+            let resp = AbilitiesMutationResponse {
+                ok: true,
+                config,
+                state: crate::tas::abilities_store::latest_state(),
+            };
+            (200, serde_json::to_string(&resp).unwrap())
+        }
+        Err(e) => (500, serde_json::json!({ "error": e }).to_string()),
+    }
+}
+
+fn handle_delete_ability_profile(q: &BTreeMap<String, String>) -> (u16, String) {
+    let Some(key) = q.get("key").map(|s| s.trim()).filter(|s| !s.is_empty()) else {
+        return (
+            400,
+            serde_json::json!({ "error": "missing query parameter 'key'" }).to_string(),
+        );
+    };
+    match crate::tas::abilities_store::delete_profile(key) {
+        Ok(config) => {
+            let resp = AbilitiesDeleteResponse { ok: true, config };
+            (200, serde_json::to_string(&resp).unwrap())
+        }
+        Err(e) => (500, serde_json::json!({ "error": e }).to_string()),
+    }
+}
+
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 struct PresetFile {
     #[serde(default = "default_preset_version")]
@@ -1843,6 +1994,8 @@ struct PresetFile {
     tune: serde_json::Map<String, serde_json::Value>,
     #[serde(default)]
     esp: EspConfigDto,
+    #[serde(default)]
+    abilities: Option<AbilitySystemConfig>,
 }
 
 fn default_preset_version() -> u32 {
@@ -1920,11 +2073,13 @@ fn save_preset_in(dir: &Path, raw_name: &str) -> Result<PresetsListResponse, Str
         (ctrl, tune)
     };
     let esp = esp_config().read().unwrap().clone();
+    let abilities = Some(crate::tas::abilities_store::current_config());
     let file = PresetFile {
         version: 1,
         ctrl,
         tune,
         esp,
+        abilities,
     };
     let payload = serde_json::to_string_pretty(&file)
         .map_err(|e| format!("serialize preset failed: {e}"))?;
@@ -1979,6 +2134,9 @@ fn load_preset_in(dir: &Path, raw_name: &str) -> Result<PresetsListResponse, Str
     };
     let _ = engine::save_default_tas_toml(&policy);
     *esp_config().write().unwrap() = file.esp;
+    if let Some(ab) = file.abilities {
+        crate::tas::abilities_store::update_config(ab)?;
+    }
     *active_preset().write().unwrap() = Some(name);
     Ok(list_presets_in(dir))
 }
@@ -3184,6 +3342,9 @@ pub(crate) mod tests {
             "wf-tas-presets-test-{}",
             SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_nanos()
         ));
+        engine::set_tas_toml_path_override(Some(dir.join("tas.toml")));
+        crate::tas::abilities_store::set_config_path_override(Some(dir.join("abilities.json")));
+        crate::tas::abilities_store::reset_for_tests();
         {
             let mut cfg = engine::CONFIG.lock().unwrap();
             cfg.aim_fov_deg = 145.0;
@@ -3232,6 +3393,269 @@ pub(crate) mod tests {
 
         *engine::CONFIG.lock().unwrap() = saved_cfg;
         *esp_config().write().unwrap() = saved_esp;
+        engine::set_tas_toml_path_override(None);
+        crate::tas::abilities_store::reset_for_tests();
+        crate::tas::abilities_store::set_config_path_override(None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn http_abilities_get_post_delete_ctrl_and_state_round_trip() {
+        let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let shared = RwLock::new(Shared {
+            snapshot: None,
+            error: String::new(),
+        });
+        let dir = std::env::temp_dir().join(format!(
+            "wf-tas-abilities-http-test-{}",
+            SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_nanos()
+        ));
+        let abilities_path = dir.join("abilities.json");
+        crate::tas::abilities_store::set_config_path_override(Some(abilities_path.clone()));
+        crate::tas::abilities_store::reset_for_tests();
+
+        // 1. GET /abilities returns default config and state.
+        let (st, body) = route_request("GET", "/abilities", "", "", &shared, DEFAULT_TAS_PORT);
+        assert_eq!(st, 200);
+        let val: serde_json::Value = serde_json::from_str(&body).expect("valid abilities json");
+        assert_eq!(val["config"]["enabled"], false);
+        assert_eq!(val["state"]["enabled"], false);
+        assert_eq!(val["state"]["slots"][0]["slot"], 1);
+
+        // 2. POST /abilities patch toggles enabled and saves atomically.
+        let (st, body) = route_request(
+            "POST",
+            "/abilities",
+            "",
+            r#"{"enabled":true}"#,
+            &shared,
+            DEFAULT_TAS_PORT,
+        );
+        assert_eq!(st, 200, "body={body}");
+        let val: serde_json::Value = serde_json::from_str(&body).expect("valid post abilities");
+        assert_eq!(val["ok"], true);
+        assert_eq!(val["config"]["enabled"], true);
+        assert_eq!(val["state"]["enabled"], true);
+        assert!(crate::tas::abilities_store::load_or_default(&abilities_path).enabled);
+
+        // 3. POST /abilities patch upserts a profile and clamps invalid bounds.
+        let (st, body) = route_request(
+            "POST",
+            "/abilities",
+            "",
+            r#"{
+                "profile_key": "warframe:volt",
+                "profile": {
+                    "slots": [
+                        { "mode": { "kind": "upkeep", "threshold_s": -1.0 }, "gesture": { "kind": "hold", "hold_ms": 50 }, "min_energy": -5.0, "auto_start": true },
+                        { "mode": { "kind": "periodic", "interval_s": 0.1 }, "gesture": { "kind": "tap" }, "min_energy": 25.0, "auto_start": false },
+                        { "mode": { "kind": "off" }, "gesture": { "kind": "tap" }, "min_energy": 25.0, "auto_start": false },
+                        { "mode": { "kind": "off" }, "gesture": { "kind": "tap" }, "min_energy": 25.0, "auto_start": false }
+                    ]
+                }
+            }"#,
+            &shared,
+            DEFAULT_TAS_PORT,
+        );
+        assert_eq!(st, 200, "body={body}");
+        let val: serde_json::Value = serde_json::from_str(&body).expect("valid upsert abilities");
+        assert_eq!(val["ok"], true);
+        assert_eq!(
+            val["config"]["profiles"]["warframe:volt"]["slots"][0]["mode"]["threshold_s"],
+            0.0
+        );
+        assert_eq!(
+            val["config"]["profiles"]["warframe:volt"]["slots"][0]["gesture"]["hold_ms"],
+            150
+        );
+        assert_eq!(
+            val["config"]["profiles"]["warframe:volt"]["slots"][1]["mode"]["interval_s"],
+            0.25
+        );
+
+        // 3b. POST /abilities patch accepts both enabled and profile_key+profile together.
+        let (st, body) = route_request(
+            "POST",
+            "/abilities",
+            "",
+            r#"{
+                "enabled": false,
+                "profile_key": "warframe:default",
+                "profile": {
+                    "slots": [
+                        { "mode": { "kind": "off" }, "gesture": { "kind": "tap" }, "min_energy": 25.0, "auto_start": false },
+                        { "mode": { "kind": "off" }, "gesture": { "kind": "tap" }, "min_energy": 25.0, "auto_start": false },
+                        { "mode": { "kind": "off" }, "gesture": { "kind": "tap" }, "min_energy": 25.0, "auto_start": false },
+                        { "mode": { "kind": "off" }, "gesture": { "kind": "tap" }, "min_energy": 25.0, "auto_start": false }
+                    ]
+                }
+            }"#,
+            &shared,
+            DEFAULT_TAS_PORT,
+        );
+        assert_eq!(st, 200, "body={body}");
+        let val: serde_json::Value = serde_json::from_str(&body).expect("valid combined patch");
+        assert_eq!(val["ok"], true);
+        assert_eq!(val["config"]["enabled"], false);
+        assert_eq!(val["state"]["enabled"], false);
+        assert!(val["config"]["profiles"].get("warframe:default").is_some());
+        assert!(val["config"]["profiles"].get("warframe:volt").is_some());
+
+        // 4. POST /abilities accepts full AbilitySystemConfig (with profiles map).
+        let (st, body) = route_request(
+            "POST",
+            "/abilities",
+            "",
+            r#"{
+                "version": 1,
+                "enabled": false,
+                "profiles": {
+                    "operator:default": {
+                        "slots": [
+                            { "mode": { "kind": "keep_active" }, "gesture": { "kind": "tap" }, "min_energy": 10.0, "auto_start": false },
+                            { "mode": { "kind": "off" }, "gesture": { "kind": "tap" }, "min_energy": 25.0, "auto_start": false },
+                            { "mode": { "kind": "off" }, "gesture": { "kind": "tap" }, "min_energy": 25.0, "auto_start": false },
+                            { "mode": { "kind": "off" }, "gesture": { "kind": "tap" }, "min_energy": 25.0, "auto_start": false }
+                        ]
+                    }
+                }
+            }"#,
+            &shared,
+            DEFAULT_TAS_PORT,
+        );
+        assert_eq!(st, 200, "body={body}");
+        let val: serde_json::Value = serde_json::from_str(&body).expect("valid full config");
+        assert_eq!(val["ok"], true);
+        assert_eq!(val["config"]["enabled"], false);
+        assert!(val["config"]["profiles"].get("warframe:volt").is_none());
+        assert!(val["config"]["profiles"].get("operator:default").is_some());
+
+        // 5. Invalid POST /abilities payloads return 400.
+        for bad in [
+            "not json",
+            "{}",
+            r#"{"profile_key":"warframe:volt"}"#,
+            r#"{"profile":{}}"#,
+            r#"{"profile_key":"   ","profile":{}}"#,
+        ] {
+            let (st, _) = route_request("POST", "/abilities", "", bad, &shared, DEFAULT_TAS_PORT);
+            assert_eq!(st, 400, "expected 400 for payload: {bad}");
+        }
+
+        // 6. DELETE /abilities/profile?key=... removes profile and persists.
+        let (st, _) = route_request("DELETE", "/abilities/profile", "", "", &shared, DEFAULT_TAS_PORT);
+        assert_eq!(st, 400);
+
+        let (st, body) = route_request(
+            "DELETE",
+            "/abilities/profile",
+            "key=operator%3Adefault",
+            "",
+            &shared,
+            DEFAULT_TAS_PORT,
+        );
+        assert_eq!(st, 200, "body={body}");
+        let val: serde_json::Value = serde_json::from_str(&body).expect("valid delete resp");
+        assert_eq!(val["ok"], true);
+        assert!(val["config"]["profiles"].get("operator:default").is_none());
+        assert!(
+            !crate::tas::abilities_store::load_or_default(&abilities_path)
+                .profiles
+                .contains_key("operator:default")
+        );
+
+        // 7. POST /ctrl toggles abilities and GET /state reflects abilities DTO.
+        let (st, body) = route_request(
+            "POST",
+            "/ctrl",
+            "",
+            r#"{"abilities":true}"#,
+            &shared,
+            DEFAULT_TAS_PORT,
+        );
+        assert_eq!(st, 200, "body={body}");
+        let state: StateResponse = serde_json::from_str(&body).expect("valid ctrl state");
+        assert!(state.abilities.enabled);
+
+        let (st, body) = route_request("GET", "/state", "", "", &shared, DEFAULT_TAS_PORT);
+        assert_eq!(st, 200);
+        let state: StateResponse = serde_json::from_str(&body).expect("valid get state");
+        assert!(state.abilities.enabled);
+
+        let (st, body) = route_request(
+            "POST",
+            "/ctrl",
+            "",
+            r#"{"abilities":false}"#,
+            &shared,
+            DEFAULT_TAS_PORT,
+        );
+        assert_eq!(st, 200);
+        let state: StateResponse = serde_json::from_str(&body).expect("valid ctrl disable state");
+        assert!(!state.abilities.enabled);
+
+        crate::tas::abilities_store::reset_for_tests();
+        crate::tas::abilities_store::set_config_path_override(None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn preset_round_trip_saves_abilities_and_loads_legacy_preset_without_abilities() {
+        let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let saved_cfg = engine::CONFIG.lock().unwrap().clone();
+        let saved_esp = esp_config().read().unwrap().clone();
+        let dir = std::env::temp_dir().join(format!(
+            "wf-tas-presets-abilities-test-{}",
+            SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_nanos()
+        ));
+        let abilities_path = dir.join("abilities.json");
+        engine::set_tas_toml_path_override(Some(dir.join("tas.toml")));
+        crate::tas::abilities_store::set_config_path_override(Some(abilities_path.clone()));
+        crate::tas::abilities_store::reset_for_tests();
+
+        let mut profile = AbilityProfile::default();
+        profile.slots[1] = AbilitySlotRule {
+            mode: AbilityRuleMode::Upkeep { threshold_s: 2.0 },
+            gesture: CastGesture::Tap,
+            min_energy: 30.0,
+            auto_start: true,
+        };
+        crate::tas::abilities_store::set_enabled(true).expect("enable abilities");
+        crate::tas::abilities_store::upsert_profile("warframe:volt".to_owned(), profile.clone())
+            .expect("upsert volt");
+
+        save_preset_in(&dir, "VoltSpeed").expect("save preset with abilities");
+
+        // Mutate abilities store away, then reload preset and verify restoration.
+        crate::tas::abilities_store::update_config(AbilitySystemConfig::default())
+            .expect("clear abilities");
+        assert!(!crate::tas::abilities_store::current_config().enabled);
+
+        load_preset_in(&dir, "VoltSpeed").expect("load preset with abilities");
+        let restored = crate::tas::abilities_store::current_config();
+        assert!(restored.enabled);
+        assert_eq!(restored.profiles.get("warframe:volt"), Some(&profile));
+
+        // Backward compatibility: load a legacy preset JSON that omits the "abilities" key.
+        let legacy_json = r#"{
+            "version": 1,
+            "ctrl": { "aim_fov_deg": 120.0 },
+            "tune": {},
+            "esp": { "enabled": false, "categories": [], "exact": [], "max_dist_m": 250.0 }
+        }"#;
+        std::fs::write(dir.join("LegacyNoAbilities.json"), legacy_json).unwrap();
+        load_preset_in(&dir, "LegacyNoAbilities").expect("load legacy preset");
+        assert!((engine::CONFIG.lock().unwrap().aim_fov_deg - 120.0).abs() < 1e-3);
+        // Existing abilities config remains intact when legacy preset has no abilities field.
+        let still_present = crate::tas::abilities_store::current_config();
+        assert!(still_present.enabled);
+        assert_eq!(still_present.profiles.get("warframe:volt"), Some(&profile));
+
+        *engine::CONFIG.lock().unwrap() = saved_cfg;
+        *esp_config().write().unwrap() = saved_esp;
+        engine::set_tas_toml_path_override(None);
+        crate::tas::abilities_store::reset_for_tests();
+        crate::tas::abilities_store::set_config_path_override(None);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
