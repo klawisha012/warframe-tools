@@ -279,6 +279,10 @@ fn is_low_profile_enemy(kind: &str, hierarchy: &[String]) -> bool {
         || has("quadruped")
         || has("hyekka")
         || has("drahk")
+        || has("kavat")
+        || has("kubrow")
+        || has("catbrow")
+        || has("hound")
         || has("roller")
         || has("latcher")
         || has("maggot")
@@ -383,7 +387,15 @@ pub fn estimate_head_height(kind: &str, hierarchy: &[String]) -> f32 {
         0.0
     } else if has("crawler") || has("maggot") || has("roller") || has("latcher") {
         0.40
-    } else if has("charger") || has("quadruped") || has("hyekka") || has("drahk") {
+    } else if has("charger")
+        || has("quadruped")
+        || has("hyekka")
+        || has("drahk")
+        || has("kavat")
+        || has("kubrow")
+        || has("catbrow")
+        || has("hound")
+    {
         0.85
     } else if has("moa") || has("walker") || has("biped") {
         1.05

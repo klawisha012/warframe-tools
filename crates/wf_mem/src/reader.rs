@@ -576,23 +576,46 @@ fn categories(name: &str, h: &[String]) -> Vec<String> {
     if has("ExitMarkerInfo") { c.push("exit_pad"); }
     if name == "NewExtractionMarker" { c.push("extraction_unlocked"); }
     // Компаньоны игрока (страж, кубрау, кават, МОА), кот Калимос, мотоцикл 1999 и Орбитер наследуют LotusNpcAvatar,
-    // но врагами не являются; вражеский страж LotusRogueSentinelAvatar и вражеские дроны остаются врагами.
-    let is_hostile_sentinel = has("LotusRogueSentinelAvatar")
-        || name.contains("Corrupted")
-        || name.contains("Orokin")
-        || name.contains("Grineer")
-        || name.contains("Corpus")
-        || name.contains("EliteAlert")
-        || name.contains("Arbitration")
-        || name.contains("ShieldDrone");
-    let companion = !is_hostile_sentinel
+    // но врагами не являются; вражеский страж LotusRogueSentinelAvatar, дроны и вражеские звери
+    // (Хьёкка, Драк, дикие/фракционные кубрау и каваты) остаются врагами.
+    let is_hostile_override = has("LotusRogueSentinelAvatar")
+        || h.iter().any(|x| {
+            [
+                "Corrupted",
+                "Orokin",
+                "Grineer",
+                "Corpus",
+                "EliteAlert",
+                "Arbitration",
+                "ShieldDrone",
+                "Hyekka",
+                "Drahk",
+                "Feral",
+                "Wild",
+                "Kuva",
+                "Enemy",
+                "Hostile",
+            ]
+            .iter()
+            .any(|k| x.contains(k))
+        });
+    let companion = !is_hostile_override
         && (has("PetAvatar")
             || has("LotusRoboPetAvatar")
             || has("LotusSentinelAvatar")
             || h.iter().any(|x| {
-                ["Kubrow", "Kavat", "Predasite", "Vulpaphyla", "MoaPet", "Kalymos"]
-                    .iter()
-                    .any(|k| x.contains(k))
+                [
+                    "KubrowPet",
+                    "KavatPet",
+                    "CatbrowPet",
+                    "PredasitePet",
+                    "VulpaphylaPet",
+                    "MoaPet",
+                    "HoundPet",
+                    "Kalymos",
+                ]
+                .iter()
+                .any(|k| x.contains(k))
             }));
     if has("LotusNpcAvatar") && !companion && !crate::is_non_hostile_npc(name, h) {
         c.push("enemies");
@@ -1656,6 +1679,28 @@ mod tests {
         assert!(!service(&rogue, &categories(&rogue[0], &rogue)));
         let arb_drone = h(&["EliteAlertShieldDroneAvatar", "LotusSentinelAvatar", "LotusNpcAvatar", "LotusAvatar", "Avatar", "BaseAvatar", "Entity"]);
         assert_eq!(categories(&arb_drone[0], &arb_drone), ["enemies"]);
+        // Вражеские звери (Хьёкка, Драк, дикие кубрау/каваты) — враги, а питомцы игрока (`PetAvatar`) — нет.
+        for hostile_beast in [
+            &["HyekkaAvatar", "KavatAvatar", "QuadrupedAvatarBase", "LotusNpcAvatar", "LotusAvatar", "Avatar", "BaseAvatar", "Entity"][..],
+            &["GrineerCatbrowAvatar", "PetAvatar", "LotusSentinelAvatar", "LotusNpcAvatar", "LotusAvatar", "Avatar", "BaseAvatar", "Entity"][..],
+            &["DrahkAvatar", "KubrowAvatar", "QuadrupedAvatarBase", "LotusNpcAvatar", "LotusAvatar", "Avatar", "BaseAvatar", "Entity"][..],
+            &["FeralKubrowAvatar", "KubrowAvatar", "LotusNpcAvatar", "LotusAvatar", "Avatar", "BaseAvatar", "Entity"][..],
+            &["WildKavatAvatar", "KavatAvatar", "LotusNpcAvatar", "LotusAvatar", "Avatar", "BaseAvatar", "Entity"][..],
+        ] {
+            let chain = h(hostile_beast);
+            assert_eq!(categories(&chain[0], &chain), ["enemies"], "{} должен быть врагом", chain[0]);
+            assert!(!service(&chain, &categories(&chain[0], &chain)));
+        }
+        for player_pet in [
+            &["KavatPetAvatar", "PetAvatar", "LotusSentinelAvatar", "LotusNpcAvatar", "LotusAvatar", "Avatar", "BaseAvatar", "Entity"][..],
+            &["KubrowPetAvatar", "PetAvatar", "LotusSentinelAvatar", "LotusNpcAvatar", "LotusAvatar", "Avatar", "BaseAvatar", "Entity"][..],
+            &["PredasitePetAvatar", "PetAvatar", "LotusSentinelAvatar", "LotusNpcAvatar", "LotusAvatar", "Avatar", "BaseAvatar", "Entity"][..],
+            &["VulpaphylaPetAvatar", "PetAvatar", "LotusSentinelAvatar", "LotusNpcAvatar", "LotusAvatar", "Avatar", "BaseAvatar", "Entity"][..],
+            &["SentinelAvatar", "LotusSentinelAvatar", "LotusNpcAvatar", "LotusAvatar", "Avatar", "BaseAvatar", "Entity"][..],
+        ] {
+            let chain = h(player_pet);
+            assert!(categories(&chain[0], &chain).is_empty(), "{} — питомец игрока, не враг", chain[0]);
+        }
         // Маркер цели остаётся в внутренней категории `objectives` для маршрутизатора, но в списке считается служебным.
         let mark = h(&["CaptureTargetObjectiveMarker", "AttackMarkerInfo", "ObjectiveMarkerInfo", "MarkerInfo", "BaseMarkerInfo", "Entity"]);
         assert_eq!(categories(&mark[0], &mark), ["objectives"]);
