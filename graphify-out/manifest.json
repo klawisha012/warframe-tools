@@ -960,9 +960,9 @@
     "semantic_hash": ""
   },
   "crates/wf_mem/src/sys_proc_linux.rs": {
-    "mtime": 1796670391.9311323,
-    "seen": 1796705573.6843855,
-    "ast_hash": "4ebbd03904729d4cdfd7046a5a15405e",
+    "mtime": 1796733056.2436109,
+    "seen": 1796733430.9738832,
+    "ast_hash": "ef7463701b248f7fa877499fbf85e297",
     "semantic_hash": ""
   },
   "crates/wf_mem/src/sys_x11_linux.rs": {
@@ -984,9 +984,9 @@
     "semantic_hash": ""
   },
   "docs/handoff-linux-wayland-kde.md": {
-    "mtime": 1796731638.348203,
-    "seen": 1796731639.9824617,
-    "ast_hash": "8ef1374820a4972783487fb06e2bdd3c",
+    "mtime": 1796733056.249611,
+    "seen": 1796733430.973937,
+    "ast_hash": "add03dd5d7667414c7e7898d54db26c6",
     "semantic_hash": ""
   },
   "apps/wf-overlay/src-tauri/src/wayland.rs": {
