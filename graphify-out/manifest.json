@@ -954,9 +954,9 @@
     "semantic_hash": ""
   },
   "docs/adr/0029-cross-platform-linux-wayland-kde.md": {
-    "mtime": 1796725878.9726517,
-    "seen": 1796725890.6608799,
-    "ast_hash": "1ac4883870d0448af75d9bf5f4e8c1ab",
+    "mtime": 1796726167.9942567,
+    "seen": 1796726169.5838232,
+    "ast_hash": "6820ad61eb2f0e9dad95e6c56c688b8d",
     "semantic_hash": ""
   },
   "crates/wf_mem/src/sys_proc_linux.rs": {
@@ -984,9 +984,9 @@
     "semantic_hash": ""
   },
   "docs/handoff-linux-wayland-kde.md": {
-    "mtime": 1796725878.9721618,
-    "seen": 1796725890.660885,
-    "ast_hash": "6f8ecea1824b8ca868103dce5f461d05",
+    "mtime": 1796726167.9938526,
+    "seen": 1796726169.5838282,
+    "ast_hash": "ccd8dbe63232ea373657a75c2de9aae1",
     "semantic_hash": ""
   },
   "apps/wf-overlay/src-tauri/src/wayland.rs": {

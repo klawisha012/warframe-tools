@@ -1,7 +1,7 @@
 # Graph Report - warframe-tools  (2026-12-08)
 
 ## Corpus Check
-- 165 files · ~325,051 words
+- 165 files · ~325,049 words
 - Verdict: corpus is large enough that graph structure adds value.
 - Unclassified: 1 file(s) not represented in the graph (top: .ico 1)
 
@@ -11,7 +11,7 @@
 - Token cost: 0 input · 0 output
 
 ## Graph Freshness
-- Built from commit: `ad478509`
+- Built from commit: `7cb06211`
 - Run `git rev-parse HEAD` and compare to check if the graph is stale.
 - Run `graphify update .` after code changes (no API cost).
 
@@ -245,13 +245,13 @@
 - 2-file cycle: `crates/wf_replay/src/geometry_audit.rs -> crates/wf_replay/src/lib.rs -> crates/wf_replay/src/geometry_audit.rs`
 - 2-file cycle: `apps/wf-dev/src/replay_cmd.rs -> apps/wf-dev/src/replay_geo.rs -> apps/wf-dev/src/replay_cmd.rs`
 - 2-file cycle: `crates/wf_autopilot/src/director/barriers.rs -> crates/wf_autopilot/src/director/mod.rs -> crates/wf_autopilot/src/director/barriers.rs`
-- 2-file cycle: `crates/wf_proto/src/contracts.rs -> crates/wf_proto/src/lib.rs -> crates/wf_proto/src/contracts.rs`
 - 2-file cycle: `crates/wf_mem/src/lib.rs -> crates/wf_mem/src/sys_proc_linux.rs -> crates/wf_mem/src/lib.rs`
 - 2-file cycle: `crates/wf_mem/src/lib.rs -> crates/wf_mem/src/sys_x11_linux.rs -> crates/wf_mem/src/lib.rs`
 - 2-file cycle: `crates/wf_autopilot/src/director/entity_predicates.rs -> crates/wf_autopilot/src/director/mod.rs -> crates/wf_autopilot/src/director/entity_predicates.rs`
 - 2-file cycle: `crates/wf_mem/src/hud_waypoint.rs -> crates/wf_mem/src/lib.rs -> crates/wf_mem/src/hud_waypoint.rs`
-- 2-file cycle: `crates/wf_autopilot/src/abilities.rs -> crates/wf_autopilot/src/physics.rs -> crates/wf_autopilot/src/abilities.rs`
 - 2-file cycle: `crates/wf_spatial/src/navmesh/corridor.rs -> crates/wf_spatial/src/navmesh/mod.rs -> crates/wf_spatial/src/navmesh/corridor.rs`
+- 2-file cycle: `crates/wf_autopilot/src/abilities.rs -> crates/wf_autopilot/src/physics.rs -> crates/wf_autopilot/src/abilities.rs`
+- 2-file cycle: `crates/wf_proto/src/contracts.rs -> crates/wf_proto/src/lib.rs -> crates/wf_proto/src/contracts.rs`
 - 2-file cycle: `apps/warframe-tas/src/runtime/input_lease.rs -> apps/warframe-tas/src/runtime/uinput_linux.rs -> apps/warframe-tas/src/runtime/input_lease.rs`
 - 2-file cycle: `crates/wf_autopilot/src/guards/mod.rs -> crates/wf_autopilot/src/guards/safety.rs -> crates/wf_autopilot/src/guards/mod.rs`
 - 2-file cycle: `crates/wf_replay/src/lib.rs -> crates/wf_replay/src/root_cause.rs -> crates/wf_replay/src/lib.rs`
@@ -993,16 +993,16 @@ Nodes (3): char_key(), every_printable_ascii_char_types_on_the_us_layout(), lett
 _Questions this graph is uniquely positioned to answer:_
 
 - **Why does `Geometry` connect `Geometry` to `level_render.rs`, `vertical_recovery.rs`, `adapters.rs`, `tas_abilities_tests.rs`, `wf_autopilot/src/lib.rs`, `make_base_input`, `LandscapeConfig`, `executor.rs`, `.read_dynamic_near`, `eval_single`, `TerrainSkyRouter`, `indoor_navmesh_router_tests.rs`, `IndoorNavMesh`, `HeightMapGrid`, `DynamicObstacle`, `.capsule_sweep`, `abilities.rs`, `Iso`, `build_static_overlay_buffers`, `offmesh_links.rs`, `DecisionFrame`, `arrival.rs`, `Shape`, `nav_v2_executor_tests.rs`, `triangulate.rs`, `DecisionFrame`, `replay_3d.rs`, `generate_parkour_links`, `pipeline.rs`, `physx.rs`, `landscape/mod.rs`, `wfs3_navmesh_bench.rs`, `TelemetrySanitizer`, `Kind`, `TileCoord`, `GeometrySnap`?**
-  _High betweenness centrality (0.107) - this node is a cross-community bridge._
+  _High betweenness centrality (0.099) - this node is a cross-community bridge._
 - **What connects `Current`, `Lower`, `Upper` to the rest of the system?**
   _397 weakly-connected nodes found - possible documentation gaps or missing edges._
 - **Should `level_render.rs` be split into smaller, more focused modules?**
   _Cohesion score 0.09465891062929667 - nodes in this community are weakly interconnected._
-- **Why does `FrameKind` connect `contracts.rs` to `CapabilitySnapshot`?**
-  _High betweenness centrality (0.027) - this node is a cross-community bridge._
+- **Why does `GoalRouter` connect `DynamicObstacle` to `nav_v2_world_tests.rs`, `Geometry`, `executor.rs`, `pipeline.rs`?**
+  _High betweenness centrality (0.021) - this node is a cross-community bridge._
 - **Should `vertical_recovery.rs` be split into smaller, more focused modules?**
   _Cohesion score 0.06259183073758448 - nodes in this community are weakly interconnected._
-- **Why does `CapabilitySnapshot` connect `CapabilitySnapshot` to `capability_reader.rs`, `landscape/mod.rs`, `VehicleKind`, `sense_capabilities_with_suit`, `LandscapeLocomotion`, `adapters.rs`, `contracts.rs`, `make_base_input`, `pipeline.rs`?**
-  _High betweenness centrality (0.022) - this node is a cross-community bridge._
+- **Why does `d3()` connect `Geometry` to `vertical_recovery.rs`, `adapters.rs`, `wf_autopilot/src/lib.rs`, `make_base_input`, `session_hazards.rs`, `executor.rs`, `TerrainSkyRouter`, `IndoorNavMesh`, `HeightMapGrid`, `abilities.rs`, `offmesh_links.rs`, `director/mod.rs`, `SensedEntity`, `types.rs`, `DirectorObservation`, `generate_parkour_links`, `pipeline.rs`, `landscape/mod.rs`, `InteractiveBarrierKind`, `nav_v2_world_tests.rs`?**
+  _High betweenness centrality (0.017) - this node is a cross-community bridge._
 - **Should `Warframe — смещения игровых сущностей (локальный read-only разбор)` be split into smaller, more focused modules?**
   _Cohesion score 0.13333333333333333 - nodes in this community are weakly interconnected._
