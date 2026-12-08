@@ -385,6 +385,16 @@ impl<B: InputBackend> InputLeaseManager<B> {
         self.send_key_at(requester, scan, down, Instant::now())
     }
 
+    /// Одно относительное перемещение мыши вне кадра автопилота (dev-зонд `moverel`).
+    pub fn send_mouse_move_rel(&mut self, requester: InputLeaseOwner, dx: i32, dy: i32) -> bool {
+        self.evict_if_expired(Instant::now());
+        if requester == InputLeaseOwner::None || requester != self.owner {
+            return false;
+        }
+        self.backend.send_mouse_move_rel(dx, dy);
+        true
+    }
+
     pub fn apply_frame_at(
         &mut self,
         requester: InputLeaseOwner,
@@ -660,5 +670,23 @@ mod tests {
         assert!(InputLeaseOwner::CinematicSkip > InputLeaseOwner::Revive);
         assert!(InputLeaseOwner::Revive > InputLeaseOwner::Gameplay);
         assert!(InputLeaseOwner::Gameplay > InputLeaseOwner::None);
+    }
+
+    #[test]
+    fn send_mouse_move_rel_only_for_current_owner() {
+        let mut mgr = InputLeaseManager::with_backend(MockBackend::default());
+        assert!(mgr.acquire(InputLeaseOwner::DevApiOrLauncher, Duration::from_secs(5)));
+
+        assert!(mgr.send_mouse_move_rel(InputLeaseOwner::DevApiOrLauncher, 12, -7));
+        // Non-owner (lower priority) and None are rejected without reaching the backend.
+        assert!(!mgr.send_mouse_move_rel(InputLeaseOwner::Gameplay, 99, 99));
+        assert!(!mgr.send_mouse_move_rel(InputLeaseOwner::None, 99, 99));
+        assert_eq!(mgr.backend().events, vec![MockEvent::MouseRel { dx: 12, dy: -7 }]);
+
+        // An expired lease is evicted before the move reaches the backend.
+        assert!(mgr.acquire(InputLeaseOwner::DevApiOrLauncher, Duration::ZERO));
+        assert!(!mgr.send_mouse_move_rel(InputLeaseOwner::DevApiOrLauncher, 99, 99));
+        assert_eq!(mgr.owner(), InputLeaseOwner::None);
+        assert_eq!(mgr.backend().events.len(), 1);
     }
 }

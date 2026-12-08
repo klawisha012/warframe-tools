@@ -33,7 +33,7 @@ pub(crate) fn usage_text() -> String {
            tune get | set [key=val...] [--rotations N] [--hack-mode auto|cipher|manual] [--bounty-tier 1..5] | reset | list | save <NAME> | load <NAME>\n\
            ctrl [--walk on|off] [--aim on|off] [--autofire on|off] [--primary on|off] [--secondary on|off] [--melee on|off]\n\
                 [--scenario auto|capture|exterminate|off] [--profile NAME] [--rotations N] [--hack-mode auto|cipher|manual] [--bounty-tier 1..5]\n\
-           input key <K> [--hold MS] | click <nx> <ny> [--right] [--double] | move <nx> <ny> | type <TEXT>\n\
+           input key <K> [--hold MS] | click <nx> <ny> [--right] [--double] | move <nx> <ny> | moverel <dx> <dy> [--count N] [--interval MS] | type <TEXT>\n\
            mission list | save <NAME> <STEP...> | set [--rotations N] [--hack-mode auto|cipher|manual] [--bounty-tier 1..5]\n\
                    launch <NAME> [--wait SEC] [--rotations N] [--hack-mode auto|cipher|manual] [--bounty-tier 1..5] | abort [--timeout SEC] | restart <NAME> [--wait SEC] [--rotations N] [--hack-mode ...] [--bounty-tier ...] | wait [--timeout SEC]\n\
            run --duration SEC [--parkour on|off] [--sprint on|off] [--aim on|off] [--autofire on|off] [--scenario S] [--profile NAME] [--rotations N] [--hack-mode auto|cipher|manual] [--bounty-tier 1..5] [--auto-dump on|off]\n\

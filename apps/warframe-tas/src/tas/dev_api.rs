@@ -1218,6 +1218,19 @@ fn execute_input_leased(shared: &RwLock<Shared>, req: &InputRequest) -> Result<I
             }
             Ok(InputResponse { ok: true, detail: format!("move ({x},{y})") })
         }
+        InputRequest::MoveRel { dx, dy, count, interval_ms } => {
+            let count = (*count).clamp(1, 10_000);
+            let interval_ms = (*interval_ms).min(1_000);
+            for _ in 0..count {
+                if !global_input_lease().lock().unwrap().send_mouse_move_rel(owner, *dx, *dy) {
+                    return Err("input lease потерян при относительном перемещении мыши".into());
+                }
+                if interval_ms > 0 {
+                    std::thread::sleep(Duration::from_millis(interval_ms));
+                }
+            }
+            Ok(InputResponse { ok: true, detail: format!("moverel ({dx},{dy}) x{count}") })
+        }
         InputRequest::Click { nx, ny, right, double } => {
             let x = ox + (nx.clamp(0.0, 1.0) * w as f32).round() as i32;
             let y = oy + (ny.clamp(0.0, 1.0) * h as f32).round() as i32;

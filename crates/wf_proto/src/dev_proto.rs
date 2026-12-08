@@ -708,6 +708,9 @@ pub enum InputRequest {
     Key { key: String, #[serde(default)] hold_ms: u64 },
     Click { nx: f32, ny: f32, #[serde(default)] right: bool, #[serde(default)] double: bool },
     Move { nx: f32, ny: f32 },
+    /// Относительное перемещение мыши (пиксели) — зонд усиления камеры без автопилота: `count` событий
+    /// с паузой `interval_ms` внутри демона, чтобы повторить поток арбитра (250 Гц).
+    MoveRel { dx: i32, dy: i32, count: u32, interval_ms: u64 },
     Type { text: String },
 }
 
@@ -1097,6 +1100,13 @@ mod tests {
         assert_eq!(rt.input_lease, crate::workers::InputLeaseOwner::Gameplay);
         assert_eq!(rt.guard_verdict.as_deref(), Some("Constrain(LowCeilingGuard)"));
         assert_eq!(rt.transition_state, crate::workers::TransitionPhase::WaitingConfirm);
+    }
+
+    #[test]
+    fn input_request_move_rel_exact_wire_json() {
+        let wire = r#"{"kind":"move_rel","dx":12,"dy":-7,"count":250,"interval_ms":4}"#;
+        let req: InputRequest = serde_json::from_str(wire).unwrap();
+        assert_eq!(serde_json::to_string(&req).unwrap(), wire);
     }
 }
 
