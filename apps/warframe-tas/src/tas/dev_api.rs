@@ -629,7 +629,9 @@ fn reload_script(
     // shortcut: `kill -0` still sees a zombie PID (parent that never reaps), read
     // /proc/<pid>/stat for state Z if the daemon is ever launched by such a parent.
     format!(
-        "while kill -0 {pid} 2>/dev/null; do sleep 0.05; done; sleep 0.15;\n\
+        // Зомби (родитель не вызвал wait) считается завершённым: `kill -0` видит его как живого, и хелпер
+        // ждал бы вечно, если демона породил процесс без reaper.
+        "state() {{ sed -E 's/^.*\\) ([A-Z]) .*/\\1/' /proc/{pid}/stat 2>/dev/null; }}; while [ \"$(state)\" != Z ] && [ -d /proc/{pid} ]; do sleep 0.05; done; sleep 0.15;\n\
          {build_step}\
          cd {} && exec {}{port_arg} >> {} 2>&1 < /dev/null\n",
         q(exe_dir),
@@ -2676,13 +2678,13 @@ pub(crate) mod tests {
 
     #[cfg(target_os = "linux")]
     const RELOAD_WAIT_PID: &str =
-        "while kill -0 4242 2>/dev/null; do sleep 0.05; done; sleep 0.15;\n";
+        "state() { sed -E 's/^.*\\) ([A-Z]) .*/\\1/' /proc/4242/stat 2>/dev/null; }; while [ \"$(state)\" != Z ] && [ -d /proc/4242 ]; do sleep 0.05; done; sleep 0.15;\n";
 
     #[test]
     #[cfg(target_os = "linux")]
     fn reload_script_without_build_and_default_port_is_exact() {
         let (exe, exe_dir, workdir) = ("/w/out/warframe-tas", "/w/out", "/w");
-        let script = "while kill -0 4242 2>/dev/null; do sleep 0.05; done; sleep 0.15;\n\
+        let script = "state() { sed -E 's/^.*\\) ([A-Z]) .*/\\1/' /proc/4242/stat 2>/dev/null; }; while [ \"$(state)\" != Z ] && [ -d /proc/4242 ]; do sleep 0.05; done; sleep 0.15;\n\
                       cd '/w/out' && exec '/w/out/warframe-tas' >> '/w/out/warframe-tas.log' 2>&1 < /dev/null\n";
         assert_eq!(
             reload_script(4242, exe, exe_dir, workdir, false, DEFAULT_TAS_PORT),
@@ -2700,7 +2702,7 @@ pub(crate) mod tests {
     fn reload_script_with_build_and_custom_port_is_exact() {
         assert_eq!(
             reload_script(4242, "/w/out/warframe-tas", "/w/out", "/w", true, 17999),
-            "while kill -0 4242 2>/dev/null; do sleep 0.05; done; sleep 0.15;\n\
+            "state() { sed -E 's/^.*\\) ([A-Z]) .*/\\1/' /proc/4242/stat 2>/dev/null; }; while [ \"$(state)\" != Z ] && [ -d /proc/4242 ]; do sleep 0.05; done; sleep 0.15;\n\
              cd '/w' && cargo build --release --bin warframe-tas >> '/w/out/warframe-tas.log' 2>&1;\n\
              cd '/w/out' && exec '/w/out/warframe-tas' --port '17999' >> \
              '/w/out/warframe-tas.log' 2>&1 < /dev/null\n"
@@ -2766,5 +2768,48 @@ pub(crate) mod tests {
                 );
             }
         }
+    }
+
+    /// Живой прогон ожидания в `sh`: зомби (родитель не вызвал `wait`) — уже завершённый процесс, несуществующий
+    /// PID не ждёт вовсе. Найдено живьём: `kill -0` видел зомби, и хелпер ждал вечно.
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn reload_wait_ends_on_a_zombie_and_on_a_missing_pid() {
+        fn state(pid: u32) -> String {
+            std::fs::read_to_string(format!("/proc/{pid}/stat"))
+                .ok()
+                .and_then(|s| {
+                    s.rsplit_once(')').map(|(_, tail)| tail.trim_start().chars().next().unwrap_or(' ').to_string())
+                })
+                .unwrap_or_default()
+        }
+        fn finishes_fast(script: &str) -> bool {
+            let mut child = std::process::Command::new("sh")
+                .args(["-c", script])
+                .stderr(std::process::Stdio::null())
+                .spawn()
+                .unwrap();
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+            while std::time::Instant::now() < deadline {
+                if child.try_wait().unwrap().is_some() {
+                    return true;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            let _ = child.kill();
+            let _ = child.wait();
+            false
+        }
+        // После ожидания скрипт падает на `cd` в несуществующий каталог — это и есть «дождался».
+        let script = |pid: u32| reload_script(pid, "/nonexistent/warframe-tas", "/nonexistent", "", false, DEFAULT_TAS_PORT);
+        // Этот тест — родитель и не вызывает `wait`, пока не проверит: ребёнок остаётся зомби.
+        let mut zombie = std::process::Command::new("sh").args(["-c", "exit 0"]).spawn().unwrap();
+        let zpid = zombie.id();
+        while state(zpid) != "Z" {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(finishes_fast(&script(zpid)), "helper must not wait for a zombie");
+        zombie.wait().unwrap();
+        assert!(finishes_fast(&script(u32::MAX)), "helper must not wait for a missing pid");
     }
 }
