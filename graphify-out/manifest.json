@@ -18,9 +18,9 @@
     "semantic_hash": ""
   },
   "GLOSSARY.md": {
-    "mtime": 1796743371.1336458,
-    "seen": 1796743378.6679988,
-    "ast_hash": "eae8bd3cd9a6112046a92ae3ee92e399",
+    "mtime": 1796765549.9200509,
+    "seen": 1796765746.738772,
+    "ast_hash": "51fb2effa721bf8c197838b59f26b457",
     "semantic_hash": ""
   },
   "config/overlay.lua": {
@@ -318,9 +318,9 @@
     "semantic_hash": ""
   },
   "ARCHITECTURE.md": {
-    "mtime": 1796743363.3952117,
-    "seen": 1796743370.9299815,
-    "ast_hash": "abddaf7e139e29505c309bfbfde37fe3",
+    "mtime": 1796765598.4856544,
+    "seen": 1796765746.738772,
+    "ast_hash": "4bcb8660854a48661cd9f7ecfdaa4612",
     "semantic_hash": ""
   },
   "crates/wf_replay/src/geometry_audit.rs": {
@@ -1065,6 +1065,12 @@
     "mtime": 1796745032.038969,
     "seen": 1796745039.128675,
     "ast_hash": "ce3c9b3e5b6a73a20e292aa2bdb94c76",
+    "semantic_hash": ""
+  },
+  "docs/adr/0031-memory-driven-ability-system.md": {
+    "mtime": 1796765514.4677577,
+    "seen": 1796765746.738772,
+    "ast_hash": "0e3346a825521347bd96c284f8d49f5b",
     "semantic_hash": ""
   }
 }
