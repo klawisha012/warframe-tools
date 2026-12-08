@@ -2079,9 +2079,9 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
                 cam_suppress_until = Some(now + Duration::from_millis(300));
                 #[cfg(windows)]
                 let hwnd = unsafe { GetForegroundWindow() };
-                // stub: Linux has no HWND (phase 3); only the modal capturer consumes it.
-                #[cfg(not(windows))]
-                let hwnd = 0;
+                // Linux: активное окно переднего плана (X11 id); 0 — активно Wayland-окно или его нет.
+                #[cfg(target_os = "linux")]
+                let hwnd = wf_mem::active_window().map_or(0, |window| window as isize);
                 modal_worker.set_modal(ui_modal, hwnd);
                 let latest_vis = modal_worker.latest();
                 if !modal_incident_logged {

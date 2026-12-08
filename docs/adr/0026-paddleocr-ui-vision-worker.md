@@ -30,4 +30,5 @@
 - На реальных кадрах Звёздной карты Бездны распознаются `13/13` узлов (включая `UKKO`, `ATEN`, `MOT`, `MITHRA`, `BELENUS`, `MARDUK` и `БЕЗДНА`), устраняя зацикливание `StarChartLauncherWorker`.
 - Легаси-вызов `Windows.Media.Ocr` через PowerShell полностью удаляется из `apps/warframe-tas/src/ui_vision.rs`; `warframe-tas.exe` не получает зависимости от `ort`/ONNX и сохраняет нулевое влияние на 60/250 Гц контуры.
 - Появляется рантайм-зависимость на локальное окружение Windows: Python 3.13 с установленными `rapidocr`, `opencv-python`, `Pillow` и `onnxruntime-gpu` (или `onnxruntime-directml`, с автоматическим фолбэком на `CPUExecutionProvider`).
+- На Linux (`ADR-0029`) демон запускает `python3`; `onnxruntime-directml` остаётся только для Windows, порядок провайдеров CUDA → CPU. Установка (CPU): `python3 -m pip install rapidocr onnxruntime opencv-python-headless Pillow numpy` в venv, который должен быть в `PATH` демона; при первом запуске `rapidocr` скачивает модели (~12,7 МБ).
 - Каждый OCR-вызов оставляет воспроизводимую тройку `_raw`/`_prep`/`_boxes` с автоматическим лимитом хранения в `100` последних вызовов и полным append-only журналом `ocr.jsonl`.

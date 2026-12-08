@@ -1,12 +1,45 @@
 //! Linux-бэкенд чтения памяти игры: только одиночные `process_vm_readv(2)` и одно пассивное чтение
 //! `/proc/<pid>/maps` при подключении (ADR 0029, «Правило доступа к игре»). Без ptrace и `/proc/<pid>/mem`.
 
+use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::io::Read;
 use std::os::unix::ffi::OsStrExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::sync::RwLock;
+use std::time::SystemTime;
 
 type R<T> = Result<T, String>;
+
+/// Путь образа игры последнего успешно открытого `Proc::open` (`<prefix>/drive_c/.../Warframe.x64.exe`).
+static GAME_EXE: RwLock<Option<PathBuf>> = RwLock::new(None);
+
+/// Путь `EE.log` игры: `WF_TAS_EELOG` (полный путь) важнее; иначе самый свежий по mtime
+/// `<prefix>/drive_c/users/<профиль>/AppData/Local/Warframe/EE.log`, где `<prefix>` взят из пути образа
+/// подключённой игры. Только файловая система, без `/proc/<pid>/environ` (ADR 0029).
+pub fn game_ee_log_path() -> Option<PathBuf> {
+    ee_log_path(std::env::var_os("WF_TAS_EELOG").map(PathBuf::from))
+}
+
+fn ee_log_path(env: Option<PathBuf>) -> Option<PathBuf> {
+    env.or_else(|| {
+        let users = ee_users_dir(&GAME_EXE.read().ok()?.clone()?)?;
+        let profiles = fs::read_dir(&users).ok()?.map_while(Result::ok).map(|e| e.file_name());
+        ee_log_candidates(&users, profiles).into_iter()
+            .filter_map(|p| fs::metadata(&p).ok().map(|m| (p, m.modified().unwrap_or(SystemTime::UNIX_EPOCH))))
+            .max_by_key(|(_, t)| *t).map(|(p, _)| p)
+    })
+}
+
+/// `<prefix>/drive_c/users`: `drive_c` — компонент пути образа игры; без него (не wine-префикс) — `None`.
+pub(crate) fn ee_users_dir(exe: &Path) -> Option<PathBuf> {
+    exe.ancestors().find_map(|dir| (dir.file_name() == Some(OsStr::new("drive_c"))).then(|| dir.join("users")))
+}
+
+/// Кандидаты `EE.log` игры в префиксе: `<users>/<профиль>/AppData/Local/Warframe/EE.log`.
+pub(crate) fn ee_log_candidates(users_dir: &Path, profiles: impl IntoIterator<Item = OsString>) -> Vec<PathBuf> {
+    profiles.into_iter().map(|p| users_dir.join(p).join("AppData/Local/Warframe/EE.log")).collect()
+}
 
 pub(crate) struct MapEntry {
     pub start: u64,
@@ -50,6 +83,9 @@ impl Proc {
         // Предпроверка прав по первому читаемому отображению: иначе EPERM всплыл бы позже без объяснения причины.
         if let Some(first) = this.maps.iter().find(|m| m.readable) {
             this.read_into(first.start, &mut [0u8; 8])?;
+        }
+        if let Some(exe) = this.entry("Warframe.x64.exe") {
+            *GAME_EXE.write().unwrap_or_else(|e| e.into_inner()) = Some(exe.path.clone());
         }
         Ok(this)
     }
@@ -118,6 +154,7 @@ impl Proc {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::Duration;
 
     const MAPS: &str = "\
 11900000-12797000 r--s 00000000 00:24 22763299   /home/u/.local/share/bottles/warframe/cache/vkd3d_shader/vkd3d-proton.Warframe.x64.exe.cache
@@ -177,6 +214,38 @@ mod tests {
         assert_eq!(proc.read_into(&value as *const u64 as u64, &mut []), Ok(()));
         assert_eq!(proc.module_info("no-such-module.dll"), Err("Модуль no-such-module.dll не найден".into()));
         assert!(proc.entry("libc.so.6").is_some());
+    }
+
+    #[test]
+    fn ee_log_derives_from_wine_prefix_and_env_override_wins() {
+        let exe = Path::new("/home/u/bottles/warframe/drive_c/warframe/Warframe/Downloaded/Public/Warframe.x64.exe");
+        let users = Path::new("/home/u/bottles/warframe/drive_c/users");
+        assert_eq!(ee_users_dir(exe), Some(users.to_path_buf()));
+        assert_eq!(ee_users_dir(Path::new("drive_c/w/Warframe.x64.exe")), Some(PathBuf::from("drive_c/users")));
+        assert_eq!(ee_users_dir(Path::new("/opt/games/Warframe.x64.exe")), None);
+        assert_eq!(
+            ee_log_candidates(users, ["steamuser".into(), "u".into()]),
+            [users.join("steamuser/AppData/Local/Warframe/EE.log"), users.join("u/AppData/Local/Warframe/EE.log")]
+        );
+        assert_eq!(ee_log_path(Some("/tmp/x/EE.log".into())), Some(PathBuf::from("/tmp/x/EE.log")));
+    }
+
+    /// Из существующих `EE.log` префикса подключённой игры берётся самый свежий (временный префикс, без игры).
+    #[test]
+    fn ee_log_picks_newest_existing_profile_log() {
+        let root = std::env::temp_dir().join(format!("wf_mem-eelog-{}-{}", std::process::id(), line!()));
+        let exe = root.join("pfx/drive_c/warframe/Warframe/Downloaded/Public/Warframe.x64.exe");
+        let logs = ee_log_candidates(&ee_users_dir(&exe).unwrap(), ["old".into(), "new".into(), "missing".into()]);
+        for (age, log) in logs[..2].iter().enumerate() {
+            fs::create_dir_all(log.parent().unwrap()).unwrap();
+            fs::File::create(log).unwrap().set_modified(SystemTime::UNIX_EPOCH + Duration::from_secs(1_000 * age as u64 + 1)).unwrap();
+        }
+        *GAME_EXE.write().unwrap() = Some(exe);
+        let newest = ee_log_path(None);
+        *GAME_EXE.write().unwrap() = None;
+        fs::remove_dir_all(&root).unwrap();
+        assert_eq!(newest, Some(logs[1].clone()));
+        assert_eq!(ee_log_path(None), None, "нет ни игры, ни WF_TAS_EELOG");
     }
 
     /// Yama scope 1 отказывает в чтении процессу того же пользователя, не являющемуся потомком: важен текст диагностики.

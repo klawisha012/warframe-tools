@@ -12,6 +12,11 @@ use std::os::windows::process::CommandExt;
 pub const OCR_ENGINE_NAME: &str = "paddleocr-ppocrv5";
 
 const OCR_WORKER_SCRIPT: &str = include_str!("../../scripts/ocr_worker.py");
+// Windows ships the launcher as `python.exe`; Linux distributions only guarantee `python3`.
+#[cfg(windows)]
+const OCR_PYTHON: &str = "python";
+#[cfg(not(windows))]
+const OCR_PYTHON: &str = "python3";
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
@@ -81,7 +86,7 @@ impl PaddleOcrWorker {
         static GLOBAL: OnceLock<PaddleOcrWorker> = OnceLock::new();
         GLOBAL.get_or_init(|| {
             Self::with_command(
-                "python",
+                OCR_PYTHON,
                 vec!["-u".to_owned(), "-c".to_owned(), OCR_WORKER_SCRIPT.to_owned()],
             )
         })
@@ -207,6 +212,12 @@ mod tests {
     use super::*;
 
     #[test]
+    fn ocr_python_is_the_platform_interpreter() {
+        let expected = if cfg!(windows) { "python" } else { "python3" };
+        assert_eq!(OCR_PYTHON, expected);
+    }
+
+    #[test]
     fn scan_round_trips_jsonl_and_utf8_cyrillic_boxes() {
         let script = r#"
 import json, sys
@@ -242,7 +253,7 @@ for line in sys.stdin:
     sys.stdout.flush()
 "#;
         let worker = PaddleOcrWorker::with_command(
-            "python",
+            OCR_PYTHON,
             vec!["-u".into(), "-c".into(), script.into()],
         );
         let req = OcrWorkerRequest {
@@ -295,7 +306,7 @@ for line in sys.stdin:
     sys.stdout.flush()
 "#;
         let worker = PaddleOcrWorker::with_command(
-            "python",
+            OCR_PYTHON,
             vec!["-u".into(), "-c".into(), script.into()],
         );
 
@@ -363,7 +374,7 @@ for line in sys.stdin:
         );
 
         let worker = PaddleOcrWorker::with_command(
-            "python",
+            OCR_PYTHON,
             vec!["-u".into(), "-c".into(), script],
         );
         let res = worker.scan(&OcrWorkerRequest {
@@ -382,7 +393,7 @@ for line in sys.stdin:
     #[test]
     fn scan_fails_after_single_restart_if_worker_keeps_exiting() {
         let worker = PaddleOcrWorker::with_command(
-            "python",
+            OCR_PYTHON,
             vec!["-u".into(), "-c".into(), "import sys; sys.exit(2)".into()],
         );
         let err = worker

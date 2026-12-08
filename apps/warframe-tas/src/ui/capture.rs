@@ -2,10 +2,29 @@
 //!
 //! Strict RAII guards ensure `SelectObject`, `DeleteObject`, `DeleteDC`, and `ReleaseDC`
 //! always execute in reverse order with zero GDI handle leaks on any error path.
+//!
+//! Linux twin: pixels come only from KWin `org.kde.KWin.ScreenShot2.CaptureArea` (ADR 0029) —
+//! the compositor hands out the already displayed buffer, nothing is sent to the game.
 
 #![allow(dead_code)]
 
 use std::sync::atomic::{AtomicU64, Ordering};
+
+#[cfg(not(any(windows, target_os = "linux")))]
+compile_error!("capture.rs supports Windows (Win32 GDI) and Linux (KWin ScreenShot2) only");
+
+#[cfg(target_os = "linux")]
+use std::cell::RefCell;
+#[cfg(target_os = "linux")]
+use std::collections::HashMap;
+#[cfg(target_os = "linux")]
+use std::io::{ErrorKind, Read};
+#[cfg(target_os = "linux")]
+use std::os::fd::AsRawFd;
+#[cfg(target_os = "linux")]
+use std::sync::{Arc, Mutex};
+#[cfg(target_os = "linux")]
+use std::time::{Duration, Instant};
 
 /// Telemetry / test counter tracking actual Win32 GDI `BitBlt` captures performed.
 static GDI_CAPTURE_CALLS: AtomicU64 = AtomicU64::new(0);
@@ -422,11 +441,10 @@ pub fn find_warframe_window(pid: Option<u32>) -> Option<isize> {
         .map(|(hwnd, _)| hwnd)
 }
 
-// stub: no Linux window enumeration yet (Linux backend lands in phase 4)
-#[cfg(not(windows))]
+/// Linux: единственное окно игры (заголовок `Warframe` + `_NET_WM_PID`), X11 id как `isize`.
+#[cfg(target_os = "linux")]
 pub fn find_warframe_window(pid: Option<u32>) -> Option<isize> {
-    let _ = pid;
-    None
+    wf_mem::find_game_window(pid).map(|window| window as isize)
 }
 
 /// Shared RAII GDI `BitBlt` + `GetDIBits` core returning top-down RGBA8 bytes.
@@ -488,8 +506,176 @@ fn bitblt_rgba(
     Ok(pixels)
 }
 
-// stub: no Linux screen grab yet (Linux backend lands in phase 4)
-#[cfg(not(windows))]
+// ── Linux: KWin ScreenShot2 (ADR 0029) ────────────────────────────────────────────────────────
+
+/// `(шина, объект, интерфейс)` KWin `ScreenShot2`.
+#[cfg(target_os = "linux")]
+const KWIN: (&str, &str, &str) = ("org.kde.KWin", "/org/kde/KWin/ScreenShot2", "org.kde.KWin.ScreenShot2");
+/// Лимит ожидания ответа KWin и записи кадра в канал.
+#[cfg(target_os = "linux")]
+const KWIN_TIMEOUT: Duration = Duration::from_secs(2);
+
+// Сессионная шина — одно соединение на поток; закрытое (шина упала) пересоздаётся.
+#[cfg(target_os = "linux")]
+thread_local! {
+    static KWIN_BUS: RefCell<Option<zbus::Connection>> = const { RefCell::new(None) };
+}
+
+/// Тело вызова `CaptureArea(i x, i y, u width, u height, a{sv} options, h pipe_fd)`;
+/// `nativeResolution` удерживает запрошенный размер при дробном масштабировании.
+#[cfg(target_os = "linux")]
+type CaptureBody = (i32, i32, u32, u32, HashMap<&'static str, zbus::Variant<'static>>, zbus::OwnedFd);
+
+#[cfg(target_os = "linux")]
+fn capture_body(x: i32, y: i32, w: u32, h: u32, pipe: zbus::OwnedFd) -> CaptureBody {
+    (x, y, w, h, HashMap::from([("nativeResolution", zbus::Variant::Bool(true))]), pipe)
+}
+
+/// Метаданные кадра из ответа KWin; `format == 16` — `QImage::Format_RGBX8888`: байты `R, G, B, паддинг`.
+#[cfg(target_os = "linux")]
+#[derive(Debug, PartialEq)]
+struct CaptureReply {
+    kind: String,
+    format: u32,
+    width: u32,
+    height: u32,
+    stride: u32,
+}
+
+/// Ответ KWin — словарь `a{sv}`, а не структура: берутся только `type`, `format`, `width`, `height`,
+/// `stride` (`scale` и неизвестные ключи игнорируются); отсутствующее или не того типа поле — ошибка.
+#[cfg(target_os = "linux")]
+fn capture_reply(reply: &zbus::Message) -> zbus::Result<CaptureReply> {
+    let body = reply.body();
+    let meta: HashMap<&str, zbus::Variant> = body.deserialize()?;
+    let bad = |key: &str| {
+        zbus::Error::Failure(format!("KWin ScreenShot2: reply field `{key}` is missing or mistyped"))
+    };
+    let text = |key: &str| match meta.get(key) {
+        Some(zbus::Variant::Str(s)) => Ok(s.as_str().to_owned()),
+        _ => Err(bad(key)),
+    };
+    let number = |key: &str| match meta.get(key) {
+        Some(zbus::Variant::U32(v)) => Ok(*v),
+        _ => Err(bad(key)),
+    };
+    Ok(CaptureReply {
+        kind: text("type")?,
+        format: number("format")?,
+        width: number("width")?,
+        height: number("height")?,
+        stride: number("stride")?,
+    })
+}
+
+#[cfg(target_os = "linux")]
+impl CaptureReply {
+    /// Байт на строку; `Err`, если KWin вернул не сырые пиксели запрошенного размера.
+    fn checked_stride(&self, w: u32, h: u32) -> Result<usize, &'static str> {
+        if self.kind != "raw" || self.format != 16 {
+            return Err("KWin ScreenShot2: unexpected type or pixel format");
+        }
+        if (self.width, self.height) != (w, h) {
+            return Err("KWin ScreenShot2: size mismatch");
+        }
+        let stride = self.stride as usize;
+        if stride < w as usize * 4 {
+            return Err("KWin ScreenShot2: bad stride");
+        }
+        stride.checked_mul(h as usize).ok_or("KWin ScreenShot2: frame too large")?;
+        Ok(stride)
+    }
+}
+
+/// Один вызов `CaptureArea`: пиксели KWin пишет в `pipe`, метаданные возвращает ответом.
+#[cfg(target_os = "linux")]
+async fn capture_area(x: i32, y: i32, w: u32, h: u32, pipe: zbus::OwnedFd) -> zbus::Result<CaptureReply> {
+    let bus = match KWIN_BUS.with(|slot| slot.borrow().clone()) {
+        Some(bus) => bus,
+        None => {
+            let bus = zbus::connection::Builder::session().method_timeout(KWIN_TIMEOUT).build().await?;
+            KWIN_BUS.with(|slot| *slot.borrow_mut() = Some(bus.clone()));
+            bus
+        }
+    };
+    let reply = bus
+        .call_method(Some(KWIN.0), KWIN.1, Some(KWIN.2), "CaptureArea", &capture_body(x, y, w, h, pipe))
+        .await;
+    if reply.as_ref().is_err_and(|_| bus.is_closed()) {
+        KWIN_BUS.with(|slot| *slot.borrow_mut() = None);
+    }
+    capture_reply(&reply?)
+}
+
+/// Печатает деталь ошибки в stderr один раз за тему и возвращает тему как статичную строку ошибки.
+#[cfg(target_os = "linux")]
+fn report(topic: &'static str, err: impl std::fmt::Display) -> &'static str {
+    static SEEN: Mutex<Vec<&'static str>> = Mutex::new(Vec::new());
+    let mut seen = SEEN.lock().unwrap();
+    if !seen.contains(&topic) {
+        seen.push(topic);
+        eprintln!("capture: {topic}: {err}");
+    }
+    topic
+}
+
+/// Канал для пикселей: чтение остаётся здесь, запись уходит KWin дескриптором вызова.
+#[cfg(target_os = "linux")]
+fn capture_pipe() -> std::io::Result<(std::io::PipeReader, zbus::OwnedFd)> {
+    let (rd, wr) = std::io::pipe()?;
+    Ok((rd, zbus::OwnedFd::from(std::os::fd::OwnedFd::from(wr))))
+}
+
+/// Сливает канал KWin в буфер, пока цель (`goal`) не назовёт нужное число байт (`Some(n)`) или не
+/// отменит чтение (`Some(0)`); цель известна только из ответа KWin. Чтение идёт параллельно ожиданию
+/// ответа: кадр больше буфера канала, а порядок «запись / ответ» KWin ничем не оговорён.
+#[cfg(target_os = "linux")]
+fn drain_pipe(mut rd: std::io::PipeReader, goal: Arc<Mutex<Option<usize>>>) -> Result<Vec<u8>, &'static str> {
+    let deadline = Instant::now() + KWIN_TIMEOUT;
+    let (mut data, mut chunk) = (Vec::new(), [0u8; 64 << 10]);
+    let mut pfd = libc::pollfd { fd: rd.as_raw_fd(), events: libc::POLLIN, revents: 0 };
+    loop {
+        // unsafe: `pfd` жив на время вызова, `rd` держит дескриптор открытым.
+        let ready = unsafe { libc::poll(&mut pfd, 1, 5) };
+        if ready < 0 && std::io::Error::last_os_error().kind() != ErrorKind::Interrupted {
+            return Err("KWin ScreenShot2: pipe poll failed");
+        }
+        if goal.lock().unwrap().is_some_and(|n| n == 0 || data.len() >= n) {
+            return Ok(data);
+        }
+        if Instant::now() >= deadline {
+            return Err("KWin ScreenShot2: pipe read timed out");
+        }
+        // После `POLLIN` блокирующее чтение отдаёт данные, не дожидаясь заполнения буфера.
+        if ready > 0 {
+            match rd.read(&mut chunk) {
+                Ok(0) => return Ok(data), // все писатели закрыли канал
+                Ok(n) => data.extend_from_slice(&chunk[..n]),
+                Err(e) if e.kind() == ErrorKind::Interrupted => {}
+                Err(_) => return Err("KWin ScreenShot2: pipe read failed"),
+            }
+        }
+    }
+}
+
+/// Экранные координаты захвата: `window` — `[x, y, ..]` окна (клиентские `src_x`, `src_y` считаются
+/// от его начала), `None` — весь экран (координаты уже экранные).
+#[cfg(target_os = "linux")]
+fn screen_rect(window: Option<[i32; 4]>, src_x: i32, src_y: i32) -> (i32, i32) {
+    let [x, y, ..] = window.unwrap_or([0; 4]);
+    (x + src_x, y + src_y)
+}
+
+/// Строки KWin (`stride` байт, пиксель `R, G, B, x`) → плотный RGBA с альфой 255.
+#[cfg(target_os = "linux")]
+fn repack_rgbx(src: &[u8], w: usize, stride: usize) -> Vec<u8> {
+    src.chunks_exact(stride)
+        .flat_map(|row| row[..w * 4].chunks_exact(4).flat_map(|px| [px[0], px[1], px[2], 255]))
+        .collect()
+}
+
+/// KWin `ScreenShot2.CaptureArea` (ADR 0029): результат тот же, что у Win32 `BitBlt` + `GetDIBits`.
+#[cfg(target_os = "linux")]
 fn bitblt_rgba(
     hwnd: isize,
     src_x: i32,
@@ -497,8 +683,38 @@ fn bitblt_rgba(
     w: i32,
     h: i32,
 ) -> Result<Vec<u8>, &'static str> {
-    let _ = (hwnd, src_x, src_y, w, h);
-    Err("bitblt_rgba: not implemented on this platform yet (Linux backend lands in phase 4)")
+    GDI_CAPTURE_CALLS.fetch_add(1, Ordering::Relaxed);
+    if w <= 0 || h <= 0 {
+        return Err("invalid capture dimensions");
+    }
+    let window = match hwnd {
+        0 => None,
+        _ => Some(wf_mem::window_rect(hwnd as u64).ok_or("invalid or minimized window")?),
+    };
+    let (x, y) = screen_rect(window, src_x, src_y);
+    let (rd, pipe) = capture_pipe().map_err(|e| report("KWin ScreenShot2: pipe failed", e))?;
+    let goal = Arc::new(Mutex::new(None));
+    let reader = {
+        let goal = goal.clone();
+        std::thread::Builder::new()
+            .spawn(move || drain_pipe(rd, goal))
+            .map_err(|e| report("KWin ScreenShot2: pipe reader spawn failed", e))?
+    };
+    let (stride, reply_dbg) = match zbus::block_on(capture_area(x, y, w as u32, h as u32, pipe)) {
+        Ok(reply) => {
+            let dbg = format!("{reply:?}");
+            (reply.checked_stride(w as u32, h as u32).map_err(|e| report(e, format_args!("{dbg}"))), dbg)
+        }
+        Err(e) => (Err(report("KWin ScreenShot2: CaptureArea failed", &e)), String::new()),
+    };
+    // Ошибка вызова отменяет чтение (`Some(0)`), иначе цель — ровно `stride × h` байт кадра.
+    *goal.lock().unwrap() = Some(stride.unwrap_or(0) * h as usize);
+    let total = stride? * h as usize;
+    let data = reader.join().map_err(|_| "KWin ScreenShot2: pipe reader panicked")??;
+    let data = data.get(..total).ok_or_else(|| {
+        report("KWin ScreenShot2: incomplete frame on pipe", format_args!("{} of {total} bytes; reply {reply_dbg}", data.len()))
+    })?;
+    Ok(repack_rgbx(data, w as usize, total / h as usize))
 }
 
 /// Converts a captured BGRA byte buffer to opaque RGBA in-place.
@@ -518,11 +734,13 @@ fn check_window(hwnd: isize) -> Result<(), &'static str> {
     Ok(())
 }
 
-// stub: no Linux window-system binding yet (Linux backend lands in phase 4)
-#[cfg(not(windows))]
+/// Linux: окно существует и отображается (свёрнутое — как `IsIconic`).
+#[cfg(target_os = "linux")]
 fn check_window(hwnd: isize) -> Result<(), &'static str> {
-    let _ = hwnd;
-    Err("capture_client_roi: not implemented on this platform yet (Linux backend lands in phase 4)")
+    if hwnd == 0 || !wf_mem::window_usable(hwnd as u64) {
+        return Err("invalid or minimized window");
+    }
+    Ok(())
 }
 
 /// Client-area `(width, height)` in pixels.
@@ -540,11 +758,11 @@ fn client_size(hwnd: isize) -> Result<(i32, i32), &'static str> {
     Ok((rc.right - rc.left, rc.bottom - rc.top))
 }
 
-// stub: no Linux window-system binding yet (Linux backend lands in phase 4)
-#[cfg(not(windows))]
+/// Linux: `(ширина, высота)` прямоугольника окна в экранных координатах.
+#[cfg(target_os = "linux")]
 fn client_size(hwnd: isize) -> Result<(i32, i32), &'static str> {
-    let _ = hwnd;
-    Err("client_size: not implemented on this platform yet (Linux backend lands in phase 4)")
+    let [_, _, w, h] = wf_mem::window_rect(hwnd as u64).ok_or("client rect unavailable")?;
+    Ok((w, h))
 }
 
 /// Captures a normalized `[0.0..1.0]^2` client-area sub-rectangle of `hwnd` into a top-down `RgbaFrame`.
@@ -638,5 +856,146 @@ mod tests {
         assert_eq!(rgb.dimensions(), (2, 2));
         assert_eq!(rgb.get_pixel(0, 0).0, [10, 20, 30]);
         assert_eq!(rgb.get_pixel(1, 0).0, [200, 100, 50]);
+    }
+}
+
+/// KWin `ScreenShot2`: чистая логика и канал; без D-Bus.
+#[cfg(all(test, target_os = "linux"))]
+mod kwin_tests {
+    use super::*;
+    use std::io::Write;
+
+    #[test]
+    fn screen_rect_adds_window_origin_or_passes_screen_coordinates_through() {
+        assert_eq!(screen_rect(Some([1920, 52, 3440, 1388]), 100, 200), (2020, 252));
+        assert_eq!(screen_rect(None, 100, 200), (100, 200));
+    }
+
+    #[test]
+    fn repack_rgbx_respects_stride_and_forces_opaque_alpha() {
+        // 2×3, stride 12 > 2×4: хвост строки — паддинг, четвёртый байт пикселя (`x`) не фиксируется.
+        let frame: Vec<u8> = [10, 20, 30, 7, 40, 50, 60, 0, 99, 99, 99, 99].iter().cycle().take(12 * 3).copied().collect();
+        let rgba: Vec<u8> = [10, 20, 30, 255, 40, 50, 60, 255].into_iter().cycle().take(2 * 3 * 4).collect();
+        assert_eq!(repack_rgbx(&frame, 2, 12), rgba);
+        // Без паддинга (stride == width × 4) — тот же результат.
+        let tight: Vec<u8> = [10, 20, 30, 7, 40, 50, 60, 0].iter().cycle().take(8 * 3).copied().collect();
+        assert_eq!(repack_rgbx(&tight, 2, 8), rgba);
+    }
+
+    #[test]
+    fn capture_reply_rejects_wrong_type_format_and_size() {
+        let reply = |kind: &str, format: u32, width: u32, height: u32, stride: u32| {
+            CaptureReply { kind: kind.into(), format, width, height, stride }
+        };
+        assert_eq!(reply("raw", 16, 4, 2, 16).checked_stride(4, 2), Ok(16));
+        assert_eq!(reply("raw", 16, 4, 2, 20).checked_stride(4, 2), Ok(20));
+        assert_eq!(reply("png", 16, 4, 2, 16).checked_stride(4, 2), Err("KWin ScreenShot2: unexpected type or pixel format"));
+        assert_eq!(reply("raw", 17, 4, 2, 16).checked_stride(4, 2), Err("KWin ScreenShot2: unexpected type or pixel format"));
+        assert_eq!(reply("raw", 16, 5, 2, 20).checked_stride(4, 2), Err("KWin ScreenShot2: size mismatch"));
+        assert_eq!(reply("raw", 16, 4, 3, 16).checked_stride(4, 2), Err("KWin ScreenShot2: size mismatch"));
+        assert_eq!(reply("raw", 16, 4, 2, 12).checked_stride(4, 2), Err("KWin ScreenShot2: bad stride"));
+    }
+
+    /// Тело вызова — ровно `CaptureArea(i x, i y, u width, u height, a{sv} options, h pipe_fd)`.
+    #[test]
+    fn capture_area_wire_format_matches_kwin_signature() {
+        let (_rd, pipe) = capture_pipe().unwrap();
+        let msg = zbus::Message::method_call(KWIN.1, "CaptureArea")
+            .interface(KWIN.2)
+            .destination(KWIN.0)
+            .build(&capture_body(1920, 52, 16, 16, pipe))
+            .unwrap();
+        assert_eq!(msg.body().signature().to_string(), "(iiuua{sv}h)");
+        // Дескриптор канала уходит вместе с телом вызова (передача дескриптора), а не числом.
+        assert_eq!(msg.data().fds().len(), 1);
+    }
+
+    /// Живой KWin отвечает словарём `a{sv}`: лишний `scale` игнорируется, неверный `type` и
+    /// отсутствующий `stride` отбрасываются тем же путём, что и захват.
+    #[test]
+    fn capture_reply_parses_kwin_dictionary_and_rejects_bad_fields() {
+        let call = zbus::Message::method_call(KWIN.1, "CaptureArea")
+            .interface(KWIN.2)
+            .destination(KWIN.0)
+            .build(&())
+            .unwrap();
+        let reply = |kind: &'static str, stride: Option<zbus::Variant<'static>>| {
+            let mut pairs: Vec<(&str, zbus::Variant<'static>)> = vec![
+                ("type", zbus::Variant::Str(kind.into())),
+                ("format", zbus::Variant::U32(16)),
+                ("width", zbus::Variant::U32(400)),
+                ("height", zbus::Variant::U32(300)),
+                ("scale", zbus::Variant::F64(1.0)),
+            ];
+            pairs.extend(stride.map(|v| ("stride", v)));
+            zbus::Message::method_return(&call.header())
+                .build(&pairs.into_iter().collect::<HashMap<_, _>>())
+                .unwrap()
+        };
+        let msg = reply("raw", Some(zbus::Variant::U32(1600)));
+        assert_eq!(msg.body().signature().to_string(), "a{sv}");
+        let parsed = capture_reply(&msg).unwrap();
+        assert_eq!(parsed, CaptureReply { kind: "raw".into(), format: 16, width: 400, height: 300, stride: 1600 });
+        // `checked_stride` возвращает байт на строку; полный размер кадра считает вызывающий (`× height`).
+        assert_eq!(parsed.checked_stride(400, 300), Ok(1600));
+        let not_raw = capture_reply(&reply("png", Some(zbus::Variant::U32(1600)))).unwrap();
+        assert_eq!(not_raw.checked_stride(400, 300), Err("KWin ScreenShot2: unexpected type or pixel format"));
+        let no_stride = capture_reply(&reply("raw", None)).unwrap_err().to_string();
+        assert!(no_stride.contains("`stride`"), "{no_stride}");
+        assert!(capture_reply(&reply("raw", Some(zbus::Variant::I32(1600)))).is_err());
+    }
+
+    #[test]
+    fn drain_pipe_reads_a_frame_larger_than_the_pipe_buffer_before_its_size_is_known() {
+        let frame: Vec<u8> = (0..300_000u32).map(|i| i as u8).collect();
+        let (rd, pipe) = capture_pipe().unwrap();
+        let mut wr = std::fs::File::from(std::os::fd::OwnedFd::from(pipe));
+        let goal = Arc::new(Mutex::new(None));
+        let reader = {
+            let goal = goal.clone();
+            std::thread::spawn(move || drain_pipe(rd, goal))
+        };
+        // Писатель блокируется на полном канале (64 КиБ) и канал не закрывает — как KWin, пишущий до ответа.
+        let (done_tx, done_rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            wr.write_all(&frame).unwrap();
+            done_tx.send(frame).unwrap();
+        });
+        let frame = done_rx.recv_timeout(KWIN_TIMEOUT).expect("drain_pipe must drain while the goal is unknown");
+        *goal.lock().unwrap() = Some(frame.len());
+        assert_eq!(reader.join().unwrap().unwrap(), frame);
+    }
+
+    #[test]
+    fn drain_pipe_cancel_and_closed_pipe_return_without_waiting_for_a_timeout() {
+        let (rd, _pipe) = capture_pipe().unwrap();
+        let goal = Arc::new(Mutex::new(None));
+        let reader = {
+            let goal = goal.clone();
+            std::thread::spawn(move || drain_pipe(rd, goal))
+        };
+        *goal.lock().unwrap() = Some(0); // вызов D-Bus не удался: KWin ничего не напишет
+        assert!(reader.join().unwrap().unwrap().is_empty());
+        let (rd, pipe) = capture_pipe().unwrap();
+        drop(pipe); // все писатели закрыли канал
+        assert_eq!(drain_pipe(rd, Arc::new(Mutex::new(None))), Ok(Vec::new()));
+    }
+
+    /// Нужны работающий KWin и окно игры: `cargo test -p warframe-tas live_kwin_capture_area -- --ignored`.
+    #[test]
+    #[ignore]
+    fn live_kwin_capture_area() {
+        let hwnd = wf_mem::find_game_window(None).expect("окно Warframe не найдено") as isize;
+        let pixels = bitblt_rgba(hwnd, 0, 0, 16, 16).expect("KWin ScreenShot2 CaptureArea");
+        assert_eq!(pixels.len(), 16 * 16 * 4);
+    }
+
+    /// Нужен только работающий KWin (игра не нужна): экранная область без окна.
+    /// `cargo test -p warframe-tas live_kwin_capture_screen_corner -- --ignored`.
+    #[test]
+    #[ignore]
+    fn live_kwin_capture_screen_corner() {
+        let img = capture_screen_region(0, 0, 16, 16).expect("KWin ScreenShot2 CaptureArea");
+        assert_eq!((img.width(), img.height()), (16, 16));
     }
 }

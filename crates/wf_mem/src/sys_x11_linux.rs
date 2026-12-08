@@ -125,6 +125,15 @@ pub fn active_window_pid() -> u32 {
     }).unwrap_or(0)
 }
 
+/// `_NET_ACTIVE_WINDOW`, только если это настоящее окно клиента (есть `_NET_WM_PID`): когда активно
+/// Wayland-окно, KWin держит плейсхолдер без PID. `None` — активного окна нет.
+pub fn active_window_id() -> Option<u64> {
+    with_x(|x| {
+        let active = prop_u32(x, x.root, x.active)?;
+        Ok((active != 0 && prop_u32(x, active, x.pid)? != 0).then_some(active as u64))
+    }).ok().flatten()
+}
+
 /// `[x, y, ширина, высота]` окна в координатах корня: геометрия + сдвиг начала координат окна.
 pub fn client_rect(window: u64) -> Result<[i32; 4], String> {
     with_x(|x| {
