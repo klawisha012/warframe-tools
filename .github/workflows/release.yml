@@ -81,7 +81,7 @@ jobs:
         uses: Swatinem/rust-cache@v2
 
       - name: Run Rust workspace tests
-        run: cargo test --workspace --locked
+        run: cargo test --workspace --locked --release
 
       - name: Build release binaries (wf-bot, wf-debug)
         run: cargo build --release --locked --bin wf-bot --bin wf-debug

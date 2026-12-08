@@ -1820,8 +1820,8 @@ mod tests {
             .plan_sky_corridor(Some(&world.geom), start, goal)
             .expect("SkyCorridor across 3.2 km ridge must succeed");
         let elapsed_ms = t0.elapsed().as_secs_f64() * 1000.0;
-        // Debug timing is machine-dependent (≈31 ms in a Linux debug build); the release budget is the real guard.
-        let budget_ms = if cfg!(debug_assertions) { 40.0 } else { 8.0 };
+        // Debug timing is VM-dependent (50+ ms on shared CI runners); the release budget is the real guard.
+        let budget_ms = if cfg!(debug_assertions) { 150.0 } else { 8.0 };
         assert!(
             elapsed_ms < budget_ms,
             "3.2 km SkyCorridor exceeded budget: {elapsed_ms:.2} ms >= {budget_ms:.1} ms"

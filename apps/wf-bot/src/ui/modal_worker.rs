@@ -415,7 +415,7 @@ mod tests {
             );
 
             assert!(
-                wait_until(Duration::from_millis(300), || worker.latest().is_some()),
+                wait_until(Duration::from_secs(2), || worker.latest().is_some()),
                 "{w}x{h}: worker did not publish EndlessVote snapshot"
             );
 
@@ -480,7 +480,7 @@ mod tests {
                 },
                 1,
             );
-            assert!(wait_until(Duration::from_millis(300), || {
+            assert!(wait_until(Duration::from_secs(2), || {
                 worker.latest().is_some()
             }));
 
