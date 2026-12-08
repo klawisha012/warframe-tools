@@ -709,6 +709,7 @@ mod tests {
             input_lease: wf_proto::workers::InputLeaseOwner::None,
             guard_verdict: None,
             transition_state: wf_proto::workers::TransitionPhase::Idle,
+            abilities: Default::default(),
         };
         let state_txt = format_state(&state);
         for expected in [

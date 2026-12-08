@@ -3342,6 +3342,7 @@ pub(crate) mod tests {
             "wf-tas-presets-test-{}",
             SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_nanos()
         ));
+        let presets_dir = dir.join("presets");
         engine::set_tas_toml_path_override(Some(dir.join("tas.toml")));
         crate::tas::abilities_store::set_config_path_override(Some(dir.join("abilities.json")));
         crate::tas::abilities_store::reset_for_tests();
@@ -3359,7 +3360,7 @@ pub(crate) mod tests {
             max_dist_m: 180.0,
         };
 
-        let listed = save_preset_in(&dir, "Duviri").expect("save preset");
+        let listed = save_preset_in(&presets_dir, "Duviri").expect("save preset");
         assert_eq!(listed.presets, vec!["Duviri".to_owned()]);
         assert_eq!(listed.active.as_deref(), Some("Duviri"));
 
@@ -3373,7 +3374,7 @@ pub(crate) mod tests {
         }
         *esp_config().write().unwrap() = EspConfigDto::default();
 
-        load_preset_in(&dir, "Duviri").expect("load preset");
+        load_preset_in(&presets_dir, "Duviri").expect("load preset");
         {
             let cfg = engine::CONFIG.lock().unwrap();
             assert!((cfg.aim_fov_deg - 145.0).abs() < 1e-3);
@@ -3387,7 +3388,7 @@ pub(crate) mod tests {
         assert_eq!(esp.exact, vec!["DuviriRockItemContainer".to_owned()]);
         assert!((esp.max_dist_m - 180.0).abs() < 1e-3);
 
-        let after_del = delete_preset_in(&dir, "Duviri").expect("delete preset");
+        let after_del = delete_preset_in(&presets_dir, "Duviri").expect("delete preset");
         assert!(after_del.presets.is_empty());
         assert_eq!(after_del.active, None);
 

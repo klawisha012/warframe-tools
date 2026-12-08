@@ -1,3 +1,4 @@
+pub mod abilities_store;
 pub mod config;
 pub mod dev_api;
 pub mod engine;
