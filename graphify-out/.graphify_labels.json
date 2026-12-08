@@ -18,7 +18,6 @@
   "34": "indoor_navmesh_router_tests.rs",
   "36": "graphify-watch.ps1",
   "38": "devDependencies",
-  "39": "live.rs",
   "40": "nav_v2_vertical_recovery_tests.rs",
   "44": "compilerOptions",
   "46": "1. Аудит текущих слоёв чтения (`wf_mem`, PhysX, `InteractiveBarrier`, `WFS3`)",
