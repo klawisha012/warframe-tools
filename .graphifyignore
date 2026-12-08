@@ -27,6 +27,7 @@ __pycache__/
 *.pyo
 *.pyd
 *.lock
+pnpm-lock.yaml
 *.rar
 
 # High-volume raw dump JSONs & generated offset schemas

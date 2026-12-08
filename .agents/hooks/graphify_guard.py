@@ -35,6 +35,9 @@ GRAPH_OUT_DIR = "graphify-out"
 CACHE_DIR_REL = Path(GRAPH_OUT_DIR) / ".cache"
 SESSIONS_DIR_REL = CACHE_DIR_REL / "sessions"
 INVALIDATION_FILE_REL = CACHE_DIR_REL / "invalidation.json"
+LOCK_FILE_REL = CACHE_DIR_REL / "refresh.lock"
+REFRESH_COOLDOWN_SECONDS = float(os.environ.get("GRAPHIFY_GUARD_COOLDOWN_S", "60"))
+LOCK_STALE_SECONDS = 120.0
 
 ALWAYS_IGNORED_DIRS = frozenset({
     ".git",
@@ -465,49 +468,137 @@ def mark_dirty(root: Path, reason: str, error: str = "") -> None:
     save_invalidation_state(root, inv)
 
 
+def _pid_is_alive(pid: int) -> bool:
+    if pid <= 0:
+        return False
+    if os.name == "nt":
+        import ctypes
+        kernel32 = ctypes.windll.kernel32
+        handle = kernel32.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
+        if not handle:
+            return False
+        try:
+            code = ctypes.c_ulong()
+            if kernel32.GetExitCodeProcess(handle, ctypes.byref(code)):
+                return code.value == 259  # STILL_ACTIVE
+            return False
+        finally:
+            kernel32.CloseHandle(handle)
+    try:
+        os.kill(pid, 0)
+        return True
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    except OSError:
+        return False
+
+
+def _acquire_refresh_lock(root: Path) -> Path | None:
+    lock_path = root / LOCK_FILE_REL
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    payload = json.dumps({"pid": os.getpid(), "startedAt": time.time()}).encode("utf-8")
+
+    for attempt in range(2):
+        try:
+            fd = os.open(str(lock_path), os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+            try:
+                os.write(fd, payload)
+            finally:
+                os.close(fd)
+            return lock_path
+        except FileExistsError:
+            meta = read_json_safe(lock_path)
+            pid = int(meta.get("pid") or 0)
+            started_at = float(meta.get("startedAt") or 0.0)
+            age = time.time() - started_at if started_at > 0 else LOCK_STALE_SECONDS
+            if age < LOCK_STALE_SECONDS and _pid_is_alive(pid):
+                return None
+            # Stale lock from a crashed/killed hook; clear and retry once.
+            if attempt == 0:
+                try:
+                    lock_path.unlink(missing_ok=True)
+                except OSError:
+                    return None
+        except OSError:
+            return None
+    return None
+
+
+def _release_refresh_lock(lock_path: Path | None) -> None:
+    if lock_path is not None:
+        try:
+            lock_path.unlink(missing_ok=True)
+        except OSError:
+            pass
+
+
 def refresh_graph(root: Path, reason: str) -> tuple[bool, str]:
     """Synchronously rebuild graphify-out/ via `graphify update .` (AST + docs, 0 LLM cost)."""
-    exe = find_graphify_exe()
-    env = os.environ.copy()
-    env["PYTHONHASHSEED"] = "0"
-    env.setdefault("GRAPHIFY_MAX_WORKERS", "1")
-    try:
-        proc = subprocess.run(
-            [exe, "update", "."],
-            cwd=str(root),
-            env=env,
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            timeout=24,
-        )
-    except Exception as exc:
-        err = f"graphify update failed to execute: {exc}"
-        mark_dirty(root, reason, err)
-        return False, err
-
-    combined = (proc.stdout or "") + "\n" + (proc.stderr or "")
-    if proc.returncode != 0:
-        err = combined.strip()[-600:] or f"exit code {proc.returncode}"
-        mark_dirty(root, reason, err)
-        return False, err
-
-    # Verify shrink guard didn't refuse silently with exit 0
-    if "Refusing to overwrite" in combined:
-        err = combined.strip()[-600:]
-        mark_dirty(root, reason, err)
-        return False, err
-
+    now = time.time()
+    graph_missing = not (root / GRAPH_OUT_DIR / "graph.json").is_file()
     inv = load_invalidation_state(root)
-    inv["dirty"] = False
-    inv["dirtyReason"] = ""
-    inv["lastError"] = ""
-    inv["lastRebuildAt"] = time.time()
-    inv["lastRebuildReason"] = reason
-    inv["graphVersion"] = int(inv.get("graphVersion", 0)) + 1
-    save_invalidation_state(root, inv)
-    return True, combined.strip()
+    if not graph_missing and REFRESH_COOLDOWN_SECONDS > 0:
+        last_ts = max(
+            float(inv.get("lastRebuildAt") or 0.0),
+            float(inv.get("lastAttemptAt") or 0.0),
+        )
+        if last_ts > 0 and (now - last_ts) < REFRESH_COOLDOWN_SECONDS:
+            return True, f"skipped: cooldown ({int(REFRESH_COOLDOWN_SECONDS - (now - last_ts))}s left)"
+
+    lock_path = _acquire_refresh_lock(root)
+    if lock_path is None:
+        return True, "skipped: another graphify update is already running"
+
+    try:
+        inv = load_invalidation_state(root)
+        inv["lastAttemptAt"] = time.time()
+        save_invalidation_state(root, inv)
+
+        exe = find_graphify_exe()
+        env = os.environ.copy()
+        env["PYTHONHASHSEED"] = "0"
+        env.setdefault("GRAPHIFY_MAX_WORKERS", "1")
+        try:
+            proc = subprocess.run(
+                [exe, "update", "."],
+                cwd=str(root),
+                env=env,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=24,
+            )
+        except Exception as exc:
+            err = f"graphify update failed to execute: {exc}"
+            mark_dirty(root, reason, err)
+            return False, err
+
+        combined = (proc.stdout or "") + "\n" + (proc.stderr or "")
+        if proc.returncode != 0:
+            err = combined.strip()[-600:] or f"exit code {proc.returncode}"
+            mark_dirty(root, reason, err)
+            return False, err
+
+        # Verify shrink guard didn't refuse silently with exit 0
+        if "Refusing to overwrite" in combined:
+            err = combined.strip()[-600:]
+            mark_dirty(root, reason, err)
+            return False, err
+
+        inv = load_invalidation_state(root)
+        inv["dirty"] = False
+        inv["dirtyReason"] = ""
+        inv["lastError"] = ""
+        inv["lastRebuildAt"] = time.time()
+        inv["lastRebuildReason"] = reason
+        inv["graphVersion"] = int(inv.get("graphVersion", 0)) + 1
+        save_invalidation_state(root, inv)
+        return True, combined.strip()
+    finally:
+        _release_refresh_lock(lock_path)
 
 
 def graph_stats_summary(root: Path) -> str:
@@ -656,7 +747,9 @@ def handle_session_start(payload: dict[str, Any], root: Path) -> dict[str, Any]:
     refresh_note = ""
     if drift.has_drift:
         ok, detail = refresh_graph(root, f"SessionStart ({drift.summary()})")
-        if ok:
+        if ok and detail.startswith("skipped:"):
+            refresh_note = f"Graph refresh deferred ({detail}; drift: {drift.summary()})."
+        elif ok:
             refresh_note = f"Auto-refreshed stale graph ({drift.summary()})."
         else:
             refresh_note = (
