@@ -30,9 +30,9 @@
     "semantic_hash": ""
   },
   "apps/warframe-tas/src/runtime/eelog.rs": {
-    "mtime": 1796661870.1090028,
-    "seen": 1796666051.1348157,
-    "ast_hash": "369a8e11c5736df41d76ea66f56c3a19",
+    "mtime": 1796669735.6583078,
+    "seen": 1796669833.1322343,
+    "ast_hash": "9474fb9465c66d9aff78ca0f349e2709",
     "semantic_hash": ""
   },
   "apps/warframe-tas/src/runtime/mod.rs": {
@@ -48,9 +48,9 @@
     "semantic_hash": ""
   },
   "apps/warframe-tas/src/tas/engine.rs": {
-    "mtime": 1796665568.7976198,
-    "seen": 1796666051.1348224,
-    "ast_hash": "3672ab00fb255624c6e8aee1f3aa364b",
+    "mtime": 1796705011.6913998,
+    "seen": 1796705573.684268,
+    "ast_hash": "33c4cf103a7488e764d2faf08b39422a",
     "semantic_hash": ""
   },
   "apps/warframe-tas/src/tas/mod.rs": {
@@ -174,9 +174,9 @@
     "semantic_hash": ""
   },
   "crates/wf_mem/src/lib.rs": {
-    "mtime": 1796669007.859598,
-    "seen": 1796669215.2572255,
-    "ast_hash": "4c8ad40c8fc64b3845c5ce79da4ab868",
+    "mtime": 1796705552.449348,
+    "seen": 1796705573.684378,
+    "ast_hash": "92dcdbd213db17a3dbd40d8573893eb6",
     "semantic_hash": ""
   },
   "crates/wf_mem/src/names.rs": {
@@ -390,9 +390,9 @@
     "semantic_hash": ""
   },
   "ARCHITECTURE.md": {
-    "mtime": 1796669454.566547,
-    "seen": 1796669493.4000084,
-    "ast_hash": "89ebbbaa91e2fc8f2e0ea51f951f8672",
+    "mtime": 1796706257.1981223,
+    "seen": 1796706269.5005767,
+    "ast_hash": "6735fe1aeafb5db8062d1ef121a0a9a5",
     "semantic_hash": ""
   },
   "crates/wf_replay/src/geometry_audit.rs": {
@@ -552,9 +552,9 @@
     "semantic_hash": ""
   },
   "apps/warframe-tas/src/ui/capture.rs": {
-    "mtime": 1796665141.7907045,
-    "seen": 1796666051.134824,
-    "ast_hash": "81118a18dd812c43515aea4ef5abba78",
+    "mtime": 1796706190.5963538,
+    "seen": 1796706269.5004733,
+    "ast_hash": "332c8dba0f102c0fdb1c60fbb51778a7",
     "semantic_hash": ""
   },
   "apps/warframe-tas/src/ui/launcher_worker.rs": {
@@ -744,15 +744,15 @@
     "semantic_hash": ""
   },
   "apps/warframe-tas/scripts/ocr_worker.py": {
-    "mtime": 1796661870.1090028,
-    "seen": 1796666051.134805,
-    "ast_hash": "0eecc00d3f9291b00dde9d6c99dc45b0",
+    "mtime": 1796669694.0357504,
+    "seen": 1796669833.1322248,
+    "ast_hash": "b9859a874533d660a8eb54170a6d0abd",
     "semantic_hash": ""
   },
   "apps/warframe-tas/src/ui/ocr_worker.rs": {
-    "mtime": 1796661870.1100028,
-    "seen": 1796666051.1348286,
-    "ast_hash": "e04f6b5d2bea6b32bfeb3abd54fba289",
+    "mtime": 1796669682.7035987,
+    "seen": 1796669833.132246,
+    "ast_hash": "433c5da320e035ac718833fda31b966a",
     "semantic_hash": ""
   },
   "crates/wf_spatial/src/navmesh/funnel.rs": {
@@ -888,9 +888,9 @@
     "semantic_hash": ""
   },
   "docs/adr/0026-paddleocr-ui-vision-worker.md": {
-    "mtime": 1796661870.1207366,
-    "seen": 1796666051.134954,
-    "ast_hash": "b0ceffcab4426752b5cfb0278b1081f8",
+    "mtime": 1796706257.1981223,
+    "seen": 1796706269.5005832,
+    "ast_hash": "0a7356f54b59a18816f6810dcfac91c6",
     "semantic_hash": ""
   },
   "docs/adr/0027-corridor-maneuver-plan.md": {
@@ -954,21 +954,21 @@
     "semantic_hash": ""
   },
   "docs/adr/0029-cross-platform-linux-wayland-kde.md": {
-    "mtime": 1796669475.233823,
-    "seen": 1796669493.4000173,
-    "ast_hash": "3ab567beef70c0b0c89920d6473b4a62",
+    "mtime": 1796706240.7544763,
+    "seen": 1796706269.500586,
+    "ast_hash": "5f15ec92aa64848a06a0e4db25527987",
     "semantic_hash": ""
   },
   "crates/wf_mem/src/sys_proc_linux.rs": {
-    "mtime": 1796667764.7193532,
-    "seen": 1796667968.3875265,
-    "ast_hash": "e125542c0e258252b6acbddae966c203",
+    "mtime": 1796670391.9311323,
+    "seen": 1796705573.6843855,
+    "ast_hash": "4ebbd03904729d4cdfd7046a5a15405e",
     "semantic_hash": ""
   },
   "crates/wf_mem/src/sys_x11_linux.rs": {
-    "mtime": 1796668593.516146,
-    "seen": 1796669215.2572305,
-    "ast_hash": "33b6aed2a8c7b6bc98d0eb18bc1999bc",
+    "mtime": 1796670391.9171321,
+    "seen": 1796705573.684387,
+    "ast_hash": "525be77d010b73b9e8c37e73f018f8fc",
     "semantic_hash": ""
   },
   "apps/warframe-tas/src/runtime/uinput_linux.rs": {
