@@ -25,7 +25,23 @@ use crate::ui::launcher_worker::{LauncherInput, StarChartLauncherWorker};
 use crate::{aim, router, Shared, LIVE, LIVE_PLAYER};
 
 pub const DEFAULT_TAS_PORT: u16 = 17845;
+/// Windows: каталог владельца. Жёсткий путь на Linux превращается в относительный каталог в текущей
+/// папке, поэтому там кадры лежат в общем каталоге данных (ADR 0029, D8).
+#[cfg(windows)]
 const OCR_LOG_DIR: &str = r"C:\Users\zwarder\Pictures\warframe-issues\ocr";
+#[cfg(windows)]
+fn ocr_log_dir() -> std::path::PathBuf {
+    OCR_LOG_DIR.into()
+}
+#[cfg(not(windows))]
+fn ocr_log_dir() -> std::path::PathBuf {
+    ocr_log_dir_under(crate::replay::local_data_root())
+}
+/// `<root>/warframe-tools/ocr` — рядом с `runs.jsonl`, который ведёт `wf-dev`.
+#[cfg(not(windows))]
+fn ocr_log_dir_under(root: std::path::PathBuf) -> std::path::PathBuf {
+    root.join("warframe-tools").join("ocr")
+}
 const OCR_MAX_RETAINED_CALLS: usize = 100;
 static CANCEL_RUN: AtomicBool = AtomicBool::new(false);
 static OCR_LOG_SEQ: AtomicU64 = AtomicU64::new(0);
@@ -1717,7 +1733,7 @@ fn execute_ui_ocr(
         .unwrap_or_default()
         .as_millis();
     let seq = OCR_LOG_SEQ.fetch_add(1, Ordering::Relaxed) + 1;
-    let log_dir = std::path::Path::new(OCR_LOG_DIR);
+    let log_dir = ocr_log_dir();
 
     let mut window_rect = None;
     let mut engine_name = OCR_ENGINE_NAME.to_owned();
@@ -1738,7 +1754,7 @@ fn execute_ui_ocr(
         }
         let img = capture_screen_region(ox, oy, rw as u32, rh as u32)?;
         let (raw_name, prep_name, boxes_name) = ocr_triplet_names(ts_ms, seq);
-        let (out_path, logged_raw) = save_ocr_image(log_dir, &raw_name, &img)?;
+        let (out_path, logged_raw) = save_ocr_image(&log_dir, &raw_name, &img)?;
         raw_image = logged_raw;
 
         if raw_image.is_some() {
@@ -1776,7 +1792,7 @@ fn execute_ui_ocr(
         .map(|(_, name)| name);
 
     append_ocr_log(
-        log_dir,
+        &log_dir,
         &OcrLogEntry {
             ts_ms,
             seq,
@@ -1792,7 +1808,7 @@ fn execute_ui_ocr(
             error: res.as_ref().err().map(String::as_str),
         },
     );
-    prune_old_ocr_triplets(log_dir, OCR_MAX_RETAINED_CALLS);
+    prune_old_ocr_triplets(&log_dir, OCR_MAX_RETAINED_CALLS);
     res
 }
 
@@ -2600,6 +2616,13 @@ pub(crate) mod tests {
 
     #[test]
     fn ocr_triplet_names_formats_raw_prep_and_boxes_filenames() {
+        #[cfg(not(windows))]
+        {
+            // Кадры OCR на Linux — под общим корнем данных, а не в текущей папке процесса.
+            let root = std::path::PathBuf::from("/tmp/opencode/xdg-smoke");
+            assert_eq!(ocr_log_dir_under(root.clone()), root.join("warframe-tools").join("ocr"));
+        }
+        #[cfg(windows)]
         assert_eq!(OCR_LOG_DIR, r"C:\Users\zwarder\Pictures\warframe-issues\ocr");
         assert_eq!(OCR_MAX_RETAINED_CALLS, 100);
         assert_eq!(
