@@ -16,10 +16,13 @@ type R<T> = Result<T, String>;
 
 const EXPECTED_SHA256: &str = "dae100202115919c89440c9ef320f691113ee8dcaf01205cbd180072c35aabdb";
 const CONTEXT_HANDLE_RVA: u64 = 0x2798870;
-/// Fallback client singleton pointer (`*(base + 0x270F0C8) + 0x68 -> RegionMgr handle`) that stays
-/// populated when `CONTEXT_HANDLE_RVA` points to the static null handle (e.g. Sanctuary Onslaught / client squad).
-const CLIENT_REGION_OWNER_RVA: u64 = 0x270F0C8;
-const CLIENT_REGION_HANDLE_OFFSET: u64 = 0x68;
+/// Fallback global `CompactArray<Pair<u64, Handle>>` (`ptr` at `+0x270F0C8`, `byte_len: u32` at `+0x270F0D0`)
+/// holding live subsystem singletons sorted by pointer key (including `RegionMgrImpl`), which stays
+/// populated when `CONTEXT_HANDLE_RVA` points to the static null handle (Sanctuary Onslaught / client squad).
+/// Because the array is key-sorted, `RegionMgrImpl`'s slot index shifts across sessions and multiplayer squads.
+const CLIENT_REGION_ARRAY_RVA: u64 = 0x270F0C8;
+const CLIENT_REGION_ENTRY_BYTES: usize = 16;
+const CLIENT_REGION_MAX_ENTRIES: usize = 256;
 const CONTEXT_VTABLE_RVA: u64 = 0x219CD00;
 const REGION_VTABLE_RVA: u64 = 0x21A0A28;
 const INTERN_TABLE_RVA: u64 = 0x288E610;
@@ -612,14 +615,60 @@ fn resolve_via_context(p: &Process, base: u64, rvas: &RuntimeRvas) -> R<(u64, u6
     Ok((cell, context, region))
 }
 
-fn resolve_via_client_owner(p: &Process, base: u64, rvas: &RuntimeRvas) -> R<(u64, u64, u64)> {
-    let owner = p.q(base + CLIENT_REGION_OWNER_RVA).map_err(|e| format!("client_owner: {e}"))?;
-    let reg_cell = p.q(owner + CLIENT_REGION_HANDLE_OFFSET).map_err(|e| format!("client_reg_cell: {e}"))?;
-    let region = p.q(reg_cell).map_err(|e| format!("client_reg: {e}"))?;
-    if p.q(region).map_err(|e| format!("client_reg_vt: {e}"))? != base + rvas.region_vtable {
-        return Err("client RegionMgr is unavailable or has an unexpected vtable".into());
+fn pick_client_region_from_entries<F>(
+    entries: &[u8],
+    expected_vtable: u64,
+    mut inspect_handle: F,
+) -> Option<(u64, u64)>
+where
+    F: FnMut(u64) -> Option<(u64, u64, u32)>,
+{
+    let mut best: Option<(u64, u64, u32)> = None;
+    for chunk in entries.chunks_exact(CLIENT_REGION_ENTRY_BYTES) {
+        let reg_cell = u64_at(chunk, 8);
+        if reg_cell == 0 {
+            continue;
+        }
+        let Some((region, vtable, reg_len)) = inspect_handle(reg_cell) else {
+            continue;
+        };
+        if vtable != expected_vtable {
+            continue;
+        }
+        if best.is_none_or(|(_, _, best_len)| reg_len > best_len) {
+            best = Some((reg_cell, region, reg_len));
+        }
     }
-    Ok((reg_cell, owner, region))
+    best.map(|(reg_cell, region, _)| (reg_cell, region))
+}
+
+fn resolve_via_client_owner(p: &Process, base: u64, rvas: &RuntimeRvas) -> R<(u64, u64, u64)> {
+    let mut hdr = [0u8; 12];
+    p.read_into(base + CLIENT_REGION_ARRAY_RVA, &mut hdr)
+        .map_err(|e| format!("client_reg_array: {e}"))?;
+    let array_ptr = u64_at(&hdr, 0);
+    let byte_len = u32::from_le_bytes(hdr[8..12].try_into().unwrap()) as usize;
+    if array_ptr == 0 || byte_len < CLIENT_REGION_ENTRY_BYTES || byte_len % CLIENT_REGION_ENTRY_BYTES != 0 {
+        return Err(format!("client RegionMgr array unavailable (ptr={array_ptr:#x}, len={byte_len})"));
+    }
+    let count = (byte_len / CLIENT_REGION_ENTRY_BYTES).min(CLIENT_REGION_MAX_ENTRIES);
+    let entries = p
+        .bytes(array_ptr, count * CLIENT_REGION_ENTRY_BYTES)
+        .map_err(|e| format!("client_reg_entries: {e}"))?;
+    let expected_vt = base + rvas.region_vtable;
+    let Some((reg_cell, region)) = pick_client_region_from_entries(&entries, expected_vt, |cell| {
+        let region = p.q(cell).ok()?;
+        let vt = p.q(region).ok()?;
+        let len = if vt == expected_vt {
+            header(p, region).map(|(_, l)| l).unwrap_or(0)
+        } else {
+            0
+        };
+        Some((region, vt, len))
+    }) else {
+        return Err(format!("client RegionMgr not found in {count} entries"));
+    };
+    Ok((reg_cell, array_ptr, region))
 }
 
 fn resolve_with(p: &Process, base: u64, rvas: &RuntimeRvas) -> R<(u64, u64, u64)> {
@@ -1550,6 +1599,35 @@ mod tests {
         let mark = h(&["CaptureTargetObjectiveMarker", "AttackMarkerInfo", "ObjectiveMarkerInfo", "MarkerInfo", "BaseMarkerInfo", "Entity"]);
         assert_eq!(categories(&mark[0], &mark), ["objectives"]);
         assert!(service(&mark, &categories(&mark[0], &mark)));
+    }
+
+    #[test]
+    fn client_region_array_scan_finds_shifted_slot_and_prefers_populated_region() {
+        let expected_vt = 0x1421A_0A28u64;
+        let mut entries = Vec::new();
+        let rows: [(u64, u64); 10] = [
+            (0x1001, 0),      // null handle
+            (0x1002, 0xA001), // other singleton
+            (0x1003, 0xA002), // stale empty RegionMgr
+            (0x1004, 0xA003), // other singleton
+            (0x1005, 0xA004), // other singleton
+            (0x1006, 0xA005), // other singleton
+            (0x1007, 0xA006), // old hardcoded +0x68 slot now occupied by non-RegionMgr
+            (0x1008, 0xA007), // other singleton
+            (0x1009, 0xA008), // active populated RegionMgr shifted to slot 8 (+0x88)
+            (0x100A, 0xA009), // other singleton
+        ];
+        for (key, cell) in rows {
+            entries.extend_from_slice(&key.to_le_bytes());
+            entries.extend_from_slice(&cell.to_le_bytes());
+        }
+        let found = pick_client_region_from_entries(&entries, expected_vt, |cell| match cell {
+            0xA002 => Some((0x2002, expected_vt, 0)),
+            0xA006 => Some((0x2006, 0x14219_8588, 0)),
+            0xA008 => Some((0x2008, expected_vt, 4096)),
+            _ => Some((0x2000 + cell, 0x14200_0000, 0)),
+        });
+        assert_eq!(found, Some((0xA008, 0x2008)));
     }
 
     #[test]
