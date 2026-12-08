@@ -28,6 +28,36 @@ REGION_VTABLE_RVA = 0x21A0A28
 INTERN_TABLE_RVA = 0x288E610
 ENTITY_TYPE_RVA = 0x28BFB20
 MAX_BYTES = 64 * 1024 * 1024
+VEHICLE_NECRAMECH = ("Voidrig", "Bonewidow", "Necramech", "MechAvatar", "LotusMechAvatar")
+
+
+def register_entity_catalog(catalog=None):
+    """Ensure VEHICLE_NECRAMECH patterns are registered alongside VEHICLE_ARCHWING/VEHICLE_KDRIVE."""
+    if catalog is None:
+        import cs2_export
+        catalog = cs2_export.ENTITY_CATALOG
+    slices = catalog.setdefault("slices", {})
+    ordered = {}
+    inserted = False
+    for key, val in slices.items():
+        if key == "VEHICLE_NECRAMECH":
+            continue
+        ordered[key] = val
+        if key == "VEHICLE_KDRIVE":
+            ordered["VEHICLE_NECRAMECH"] = VEHICLE_NECRAMECH
+            inserted = True
+    if not inserted:
+        ordered["VEHICLE_NECRAMECH"] = VEHICLE_NECRAMECH
+    slices.clear()
+    slices.update(ordered)
+    return catalog
+
+
+def export_catalog(result, output_dir, offsets=None, profile="verified_static_build_profile"):
+    """Export cs2-dumper artifacts with VEHICLE_NECRAMECH registered in the entity catalog."""
+    import cs2_export
+    register_entity_catalog(cs2_export.ENTITY_CATALOG)
+    return cs2_export.export(result, output_dir, offsets=offsets, profile=profile)
 
 
 def _active_rvas(rvas=None):
@@ -287,8 +317,7 @@ def main():
             with args.entities_output.open("w", encoding="utf-8") as output:
                 output.write(data + "\n")
             print(f"Saved {result['object_count']} objects to {args.entities_output}; complete={result['complete']}", file=sys.stderr)
-        from cs2_export import export
-        class_count, file_count = export(
+        class_count, file_count = export_catalog(
             result,
             args.output,
             offsets=sig_scanner.to_cs2_offsets(active_rvas),
