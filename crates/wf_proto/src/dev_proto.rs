@@ -268,6 +268,8 @@ pub struct StateResponse {
     #[serde(default = "default_true")]
     pub auto_incarnon: bool,
     #[serde(default)]
+    pub auto_ads: bool,
+    #[serde(default)]
     pub autofire_on: bool,
     #[serde(default)]
     pub loadout: LoadoutPolicyDto,
@@ -496,6 +498,8 @@ pub struct CtrlRequest {
     pub combat_range_m: Option<f32>,
     #[serde(default)]
     pub auto_incarnon: Option<bool>,
+    #[serde(default)]
+    pub auto_ads: Option<bool>,
     pub autofire: Option<bool>,
     #[serde(default)]
     pub allow_primary: Option<bool>,
@@ -761,6 +765,8 @@ pub struct RunRequest {
     pub combat_range_m: Option<f32>,
     #[serde(default)]
     pub auto_incarnon: Option<bool>,
+    #[serde(default)]
+    pub auto_ads: Option<bool>,
     pub autofire: Option<bool>,
     #[serde(default)]
     pub allow_primary: Option<bool>,
@@ -939,6 +945,7 @@ mod tests {
             aim_fov_deg: 100.0,
             combat_range_m: 45.0,
             auto_incarnon: true,
+            auto_ads: false,
             autofire_on: false,
             loadout: LoadoutPolicyDto::default(),
             scenario: ScenarioInfo {
@@ -1040,6 +1047,7 @@ mod tests {
             aim_fov_deg: 100.0,
             combat_range_m: 45.0,
             auto_incarnon: true,
+            auto_ads: false,
             autofire_on: false,
             loadout: LoadoutPolicyDto::default(),
             scenario: ScenarioInfo {

@@ -138,6 +138,7 @@ export interface StateResponse {
   aim_fov_deg?: number;
   combat_range_m?: number;
   auto_incarnon?: boolean;
+  auto_ads?: boolean;
   autofire_on: boolean;
   loadout?: LoadoutPolicyDto;
   scenario: ScenarioInfo;
@@ -168,6 +169,7 @@ export interface CtrlPayload {
   aim_fov_deg?: number;
   combat_range_m?: number;
   auto_incarnon?: boolean;
+  auto_ads?: boolean;
   autofire?: boolean;
   allow_primary?: boolean;
   allow_secondary?: boolean;
@@ -308,6 +310,7 @@ export interface OverlaySnapshot {
   aimFovDeg: number;
   combatRangeM: number;
   autoIncarnon: boolean;
+  autoAds: boolean;
   autofireOn: boolean;
   directorEnabled: boolean;
   loadout: LoadoutPolicyDto;
@@ -458,6 +461,7 @@ export function defaultOverlaySnapshot(): OverlaySnapshot {
     aimFovDeg: 100,
     combatRangeM: 45,
     autoIncarnon: true,
+    autoAds: false,
     autofireOn: false,
     directorEnabled: true,
     loadout: { primary: true, secondary: true, melee: true },

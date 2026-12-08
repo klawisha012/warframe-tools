@@ -626,6 +626,7 @@ mod tests {
             aim_fov_deg: 100.0,
             combat_range_m: 45.0,
             auto_incarnon: true,
+            auto_ads: false,
             autofire_on: true,
             loadout: LoadoutPolicyDto::default(),
             scenario: ScenarioInfo {

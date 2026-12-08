@@ -45,6 +45,7 @@ pub struct UnifiedTasConfig {
     pub aim_fov_deg: f32,
     pub combat_range_m: f32,
     pub auto_incarnon: bool,
+    pub auto_ads: bool,
     pub autofire: bool,
     pub loadout: LoadoutPolicy,
     pub record_replay: bool,
@@ -70,6 +71,7 @@ impl UnifiedTasConfig {
             aim_fov_deg: 100.0,
             combat_range_m: 45.0,
             auto_incarnon: true,
+            auto_ads: false,
             autofire: true,
             loadout: LoadoutPolicy {
                 allow_primary: true,
@@ -374,6 +376,10 @@ impl UnifiedTasConfig {
             "auto_incarnon" => {
                 let Some(b) = val.as_bool() else { return false };
                 self.auto_incarnon = b;
+            }
+            "auto_ads" => {
+                let Some(b) = val.as_bool() else { return false };
+                self.auto_ads = b;
             }
             "autofire" => {
                 let Some(b) = val.as_bool() else { return false };

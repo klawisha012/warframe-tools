@@ -113,6 +113,7 @@ export const App: Component<AppProps> = (props) => {
     if (payload.aim_fov_deg !== undefined) setSnapshot("aimFovDeg", payload.aim_fov_deg);
     if (payload.combat_range_m !== undefined) setSnapshot("combatRangeM", payload.combat_range_m);
     if (payload.auto_incarnon !== undefined) setSnapshot("autoIncarnon", payload.auto_incarnon);
+    if (payload.auto_ads !== undefined) setSnapshot("autoAds", payload.auto_ads);
     if (payload.autofire !== undefined) setSnapshot("autofireOn", payload.autofire);
     if (payload.allow_primary !== undefined) {
       setSnapshot("loadout", "primary", payload.allow_primary);

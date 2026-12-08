@@ -410,6 +410,7 @@ struct PlannerDirective {
     combat: CombatDirective,
     allow_combat_aim: bool,
     allow_combat_fire: bool,
+    auto_ads: bool,
     weakpoint_only: bool,
     aim_smoothness: f32,
     aim_fov_deg: f32,
@@ -1323,6 +1324,7 @@ fn build_standalone_combat_directive(
         combat: evaluated,
         allow_combat_aim: cfg.auto_aim,
         allow_combat_fire: cfg.autofire,
+        auto_ads: cfg.auto_ads,
         weakpoint_only: cfg.weakpoint_only,
         aim_smoothness: cfg.aim_smoothness,
         aim_fov_deg: cfg.aim_fov_deg,
@@ -1852,6 +1854,11 @@ fn start_arbiter_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
                         }
                         if !out.atomic_release {
                             if let Some((aim_point, fire_mode)) = shoot_spec {
+                                if dir.auto_ads
+                                    && !(suppress_lmb_for_incarnon || manual_altfire_quiet)
+                                {
+                                    out.frame.rmb = true;
+                                }
                                 let fire_cone = if dir.weakpoint_only {
                                     (0.14 / dist.max(1.0)).clamp(0.015, 0.06)
                                 } else if dist < 5.5 {
@@ -1939,6 +1946,12 @@ fn start_arbiter_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
                                                 0.085
                                             };
                                             if ang_err <= fire_cone {
+                                                if dir.auto_ads
+                                                    && !(suppress_lmb_for_incarnon
+                                                        || manual_altfire_quiet)
+                                                {
+                                                    out.frame.rmb = true;
+                                                }
                                                 out.frame.lmb = match fire_mode {
                                                     FireMode::Auto => true,
                                                     FireMode::Semi | FireMode::Burst | FireMode::Charge => {
@@ -2734,6 +2747,7 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
                     combat: CombatDirective::default(),
                     allow_combat_aim: false,
                     allow_combat_fire: false,
+                    auto_ads: false,
                     weakpoint_only: false,
                     aim_smoothness: cfg.aim_smoothness,
                     aim_fov_deg: cfg.aim_fov_deg,
@@ -3557,6 +3571,7 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
                 combat: combat_dir,
                 allow_combat_aim: cfg.auto_aim,
                 allow_combat_fire: cfg.autofire,
+                auto_ads: cfg.auto_ads,
                 weakpoint_only: cfg.weakpoint_only,
                 aim_smoothness: cfg.aim_smoothness,
                 aim_fov_deg: cfg.aim_fov_deg,

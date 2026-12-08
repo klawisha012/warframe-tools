@@ -45,6 +45,7 @@ describe("api client", () => {
     expect(snap.aimFovDeg).toBe(100);
     expect(snap.combatRangeM).toBe(45);
     expect(snap.autoIncarnon).toBe(true);
+    expect(snap.autoAds).toBe(false);
     expect(snap.autofireOn).toBe(false);
     const custom = normalizeStateResponse({
       attached: true,
@@ -56,6 +57,7 @@ describe("api client", () => {
       aim_fov_deg: 360,
       combat_range_m: 350,
       auto_incarnon: false,
+      auto_ads: true,
       autofire_on: false,
       scenario: { mode: "auto", active: null, switched_from: null, phase: "Idle" },
       walk: { on: false, status: "", action: "idle" },
@@ -66,6 +68,7 @@ describe("api client", () => {
     expect(custom.aimFovDeg).toBe(360);
     expect(custom.combatRangeM).toBe(350);
     expect(custom.autoIncarnon).toBe(false);
+    expect(custom.autoAds).toBe(true);
     expect(snap.phase).toBe("Extract");
     expect(snap.locomotion.policy.allow_operator).toBe(false);
     expect(snap.locomotion.policy.allow_archwing).toBe(true);

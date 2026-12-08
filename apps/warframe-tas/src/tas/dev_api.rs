@@ -481,6 +481,9 @@ fn apply_ctrl(req: &CtrlRequest) {
         if let Some(ai) = req.auto_incarnon {
             cfg.auto_incarnon = ai;
         }
+        if let Some(ads) = req.auto_ads {
+            cfg.auto_ads = ads;
+        }
         if let Some(af) = req.autofire {
             cfg.autofire = af;
         }
@@ -566,6 +569,7 @@ fn build_state(shared: &RwLock<Shared>) -> StateResponse {
         aim_fov_deg: cfg.aim_fov_deg,
         combat_range_m: cfg.combat_range_m,
         auto_incarnon: cfg.auto_incarnon,
+        auto_ads: cfg.auto_ads,
         autofire_on: cfg.autofire,
         loadout: LoadoutPolicyDto {
             primary: cfg.loadout.allow_primary,
@@ -730,6 +734,7 @@ fn execute_run(shared: &RwLock<Shared>, req: &RunRequest) -> RunResponse {
         aim_fov_deg: req.aim_fov_deg,
         combat_range_m: req.combat_range_m,
         auto_incarnon: req.auto_incarnon,
+        auto_ads: req.auto_ads,
         autofire: req.autofire,
         allow_primary: req.allow_primary,
         allow_secondary: req.allow_secondary,
@@ -1667,6 +1672,7 @@ struct SavedCtrlConfig {
     aim_fov_deg: f32,
     combat_range_m: f32,
     auto_incarnon: bool,
+    auto_ads: bool,
     autofire: bool,
     allow_primary: bool,
     allow_secondary: bool,
@@ -1685,6 +1691,7 @@ impl Default for SavedCtrlConfig {
             aim_fov_deg: d.aim_fov_deg,
             combat_range_m: d.combat_range_m,
             auto_incarnon: d.auto_incarnon,
+            auto_ads: d.auto_ads,
             autofire: d.autofire,
             allow_primary: d.loadout.allow_primary,
             allow_secondary: d.loadout.allow_secondary,
@@ -1767,6 +1774,7 @@ fn save_preset_in(dir: &Path, raw_name: &str) -> Result<PresetsListResponse, Str
             aim_fov_deg: cfg.aim_fov_deg,
             combat_range_m: cfg.combat_range_m,
             auto_incarnon: cfg.auto_incarnon,
+            auto_ads: cfg.auto_ads,
             autofire: cfg.autofire,
             allow_primary: cfg.loadout.allow_primary,
             allow_secondary: cfg.loadout.allow_secondary,
@@ -1828,6 +1836,7 @@ fn load_preset_in(dir: &Path, raw_name: &str) -> Result<PresetsListResponse, Str
             cfg.loadout.secondary.range_m = r;
         }
         cfg.auto_incarnon = file.ctrl.auto_incarnon;
+        cfg.auto_ads = file.ctrl.auto_ads;
         cfg.autofire = file.ctrl.autofire;
         cfg.loadout.allow_primary = file.ctrl.allow_primary;
         cfg.loadout.allow_secondary = file.ctrl.allow_secondary;
