@@ -71,6 +71,7 @@ pub enum VehicleKind {
     Operator,
     Archwing,
     KDrive,
+    Necramech,
 }
 
 /// Source for selecting which Warframe's mobility abilities may be used.
@@ -322,6 +323,7 @@ pub enum CursorMode {
 
 /// Parsed gear-wheel & hotkey configuration (`config/keybinds.toml`).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct KeybindsConfig {
     pub toggle_autopilot: String,
     pub archwing_launcher: String,
@@ -329,6 +331,11 @@ pub struct KeybindsConfig {
     pub cipher_hotkey: String,
     pub transference_key: String,
     pub interact_key: String,
+    pub ability_1: String,
+    pub ability_2: String,
+    pub ability_3: String,
+    pub ability_4: String,
+    pub toggle_abilities: Option<String>,
 }
 
 impl Default for KeybindsConfig {
@@ -340,6 +347,11 @@ impl Default for KeybindsConfig {
             cipher_hotkey: "Y".into(),
             transference_key: "5".into(),
             interact_key: "X".into(),
+            ability_1: "1".into(),
+            ability_2: "2".into(),
+            ability_3: "3".into(),
+            ability_4: "4".into(),
+            toggle_abilities: None,
         }
     }
 }
@@ -350,17 +362,26 @@ impl KeybindsConfig {
         for raw in src.lines() {
             let line = raw.split('#').next().unwrap_or("").trim();
             let Some((k, v)) = line.split_once('=') else { continue };
+            let key = k.trim();
             let val = v.trim().trim_matches('"').trim_matches('\'').to_owned();
             if val.is_empty() {
+                if key == "toggle_abilities" {
+                    cfg.toggle_abilities = None;
+                }
                 continue;
             }
-            match k.trim() {
+            match key {
                 "toggle_autopilot" => cfg.toggle_autopilot = val,
                 "archwing_launcher" => cfg.archwing_launcher = val,
                 "kdrive_launcher" => cfg.kdrive_launcher = val,
                 "cipher_hotkey" => cfg.cipher_hotkey = val,
                 "transference_key" => cfg.transference_key = val,
                 "interact_key" => cfg.interact_key = val,
+                "ability_1" => cfg.ability_1 = val,
+                "ability_2" => cfg.ability_2 = val,
+                "ability_3" => cfg.ability_3 = val,
+                "ability_4" => cfg.ability_4 = val,
+                "toggle_abilities" => cfg.toggle_abilities = Some(val),
                 _ => {}
             }
         }
@@ -386,6 +407,47 @@ mod tests {
         assert_eq!(cfg.archwing_launcher, "F8");
         assert_eq!(cfg.cipher_hotkey, "Z");
         assert_eq!(cfg.kdrive_launcher, "F10");
+        assert_eq!(cfg.ability_1, "1");
+        assert_eq!(cfg.ability_2, "2");
+        assert_eq!(cfg.ability_3, "3");
+        assert_eq!(cfg.ability_4, "4");
+        assert_eq!(cfg.toggle_abilities, None);
+    }
+
+    #[test]
+    fn keybinds_subset_parser_handles_ability_keys_and_toggle_hotkey() {
+        let with_toggle = "\
+ability_1 = \"Q\"
+ability_2 = 'E'
+ability_3 = \"R\" # inline comment
+ability_4 = \"F\"
+toggle_abilities = \"F7\"
+";
+        let cfg = KeybindsConfig::parse_toml_subset(with_toggle);
+        assert_eq!(cfg.ability_1, "Q");
+        assert_eq!(cfg.ability_2, "E");
+        assert_eq!(cfg.ability_3, "R");
+        assert_eq!(cfg.ability_4, "F");
+        assert_eq!(cfg.toggle_abilities.as_deref(), Some("F7"));
+
+        let empty_toggle = "toggle_abilities = \"\"\nability_1 = \"\"\n";
+        let cfg_empty = KeybindsConfig::parse_toml_subset(empty_toggle);
+        assert_eq!(cfg_empty.toggle_abilities, None);
+        assert_eq!(cfg_empty.ability_1, "1");
+
+        let cleared_toggle = "toggle_abilities = \"F7\"\ntoggle_abilities = \"\"\n";
+        assert_eq!(KeybindsConfig::parse_toml_subset(cleared_toggle).toggle_abilities, None);
+
+        let from_empty_json: KeybindsConfig = serde_json::from_str("{}").unwrap();
+        assert_eq!(from_empty_json, KeybindsConfig::default());
+    }
+
+    #[test]
+    fn vehicle_kind_necramech_serde_roundtrip() {
+        let encoded = serde_json::to_string(&VehicleKind::Necramech).unwrap();
+        assert_eq!(encoded, r#""Necramech""#);
+        let decoded: VehicleKind = serde_json::from_str(&encoded).unwrap();
+        assert_eq!(decoded, VehicleKind::Necramech);
     }
 
     #[test]
