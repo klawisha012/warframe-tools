@@ -1,4 +1,10 @@
-"""Persistent PaddleOCR PP-OCRv5 GPU/CPU worker over stdin/stdout UTF-8 JSONL."""
+"""Persistent PaddleOCR PP-OCRv5 GPU/CPU worker over stdin/stdout UTF-8 JSONL.
+
+Dependencies (Windows): rapidocr, opencv-python, Pillow, onnxruntime-gpu
+    (or onnxruntime-directml, which is Windows-only; falls back to CPU).
+Dependencies (Linux, CPU): python3 -m pip install rapidocr onnxruntime opencv-python-headless Pillow numpy
+    (swap onnxruntime for onnxruntime-gpu for CUDA; DirectML is never used outside Windows).
+"""
 
 from __future__ import annotations
 
@@ -65,8 +71,14 @@ from rapidocr import EngineType, LangDet, LangRec, ModelType, OCRVersion, RapidO
 
 ENGINE_NAME = "paddleocr-ppocrv5"
 _FONT_CANDIDATES = (
-    r"C:\Windows\Fonts\segoeui.ttf",
-    r"C:\Windows\Fonts\arial.ttf",
+    (r"C:\Windows\Fonts\segoeui.ttf", r"C:\Windows\Fonts\arial.ttf")
+    if os.name == "nt"
+    # Linux: Arch (TTF/), Debian/Ubuntu (truetype/dejavu/), Noto.
+    else (
+        "/usr/share/fonts/TTF/DejaVuSans.ttf",
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+        "/usr/share/fonts/noto/NotoSans-Regular.ttf",
+    )
 )
 
 
@@ -91,7 +103,8 @@ def _select_ort_config() -> tuple[dict[str, Any], str]:
     if "CUDAExecutionProvider" in available:
         cfg["EngineConfig.onnxruntime.use_cuda"] = True
         return cfg, "CUDAExecutionProvider"
-    if "DmlExecutionProvider" in available:
+    # DirectML only exists on Windows; on Linux the order is CUDA -> CPU.
+    if os.name == "nt" and "DmlExecutionProvider" in available:
         cfg["EngineConfig.onnxruntime.use_dml"] = True
         return cfg, "DmlExecutionProvider"
     return cfg, "CPUExecutionProvider"

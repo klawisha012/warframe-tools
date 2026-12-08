@@ -26,7 +26,23 @@ use crate::ui::launcher_worker::{LauncherInput, StarChartLauncherWorker};
 use crate::{aim, label, project, router, Shared, LIVE, LIVE_PLAYER};
 
 pub const DEFAULT_TAS_PORT: u16 = 17845;
+/// Windows: каталог владельца. Жёсткий путь на Linux превращается в относительный каталог в текущей
+/// папке, поэтому там кадры лежат в общем каталоге данных (ADR 0029, D8).
+#[cfg(windows)]
 const OCR_LOG_DIR: &str = r"C:\Users\zwarder\Pictures\warframe-issues\ocr";
+#[cfg(windows)]
+fn ocr_log_dir() -> std::path::PathBuf {
+    OCR_LOG_DIR.into()
+}
+#[cfg(not(windows))]
+fn ocr_log_dir() -> std::path::PathBuf {
+    ocr_log_dir_under(crate::replay::local_data_root())
+}
+/// `<root>/warframe-tools/ocr` — рядом с `runs.jsonl`, который ведёт `wf-dev`.
+#[cfg(not(windows))]
+fn ocr_log_dir_under(root: std::path::PathBuf) -> std::path::PathBuf {
+    root.join("warframe-tools").join("ocr")
+}
 const OCR_MAX_RETAINED_CALLS: usize = 100;
 const ESP_MAX_ITEMS: usize = 150;
 static CANCEL_RUN: AtomicBool = AtomicBool::new(false);
@@ -669,6 +685,7 @@ fn build_state(shared: &RwLock<Shared>) -> StateResponse {
     }
 }
 
+#[cfg(windows)]
 fn execute_reload(req: &ReloadRequest, port: u16) -> Result<ReloadResponse, String> {
     use std::os::windows::process::CommandExt;
     let exe = std::env::current_exe().map_err(|e| format!("current_exe: {e}"))?;
@@ -710,6 +727,100 @@ fn execute_reload(req: &ReloadRequest, port: u16) -> Result<ReloadResponse, Stri
     std::process::Command::new("powershell.exe")
         .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-WindowStyle", "Hidden", "-Command", &script])
         .creation_flags(CREATE_NO_WINDOW)
+        .spawn()
+        .map_err(|e| format!("spawn reload helper: {e}"))?;
+    std::thread::spawn(|| {
+        std::thread::sleep(Duration::from_millis(120));
+        engine::request_shutdown();
+    });
+    Ok(ReloadResponse {
+        ok: true,
+        detail: if req.build {
+            "rebuilding wf-bot and relaunching".into()
+        } else {
+            "relaunching wf-bot".into()
+        },
+    })
+}
+
+/// POSIX `sh` body of the Linux reload helper: wait for PID `pid` to exit, optionally rebuild,
+/// then replace the helper with the new daemon (cwd `exe_dir`, output appended to
+/// `<exe_dir>/wf-bot.log`). Every interpolated path is single-quoted (`'` -> `'\''`).
+#[cfg(target_os = "linux")]
+fn reload_script(
+    pid: u32,
+    exe: &str,
+    exe_dir: &str,
+    workdir: &str,
+    build: bool,
+    port: u16,
+    headless: bool,
+) -> String {
+    let q = |s: &str| format!("'{}'", s.replace('\'', r"'\''"));
+    let log = format!("{exe_dir}/wf-bot.log");
+    // Own statement: a failed build (or `cd`) must not stop the relaunch, as on Windows.
+    let build_step = if build && !workdir.is_empty() {
+        format!(
+            "cd {} && cargo build --release --bin wf-bot >> {} 2>&1;\n",
+            q(workdir),
+            q(&log)
+        )
+    } else {
+        String::new()
+    };
+    let port_arg = if port != DEFAULT_TAS_PORT {
+        format!(" --port {}", q(&port.to_string()))
+    } else {
+        String::new()
+    };
+    let headless_arg = if headless { " --headless" } else { "" };
+    // shortcut: `kill -0` still sees a zombie PID (parent that never reaps), read
+    // /proc/<pid>/stat for state Z if the daemon is ever launched by such a parent.
+    format!(
+        // Зомби (родитель не вызвал wait) считается завершённым: `kill -0` видит его как живого, и хелпер
+        // ждал бы вечно, если демона породил процесс без reaper.
+        "state() {{ sed -E 's/^.*\\) ([A-Z]) .*/\\1/' /proc/{pid}/stat 2>/dev/null; }}; while [ \"$(state)\" != Z ] && [ -d /proc/{pid} ]; do sleep 0.05; done; sleep 0.15;\n\
+         {build_step}\
+         cd {} && exec {}{port_arg}{headless_arg} >> {} 2>&1 < /dev/null\n",
+        q(exe_dir),
+        q(exe),
+        q(&log)
+    )
+}
+
+#[cfg(target_os = "linux")]
+fn execute_reload(req: &ReloadRequest, port: u16) -> Result<ReloadResponse, String> {
+    use std::os::unix::process::CommandExt;
+    let exe = std::env::current_exe().map_err(|e| format!("current_exe: {e}"))?;
+    let exe_str = exe.to_string_lossy();
+    let exe_dir = exe
+        .parent()
+        .map(|p| p.to_string_lossy())
+        .unwrap_or_default();
+    let workdir = exe
+        .parent()
+        .and_then(|p| p.parent())
+        .and_then(|p| p.parent())
+        .map(|p| p.to_string_lossy())
+        .unwrap_or_default();
+    let headless = std::env::args().any(|a| a == "--headless");
+    let script = reload_script(
+        std::process::id(),
+        &exe_str,
+        &exe_dir,
+        &workdir,
+        req.build,
+        port,
+        headless,
+    );
+    // Own process group + null stdio: the helper outlives this daemon and keeps inheriting the
+    // user's graphical session from its environment.
+    std::process::Command::new("sh")
+        .args(["-c", &script])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .process_group(0)
         .spawn()
         .map_err(|e| format!("spawn reload helper: {e}"))?;
     std::thread::spawn(|| {
@@ -1262,6 +1373,19 @@ fn execute_input_leased(shared: &RwLock<Shared>, req: &InputRequest) -> Result<I
                 return Err("input lease потерян при перемещении курсора".into());
             }
             Ok(InputResponse { ok: true, detail: format!("move ({x},{y})") })
+        }
+        InputRequest::MoveRel { dx, dy, count, interval_ms } => {
+            let count = (*count).clamp(1, 10_000);
+            let interval_ms = (*interval_ms).min(1_000);
+            for _ in 0..count {
+                if !global_input_lease().lock().unwrap().send_mouse_move_rel(owner, *dx, *dy) {
+                    return Err("input lease потерян при относительном перемещении мыши".into());
+                }
+                if interval_ms > 0 {
+                    std::thread::sleep(Duration::from_millis(interval_ms));
+                }
+            }
+            Ok(InputResponse { ok: true, detail: format!("moverel ({dx},{dy}) x{count}") })
         }
         InputRequest::Click { nx, ny, right, double } => {
             let x = ox + (nx.clamp(0.0, 1.0) * w as f32).round() as i32;
@@ -2061,7 +2185,7 @@ fn execute_ui_ocr(
         .unwrap_or_default()
         .as_millis();
     let seq = OCR_LOG_SEQ.fetch_add(1, Ordering::Relaxed) + 1;
-    let log_dir = std::path::Path::new(OCR_LOG_DIR);
+    let log_dir = ocr_log_dir();
 
     let mut window_rect = None;
     let mut engine_name = OCR_ENGINE_NAME.to_owned();
@@ -2082,7 +2206,7 @@ fn execute_ui_ocr(
         }
         let img = capture_screen_region(ox, oy, rw as u32, rh as u32)?;
         let (raw_name, prep_name, boxes_name) = ocr_triplet_names(ts_ms, seq);
-        let (out_path, logged_raw) = save_ocr_image(log_dir, &raw_name, &img)?;
+        let (out_path, logged_raw) = save_ocr_image(&log_dir, &raw_name, &img)?;
         raw_image = logged_raw;
 
         if raw_image.is_some() {
@@ -2120,7 +2244,7 @@ fn execute_ui_ocr(
         .map(|(_, name)| name);
 
     append_ocr_log(
-        log_dir,
+        &log_dir,
         &OcrLogEntry {
             ts_ms,
             seq,
@@ -2136,7 +2260,7 @@ fn execute_ui_ocr(
             error: res.as_ref().err().map(String::as_str),
         },
     );
-    prune_old_ocr_triplets(log_dir, OCR_MAX_RETAINED_CALLS);
+    prune_old_ocr_triplets(&log_dir, OCR_MAX_RETAINED_CALLS);
     res
 }
 
@@ -2258,10 +2382,11 @@ fn build_trace_events() -> Vec<TraceEvent> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
-    static TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    // Also taken by `engine` tests that mutate the shared `TELEMETRY` / planner globals.
+    pub(crate) static TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
     fn sample(ts_ms: u64, t_s: f32, speed: f32) -> TraceSample {
         TraceSample {
@@ -2943,6 +3068,13 @@ mod tests {
 
     #[test]
     fn ocr_triplet_names_formats_raw_prep_and_boxes_filenames() {
+        #[cfg(not(windows))]
+        {
+            // Кадры OCR на Linux — под общим корнем данных, а не в текущей папке процесса.
+            let root = std::path::PathBuf::from("/tmp/opencode/xdg-smoke");
+            assert_eq!(ocr_log_dir_under(root.clone()), root.join("warframe-tools").join("ocr"));
+        }
+        #[cfg(windows)]
         assert_eq!(OCR_LOG_DIR, r"C:\Users\zwarder\Pictures\warframe-issues\ocr");
         assert_eq!(OCR_MAX_RETAINED_CALLS, 100);
         assert_eq!(
@@ -3101,5 +3233,143 @@ mod tests {
         *engine::CONFIG.lock().unwrap() = saved_cfg;
         *esp_config().write().unwrap() = saved_esp;
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(target_os = "linux")]
+    const RELOAD_WAIT_PID: &str =
+        "state() { sed -E 's/^.*\\) ([A-Z]) .*/\\1/' /proc/4242/stat 2>/dev/null; }; while [ \"$(state)\" != Z ] && [ -d /proc/4242 ]; do sleep 0.05; done; sleep 0.15;\n";
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn reload_script_without_build_and_default_port_is_exact() {
+        let (exe, exe_dir, workdir) = ("/w/out/wf-bot", "/w/out", "/w");
+        let script = "state() { sed -E 's/^.*\\) ([A-Z]) .*/\\1/' /proc/4242/stat 2>/dev/null; }; while [ \"$(state)\" != Z ] && [ -d /proc/4242 ]; do sleep 0.05; done; sleep 0.15;\n\
+                      cd '/w/out' && exec '/w/out/wf-bot' >> '/w/out/wf-bot.log' 2>&1 < /dev/null\n";
+        assert_eq!(
+            reload_script(4242, exe, exe_dir, workdir, false, DEFAULT_TAS_PORT, false),
+            script
+        );
+        // No repo root (empty workdir): a requested build is skipped, exactly as on Windows.
+        assert_eq!(
+            reload_script(4242, exe, exe_dir, "", true, DEFAULT_TAS_PORT, false),
+            script
+        );
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn reload_script_with_build_and_custom_port_is_exact() {
+        assert_eq!(
+            reload_script(4242, "/w/out/wf-bot", "/w/out", "/w", true, 17999, true),
+            "state() { sed -E 's/^.*\\) ([A-Z]) .*/\\1/' /proc/4242/stat 2>/dev/null; }; while [ \"$(state)\" != Z ] && [ -d /proc/4242 ]; do sleep 0.05; done; sleep 0.15;\n\
+             cd '/w' && cargo build --release --bin wf-bot >> '/w/out/wf-bot.log' 2>&1;\n\
+             cd '/w/out' && exec '/w/out/wf-bot' --port '17999' --headless >> \
+             '/w/out/wf-bot.log' 2>&1 < /dev/null\n"
+        );
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn reload_script_single_quotes_paths_so_nothing_can_be_injected() {
+        let (exe, exe_dir, workdir) = (
+            "/home/x/it's dir/wf bot",
+            "/home/x/it's dir",
+            "/home/x/it's repo'; touch /tmp/pwned; '",
+        );
+        let q = |s: &str| format!("'{}'", s.replace('\'', r"'\''"));
+        let script = reload_script(4242, exe, exe_dir, workdir, true, 17999, false);
+        let log = format!("{exe_dir}/wf-bot.log");
+        assert!(script.contains(&q(workdir)), "{script}");
+        assert!(script.contains(&q(exe)), "{script}");
+        assert!(script.contains(&q(&log)), "{script}");
+        // The payload stays ONE quoted word: with the `'\''` idiom removed the script is exactly
+        // the one for the de-quoted paths, so no `'` of a path can ever close the quoting.
+        let bare = |s: &str| s.replace('\'', "");
+        let unquoted = reload_script(
+            4242,
+            &bare(exe),
+            &bare(exe_dir),
+            &bare(workdir),
+            true,
+            17999,
+            false,
+        );
+        assert_eq!(script.replace(r"'\''", ""), unquoted);
+        // `sh` itself accepts the text: parse only, `-n` runs nothing.
+        let parse = std::process::Command::new("sh")
+            .args(["-n", "-c", &script])
+            .output()
+            .expect("sh");
+        assert!(
+            parse.status.success(),
+            "{}",
+            String::from_utf8_lossy(&parse.stderr)
+        );
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn reload_script_always_waits_for_the_old_pid_before_the_exec_line() {
+        let (exe, exe_dir, workdir) = ("/w/out/wf-bot", "/w/out", "/w");
+        let exec_line = "cd '/w/out' && exec '/w/out/wf-bot'";
+        for build in [false, true] {
+            for port in [DEFAULT_TAS_PORT, 17999] {
+                let script = reload_script(4242, exe, exe_dir, workdir, build, port, false);
+                assert!(script.starts_with(RELOAD_WAIT_PID), "{script}");
+                assert!(
+                    script[RELOAD_WAIT_PID.len()..].contains(exec_line),
+                    "{script}"
+                );
+                assert!(script.ends_with("2>&1 < /dev/null\n"), "{script}");
+                assert_eq!(
+                    script.contains(" --port '17999' "),
+                    port != DEFAULT_TAS_PORT,
+                    "{script}"
+                );
+            }
+        }
+    }
+
+    /// Живой прогон ожидания в `sh`: зомби (родитель не вызвал `wait`) — уже завершённый процесс, несуществующий
+    /// PID не ждёт вовсе. Найдено живьём: `kill -0` видел зомби, и хелпер ждал вечно.
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn reload_wait_ends_on_a_zombie_and_on_a_missing_pid() {
+        fn state(pid: u32) -> String {
+            std::fs::read_to_string(format!("/proc/{pid}/stat"))
+                .ok()
+                .and_then(|s| {
+                    s.rsplit_once(')').map(|(_, tail)| tail.trim_start().chars().next().unwrap_or(' ').to_string())
+                })
+                .unwrap_or_default()
+        }
+        fn finishes_fast(script: &str) -> bool {
+            let mut child = std::process::Command::new("sh")
+                .args(["-c", script])
+                .stderr(std::process::Stdio::null())
+                .spawn()
+                .unwrap();
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+            while std::time::Instant::now() < deadline {
+                if child.try_wait().unwrap().is_some() {
+                    return true;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            let _ = child.kill();
+            let _ = child.wait();
+            false
+        }
+        // После ожидания скрипт падает на `cd` в несуществующий каталог — это и есть «дождался».
+        let script = |pid: u32| reload_script(pid, "/nonexistent/wf-bot", "/nonexistent", "", false, DEFAULT_TAS_PORT, false);
+        // Этот тест — родитель и не вызывает `wait`, пока не проверит: ребёнок остаётся зомби.
+        let mut zombie = std::process::Command::new("sh").args(["-c", "exit 0"]).spawn().unwrap();
+        let zpid = zombie.id();
+        while state(zpid) != "Z" {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(finishes_fast(&script(zpid)), "helper must not wait for a zombie");
+        zombie.wait().unwrap();
+        assert!(finishes_fast(&script(u32::MAX)), "helper must not wait for a missing pid");
     }
 }

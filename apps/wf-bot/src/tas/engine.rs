@@ -509,10 +509,21 @@ pub fn release_all() {
 
 // ── Win32 foreground handle + unified InputLease release (ADR-0022) ──────────────────────────────
 
+#[cfg(windows)]
 #[link(name = "user32")]
 extern "system" {
     fn GetForegroundWindow() -> isize;
     fn GetAsyncKeyState(vkey: i32) -> i16;
+}
+
+#[cfg(windows)]
+fn key_down(vkey: i32) -> bool {
+    (unsafe { GetAsyncKeyState(vkey) }) < 0
+}
+
+#[cfg(target_os = "linux")]
+fn key_down(vkey: i32) -> bool {
+    wf_mem::keys::vk_down(vkey as u32)
 }
 
 fn release_all_hardware_immediate() {
@@ -957,7 +968,7 @@ impl AutoIncarnonWatcher {
             return self.active_tap_id;
         }
         self.active_tap_id = 0;
-        let manual_mmb = unsafe { GetAsyncKeyState(0x04) } < 0;
+        let manual_mmb = key_down(0x04);
         if manual_mmb {
             self.streak = 0;
             self.last_trigger = Some(now);
@@ -1678,7 +1689,7 @@ fn start_arbiter_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
             let suppress_lmb_for_incarnon = suppress_lmb_for_incarnon && !incarnon_mmb_aborted;
             // Only detect manual human MMB presses outside our own synthetic pulse (otherwise
             // `GetAsyncKeyState(0x04)` stays down on the exact tick our own MMB finishes).
-            if !incarnon_active && unsafe { GetAsyncKeyState(0x04) } < 0 {
+            if !incarnon_active && key_down(0x04) {
                 manual_altfire_quiet_until = Some(now_inst + Duration::from_millis(700));
             }
             let manual_altfire_quiet = match manual_altfire_quiet_until {
@@ -2131,7 +2142,7 @@ fn start_arbiter_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
                             && !incarnon_mmb_aborted
                             && in_3d
                             && !incarnon_phys_lmb_released
-                            && unsafe { GetAsyncKeyState(0x01) } < 0
+                            && key_down(0x01)
                         {
                             // Release a physically held manual LMB once so manual shooting does
                             // not block Warframe from accepting Alt-Fire.
@@ -2739,7 +2750,11 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
                 trace_cam_sanitizer.reset();
                 last_trace_cam_yp = None;
                 cam_suppress_until = Some(now + Duration::from_millis(300));
+                #[cfg(windows)]
                 let hwnd = unsafe { GetForegroundWindow() };
+                // Linux: активное окно переднего плана (X11 id); 0 — активно Wayland-окно или его нет.
+                #[cfg(target_os = "linux")]
+                let hwnd = wf_mem::active_window().map_or(0, |window| window as isize);
                 modal_worker.set_modal(ui_modal, hwnd);
                 let latest_vis = modal_worker.latest();
                 if !modal_incident_logged {
@@ -4020,6 +4035,8 @@ mod tests {
 
     #[test]
     fn planner_panic_guard_finalizes_replay_and_flags_panic() {
+        // Shares `TELEMETRY` with the `dev_api` tests: serialize on their lock.
+        let _guard = crate::tas::dev_api::tests::TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         struct RestoreGlobals {
             prev_active: Option<String>,
             prev_last: Option<String>,

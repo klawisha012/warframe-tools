@@ -680,7 +680,7 @@ pub fn handle_live_cmd(port: u16, json_mode: bool, args: &[String]) -> Result<()
             println!("{body}");
         }
         "input" => {
-            let sub = args.get(1).map(String::as_str).ok_or("usage: wf-debug input key|click|move|type ...")?;
+            let sub = args.get(1).map(String::as_str).ok_or("usage: wf-debug input key|click|move|moverel|type ...")?;
             let req = match sub {
                 "key" => {
                     let key = args.get(2).ok_or("укажи клавишу")?.clone();
@@ -702,6 +702,19 @@ pub fn handle_live_cmd(port: u16, json_mode: bool, args: &[String]) -> Result<()
                     let nx: f32 = args.get(2).ok_or("nx")?.parse().map_err(|_| "nx: float 0..1")?;
                     let ny: f32 = args.get(3).ok_or("ny")?.parse().map_err(|_| "ny: float 0..1")?;
                     InputRequest::Move { nx, ny }
+                }
+                "moverel" => {
+                    let dx: i32 = args.get(2).ok_or("dx")?.parse().map_err(|_| "dx: int")?;
+                    let dy: i32 = args.get(3).ok_or("dy")?.parse().map_err(|_| "dy: int")?;
+                    let mut count = 1u32;
+                    let mut interval_ms = 0u64;
+                    let mut i = 4;
+                    while i < args.len() {
+                        if args[i] == "--count" && i + 1 < args.len() { count = args[i + 1].parse().unwrap_or(1); i += 2; }
+                        else if args[i] == "--interval" && i + 1 < args.len() { interval_ms = args[i + 1].parse().unwrap_or(0); i += 2; }
+                        else { i += 1; }
+                    }
+                    InputRequest::MoveRel { dx, dy, count, interval_ms }
                 }
                 "type" => {
                     let text = args.get(2..).map(|s| s.join(" ")).unwrap_or_default();

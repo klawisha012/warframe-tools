@@ -5,8 +5,48 @@ pub mod hud_waypoint;
 pub mod names;
 pub mod offsets;
 pub mod reader;
+#[cfg(target_os = "linux")]
+mod sys_input_linux;
+#[cfg(target_os = "linux")]
+mod sys_proc_linux;
+#[cfg(target_os = "linux")]
+mod sys_x11_linux;
+#[cfg(target_os = "linux")]
+pub use sys_x11_linux::desktop_size;
+/// Путь `EE.log` подключённой игры (ADR 0029): `WF_TAS_EELOG` важнее файловой системы.
+#[cfg(target_os = "linux")]
+pub use sys_proc_linux::game_ee_log_path;
+/// Окно игры для захвата экрана: `Some` (X11 id), только когда подходит ровно одно окно `Warframe`.
+#[cfg(target_os = "linux")]
+pub fn find_game_window(pid: Option<u32>) -> Option<u64> {
+    sys_x11_linux::find_game_window(pid).ok().map(|(window, _)| window)
+}
+/// Активное окно переднего плана (аналог `GetForegroundWindow`): X11 id настоящего окна клиента;
+/// `None`, если активно Wayland-окно (плейсхолдер KWin) или активного окна нет.
+#[cfg(target_os = "linux")]
+pub fn active_window() -> Option<u64> {
+    sys_x11_linux::active_window_id()
+}
+/// `[x, y, ширина, высота]` окна в экранных координатах; `None` — окно уничтожено или X11 недоступен.
+#[cfg(target_os = "linux")]
+pub fn window_rect(hwnd: u64) -> Option<[i32; 4]> {
+    sys_x11_linux::client_rect(hwnd).ok()
+}
+/// Окно существует и отображается (не свёрнуто), как `IsWindow && !IsIconic`; уничтоженное — `false`.
+#[cfg(target_os = "linux")]
+pub fn window_usable(hwnd: u64) -> bool {
+    sys_x11_linux::is_viewable(hwnd) == Ok(true)
+}
+/// Global key state on Linux: evdev codes and Windows virtual-key codes (`vk_down`, `pressed_keys`, `lowest_vk`).
+#[cfg(target_os = "linux")]
+pub mod keys {
+    pub use super::sys_input_linux::{evdev_to_vk, lowest_vk, pressed_keys, vk_down, vk_to_evdev};
+}
 pub mod vitals;
 pub mod world_shims;
+
+#[cfg(not(any(windows, target_os = "linux")))]
+compile_error!("wf_mem supports Windows and Linux only");
 
 pub mod geometry {
     pub use wf_spatial::physx::*;

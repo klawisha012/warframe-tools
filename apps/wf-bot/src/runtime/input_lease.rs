@@ -17,9 +17,11 @@ pub trait InputBackend: Send {
     fn send_unicode_char(&mut self, ch: u16);
 }
 
+#[cfg(windows)]
 #[derive(Default)]
 pub struct Win32InputBackend;
 
+#[cfg(windows)]
 #[repr(C)]
 #[derive(Clone, Copy)]
 struct MouseIn {
@@ -32,6 +34,7 @@ struct MouseIn {
     extra: usize,
 }
 
+#[cfg(windows)]
 #[repr(C)]
 #[derive(Clone, Copy)]
 struct KeyIn {
@@ -44,12 +47,14 @@ struct KeyIn {
     _tail: u64,
 }
 
+#[cfg(windows)]
 #[repr(C)]
 union RawInData {
     mouse: MouseIn,
     kb: KeyIn,
 }
 
+#[cfg(windows)]
 #[repr(C)]
 struct RawIn {
     kind: u32,
@@ -57,12 +62,14 @@ struct RawIn {
     data: RawInData,
 }
 
+#[cfg(windows)]
 #[link(name = "user32")]
 extern "system" {
     fn SendInput(n: u32, inputs: *const RawIn, size: i32) -> u32;
     fn SetCursorPos(x: i32, y: i32) -> i32;
 }
 
+#[cfg(windows)]
 impl InputBackend for Win32InputBackend {
     fn send_key(&mut self, scan: u16, down: bool) {
         let inp = RawIn {
@@ -185,6 +192,18 @@ impl InputBackend for Win32InputBackend {
     }
 }
 
+/// Backend behind the global lease: Win32 `SendInput` on Windows, a `/dev/uinput` virtual device
+/// on Linux.
+#[cfg(windows)]
+pub type PlatformInputBackend = Win32InputBackend;
+#[cfg(target_os = "linux")]
+pub type PlatformInputBackend = UinputInputBackend;
+#[cfg(not(any(windows, target_os = "linux")))]
+compile_error!("wf-bot supports Windows and Linux only");
+
+#[cfg(target_os = "linux")]
+pub use super::uinput_linux::UinputInputBackend;
+
 /// Converts a key name to its AT Set 1 hardware scan code.
 pub fn key_to_scancode(k: &str) -> Option<u16> {
     Some(match k.to_ascii_lowercase().as_str() {
@@ -227,7 +246,7 @@ pub fn key_to_scancode(k: &str) -> Option<u16> {
 }
 
 /// Monopolistic input lease manager enforcing `FocusGuard > DevApiOrLauncher > UiModalOrConsole > CinematicSkip > Revive > Gameplay > None`.
-pub struct InputLeaseManager<B: InputBackend = Win32InputBackend> {
+pub struct InputLeaseManager<B: InputBackend = PlatformInputBackend> {
     backend: B,
     owner: InputLeaseOwner,
     expires_at: Option<Instant>,
@@ -237,13 +256,21 @@ pub struct InputLeaseManager<B: InputBackend = Win32InputBackend> {
     mmb: bool,
 }
 
-impl InputLeaseManager<Win32InputBackend> {
+#[cfg(windows)]
+impl InputLeaseManager<PlatformInputBackend> {
     pub fn new() -> Self {
         Self::with_backend(Win32InputBackend)
     }
 }
 
-impl Default for InputLeaseManager<Win32InputBackend> {
+#[cfg(target_os = "linux")]
+impl InputLeaseManager<PlatformInputBackend> {
+    pub fn new() -> Self {
+        Self::with_backend(UinputInputBackend::default())
+    }
+}
+
+impl Default for InputLeaseManager<PlatformInputBackend> {
     fn default() -> Self {
         Self::new()
     }
@@ -264,6 +291,10 @@ impl<B: InputBackend> InputLeaseManager<B> {
 
     pub fn backend(&self) -> &B {
         &self.backend
+    }
+
+    pub fn backend_mut(&mut self) -> &mut B {
+        &mut self.backend
     }
 
     pub fn owner(&self) -> InputLeaseOwner {
@@ -404,6 +435,16 @@ impl<B: InputBackend> InputLeaseManager<B> {
         self.send_key_at(requester, scan, down, Instant::now())
     }
 
+    /// Одно относительное перемещение мыши вне кадра автопилота (dev-зонд `moverel`).
+    pub fn send_mouse_move_rel(&mut self, requester: InputLeaseOwner, dx: i32, dy: i32) -> bool {
+        self.evict_if_expired(Instant::now());
+        if requester == InputLeaseOwner::None || requester != self.owner {
+            return false;
+        }
+        self.backend.send_mouse_move_rel(dx, dy);
+        true
+    }
+
     pub fn apply_frame_at(
         &mut self,
         requester: InputLeaseOwner,
@@ -518,9 +559,24 @@ impl<B: InputBackend> InputLeaseManager<B> {
     }
 }
 
-pub fn global_input_lease() -> &'static Mutex<InputLeaseManager<Win32InputBackend>> {
-    static LEASE: OnceLock<Mutex<InputLeaseManager<Win32InputBackend>>> = OnceLock::new();
+pub fn global_input_lease() -> &'static Mutex<InputLeaseManager<PlatformInputBackend>> {
+    static LEASE: OnceLock<Mutex<InputLeaseManager<PlatformInputBackend>>> = OnceLock::new();
     LEASE.get_or_init(|| Mutex::new(InputLeaseManager::new()))
+}
+
+/// Creates the input device at daemon start (Linux): the compositor needs time to open a fresh
+/// uinput device, and events written before that are dropped, so the first input tick must not be
+/// the first use.
+#[cfg(target_os = "linux")]
+pub fn prime_platform_device() {
+    let ready = global_input_lease()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .backend_mut()
+        .ensure_device();
+    if ready {
+        std::thread::sleep(Duration::from_millis(300));
+    }
 }
 
 #[cfg(test)]
@@ -664,5 +720,23 @@ mod tests {
         assert!(InputLeaseOwner::CinematicSkip > InputLeaseOwner::Revive);
         assert!(InputLeaseOwner::Revive > InputLeaseOwner::Gameplay);
         assert!(InputLeaseOwner::Gameplay > InputLeaseOwner::None);
+    }
+
+    #[test]
+    fn send_mouse_move_rel_only_for_current_owner() {
+        let mut mgr = InputLeaseManager::with_backend(MockBackend::default());
+        assert!(mgr.acquire(InputLeaseOwner::DevApiOrLauncher, Duration::from_secs(5)));
+
+        assert!(mgr.send_mouse_move_rel(InputLeaseOwner::DevApiOrLauncher, 12, -7));
+        // Non-owner (lower priority) and None are rejected without reaching the backend.
+        assert!(!mgr.send_mouse_move_rel(InputLeaseOwner::Gameplay, 99, 99));
+        assert!(!mgr.send_mouse_move_rel(InputLeaseOwner::None, 99, 99));
+        assert_eq!(mgr.backend().events, vec![MockEvent::MouseRel { dx: 12, dy: -7 }]);
+
+        // An expired lease is evicted before the move reaches the backend.
+        assert!(mgr.acquire(InputLeaseOwner::DevApiOrLauncher, Duration::ZERO));
+        assert!(!mgr.send_mouse_move_rel(InputLeaseOwner::DevApiOrLauncher, 99, 99));
+        assert_eq!(mgr.owner(), InputLeaseOwner::None);
+        assert_eq!(mgr.backend().events.len(), 1);
     }
 }

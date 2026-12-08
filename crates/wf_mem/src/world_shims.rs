@@ -30,6 +30,7 @@ pub mod aim_shim {
             && s.query[0] & VIEW_BITS != 0
     }
 
+    #[cfg(windows)]
     #[link(name = "user32")]
     extern "system" {
         fn GetAsyncKeyState(key: i32) -> i16;
@@ -38,8 +39,13 @@ pub mod aim_shim {
     }
 
     /// First currently pressed keyboard VK (excluding mouse buttons), for GUI hotkey binding.
+    #[cfg(windows)]
     pub fn pressed_key() -> Option<u32> {
         (0x08..0xFF).find(|&k| unsafe { GetAsyncKeyState(k as i32) } < 0)
+    }
+    #[cfg(target_os = "linux")]
+    pub fn pressed_key() -> Option<u32> {
+        crate::keys::lowest_vk(&crate::keys::pressed_keys())
     }
 
     pub fn key_name(k: u32) -> String {
@@ -51,6 +57,7 @@ pub mod aim_shim {
         }
     }
 
+    #[cfg(windows)]
     pub fn foreground_pid() -> u32 {
         let mut p = 0;
         unsafe {
@@ -61,6 +68,8 @@ pub mod aim_shim {
             }
         }
     }
+    #[cfg(target_os = "linux")]
+    pub fn foreground_pid() -> u32 { crate::sys_x11_linux::active_window_pid() }
 
     pub fn game_focused(pid: u32) -> bool {
         foreground_pid() == pid

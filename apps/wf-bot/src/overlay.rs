@@ -47,9 +47,7 @@ fn apply_overlay_mode(window: &WebviewWindow, expanded: bool) -> Result<(), Stri
         .map_err(|err| format!("failed to update cursor passthrough: {err}"))?;
 
     let (width, height) = if expanded { PANEL_SIZE } else { HUD_SIZE };
-    window
-        .set_size(Size::Logical(LogicalSize::new(width, height)))
-        .map_err(|err| format!("failed to resize overlay window: {err}"))?;
+    set_window_size(window, width, height)?;
 
     if expanded {
         let _ = window.set_focus();
@@ -59,6 +57,43 @@ fn apply_overlay_mode(window: &WebviewWindow, expanded: bool) -> Result<(), Stri
         .emit(MODE_CHANGED_EVENT, ModeChangedPayload { expanded })
         .map_err(|err| format!("failed to emit {MODE_CHANGED_EVENT}: {err}"))?;
 
+    Ok(())
+}
+
+/// На Wayland слой меняет размер через GTK, иначе — как раньше, через tao.
+fn set_window_size(window: &WebviewWindow, width: f64, height: f64) -> Result<(), String> {
+    #[cfg(target_os = "linux")]
+    if crate::wayland::resize_layer_surface(window, width, height)? {
+        return Ok(());
+    }
+
+    window
+        .set_size(Size::Logical(LogicalSize::new(width, height)))
+        .map_err(|err| format!("failed to resize overlay window: {err}"))
+}
+
+/// Переключает HUD ⇄ панель; общий код обработчика плагина и портала GlobalShortcuts.
+pub(crate) fn toggle_overlay(app: &AppHandle) {
+    let state = app.state::<OverlayState>();
+    let next_expanded = !state.expanded.load(Ordering::SeqCst);
+    state.expanded.store(next_expanded, Ordering::SeqCst);
+    if let Some(window) = app.get_webview_window(MAIN_WINDOW_LABEL) {
+        let _ = apply_overlay_mode(&window, next_expanded);
+    }
+}
+
+/// Плагин `global-shortcut` работает на X11 и Windows; на Wayland клавишу регистрирует портал
+/// GlobalShortcuts, не блокируя `setup`.
+fn register_toggle_shortcut(
+    app: &AppHandle,
+    shortcut: Shortcut,
+) -> Result<(), Box<dyn std::error::Error>> {
+    #[cfg(target_os = "linux")]
+    if crate::wayland::spawn_portal_shortcut(app) {
+        return Ok(());
+    }
+
+    app.global_shortcut().register(shortcut)?;
     Ok(())
 }
 
@@ -95,13 +130,14 @@ fn sync_esp_window(
         *guard = (false, rect);
         return Ok(());
     }
-    let _ = window.set_ignore_cursor_events(true);
     let _ = window.set_position(Position::Physical(PhysicalPosition::new(rect[0], rect[1])));
     let _ = window.set_size(Size::Physical(PhysicalSize::new(
         rect[2] as u32,
         rect[3] as u32,
     )));
     let _ = window.show();
+    // Apply cursor passthrough after show so GTK/Wayland does not fail on unrealized window (tao #1409).
+    let _ = window.set_ignore_cursor_events(true);
     *guard = (true, rect);
     Ok(())
 }
@@ -120,25 +156,27 @@ pub fn run(port: u16, on_exit: impl FnOnce() + Send + 'static) {
             tauri_plugin_global_shortcut::Builder::new()
                 .with_handler(move |app, shortcut, event| {
                     if shortcut == &toggle_shortcut && event.state == ShortcutState::Pressed {
-                        let state = app.state::<OverlayState>();
-                        let next_expanded = !state.expanded.load(Ordering::SeqCst);
-                        state.expanded.store(next_expanded, Ordering::SeqCst);
-                        if let Some(window) = app.get_webview_window(MAIN_WINDOW_LABEL) {
-                            let _ = apply_overlay_mode(&window, next_expanded);
-                        }
+                        toggle_overlay(app);
                     }
                 })
                 .build(),
         )
         .setup(move |app| {
             if let Some(window) = app.get_webview_window(MAIN_WINDOW_LABEL) {
+                // Окно создаётся скрытым (`visible: false` в `tauri.conf.json`): слой Wayland
+                // инициализируется до показа, а `set_ignore_cursor_events` внутри `apply_overlay_mode` —
+                // только после (D9, tao #1409).
+                #[cfg(target_os = "linux")]
+                crate::wayland::init_layer_surface(&window)?;
+                window.show()?;
                 let _ = apply_overlay_mode(&window, false);
             }
             if let Some(esp_window) = app.get_webview_window(ESP_WINDOW_LABEL) {
+                #[cfg(windows)]
                 let _ = esp_window.set_ignore_cursor_events(true);
                 let _ = esp_window.hide();
             }
-            let _ = app.global_shortcut().register(toggle_shortcut);
+            let _ = register_toggle_shortcut(app.handle(), toggle_shortcut);
 
             let handle = app.handle().clone();
             std::thread::Builder::new()

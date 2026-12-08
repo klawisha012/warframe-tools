@@ -7,10 +7,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 
 pub fn runs_log_file() -> PathBuf {
-    let base = std::env::var_os("LOCALAPPDATA")
-        .map(PathBuf::from)
-        .unwrap_or_else(std::env::temp_dir)
-        .join("warframe-tools");
+    let base = replay::local_data_root().join("warframe-tools");
     let _ = std::fs::create_dir_all(&base);
     base.join("runs.jsonl")
 }

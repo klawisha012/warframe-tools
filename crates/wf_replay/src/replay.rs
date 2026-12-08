@@ -333,11 +333,35 @@ fn dyn_targets_fingerprint(targets: &[DynamicTarget]) -> u64 {
     h.finish()
 }
 
+/// Корень локальных данных по переданным значениям окружения: `LOCALAPPDATA`, иначе
+/// `XDG_DATA_HOME` (только абсолютный путь), иначе `$HOME/.local/share`, иначе temp dir.
+pub fn local_data_root_from_env(
+    local_appdata: Option<std::ffi::OsString>,
+    xdg_data_home: Option<std::ffi::OsString>,
+    home: Option<std::ffi::OsString>,
+) -> PathBuf {
+    if let Some(p) = local_appdata {
+        return PathBuf::from(p);
+    }
+    if let Some(p) = xdg_data_home.map(PathBuf::from).filter(|p| p.is_absolute()) {
+        return p;
+    }
+    if let Some(p) = home.filter(|h| !h.is_empty()) {
+        return PathBuf::from(p).join(".local").join("share");
+    }
+    std::env::temp_dir()
+}
+
+pub fn local_data_root() -> PathBuf {
+    local_data_root_from_env(
+        std::env::var_os("LOCALAPPDATA"),
+        std::env::var_os("XDG_DATA_HOME"),
+        std::env::var_os("HOME"),
+    )
+}
+
 pub fn replays_root() -> PathBuf {
-    let base = std::env::var_os("LOCALAPPDATA")
-        .map(PathBuf::from)
-        .unwrap_or_else(std::env::temp_dir);
-    base.join("warframe-overlay").join("replays")
+    local_data_root().join("warframe-overlay").join("replays")
 }
 
 pub fn world_file_name(version: u32) -> String {
@@ -1881,6 +1905,22 @@ mod tests {
     use std::sync::atomic::{AtomicU64, Ordering};
 
     static TEST_SEQ: AtomicU64 = AtomicU64::new(0);
+
+    #[test]
+    fn local_data_root_fallback_order() {
+        let env = |v: &str| Some(std::ffi::OsString::from(v));
+        let xdg = std::env::temp_dir().join("xdg"); // абсолютный путь на любой платформе
+        let home = PathBuf::from("/home/u").join(".local").join("share");
+        assert_eq!(
+            local_data_root_from_env(env("C:/Users/u/AppData/Local"), env("/xdg"), env("/home/u")),
+            PathBuf::from("C:/Users/u/AppData/Local")
+        );
+        assert_eq!(local_data_root_from_env(None, env(xdg.to_str().unwrap()), env("/home/u")), xdg);
+        assert_eq!(local_data_root_from_env(None, env("rel-xdg"), env("/home/u")), home);
+        assert_eq!(local_data_root_from_env(None, None, env("/home/u")), home);
+        assert_eq!(local_data_root_from_env(None, None, env("")), std::env::temp_dir());
+        assert_eq!(local_data_root_from_env(None, None, None), std::env::temp_dir());
+    }
 
     fn temp_store_dir(tag: &str) -> PathBuf {
         let n = TEST_SEQ.fetch_add(1, Ordering::Relaxed);

@@ -11,6 +11,8 @@ use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, RwLock};
 use std::time::{Duration, Instant};
+#[cfg(target_os = "linux")]
+use crate::sys_proc_linux::Proc;
 
 type R<T> = Result<T, String>;
 
@@ -294,14 +296,18 @@ fn refine_vtables_from_memory<M: crate::geometry::Memory>(
     }
 }
 
+#[cfg(windows)]
 #[repr(C)]
 struct ModuleEntry {
     size: u32, module_id: u32, pid: u32, glbl: u32, proc_cnt: u32, base: usize, base_size: u32, module: isize,
     name: [u16; 256], path: [u16; 260],
 }
+#[cfg(windows)]
 #[repr(C)] struct Rect { left: i32, top: i32, right: i32, bottom: i32 }
+#[cfg(windows)]
 #[repr(C)] struct Point { x: i32, y: i32 }
 
+#[cfg(windows)]
 #[link(name = "kernel32")]
 extern "system" {
     fn OpenProcess(access: u32, inherit: i32, pid: u32) -> isize;
@@ -313,6 +319,7 @@ extern "system" {
     fn QueryFullProcessImageNameW(process: isize, flags: u32, buffer: *mut u16, len: *mut u32) -> i32;
 }
 
+#[cfg(windows)]
 #[link(name = "user32")]
 extern "system" {
     fn EnumWindows(callback: extern "system" fn(isize, isize) -> i32, param: isize) -> i32;
@@ -326,21 +333,32 @@ extern "system" {
 }
 
 /// Дескриптор с правами PROCESS_QUERY_INFORMATION | PROCESS_VM_READ; ReadProcessMemory потокобезопасен.
+#[cfg(windows)]
 struct Process(isize);
+#[cfg(windows)]
 impl Drop for Process { fn drop(&mut self) { unsafe { CloseHandle(self.0); } } }
+/// Только чтение через `process_vm_readv(2)`; `maps` прочитан один раз при подключении.
+#[cfg(target_os = "linux")]
+struct Process(Proc);
 
 impl Process {
+    #[cfg(windows)]
     fn open(pid: u32) -> R<Self> {
         let handle = unsafe { OpenProcess(0x0400 | 0x0010, 0, pid) };
         if handle == 0 { Err(format!("Не удалось открыть процесс {pid} (права или игра закрыта)")) } else { Ok(Self(handle)) }
     }
+    #[cfg(target_os = "linux")]
+    fn open(pid: u32) -> R<Self> { Proc::open(pid).map(Self) }
 
+    #[cfg(windows)]
     fn read_into(&self, address: u64, out: &mut [u8]) -> R<()> {
         if address == 0 { return Err("null pointer".into()); }
         let mut got = 0usize;
         let ok = unsafe { ReadProcessMemory(self.0, address as usize, out.as_mut_ptr(), out.len(), &mut got) };
         if ok == 0 || got != out.len() { Err(format!("cannot read {} bytes at {address:#x}", out.len())) } else { Ok(()) }
     }
+    #[cfg(target_os = "linux")]
+    fn read_into(&self, address: u64, out: &mut [u8]) -> R<()> { self.0.read_into(address, out) }
 
     fn bytes(&self, address: u64, len: usize) -> R<Vec<u8>> {
         let mut buf = vec![0u8; len];
@@ -360,13 +378,20 @@ impl Process {
         Ok([f32_at(&b, 0), f32_at(&b, 4), f32_at(&b, 8)])
     }
 
-    fn exe_sha256_and_path(&self) -> R<(String, String)> {
+    #[cfg(windows)]
+    fn exe_path(&self) -> R<String> {
         let mut buf = vec![0u16; 32768];
         let mut len = buf.len() as u32;
         if unsafe { QueryFullProcessImageNameW(self.0, 0, buf.as_mut_ptr(), &mut len) } == 0 {
             return Err("Не удалось определить exe игры".into());
         }
-        let path = String::from_utf16_lossy(&buf[..len as usize]);
+        Ok(String::from_utf16_lossy(&buf[..len as usize]))
+    }
+    #[cfg(target_os = "linux")]
+    fn exe_path(&self) -> R<String> { self.0.exe_path() }
+
+    fn exe_sha256_and_path(&self) -> R<(String, String)> {
+        let path = self.exe_path()?;
         let mut file = std::fs::File::open(&path).map_err(|e| format!("Не удалось прочитать {path}: {e}"))?;
         let mut hasher = Sha256::new();
         std::io::copy(&mut file, &mut hasher).map_err(|e| format!("Ошибка чтения {path}: {e}"))?;
@@ -374,6 +399,7 @@ impl Process {
         Ok((digest, path))
     }
 
+    #[cfg(windows)]
     fn resolve_runtime_rvas(&self, pid: u32) -> R<(u64, RuntimeRvas)> {
         let (base, mod_size) = self.module_info(pid, "Warframe.x64.exe")?;
         let (digest, _path) = self.exe_sha256_and_path()?;
@@ -412,17 +438,50 @@ impl Process {
         }
     }
 
+    /// Hotfix fallback на Linux: `.text` читается из файла образа, чтобы не подгружать страницы в память игры
+    /// (ADR 0029); из памяти берутся только перекрёстные ссылки на таблицы.
+    #[cfg(target_os = "linux")]
+    fn resolve_runtime_rvas(&self, pid: u32) -> R<(u64, RuntimeRvas)> {
+        use std::io::{Read, Seek, SeekFrom};
+        let (base, mod_size) = self.module_info(pid, "Warframe.x64.exe")?;
+        let (digest, path) = self.exe_sha256_and_path()?;
+        if digest == EXPECTED_SHA256 {
+            return Ok((base, RuntimeRvas::static_known()));
+        }
+        let ((mut rvas, matched), mask) = std::fs::File::open(&path).ok().and_then(|mut f| {
+            let mut head = vec![0u8; 0x1000];
+            f.read_exact(&mut head).ok()?;
+            let (va, vsize, raw_ptr, raw_size) = find_pe_section(&head, b".text")?;
+            f.seek(SeekFrom::Start(raw_ptr as u64)).ok()?;
+            let len = vsize.max(raw_size).min(128 * 1024 * 1024);
+            let mut text = Vec::new();
+            f.take(len as u64).read_to_end(&mut text).ok()?;
+            Some(resolve_rvas_with_mask(&text, va))
+        }).unwrap_or(((RuntimeRvas::static_known(), 0), 0));
+        refine_vtables_from_memory(self, base, mod_size, &mut rvas, mask);
+        match resolve_with(self, base, &rvas) {
+            Ok(_) => Ok((base, rvas)),
+            Err(err) => Err(format!(
+                "Обновлённая сборка игры ({}): сигнатуры .text нашли {matched}/6 RVA; {err}",
+                &digest[..12.min(digest.len())]
+            )),
+        }
+    }
+
     #[cfg(test)]
+    #[cfg(windows)]
     fn verify_build(&self) -> R<()> {
         let (digest, _) = self.exe_sha256_and_path()?;
         if digest == EXPECTED_SHA256 { Ok(()) } else { Err(format!("Неподдерживаемая сборка игры: {digest}")) }
     }
 
     #[cfg(test)]
+    #[cfg(windows)]
     fn module_base(&self, pid: u32) -> R<u64> { self.module(pid, "Warframe.x64.exe") }
 
     fn module(&self, pid: u32, name: &str) -> R<u64> { self.module_info(pid, name).map(|(b, _)| b) }
 
+    #[cfg(windows)]
     fn module_info(&self, pid: u32, name: &str) -> R<(u64, u64)> {
         unsafe {
             let snap = CreateToolhelp32Snapshot(0x08 | 0x10, pid);
@@ -443,6 +502,8 @@ impl Process {
             found.ok_or_else(|| format!("Модуль {name} не найден"))
         }
     }
+    #[cfg(target_os = "linux")]
+    fn module_info(&self, _: u32, name: &str) -> R<(u64, u64)> { self.0.module_info(name) }
 }
 
 impl crate::geometry::Memory for Process {
@@ -453,6 +514,7 @@ fn f32_at(b: &[u8], i: usize) -> f32 { f32::from_le_bytes(b[i..i + 4].try_into()
 fn u64_at(b: &[u8], i: usize) -> u64 { u64::from_le_bytes(b[i..i + 8].try_into().unwrap()) }
 fn finite(v: &[f32]) -> bool { v.iter().all(|x| x.is_finite()) }
 
+#[cfg(windows)]
 extern "system" fn collect_window(window: isize, out: isize) -> i32 {
     unsafe {
         if IsWindowVisible(window) != 0 {
@@ -468,6 +530,7 @@ extern "system" fn collect_window(window: isize, out: isize) -> i32 {
     1
 }
 
+#[cfg(windows)]
 fn game_window(pid: Option<u32>) -> R<(isize, u32)> {
     let mut found: Vec<(isize, u32)> = Vec::new();
     unsafe { EnumWindows(collect_window, &mut found as *mut _ as isize); }
@@ -477,6 +540,30 @@ fn game_window(pid: Option<u32>) -> R<(isize, u32)> {
         _ => Err(format!("Ожидалось одно окно Warframe, найдено {}; укажите --pid", found.len())),
     }
 }
+#[cfg(target_os = "linux")]
+fn game_window(pid: Option<u32>) -> R<(isize, u32)> { crate::sys_x11_linux::find_game_window(pid).map(|(w, p)| (w as isize, p)) }
+
+/// Прямоугольник клиентской области окна `[x, y, ширина, высота]` в экранных координатах.
+#[cfg(windows)]
+fn client_rect(hwnd: isize) -> R<[i32; 4]> {
+    let (mut rect, mut origin) = (Rect { left: 0, top: 0, right: 0, bottom: 0 }, Point { x: 0, y: 0 });
+    if unsafe { GetClientRect(hwnd, &mut rect) == 0 || ClientToScreen(hwnd, &mut origin) == 0 } {
+        return Err("Не удалось получить размер окна игры".into());
+    }
+    Ok([origin.x, origin.y, rect.right, rect.bottom])
+}
+#[cfg(target_os = "linux")]
+fn client_rect(hwnd: isize) -> R<[i32; 4]> { crate::sys_x11_linux::client_rect(hwnd as u64) }
+
+#[cfg(windows)]
+fn window_minimized(hwnd: isize) -> R<bool> { Ok(unsafe { IsIconic(hwnd) } != 0) }
+#[cfg(target_os = "linux")]
+fn window_minimized(hwnd: isize) -> R<bool> { Ok(!crate::sys_x11_linux::is_viewable(hwnd as u64)?) }
+
+#[cfg(windows)]
+fn window_alive(hwnd: isize) -> R<bool> { Ok(unsafe { IsWindow(hwnd) } != 0) }
+#[cfg(target_os = "linux")]
+fn window_alive(hwnd: isize) -> R<bool> { crate::sys_x11_linux::alive(hwnd as u64) }
 
 // ---------- снимок реестра ----------
 
@@ -741,6 +828,7 @@ struct Capture { objects: Vec<Obj>, errors: usize, stable: bool }
 enum Item { Skip, Err, Obj(Obj) }
 
 #[cfg(test)]
+#[cfg(windows)]
 fn capture(p: &Process, base: u64, cache: &mut HashMap<u64, Arc<TypeInfo>>, camera: u64) -> R<Capture> {
     capture_with(p, base, &RuntimeRvas::static_known(), cache, camera)
 }
@@ -838,6 +926,7 @@ fn snapshot_names(entries: &[Entry]) -> HashMap<String, Name> {
 }
 
 #[cfg(test)]
+#[cfg(windows)]
 fn build_frame(p: &Process, base: u64, cache: &mut HashMap<u64, Arc<TypeInfo>>) -> R<Frame> {
     build_frame_with(p, base, &RuntimeRvas::static_known(), cache)
 }
@@ -1167,10 +1256,7 @@ fn tick(p: &Process, hwnd: isize, pid: u32, registry: &RwLock<Registry>) -> R<Sn
     if p.q(frame.camera_handle)? != frame.camera || p.q(frame.player_handle)? != frame.player {
         return Err("Camera or player changed; refreshing".into());
     }
-    let (mut rect, mut origin) = (Rect { left: 0, top: 0, right: 0, bottom: 0 }, Point { x: 0, y: 0 });
-    if unsafe { GetClientRect(hwnd, &mut rect) == 0 || ClientToScreen(hwnd, &mut origin) == 0 } {
-        return Err("Не удалось получить размер окна игры".into());
-    }
+    let rect = client_rect(hwnd)?;
     let raw = p.bytes(frame.camera + 0x4F0, 64)?;
     let matrix: [f32; 16] = std::array::from_fn(|i| f32_at(&raw, i * 4));
     // 20 Гц выбор активного аватара (Варфрейм vs Оператор) по отрезку луча 3rd-person камеры
@@ -1398,9 +1484,9 @@ fn tick(p: &Process, hwnd: isize, pid: u32, registry: &RwLock<Registry>) -> R<Sn
         .collect();
     let live_hud_wp = crate::hud_waypoint::extract_hud_waypoint_with_mem(p, &marker_cands, player, Instant::now());
     crate::hud_waypoint::publish_live_hud_waypoint(live_hud_wp);
-    Ok(Snapshot { pid, rect: [origin.x, origin.y, rect.right, rect.bottom], objects: Arc::new(objects),
+    Ok(Snapshot { pid, rect, objects: Arc::new(objects),
                   catalog: frame.catalog.clone(), names: frame.names.clone(), partial: frame.partial || watch_error.is_some(),
-                  hidden: unsafe { IsIconic(hwnd) != 0 }, updated: Instant::now(),
+                  hidden: window_minimized(hwnd)?, updated: Instant::now(),
                   frame_captured, in_operator,
                   camera: frame.camera, avatar: active_avatar, matrix, player })
 }
@@ -1576,7 +1662,8 @@ pub fn start(shared: Arc<RwLock<Shared>>, pid: Option<u32>) {
                     std::thread::sleep(Duration::from_millis(1));
                 }
             });
-            while unsafe { IsWindow(hwnd) } != 0 {
+            // На Linux `window_alive` возвращает `Err` при обрыве X11-соединения: `unwrap_or(false)` завершает цикл, и супервизор переподключается.
+            while window_alive(hwnd).unwrap_or(false) {
                 let started = Instant::now();
                 let res = tick(&process, hwnd, pid, &registry);
                 if let Ok(ref snap) = res {
@@ -1848,6 +1935,7 @@ mod tests {
         assert_eq!(rvas.camera_vtable, 0x20B_A2A8);
     }
 
+    #[cfg(windows)]
     #[test]
     #[ignore]
     fn live_enemies() {
@@ -1868,6 +1956,7 @@ mod tests {
 
     /// Геометрия PhysX: время чтения, число форм и лучи от глаз игрока по кругу и вниз для двух наборов форм —
     /// «видимые» меши (aim::VIEW_BITS) и коллизия движения (без этих битов). Нужна запущенная игра.
+    #[cfg(windows)]
     #[test]
     #[ignore]
     fn live_geometry() {
@@ -1914,6 +2003,7 @@ mod tests {
         }
     }
 
+    #[cfg(windows)]
     #[test]
     #[ignore]
     fn live_dynamic_masks() {
@@ -1937,6 +2027,7 @@ mod tests {
     }
 
     /// Нужна запущенная поддерживаемая игра: `cargo test --release live -- --ignored --nocapture`.
+    #[cfg(windows)]
     #[test]
     #[ignore]
     fn live_snapshot() {
@@ -1960,8 +2051,29 @@ mod tests {
         let boxes: Vec<_> = door_hints.iter().filter_map(|&(a, h)| read_door_box(&p, a, h).ok()).collect();
         println!("door boxes read: {}/{} ; first: {:?}", boxes.len(), door_hints.len(), boxes.first());
     }
+
+    /// Нужна запущенная игра под Proton: `cargo test -p wf_mem --lib live_linux_attach -- --ignored --nocapture`.
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore]
+    fn live_linux_attach() {
+        let (hwnd, pid) = game_window(None).unwrap();
+        let p = Process::open(pid).unwrap();
+        let (base, size) = p.module_info(pid, "Warframe.x64.exe").unwrap();
+        let (digest, path) = p.exe_sha256_and_path().unwrap();
+        println!("pid={pid} base={base:#x} size={size:#x} exe={path} sha256={digest} expected_build={}", digest == EXPECTED_SHA256);
+        // Независимая проверка: база — минимальный `start` среди отображений с точным именем `Warframe.x64.exe`.
+        let maps = std::fs::read_to_string(format!("/proc/{pid}/maps")).unwrap();
+        let lowest = crate::sys_proc_linux::parse_maps(&maps).into_iter()
+            .filter(|m| m.path.file_name().is_some_and(|n| n.eq_ignore_ascii_case("Warframe.x64.exe")))
+            .map(|m| m.start)
+            .min();
+        assert_eq!(Some(base), lowest);
+        println!("rect={:?} minimized={} alive={} focused={}", client_rect(hwnd).unwrap(), window_minimized(hwnd).unwrap(),
+                 window_alive(hwnd).unwrap(), crate::aim::game_focused(pid));
+    }
 }
-#[cfg(test)] mod tmp_probe { // TEMPPROBE
+#[cfg(test)] #[cfg(windows)] mod tmp_probe { // TEMPPROBE
     use super::*;
     #[test] #[ignore] fn all_types() {
         let (_h, pid) = game_window(None).unwrap(); let p = Process::open(pid).unwrap(); let base = p.module_base(pid).unwrap();

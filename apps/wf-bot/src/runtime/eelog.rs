@@ -619,12 +619,42 @@ fn should_reopen_eelog(path: &std::path::Path, handle: &File, pos: u64) -> bool 
     disk_len < pos || handle_len < pos || disk_len > handle_len
 }
 
+#[cfg(windows)]
+fn eelog_path() -> Option<std::path::PathBuf> {
+    let Some(local) = std::env::var_os("LOCALAPPDATA") else {
+        return None;
+    };
+    Some(std::path::PathBuf::from(local).join("Warframe/EE.log"))
+}
+
+#[cfg(target_os = "linux")]
+fn eelog_path() -> Option<std::path::PathBuf> {
+    resolve_eelog_path(std::env::var_os("WF_TAS_EELOG"), wf_mem::game_ee_log_path)
+}
+
+/// `WF_TAS_EELOG` is taken verbatim and beats the file-system lookup (ADR 0029, D8).
+#[cfg(target_os = "linux")]
+fn resolve_eelog_path(
+    over: Option<std::ffi::OsString>,
+    fallback: impl FnOnce() -> Option<std::path::PathBuf>,
+) -> Option<std::path::PathBuf> {
+    over.map(std::path::PathBuf::from).or_else(fallback)
+}
+
 pub fn start(shared: Arc<RwLock<Shared>>) {
     std::thread::spawn(move || {
-        let Some(local) = std::env::var_os("LOCALAPPDATA") else {
+        #[cfg(windows)]
+        let Some(path) = eelog_path() else {
             return;
         };
-        let path = std::path::PathBuf::from(local).join("Warframe/EE.log");
+        #[cfg(target_os = "linux")]
+        let path = loop {
+            // The daemon attaches seconds after the game starts, so the path can appear late.
+            match eelog_path() {
+                Some(path) => break path,
+                None => std::thread::sleep(Duration::from_secs(1)),
+            }
+        };
         let mut first_open = true;
         loop {
             let Ok(mut file) = File::open(&path) else {
@@ -1164,5 +1194,20 @@ mod tests {
         );
         drop(old_file);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn eelog_override_wins_and_fallback_used_only_without_it() {
+        let discovered = || Some(std::path::PathBuf::from("/discovered/EE.log"));
+        assert_eq!(
+            resolve_eelog_path(Some("/raw/EE.log".into()), discovered),
+            Some(std::path::PathBuf::from("/raw/EE.log"))
+        );
+        assert_eq!(
+            resolve_eelog_path(None, discovered),
+            Some(std::path::PathBuf::from("/discovered/EE.log"))
+        );
+        assert_eq!(resolve_eelog_path(None, || None), None);
     }
 }

@@ -195,8 +195,12 @@ _Avoid_: headshot-only (у части врагов и боссов максим�
 Локальный программный интерфейс управления и телеметрии `wf-bot` (`:17845`) для CLI/отладчика `wf-debug` и встроенного **WF Overlay**.
 
 **WF Overlay**:
-Интерфейс оператора в двух режимах — компактный оверлей поверх окна игры (включая прозрачное click-through ESP-окно проекции объектов) и браузерная консоль для управления **Locomotion Policy**, **MissionDirector**, **Combat System**, 3D ESP, конфигурациями настроек (`config/presets/*.json`) и живой телеметрией через **Dev HTTP API**.
+Интерфейс оператора в двух режимах — компактный оверлей поверх окна игры (включая прозрачное click-through ESP-окно проекции объектов) и браузерная консоль для управления **Locomotion Policy**, **MissionDirector**, **Combat System**, 3D ESP, конфигурациями настроек (`config/presets/*.json`) и живой телеметрией через **Dev HTTP API**. В Linux/Wayland окно оверлея — **слой overlay**, клавиша `Insert` — через портал GlobalShortcuts (`ADR-0030`).
 _Avoid_: Web Overlay
+
+**Слой overlay (Layer Shell)**:
+Wayland-поверхность `zwlr_layer_shell_v1` в слое `overlay`: рисуется поверх обычных окон и панелей, не попадает в панель задач и в переключатель окон. В Wayland-сессии так оформлено окно **WF Overlay**; `always-on-top` для обычного окна KWin игнорирует.
+_Avoid_: always-on-top окно (о Wayland-окне оверлея), layer window
 
 ---
 
@@ -219,3 +223,15 @@ _Avoid_: Web Overlay
 
 **Attach Gap**:
 Временный разрыв чтения процесса игры во время записи **Run Replay**, восстанавливаемый в рамках того же забега.
+
+## 7. Платформа
+
+**Платформенная пара (Platform Twin)**:
+Windows-only элемент кода под `#[cfg(windows)]` и его пара под `#[cfg(not(windows))]` с тем же именем, сигнатурой и видимостью, благодаря чему места вызовов не зависят от платформы (`ADR-0030`). Пара может быть готовым Linux-бэкендом или **Платформенной заглушкой**.
+
+**Платформенная заглушка (Platform Stub)**:
+Платформенная пара, чей бэкенд ещё не внедрён: возвращает явную ошибку вида `<элемент>: not implemented on this platform yet (Linux backend lands in phase N)`. Не паникует и не делает вид, что действие выполнено; no-op допустим только там, где на Linux делать нечего.
+
+**Кросс-проверка Windows (Windows Cross-check)**:
+`cargo check --workspace --target x86_64-pc-windows-gnu` с Linux-хоста — единственная автоматическая защита Windows-ветки при отсутствии Windows-машины и CI; проверяет типы, но не линковку и поведение.
+_Avoid_: Windows CI, прогон на Windows
