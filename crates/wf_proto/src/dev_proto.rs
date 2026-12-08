@@ -3,6 +3,7 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::abilities::AbilitySystemStateDto;
 use crate::contracts::{FrameKind, LocomotionPolicy, VehicleKind};
 
 pub const DEFAULT_PORT: u16 = 47291;
@@ -304,6 +305,8 @@ pub struct StateResponse {
     pub guard_verdict: Option<String>,
     #[serde(default)]
     pub transition_state: crate::workers::TransitionPhase,
+    #[serde(default)]
+    pub abilities: AbilitySystemStateDto,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -512,6 +515,8 @@ pub struct CtrlRequest {
     #[serde(default)]
     pub profile: Option<String>,
     pub clear_visited: Option<bool>,
+    #[serde(default)]
+    pub abilities: Option<bool>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -989,6 +994,7 @@ mod tests {
             input_lease: crate::workers::InputLeaseOwner::None,
             guard_verdict: None,
             transition_state: crate::workers::TransitionPhase::Idle,
+            abilities: AbilitySystemStateDto::default(),
         };
         let state_val = serde_json::to_value(&state).unwrap();
         assert!(!state_val["walk"].as_object().unwrap().contains_key("avoid_zones"));
@@ -1120,6 +1126,7 @@ mod tests {
             input_lease: crate::workers::InputLeaseOwner::None,
             guard_verdict: None,
             transition_state: crate::workers::TransitionPhase::Idle,
+            abilities: AbilitySystemStateDto::default(),
         })
         .unwrap();
 
@@ -1209,6 +1216,80 @@ mod tests {
         assert_eq!(rt.input_lease, crate::workers::InputLeaseOwner::Gameplay);
         assert_eq!(rt.guard_verdict.as_deref(), Some("Constrain(LowCeilingGuard)"));
         assert_eq!(rt.transition_state, crate::workers::TransitionPhase::WaitingConfirm);
+        assert_eq!(rt.abilities, AbilitySystemStateDto::default());
+    }
+
+    #[test]
+    fn state_response_and_ctrl_request_abilities_backwards_compat_and_roundtrip() {
+        let ctrl_empty: CtrlRequest = serde_json::from_str("{}").unwrap();
+        assert_eq!(ctrl_empty.abilities, None);
+
+        let ctrl_on: CtrlRequest = serde_json::from_str(r#"{"abilities":true}"#).unwrap();
+        assert_eq!(ctrl_on.abilities, Some(true));
+        let ctrl_rt: CtrlRequest =
+            serde_json::from_str(&serde_json::to_string(&ctrl_on).unwrap()).unwrap();
+        assert_eq!(ctrl_rt.abilities, Some(true));
+
+        let mut payload: serde_json::Value = serde_json::from_str(
+            r#"{
+                "attached": true,
+                "error": "",
+                "pid": 42,
+                "focused": true,
+                "hidden": false,
+                "rect": [0, 0, 1920, 1080],
+                "player": [0.0, 0.0, 0.0],
+                "speed": 0.0,
+                "vy": 0.0,
+                "grounded": true,
+                "cam_forward": null,
+                "cam_right": null,
+                "radar_on": false,
+                "aim_on": false,
+                "scenario": { "mode": "MissionDirector", "active": null, "switched_from": null, "phase": "" },
+                "walk": {
+                    "on": false, "sprint": true, "parkour": true, "action": "", "status": "",
+                    "backtracking": false, "deadend_attempts": 0, "stuck_ms": 0,
+                    "bj_clear": 0.0, "roll_clear": 0.0, "ceil_ok": true, "ceil_above": false,
+                    "wall_ahead_air": false, "close_block": false, "aligned": false, "aiming": false,
+                    "stop_dist": 0.0, "stop_dy": 0.0, "keys": [false, false, false, false, false],
+                    "bj_reject": "", "aim_reject": "", "sector_id": "", "goal_angle_deg": 0.0,
+                    "leg_idx": 0, "arc_ok": false, "cam_vel": 0.0, "cam_accel": 0.0
+                },
+                "route": {},
+                "counters": {},
+                "counts": {
+                    "objects": 0, "enemies": 0, "objectives": 0, "exits": 0,
+                    "coll_shapes": 0, "view_shapes": 0
+                },
+                "trace_recording": false,
+                "trace_events": 0
+            }"#,
+        )
+        .unwrap();
+
+        let legacy: StateResponse = serde_json::from_value(payload.clone()).unwrap();
+        assert_eq!(legacy.abilities, AbilitySystemStateDto::default());
+
+        payload.as_object_mut().unwrap().insert(
+            "abilities".into(),
+            serde_json::json!({
+                "enabled": true,
+                "form": "necramech",
+                "suit_class": "VoidrigNecramechAvatar",
+                "active_profile_key": "necramech:voidrig",
+                "in_combat_zone": true,
+                "guard_reason": null
+            }),
+        );
+        let populated: StateResponse = serde_json::from_value(payload).unwrap();
+        let rt: StateResponse =
+            serde_json::from_str(&serde_json::to_string(&populated).unwrap()).unwrap();
+        assert!(rt.abilities.enabled);
+        assert_eq!(rt.abilities.form, crate::abilities::AvatarForm::Necramech);
+        assert_eq!(rt.abilities.suit_class.as_deref(), Some("VoidrigNecramechAvatar"));
+        assert_eq!(rt.abilities.active_profile_key, "necramech:voidrig");
+        assert!(rt.abilities.in_combat_zone);
     }
 
     #[test]

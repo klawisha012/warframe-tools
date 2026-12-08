@@ -17,3 +17,10 @@ kdrive_launcher = "F10"
 cipher_hotkey = "Y"
 transference_key = "5"
 interact_key = "X"
+
+# Привязки 4 слотов способностей и опциональный глобальный хоткей Ability System (ADR-0031):
+ability_1 = "1"
+ability_2 = "2"
+ability_3 = "3"
+ability_4 = "4"
+# toggle_abilities = ""
