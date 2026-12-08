@@ -965,7 +965,7 @@ impl AutoIncarnonWatcher {
         }
         if self
             .last_poll
-            .is_some_and(|t| now.duration_since(t) < Duration::from_millis(33))
+            .is_some_and(|t| now.duration_since(t) < Duration::from_millis(20))
         {
             return 0;
         }
@@ -998,7 +998,7 @@ impl AutoIncarnonWatcher {
             IncarnonReticleState::Ready => {
                 if self
                     .last_trigger
-                    .is_some_and(|t| now.duration_since(t) < Duration::from_millis(1800))
+                    .is_some_and(|t| now.duration_since(t) < Duration::from_millis(650))
                     || self
                         .last_active_seen
                         .is_some_and(|t| now.duration_since(t) < Duration::from_millis(350))
@@ -1024,24 +1024,30 @@ impl AutoIncarnonWatcher {
         self.active_tap_id != 0
             && self
                 .last_trigger
-                .is_some_and(|t| now.duration_since(t) < Duration::from_millis(580))
+                .is_some_and(|t| now.duration_since(t) < Duration::from_millis(460))
+    }
+
+    /// True while Incarnon is confirmed ready or a transform pulse is latched, so combat never
+    /// starts a normal `[R]` reload right before transforming.
+    fn ready_pending(&self, now: Instant) -> bool {
+        self.streak > 0 || self.hold_window_active(now)
     }
 }
 
 /// Evaluates the 3-phase Incarnon Alt-Fire (`MMB`) pulse so autofire LMB never collides with MMB:
-/// - `0..45 ms`: release LMB before pressing MMB (`suppress_lmb=true, mmb=false`)
-/// - `45..135 ms`: hold MMB cleanly (`suppress_lmb=true, mmb=true`)
-/// - `135..500 ms`: release MMB and keep LMB quiet so transform animation locks in (`suppress_lmb=true, mmb=false`)
+/// - `0..60 ms`: release LMB/RMB/Sprint before pressing MMB (`suppress_lmb=true, mmb=false`)
+/// - `60..145 ms`: hold MMB cleanly (`suppress_lmb=true, mmb=true`)
+/// - `145..420 ms`: release MMB and keep LMB quiet so transform animation locks in (`suppress_lmb=true, mmb=false`)
 fn incarnon_pulse_state(started: Option<Instant>, now: Instant) -> (bool, bool, bool) {
     let Some(t0) = started else {
         return (false, false, false);
     };
     let ms = now.duration_since(t0).as_millis() as u64;
-    if ms < 45 {
+    if ms < 60 {
         (true, true, false)
-    } else if ms < 135 {
+    } else if ms < 145 {
         (true, true, true)
-    } else if ms < 500 {
+    } else if ms < 420 {
         (true, true, false)
     } else {
         (false, false, false)
@@ -1546,6 +1552,9 @@ fn start_arbiter_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
         let mut last_tap_id: u64 = 0;
         let mut last_incarnon_tap_id: u64 = 0;
         let mut incarnon_mmb_until: Option<Instant> = None;
+        let mut incarnon_mmb_checked = false;
+        let mut incarnon_mmb_aborted = false;
+        let mut incarnon_phys_lmb_released = false;
         let mut manual_altfire_quiet_until: Option<Instant> = None;
         let mut active_tap: Option<(u16, Instant)> = None;
         let mut aux_tap: Option<(u16, Instant)> = None;
@@ -1654,15 +1663,22 @@ fn start_arbiter_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
             if dir.incarnon_tap_id != 0 && dir.incarnon_tap_id != last_incarnon_tap_id {
                 last_incarnon_tap_id = dir.incarnon_tap_id;
                 incarnon_mmb_until = Some(now_inst);
+                incarnon_mmb_checked = false;
+                incarnon_mmb_aborted = false;
+                incarnon_phys_lmb_released = false;
             }
             let (incarnon_active, suppress_lmb_for_incarnon, want_incarnon_mmb) =
                 incarnon_pulse_state(incarnon_mmb_until, now_inst);
             if !incarnon_active {
                 incarnon_mmb_until = None;
+                incarnon_mmb_checked = false;
+                incarnon_mmb_aborted = false;
+                incarnon_phys_lmb_released = false;
             }
-            // If the human presses Middle Mouse Button (`VK_MBUTTON = 0x04`) manually for Alt-Fire /
-            // Incarnon, pause autofire LMB for 700 ms so it never interrupts the player's trigger.
-            if !want_incarnon_mmb && unsafe { GetAsyncKeyState(0x04) } < 0 {
+            let suppress_lmb_for_incarnon = suppress_lmb_for_incarnon && !incarnon_mmb_aborted;
+            // Only detect manual human MMB presses outside our own synthetic pulse (otherwise
+            // `GetAsyncKeyState(0x04)` stays down on the exact tick our own MMB finishes).
+            if !incarnon_active && unsafe { GetAsyncKeyState(0x04) } < 0 {
                 manual_altfire_quiet_until = Some(now_inst + Duration::from_millis(700));
             }
             let manual_altfire_quiet = match manual_altfire_quiet_until {
@@ -2036,6 +2052,13 @@ fn start_arbiter_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
             if !allow_operator {
                 frame.keys_down.retain(|&sc| sc != SCAN_5);
             }
+            if suppress_lmb_for_incarnon
+                && incarnon_mmb_until
+                    .is_some_and(|t0| now_inst.duration_since(t0) < Duration::from_millis(180))
+            {
+                // Release sprint before/during the Alt-Fire click so sprinting cannot eat MMB.
+                frame.keys_down.retain(|&sc| sc != SCAN_SHIFT);
+            }
             frame.keys_down.sort_unstable();
             frame.keys_down.dedup();
 
@@ -2070,10 +2093,31 @@ fn start_arbiter_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
                             let _ = lease.set_cursor_pos(lease_owner, sx, sy);
                         }
                         let in_3d = dir.cursor_mode == wf_proto::CursorMode::Relative3DCamera;
-                        let mmb = want_incarnon_mmb && in_3d;
-                        let lmb = frame.lmb
-                            && !((suppress_lmb_for_incarnon || manual_altfire_quiet) && in_3d);
-                        // Keep LMB released before, during, and briefly after the MMB click so
+                        if want_incarnon_mmb && in_3d && !incarnon_mmb_checked {
+                            incarnon_mmb_checked = true;
+                            // Final live check right before MMB press so a fast retry can never
+                            // deactivate an Incarnon transform that finished during pre-quiet.
+                            let already_active = crate::ui_vision::capture_rect_roi(
+                                snap.rect,
+                                crate::ui_vision::INCARNON_RETICLE_ROI,
+                            )
+                            .ok()
+                            .is_some_and(|f| {
+                                crate::ui_vision::classify_incarnon_reticle(&f)
+                                    == crate::ui_vision::IncarnonReticleState::Active
+                            });
+                            if already_active {
+                                incarnon_mmb_aborted = true;
+                            }
+                        }
+                        let quiet_3d =
+                            ((suppress_lmb_for_incarnon && !incarnon_mmb_aborted)
+                                || manual_altfire_quiet)
+                                && in_3d;
+                        let mmb = want_incarnon_mmb && in_3d && !incarnon_mmb_aborted;
+                        let lmb = frame.lmb && !quiet_3d;
+                        let rmb = frame.rmb && !quiet_3d;
+                        // Keep LMB/RMB released before, during, and briefly after the MMB click so
                         // Warframe reliably registers Alt-Fire and starts the Incarnon transform.
                         let _ = lease.apply_frame(
                             lease_owner,
@@ -2081,8 +2125,19 @@ fn start_arbiter_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
                             frame.mouse_dx,
                             frame.mouse_dy,
                             lmb,
-                            frame.rmb,
+                            rmb,
                         );
+                        if suppress_lmb_for_incarnon
+                            && !incarnon_mmb_aborted
+                            && in_3d
+                            && !incarnon_phys_lmb_released
+                            && unsafe { GetAsyncKeyState(0x01) } < 0
+                        {
+                            // Release a physically held manual LMB once so manual shooting does
+                            // not block Warframe from accepting Alt-Fire.
+                            incarnon_phys_lmb_released = true;
+                            let _ = lease.send_mouse_btn(lease_owner, true, false);
+                        }
                         let _ = lease.send_middle_btn(lease_owner, mmb);
                     }
                 }
@@ -2308,8 +2363,14 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
             let cfg = CONFIG.lock().unwrap().clone();
             let standalone_combat = !cfg.on && (cfg.auto_aim || cfg.autofire);
             // Crisp 60 Hz (16 ms) planner cadence while auto-walk or standalone combat is active,
-            // relaxing to 25 Hz (40 ms) while fully stopped.
-            let tick_dur = Duration::from_millis(if cfg.on || standalone_combat { 16 } else { 40 });
+            // 40 Hz (25 ms) when watching Auto-Incarnon alone, else 25 Hz (40 ms).
+            let tick_dur = Duration::from_millis(if cfg.on || standalone_combat {
+                16
+            } else if cfg.auto_incarnon {
+                25
+            } else {
+                40
+            });
             let now_pace = Instant::now();
             if next_tick_at > now_pace {
                 std::thread::sleep(next_tick_at - now_pace);
@@ -2620,7 +2681,7 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
                 let cam_origin = wf_mem::LIVE_CAMERA_POS.read().unwrap().unwrap_or(eye);
                 let hold_incarnon =
                     incarnon_tap_id != 0 || incarnon_watcher.hold_window_active(now);
-                let (standalone_dir, standalone_snap) = build_no_locomotion_directive(
+                let (mut standalone_dir, standalone_snap) = build_no_locomotion_directive(
                     &cfg,
                     &snap.objects,
                     player,
@@ -2633,6 +2694,9 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
                     incarnon_tap_id,
                     hold_incarnon,
                 );
+                if incarnon_watcher.ready_pending(now) {
+                    standalone_dir.combat.request_reload = false;
+                }
                 directive_slot().store(standalone_dir);
                 if let Ok(mut t) = TELEMETRY.write() {
                     t.cur_speed = cur_speed;
@@ -2809,7 +2873,7 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
                 let cam_origin = wf_mem::LIVE_CAMERA_POS.read().unwrap().unwrap_or(eye);
                 let hold_incarnon =
                     incarnon_tap_id != 0 || incarnon_watcher.hold_window_active(now);
-                let (no_goal_dir, no_goal_snap) = build_no_locomotion_directive(
+                let (mut no_goal_dir, no_goal_snap) = build_no_locomotion_directive(
                     &cfg,
                     &snap.objects,
                     player,
@@ -2822,6 +2886,9 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
                     incarnon_tap_id,
                     hold_incarnon,
                 );
+                if incarnon_watcher.ready_pending(now) {
+                    no_goal_dir.combat.request_reload = false;
+                }
                 directive_slot().store(no_goal_dir);
                 if let Ok(mut t) = TELEMETRY.write() {
                     t.cur_speed = cur_speed;
@@ -3577,6 +3644,9 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
                 cfg.auto_incarnon && !guard_release_all && !snap.in_operator,
                 !snap.hidden && aim::game_focused(snap.pid),
             );
+            if incarnon_watcher.ready_pending(now) {
+                combat_dir.request_reload = false;
+            }
             directive_slot().store(PlannerDirective {
                 active: !guard_release_all,
                 directive: published_directive,
@@ -4605,29 +4675,45 @@ mod tests {
         let mut w = AutoIncarnonWatcher::default();
         let t0 = Instant::now();
 
-        // Needs 2 consecutive Ready samples (~33 ms apart) to fire immediately.
+        // Needs 2 consecutive Ready samples (~20..32 ms apart) to fire immediately, and already
+        // marks `ready_pending` on sample #1 so combat won't start an `[R]` reload.
+        assert!(!w.ready_pending(t0));
         assert_eq!(w.observe_sample(t0, IncarnonReticleState::Ready), 0);
-        let id1 = w.observe_sample(t0 + Duration::from_millis(35), IncarnonReticleState::Ready);
+        assert!(w.ready_pending(t0));
+        let id1 = w.observe_sample(t0 + Duration::from_millis(25), IncarnonReticleState::Ready);
         assert_eq!(id1, 1);
 
-        // Hold window stays active and latched across planner ticks for 580 ms.
-        assert!(w.hold_window_active(t0 + Duration::from_millis(450)));
+        // Hold window stays active and latched across planner ticks for 460 ms.
+        assert!(w.hold_window_active(t0 + Duration::from_millis(420)));
+        assert!(w.ready_pending(t0 + Duration::from_millis(420)));
         assert_eq!(w.active_tap_id, 1);
-        assert!(!w.hold_window_active(t0 + Duration::from_millis(700)));
+        assert!(!w.hold_window_active(t0 + Duration::from_millis(520)));
 
-        // Cooldown (< 1800 ms) prevents double-tapping during transform animation.
-        assert_eq!(w.observe_sample(t0 + Duration::from_millis(1400), IncarnonReticleState::Ready), 0);
-        assert_eq!(w.observe_sample(t0 + Duration::from_millis(1500), IncarnonReticleState::Ready), 0);
+        // Short retry cooldown (< 650 ms) prevents double-tapping inside the pulse window.
+        assert_eq!(w.observe_sample(t0 + Duration::from_millis(550), IncarnonReticleState::Ready), 0);
+        assert_eq!(w.observe_sample(t0 + Duration::from_millis(620), IncarnonReticleState::Ready), 0);
 
-        // Seeing Active Incarnon locks out triggering for 350 ms even after the 1800 ms cooldown.
-        assert_eq!(w.observe_sample(t0 + Duration::from_millis(2000), IncarnonReticleState::Active), 0);
-        assert_eq!(w.observe_sample(t0 + Duration::from_millis(2150), IncarnonReticleState::Ready), 0);
-        assert_eq!(w.observe_sample(t0 + Duration::from_millis(2250), IncarnonReticleState::Ready), 0);
+        // If the first MMB click was eaten (e.g. during reload/burst) and reticle is still Ready,
+        // retries promptly after 650 ms instead of stalling for 1.8 s.
+        assert_eq!(w.observe_sample(t0 + Duration::from_millis(700), IncarnonReticleState::Ready), 0);
+        let id2 = w.observe_sample(t0 + Duration::from_millis(725), IncarnonReticleState::Ready);
+        assert_eq!(id2, 2);
+
+        // Seeing Active Incarnon locks out triggering for 350 ms even after the 650 ms retry gap.
+        assert_eq!(w.observe_sample(t0 + Duration::from_millis(1450), IncarnonReticleState::Active), 0);
+        assert_eq!(w.observe_sample(t0 + Duration::from_millis(1600), IncarnonReticleState::Ready), 0);
+        assert_eq!(w.observe_sample(t0 + Duration::from_millis(1700), IncarnonReticleState::Ready), 0);
 
         // Once Active has cleared for >= 350 ms and weapon refills to Ready, triggers quickly again.
-        assert_eq!(w.observe_sample(t0 + Duration::from_millis(2400), IncarnonReticleState::Ready), 0);
-        let id2 = w.observe_sample(t0 + Duration::from_millis(2440), IncarnonReticleState::Ready);
-        assert_eq!(id2, 2);
+        assert_eq!(w.observe_sample(t0 + Duration::from_millis(1820), IncarnonReticleState::Ready), 0);
+        let id3 = w.observe_sample(t0 + Duration::from_millis(1845), IncarnonReticleState::Ready);
+        assert_eq!(id3, 3);
+
+        // Verify 3-phase pulse timing: 0..60 ms pre-quiet, 60..145 ms MMB hold, 145..420 ms quiet.
+        assert_eq!(incarnon_pulse_state(Some(t0), t0 + Duration::from_millis(30)), (true, true, false));
+        assert_eq!(incarnon_pulse_state(Some(t0), t0 + Duration::from_millis(90)), (true, true, true));
+        assert_eq!(incarnon_pulse_state(Some(t0), t0 + Duration::from_millis(200)), (true, true, false));
+        assert_eq!(incarnon_pulse_state(Some(t0), t0 + Duration::from_millis(430)), (false, false, false));
     }
 
     #[test]

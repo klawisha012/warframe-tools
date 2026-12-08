@@ -710,7 +710,7 @@ pub fn classify_incarnon_reticle(frame: &RgbaFrame) -> IncarnonReticleState {
             };
             let white = is_white(px);
             let cyan = is_incarnon_cyan(px);
-            if (25..=39).contains(&dy) {
+            if (25..=38).contains(&dy) {
                 if (-40..=-14).contains(&dx) {
                     if white {
                         bar_left_white += 1;
@@ -752,15 +752,15 @@ pub fn classify_incarnon_reticle(frame: &RgbaFrame) -> IncarnonReticleState {
     if outer_cyan >= 90 {
         return IncarnonReticleState::NotReady;
     }
-    if bar_cyan >= 20 || bar_wing_cyan >= 12 {
+    if bar_cyan >= 24 || bar_wing_cyan >= 16 {
         return IncarnonReticleState::Active;
     }
     if bar_left_white >= 20
         && bar_right_white >= 20
         && bar_mid_white >= 24
         && chev_cyan >= 12
-        && bar_cyan < 12
-        && outer_white < 620
+        && bar_cyan < 20
+        && outer_white < 740
     {
         IncarnonReticleState::Ready
     } else {
@@ -1303,5 +1303,18 @@ mod tests {
         let flash = RgbaFrame::new_full(1920, 1080, cyan);
         let flash_roi = flash.crop_norm_roi(INCARNON_RETICLE_ROI).unwrap();
         assert_eq!(classify_incarnon_reticle(&flash_roi), IncarnonReticleState::NotReady);
+
+        // 7) Full white bar with small stray cyan energy spark in background -> still Ready
+        let mut spark = RgbaFrame::new_full(1920, 1080, dark_bg);
+        paint_segment_vh(&mut spark, -0.034, 0.028, 0.034, 0.034, 0.0022, white);
+        paint_segment_vh(&mut spark, -0.008, 0.041, 0.008, 0.041, 0.0026, cyan);
+        // 3x4 stray cyan spark in upper bar gap (12 px) must neither block Ready nor fake Active.
+        for y in 565..569 {
+            for x in 960..963 {
+                spark.set_px(x, y, cyan);
+            }
+        }
+        let spark_roi = spark.crop_norm_roi(INCARNON_RETICLE_ROI).unwrap();
+        assert_eq!(classify_incarnon_reticle(&spark_roi), IncarnonReticleState::Ready);
     }
 }
