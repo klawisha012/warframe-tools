@@ -15,15 +15,17 @@
 | 3 | Ввод на `/dev/uinput`, горячие клавиши (`EVIOCGKEY`), перезапуск демона через `sh` | выполнена, проверена живьём |
 | 4 | Захват экрана (KWin `ScreenShot2`), путь `EE.log`, OCR-воркер на Linux | выполнена, захват и OCR проверены живьём |
 | 5 | Калибровка камеры, живые миссии автопилотом | **не начата** |
-| 6 | `wf-overlay` под Wayland: слой `overlay`, клавиша `Insert` через портал GlobalShortcuts | код написан; слой проверен живьём, клавиша — нет |
+| 6 | `wf-overlay` под Wayland: слой `overlay`, клавиша `Insert` через портал GlobalShortcuts | код написан; слой и путь клавиши проверены живьём через меню KDE, физическое нажатие — за владельцем |
 
-Проверено живьём на запущенной игре: подключение демона (2 с, 32 объекта, 1080 форм коллизии), захват окна (`wf-dev screenshot`), клавиатурный ввод (`w` на 300 мс сдвигает персонажа на 0,73 м), абсолютный курсор (точность меньше пикселя), `End` завершает демона, `wf-dev reload --build` пересобирает и перезапускает демона с новым PID. Оверлей: окно стало слоем `overlay` на мониторе игры с отступом 24, HUD и панель рисуются с прозрачностью, размер меняется `320×56 ⇄ 420×620`, `set_ignore_cursor_events` после показа не падает.
+Проверено живьём на запущенной игре: подключение демона (2 с, 32 объекта, 1080 форм коллизии), захват окна (`wf-dev screenshot`), клавиатурный ввод (`w` на 300 мс сдвигает персонажа на 0,73 м), абсолютный курсор (точность меньше пикселя), `End` завершает демона, `wf-dev reload --build` пересобирает и перезапускает демона с новым PID. Оверлей: окно стало слоем `overlay` на мониторе игры с отступом 24, HUD и панель рисуются с прозрачностью, размер меняется `320×56 ⇄ 420×620`, `set_ignore_cursor_events` после показа не падает. Release-сборка, запущенная из меню KDE: портал получил app id `dev.warframe-tools.wf-overlay`, привязка `toggle-panel = Insert` записана в KGlobalAccel, активация раскрыла и свернула панель.
 
-**Не проверено живьём:** относительная мышь (поворот камеры) — она идёт только от включённого автопилота; модальные окна, лаунчер и запуск миссий по OCR; поведение Windows в рантайме; оверлей — клавиша `Insert` через портал (нужны app id и подтверждение владельца в диалоге KDE), сквозной клик по HUD, клавиатурный фокус панели.
+**Не проверено живьём:** относительная мышь (поворот камеры) — она идёт только от включённого автопилота; модальные окна, лаунчер и запуск миссий по OCR; поведение Windows в рантайме; оверлей — физическое нажатие `Insert`, сквозной клик по HUD, клавиатурный фокус панели.
 
 ## 2. Что осталось сделать
 
 ### 2.1. Фаза 5 — калибровка и живые прогоны (нужно явное согласие владельца: автопилот сам играет на его аккаунте)
+
+С 8 декабря Фазу 5 ведёт отдельный агент; правки демона и живые прогоны — вне объёма работы над оверлеем.
 
 - [ ] Относительная мышь: `UinputInputBackend::send_mouse_move_rel` ни разу не прошла живьём. Проверить в орбитере: `F8` включает автопилот, камера должна поворачиваться.
 - [ ] Ускорение libinput: относительная мышь проходит через профиль ускорения KWin, поворот от одинаковых дельт может «плавать». Замерить разброс; при необходимости выставить плоскому профилю для устройства `warframe-tas virtual input` (Параметры системы → Мышь) и перекалибровать чувствительность: `SCurveConfig::px_per_rad_x/y` (по умолчанию `420.0`, `crates/wf_autopilot/src/arbiter_scurve.rs`) и `PxPerRadCalibrator` в `tas_arbiter.rs`.
@@ -54,23 +56,27 @@
 
 Проверено живьём (временным harness-патчем, в репозитории его нет; регистрацию портала пропускали, чтобы не показывать диалог KDE без предупреждения): окно — слой (`gtk_layer_is_layer_window` = 1), KWin разместил его на DP-3, где развёрнуто окно игры, с отступом 24 (каким правилом композитор выбирает монитор, не выяснено); HUD и панель рисуются с прозрачностью; размер меняется реальным путём `320×56 → 420×620 → 320×56`; предупреждений GTK нет.
 
-Не проверено живьём — нужно участие владельца:
+- [x] Системный пакет `gtk-layer-shell` 0.10.1 установлен; release-сборка идёт без `RUSTFLAGS`.
+- [x] `.desktop` установлен в `~/.local/share/applications/dev.warframe-tools.wf-overlay.desktop` (содержимое — раздел 3.5).
 
-- [ ] Поставить системный пакет: `sudo pacman -S gtk-layer-shell`. Без него линковка падает; для своих проверок пакет распакован в `/tmp/opencode/gtk-layer-shell`, сборка шла с `RUSTFLAGS="-L native=/tmp/opencode/gtk-layer-shell/usr/lib"`.
-- [ ] Запустить оверлей **из терминала, открытого из KDE** (или через `.desktop`), подтвердить запрос глобальной клавиши в диалоге KDE.
-- [ ] `Insert` раскрывает и сворачивает панель; HUD пропускает клики в игру; клик в панель даёт клавиатурный фокус, ввод работает.
+Проверено живьём через меню KDE (8 декабря, release-сборка `target/release/wf-overlay`): `.desktop` даёт процессу юнит `app-dev.warframe\x2dtools.wf\x2doverlay@….service`, портал получил app id `dev.warframe-tools.wf-overlay`, привязка `toggle-panel = Insert` записана в KGlobalAccel, активация `invokeShortcut` раскрыла и свернула панель.
+
+Осталось проверить владельцу:
+
+- [ ] Физическое `Insert` раскрывает и сворачивает панель: активация проверена только через KGlobalAccel, без нажатия.
+- [ ] HUD пропускает клики в игру; клик в панель даёт клавиатурный фокус, ввод работает.
 
 Факты о портале (по исходникам `xdg-desktop-portal` 1.22.1 и `xdg-desktop-portal-kde` 6.8.2 — версии хоста):
 
 - **Нужен app id.** Брокер выводит его из systemd-юнита отправителя (`app-…scope|service`) и требует файл `<app id>.desktop` в `~/.local/share/applications` или `/usr/share/applications`. Иначе `CreateSession` отвечает `An app id is required` — это поймал живой запуск из шелла агента (его cgroup — `orca_pty_….scope`). Из терминала, открытого из KDE, оверлей наследует app id терминала: портал работает, но клавиша числится за терминалом.
-- **Диалог подтверждения** показывается при первой привязке; ответ D-Bus приходит только после ответа пользователя. Запоминает KGlobalAccel; отказ записывается пустой комбинацией и больше не спрашивает — вернуть клавишу можно только в Параметрах системы (Комбинации клавиш).
+- **Диалог подтверждения** показывается при первой привязке; ответ D-Bus приходит только после ответа пользователя (в прогоне 8 декабря ответ `BindShortcuts` пришёл в пределах 5 с после запуска). Запоминает KGlobalAccel; отказ записывается пустой комбинацией и больше не спрашивает — вернуть клавишу можно только в Параметрах системы (Комбинации клавиш).
 - `preferred_trigger` — имя keysym XKB, без учёта регистра (`Insert` подходит).
 - В `Activated` нет токена активации. `set_focus()` слой не активирует (`is_active()` = `false` после раскрытия панели): клавиатурный фокус панель получает кликом.
 
 ### 2.3. Открытые вопросы
 
 - [ ] **`eelog::start` нигде не вызывается** — на обеих платформах. Поток чтения `EE.log` не запускается, `MissionDirector` всегда получает пустое состояние. К порту отношения не имеет; решение за владельцем. Поиск пути на Linux написан (`wf_mem::game_ee_log_path`, `WF_TAS_EELOG`), но живьём не проверялся именно потому, что поток не запускается.
-- [ ] **`.desktop` для оверлея не сделан.** Нужен, чтобы клавиша `Insert` числилась за оверлеем, а за терминалом, и чтобы оверлей запускался из шелла без `app-*.scope`. Tauri генерирует его только при бандлинге (`bundle.active: false`). Решение за владельцем: шаблон в репозитории или установка вручную. Альтернатива без запуска через лаунчер — `org.freedesktop.host.portal.Registry.Register` (брокер ≥ 1.21) — тоже требует файл.
+- [x] **`.desktop`** установлен вручную (раздел 3.5), благодаря ему клавиша числится за оверлеем. Шаблона в репозитории нет: `Exec` машинно-зависим, Tauri генерирует свой при бандлинге.
 - [ ] **Фокус панели по `Insert`.** На Wayland панель получает клавиатурный фокус только кликом; для автофокуса нужен `xdg_activation` (KWin 6.8.2 объявляет `xdg_activation_v1`). Не сделано: клик по панели и так нужен.
 - [ ] `AGENTS.md`: добавить в «Done Criteria» две команды проверки (раздел 3) и Linux-вариант «Live Testing Protocol» (сейчас описан только `WinSta0\Default`); обновить `.agents/skills/wf-dev/SKILL.md`. Заблокировано незакоммиченными правками владельца в `AGENTS.md` — файл не трогать без его согласия.
 - [ ] Регрессия Windows в рантайме не проверялась ни разу. Чек-лист первой проверки на Windows-машине — в ADR-0029. Кросс-проверка типов с Linux проходит и для `wf-overlay` (раздел 3.5). Порядок на Windows изменился только в одном: окно теперь показывается явным `show()` в `setup`, а не при создании; `set_ignore_cursor_events` как шёл после показа, так и идёт. Итоговое состояние то же, но это не проверено.
@@ -153,22 +159,37 @@ PATH=/tmp/opencode/ocr-venv/bin:$PATH XDG_DATA_HOME=/tmp/opencode/xdg-smoke \
 
 ### 3.5. `wf-overlay`
 
-Отдельный воркспейс; `CARGO_TARGET_DIR` подменяет `../../../target` из `src-tauri/.cargo/config.toml`, чтобы сборка оверлея не трогала `target/` демона.
+Отдельный воркспейс; `target-dir` берётся из `src-tauri/.cargo/config.toml` — общий `target/` репозитория, release-бинарник — `target/release/wf-overlay`. Для отладочных сборок `CARGO_TARGET_DIR=/tmp/opencode/wf-overlay-target` держит их отдельно от `target/` демона.
 
 ```bash
-export RUSTUP_HOME=/tmp/opencode/rustup CARGO_HOME=/tmp/opencode/cargo-home CARGO_TARGET_DIR=/tmp/opencode/wf-overlay-target
+export RUSTUP_HOME=/tmp/opencode/rustup CARGO_HOME=/tmp/opencode/cargo-home
 CARGO="$CARGO_HOME/bin/cargo"
 
 cd apps/wf-overlay
-pnpm install --frozen-lockfile   # на pnpm 12 выходит с кодом 1: ERR_PNPM_IGNORED_BUILDS (esbuild); node_modules ставится, lock не меняется
+pnpm install --frozen-lockfile   # без `pnpm-workspace.yaml` с `allowBuilds: esbuild` выходит с кодом 1 (ERR_PNPM_IGNORED_BUILDS); node_modules ставится, lock не меняется
 pnpm build && pnpm test          # dist/ и 11 тестов vitest
 cd src-tauri
 "$CARGO" fmt -- --check
-"$CARGO" build --locked          # нужен системный пакет gtk-layer-shell
+"$CARGO" build --release --locked
 "$CARGO" test --locked
 "$CARGO" check --all-targets --target x86_64-pc-windows-gnu --locked
 ```
 
+`.desktop` — `~/.local/share/applications/dev.warframe-tools.wf-overlay.desktop`. Имя файла без `.desktop` становится app id. Проверять `desktop-file-validate`, после установки обновлять меню `kbuildsycoca6`:
+
+```ini
+[Desktop Entry]
+Type=Application
+Name=WF Overlay
+Comment=HUD и панель warframe-tas
+Exec=/home/<user>/Games/warframe-tools/target/release/wf-overlay
+Icon=/home/<user>/Games/warframe-tools/apps/wf-overlay/src-tauri/icons/32x32.png
+Terminal=false
+Categories=Utility;
+```
+
+- Запуск для владельца — меню KDE («WF Overlay»); для агента — `kioclient exec ~/.local/share/applications/dev.warframe-tools.wf-overlay.desktop` (тот же путь лаунчера, даёт юнит `app-…`). Останов — `pkill -x wf-overlay`.
+- Проверка без ввода: `busctl --user call org.kde.kglobalaccel /component/dev_warframe_tools_wf_overlay org.kde.kglobalaccel.Component invokeShortcut s toggle-panel` активирует только действие оверлея (портал → `Activated` → панель). Привязка — `allShortcutInfos` там же; вызовы портала — `journalctl --user -t xdg-desktop-portal-kde`.
 - Для автоматической проверки слоя во временном патче раскрывайте и сворачивайте панель по таймеру из `setup`, а регистрацию портала пропустите. Кадры берите `org.kde.KWin.ScreenShot2.CaptureArea` только по прямоугольнику оверлея: захваченное рядом — рабочий стол владельца.
 - Живой запуск оверлея показывает окно на рабочем столе владельца.
 
@@ -179,7 +200,7 @@ cd src-tauri
 - **Новые зависимости под Linux** — только в `[target.'cfg(target_os = "linux")'.dependencies]`; `Cargo.lock` меняется исключительно добавлениями.
 - **Тесты не отправляют ввод.** Любой тест, который дойдёт до глобальной аренды ввода (`global_input_lease()`) и отправит клавишу, внедрит её в машину владельца. Поэтому `warframe-tas` гоняется с закрытым `/dev/uinput`.
 - **Крейт `gtk-layer-shell` не добавлять.** Он собран против gtk 0.18 (у Tauri — 0.19); функции `gtk_layer_*` объявлены руками в `wayland.rs` по заголовку 0.10.1. При смене версии библиотеки сверьте заголовок.
-- **Оверлей на Wayland запускается из терминала, открытого из KDE, или через `.desktop`.** Из шелла агента портал не даёт app id. Диалог подтверждения владельцу не показывать без предупреждения.
+- **Оверлей на Wayland запускают через `.desktop`** (меню KDE или `kioclient exec …`). Прямой запуск из шелла не даёт app id, и `Insert` не работает. Диалог подтверждения владельцу не показывать без предупреждения.
 - **Graphify первым** (AGENTS.md): до любого сырого поиска — `graphify query | outline | callers`; после правок — `graphify update .`.
 
 ## 5. Ошибки, которые поймал только живой запуск
@@ -212,7 +233,7 @@ cd src-tauri
 
 **Ввод.** Устройство `warframe-tas virtual input` видно системе в `/sys/class/input`, игре — нет (Xwayland объединяет ввод в `xwayland-keyboard` и `xwayland-pointer`). Выбор владельца — D3 в ADR-0029.
 
-**Оверлей.** `xdg-desktop-portal` 1.22.1 и `xdg-desktop-portal-kde` 6.8.2; портал GlobalShortcuts версии 2 на шине есть. Пакет `gtk-layer-shell` 0.10.1 не установлен (нужен `sudo`); для проверок распакован в `/tmp/opencode/gtk-layer-shell` (адрес даёт `pacman -Sp gtk-layer-shell`, архив — `tar --zstd`), пропадает после перезагрузки. Авто exclusive zone у библиотеки выключена по умолчанию (проверено через GI-типлиб пакета). `@tauri-apps/cli` нет в `devDependencies`, хотя в `package.json` есть скрипт `tauri`. KWin поместил слой на DP-3, где развёрнуто окно игры; явного выбора монитора в коде нет.
+**Оверлей.** `xdg-desktop-portal` 1.22.1 и `xdg-desktop-portal-kde` 6.8.2; портал GlobalShortcuts версии 2 на шине есть. Пакет `gtk-layer-shell` 0.10.1 установлен 8 декабря; распакованная копия в `/tmp/opencode/gtk-layer-shell` больше не нужна. Юнит запуска из меню — `app-dev.warframe\x2dtools.wf\x2doverlay@<hex>.service`; объект KGlobalAccel — `/component/dev_warframe_tools_wf_overlay`, конфиг — `~/.config/kglobalshortcutsrc`. `apps/wf-overlay/pnpm-workspace.yaml` (`allowBuilds: esbuild`) появился 8 декабря в 14:13 вне этой линии работы и на момент правки не закоммичен. Авто exclusive zone у библиотеки выключена по умолчанию (проверено через GI-типлиб пакета). `@tauri-apps/cli` нет в `devDependencies`, хотя в `package.json` есть скрипт `tauri`. KWin поместил слой на DP-3, где развёрнуто окно игры; явного выбора монитора в коде нет.
 
 **Артефакты в `/tmp/opencode`** (tmpfs 31 ГБ, пропадают после перезагрузки): `wf-linux-target` ~7,9 ГБ, `wf-overlay-target` ~5,6 ГБ, `rustup` ~0,7 ГБ, `ocr-venv` ~0,4 ГБ. При нехватке места удалять каталоги сборки потоков (`wt-*`), не трогая чужие файлы в каталоге.
 
