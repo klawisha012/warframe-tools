@@ -183,9 +183,18 @@ fn char_events(ch: u16) -> Option<Vec<Ev>> {
     Some(ev)
 }
 
-/// One uinput ioctl; `what` names the failing request, since a bare `os error 22` says nothing.
+/// One uinput ioctl over a struct; `what` names the failing request, since a bare `os error 22` says nothing.
 fn ioctl<T>(fd: RawFd, req: libc::c_ulong, arg: &T, what: &str) -> Result<(), String> {
     if unsafe { libc::ioctl(fd, req, arg as *const T) } < 0 {
+        return Err(format!("{what}: {}", std::io::Error::last_os_error()));
+    }
+    Ok(())
+}
+
+/// The `UI_SET_*BIT` requests are encoded with `_IOW`, but the kernel reads the bit number from the
+/// ioctl argument itself: a pointer there is out of range and comes back as `EINVAL`.
+fn ioctl_value(fd: RawFd, req: libc::c_ulong, arg: libc::c_int, what: &str) -> Result<(), String> {
+    if unsafe { libc::ioctl(fd, req, arg as libc::c_ulong) } < 0 {
         return Err(format!("{what}: {}", std::io::Error::last_os_error()));
     }
     Ok(())
@@ -203,10 +212,10 @@ impl UinputDevice {
             .map_err(|e| format!("open {UINPUT_PATH}: {e}"))?;
         let fd = file.as_raw_fd();
         for ev in [EV_SYN, EV_KEY, EV_REL, EV_ABS] {
-            ioctl(fd, UI_SET_EVBIT, &(ev as libc::c_int), "UI_SET_EVBIT")?;
+            ioctl_value(fd, UI_SET_EVBIT, ev as libc::c_int, "UI_SET_EVBIT")?;
         }
         for key in 1..=libc::KEY_MAX {
-            ioctl(fd, UI_SET_KEYBIT, &(key as libc::c_int), "UI_SET_KEYBIT")?;
+            ioctl_value(fd, UI_SET_KEYBIT, key as libc::c_int, "UI_SET_KEYBIT")?;
         }
         for rel in [
             REL_X,
@@ -216,10 +225,10 @@ impl UinputDevice {
             REL_WHEEL_HI_RES,
             REL_HWHEEL_HI_RES,
         ] {
-            ioctl(fd, UI_SET_RELBIT, &(rel as libc::c_int), "UI_SET_RELBIT")?;
+            ioctl_value(fd, UI_SET_RELBIT, rel as libc::c_int, "UI_SET_RELBIT")?;
         }
         for axis in [ABS_X, ABS_Y] {
-            ioctl(fd, UI_SET_ABSBIT, &(axis as libc::c_int), "UI_SET_ABSBIT")?;
+            ioctl_value(fd, UI_SET_ABSBIT, axis as libc::c_int, "UI_SET_ABSBIT")?;
             ioctl(
                 fd,
                 UI_ABS_SETUP,
@@ -237,12 +246,7 @@ impl UinputDevice {
                 "UI_ABS_SETUP",
             )?;
         }
-        ioctl(
-            fd,
-            UI_SET_PROPBIT,
-            &(libc::INPUT_PROP_POINTER as libc::c_int),
-            "UI_SET_PROPBIT",
-        )?;
+        ioctl_value(fd, UI_SET_PROPBIT, libc::INPUT_PROP_POINTER as libc::c_int, "UI_SET_PROPBIT")?;
         let mut setup = libc::uinput_setup {
             id: libc::input_id {
                 bustype: 0x03, // BUS_USB
