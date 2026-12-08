@@ -4,7 +4,9 @@
 use std::fs::{File, OpenOptions};
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::OpenOptionsExt;
+use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 /// `(виртуальный код Windows, код evdev)` — клавиатура US. Общие модификаторы (`VK_SHIFT`, `VK_CONTROL`,
 /// `VK_MENU`) стоят первыми и повторены для правого кода: `evdev_to_vk` берёт первый подходящий — общий.
@@ -63,38 +65,86 @@ const fn eviocgkey(len: usize) -> u64 {
 /// `KEY_MAX / 8 + 1` байт — карта всех клавиш устройства, `bit n` = код `n`.
 const BITMAP_LEN: usize = 96;
 
-// shortcut: устройства, подключённые после первого опроса, не видны до перезапуска; обновлять список при hot-plug.
-static DEVICES: OnceLock<Mutex<Vec<File>>> = OnceLock::new();
+/// Состояние опроса: список последнего сканирования, открытые устройства, здоровье прошлого опроса (все узлы списка
+/// открылись и каждый ответил на `EVIOCGKEY`) и время последнего пересканирования (`None` — ещё не было).
+#[derive(Default)]
+struct Devices {
+    paths: Vec<PathBuf>,
+    files: Vec<File>,
+    healthy: bool,
+    rescanned: Option<Instant>,
+}
+
+static DEVICES: OnceLock<Mutex<Devices>> = OnceLock::new();
 
 /// Предупреждение, когда не открылось ни одного устройства: без группы `input` хоткеи молча не работают.
 fn warn_if_no_devices(opened: usize) -> Option<String> {
     (opened == 0).then(|| "[warframe-tas] hotkeys: нет доступных /dev/input/event* (нужна группа input); F8/End отключены".to_owned())
 }
 
-/// Все `/dev/input/event*`: только чтение, без блокировки, дескриптор закрывается при `exec`.
-fn open_devices() -> Vec<File> {
-    let mut paths: Vec<_> = std::fs::read_dir("/dev/input")
-        .map(|rd| rd.flatten().map(|e| e.path()).filter(|p| p.file_name().is_some_and(|n| n.as_encoded_bytes().starts_with(b"event"))).collect())
+/// Отсортированные `<dir>/event*`; недоступный каталог даёт пустой список.
+fn event_paths(dir: &Path) -> Vec<PathBuf> {
+    let mut paths: Vec<_> = std::fs::read_dir(dir)
+        .map(|rd| {
+            rd.flatten()
+                .map(|e| e.path())
+                .filter(|p| {
+                    p.file_name()
+                        .is_some_and(|n| n.as_encoded_bytes().starts_with(b"event"))
+                })
+                .collect()
+        })
         .unwrap_or_default();
     paths.sort();
-    paths.into_iter()
-        .filter_map(|p| OpenOptions::new().read(true).custom_flags(libc::O_NONBLOCK | libc::O_CLOEXEC).open(p).ok())
+    paths
+}
+
+/// Узлы `paths`: только чтение, без блокировки, дескриптор закрывается при `exec`; не открывшиеся пропускаются.
+fn open_devices(paths: &[PathBuf]) -> Vec<File> {
+    paths
+        .iter()
+        .filter_map(|p| {
+            OpenOptions::new()
+                .read(true)
+                .custom_flags(libc::O_NONBLOCK | libc::O_CLOEXEC)
+                .open(p)
+                .ok()
+        })
         .collect()
 }
 
-/// Карта нажатых клавиш всех устройств (побитовое ИЛИ); устройство с ошибкой (например, выдернутое) пропускается.
+/// Карта нажатых клавиш всех устройств `/dev/input`: список пересматривается не чаще раза в секунду.
 fn global_bitmap() -> [u8; BITMAP_LEN] {
-    let mut all = [0u8; BITMAP_LEN];
-    let devices = DEVICES.get_or_init(|| {
-        let opened = open_devices();
-        if let Some(warning) = warn_if_no_devices(opened.len()) {
-            eprintln!("{warning}");
+    let state = DEVICES.get_or_init(|| Mutex::new(Devices::default()));
+    let mut state = state.lock().unwrap_or_else(|e| e.into_inner());
+    poll(&mut state, Path::new("/dev/input"), Duration::from_secs(1))
+}
+
+/// Опрос устройств: побитовое ИЛИ карт; устройство с ошибкой (например, выдернутое) пропускается. Не чаще раза в
+/// `rescan_every` список `dir` перечитывается, и все устройства переоткрываются, если список изменился или прошлый
+/// опрос был нездоровым (узел не открылся; выдернутое устройство вернулось под тем же `eventN` — старый дескриптор
+/// уже не отвечает).
+fn poll(state: &mut Devices, dir: &Path, rescan_every: Duration) -> [u8; BITMAP_LEN] {
+    if state.rescanned.is_none_or(|t| t.elapsed() >= rescan_every) {
+        let first = state.rescanned.is_none();
+        state.rescanned = Some(Instant::now());
+        let paths = event_paths(dir);
+        if first || !state.healthy || paths != state.paths {
+            state.files = open_devices(&paths);
+            state.paths = paths;
+            // Предупреждение — только на самом первом сканировании, без спама раз в секунду.
+            if let Some(warning) = warn_if_no_devices(state.files.len()).filter(|_| first) {
+                eprintln!("{warning}");
+            }
         }
-        Mutex::new(opened)
-    }).lock().unwrap_or_else(|e| e.into_inner());
-    for dev in devices.iter() {
+    }
+    let mut all = [0u8; BITMAP_LEN];
+    state.healthy = state.files.len() == state.paths.len();
+    for dev in &state.files {
         if let Some(one) = device_bitmap(dev) {
             all.iter_mut().zip(one).for_each(|(a, b)| *a |= b);
+        } else {
+            state.healthy = false;
         }
     }
     all
@@ -144,7 +194,7 @@ mod tests {
     #[test]
     #[ignore]
     fn live_device_bitmap_reads_evdev_nodes() {
-        let devices = open_devices();
+        let devices = open_devices(&event_paths(Path::new("/dev/input")));
         assert!(!devices.is_empty(), "нет доступных /dev/input/event*");
         let ok = devices.iter().filter(|d| device_bitmap(d).is_some()).count();
         println!("evdev nodes: {} opened, {} readable via EVIOCGKEY", devices.len(), ok);
@@ -224,6 +274,39 @@ mod tests {
         bitmap[95] = 0b1000_0000; // код 767 — последний
         assert_eq!(pressed_codes(&bitmap), vec![0, 66, 107, 767]);
         assert_eq!(pressed_codes(&[0xFF; 3]), (0..24).collect::<Vec<_>>());
+    }
+
+    /// Горячее подключение без настоящих устройств (их тест не создаёт): обычные файлы вместо узлов evdev
+    /// открываются, но не отвечают на `EVIOCGKEY`. Изменившийся список или нездоровый опрос переоткрывает
+    /// устройства; чаще `rescan_every` список не перечитывается.
+    #[test]
+    fn poll_follows_hotplug_and_reopens_after_an_unhealthy_poll() {
+        let dir =
+            std::env::temp_dir().join(format!("wf_mem-input-{}-{}", std::process::id(), line!()));
+        let mut state = Devices::default();
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::File::create(dir.join("event1")).unwrap();
+        poll(&mut state, &dir, Duration::ZERO);
+        assert_eq!((state.paths.len(), state.files.len()), (1, 1));
+        std::fs::File::create(dir.join("event2")).unwrap(); // подключили
+        poll(&mut state, &dir, Duration::ZERO);
+        assert_eq!(state.files.len(), 2);
+        std::fs::remove_file(dir.join("event1")).unwrap(); // отключили
+        poll(&mut state, &dir, Duration::ZERO);
+        assert_eq!(state.files.len(), 1);
+        // Прошлый опрос нездоровый: следующий переоткрывает устройства даже при том же списке.
+        assert!(!state.healthy);
+        let old = state.files.pop().unwrap(); // держит старый дескриптор открытым: новый получит другой номер
+        poll(&mut state, &dir, Duration::ZERO);
+        assert_eq!(state.files.len(), 1);
+        assert_ne!(state.files[0].as_raw_fd(), old.as_raw_fd());
+        // Реже `rescan_every` список не перечитывается: `event3` остаётся незамеченным.
+        let mut throttled = Devices::default();
+        poll(&mut throttled, &dir, Duration::from_secs(3600));
+        std::fs::File::create(dir.join("event3")).unwrap();
+        poll(&mut throttled, &dir, Duration::from_secs(3600));
+        assert_eq!(throttled.files.len(), 1);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     /// Открывает настоящие `/dev/input/event*` (только чтение): запускать вручную; состояние клавиш хоста не проверяется.
