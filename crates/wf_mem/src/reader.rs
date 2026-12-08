@@ -1249,7 +1249,7 @@ struct AvatarTracker {
 
 static AVATAR_TRACKER: OnceLock<Mutex<AvatarTracker>> = OnceLock::new();
 
-fn tick(p: &Process, hwnd: isize, pid: u32, registry: &RwLock<Registry>) -> R<Snapshot> {
+fn tick(p: &Process, base: u64, hwnd: isize, pid: u32, registry: &RwLock<Registry>) -> R<Snapshot> {
     let (frame, watch_error) = { let r = registry.read().unwrap(); (r.frame.clone(), r.error.clone()) };
     let frame = frame.filter(|f| f.captured.elapsed() <= Duration::from_secs(5))
         .ok_or_else(|| watch_error.clone().unwrap_or_else(|| "Поиск объектов…".into()))?;
@@ -1461,15 +1461,48 @@ fn tick(p: &Process, hwnd: isize, pid: u32, registry: &RwLock<Registry>) -> R<Sn
         })
         .collect();
     let energy = crate::LIVE_VITALS.read().unwrap().energy.unwrap_or(150.0);
-    let live_cap = crate::capability_reader::sense_capabilities_with_suit(
+    let mut live_cap = crate::capability_reader::sense_capabilities_with_suit(
         &cap_objects,
         &frame.suit_hierarchy,
         player,
         in_operator,
         energy,
     );
+    let form = crate::capability_reader::avatar_form_from_vehicle(live_cap.vehicle);
+    let ability_avatar = if form == wf_proto::AvatarForm::Necramech {
+        crate::capability_reader::nearest_necramech_avatar(&cap_objects, player)
+            .unwrap_or(active_avatar)
+    } else {
+        active_avatar
+    };
+    let mut live_ab = crate::ability_reader::read_ability_bar(
+        p,
+        base,
+        ability_avatar,
+        form,
+        &frame.suit_hierarchy,
+    );
+    if live_ab.energy.is_none() && ability_avatar != active_avatar {
+        live_ab.energy = crate::vitals::read_active_form_energy(p, base, active_avatar, true);
+    }
+    live_ab.suit_class = crate::capability_reader::extract_active_suit_class(
+        form,
+        &frame.suit_hierarchy,
+        &cap_objects,
+        player,
+    );
+    live_ab.in_combat_zone = crate::ability_reader::detect_in_combat_zone(
+        frame.partial || watch_error.is_some(),
+        &frame.suit_hierarchy,
+        &objects,
+        &frame.catalog,
+    );
+    if let Some(active_energy) = live_ab.energy {
+        live_cap.frame_energy = active_energy;
+    }
     let live_markers = crate::capability_reader::sense_interactive_markers(&cap_objects, player);
     crate::capability_reader::publish_live_capabilities(live_cap, live_markers);
+    crate::ability_reader::publish_live_abilities(live_ab);
     let marker_cands: Vec<crate::hud_waypoint::RawMarkerCandidate<'_>> = frame.objects.iter()
         .filter(|e| crate::hud_waypoint::classify_waypoint_kind(&e.info.names).is_some())
         .filter_map(|e| {
@@ -1571,6 +1604,9 @@ fn publish(shared: &RwLock<Shared>, result: R<Snapshot>) {
             *crate::LIVE_PLAYER.write().unwrap() = None;
             *crate::LIVE_TARGET_TRACK.write().unwrap() = None;
             *crate::LIVE_INCARNON.write().unwrap() = crate::vitals::IncarnonRead::Unavailable;
+            crate::ability_reader::publish_live_abilities(
+                crate::ability_reader::AbilityBarSnapshot::empty(),
+            );
             crate::hud_waypoint::publish_live_hud_waypoint(None);
             s.snapshot = None;
             s.error = e;
@@ -1672,7 +1708,7 @@ pub fn start(shared: Arc<RwLock<Shared>>, pid: Option<u32>) {
             // На Linux `window_alive` возвращает `Err` при обрыве X11-соединения: `unwrap_or(false)` завершает цикл, и супервизор переподключается.
             while window_alive(hwnd).unwrap_or(false) {
                 let started = Instant::now();
-                let res = tick(&process, hwnd, pid, &registry);
+                let res = tick(&process, base, hwnd, pid, &registry);
                 if let Ok(ref snap) = res {
                     // Stage 3A: подтверждённые цепочки (HP, щит, энергия, reserve_ammo); экспериментальные
                     // поля (ammo_in_clip, channel slot, TennoAvatar+0x518) выключены до живой проверки.
@@ -1952,7 +1988,7 @@ mod tests {
         let mut cache = HashMap::new();
         let frame = build_frame(&p, base, &mut cache).unwrap();
         let registry = RwLock::new(Registry { frame: Some(Arc::new(frame)), error: None });
-        let snap = tick(&p, hwnd, pid, &registry).unwrap();
+        let snap = tick(&p, base, hwnd, pid, &registry).unwrap();
         println!("player={:?}", snap.player);
         let mut v: Vec<_> = snap.objects.iter().filter(|o| o.categories.iter().any(|c| c == "enemies")).collect();
         v.sort_by(|a, b| a.distance.total_cmp(&b.distance));
@@ -1974,7 +2010,7 @@ mod tests {
         let physx = p.module(pid, "PhysX.dll").unwrap();
         let frame = build_frame(&p, base, &mut HashMap::new()).unwrap();
         let registry = RwLock::new(Registry { frame: Some(Arc::new(frame)), error: None });
-        let snap = tick(&p, hwnd, pid, &registry).unwrap();
+        let snap = tick(&p, base, hwnd, pid, &registry).unwrap();
         let eye = [snap.player[0], snap.player[1] + crate::aim::HEAD, snap.player[2]];
         let mut cache = HashMap::new();
         let movement = |s: &ShapeInfo| !s.dynamic && s.flags & FLAG_TRIGGER == 0 && s.flags & FLAG_SCENE_QUERY != 0 && s.query[0] & crate::aim::VIEW_BITS == 0;
@@ -2051,7 +2087,7 @@ mod tests {
         println!("capture#2 {:?}: objects={} partial={}", t.elapsed(), frame.objects.len(), frame.partial);
         let registry = RwLock::new(Registry { frame: Some(Arc::new(frame)), error: None });
         let t = Instant::now();
-        let snap = tick(&p, hwnd, pid, &registry).unwrap();
+        let snap = tick(&p, base, hwnd, pid, &registry).unwrap();
         println!("tick {:?}: objects={} visible={} rect={:?}", t.elapsed(), snap.objects.len(),
                  snap.objects.iter().filter(|o| o.projected.is_some()).count(), snap.rect);
         let door_hints = registry.read().unwrap().frame.as_ref().unwrap().door_hints.clone();

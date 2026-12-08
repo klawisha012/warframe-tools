@@ -230,15 +230,7 @@ pub fn read_vitals_and_weapon<M: Memory>(
         return (vitals, weapon_state);
     }
 
-    if let Some(suit) = deref_handle(mem, ic.wrapping_add(0xD00)) {
-        let vt_ok = read_u64(mem, suit) == Some(module_base.wrapping_add(VT_POWER_SUIT));
-        let owner_ok = deref_handle(mem, suit.wrapping_add(0xF8)) == Some(avatar);
-        // Boundary: skip when delegation flag suit+0x3F10 != 0.
-        let not_delegated = read_u8(mem, suit.wrapping_add(0x3F10)) == Some(0);
-        if vt_ok && owner_ok && not_delegated {
-            vitals.energy = read_enc_f32(mem, suit.wrapping_add(0x39F8));
-        }
-    }
+    vitals.energy = read_suit_energy(mem, module_base, avatar, ic, false);
 
     // Active weapon slot resolution: explicit hint > experimental channel byte > Primary (slot 1).
     let slot_idx: Option<u8> = if let Some(hint) = weapon_slot_hint.filter(|&s| s < 15) {
@@ -274,6 +266,60 @@ pub fn read_vitals_and_weapon<M: Memory>(
     }
 
     (vitals, weapon_state)
+}
+
+fn read_suit_energy<M: Memory>(
+    mem: &M,
+    module_base: u64,
+    avatar: u64,
+    ic: u64,
+    allow_delegated_suit: bool,
+) -> Option<f32> {
+    let suit = deref_handle(mem, ic.wrapping_add(0xD00))?;
+    let suit_vt = read_u64(mem, suit)?;
+    if suit_vt == 0 {
+        return None;
+    }
+    let vt_ok = allow_delegated_suit || suit_vt == module_base.wrapping_add(VT_POWER_SUIT);
+    let owner_ok = deref_handle(mem, suit.wrapping_add(0xF8)) == Some(avatar);
+    // Boundary: skip when delegation flag suit+0x3F10 != 0 unless caller explicitly allows delegated forms.
+    let delegation_ok = allow_delegated_suit || read_u8(mem, suit.wrapping_add(0x3F10)) == Some(0);
+    if !(vt_ok && owner_ok && delegation_ok) {
+        return None;
+    }
+    read_enc_f32(mem, suit.wrapping_add(0x39F8)).filter(|&e| e >= 0.0)
+}
+
+/// Reads active form energy from `avatar -> InventoryController (+0x8E8) -> PowerSuit (+0xD00) -> +0x39F8`.
+///
+/// When `allow_delegated_suit` is `false`, enforces strict `TennoAvatar`, `InventoryController`,
+/// `PowerSuit` vtables and `suit+0x3F10 == 0` (matching [`read_vitals_and_weapon`]).
+/// When `allow_delegated_suit` is `true` (Archwing, Necramech, Operator), allows delegated suits
+/// and non-`TennoAvatar` vtables while still validating non-null vtables, suit owner back-pointer
+/// (`suit+0xF8 == avatar`), shadow XOR (`SHADOW_F32_MASK`), finiteness, and non-negativity.
+pub fn read_active_form_energy<M: Memory>(
+    mem: &M,
+    module_base: u64,
+    avatar: u64,
+    allow_delegated_suit: bool,
+) -> Option<f32> {
+    if avatar == 0 {
+        return None;
+    }
+    let avatar_vt = read_u64(mem, avatar)?;
+    if avatar_vt == 0
+        || (!allow_delegated_suit && avatar_vt != module_base.wrapping_add(VT_TENNO_AVATAR))
+    {
+        return None;
+    }
+    let ic = deref_handle(mem, avatar.wrapping_add(0x8E8))?;
+    let ic_vt = read_u64(mem, ic)?;
+    if ic_vt == 0
+        || (!allow_delegated_suit && ic_vt != module_base.wrapping_add(VT_INVENTORY_CTRL))
+    {
+        return None;
+    }
+    read_suit_energy(mem, module_base, avatar, ic, allow_delegated_suit)
 }
 
 /// Reads Incarnon charge, active-form, and mode-switch animation state directly from the active
@@ -581,6 +627,50 @@ mod tests {
         let (v2, w2) = read_vitals_and_weapon(&mem, base, avatar, Some(1), true);
         assert_eq!(v2, PlayerVitals::default());
         assert_eq!(w2, WeaponState::default());
+    }
+
+    #[test]
+    fn read_active_form_energy_supports_delegated_suits_and_validates_shadow() {
+        let (mut mem, base, avatar) = build_full_fixture();
+        let suit = 0x0000_0282_4DB0_DF90_u64;
+
+        // Strict Warframe path works on standard TennoAvatar.
+        assert_eq!(read_active_form_energy(&mem, base, avatar, false), Some(85.0));
+
+        // Delegated Archwing/Necramech flag (suit+0x3F10 == 1) and non-TennoAvatar / subclass suit vtables.
+        mem.write_u8(suit + 0x3F10, 1);
+        mem.write_u64(avatar, base + 0x22F_9990); // e.g. LotusMechAvatar vtable
+        mem.write_u64(suit, base + 0x239_9990); // e.g. MechPowerSuit / FlightJetPack vtable
+        mem.write_enc_f32(suit + 0x39F8, 142.5);
+
+        assert_eq!(
+            read_active_form_energy(&mem, base, avatar, false),
+            None,
+            "strict mode must reject delegated non-TennoAvatar suit"
+        );
+        assert_eq!(
+            read_active_form_energy(&mem, base, avatar, true),
+            Some(142.5),
+            "delegated mode must decode energy for Archwing/Necramech"
+        );
+
+        // Corrupt shadow XOR must still fail closed in delegated mode.
+        let energy_field = suit + 0x39F8;
+        let orig_shadow = read_u32(&mem, energy_field - 4).unwrap();
+        mem.write_u32(energy_field - 4, orig_shadow ^ 1);
+        assert_eq!(read_active_form_energy(&mem, base, avatar, true), None);
+
+        // NaN and negative energy must fail closed even with a valid shadow.
+        mem.write_enc_f32(energy_field, f32::NAN);
+        assert_eq!(read_active_form_energy(&mem, base, avatar, true), None);
+        mem.write_enc_f32(energy_field, -5.0);
+        assert_eq!(read_active_form_energy(&mem, base, avatar, true), None);
+
+        // Restore valid energy, then break owner back-pointer -> must reject.
+        mem.write_enc_f32(energy_field, 100.0);
+        assert_eq!(read_active_form_energy(&mem, base, avatar, true), Some(100.0));
+        mem.write_u64(0x0000_0282_4000_0040_u64, avatar + 0x100);
+        assert_eq!(read_active_form_energy(&mem, base, avatar, true), None);
     }
 
     #[test]

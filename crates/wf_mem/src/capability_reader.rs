@@ -8,13 +8,22 @@ use crate::offsets::warframe_dumper::offsets::entity_catalog::{
 use crate::{Object, Snapshot};
 use serde::{Deserialize, Serialize};
 use std::sync::{OnceLock, RwLock};
-use wf_proto::{CapabilitySnapshot, FrameKind, HackFaction, VehicleKind};
+use wf_proto::{AvatarForm, CapabilitySnapshot, FrameKind, HackFaction, VehicleKind};
 
 pub const CARRYABLE_ATTACH_RADIUS_M: f32 = 1.8;
 pub const NULLIFIER_BUBBLE_RADIUS_M: f32 = 6.5;
 pub const VEHICLE_MOUNT_RADIUS_M: f32 = 3.5;
 pub const ARCHWING_MOUNT_RADIUS_M: f32 = 4.0;
+pub const NECRAMECH_MOUNT_RADIUS_M: f32 = 4.0;
 pub const OPERATOR_ACTIVE_RADIUS_M: f32 = 0.75;
+
+pub const NECRAMECH_PATTERNS: &[&str] = &[
+    "Voidrig",
+    "Bonewidow",
+    "Necramech",
+    "MechAvatar",
+    "LotusMechAvatar",
+];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum InteractiveMarkerKind {
@@ -163,6 +172,10 @@ fn is_archwing_entity(hierarchy: &[String]) -> bool {
     hierarchy_matches_any(hierarchy, VEHICLE_ARCHWING)
 }
 
+fn is_necramech_entity(hierarchy: &[String]) -> bool {
+    hierarchy_matches_any(hierarchy, NECRAMECH_PATTERNS)
+}
+
 fn is_kdrive_entity(hierarchy: &[String]) -> bool {
     hierarchy_matches_any(hierarchy, VEHICLE_KDRIVE)
 }
@@ -210,9 +223,138 @@ pub fn is_capability_or_marker_class(hierarchy: &[String]) -> bool {
     classify_frame_kind(hierarchy).is_some()
         || is_operator_entity(hierarchy)
         || is_archwing_entity(hierarchy)
+        || is_necramech_entity(hierarchy)
         || is_kdrive_entity(hierarchy)
         || is_nullifier_bubble(hierarchy)
         || classify_interactive_marker(hierarchy).is_some()
+}
+
+pub fn avatar_form_from_vehicle(vehicle: VehicleKind) -> AvatarForm {
+    match vehicle {
+        VehicleKind::Archwing => AvatarForm::Archwing,
+        VehicleKind::Necramech => AvatarForm::Necramech,
+        VehicleKind::Operator => AvatarForm::Operator,
+        VehicleKind::None | VehicleKind::KDrive => AvatarForm::Warframe,
+    }
+}
+
+const GENERIC_SUIT_BASES: &[&str] = &[
+    "Entity",
+    "BaseEntity",
+    "Object",
+    "BaseAvatar",
+    "Avatar",
+    "LotusAvatar",
+    "TennoAvatar",
+    "LotusNpcAvatar",
+    "LotusVehicleAvatar",
+    "PowerSuit",
+    "FlightJetPack",
+    "MechAvatar",
+    "LotusMechAvatar",
+    "Necramech",
+];
+
+fn first_normalized_suit_name(hierarchy: &[String]) -> Option<String> {
+    hierarchy.iter().find_map(|name| {
+        if GENERIC_SUIT_BASES
+            .iter()
+            .any(|base| name.eq_ignore_ascii_case(base))
+        {
+            return None;
+        }
+        wf_proto::normalize_suit_base_name(name)
+    })
+}
+
+/// Extracts and normalizes the active suit base name for `form` using `wf_proto::normalize_suit_base_name`.
+pub fn extract_active_suit_class(
+    form: AvatarForm,
+    suit_hierarchy: &[String],
+    objects: &[Object],
+    player_pos: [f32; 3],
+) -> Option<String> {
+    let not_enemy = |o: &Object| !o.categories.iter().any(|c| c == "enemies");
+    match form {
+        AvatarForm::Operator => None,
+        AvatarForm::Archwing => {
+            let closest = objects
+                .iter()
+                .filter(|o| {
+                    is_archwing_entity(&o.hierarchy)
+                        && dist3(o.pos, player_pos) <= ARCHWING_MOUNT_RADIUS_M
+                })
+                .min_by(|a, b| dist3(a.pos, player_pos).total_cmp(&dist3(b.pos, player_pos)));
+            if let Some(aw) = closest {
+                if let Some(norm) = first_normalized_suit_name(&aw.hierarchy) {
+                    return Some(norm);
+                }
+            }
+            if is_archwing_entity(suit_hierarchy) {
+                first_normalized_suit_name(suit_hierarchy)
+            } else {
+                None
+            }
+        }
+        AvatarForm::Necramech => {
+            let closest = objects
+                .iter()
+                .filter(|o| {
+                    not_enemy(o)
+                        && is_necramech_entity(&o.hierarchy)
+                        && dist3(o.pos, player_pos) <= NECRAMECH_MOUNT_RADIUS_M
+                })
+                .min_by(|a, b| dist3(a.pos, player_pos).total_cmp(&dist3(b.pos, player_pos)));
+            if let Some(mech) = closest {
+                if let Some(norm) = first_normalized_suit_name(&mech.hierarchy) {
+                    return Some(norm);
+                }
+            }
+            if is_necramech_entity(suit_hierarchy) {
+                first_normalized_suit_name(suit_hierarchy)
+            } else {
+                None
+            }
+        }
+        AvatarForm::Warframe => {
+            if !suit_hierarchy.is_empty()
+                && !is_archwing_entity(suit_hierarchy)
+                && !is_necramech_entity(suit_hierarchy)
+                && !is_operator_entity(suit_hierarchy)
+            {
+                if let Some(norm) = first_normalized_suit_name(suit_hierarchy) {
+                    return Some(norm);
+                }
+            }
+            let closest = objects
+                .iter()
+                .filter(|o| not_enemy(o) && dist3(o.pos, player_pos) <= 2.5)
+                .filter(|o| {
+                    !o.hierarchy.iter().any(|h| h == "LotusNpcAvatar")
+                        || o.hierarchy.iter().any(|h| h == POWERSUIT_CLASS)
+                })
+                .filter(|o| {
+                    o.hierarchy
+                        .iter()
+                        .any(|h| h == POWERSUIT_CLASS || contains_ci(h, "PowerSuit"))
+                })
+                .min_by(|a, b| dist3(a.pos, player_pos).total_cmp(&dist3(b.pos, player_pos)));
+            closest.and_then(|o| first_normalized_suit_name(&o.hierarchy))
+        }
+    }
+}
+
+pub(crate) fn nearest_necramech_avatar(objects: &[Object], player_pos: [f32; 3]) -> Option<u64> {
+    objects
+        .iter()
+        .filter(|o| {
+            o.address != 0
+                && !o.categories.iter().any(|c| c == "enemies")
+                && is_necramech_entity(&o.hierarchy)
+                && dist3(o.pos, player_pos) <= NECRAMECH_MOUNT_RADIUS_M
+        })
+        .min_by(|a, b| dist3(a.pos, player_pos).total_cmp(&dist3(b.pos, player_pos)))
+        .map(|o| o.address)
 }
 
 pub fn sense_capabilities_with_suit(
@@ -276,6 +418,14 @@ pub fn sense_capabilities_with_suit(
         .any(|o| is_archwing_entity(&o.hierarchy) && dist3(o.pos, player_pos) <= ARCHWING_MOUNT_RADIUS_M)
     {
         VehicleKind::Archwing
+    } else if is_necramech_entity(suit_hierarchy)
+        || objects.iter().any(|o| {
+            not_enemy(o)
+                && is_necramech_entity(&o.hierarchy)
+                && dist3(o.pos, player_pos) <= NECRAMECH_MOUNT_RADIUS_M
+        })
+    {
+        VehicleKind::Necramech
     } else if objects.iter().any(|o| {
         not_enemy(o)
             && is_kdrive_entity(&o.hierarchy)
@@ -524,5 +674,74 @@ mod tests {
         assert_eq!(latest_interactive_markers(), markers);
         update_live_frame_energy(175.0);
         assert_eq!(latest_capabilities().frame_energy, 175.0);
+    }
+
+    #[test]
+    fn senses_necramech_and_rejects_hostile_or_distant_mechs() {
+        for mech_hier in [
+            &["VoidrigMechAvatar", "LotusMechAvatar", "Avatar", "Entity"][..],
+            &["BonewidowMechAvatar", "LotusMechAvatar", "Avatar", "Entity"][..],
+            &["EntratiNecramech", "MechAvatar", "Entity"][..],
+        ] {
+            let hier_vec: Vec<String> = mech_hier.iter().map(|s| (*s).to_owned()).collect();
+            assert!(is_capability_or_marker_class(&hier_vec));
+            let near = vec![obj([0.5, 0.0, 0.0], mech_hier)];
+            let snap = sense_capabilities_from_objects(&near, [0.0, 0.0, 0.0], false, 200.0);
+            assert_eq!(snap.vehicle, VehicleKind::Necramech, "mech={mech_hier:?}");
+        }
+
+        // Parked Necramech outside mount radius (> 4.0 m) stays VehicleKind::None.
+        let far = vec![obj([10.0, 0.0, 0.0], &["VoidrigMechAvatar", "LotusMechAvatar", "Entity"])];
+        assert_eq!(
+            sense_capabilities_from_objects(&far, [0.0, 0.0, 0.0], false, 200.0).vehicle,
+            VehicleKind::None
+        );
+
+        // Hostile Isolation Vault Necramech within 4 m must not hijack player vehicle.
+        let mut enemy_mech = obj([1.5, 0.0, 0.0], &["VoidrigMechAvatar", "LotusMechAvatar", "Entity"]);
+        enemy_mech.categories.push("enemies".to_owned());
+        assert_eq!(
+            sense_capabilities_from_objects(&[enemy_mech], [0.0, 0.0, 0.0], false, 200.0).vehicle,
+            VehicleKind::None
+        );
+
+        // Operator standing next to their Necramech stays Operator.
+        let op_near_mech = vec![obj([1.0, 0.0, 0.0], &["VoidrigMechAvatar", "LotusMechAvatar", "Entity"])];
+        assert_eq!(
+            sense_capabilities_from_objects(&op_near_mech, [0.0, 0.0, 0.0], true, 100.0).vehicle,
+            VehicleKind::Operator
+        );
+    }
+
+    #[test]
+    fn maps_vehicle_to_avatar_form_and_extracts_active_suit_class() {
+        assert_eq!(avatar_form_from_vehicle(VehicleKind::None), AvatarForm::Warframe);
+        assert_eq!(avatar_form_from_vehicle(VehicleKind::KDrive), AvatarForm::Warframe);
+        assert_eq!(avatar_form_from_vehicle(VehicleKind::Archwing), AvatarForm::Archwing);
+        assert_eq!(avatar_form_from_vehicle(VehicleKind::Necramech), AvatarForm::Necramech);
+        assert_eq!(avatar_form_from_vehicle(VehicleKind::Operator), AvatarForm::Operator);
+
+        let wf_suit = vec!["TitaniaPrimePowerSuit".to_owned(), "PowerSuit".to_owned()];
+        assert_eq!(
+            extract_active_suit_class(AvatarForm::Warframe, &wf_suit, &[], [0.0; 3]).as_deref(),
+            Some("titania")
+        );
+        // Operator never inherits Warframe suit_class.
+        assert_eq!(
+            extract_active_suit_class(AvatarForm::Operator, &wf_suit, &[], [0.0; 3]),
+            None
+        );
+
+        let aw_objs = vec![obj([0.0, 0.5, 0.0], &["AmeshaFlightJetPack", "FlightJetPack", "Entity"])];
+        assert_eq!(
+            extract_active_suit_class(AvatarForm::Archwing, &wf_suit, &aw_objs, [0.0; 3]).as_deref(),
+            Some("amesha")
+        );
+
+        let mech_objs = vec![obj([0.2, 0.0, 0.0], &["BonewidowMechAvatar", "LotusMechAvatar", "Entity"])];
+        assert_eq!(
+            extract_active_suit_class(AvatarForm::Necramech, &wf_suit, &mech_objs, [0.0; 3]).as_deref(),
+            Some("bonewidow")
+        );
     }
 }
