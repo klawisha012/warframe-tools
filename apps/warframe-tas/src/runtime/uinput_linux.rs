@@ -29,6 +29,8 @@ const ABS_X: u16 = 0x00;
 const ABS_Y: u16 = 0x01;
 const BTN_LEFT: u16 = 0x110;
 const BTN_RIGHT: u16 = 0x111;
+/// Last button before the tablet/touch tool bits (`BTN_TOOL_PEN` is `0x140`).
+const BTN_BACK: u16 = 0x116;
 
 // `<linux/uinput.h>`: `_IOC(dir, 'U', nr, size)`.
 // shortcut: generic `_IOC` bit layout (x86, arm, riscv); add per-arch shifts before running on
@@ -214,7 +216,10 @@ impl UinputDevice {
         for ev in [EV_SYN, EV_KEY, EV_REL, EV_ABS] {
             ioctl_value(fd, UI_SET_EVBIT, ev as libc::c_int, "UI_SET_EVBIT")?;
         }
-        for key in 1..=libc::KEY_MAX {
+        // Keys and mouse buttons up to `BTN_BACK`. Declaring the whole `KEY_MAX` range also sets the
+        // `BTN_TOOL_*` / `BTN_TOUCH` / `BTN_STYLUS` bits, and with absolute axes udev then labels the
+        // device a tablet: libinput delivers neither its keys nor its pointer (found live).
+        for key in 1..=BTN_BACK {
             ioctl_value(fd, UI_SET_KEYBIT, key as libc::c_int, "UI_SET_KEYBIT")?;
         }
         for rel in [
