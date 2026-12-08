@@ -113,6 +113,8 @@ pub struct WeaponState {
 pub enum TargetKind {
     DestructibleGrate,
     CaptureTarget,
+    /// High-priority support target (e.g. Arbitration Shield Drone shielding nearby enemies).
+    PriorityEnemy { is_objective: bool },
     HostileEnemy { is_objective: bool },
 }
 
@@ -222,7 +224,8 @@ impl TasCombat {
         // Select best candidate by (priority_rank, distance asc):
         // rank 0: DestructibleGrate blocking next grate_range_m
         // rank 1: CaptureTarget in range + LOS
-        // rank 2: HostileEnemy in range + LOS (closest enemy always targeted first)
+        // rank 2: PriorityEnemy (e.g. Arbitration Shield Drone) in range + LOS
+        // rank 3: HostileEnemy in range + LOS (closest enemy always targeted first)
         let mut best: Option<(u8, f32, &CombatCandidate, [f32; 3])> = None;
 
         for c in inp.candidates {
@@ -248,7 +251,7 @@ impl TasCombat {
                     }
                     1u8
                 }
-                TargetKind::HostileEnemy { is_objective } => {
+                TargetKind::PriorityEnemy { is_objective } => {
                     if non_weapon_mode && !is_objective {
                         continue;
                     }
@@ -256,6 +259,15 @@ impl TasCombat {
                         continue;
                     }
                     2u8
+                }
+                TargetKind::HostileEnemy { is_objective } => {
+                    if non_weapon_mode && !is_objective {
+                        continue;
+                    }
+                    if dist > max_range {
+                        continue;
+                    }
+                    3u8
                 }
             };
 
@@ -305,9 +317,9 @@ impl TasCombat {
         // Handle non-weapon mode rule (`OperatorSling` / `WukongCloud`).
         if non_weapon_mode {
             if let Some((rank, _, _, _)) = best {
-                // Only ranks 0..=2 (DestructibleGrate, CaptureTarget, Objective HostileEnemy)
+                // Only ranks 0..=3 (DestructibleGrate, CaptureTarget, Objective Priority/HostileEnemy)
                 // reach here because non-objective enemies were filtered above.
-                debug_assert!(rank <= 2);
+                debug_assert!(rank <= 3);
                 out.need_warframe_weapons = true;
             }
             return out;
@@ -356,7 +368,7 @@ fn target_base_aim(c: &CombatCandidate) -> [f32; 3] {
     match c.kind {
         TargetKind::DestructibleGrate => c.pos,
         TargetKind::CaptureTarget => c.head.unwrap_or([c.pos[0], c.pos[1] + 1.50, c.pos[2]]),
-        TargetKind::HostileEnemy { .. } => c
+        TargetKind::PriorityEnemy { .. } | TargetKind::HostileEnemy { .. } => c
             .head
             .or_else(|| c.weakpoints.iter().flatten().next().map(|w| w.pos))
             .unwrap_or([c.pos[0], c.pos[1] + 1.55, c.pos[2]]),

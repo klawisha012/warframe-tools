@@ -1109,6 +1109,16 @@ fn resolve_live_combat_aim(
     Some(fallback_aim)
 }
 
+fn is_priority_shield_drone(kind: &str, hierarchy: &[String]) -> bool {
+    let matches = |s: &str| {
+        let low = s.to_ascii_lowercase();
+        low.contains("shielddrone")
+            || low.contains("elitealert")
+            || (low.contains("arbitration") && (low.contains("drone") || low.contains("osprey")))
+    };
+    matches(kind) || hierarchy.iter().any(|h| matches(h))
+}
+
 fn collect_combat_candidates(
     objects: &[Object],
     cap_vel: [f32; 3],
@@ -1161,7 +1171,11 @@ fn collect_combat_candidates(
             if is_capture_chase || (suppress_side_combat && !is_exterminate) {
                 continue;
             }
-            TargetKind::HostileEnemy { is_objective: is_exterminate }
+            if is_priority_shield_drone(&o.kind, &o.hierarchy) {
+                TargetKind::PriorityEnemy { is_objective: is_exterminate }
+            } else {
+                TargetKind::HostileEnemy { is_objective: is_exterminate }
+            }
         } else {
             continue;
         };
@@ -1677,6 +1691,7 @@ fn start_arbiter_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
                                                 kind,
                                                 TargetKind::CaptureTarget
                                                     | TargetKind::DestructibleGrate
+                                                    | TargetKind::PriorityEnemy { is_objective: true }
                                                     | TargetKind::HostileEnemy { is_objective: true }
                                             );
                                             let close_priority = is_priority && dist <= 12.0;
@@ -3017,6 +3032,7 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
                         c.kind,
                         TargetKind::CaptureTarget
                             | TargetKind::DestructibleGrate
+                            | TargetKind::PriorityEnemy { is_objective: true }
                             | TargetKind::HostileEnemy { is_objective: true }
                     );
                     let aim = c
@@ -3082,12 +3098,18 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
             // or random side mobs while parkouring to Capture/Extraction.
             let combat_target = match combat_dir.action {
                 CombatAction::Shoot {
-                    kind: TargetKind::CaptureTarget | TargetKind::HostileEnemy { is_objective: true },
+                    kind:
+                        TargetKind::CaptureTarget
+                        | TargetKind::PriorityEnemy { is_objective: true }
+                        | TargetKind::HostileEnemy { is_objective: true },
                     aim_point,
                     ..
                 }
                 | CombatAction::Melee {
-                    kind: TargetKind::CaptureTarget | TargetKind::HostileEnemy { is_objective: true },
+                    kind:
+                        TargetKind::CaptureTarget
+                        | TargetKind::PriorityEnemy { is_objective: true }
+                        | TargetKind::HostileEnemy { is_objective: true },
                     aim_point,
                     ..
                 } => Some(aim_point),
@@ -4578,7 +4600,67 @@ mod tests {
         assert!(dir.directive.is_none());
         assert!(dir.allow_combat_aim && dir.allow_combat_fire);
         assert_eq!(dir.incarnon_tap_id, 7);
-        assert!(matches!(dir.combat.action, CombatAction::Shoot { target_id: 0xAA01, .. }));
+        assert!(matches!(
+            dir.combat.action,
+            CombatAction::Shoot {
+                target_id: 0xAA01,
+                kind: TargetKind::PriorityEnemy { is_objective: false },
+                ..
+            }
+        ));
         assert!(snap_line.is_some());
+
+        // Farther Arbitration Shield Drone (`CorpusEliteShieldDroneAvatar`, 14 m) must beat closer mob (5 m).
+        let mob = Object {
+            address: 0xBB02,
+            handle: 2,
+            kind: "RifleLancerAvatar".into(),
+            hierarchy: vec!["RifleLancerAvatar".into(), "LotusNpcAvatar".into()],
+            categories: vec!["enemies".into()],
+            rarity: wf_mem::Rarity::Common,
+            service: false,
+            pos: [0.0, 0.0, 5.0],
+            bounds: None,
+            head: Some([0.0, 1.6, 5.0]),
+            weakpoints: vec![wf_mem::Weakpoint { pos: [0.0, 1.6, 5.0], multiplier: 3.0 }],
+            distance: 5.0,
+            projected: None,
+        };
+        let arb_drone = Object {
+            address: 0xCC03,
+            handle: 3,
+            kind: "CorpusEliteShieldDroneAvatar".into(),
+            hierarchy: vec!["CorpusEliteShieldDroneAvatar".into(), "LotusNpcAvatar".into()],
+            categories: vec!["enemies".into()],
+            rarity: wf_mem::Rarity::Common,
+            service: false,
+            pos: [0.0, 2.2, 14.0],
+            bounds: None,
+            head: Some([0.0, 2.2, 14.0]),
+            weakpoints: vec![wf_mem::Weakpoint { pos: [0.0, 2.2, 14.0], multiplier: 2.0 }],
+            distance: 14.0,
+            projected: None,
+        };
+        let (prio_dir, _) = build_no_locomotion_directive(
+            &cfg,
+            &[mob, arb_drone],
+            [0.0, 0.0, 0.0],
+            [0.0; 3],
+            [0.0, EYE_HEIGHT_M, 0.0],
+            &mat,
+            None,
+            None,
+            weapon,
+            0,
+            false,
+        );
+        assert!(matches!(
+            prio_dir.combat.action,
+            CombatAction::Shoot {
+                target_id: 0xCC03,
+                kind: TargetKind::PriorityEnemy { is_objective: false },
+                ..
+            }
+        ));
     }
 }
