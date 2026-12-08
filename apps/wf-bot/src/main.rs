@@ -138,8 +138,14 @@ fn key_down(vk: i32) -> bool {
 
 fn spawn_hotkeys() {
     std::thread::spawn(|| {
-        let (mut f8_prev, mut cfg_prev, mut f7_prev, mut combat_cfg_prev, mut end_prev) =
-            (false, false, false, false, false);
+        let (
+            mut f8_prev,
+            mut cfg_prev,
+            mut f7_prev,
+            mut combat_cfg_prev,
+            mut abilities_prev,
+            mut end_prev,
+        ) = (false, false, false, false, false, false);
         while !tas::engine::shutdown_requested() {
             std::thread::sleep(Duration::from_millis(30));
 
@@ -156,9 +162,13 @@ fn spawn_hotkeys() {
             let f8_press = f8 && !f8_prev;
             f8_prev = f8;
 
-            let (cfg_vk, combat_vk) = {
+            let (cfg_vk, combat_vk, abilities_vk) = {
                 let g = tas::engine::CONFIG.lock().unwrap();
-                (g.hotkey as i32, g.combat_hotkey as i32)
+                (
+                    g.hotkey as i32,
+                    g.combat_hotkey as i32,
+                    g.abilities_hotkey.unwrap_or(0) as i32,
+                )
             };
             let cfg_press = if cfg_vk != 0 && cfg_vk != VK_F8 {
                 let down = key_down(cfg_vk);
@@ -197,6 +207,26 @@ fn spawn_hotkeys() {
                 eprintln!(
                     "[wf-bot] combat (auto_aim + autofire) {}",
                     if combat_on { "ON" } else { "OFF" }
+                );
+            }
+
+            let abilities_press = if abilities_vk != 0 {
+                let down = key_down(abilities_vk);
+                let press = down && !abilities_prev;
+                abilities_prev = down;
+                press
+            } else {
+                abilities_prev = false;
+                false
+            };
+
+            if abilities_press {
+                let cur = tas::abilities_store::current_config();
+                let next = !cur.enabled;
+                let _ = tas::abilities_store::set_enabled(next);
+                eprintln!(
+                    "[wf-bot] abilities {}",
+                    if next { "ON" } else { "OFF" }
                 );
             }
         }

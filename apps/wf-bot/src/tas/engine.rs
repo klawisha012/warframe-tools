@@ -19,9 +19,8 @@ use wf_autopilot::nav_v2::{
 };
 use wf_autopilot::session_hazards::{SessionHazard, SessionHazardKind};
 use wf_autopilot::tas_arbiter::{
-    angular_error_to_dir, camera_basis_from_matrix, compute_ground_wasd,
-    SCAN_2, SCAN_5, SCAN_A, SCAN_D, SCAN_E, SCAN_F, SCAN_R, SCAN_S, SCAN_SHIFT, SCAN_SPACE,
-    SCAN_W,
+    angular_error_to_dir, camera_basis_from_matrix, compute_ground_wasd, SCAN_1, SCAN_2, SCAN_3,
+    SCAN_4, SCAN_5, SCAN_A, SCAN_D, SCAN_E, SCAN_F, SCAN_R, SCAN_S, SCAN_SHIFT, SCAN_SPACE, SCAN_W,
 };
 use wf_autopilot::tas_combat::{FireMode, EYE_HEIGHT_M};
 use wf_autopilot::{
@@ -184,6 +183,10 @@ pub fn load_config_toml(extra_path: Option<&str>) {
     let mut cfg = CONFIG.lock().unwrap();
     if let Ok(src) = std::fs::read_to_string("config/keybinds.toml") {
         cfg.apply_toml_str(&src);
+        let keybinds = wf_proto::KeybindsConfig::parse_toml_subset(&src);
+        if let Some(vk) = crate::tas::config::parse_toggle_abilities_hotkey(&keybinds) {
+            cfg.abilities_hotkey = Some(vk);
+        }
     }
     if let Ok(src) = std::fs::read_to_string(tas_toml_path()) {
         cfg.apply_toml_str(&src);
@@ -427,6 +430,14 @@ struct PlannerDirective {
     hold_ability_scan: Option<u16>,
     tap_id: u64,
     allow_auto_incarnon: bool,
+    /// True while the autonomous `Ability System` is enabled and permitted by guards.
+    allow_abilities: bool,
+    /// Monotonic command id for timed `Ability System` Tap/Hold key dispatch (`0` = none).
+    ability_cast_id: u64,
+    /// Hardware AT Set 1 scan code resolved from `KeybindsConfig::ability_1..ability_4`.
+    ability_cast_scan: Option<u16>,
+    /// Hold duration in ms (`0` => Tap `65 ms`, `> 0` => Hold for `ability_cast_hold_ms`).
+    ability_cast_hold_ms: u32,
 }
 
 fn directive_slot() -> &'static ArcSlot<PlannerDirective> {
@@ -1109,6 +1120,212 @@ impl IncarnonController {
     }
 }
 
+/// Default Tap hold duration (ms) for `Ability System` casts when `ability_cast_hold_ms == 0`.
+const ABILITY_TAP_HOLD_MS: u64 = 65;
+
+/// Tracks one timed `Ability System` key gesture (`Tap` = 65 ms or `Hold` = `hold_ms`) in the
+/// 250 Hz arbiter without interrupting combat aim/fire or manual WASD.
+#[derive(Clone, Copy, Debug, Default)]
+struct TimedAbilityGesture {
+    last_cast_id: u64,
+    active: Option<(u16, Instant)>,
+}
+
+impl TimedAbilityGesture {
+    fn reset(&mut self) {
+        self.active = None;
+    }
+
+    fn step(
+        &mut self,
+        now: Instant,
+        cast_id: u64,
+        cast_scan: Option<u16>,
+        hold_ms: u32,
+        suppressed: bool,
+    ) -> Option<u16> {
+        if suppressed {
+            self.active = None;
+            return None;
+        }
+        if cast_id != 0 && cast_id != self.last_cast_id {
+            self.last_cast_id = cast_id;
+            if let Some(scan) = cast_scan {
+                let dur_ms = if hold_ms == 0 {
+                    ABILITY_TAP_HOLD_MS
+                } else {
+                    u64::from(hold_ms)
+                };
+                self.active = Some((scan, now + Duration::from_millis(dur_ms)));
+            }
+        }
+        match self.active {
+            Some((scan, until)) if now < until => Some(scan),
+            _ => {
+                self.active = None;
+                None
+            }
+        }
+    }
+}
+
+/// Resolves AT Set 1 scan codes for ability slots 1..=4 from `KeybindsConfig::ability_1..ability_4`,
+/// falling back per-slot to `SCAN_1..SCAN_4` (`0x02..=0x05`) when empty or unrecognized.
+fn resolve_ability_scancodes(keybinds: &wf_proto::KeybindsConfig) -> [u16; 4] {
+    const DEFAULTS: [u16; 4] = [SCAN_1, SCAN_2, SCAN_3, SCAN_4];
+    let names = [
+        keybinds.ability_1.as_str(),
+        keybinds.ability_2.as_str(),
+        keybinds.ability_3.as_str(),
+        keybinds.ability_4.as_str(),
+    ];
+    let mut out = DEFAULTS;
+    for i in 0..4 {
+        let name = names[i].trim();
+        if let Some(sc) = wf_autopilot::minigames::scancode_for_key_name(name)
+            .or_else(|| crate::runtime::input_lease::key_to_scancode(name))
+        {
+            out[i] = sc;
+        }
+    }
+    out
+}
+
+/// Remaps default ability slot scan codes (`SCAN_1..SCAN_4`) to custom `ability_1..ability_4` binds.
+fn remap_ability_scan(scan: u16, ability_scans: &[u16; 4]) -> u16 {
+    match scan {
+        SCAN_1 => ability_scans[0],
+        SCAN_2 => ability_scans[1],
+        SCAN_3 => ability_scans[2],
+        SCAN_4 => ability_scans[3],
+        other => other,
+    }
+}
+
+/// Derives `(guard_allow_abilities, guard_reason)` for `AbilityController` from the live
+/// `GuardOrchestrator` verdict, active UI modal/minigame state, interact gate, higher-priority
+/// `InputLeaseOwner`, and Incarnon transformation pause.
+fn derive_ability_guard_gate(
+    guard_verdict: &GuardVerdict,
+    modal_active: bool,
+    interact_gate: InteractGate,
+    lease_owner: InputLeaseOwner,
+    inc_busy: bool,
+) -> (bool, Option<String>) {
+    match guard_verdict {
+        GuardVerdict::Allow => {}
+        GuardVerdict::Constrain { allow_abilities, reason, .. } => {
+            if !allow_abilities {
+                return (false, Some(reason.clone()));
+            }
+        }
+        GuardVerdict::Deny { reason, .. } | GuardVerdict::Override { reason, .. } => {
+            return (false, Some(reason.clone()));
+        }
+    }
+    if modal_active {
+        return (false, Some("ui modal or minigame active".to_owned()));
+    }
+    if lease_owner > InputLeaseOwner::Gameplay {
+        return (false, Some(format!("input lease held by {lease_owner:?}")));
+    }
+    if interact_gate != InteractGate::None {
+        return (false, Some(format!("interact gate active ({interact_gate:?})")));
+    }
+    if inc_busy {
+        return (false, Some("incarnon transform active".to_owned()));
+    }
+    (true, None)
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct AbilityDispatch {
+    allow_abilities: bool,
+    cast_id: u64,
+    cast_scan: Option<u16>,
+    cast_hold_ms: u32,
+}
+
+impl AbilityDispatch {
+    fn apply_to(self, dir: &mut PlannerDirective) {
+        dir.allow_abilities = self.allow_abilities;
+        dir.ability_cast_id = self.cast_id;
+        dir.ability_cast_scan = self.cast_scan;
+        dir.ability_cast_hold_ms = self.cast_hold_ms;
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn step_ability_system(
+    ability_ctrl: &mut wf_autopilot::ability_controller::AbilityController,
+    abilities_cfg: &wf_proto::AbilitySystemConfig,
+    form: wf_proto::AvatarForm,
+    suit_class: Option<&str>,
+    in_combat_zone: bool,
+    slots: [wf_proto::AbilitySlotTelemetry; 4],
+    delegated_energy: Option<f32>,
+    vit_energy: Option<f32>,
+    ability_scans: &[u16; 4],
+    next_ability_cast_id: &mut u64,
+    now_ms: u64,
+    guard_allow_abilities: bool,
+    guard_reason: Option<&str>,
+    nullified: bool,
+    respawn_pit_drop: bool,
+    policy_claimed_slots: [bool; 4],
+) -> AbilityDispatch {
+    let (profile_key, profile) =
+        crate::tas::abilities_store::resolve_profile(abilities_cfg, form, suit_class);
+    let energy = delegated_energy.unwrap_or_else(|| {
+        if form == wf_proto::AvatarForm::Warframe {
+            vit_energy.unwrap_or(0.0)
+        } else {
+            0.0
+        }
+    });
+    let tick_in = wf_autopilot::ability_controller::AbilityTickInput {
+        now_ms,
+        enabled: abilities_cfg.enabled,
+        form,
+        suit_class,
+        profile_key: &profile_key,
+        profile: &profile,
+        slots,
+        energy,
+        in_combat_zone,
+        guard_allow_abilities,
+        guard_reason,
+        nullified,
+        respawn_pit_drop,
+        policy_claimed_slots,
+    };
+    let out = ability_ctrl.step(&tick_in);
+    crate::tas::abilities_store::publish_state(out.state);
+
+    let allow_abilities = abilities_cfg.enabled && guard_allow_abilities && in_combat_zone;
+    if !allow_abilities {
+        return AbilityDispatch::default();
+    }
+    if let Some(cmd) = out.cast {
+        if let Some(scan) = ability_scans.get(cmd.slot_idx as usize).copied() {
+            let id = *next_ability_cast_id;
+            *next_ability_cast_id = next_ability_cast_id.wrapping_add(1).max(1);
+            return AbilityDispatch {
+                allow_abilities: true,
+                cast_id: id,
+                cast_scan: Some(scan),
+                cast_hold_ms: cmd.hold_ms,
+            };
+        }
+    }
+    AbilityDispatch {
+        allow_abilities: true,
+        cast_id: 0,
+        cast_scan: None,
+        cast_hold_ms: 0,
+    }
+}
+
 /// Resolves live target metadata `(addr, aim_offset)` for a chosen `CombatAction`
 /// and updates `wf_mem::LIVE_TARGET_REF` so the 1 kHz fast thread tracks this enemy's posture.
 fn sync_live_target_metadata(action: CombatAction, objects: &[Object]) -> (u64, [f32; 3]) {
@@ -1408,8 +1625,8 @@ fn build_standalone_combat_directive(
     }
 }
 
-/// Builds the combat + auto-Incarnon directive used whenever locomotion is inactive
-/// (either auto-walk is paused or the current mission phase has no navigation goal, e.g. Arbitration).
+/// Builds the combat + auto-Incarnon + standalone abilities directive used whenever locomotion is
+/// inactive (either auto-walk is paused or the current mission phase has no navigation goal).
 #[allow(clippy::too_many_arguments)]
 fn build_no_locomotion_directive(
     cfg: &TasConfig,
@@ -1423,6 +1640,7 @@ fn build_no_locomotion_directive(
     weapon: WeaponState,
     allow_auto_incarnon: bool,
     hold_incarnon: bool,
+    keep_active_for_abilities: bool,
 ) -> (PlannerDirective, Option<([f32; 3], [f32; 3])>) {
     if cfg.auto_aim || cfg.autofire {
         let mut dir = build_standalone_combat_directive(
@@ -1448,7 +1666,7 @@ fn build_no_locomotion_directive(
         *wf_mem::LIVE_TARGET_REF.write().unwrap() = None;
         (
             PlannerDirective {
-                active: hold_incarnon,
+                active: hold_incarnon || keep_active_for_abilities,
                 allow_auto_incarnon,
                 ..PlannerDirective::default()
             },
@@ -1589,6 +1807,7 @@ impl EngineHandles {
 }
 
 pub fn start(shared: Arc<RwLock<Shared>>) -> EngineHandles {
+    let _ = crate::tas::abilities_store::init_from_disk();
     SHUTDOWN.store(false, Ordering::Release);
     let arbiter = start_arbiter_thread(shared.clone());
     let planner = start_planner_thread(shared);
@@ -1606,6 +1825,7 @@ fn start_arbiter_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
         let mut matrix_seq: u64 = 0;
         let mut last_tap_id: u64 = 0;
         let mut incarnon_ctrl = IncarnonController::default();
+        let mut ability_gesture = TimedAbilityGesture::default();
         let mut incarnon_phys_lmb_released = false;
         let mut manual_altfire_quiet_until: Option<Instant> = None;
         let mut active_tap: Option<(u16, Instant)> = None;
@@ -1625,6 +1845,7 @@ fn start_arbiter_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
             if SHUTDOWN.load(Ordering::Acquire) {
                 arbiter.reset();
                 incarnon_ctrl.reset();
+                ability_gesture.reset();
                 INCARNON_PAUSING.store(false, Ordering::Release);
                 if let Ok(mut lease) = global_input_lease().lock() {
                     lease.release(last_lease_owner);
@@ -1638,6 +1859,7 @@ fn start_arbiter_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
                 active_tap = None;
                 aux_tap = None;
                 incarnon_ctrl.reset();
+                ability_gesture.reset();
                 incarnon_phys_lmb_released = false;
                 INCARNON_PAUSING.store(false, Ordering::Release);
                 if let Ok(mut lease) = global_input_lease().lock() {
@@ -1655,6 +1877,7 @@ fn start_arbiter_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
                 active_tap = None;
                 aux_tap = None;
                 incarnon_ctrl.reset();
+                ability_gesture.reset();
                 incarnon_phys_lmb_released = false;
                 INCARNON_PAUSING.store(false, Ordering::Release);
                 if last_lease_owner != InputLeaseOwner::None {
@@ -1671,6 +1894,7 @@ fn start_arbiter_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
                 active_tap = None;
                 aux_tap = None;
                 incarnon_ctrl.reset();
+                ability_gesture.reset();
                 incarnon_phys_lmb_released = false;
                 INCARNON_PAUSING.store(false, Ordering::Release);
                 if last_lease_owner != InputLeaseOwner::None {
@@ -1687,6 +1911,7 @@ fn start_arbiter_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
                 active_tap = None;
                 aux_tap = None;
                 incarnon_ctrl.reset();
+                ability_gesture.reset();
                 incarnon_phys_lmb_released = false;
                 INCARNON_PAUSING.store(false, Ordering::Release);
                 if let Ok(mut lease) = global_input_lease().lock() {
@@ -1766,6 +1991,17 @@ fn start_arbiter_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
             } else {
                 InputLeaseOwner::Gameplay
             };
+            let ability_gesture_suppressed = !dir.allow_abilities
+                || inc_out.pause_all
+                || lease_owner != InputLeaseOwner::Gameplay
+                || dir.interact_gate != InteractGate::None;
+            let current_ability_scan = ability_gesture.step(
+                now_inst,
+                dir.ability_cast_id,
+                dir.ability_cast_scan,
+                dir.ability_cast_hold_ms,
+                ability_gesture_suppressed,
+            );
 
             let mut ui_norm_pos: Option<[f32; 2]> = None;
             let (mut frame, atomic_release) =
@@ -1784,6 +2020,7 @@ fn start_arbiter_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
                     arbiter.reset();
                     active_tap = None;
                     aux_tap = None;
+                    ability_gesture.reset();
                     (wf_autopilot::TasInputFrame::default(), true)
                 } else if dir.interact_gate != InteractGate::None {
                     let p_in = PredictiveArbiterInput {
@@ -1927,6 +2164,9 @@ fn start_arbiter_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
                             aux_tap = None;
                         }
                         if let Some((sc, _)) = aux_tap {
+                            combat_keys.push(sc);
+                        }
+                        if let Some(sc) = current_ability_scan {
                             combat_keys.push(sc);
                         }
                         let p_in = PredictiveArbiterInput {
@@ -2104,6 +2344,9 @@ fn start_arbiter_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
                                     out.frame.keys_down.push(sc);
                                 }
                             }
+                            if let Some(sc) = current_ability_scan {
+                                out.frame.keys_down.push(sc);
+                            }
                         }
                         (out.frame, out.atomic_release)
                     }
@@ -2233,7 +2476,7 @@ fn resolve_nav_v2_worker_and_family(
         wf_proto::VehicleKind::Archwing => return (WorkerId::Archwing, "Archwing"),
         wf_proto::VehicleKind::KDrive => return (WorkerId::KDrive, "KDrive"),
         wf_proto::VehicleKind::Operator => return (WorkerId::Operator, "OperatorParkour"),
-        wf_proto::VehicleKind::None => {}
+        wf_proto::VehicleKind::Necramech | wf_proto::VehicleKind::None => {}
     }
     if state == SkillState::FlightFollow {
         return match effective_frame {
@@ -2261,6 +2504,7 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
         let physics_model = TasPhysics::default().model;
         let mut director = MissionDirector::default();
         let mut hack_ctrl = ConsoleHackingWorker::new();
+        let mut ability_ctrl = wf_autopilot::ability_controller::AbilityController::new();
         let guards = GuardOrchestrator::with_default_guards();
         let mut modal_worker = ModalVisionWorker::start_live(DEFAULT_POLL_HZ);
 
@@ -2279,6 +2523,7 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
             .unwrap_or(SCAN_ARCHWING_LAUNCHER);
         let kdrive_scan = wf_autopilot::minigames::scancode_for_key_name(&keybinds.kdrive_launcher)
             .unwrap_or(SCAN_KDRIVE_LAUNCHER);
+        let ability_scans = resolve_ability_scancodes(&keybinds);
 
         let mut prev_recovery_active = false;
         let mut prev_console_gate = false;
@@ -2329,6 +2574,9 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
         let mut modal_interact_until: Option<Instant> = None;
         let mut cached_topology = wf_proto::WorldTopology::Indoor;
         let mut next_tap_id: u64 = 1;
+        let mut next_ability_cast_id: u64 = 1;
+        let mut prev_raw_in_operator = false;
+        let mut prev_ability_form = wf_proto::AvatarForm::Warframe;
         let mut last_one_shot_scan: Option<u16> = None;
         let mut one_shot_cd_s: f32 = 0.0;
         let mut desync_observer = DesyncObserver::default();
@@ -2402,12 +2650,13 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
             }
 
             let cfg = CONFIG.lock().unwrap().clone();
+            let abilities_cfg = crate::tas::abilities_store::current_config();
             let standalone_combat = !cfg.on && (cfg.auto_aim || cfg.autofire);
             // Crisp 60 Hz (16 ms) planner cadence while auto-walk or standalone combat is active,
-            // 40 Hz (25 ms) when watching Auto-Incarnon alone, else 25 Hz (40 ms).
+            // 40 Hz (25 ms) when watching Auto-Incarnon or Ability System alone, else 25 Hz (40 ms).
             let tick_dur = Duration::from_millis(if cfg.on || standalone_combat {
                 16
-            } else if cfg.auto_incarnon {
+            } else if cfg.auto_incarnon || abilities_cfg.enabled {
                 25
             } else {
                 40
@@ -2482,11 +2731,45 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
                         detached_since = None;
                     }
                 }
+                let detached_verdict = guards.evaluate(&GuardContext {
+                    window_focused: false,
+                    process_attached: false,
+                    is_downed: false,
+                    in_cinematic: false,
+                    in_nullifier_bubble: false,
+                    mode_desynced: false,
+                });
+                let (guard_allow_abilities, guard_reason) = derive_ability_guard_gate(
+                    &detached_verdict,
+                    false,
+                    InteractGate::None,
+                    InputLeaseOwner::None,
+                    false,
+                );
+                let _ = step_ability_system(
+                    &mut ability_ctrl,
+                    &abilities_cfg,
+                    wf_proto::AvatarForm::Warframe,
+                    None,
+                    false,
+                    [wf_proto::AbilitySlotTelemetry::Unavailable; 4],
+                    None,
+                    None,
+                    &ability_scans,
+                    &mut next_ability_cast_id,
+                    planner_t0.elapsed().as_millis() as u64,
+                    guard_allow_abilities,
+                    guard_reason.as_deref(),
+                    false,
+                    false,
+                    [false; 4],
+                );
                 directive_slot().store(PlannerDirective::default());
                 continue;
             };
             detached_since = None;
 
+            let raw_in_operator = snap.in_operator;
             if !cfg.locomotion.allow_operator {
                 snap.in_operator = false;
             }
@@ -2593,6 +2876,7 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
             if coll_ptr != last_navmesh_geom_ptr {
                 last_navmesh_geom_ptr = coll_ptr;
                 pipeline.reset();
+                ability_ctrl.reset_mission();
                 trace_cam_sanitizer.reset();
                 last_trace_cam_at = None;
                 last_trace_cam_yp = None;
@@ -2650,6 +2934,16 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
             if eval.reset_local_stop_gates {
                 pipeline.clear_door_hazards();
             }
+
+            let ability_snap = wf_mem::latest_abilities();
+            let ability_form_changed = ability_snap.form != prev_ability_form;
+            let manual_respawn_pit_drop = !raw_in_operator
+                && !prev_raw_in_operator
+                && !ability_form_changed
+                && prev_player_pos.is_some_and(|pp| d3(pp, player) >= 9.0 && player[1] > pp[1] + 2.5);
+            prev_raw_in_operator = raw_in_operator;
+            prev_ability_form = ability_snap.form;
+            let ability_now_ms = planner_t0.elapsed().as_millis() as u64;
 
             if !cfg.on {
                 if was_active {
@@ -2709,17 +3003,76 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
                 op_elapsed_s = 0.0;
                 op_in_burst = false;
                 since_sling_s = 5.0;
+                let window_focused = !snap.hidden && aim::game_focused(snap.pid);
+                let is_downed = vit.dead == Some(true) || vit.hp.is_some_and(|h| h <= 0);
                 let allow_auto_incarnon = cfg.auto_incarnon
                     && !snap.in_operator
                     && dir_cursor_mode == wf_proto::CursorMode::Relative3DCamera
-                    && !snap.hidden
-                    && aim::game_focused(snap.pid);
+                    && window_focused;
                 let live_mat = LIVE.read().unwrap().unwrap_or(snap.matrix);
                 let eye = [player[0], player[1] + EYE_HEIGHT_M, player[2]];
                 let cam_origin = wf_mem::LIVE_CAMERA_POS.read().unwrap().unwrap_or(eye);
                 let inc_busy = allow_auto_incarnon
                     && (incarnon_memory_needs_pause(*wf_mem::LIVE_INCARNON.read().unwrap())
                         || INCARNON_PAUSING.load(Ordering::Acquire));
+                let manual_guard_ctx = GuardContext {
+                    window_focused,
+                    process_attached: true,
+                    is_downed,
+                    in_cinematic: ee_state.pending_skip_key.is_some(),
+                    in_nullifier_bubble: cap_snap.nullified,
+                    mode_desynced: false,
+                };
+                let manual_guard_verdict = guards.evaluate(&manual_guard_ctx);
+                let manual_guard_str = match &manual_guard_verdict {
+                    GuardVerdict::Allow => None,
+                    other => Some(format!("{other:?}")),
+                };
+                let manual_release_all = matches!(
+                    manual_guard_verdict,
+                    GuardVerdict::Override {
+                        action: GuardOverrideAction::ReleaseAll,
+                        ..
+                    }
+                );
+                let lease_owner_now = global_input_lease()
+                    .lock()
+                    .map(|mut l| l.current_owner())
+                    .unwrap_or(InputLeaseOwner::None);
+                let modal_active = ui_modal != wf_proto::UiModalState::None
+                    || ee_state.endless_prompt_open
+                    || dir_cursor_mode != wf_proto::CursorMode::Relative3DCamera;
+                let (guard_allow_abilities, guard_reason) = derive_ability_guard_gate(
+                    &manual_guard_verdict,
+                    modal_active,
+                    InteractGate::None,
+                    lease_owner_now,
+                    inc_busy,
+                );
+                let eff = cfg.locomotion.effective_frame(cap_snap.frame);
+                let policy_claimed = wf_autopilot::ability_controller::policy_claimed_slots(
+                    &cfg.locomotion,
+                    eff,
+                    cfg.on,
+                );
+                let ability_dispatch = step_ability_system(
+                    &mut ability_ctrl,
+                    &abilities_cfg,
+                    ability_snap.form,
+                    ability_snap.suit_class.as_deref(),
+                    ability_snap.in_combat_zone,
+                    ability_snap.slots,
+                    ability_snap.energy,
+                    vit.energy,
+                    &ability_scans,
+                    &mut next_ability_cast_id,
+                    ability_now_ms,
+                    guard_allow_abilities,
+                    guard_reason.as_deref(),
+                    cap_snap.nullified,
+                    manual_respawn_pit_drop,
+                    policy_claimed,
+                );
                 let (mut standalone_dir, standalone_snap) = build_no_locomotion_directive(
                     &cfg,
                     &snap.objects,
@@ -2732,10 +3085,15 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
                     map_weapon_state(*LIVE_WEAPON.read().unwrap()),
                     allow_auto_incarnon,
                     inc_busy,
+                    abilities_cfg.enabled && !manual_release_all,
                 );
+                if manual_release_all {
+                    standalone_dir.active = false;
+                }
                 if inc_busy {
                     standalone_dir.combat.request_reload = false;
                 }
+                ability_dispatch.apply_to(&mut standalone_dir);
                 directive_slot().store(standalone_dir);
                 if let Ok(mut t) = TELEMETRY.write() {
                     t.cur_speed = cur_speed;
@@ -2747,13 +3105,14 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
                     t.tile_id = tile_id;
                     t.status = if standalone_combat {
                         "бой (ручной)".to_owned()
+                    } else if abilities_cfg.enabled {
+                        "способности (ручной)".to_owned()
                     } else {
                         "остановлен".to_owned()
                     };
                     t.combat_snap_line = standalone_snap;
                     t.completed_rotations = ee_state.completed_rotations;
                     t.topology = topology;
-                    let eff = cfg.locomotion.effective_frame(cap_snap.frame);
                     t.active_frame = eff;
                     t.detected_frame = cap_snap.frame;
                     t.effective_frame = eff;
@@ -2761,7 +3120,7 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
                     t.active_family = "UniversalParkour".to_owned();
                     t.respawn_pits = 0;
                     t.active_worker = None;
-                    t.guard_verdict = None;
+                    t.guard_verdict = manual_guard_str;
                     t.transition_state = TransitionPhase::Idle;
                     t.hold_zone_exempt_stuck = eval_flags.hold_zone_exempt_stuck;
                     t.backtracking = false;
@@ -2860,6 +3219,29 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
                 } else {
                     0
                 };
+                let eff = cfg.locomotion.effective_frame(cap_snap.frame);
+                let _ = step_ability_system(
+                    &mut ability_ctrl,
+                    &abilities_cfg,
+                    ability_snap.form,
+                    ability_snap.suit_class.as_deref(),
+                    ability_snap.in_combat_zone,
+                    ability_snap.slots,
+                    ability_snap.energy,
+                    vit.energy,
+                    &ability_scans,
+                    &mut next_ability_cast_id,
+                    ability_now_ms,
+                    false,
+                    Some("ui modal or minigame active"),
+                    cap_snap.nullified,
+                    manual_respawn_pit_drop,
+                    wf_autopilot::ability_controller::policy_claimed_slots(
+                        &cfg.locomotion,
+                        eff,
+                        cfg.on,
+                    ),
+                );
                 directive_slot().store(PlannerDirective {
                     active: true,
                     directive: None,
@@ -2880,13 +3262,16 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
                     hold_ability_scan: None,
                     tap_id,
                     allow_auto_incarnon: false,
+                    allow_abilities: false,
+                    ability_cast_id: 0,
+                    ability_cast_scan: None,
+                    ability_cast_hold_ms: 0,
                 });
                 if let Ok(mut t) = TELEMETRY.write() {
                     t.phase = phase.to_owned();
                     t.status = format!("UI-модал: {phase}");
                     t.completed_rotations = ee_state.completed_rotations;
                     t.topology = topology;
-                    let eff = cfg.locomotion.effective_frame(cap_snap.frame);
                     t.active_frame = eff;
                     t.detected_frame = cap_snap.frame;
                     t.effective_frame = eff;
@@ -2903,17 +3288,74 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
             hack_ctrl.reset();
 
             let Some(goal_pos) = goal else {
+                let window_focused = !snap.hidden && aim::game_focused(snap.pid);
+                let is_downed = vit.dead == Some(true) || vit.hp.is_some_and(|h| h <= 0);
                 let allow_auto_incarnon = cfg.auto_incarnon
                     && !snap.in_operator
                     && dir_cursor_mode == wf_proto::CursorMode::Relative3DCamera
-                    && !snap.hidden
-                    && aim::game_focused(snap.pid);
+                    && window_focused;
                 let live_mat = LIVE.read().unwrap().unwrap_or(snap.matrix);
                 let eye = [player[0], player[1] + EYE_HEIGHT_M, player[2]];
                 let cam_origin = wf_mem::LIVE_CAMERA_POS.read().unwrap().unwrap_or(eye);
                 let inc_busy = allow_auto_incarnon
                     && (incarnon_memory_needs_pause(*wf_mem::LIVE_INCARNON.read().unwrap())
                         || INCARNON_PAUSING.load(Ordering::Acquire));
+                let no_goal_guard_verdict = guards.evaluate(&GuardContext {
+                    window_focused,
+                    process_attached: true,
+                    is_downed,
+                    in_cinematic: ee_state.pending_skip_key.is_some(),
+                    in_nullifier_bubble: cap_snap.nullified,
+                    mode_desynced: false,
+                });
+                let no_goal_guard_str = match &no_goal_guard_verdict {
+                    GuardVerdict::Allow => None,
+                    other => Some(format!("{other:?}")),
+                };
+                let no_goal_release_all = matches!(
+                    no_goal_guard_verdict,
+                    GuardVerdict::Override {
+                        action: GuardOverrideAction::ReleaseAll,
+                        ..
+                    }
+                );
+                let lease_owner_now = global_input_lease()
+                    .lock()
+                    .map(|mut l| l.current_owner())
+                    .unwrap_or(InputLeaseOwner::None);
+                let modal_active = ee_state.endless_prompt_open
+                    || dir_cursor_mode != wf_proto::CursorMode::Relative3DCamera;
+                let (guard_allow_abilities, guard_reason) = derive_ability_guard_gate(
+                    &no_goal_guard_verdict,
+                    modal_active,
+                    InteractGate::None,
+                    lease_owner_now,
+                    inc_busy,
+                );
+                let eff = cfg.locomotion.effective_frame(cap_snap.frame);
+                let policy_claimed = wf_autopilot::ability_controller::policy_claimed_slots(
+                    &cfg.locomotion,
+                    eff,
+                    cfg.on,
+                );
+                let ability_dispatch = step_ability_system(
+                    &mut ability_ctrl,
+                    &abilities_cfg,
+                    ability_snap.form,
+                    ability_snap.suit_class.as_deref(),
+                    ability_snap.in_combat_zone,
+                    ability_snap.slots,
+                    ability_snap.energy,
+                    vit.energy,
+                    &ability_scans,
+                    &mut next_ability_cast_id,
+                    ability_now_ms,
+                    guard_allow_abilities,
+                    guard_reason.as_deref(),
+                    cap_snap.nullified,
+                    manual_respawn_pit_drop,
+                    policy_claimed,
+                );
                 let (mut no_goal_dir, no_goal_snap) = build_no_locomotion_directive(
                     &cfg,
                     &snap.objects,
@@ -2926,10 +3368,15 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
                     map_weapon_state(*LIVE_WEAPON.read().unwrap()),
                     allow_auto_incarnon,
                     inc_busy,
+                    abilities_cfg.enabled && !no_goal_release_all,
                 );
+                if no_goal_release_all {
+                    no_goal_dir.active = false;
+                }
                 if inc_busy {
                     no_goal_dir.combat.request_reload = false;
                 }
+                ability_dispatch.apply_to(&mut no_goal_dir);
                 directive_slot().store(no_goal_dir);
                 if let Ok(mut t) = TELEMETRY.write() {
                     t.cur_speed = cur_speed;
@@ -2939,6 +3386,8 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
                     t.tile_id = tile_id;
                     t.status = if cfg.auto_aim || cfg.autofire {
                         "бой (нет цели)".to_owned()
+                    } else if abilities_cfg.enabled {
+                        "способности (нет цели)".to_owned()
                     } else {
                         "нет цели".to_owned()
                     };
@@ -2946,13 +3395,13 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
                     t.combat_snap_line = no_goal_snap;
                     t.completed_rotations = ee_state.completed_rotations;
                     t.topology = topology;
-                    let eff = cfg.locomotion.effective_frame(cap_snap.frame);
                     t.active_frame = eff;
                     t.detected_frame = cap_snap.frame;
                     t.effective_frame = eff;
                     t.active_vehicle = cap_snap.vehicle;
                     t.active_family = "UniversalParkour".to_owned();
                     t.respawn_pits = director.barriers().session_pits().len();
+                    t.guard_verdict = no_goal_guard_str;
                 }
                 continue;
             };
@@ -3144,7 +3593,7 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
             } else if grounded {
                 last_drop_pos = None;
             }
-            let _ = director.barriers_mut().track_respawn_pit(
+            let respawn_pit_drop = director.barriers_mut().track_respawn_pit(
                 prev_player_pos,
                 player,
                 goal_pos,
@@ -3478,8 +3927,10 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
                 let is_kdrive_launch = trig.scan_code == Some(SCAN_KDRIVE_LAUNCHER);
                 let is_vehicle_launcher = is_archwing_launch || is_kdrive_launch;
                 if trig.hold {
-                    raw_hold_scan = trig.scan_code;
-                    gauss_rush_active = trig.scan_code.is_some();
+                    raw_hold_scan = trig
+                        .scan_code
+                        .map(|sc| remap_ability_scan(sc, &ability_scans));
+                    gauss_rush_active = raw_hold_scan.is_some();
                 } else {
                     if trig.reason == "gauss_mach_rush_cancel" {
                         gauss_rush_active = false;
@@ -3494,6 +3945,7 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
                             Some(kdrive_scan)
                         } else {
                             trig.scan_code
+                                .map(|sc| remap_ability_scan(sc, &ability_scans))
                         };
                         if let Some(sc) = mapped_scan {
                             if one_shot_cd_s <= 0.0 || last_one_shot_scan != Some(sc) {
@@ -3690,7 +4142,43 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
             if inc_busy {
                 combat_dir.request_reload = false;
             }
-            directive_slot().store(PlannerDirective {
+            let lease_owner_now = global_input_lease()
+                .lock()
+                .map(|mut l| l.current_owner())
+                .unwrap_or(InputLeaseOwner::None);
+            let modal_active = ee_state.endless_prompt_open
+                || dir_cursor_mode != wf_proto::CursorMode::Relative3DCamera;
+            let (guard_allow_abilities, guard_reason) = derive_ability_guard_gate(
+                &guard_verdict,
+                modal_active,
+                effective_interact_gate,
+                lease_owner_now,
+                inc_busy,
+            );
+            let policy_claimed = wf_autopilot::ability_controller::policy_claimed_slots(
+                &cfg.locomotion,
+                effective_frame,
+                cfg.on,
+            );
+            let ability_dispatch = step_ability_system(
+                &mut ability_ctrl,
+                &abilities_cfg,
+                ability_snap.form,
+                ability_snap.suit_class.as_deref(),
+                ability_snap.in_combat_zone,
+                ability_snap.slots,
+                ability_snap.energy,
+                vit.energy,
+                &ability_scans,
+                &mut next_ability_cast_id,
+                ability_now_ms,
+                guard_allow_abilities && !guard_release_all && !guard_suppress_abilities,
+                guard_reason.as_deref(),
+                cap_snap.nullified,
+                respawn_pit_drop,
+                policy_claimed,
+            );
+            let mut next_dir = PlannerDirective {
                 active: !guard_release_all,
                 directive: published_directive,
                 combat: combat_dir,
@@ -3710,7 +4198,13 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
                 hold_ability_scan: if inc_busy { None } else { hold_ability_scan },
                 tap_id: if inc_busy { 0 } else { tap_id },
                 allow_auto_incarnon,
-            });
+                allow_abilities: false,
+                ability_cast_id: 0,
+                ability_cast_scan: None,
+                ability_cast_hold_ms: 0,
+            };
+            ability_dispatch.apply_to(&mut next_dir);
+            directive_slot().store(next_dir);
 
             // Sample ~20 Hz (`>= 45 ms`) `TelemetrySanitizer` camera kinematics to avoid 60 Hz phase-beat jitter.
             if suppress_cam_kin {
@@ -3813,10 +4307,6 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
                 gauss_rush_active,
                 buff_remaining_s,
             );
-            let lease_owner_now = global_input_lease()
-                .lock()
-                .map(|mut l| l.current_owner())
-                .unwrap_or(InputLeaseOwner::None);
 
             let bj_reject_now = nav_v2_bj_reject(&nav_out, grounded);
             let ceil_ok_now = nav_out.ahead.min_ceil_h >= 2.3;
@@ -4858,6 +5348,7 @@ mod tests {
             weapon,
             true,
             true,
+            false,
         );
         assert!(dir.active);
         assert!(dir.directive.is_none());
@@ -4916,6 +5407,7 @@ mod tests {
             weapon,
             false,
             false,
+            false,
         );
         assert!(matches!(
             prio_dir.combat.action,
@@ -4953,6 +5445,7 @@ mod tests {
             None,
             None,
             weapon,
+            false,
             false,
             false,
         );
@@ -5007,6 +5500,7 @@ mod tests {
             weapon,
             false,
             false,
+            false,
         );
         assert!(matches!(
             demo_marked_dir.combat.action,
@@ -5016,5 +5510,172 @@ mod tests {
                 ..
             }
         ));
+    }
+
+    #[test]
+    fn resolve_ability_scancodes_uses_keybinds_and_falls_back_to_defaults() {
+        let def = wf_proto::KeybindsConfig::default();
+        assert_eq!(resolve_ability_scancodes(&def), [SCAN_1, SCAN_2, SCAN_3, SCAN_4]);
+
+        let custom = wf_proto::KeybindsConfig {
+            ability_1: "Q".into(),
+            ability_2: "e".into(),
+            ability_3: "C".into(),
+            ability_4: "F1".into(),
+            ..wf_proto::KeybindsConfig::default()
+        };
+        let scans = resolve_ability_scancodes(&custom);
+        assert_eq!(scans, [0x10, 0x12, 0x2E, 0x3B]);
+        assert_eq!(remap_ability_scan(SCAN_1, &scans), 0x10);
+        assert_eq!(remap_ability_scan(SCAN_2, &scans), 0x12);
+        assert_eq!(remap_ability_scan(SCAN_3, &scans), 0x2E);
+        assert_eq!(remap_ability_scan(SCAN_4, &scans), 0x3B);
+        assert_eq!(remap_ability_scan(SCAN_5, &scans), SCAN_5);
+
+        let partial_invalid = wf_proto::KeybindsConfig {
+            ability_1: "".into(),
+            ability_2: "bad_key".into(),
+            ability_3: "V".into(),
+            ability_4: "ctrl".into(),
+            ..wf_proto::KeybindsConfig::default()
+        };
+        assert_eq!(
+            resolve_ability_scancodes(&partial_invalid),
+            [SCAN_1, SCAN_2, 0x2F, 0x1D]
+        );
+    }
+
+    #[test]
+    fn timed_ability_gesture_executes_tap_65ms_hold_duration_and_suppresses_on_guard() {
+        let mut g = TimedAbilityGesture::default();
+        let t0 = Instant::now();
+
+        // Tap (hold_ms == 0) holds the scan code for 65 ms and never retriggers on the same cast_id.
+        assert_eq!(g.step(t0, 1, Some(0x10), 0, false), Some(0x10));
+        assert_eq!(
+            g.step(t0 + Duration::from_millis(60), 1, Some(0x10), 0, false),
+            Some(0x10)
+        );
+        assert_eq!(
+            g.step(t0 + Duration::from_millis(65), 1, Some(0x10), 0, false),
+            None
+        );
+        assert_eq!(
+            g.step(t0 + Duration::from_millis(70), 1, Some(0x10), 0, false),
+            None
+        );
+
+        // Hold (hold_ms == 500) stays pressed across ticks after planner clears cast_id back to 0.
+        let t1 = t0 + Duration::from_millis(200);
+        assert_eq!(g.step(t1, 2, Some(0x12), 500, false), Some(0x12));
+        assert_eq!(
+            g.step(t1 + Duration::from_millis(250), 0, None, 0, false),
+            Some(0x12)
+        );
+        assert_eq!(
+            g.step(t1 + Duration::from_millis(495), 0, None, 0, false),
+            Some(0x12)
+        );
+        assert_eq!(
+            g.step(t1 + Duration::from_millis(500), 0, None, 0, false),
+            None
+        );
+
+        // Suppression (inc_busy / guard / modal) aborts an in-flight Hold immediately.
+        let t2 = t1 + Duration::from_millis(700);
+        assert_eq!(g.step(t2, 3, Some(0x2E), 800, false), Some(0x2E));
+        assert_eq!(
+            g.step(t2 + Duration::from_millis(100), 0, None, 0, true),
+            None
+        );
+        assert_eq!(
+            g.step(t2 + Duration::from_millis(120), 0, None, 0, false),
+            None
+        );
+    }
+
+    #[test]
+    fn derive_ability_guard_gate_blocks_safety_guards_modals_lease_and_incarnon() {
+        let orch = GuardOrchestrator::with_default_guards();
+
+        let allow = orch.evaluate(&GuardContext::default());
+        assert_eq!(
+            derive_ability_guard_gate(&allow, false, InteractGate::None, InputLeaseOwner::Gameplay, false),
+            (true, None)
+        );
+        assert_eq!(
+            derive_ability_guard_gate(&allow, false, InteractGate::None, InputLeaseOwner::None, false),
+            (true, None)
+        );
+
+        for (label, ctx) in [
+            ("focus", GuardContext { window_focused: false, ..GuardContext::default() }),
+            ("attach", GuardContext { process_attached: false, ..GuardContext::default() }),
+            ("downed", GuardContext { is_downed: true, ..GuardContext::default() }),
+            ("cinematic", GuardContext { in_cinematic: true, ..GuardContext::default() }),
+            ("nullifier", GuardContext { in_nullifier_bubble: true, ..GuardContext::default() }),
+        ] {
+            let v = orch.evaluate(&ctx);
+            let (ok, reason) = derive_ability_guard_gate(
+                &v,
+                false,
+                InteractGate::None,
+                InputLeaseOwner::Gameplay,
+                false,
+            );
+            assert!(!ok, "{label} guard must block abilities");
+            assert!(reason.is_some(), "{label} guard must report a reason");
+        }
+
+        // Modal / higher lease / interact gate / Incarnon busy all block abilities.
+        assert!(!derive_ability_guard_gate(&allow, true, InteractGate::None, InputLeaseOwner::Gameplay, false).0);
+        assert!(!derive_ability_guard_gate(&allow, false, InteractGate::None, InputLeaseOwner::UiModalOrConsole, false).0);
+        assert!(!derive_ability_guard_gate(&allow, false, InteractGate::CaptureTarget, InputLeaseOwner::Gameplay, false).0);
+        assert!(!derive_ability_guard_gate(&allow, false, InteractGate::None, InputLeaseOwner::Gameplay, true).0);
+    }
+
+    #[test]
+    fn no_locomotion_directive_stays_active_for_abilities_without_touching_wasd() {
+        let mut cfg = TasConfig::default();
+        cfg.on = false;
+        cfg.auto_aim = false;
+        cfg.autofire = false;
+        let weapon = WeaponState {
+            active_slot: WeaponSlot::Primary,
+            clip_size: 30,
+            ammo_in_clip: 30,
+            reserve_ammo: 120,
+        };
+        let mat = wf_autopilot::matrix_from_yaw_pitch(0.0, 0.0);
+        let (mut dir, snap_line) = build_no_locomotion_directive(
+            &cfg,
+            &[],
+            [0.0; 3],
+            [0.0; 3],
+            [0.0, EYE_HEIGHT_M, 0.0],
+            &mat,
+            None,
+            None,
+            weapon,
+            false,
+            false,
+            true,
+        );
+        assert!(dir.active, "abilities enabled in manual mode must keep arbiter active");
+        assert!(dir.directive.is_none(), "manual abilities must never emit locomotion/WASD directive");
+        assert!(!dir.allow_combat_aim && !dir.allow_combat_fire);
+        assert!(snap_line.is_none());
+
+        AbilityDispatch {
+            allow_abilities: true,
+            cast_id: 7,
+            cast_scan: Some(0x12),
+            cast_hold_ms: 500,
+        }
+        .apply_to(&mut dir);
+        assert!(dir.allow_abilities);
+        assert_eq!(dir.ability_cast_id, 7);
+        assert_eq!(dir.ability_cast_scan, Some(0x12));
+        assert_eq!(dir.ability_cast_hold_ms, 500);
     }
 }
