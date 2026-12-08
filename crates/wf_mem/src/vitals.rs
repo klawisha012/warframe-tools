@@ -14,6 +14,16 @@ const VT_DAMAGE_CTRL: u64 = 0x23D_1880;
 const VT_INVENTORY_CTRL: u64 = 0x233_1A78;
 const VT_POWER_SUIT: u64 = 0x239_2E10;
 
+// Confirmed LotusWeapon Incarnon & weapon-state offsets (Warframe.x64.exe, image base 0x140000000).
+const WEAPON_STATE_OFF: u64 = 0xCEA; // u8: 0x07 = RELOAD, 0x11 = HOLSTERED, 0x12 = MODE_SWITCH
+pub const WEAPON_STATE_RELOAD: u8 = 0x07;
+pub const WEAPON_STATE_MODE_SWITCH: u8 = 0x12;
+const WEAPON_INCARNON_ACTIVE_OFF: u64 = 0x1DC8; // u8 bool: IsIncarnonModeActive (Lua binding 0x141B17800)
+const WEAPON_INCARNON_UNLOCKED_OFF: u64 = 0x1DCA; // u8 bool: Incarnon evolution/adapter unlocked
+const WEAPON_CUR_CHARGES_OFF: u64 = 0x3218; // u64: current charges (WeaponChargesFull 0x1402D348A)
+const WEAPON_MAX_CHARGES_OFF: u64 = 0x3220; // u64: mMaxCharges (serializer 0x1403C93CA)
+const MAX_SANE_INCARNON_CHARGES: u64 = 100_000;
+
 // Confirmed XOR shadow masks & decode keys.
 const SHADOW_I32_MASK: u32 = 0x9C08_4A47;
 const KEY_I32: u32 = 0xAC7E_8740;
@@ -49,6 +59,44 @@ impl WeaponSlot {
             other => Self::Unknown(other),
         }
     }
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct IncarnonState {
+    pub unlocked: bool,
+    pub active: bool,
+    pub switching: bool,
+    pub weapon_state: u8,
+    pub charges: u64,
+    pub max_charges: u64,
+}
+
+impl IncarnonState {
+    /// True when the active weapon has Incarnon unlocked, is in base form, is not already
+    /// transforming, and the charge gauge is 100% full (`charges >= max_charges > 0`).
+    pub fn is_ready(&self) -> bool {
+        self.unlocked
+            && !self.active
+            && !self.switching
+            && self.max_charges > 0
+            && self.charges >= self.max_charges
+    }
+
+    /// True while the weapon is in `MODE_SWITCH` (`0x12`) or reload (`0x07`) animation.
+    pub fn is_transforming_anim(&self) -> bool {
+        self.switching || self.weapon_state == WEAPON_STATE_RELOAD
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum IncarnonRead {
+    /// Avatar / InventoryController memory chain could not be validated.
+    #[default]
+    Unavailable,
+    /// InventoryController validated, but no weapon is currently held in hand (`slot == 0x0E`).
+    Holstered,
+    /// Active held weapon read via `InventoryController::GetActiveWeapon` (`ic + 0x5CB`).
+    Weapon(IncarnonState),
 }
 
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq)]
@@ -220,6 +268,58 @@ pub fn read_vitals_and_weapon<M: Memory>(
     }
 
     (vitals, weapon_state)
+}
+
+/// Reads Incarnon charge, active-form, and mode-switch animation state directly from the active
+/// `LotusWeapon` held in channel 0 (`InventoryController + 0x5CB` -> `**(ic + 0x8E8 + slot * 8)`).
+pub fn read_active_incarnon<M: Memory>(mem: &M, module_base: u64, avatar: u64) -> IncarnonRead {
+    if avatar == 0 || read_u64(mem, avatar) != Some(module_base.wrapping_add(VT_TENNO_AVATAR)) {
+        return IncarnonRead::Unavailable;
+    }
+    let Some(ic) = deref_handle(mem, avatar.wrapping_add(0x8E8)) else {
+        return IncarnonRead::Unavailable;
+    };
+    if read_u64(mem, ic) != Some(module_base.wrapping_add(VT_INVENTORY_CTRL)) {
+        return IncarnonRead::Unavailable;
+    }
+    let Some(slot) = read_u8(mem, ic.wrapping_add(0x5CB)) else {
+        return IncarnonRead::Unavailable;
+    };
+    if slot == 0x0E {
+        return IncarnonRead::Holstered;
+    }
+    if slot >= 15 {
+        return IncarnonRead::Unavailable;
+    }
+    let Some(weapon) = deref_handle(mem, ic.wrapping_add(0x8E8 + (slot as u64) * 8)) else {
+        return IncarnonRead::Holstered;
+    };
+    let Some(vt) = read_u64(mem, weapon) else {
+        return IncarnonRead::Unavailable;
+    };
+    if vt == 0 || vt == module_base.wrapping_add(VT_POWER_SUIT) {
+        return IncarnonRead::Holstered;
+    }
+    let (Some(unlocked), Some(active), Some(weapon_state), Some(charges), Some(max_charges)) = (
+        read_u8(mem, weapon.wrapping_add(WEAPON_INCARNON_UNLOCKED_OFF)),
+        read_u8(mem, weapon.wrapping_add(WEAPON_INCARNON_ACTIVE_OFF)),
+        read_u8(mem, weapon.wrapping_add(WEAPON_STATE_OFF)),
+        read_u64(mem, weapon.wrapping_add(WEAPON_CUR_CHARGES_OFF)),
+        read_u64(mem, weapon.wrapping_add(WEAPON_MAX_CHARGES_OFF)),
+    ) else {
+        return IncarnonRead::Unavailable;
+    };
+    if unlocked > 1 || active > 1 || max_charges > MAX_SANE_INCARNON_CHARGES {
+        return IncarnonRead::Weapon(IncarnonState::default());
+    }
+    IncarnonRead::Weapon(IncarnonState {
+        unlocked: unlocked != 0,
+        active: active != 0,
+        switching: weapon_state == WEAPON_STATE_MODE_SWITCH,
+        weapon_state,
+        charges,
+        max_charges,
+    })
 }
 
 fn read_reserve_ammo<M: Memory>(mem: &M, ic: u64, weapon: u64) -> Option<u16> {
@@ -447,5 +547,64 @@ mod tests {
         let (v2, w2) = read_vitals_and_weapon(&mem, base, avatar, Some(1), true);
         assert_eq!(v2, PlayerVitals::default());
         assert_eq!(w2, WeaponState::default());
+    }
+
+    #[test]
+    fn read_active_incarnon_decodes_ready_switching_active_and_holstered() {
+        let (mut mem, base, avatar) = build_full_fixture();
+        let ic = 0x0000_0282_4DBA_08A0_u64;
+        let weap = 0x0000_0282_FFF7_39D0_u64;
+
+        // Populate Incarnon fields on active weapon (slot 1 in fixture): unlocked, partial 135/270.
+        mem.write_u8(weap + WEAPON_INCARNON_UNLOCKED_OFF, 1);
+        mem.write_u8(weap + WEAPON_INCARNON_ACTIVE_OFF, 0);
+        mem.write_u8(weap + WEAPON_STATE_OFF, 0);
+        mem.write_u64(weap + WEAPON_CUR_CHARGES_OFF, 135);
+        mem.write_u64(weap + WEAPON_MAX_CHARGES_OFF, 270);
+        let r_partial = read_active_incarnon(&mem, base, avatar);
+        assert_eq!(
+            r_partial,
+            IncarnonRead::Weapon(IncarnonState {
+                unlocked: true,
+                active: false,
+                switching: false,
+                weapon_state: 0,
+                charges: 135,
+                max_charges: 270,
+            })
+        );
+        if let IncarnonRead::Weapon(s) = r_partial {
+            assert!(!s.is_ready());
+        }
+
+        // Full charge (270/270) -> ready!
+        mem.write_u64(weap + WEAPON_CUR_CHARGES_OFF, 270);
+        let IncarnonRead::Weapon(s_ready) = read_active_incarnon(&mem, base, avatar) else {
+            panic!("expected weapon");
+        };
+        assert!(s_ready.is_ready());
+
+        // Mid-transform (`weapon + 0xCEA == 0x12` MODE_SWITCH) -> switching, not ready.
+        mem.write_u8(weap + WEAPON_STATE_OFF, WEAPON_STATE_MODE_SWITCH);
+        let IncarnonRead::Weapon(s_sw) = read_active_incarnon(&mem, base, avatar) else {
+            panic!("expected weapon");
+        };
+        assert!(s_sw.switching && s_sw.is_transforming_anim() && !s_sw.is_ready());
+
+        // Active Incarnon form (`weapon + 0x1DC8 == 1`, idle state) -> active, not ready.
+        mem.write_u8(weap + WEAPON_STATE_OFF, 0);
+        mem.write_u8(weap + WEAPON_INCARNON_ACTIVE_OFF, 1);
+        let IncarnonRead::Weapon(s_act) = read_active_incarnon(&mem, base, avatar) else {
+            panic!("expected weapon");
+        };
+        assert!(s_act.active && !s_act.switching && !s_act.is_ready());
+
+        // Holstered (`ic + 0x5CB == 0x0E`) -> Holstered.
+        mem.write_u8(ic + 0x5CB, 0x0E);
+        assert_eq!(read_active_incarnon(&mem, base, avatar), IncarnonRead::Holstered);
+
+        // Corrupt avatar vtable -> Unavailable.
+        mem.write_u64(avatar, base + 0xDEAD);
+        assert_eq!(read_active_incarnon(&mem, base, avatar), IncarnonRead::Unavailable);
     }
 }

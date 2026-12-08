@@ -1570,6 +1570,7 @@ fn publish(shared: &RwLock<Shared>, result: R<Snapshot>) {
             *crate::LIVE_CAMERA_POS.write().unwrap() = None;
             *crate::LIVE_PLAYER.write().unwrap() = None;
             *crate::LIVE_TARGET_TRACK.write().unwrap() = None;
+            *crate::LIVE_INCARNON.write().unwrap() = crate::vitals::IncarnonRead::Unavailable;
             crate::hud_waypoint::publish_live_hud_waypoint(None);
             s.snapshot = None;
             s.error = e;
@@ -1600,6 +1601,7 @@ pub fn start(shared: Arc<RwLock<Shared>>, pid: Option<u32>) {
             // Быстрый поток: матрица камеры (64 байта), позиция игрока и залоченный враг (~500–1000 Гц).
             s.spawn(|| {
                 let mut fill = EyeFill::default();
+                let mut fast_tick: u32 = 0;
                 while !stop.load(Ordering::Relaxed) {
                     let addrs = shared.read().unwrap().snapshot.as_ref().map(|s| (s.camera, s.avatar, s.player));
                     if let Some((camera, avatar, snap_player)) = addrs {
@@ -1615,6 +1617,11 @@ pub fn start(shared: Arc<RwLock<Shared>>, pid: Option<u32>) {
                             let p = matrix.map_or(p, |m| fill.filter(p, &m, Instant::now()));
                             *crate::LIVE_PLAYER.write().unwrap() = Some(p);
                         }
+                        if (fast_tick & 3) == 0 {
+                            let inc = crate::vitals::read_active_incarnon(&process, base, avatar);
+                            *crate::LIVE_INCARNON.write().unwrap() = inc;
+                        }
+                        fast_tick = fast_tick.wrapping_add(1);
                         // 1 кГц чтение залоченной цели (поза + 3D скорость) для исключения бэктрека по бегущим/прыгающим NPC.
                         let tgt_ref = *crate::LIVE_TARGET_REF.read().unwrap();
                         if let Some((t_addr, t_handle)) = tgt_ref {

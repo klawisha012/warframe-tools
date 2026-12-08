@@ -107,6 +107,16 @@ reserve = rol16(u16(field), 1) ^ ((field >> 3) & 0xFFFF) ^ 0x810B
 
 Не считать slot 1 универсально выбранным оружием: `0x140BFBC30` выбирает текущий slot через байт `ic+0x5CB+channel*0x10` (`channel<4`), затем зеркало `ic+0x8E8+slot*8`; slot `0xE` означает отсутствие. Читатель принимает явный `--weapon-slot`.
 
+### Заряд и состояние Инкарнона (`LotusWeapon`)
+
+Подтверждено статически (`Warframe.x64.exe` SHA-256 `dae10020…`) и read-only на живом `InfVomitGunWep` (Torid Incarnon, `slot 0`):
+
+- `weapon+0xCEA` (`u8`): `mWeaponState` (`0x07` = `RELOAD`, `0x11` = в кобуре, `0x12` = `MODE_SWITCH` / анимация трансформации Инкарнон; getter `0x1404BC840`, проверки `0x140276602`, `0x14033220C`).
+- `weapon+0x1DC8` (`u8` bool): `IsIncarnonModeActive` (Lua-биндинг `0x141B17800`, setter `0x14012DFB0`).
+- `weapon+0x1DCA` (`u8` bool): Инкарнон-режим открыт/установлен на оружии (`CanActivateIncarnon` `0x140A21690`; live: `1` на `InfVomitGunWep`, `0` на обычном оружии).
+- `weapon+0x3218` (`u64`): текущий заряд (`WeaponChargesFull` `0x1402D348A`, `HasEnoughCharges` `0x140E53AB0`).
+- `weapon+0x3220` (`u64`): `mMaxCharges` (сериализатор `0x1403C93CA`, live: `270` на `InfVomitGunWep`). Готовность 100%: `unlocked && !active && !switching && max_charges > 0 && charges >= max_charges`.
+
 ## 5. Проверка «жив ли объект»
 
 ```

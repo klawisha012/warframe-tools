@@ -193,6 +193,9 @@ pub static LIVE_WEAPON: RwLock<vitals::WeaponState> = RwLock::new(vitals::Weapon
     ammo_in_clip: None,
     reserve_ammo: None,
 });
+/// Active held weapon's Incarnon charge/mode state polled at ~250 Hz in the fast memory thread.
+pub static LIVE_INCARNON: RwLock<vitals::IncarnonRead> =
+    RwLock::new(vitals::IncarnonRead::Unavailable);
 
 pub struct Shared {
     pub snapshot: Option<Snapshot>,
