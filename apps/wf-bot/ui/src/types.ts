@@ -9,9 +9,102 @@ export const SUPPORTED_FRAMES = [
 
 export type SupportedFrame = (typeof SUPPORTED_FRAMES)[number];
 export type FrameKind = "Generic" | SupportedFrame;
-export type VehicleKind = "None" | "Operator" | "Archwing" | "KDrive";
+export type VehicleKind = "None" | "Operator" | "Archwing" | "KDrive" | "Necramech";
 export type HackMode = "auto" | "cipher" | "manual";
-export type OverlayTab = "autorun" | "locomotion" | "combat" | "objects" | "tune";
+export type OverlayTab = "autorun" | "locomotion" | "combat" | "abilities" | "objects" | "tune";
+
+export type AvatarForm = "warframe" | "archwing" | "necramech" | "operator";
+
+export type AbilityRuleMode =
+  | { kind: "off" }
+  | { kind: "upkeep"; threshold_s: number }
+  | { kind: "keep_active" }
+  | { kind: "periodic"; interval_s: number };
+
+export type CastGesture =
+  | { kind: "tap" }
+  | { kind: "hold"; hold_ms: number };
+
+export interface AbilitySlotRule {
+  mode: AbilityRuleMode;
+  gesture: CastGesture;
+  min_energy: number;
+  auto_start: boolean;
+}
+
+export interface AbilityProfile {
+  slots: [AbilitySlotRule, AbilitySlotRule, AbilitySlotRule, AbilitySlotRule];
+}
+
+export interface AbilitySystemConfig {
+  version: number;
+  enabled: boolean;
+  profiles: Record<string, AbilityProfile>;
+}
+
+export type AbilitySlotTelemetry =
+  | { status: "unavailable" }
+  | {
+      status: "ready";
+      active: boolean;
+      remaining_s: number;
+      cooldown_s: number;
+      channeled: boolean;
+      usable: boolean;
+    };
+
+export type SlotRuntimeStatus =
+  | "disabled"
+  | "mem_unavailable"
+  | "waiting_for_manual_cast"
+  | "armed"
+  | "policy_owned"
+  | "guard_blocked"
+  | "low_energy"
+  | "lockout"
+  | "casting";
+
+export interface AbilitySlotStateDto {
+  slot: number;
+  telemetry: AbilitySlotTelemetry;
+  status: SlotRuntimeStatus;
+  armed: boolean;
+  rule: AbilitySlotRule;
+}
+
+export interface AbilitySystemStateDto {
+  enabled: boolean;
+  form: AvatarForm;
+  suit_class: string | null;
+  active_profile_key: string;
+  in_combat_zone: boolean;
+  guard_reason: string | null;
+  slots: [
+    AbilitySlotStateDto,
+    AbilitySlotStateDto,
+    AbilitySlotStateDto,
+    AbilitySlotStateDto,
+  ];
+}
+
+export interface AbilitiesResponse {
+  ok?: boolean;
+  config: AbilitySystemConfig;
+  state: AbilitySystemStateDto;
+}
+
+export type AbilitiesUpdateRequest =
+  | {
+      enabled?: boolean;
+      profile_key?: string;
+      profile?: AbilityProfile;
+    }
+  | AbilitySystemConfig;
+
+export interface AbilityProfileDeleteResponse {
+  ok: boolean;
+  config: AbilitySystemConfig;
+}
 
 export type FrameTuneKey =
   | "allow_titania"
@@ -157,6 +250,7 @@ export interface StateResponse {
   guard_verdict?: string | null;
   transition_state?: string;
   locomotion?: LocomotionStateDto;
+  abilities?: AbilitySystemStateDto;
 }
 
 export interface CtrlPayload {
@@ -171,6 +265,7 @@ export interface CtrlPayload {
   auto_incarnon?: boolean;
   auto_ads?: boolean;
   autofire?: boolean;
+  abilities?: boolean;
   allow_primary?: boolean;
   allow_secondary?: boolean;
   allow_melee?: boolean;
@@ -338,6 +433,62 @@ export interface OverlaySnapshot {
   guardVerdict: string | null;
   transitionState: string;
   locomotion: LocomotionStateDto;
+  abilities: AbilitySystemStateDto;
+}
+
+export function defaultAbilitySlotRule(): AbilitySlotRule {
+  return {
+    mode: { kind: "off" },
+    gesture: { kind: "tap" },
+    min_energy: 25,
+    auto_start: false,
+  };
+}
+
+export function defaultAbilityProfile(): AbilityProfile {
+  return {
+    slots: [
+      defaultAbilitySlotRule(),
+      defaultAbilitySlotRule(),
+      defaultAbilitySlotRule(),
+      defaultAbilitySlotRule(),
+    ],
+  };
+}
+
+export function defaultAbilitySystemConfig(): AbilitySystemConfig {
+  return {
+    version: 1,
+    enabled: false,
+    profiles: {},
+  };
+}
+
+export function defaultAbilitySlotState(slot: number): AbilitySlotStateDto {
+  return {
+    slot,
+    telemetry: { status: "unavailable" },
+    status: "disabled",
+    armed: false,
+    rule: defaultAbilitySlotRule(),
+  };
+}
+
+export function defaultAbilitySystemState(): AbilitySystemStateDto {
+  return {
+    enabled: false,
+    form: "warframe",
+    suit_class: null,
+    active_profile_key: "warframe:default",
+    in_combat_zone: false,
+    guard_reason: null,
+    slots: [
+      defaultAbilitySlotState(1),
+      defaultAbilitySlotState(2),
+      defaultAbilitySlotState(3),
+      defaultAbilitySlotState(4),
+    ],
+  };
 }
 
 export function defaultFrameAbilityToggles(): FrameAbilityToggles {
@@ -495,6 +646,7 @@ export function defaultOverlaySnapshot(): OverlaySnapshot {
       active_vehicle: "None",
       active_family: "UniversalParkour",
     },
+    abilities: defaultAbilitySystemState(),
   };
 }
 

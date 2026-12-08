@@ -11,12 +11,14 @@ import { createStore, reconcile } from "solid-js/store";
 import {
   DEFAULT_DAEMON_PORT,
   POLL_INTERVAL_MS,
+  deleteAbilityProfile,
   fetchEspConfig,
   fetchObjects,
   fetchPresets,
   fetchRouteAudit,
   fetchState,
   fetchTune,
+  getAbilities,
   postCancel,
   postCtrl,
   postEspConfig,
@@ -26,6 +28,7 @@ import {
   postTrace,
   postTune,
   postTuneReset,
+  updateAbilities,
 } from "./api";
 import { ControlPanel } from "./components/ControlPanel";
 import { HudBadge } from "./components/HudBadge";
@@ -36,6 +39,9 @@ import {
   setOverlayExpanded,
 } from "./tauriBridge";
 import {
+  type AbilityProfile,
+  type AbilitySystemConfig,
+  type AbilitySystemStateDto,
   type CtrlPayload,
   type EspConfig,
   type EspConfigPatch,
@@ -46,6 +52,7 @@ import {
   type RouteResponse,
   type TunePatch,
   type TuneState,
+  defaultAbilitySystemConfig,
   defaultEspConfig,
   defaultOverlaySnapshot,
   defaultTuneState,
@@ -95,9 +102,28 @@ export const App: Component<AppProps> = (props) => {
   const [espConfig, setEspConfig] = createSignal<EspConfig>(defaultEspConfig());
   const [presets, setPresets] = createSignal<PresetsListResponse>({ active: null, presets: [] });
   const [presetBusy, setPresetBusy] = createSignal<boolean>(false);
+  const [abilitiesConfig, setAbilitiesConfig] = createSignal<AbilitySystemConfig>(
+    defaultAbilitySystemConfig(),
+  );
+  const [abilitiesBusy, setAbilitiesBusy] = createSignal<boolean>(false);
 
   let objectsController: AbortController | null = null;
   let inspectorController: AbortController | null = null;
+  let abilitiesController: AbortController | null = null;
+
+  const hasPopulatedAbilityState = (state: AbilitySystemStateDto): boolean =>
+    state.enabled ||
+    state.form !== "warframe" ||
+    state.suit_class !== null ||
+    state.active_profile_key !== "warframe:default" ||
+    state.in_combat_zone ||
+    state.guard_reason !== null ||
+    state.slots.some(
+      (slot) =>
+        slot.status !== "disabled" ||
+        slot.telemetry.status !== "unavailable" ||
+        slot.rule.mode.kind !== "off",
+    );
 
   const reportError = (err: unknown) => {
     setLastError(err instanceof Error ? err.message : String(err));
@@ -115,6 +141,10 @@ export const App: Component<AppProps> = (props) => {
     if (payload.auto_incarnon !== undefined) setSnapshot("autoIncarnon", payload.auto_incarnon);
     if (payload.auto_ads !== undefined) setSnapshot("autoAds", payload.auto_ads);
     if (payload.autofire !== undefined) setSnapshot("autofireOn", payload.autofire);
+    if (payload.abilities !== undefined) {
+      setSnapshot("abilities", "enabled", payload.abilities);
+      setAbilitiesConfig((prev) => ({ ...prev, enabled: payload.abilities! }));
+    }
     if (payload.allow_primary !== undefined) {
       setSnapshot("loadout", "primary", payload.allow_primary);
     }
@@ -232,16 +262,18 @@ export const App: Component<AppProps> = (props) => {
     setPresetBusy(true);
     void postPresetLoad(targetPort, name)
       .then(async (res) => {
-        const [nextState, nextTune, nextEsp] = await Promise.all([
+        const [nextState, nextTune, nextEsp, nextAbilities] = await Promise.all([
           fetchState(targetPort),
           fetchTune(targetPort),
           fetchEspConfig(targetPort),
+          getAbilities(targetPort).catch(() => null),
         ]);
         batch(() => {
           setPresets(res);
           setSnapshot(reconcile(nextState));
           setTune(reconcile(nextTune));
           setEspConfig(nextEsp);
+          if (nextAbilities) setAbilitiesConfig(nextAbilities.config);
           setLastError(null);
         });
       })
@@ -258,6 +290,47 @@ export const App: Component<AppProps> = (props) => {
       })
       .catch(reportError)
       .finally(() => setPresetBusy(false));
+  };
+
+  const handleUpdateAbilityProfile = (profileKey: string, profile: AbilityProfile) => {
+    batch(() => {
+      setAbilitiesConfig((prev) => ({
+        ...prev,
+        profiles: { ...prev.profiles, [profileKey]: profile },
+      }));
+      for (let i = 0; i < 4; i++) {
+        setSnapshot("abilities", "slots", i, "rule", profile.slots[i]);
+      }
+    });
+    void updateAbilities(port(), { profile_key: profileKey, profile })
+      .then((res) => {
+        batch(() => {
+          setAbilitiesConfig(res.config);
+          if (hasPopulatedAbilityState(res.state)) {
+            setSnapshot("abilities", reconcile(res.state));
+          }
+          setLastError(null);
+        });
+      })
+      .catch(reportError);
+  };
+
+  const handleResetAbilityProfile = (profileKey: string) => {
+    const targetPort = port();
+    setAbilitiesBusy(true);
+    void deleteAbilityProfile(targetPort, profileKey)
+      .then(async (res) => {
+        const refreshed = await getAbilities(targetPort).catch(() => null);
+        batch(() => {
+          setAbilitiesConfig(refreshed ? refreshed.config : res.config);
+          if (refreshed && hasPopulatedAbilityState(refreshed.state)) {
+            setSnapshot("abilities", reconcile(refreshed.state));
+          }
+          setLastError(null);
+        });
+      })
+      .catch(reportError)
+      .finally(() => setAbilitiesBusy(false));
   };
 
   const handlePortChange = (nextPort: number) => {
@@ -320,6 +393,25 @@ export const App: Component<AppProps> = (props) => {
     }
   };
 
+  const loadAbilities = async () => {
+    abilitiesController?.abort();
+    const controller = new AbortController();
+    abilitiesController = controller;
+    try {
+      const res = await getAbilities(port(), controller.signal);
+      if (!controller.signal.aborted) {
+        batch(() => {
+          setAbilitiesConfig(res.config);
+          if (hasPopulatedAbilityState(res.state)) {
+            setSnapshot("abilities", reconcile(res.state));
+          }
+        });
+      }
+    } catch (err: unknown) {
+      if (err instanceof DOMException && err.name === "AbortError") return;
+    }
+  };
+
   createEffect(() => {
     const raw = objectFilter();
     if (!raw) {
@@ -358,6 +450,18 @@ export const App: Component<AppProps> = (props) => {
     onCleanup(() => inspectorController?.abort());
   });
 
+  // Refresh /abilities config and state when the Abilities tab opens.
+  createEffect(() => {
+    const isConnected = connected();
+    const onAbilitiesTab = expanded() && activeTab() === "abilities";
+    const _port = port();
+    void _port;
+    if (!isConnected || !onAbilitiesTab) return;
+
+    void loadAbilities();
+    onCleanup(() => abilitiesController?.abort());
+  });
+
   onMount(() => {
     document.body.dataset.runtime = tauri ? "tauri" : "web";
     let disposed = false;
@@ -371,16 +475,18 @@ export const App: Component<AppProps> = (props) => {
 
     const syncTune = async (targetPort: number) => {
       try {
-        const [nextTune, nextEsp, nextPresets] = await Promise.all([
+        const [nextTune, nextEsp, nextPresets, nextAbilities] = await Promise.all([
           fetchTune(targetPort),
           fetchEspConfig(targetPort).catch(() => null),
           fetchPresets(targetPort).catch(() => null),
+          getAbilities(targetPort).catch(() => null),
         ]);
         if (!disposed) {
           batch(() => {
             setTune(reconcile(nextTune));
             if (nextEsp) setEspConfig(nextEsp);
             if (nextPresets) setPresets(nextPresets);
+            if (nextAbilities) setAbilitiesConfig(nextAbilities.config);
           });
           tuneLoadedForPort = targetPort;
         }
@@ -465,6 +571,7 @@ export const App: Component<AppProps> = (props) => {
       stateController?.abort();
       objectsController?.abort();
       inspectorController?.abort();
+      abilitiesController?.abort();
       unlistenMode?.();
       window.removeEventListener("keydown", onBrowserKeyDown);
       delete document.body.dataset.runtime;
@@ -501,6 +608,8 @@ export const App: Component<AppProps> = (props) => {
         espConfig={espConfig()}
         presets={presets()}
         presetBusy={presetBusy()}
+        abilitiesConfig={abilitiesConfig()}
+        abilitiesBusy={abilitiesBusy()}
         activeTab={activeTab()}
         lastError={lastError()}
         onSelectTab={setActiveTab}
@@ -519,6 +628,8 @@ export const App: Component<AppProps> = (props) => {
         onSavePreset={handleSavePreset}
         onLoadPreset={handleLoadPreset}
         onDeletePreset={handleDeletePreset}
+        onUpdateAbilityProfile={handleUpdateAbilityProfile}
+        onResetAbilityProfile={handleResetAbilityProfile}
       />
     </Show>
   );

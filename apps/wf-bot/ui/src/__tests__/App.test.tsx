@@ -1,7 +1,11 @@
 import { cleanup, fireEvent, render, waitFor } from "@solidjs/testing-library";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { App } from "../App";
-import { SUPPORTED_FRAMES, type StateResponse } from "../types";
+import {
+  SUPPORTED_FRAMES,
+  type AbilitySystemStateDto,
+  type StateResponse,
+} from "../types";
 
 function makeLiveState(overrides: Partial<StateResponse> = {}): StateResponse {
   return {
@@ -435,6 +439,164 @@ describe("App overlay UI", () => {
       url: "http://127.0.0.1:17845/presets/load",
       method: "POST",
       body: { name: "Duviri" },
+    });
+  });
+
+  it("toggles abilities from header button, opens Способности tab, edits slot rule, and resets profile", async () => {
+    const calls: { url: string; method: string; body?: unknown }[] = [];
+    const abilitiesState: AbilitySystemStateDto = {
+      enabled: false,
+      form: "warframe",
+      suit_class: "SarynPrime",
+      active_profile_key: "warframe:saryn",
+      in_combat_zone: true,
+      guard_reason: null,
+      slots: [
+        {
+          slot: 1,
+          telemetry: {
+            status: "ready",
+            active: true,
+            remaining_s: 3.2,
+            cooldown_s: 0,
+            channeled: false,
+            usable: true,
+          },
+          status: "armed",
+          armed: true,
+          rule: {
+            mode: { kind: "off" },
+            gesture: { kind: "tap" },
+            min_energy: 25,
+            auto_start: false,
+          },
+        },
+        {
+          slot: 2,
+          telemetry: { status: "unavailable" },
+          status: "disabled",
+          armed: false,
+          rule: {
+            mode: { kind: "off" },
+            gesture: { kind: "tap" },
+            min_energy: 25,
+            auto_start: false,
+          },
+        },
+        {
+          slot: 3,
+          telemetry: { status: "unavailable" },
+          status: "disabled",
+          armed: false,
+          rule: {
+            mode: { kind: "off" },
+            gesture: { kind: "tap" },
+            min_energy: 25,
+            auto_start: false,
+          },
+        },
+        {
+          slot: 4,
+          telemetry: { status: "unavailable" },
+          status: "disabled",
+          armed: false,
+          rule: {
+            mode: { kind: "off" },
+            gesture: { kind: "tap" },
+            min_energy: 25,
+            auto_start: false,
+          },
+        },
+      ],
+    };
+
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const url = String(input);
+      const method = init?.method ?? "GET";
+      const body = init?.body ? JSON.parse(String(init.body)) : undefined;
+      calls.push({ url, method, body });
+
+      if (url.endsWith("/state")) {
+        return new Response(
+          JSON.stringify(makeLiveState({ abilities: abilitiesState })),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (url.endsWith("/abilities") && method === "GET") {
+        return new Response(
+          JSON.stringify({
+            config: { version: 1, enabled: abilitiesState.enabled, profiles: {} },
+            state: abilitiesState,
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (url.endsWith("/abilities") && method === "POST") {
+        return new Response(
+          JSON.stringify({
+            ok: true,
+            config: {
+              version: 1,
+              enabled: true,
+              profiles: { "warframe:saryn": (body as { profile: unknown }).profile },
+            },
+            state: { ...abilitiesState, enabled: true },
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (url.includes("/abilities/profile?") && method === "DELETE") {
+        return new Response(
+          JSON.stringify({
+            ok: true,
+            config: { version: 1, enabled: true, profiles: {} },
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      return new Response("{}", { status: 200 });
+    });
+
+    const { getByTestId } = render(() => (
+      <App initialExpanded={true} pollIntervalMs={60_000} />
+    ));
+
+    await waitFor(() => {
+      expect(getByTestId("telemetry-phase").textContent).toBe("Objective");
+    });
+
+    // Quick master toggle in top primary actions bar
+    fireEvent.click(getByTestId("ctrl-abilities-btn"));
+    expect(calls).toContainEqual({
+      url: "http://127.0.0.1:17845/ctrl",
+      method: "POST",
+      body: { abilities: true },
+    });
+
+    // Navigate to Abilities tab
+    fireEvent.click(getByTestId("tab-btn-abilities"));
+    expect(getByTestId("active-breadcrumb").textContent).toContain("Способности");
+    expect(getByTestId("abilities-profile-key").textContent).toBe("warframe:saryn");
+    expect(getByTestId("ability-slot-1-timer").textContent).toBe("3.2 с");
+
+    // Change slot 1 mode to upkeep -> POST /abilities
+    fireEvent.change(getByTestId("ability-slot-1-mode"), { target: { value: "upkeep" } });
+    await waitFor(() => {
+      expect(
+        calls.some(
+          (c) => c.url === "http://127.0.0.1:17845/abilities" && c.method === "POST",
+        ),
+      ).toBe(true);
+    });
+
+    // Reset profile -> DELETE /abilities/profile?key=warframe%3Asaryn
+    fireEvent.click(getByTestId("abilities-reset-profile-btn"));
+    await waitFor(() => {
+      expect(calls).toContainEqual({
+        url: "http://127.0.0.1:17845/abilities/profile?key=warframe%3Asaryn",
+        method: "DELETE",
+        body: undefined,
+      });
     });
   });
 });
