@@ -964,7 +964,7 @@ impl AutoIncarnonWatcher {
         }
         if self
             .last_poll
-            .is_some_and(|t| now.duration_since(t) < Duration::from_millis(100))
+            .is_some_and(|t| now.duration_since(t) < Duration::from_millis(33))
         {
             return 0;
         }
@@ -997,10 +997,10 @@ impl AutoIncarnonWatcher {
             IncarnonReticleState::Ready => {
                 if self
                     .last_trigger
-                    .is_some_and(|t| now.duration_since(t) < Duration::from_millis(2200))
+                    .is_some_and(|t| now.duration_since(t) < Duration::from_millis(1800))
                     || self
                         .last_active_seen
-                        .is_some_and(|t| now.duration_since(t) < Duration::from_millis(1200))
+                        .is_some_and(|t| now.duration_since(t) < Duration::from_millis(350))
                 {
                     self.streak = 0;
                     return 0;
@@ -1023,24 +1023,24 @@ impl AutoIncarnonWatcher {
         self.active_tap_id != 0
             && self
                 .last_trigger
-                .is_some_and(|t| now.duration_since(t) < Duration::from_millis(750))
+                .is_some_and(|t| now.duration_since(t) < Duration::from_millis(580))
     }
 }
 
 /// Evaluates the 3-phase Incarnon Alt-Fire (`MMB`) pulse so autofire LMB never collides with MMB:
-/// - `0..120 ms`: release LMB before pressing MMB (`suppress_lmb=true, mmb=false`)
-/// - `120..220 ms`: hold MMB cleanly (`suppress_lmb=true, mmb=true`)
-/// - `220..650 ms`: release MMB and keep LMB quiet so transform animation locks in (`suppress_lmb=true, mmb=false`)
+/// - `0..45 ms`: release LMB before pressing MMB (`suppress_lmb=true, mmb=false`)
+/// - `45..135 ms`: hold MMB cleanly (`suppress_lmb=true, mmb=true`)
+/// - `135..500 ms`: release MMB and keep LMB quiet so transform animation locks in (`suppress_lmb=true, mmb=false`)
 fn incarnon_pulse_state(started: Option<Instant>, now: Instant) -> (bool, bool, bool) {
     let Some(t0) = started else {
         return (false, false, false);
     };
     let ms = now.duration_since(t0).as_millis() as u64;
-    if ms < 120 {
+    if ms < 45 {
         (true, true, false)
-    } else if ms < 220 {
+    } else if ms < 135 {
         (true, true, true)
-    } else if ms < 650 {
+    } else if ms < 500 {
         (true, true, false)
     } else {
         (false, false, false)
@@ -1109,14 +1109,42 @@ fn resolve_live_combat_aim(
     Some(fallback_aim)
 }
 
-fn is_priority_shield_drone(kind: &str, hierarchy: &[String]) -> bool {
+fn is_priority_enemy(o: &Object) -> bool {
+    if o.categories.iter().any(|c| c == "demolisher") {
+        return true;
+    }
     let matches = |s: &str| {
         let low = s.to_ascii_lowercase();
         low.contains("shielddrone")
             || low.contains("elitealert")
             || (low.contains("arbitration") && (low.contains("drone") || low.contains("osprey")))
+            || low.contains("demolisher")
+            || low.contains("demolyst")
     };
-    matches(kind) || hierarchy.iter().any(|h| matches(h))
+    matches(&o.kind) || o.hierarchy.iter().any(|h| matches(h))
+}
+
+fn is_priority_kill_marker(o: &Object, is_exterminate: bool) -> bool {
+    let has_ci = |needle: &str| {
+        o.kind.to_ascii_lowercase().contains(needle)
+            || o.hierarchy.iter().any(|h| h.to_ascii_lowercase().contains(needle))
+    };
+    if o.kind == "CaptureTargetObjectiveMarker"
+        || o.kind == "CaptureTargetObjectiveNoKillMarker"
+        || o.kind == "ExitMarkerInfo"
+    {
+        return false;
+    }
+    if has_ci("demolisher") || has_ci("demolyst") {
+        return true;
+    }
+    // In Disruption (and other non-Exterminate missions), Warframe attaches an active red
+    // `AttackMarkerInfo` / `NewAttackMarker` directly onto the Demolisher/Demolyst even when
+    // its underlying avatar uses a generic faction unit class name.
+    !is_exterminate
+        && (o.kind == "AttackMarkerInfo"
+            || o.kind == "NewAttackMarker"
+            || o.hierarchy.iter().any(|h| h == "AttackMarkerInfo" || h == "NewAttackMarker"))
 }
 
 fn collect_combat_candidates(
@@ -1147,6 +1175,27 @@ fn collect_combat_candidates(
             .min_by(|(_, a), (_, b)| d3(a.pos, cm.pos).total_cmp(&d3(b.pos, cm.pos)))
             .map(|(idx, _)| idx)
     });
+    // Match Disruption Demolisher/Demolyst NPCs tagged by an active red attack/demolisher marker.
+    let matched_priority_idxs: Vec<usize> = if suppress_combat {
+        Vec::new()
+    } else {
+        objects
+            .iter()
+            .filter(|o| is_priority_kill_marker(o, is_exterminate))
+            .filter_map(|m| {
+                objects
+                    .iter()
+                    .enumerate()
+                    .filter(|(idx, o)| {
+                        matched_cap_idx != Some(*idx)
+                            && o.categories.iter().any(|c| c == "enemies")
+                            && d3(o.pos, m.pos) < 4.5
+                    })
+                    .min_by(|(_, a), (_, b)| d3(a.pos, m.pos).total_cmp(&d3(b.pos, m.pos)))
+                    .map(|(idx, _)| idx)
+            })
+            .collect()
+    };
 
     let mut out = Vec::new();
     for (idx, o) in objects.iter().enumerate() {
@@ -1167,12 +1216,13 @@ fn collect_combat_candidates(
             }
             TargetKind::CaptureTarget
         } else if o.categories.iter().any(|c| c == "enemies") {
+            let priority = is_priority_enemy(o) || matched_priority_idxs.contains(&idx);
             // During Capture chase or `suppress_side_combat`, never waste camera flicks on trash mobs.
-            if is_capture_chase || (suppress_side_combat && !is_exterminate) {
+            if is_capture_chase || (suppress_side_combat && !is_exterminate && !priority) {
                 continue;
             }
-            if is_priority_shield_drone(&o.kind, &o.hierarchy) {
-                TargetKind::PriorityEnemy { is_objective: is_exterminate }
+            if priority {
+                TargetKind::PriorityEnemy { is_objective: is_exterminate || matched_priority_idxs.contains(&idx) }
             } else {
                 TargetKind::HostileEnemy { is_objective: is_exterminate }
             }
@@ -4528,28 +4578,28 @@ mod tests {
         let mut w = AutoIncarnonWatcher::default();
         let t0 = Instant::now();
 
-        // Needs 2 consecutive Ready samples to fire.
+        // Needs 2 consecutive Ready samples (~33 ms apart) to fire immediately.
         assert_eq!(w.observe_sample(t0, IncarnonReticleState::Ready), 0);
-        let id1 = w.observe_sample(t0 + Duration::from_millis(100), IncarnonReticleState::Ready);
+        let id1 = w.observe_sample(t0 + Duration::from_millis(35), IncarnonReticleState::Ready);
         assert_eq!(id1, 1);
 
-        // Hold window stays active and latched across planner ticks for 750 ms.
-        assert!(w.hold_window_active(t0 + Duration::from_millis(500)));
+        // Hold window stays active and latched across planner ticks for 580 ms.
+        assert!(w.hold_window_active(t0 + Duration::from_millis(450)));
         assert_eq!(w.active_tap_id, 1);
-        assert!(!w.hold_window_active(t0 + Duration::from_millis(900)));
+        assert!(!w.hold_window_active(t0 + Duration::from_millis(700)));
 
-        // Cooldown (< 2200 ms) prevents double-tapping during transform animation.
-        assert_eq!(w.observe_sample(t0 + Duration::from_millis(1800), IncarnonReticleState::Ready), 0);
-        assert_eq!(w.observe_sample(t0 + Duration::from_millis(1900), IncarnonReticleState::Ready), 0);
+        // Cooldown (< 1800 ms) prevents double-tapping during transform animation.
+        assert_eq!(w.observe_sample(t0 + Duration::from_millis(1400), IncarnonReticleState::Ready), 0);
+        assert_eq!(w.observe_sample(t0 + Duration::from_millis(1500), IncarnonReticleState::Ready), 0);
 
-        // Seeing Active Incarnon locks out triggering for 1200 ms even after the 2200 ms cooldown.
-        assert_eq!(w.observe_sample(t0 + Duration::from_millis(2100), IncarnonReticleState::Active), 0);
-        assert_eq!(w.observe_sample(t0 + Duration::from_millis(2500), IncarnonReticleState::Ready), 0);
-        assert_eq!(w.observe_sample(t0 + Duration::from_millis(2600), IncarnonReticleState::Ready), 0);
+        // Seeing Active Incarnon locks out triggering for 350 ms even after the 1800 ms cooldown.
+        assert_eq!(w.observe_sample(t0 + Duration::from_millis(2000), IncarnonReticleState::Active), 0);
+        assert_eq!(w.observe_sample(t0 + Duration::from_millis(2150), IncarnonReticleState::Ready), 0);
+        assert_eq!(w.observe_sample(t0 + Duration::from_millis(2250), IncarnonReticleState::Ready), 0);
 
-        // Once Active has cleared for >= 1200 ms and weapon recharges to Ready, triggers again.
-        assert_eq!(w.observe_sample(t0 + Duration::from_millis(3400), IncarnonReticleState::Ready), 0);
-        let id2 = w.observe_sample(t0 + Duration::from_millis(3500), IncarnonReticleState::Ready);
+        // Once Active has cleared for >= 350 ms and weapon refills to Ready, triggers quickly again.
+        assert_eq!(w.observe_sample(t0 + Duration::from_millis(2400), IncarnonReticleState::Ready), 0);
+        let id2 = w.observe_sample(t0 + Duration::from_millis(2440), IncarnonReticleState::Ready);
         assert_eq!(id2, 2);
     }
 
@@ -4643,7 +4693,7 @@ mod tests {
         };
         let (prio_dir, _) = build_no_locomotion_directive(
             &cfg,
-            &[mob, arb_drone],
+            &[mob.clone(), arb_drone],
             [0.0, 0.0, 0.0],
             [0.0; 3],
             [0.0, EYE_HEIGHT_M, 0.0],
@@ -4659,6 +4709,97 @@ mod tests {
             CombatAction::Shoot {
                 target_id: 0xCC03,
                 kind: TargetKind::PriorityEnemy { is_objective: false },
+                ..
+            }
+        ));
+
+        // Disruption Demolyst (by name AND by active AttackMarkerInfo on a generic heavy avatar)
+        // must beat closer regular mobs.
+        let demolyst_named = Object {
+            address: 0xDD04,
+            handle: 4,
+            kind: "AmalgamDemolystHeqetAvatar".into(),
+            hierarchy: vec!["AmalgamDemolystHeqetAvatar".into(), "LotusNpcAvatar".into()],
+            categories: vec!["enemies".into()],
+            rarity: wf_mem::Rarity::Common,
+            service: false,
+            pos: [0.0, 0.0, 18.0],
+            bounds: None,
+            head: Some([0.0, 1.7, 18.0]),
+            weakpoints: vec![wf_mem::Weakpoint { pos: [0.0, 1.7, 18.0], multiplier: 3.0 }],
+            distance: 18.0,
+            projected: None,
+        };
+        let (demo_named_dir, _) = build_no_locomotion_directive(
+            &cfg,
+            &[mob.clone(), demolyst_named],
+            [0.0, 0.0, 0.0],
+            [0.0; 3],
+            [0.0, EYE_HEIGHT_M, 0.0],
+            &mat,
+            None,
+            None,
+            weapon,
+            0,
+            false,
+        );
+        assert!(matches!(
+            demo_named_dir.combat.action,
+            CombatAction::Shoot {
+                target_id: 0xDD04,
+                kind: TargetKind::PriorityEnemy { .. },
+                ..
+            }
+        ));
+
+        let generic_demolisher = Object {
+            address: 0xEE05,
+            handle: 5,
+            kind: "GrineerNoxAvatar".into(),
+            hierarchy: vec!["GrineerNoxAvatar".into(), "LotusNpcAvatar".into()],
+            categories: vec!["enemies".into()],
+            rarity: wf_mem::Rarity::Common,
+            service: false,
+            pos: [0.0, 0.0, 22.0],
+            bounds: None,
+            head: Some([0.0, 1.7, 22.0]),
+            weakpoints: vec![wf_mem::Weakpoint { pos: [0.0, 1.7, 22.0], multiplier: 4.0 }],
+            distance: 22.0,
+            projected: None,
+        };
+        let attack_marker = Object {
+            address: 0xEE06,
+            handle: 6,
+            kind: "DisruptionAttackMarker".into(),
+            hierarchy: vec!["DisruptionAttackMarker".into(), "AttackMarkerInfo".into(), "ObjectiveMarkerInfo".into()],
+            categories: vec!["objectives".into()],
+            rarity: wf_mem::Rarity::Common,
+            service: true,
+            pos: [0.0, 1.5, 22.0],
+            bounds: None,
+            head: None,
+            weakpoints: Vec::new(),
+            distance: 22.0,
+            projected: None,
+        };
+        let (demo_marked_dir, _) = build_no_locomotion_directive(
+            &cfg,
+            &[mob, generic_demolisher, attack_marker],
+            [0.0, 0.0, 0.0],
+            [0.0; 3],
+            [0.0, EYE_HEIGHT_M, 0.0],
+            &mat,
+            None,
+            None,
+            weapon,
+            0,
+            false,
+        );
+        assert!(matches!(
+            demo_marked_dir.combat.action,
+            CombatAction::Shoot {
+                target_id: 0xEE05,
+                kind: TargetKind::PriorityEnemy { is_objective: true },
                 ..
             }
         ));

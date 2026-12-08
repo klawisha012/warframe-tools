@@ -689,7 +689,7 @@ pub fn classify_incarnon_reticle(frame: &RgbaFrame) -> IncarnonReticleState {
     #[inline]
     fn is_incarnon_cyan(rgba: [u8; 4]) -> bool {
         let [r, g, b, _] = rgba;
-        g >= 115 && b >= 100 && g.min(b).saturating_sub(r) >= 38
+        g >= 105 && b >= 90 && g.min(b).saturating_sub(r) >= 28
     }
 
     const INV_1080: f32 = 1.0 / 1080.0;
@@ -760,7 +760,7 @@ pub fn classify_incarnon_reticle(frame: &RgbaFrame) -> IncarnonReticleState {
         && bar_mid_white >= 24
         && chev_cyan >= 12
         && bar_cyan < 12
-        && outer_white < 400
+        && outer_white < 620
     {
         IncarnonReticleState::Ready
     } else {
