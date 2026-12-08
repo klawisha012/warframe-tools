@@ -1,5 +1,6 @@
 //! `wf_mem`: Isolated read-only Win32 `ReadProcessMemory` adapter, vitals, and entity catalog.
 
+pub mod ability_reader;
 pub mod capability_reader;
 pub mod hud_waypoint;
 pub mod names;
@@ -52,6 +53,9 @@ pub mod geometry {
     pub use wf_spatial::physx::*;
 }
 
+pub use ability_reader::{
+    latest_abilities, read_ability_bar, AbilityBarSnapshot, LIVE_ABILITIES,
+};
 pub use hud_waypoint::{
     latest_hud_waypoint, latest_hud_waypoint_telemetry, HudDoorwayWaypoint, LIVE_HUD_WAYPOINT,
 };
