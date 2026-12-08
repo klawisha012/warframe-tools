@@ -1163,6 +1163,15 @@ fn collect_combat_candidates(
         atom == wf_proto::TaskAtomKind::ChaseKill && flags.suppress_side_combat;
     let suppress_side_combat = flags.suppress_side_combat;
 
+    // Skip downed CaptureTarget NPCs standing at `CaptureTargetObjectiveNoKillMarker` (waiting to be captured).
+    let downed_cap_pos = objects
+        .iter()
+        .find(|o| {
+            o.kind == "CaptureTargetObjectiveNoKillMarker"
+                || o.hierarchy.iter().any(|h| h == "CaptureTargetObjectiveNoKillMarker")
+        })
+        .map(|o| o.pos);
+
     // Match the live CaptureTarget NPC near `CaptureTargetObjectiveMarker` for accurate head aiming.
     let cap_marker = (!suppress_combat)
         .then(|| objects.iter().find(|o| o.kind == "CaptureTargetObjectiveMarker"))
@@ -1217,6 +1226,9 @@ fn collect_combat_candidates(
             }
             TargetKind::CaptureTarget
         } else if o.categories.iter().any(|c| c == "enemies") {
+            if downed_cap_pos.is_some_and(|dp| d3(o.pos, dp) < 4.5) {
+                continue;
+            }
             let priority = is_priority_enemy(o) || matched_priority_idxs.contains(&idx);
             // During Capture chase or `suppress_side_combat`, never waste camera flicks on trash mobs.
             if is_capture_chase || (suppress_side_combat && !is_exterminate && !priority) {

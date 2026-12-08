@@ -1059,9 +1059,74 @@ fn watch(p: &Process, pid: u32, base: u64, rvas: &RuntimeRvas, registry: &RwLock
 /// врагов с флагами 0x08120000 против 0x081A0000/0x091A0000). Такие враги пропускаются каждый тик: флаг может появиться позже.
 const ACTIVE_FLAG: u32 = 0x80000;
 const HEAD_OFFSET: u64 = 0x4B0;
+const HEALTH_SHADOW_OFFSET: u64 = 0x508;
+const HEALTH_VALUE_OFFSET: u64 = 0x50C;
 /// Байт смерти: бит 0 встаёт в момент убийства (до падения тела); ACTIVE_FLAG снимается только через 1–3 с.
 /// Проверено на живой игре: 4 из 6 убийств — бит раньше падения головы на 0,5–1,5 с, у живых 1 ложный замер из 1009.
 const DEAD_OFFSET: u64 = 0x518;
+const DAMAGE_CTRL_HANDLE_OFFSET: u64 = 0x8D0;
+const DC_OWNER_OFFSET: u64 = 0x28;
+const DC_DMG_MULT_OFFSET: u64 = 0xB68;
+const DC_INVULNERABLE_OFFSET: u64 = 0xBD9;
+const DC_IS_PREDEATH_OFFSET: u64 = 0x1569;
+
+/// Mirrors `Avatar::IsDead()` (`hp <= 0 || dead_flag != 0`) and `DamageController::IsInvulnerable()`
+/// (`mInvulnerable != 0 || mDamageMultiplier <= 0.0 || mIsPreDeath != 0`) so downed bosses/capture
+/// targets (Ambulas, CaptureTarget pre-capture), 0-HP targets, and invulnerable units/dropships
+/// are never targeted or shot.
+fn is_target_damageable(
+    dead_flag: u8,
+    decoded_hp: Option<i32>,
+    dc_invulnerable: bool,
+    dc_dmg_mult: Option<f32>,
+    dc_is_predeath: bool,
+) -> bool {
+    if dead_flag & 1 != 0 {
+        return false;
+    }
+    if decoded_hp.is_some_and(|hp| hp <= 0) {
+        return false;
+    }
+    if dc_invulnerable || dc_is_predeath {
+        return false;
+    }
+    if dc_dmg_mult.is_some_and(|m| m.is_finite() && m <= 0.0) {
+        return false;
+    }
+    true
+}
+
+fn enemy_is_damageable(p: &Process, addr: u64) -> Option<bool> {
+    let mut dead = [0u8; 1];
+    p.read_into(addr + DEAD_OFFSET, &mut dead).ok()?;
+    let decoded_hp = {
+        let mut hp_buf = [0u8; 8];
+        if p.read_into(addr + HEALTH_SHADOW_OFFSET, &mut hp_buf).is_ok() {
+            let shadow = u32::from_le_bytes(hp_buf[0..4].try_into().unwrap());
+            let raw = u32::from_le_bytes(hp_buf[4..8].try_into().unwrap());
+            crate::vitals::decode_enc_i32(raw, shadow, addr + HEALTH_VALUE_OFFSET)
+        } else {
+            None
+        }
+    };
+    let (mut dc_invuln, mut dc_dmg_mult, mut dc_predeath) = (false, None, false);
+    if let Ok(dc) = p.q(addr + DAMAGE_CTRL_HANDLE_OFFSET).and_then(|h| p.q(h)) {
+        if dc != 0 && p.q(dc + DC_OWNER_OFFSET).ok() == Some(addr) {
+            let mut b = [0u8; 1];
+            if p.read_into(dc + DC_INVULNERABLE_OFFSET, &mut b).is_ok() {
+                dc_invuln = b[0] != 0;
+            }
+            let mut f = [0u8; 4];
+            if p.read_into(dc + DC_DMG_MULT_OFFSET, &mut f).is_ok() {
+                dc_dmg_mult = Some(f32::from_le_bytes(f));
+            }
+            if p.read_into(dc + DC_IS_PREDEATH_OFFSET, &mut b).is_ok() {
+                dc_predeath = b[0] != 0;
+            }
+        }
+    }
+    Some(is_target_damageable(dead[0], decoded_hp, dc_invuln, dc_dmg_mult, dc_predeath))
+}
 
 #[derive(Default)]
 struct AvatarTracker {
@@ -1210,10 +1275,8 @@ fn tick(p: &Process, hwnd: isize, pid: u32, registry: &RwLock<Registry>) -> R<Sn
             p.read_into(e.address + 0x24, &mut flags).ok()?;
             if u32::from_le_bytes(flags) & ACTIVE_FLAG == 0 { return None; }
         }
-        if enemy {
-            let mut dead = [0u8; 1];
-            p.read_into(e.address + DEAD_OFFSET, &mut dead).ok()?;
-            if dead[0] & 1 != 0 { return None; }
+        if enemy && !enemy_is_damageable(p, e.address)? {
+            return None;
         }
         let pos = p.pos(e.address + 0x70).ok()?;
         if !finite(&pos) { return None; }
@@ -1448,12 +1511,10 @@ pub fn start(shared: Arc<RwLock<Shared>>, pid: Option<u32>) {
                         if let Some((t_addr, t_handle)) = tgt_ref {
                             if t_addr != 0 && process.q(t_handle).ok() == Some(t_addr) {
                                 let mut flags_b = [0u8; 4];
-                                let mut dead_b = [0u8; 1];
                                 let active = process.read_into(t_addr + 0x24, &mut flags_b).is_ok()
                                     && (u32::from_le_bytes(flags_b) & ACTIVE_FLAG != 0);
                                 let alive = active
-                                    && process.read_into(t_addr + DEAD_OFFSET, &mut dead_b).is_ok()
-                                    && (dead_b[0] & 1 == 0);
+                                    && enemy_is_damageable(&process, t_addr).unwrap_or(false);
                                 if let Ok(t_pos) = process.pos(t_addr + 0x70) {
                                     if finite(&t_pos) {
                                         let bmin = process.pos(t_addr + 0x100).ok();
@@ -1628,6 +1689,18 @@ mod tests {
             _ => Some((0x2000 + cell, 0x14200_0000, 0)),
         });
         assert_eq!(found, Some((0xA008, 0x2008)));
+    }
+
+    #[test]
+    fn target_damageable_rejects_zero_hp_invulnerable_and_predeath_targets() {
+        assert!(is_target_damageable(0, Some(325), false, Some(1.0), false));
+        assert!(is_target_damageable(0, None, false, None, false));
+        assert!(!is_target_damageable(1, Some(325), false, Some(1.0), false));
+        assert!(!is_target_damageable(0, Some(0), false, Some(1.0), false));
+        assert!(!is_target_damageable(0, Some(-10), false, Some(1.0), false));
+        assert!(!is_target_damageable(0, Some(500), true, Some(1.0), false));
+        assert!(!is_target_damageable(0, Some(500), false, Some(0.0), false));
+        assert!(!is_target_damageable(0, Some(500), false, Some(1.0), true));
     }
 
     #[test]

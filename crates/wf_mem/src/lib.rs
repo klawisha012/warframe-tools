@@ -213,6 +213,7 @@ pub fn is_non_hostile_npc(name: &str, hierarchy: &[String]) -> bool {
         || has_exact("ShipBaseAvatar")
         || has_exact("CrewShipAvatar")
         || has_exact("DropshipAvatar")
+        || has_exact("HunterShipAvatar")
         || has_exact("Orbiter")
     {
         return true;
@@ -259,6 +260,8 @@ pub fn is_non_hostile_npc(name: &str, hierarchy: &[String]) -> bool {
             "niduslarva",
             "infestedgrub",
             "broodmotherpod",
+            "dropship",
+            "huntership",
         ]
         .iter()
         .any(|k| low.contains(k))
@@ -529,6 +532,8 @@ mod weakpoint_tests {
         assert!(is_non_hostile_npc("WukongClone", &["LotusCloneAvatar".into(), "LotusNpcAvatar".into()]));
         assert!(is_non_hostile_npc("InfestedMaggotAvatar", &["InfestedMaggotAvatar".into(), "LotusNpcAvatar".into()]));
         assert!(is_non_hostile_npc("NidusMaggotAvatar", &["NidusMaggotAvatar".into(), "LotusNpcAvatar".into()]));
+        assert!(is_non_hostile_npc("CorpusDropshipAvatar", &["CorpusDropshipAvatar".into(), "LotusNpcAvatar".into()]));
+        assert!(is_non_hostile_npc("HunterShipAvatar", &["HunterShipAvatar".into(), "LotusNpcAvatar".into()]));
         assert!(!is_non_hostile_npc("RifleLancerAvatar", &["RifleLancerAvatar".into(), "LotusNpcAvatar".into()]));
         assert!(!is_non_hostile_npc("OrokinShieldDroneAvatar", &["OrokinShieldDroneAvatar".into(), "LotusNpcAvatar".into()]));
     }
