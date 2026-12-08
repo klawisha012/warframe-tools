@@ -984,9 +984,9 @@
     "semantic_hash": ""
   },
   "docs/handoff-linux-wayland-kde.md": {
-    "mtime": 1796730652.1810281,
-    "seen": 1796730663.695059,
-    "ast_hash": "a0f5c02211ee6d272126421159b435e6",
+    "mtime": 1796731497.8931122,
+    "seen": 1796731499.5264323,
+    "ast_hash": "c93412be483c5f7b27ca77c18b84a25b",
     "semantic_hash": ""
   },
   "apps/wf-overlay/src-tauri/src/wayland.rs": {
