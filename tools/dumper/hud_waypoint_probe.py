@@ -3,7 +3,7 @@
 Uses `entity_dump.py`, `sig_scanner.py`, and `wfmem.py` (ReadProcessMemory only,
 no writes, no DLL injection).
 
-Verified layout on SHA-256 dae100202115919c89440c9ef320f691113ee8dcaf01205cbd180072c35aabdb:
+Verified layout on SHA-256 ddfde1fcc67a8896b81703939438ac2d621e074ecd974b1aed6163a21eebb3fd:
   - Entity + 0x24: u32 flags (ACTIVE_FLAG = 0x80000)
   - Entity + 0x70: [f32; 3] world position
   - MarkerInfo + 0x640: Handle -> LotusHudStatus (HUD overlay status object)

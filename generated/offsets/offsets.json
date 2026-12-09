@@ -1,18 +1,18 @@
 {
   "Warframe.x64.exe": {
-    "contextHandle": 41519216,
-    "internTable": 42526224,
-    "vtableContextImpl": 35245312,
-    "vtableRegionMgrImpl": 35260968,
-    "vtableCamera": 34311720,
-    "vtableTennoAvatar": 36655664,
-    "vtableDamageController": 37558400,
-    "vtableLotusInventoryController": 36903544,
-    "vtablePowerSuit": 37301776,
-    "vtableLotusWeapon": 36694360,
-    "typeEntity": 42728224,
-    "vtableNavMeshRuntime": 34558512,
-    "typeNavMeshRuntime": 42744912
+    "contextHandle": 41648144,
+    "internTable": 42660432,
+    "vtableContextImpl": 35343288,
+    "vtableRegionMgrImpl": 35359064,
+    "vtableCamera": 34409264,
+    "vtableTennoAvatar": 36761352,
+    "vtableDamageController": 37666416,
+    "vtableLotusInventoryController": 37009544,
+    "vtablePowerSuit": 37409072,
+    "vtableLotusWeapon": 36799960,
+    "typeEntity": 42862944,
+    "vtableNavMeshRuntime": 34654960,
+    "typeNavMeshRuntime": 42879648
   },
   "PhysX.dll": {
     "PxGetPhysics": 212736,

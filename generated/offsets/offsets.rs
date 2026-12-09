@@ -4,19 +4,19 @@
 pub mod warframe_dumper {
 pub mod offsets {
 pub mod warframe_x64_exe {
-pub const contextHandle: usize = 0x2798870;
-pub const internTable: usize = 0x288E610;
-pub const vtableContextImpl: usize = 0x219CD00;
-pub const vtableRegionMgrImpl: usize = 0x21A0A28;
-pub const vtableCamera: usize = 0x20B8E28;
-pub const vtableTennoAvatar: usize = 0x22F5230;
-pub const vtableDamageController: usize = 0x23D1880;
-pub const vtableLotusInventoryController: usize = 0x2331A78;
-pub const vtablePowerSuit: usize = 0x2392E10;
-pub const vtableLotusWeapon: usize = 0x22FE958;
-pub const typeEntity: usize = 0x28BFB20;
-pub const vtableNavMeshRuntime: usize = 0x20F5230;
-pub const typeNavMeshRuntime: usize = 0x28C3C50;
+pub const contextHandle: usize = 0x27B8010;
+pub const internTable: usize = 0x28AF250;
+pub const vtableContextImpl: usize = 0x21B4BB8;
+pub const vtableRegionMgrImpl: usize = 0x21B8958;
+pub const vtableCamera: usize = 0x20D0B30;
+pub const vtableTennoAvatar: usize = 0x230EF08;
+pub const vtableDamageController: usize = 0x23EBE70;
+pub const vtableLotusInventoryController: usize = 0x234B888;
+pub const vtablePowerSuit: usize = 0x23AD130;
+pub const vtableLotusWeapon: usize = 0x23185D8;
+pub const typeEntity: usize = 0x28E0960;
+pub const vtableNavMeshRuntime: usize = 0x210CAF0;
+pub const typeNavMeshRuntime: usize = 0x28E4AA0;
 }
 pub mod physx_dll {
 pub const PxGetPhysics: usize = 0x33F00;
@@ -31,10 +31,10 @@ pub const suitOwnerHandle: usize = 0xF8;
 pub const triggerBoundsMin: usize = 0x100;
 pub const triggerBoundsMax: usize = 0x110;
 pub const inventoryControllerHandle: usize = 0x8E8;
-pub const powerSuitHandle: usize = 0xD00;
-pub const powerSuitEnergyShadow: usize = 0x39F4;
-pub const powerSuitEnergyEncrypted: usize = 0x39F8;
-pub const powerSuitEnergyDelegationFlag: usize = 0x3F10;
+pub const powerSuitHandle: usize = 0xCD0;
+pub const powerSuitEnergyShadow: usize = 0x39C4;
+pub const powerSuitEnergyEncrypted: usize = 0x39C8;
+pub const powerSuitEnergyDelegationFlag: usize = 0x3EE0;
 }
 pub mod entity_catalog {
 pub const POWERSUIT_CLASS: &str = "PowerSuit";

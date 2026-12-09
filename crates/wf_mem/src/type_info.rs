@@ -294,3 +294,62 @@ pub fn resolve_class_typeinfo_from_registration(
     }
     Some((typeinfo_rva?, parent_rva))
 }
+
+/// Extracts a class's `.rdata` vtable RVA from its `RegisterTypeInfo` thunk (used strictly for
+/// static PE analysis such as reading a virtual method pointer inside `.text`, never for runtime
+/// object validation).
+pub fn resolve_class_vtable_from_registration(
+    text: &[u8],
+    text_va: u64,
+    rdata_va: u64,
+    rdata_len: usize,
+    reg_off: usize,
+) -> Option<u64> {
+    let text_end_rva = text_va + text.len() as u64;
+    let rdata_end_rva = rdata_va + rdata_len as u64;
+    let end = (reg_off + 0x70).min(text.len());
+    let mut factory_rva = None;
+    let mut p = reg_off;
+    while p + 7 <= end {
+        if text[p] == 0x48 && text[p + 1] == 0x8D && text[p + 2] == 0x0D {
+            let disp = i32_le(text, p + 3);
+            if let Some(target) = (text_va + (p + 7) as u64).checked_add_signed(disp as i64) {
+                if target >= text_va && target < text_end_rva {
+                    factory_rva = Some(target);
+                    break;
+                }
+            }
+            p += 7;
+        } else {
+            p += 1;
+        }
+    }
+    let factory_rva = factory_rva?;
+    let mut fn_off = usize::try_from(factory_rva.checked_sub(text_va)?).ok()?;
+    if fn_off + 5 <= text.len() && text[fn_off] == 0xE9 {
+        let rel = i32_le(text, fn_off + 1);
+        let ctor_rva = (factory_rva + 5).checked_add_signed(rel as i64)?;
+        fn_off = usize::try_from(ctor_rva.checked_sub(text_va)?).ok()?;
+    }
+    let ctor_end = (fn_off + 0x60).min(text.len());
+    if ctor_end < fn_off + 7 {
+        return None;
+    }
+    for q in fn_off..=ctor_end - 7 {
+        if text[q] == 0x48 && text[q + 1] == 0x8D && text[q + 2] == 0x05 {
+            let disp = i32_le(text, q + 3);
+            if let Some(cand) = (text_va + (q + 7) as u64).checked_add_signed(disp as i64) {
+                if cand >= rdata_va && cand < rdata_end_rva {
+                    let tail = &text[q + 7..(q + 24).min(text.len())];
+                    let stores_vt = tail.windows(3).any(|w| {
+                        w[0] == 0x48 && w[1] == 0x89 && matches!(w[2], 0x01 | 0x03 | 0x06 | 0x07)
+                    });
+                    if stores_vt {
+                        return Some(cand);
+                    }
+                }
+            }
+        }
+    }
+    None
+}

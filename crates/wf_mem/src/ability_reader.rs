@@ -25,10 +25,10 @@ use wf_proto::{AbilitySlotTelemetry, AvatarForm};
 
 /// SHA-256 of the verified `Warframe.x64.exe` build matching [`DEFAULT_OFFSETS`].
 pub const EXPECTED_ABILITY_EXE_SHA256: &str =
-    "dae100202115919c89440c9ef320f691113ee8dcaf01205cbd180072c35aabdb";
+    "ddfde1fcc67a8896b81703939438ac2d621e074ecd974b1aed6163a21eebb3fd";
 
 /// Static `internTable` RVA matching [`EXPECTED_ABILITY_EXE_SHA256`].
-const STATIC_INTERN_TABLE_RVA: u64 = 0x288_E610;
+const STATIC_INTERN_TABLE_RVA: u64 = 0x28A_F250;
 
 /// Upper sanity bound (in seconds) for decoded ability remaining duration and cooldown.
 pub const MAX_SANE_ABILITY_TIME_S: f32 = 3600.0;
@@ -86,7 +86,7 @@ pub struct AbilityOffsets {
     pub avatar_client_owner_handle_off: u64,
     /// Offset from `LotusClientPlayer` to the `LotusHudRedux` handle slot (`0xB0`, `GetLotusHudRedux`).
     pub owner_hud_handle_off: u64,
-    /// Module-relative `internTable` RVA (`0x288E610`) for vtable-independent `TypeInfo` class validation.
+    /// Module-relative `internTable` RVA (`0x28AF250`) for vtable-independent `TypeInfo` class validation.
     pub intern_table_rva: u64,
     /// Offset in `LotusHudRedux` to `{ ptr: u64, byte_len: u32 }` of `PowerSuitAbility` handles (`0xD0`).
     pub hud_abilities_vec_off: u64,
@@ -102,11 +102,11 @@ pub struct AbilityOffsets {
     pub hud_blocked_vec_off: u64,
     /// Offset in `LotusHudRedux` to cached current energy `f32` (`0x500`).
     pub hud_energy_off: u64,
-    /// Offset in `PowerSuitAbility` to `u8` toggle/channeled flag (`0x63C`).
+    /// Offset in `PowerSuitAbility` to `u8` toggle/channeled flag (`0x64C`).
     pub ability_channeled_off: u64,
-    /// Offset in `PowerSuitAbility` to `f32` remaining cooldown seconds (`0x664`).
+    /// Offset in `PowerSuitAbility` to `f32` remaining cooldown seconds (`0x674`).
     pub ability_cooldown_off: u64,
-    /// Offset in `PowerSuitAbility` to `u8` `mActive` flag (`0x678`).
+    /// Offset in `PowerSuitAbility` to `u8` `mActive` flag (`0x688`).
     pub ability_active_off: u64,
 }
 
@@ -142,9 +142,9 @@ pub const DEFAULT_OFFSETS: AbilityOffsets = AbilityOffsets {
     hud_ready_vec_off: 0x4B8,
     hud_blocked_vec_off: 0x4C8,
     hud_energy_off: 0x500,
-    ability_channeled_off: 0x63C,
-    ability_cooldown_off: 0x664,
-    ability_active_off: 0x678,
+    ability_channeled_off: 0x64C,
+    ability_cooldown_off: 0x674,
+    ability_active_off: 0x688,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1050,11 +1050,9 @@ pub fn resolve_ability_offsets_for_build(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::vitals::DEFAULT_CIPHER_F32;
     use crate::Rarity;
     use std::collections::HashMap;
-
-    const SHADOW_F32_MASK: u32 = 0x2C67_B217;
-    const KEY_F32: u32 = 0x8637_D1B6;
 
     struct FakeMem {
         bytes: HashMap<u64, u8>,
@@ -1103,8 +1101,7 @@ mod tests {
             self.write_bytes(addr, &buf);
         }
         fn write_enc_f32(&mut self, field_addr: u64, val: f32) {
-            let raw = (val.to_bits() ^ ((field_addr >> 3) as u32) ^ KEY_F32).rotate_right(17);
-            let shadow = raw ^ SHADOW_F32_MASK;
+            let (raw, shadow) = DEFAULT_CIPHER_F32.encode_u32(val.to_bits(), field_addr);
             self.write_u32(field_addr - 4, shadow);
             self.write_u32(field_addr, raw);
         }
@@ -1214,18 +1211,19 @@ mod tests {
         mem.write_u64(hud_h, hud);
 
         // Also wire PowerSuit energy fallback chain
-        mem.write_u64(avatar + 0x8E8, ic_h);
+        let vo = DEFAULT_VITALS_OFFSETS;
+        mem.write_u64(avatar + vo.avatar_inventory_ctrl_handle_off, ic_h);
         mem.write_u64(ic_h, ic);
         mem.write_u64(ic, base + 0x222_2220);
         mem.write_u64(ic + 8, ti_ic);
-        mem.write_u64(ic + 0xD00, suit_h);
+        mem.write_u64(ic + vo.ic_power_suit_handle_off, suit_h);
         mem.write_u64(suit_h, suit);
         mem.write_u64(suit, base + 0x333_3330);
         mem.write_u64(suit + 8, ti_suit);
-        mem.write_u64(suit + 0xF8, suit_owner_h);
+        mem.write_u64(suit + vo.suit_owner_handle_off, suit_owner_h);
         mem.write_u64(suit_owner_h, avatar);
-        mem.write_u8(suit + 0x3F10, u8::from(delegated));
-        mem.write_enc_f32(suit + 0x39F8, energy);
+        mem.write_u8(suit + vo.suit_delegation_flag_off, u8::from(delegated));
+        mem.write_enc_f32(suit + vo.suit_energy_off, energy);
 
         // LotusHudRedux header & vectors
         mem.write_u64(hud, base + 0x444_4440);

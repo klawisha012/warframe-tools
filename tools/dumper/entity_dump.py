@@ -1,6 +1,6 @@
 """Read the current Warframe RegionMgr object registry without modifying the process.
 
-Offsets apply to SHA-256 dae100202115919c89440c9ef320f691113ee8dcaf01205cbd180072c35aabdb.
+Offsets apply to SHA-256 ddfde1fcc67a8896b81703939438ac2d621e074ecd974b1aed6163a21eebb3fd.
 Usage: python entity_dump.py [PID] [--output DIR] [--entities-output FILE] [--samples FILE]
 PID is detected automatically; --output defaults to output/ next to this script.
 Field observations accumulate across runs (levels) of the same build in --samples (layout_samples.json).
@@ -21,12 +21,12 @@ from pathlib import Path
 import sig_scanner
 from wfmem import Process
 
-EXPECTED_SHA256 = "dae100202115919c89440c9ef320f691113ee8dcaf01205cbd180072c35aabdb"
-CONTEXT_HANDLE_RVA = 0x2798870
-CONTEXT_VTABLE_RVA = 0x219CD00
-REGION_VTABLE_RVA = 0x21A0A28
-INTERN_TABLE_RVA = 0x288E610
-ENTITY_TYPE_RVA = 0x28BFB20
+EXPECTED_SHA256 = "ddfde1fcc67a8896b81703939438ac2d621e074ecd974b1aed6163a21eebb3fd"
+CONTEXT_HANDLE_RVA = 0x27B8010
+CONTEXT_VTABLE_RVA = 0x21B4BB8
+REGION_VTABLE_RVA = 0x21B8958
+INTERN_TABLE_RVA = 0x28AF250
+ENTITY_TYPE_RVA = 0x28E0960
 MAX_BYTES = 64 * 1024 * 1024
 VEHICLE_NECRAMECH = ("Voidrig", "Bonewidow", "Necramech", "MechAvatar", "LotusMechAvatar")
 

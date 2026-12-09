@@ -4,13 +4,13 @@ import hashlib
 import struct
 
 STATIC_RVAS = {
-    "contextHandle": 0x2798870,
-    "clientRegionArray": 0x270F0C8,
-    "contextVtable": 0x219CD00,
-    "regionVtable": 0x21A0A28,
-    "internTable": 0x288E610,
-    "entityType": 0x28BFB20,
-    "cameraVtable": 0x20B8E28,
+    "contextHandle": 0x27B8010,
+    "clientRegionArray": 0x272E278,
+    "contextVtable": 0x21B4BB8,
+    "regionVtable": 0x21B8958,
+    "internTable": 0x28AF250,
+    "entityType": 0x28E0960,
+    "cameraVtable": 0x20D0B30,
 }
 
 # Verified LotusHudRedux + PowerSuitAbility offsets for EXPECTED_SHA256 (zero vtable RVAs).
@@ -24,9 +24,9 @@ STATIC_ABILITY_OFFSETS = {
     "hud_ready_vec_off": 0x4B8,
     "hud_blocked_vec_off": 0x4C8,
     "hud_energy_off": 0x500,
-    "ability_channeled_off": 0x63C,
-    "ability_cooldown_off": 0x664,
-    "ability_active_off": 0x678,
+    "ability_channeled_off": 0x64C,
+    "ability_cooldown_off": 0x674,
+    "ability_active_off": 0x688,
 }
 
 # Verified `.text` signatures against Warframe.x64.exe: `(pattern, disp_offset, insn_len[, delta])`.

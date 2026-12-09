@@ -21,7 +21,7 @@ class ExportTests(unittest.TestCase):
             output = Path(temp)
             offsets = json.loads((output / "offsets.json").read_text())[cs2_export.MODULE]
             classes = json.loads((output / "warframe_x64_exe.json").read_text())[cs2_export.MODULE]["classes"]
-            self.assertEqual(offsets["contextHandle"], 0x2798870)
+            self.assertEqual(offsets["contextHandle"], 0x27B8010)
             self.assertEqual(classes["Entity"]["fields"]["position"], 0x70)
             self.assertEqual(classes["TennoAvatar"]["parent"], "LotusAvatar")
             self.assertIn("SyndicateObjectPickup", classes)
@@ -36,7 +36,7 @@ class ExportTests(unittest.TestCase):
             cs2_export.export(self.snapshot(), temp)
             output = Path(temp)
             offsets = json.loads((output / "offsets.json").read_text())
-            self.assertEqual(offsets[cs2_export.MODULE]["vtableNavMeshRuntime"], 0x20F5230)
+            self.assertEqual(offsets[cs2_export.MODULE]["vtableNavMeshRuntime"], 0x210CAF0)
             self.assertEqual(offsets[cs2_export.PHYSX_MODULE]["npPhysicsInstance"], 0x25C038)
             classes = json.loads((output / "warframe_x64_exe.json").read_text())[cs2_export.MODULE]["classes"]
             self.assertEqual(classes["Avatar"]["fields"]["headPosition"], 0x4B0)
@@ -73,7 +73,7 @@ class ExportTests(unittest.TestCase):
             path = Path(temp) / "offsets.json"
             path.write_text("old", encoding="utf-8")
             cs2_export.export(self.snapshot(), temp)
-            self.assertEqual(json.loads(path.read_text())[cs2_export.MODULE]["contextHandle"], 0x2798870)
+            self.assertEqual(json.loads(path.read_text())[cs2_export.MODULE]["contextHandle"], 0x27B8010)
 
     def test_ambiguous_parent_is_not_guessed(self):
         snapshot = self.snapshot()

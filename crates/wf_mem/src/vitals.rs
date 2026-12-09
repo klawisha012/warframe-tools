@@ -4,40 +4,200 @@
 //! Strictly read-only via [`crate::geometry::Memory`]; zero Win32 calls, zero writes.
 //! Follows the 3-tier patch-resilience model:
 //! 1. Strict SHA-256 gate: `DEFAULT_VITALS_OFFSETS` is trusted only when `Warframe.x64.exe`
-//!    matches [`EXPECTED_VITALS_EXE_SHA256`]; otherwise offsets are resolved from PE `.rdata`/`.text`
-//!    or invalidated to [`VitalsOffsets::default`] (`is_verified() == false` -> fail-closed).
-//! 2. Zero fragile vtable RVAs: all engine classes (`TennoAvatar`, `DamageController`,
+//!    matches [`EXPECTED_VITALS_EXE_SHA256`]; otherwise offsets and obfuscated-stat ciphers are
+//!    resolved from PE `.rdata`/`.text` or invalidated to [`VitalsOffsets::default`] (fail-closed).
+//! 2. Zero fragile vtable RVAs: all runtime classes (`TennoAvatar`, `DamageController`,
 //!    `LotusInventoryController`, `PowerSuit`) are validated via `TypeInfo` (`obj + 0x08 -> internTable`).
-//! 3. Auto-resolved `.text`/`.rdata` patterns with strict fail-closed invalidation on any miss.
+//! 3. Auto-resolved `.text`/`.rdata` anchors & dynamic `StatCipher` decoders (survives build-time
+//!    cipher randomization of shift/rotate/op/key/shadow across major updates).
 #![allow(dead_code)]
 
 use crate::geometry::Memory;
 use crate::reader::scan_pattern;
 use crate::type_info::{
     collect_rip_lea_xrefs, find_pe_section_slice, find_unique_cstr_rva, i32_le,
-    resolve_class_typeinfo_from_registration, u32_le, verify_type_exact, verify_type_inherits,
+    resolve_class_typeinfo_from_registration, resolve_class_vtable_from_registration, u32_le,
+    verify_type_exact, verify_type_inherits,
 };
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 /// SHA-256 of the verified `Warframe.x64.exe` build matching [`DEFAULT_VITALS_OFFSETS`].
 pub const EXPECTED_VITALS_EXE_SHA256: &str =
-    "dae100202115919c89440c9ef320f691113ee8dcaf01205cbd180072c35aabdb";
+    "ddfde1fcc67a8896b81703939438ac2d621e074ecd974b1aed6163a21eebb3fd";
 
 /// Static `internTable` RVA matching [`EXPECTED_VITALS_EXE_SHA256`].
-const STATIC_INTERN_TABLE_RVA: u64 = 0x288_E610;
+const STATIC_INTERN_TABLE_RVA: u64 = 0x28A_F250;
+
+/// PE image base used for `.rdata` vtable function pointer decoding during static PE resolution.
+const PE_DEFAULT_IMAGE_BASE: u64 = 0x1_4000_0000;
 
 pub const WEAPON_STATE_RELOAD: u8 = 0x07;
 pub const WEAPON_STATE_MODE_SWITCH: u8 = 0x12;
 const MAX_SANE_INCARNON_CHARGES: u64 = 100_000;
 
-// Confirmed XOR shadow masks & default decode keys.
-const SHADOW_I32_MASK: u32 = 0x9C08_4A47;
-const KEY_I32: u32 = 0xAC7E_8740;
-const SHADOW_F32_MASK: u32 = 0x2C67_B217;
-const KEY_F32: u32 = 0x8637_D1B6;
-const SHADOW_U16_MASK: u16 = 0xE85E;
-const KEY_U16: u16 = 0x810B;
+/// Arithmetic combining operation used by Warframe's build-randomized `Obfuscated<T>` cipher.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum CipherOp {
+    /// `rol(raw, r) ^ (addr >> s) ^ key`
+    #[default]
+    Xor,
+    /// `rol(raw, r) + (key - (addr >> s))`
+    Add,
+}
+
+/// Shadow-word integrity check between `raw` and `shadow` (`[field - sizeof(T)]`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ShadowOp {
+    /// `shadow == raw ^ mask`
+    #[default]
+    Xor,
+    /// `shadow == raw.wrapping_add(mask)`
+    Add,
+}
+
+/// Dynamic 32-bit obfuscated-stat cipher parameters (extracted from `.text` on new builds).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct StatCipher32 {
+    pub addr_shift: u8,
+    pub rot_left: u8,
+    pub value_op: CipherOp,
+    pub key: u32,
+    pub shadow_op: ShadowOp,
+    pub shadow_mask: u32,
+}
+
+impl StatCipher32 {
+    pub const fn is_valid(&self) -> bool {
+        self.addr_shift > 0 && self.addr_shift <= 16 && self.rot_left < 32 && self.key != 0 && self.shadow_mask != 0
+    }
+
+    pub const fn shadow_matches(&self, raw: u32, shadow: u32) -> bool {
+        match self.shadow_op {
+            ShadowOp::Xor => (raw ^ shadow) == self.shadow_mask,
+            ShadowOp::Add => raw.wrapping_add(self.shadow_mask) == shadow,
+        }
+    }
+
+    pub const fn decode_u32(&self, raw: u32, shadow: u32, field_addr: u64) -> Option<u32> {
+        if !self.is_valid() || !self.shadow_matches(raw, shadow) {
+            return None;
+        }
+        let rot = raw.rotate_left(self.rot_left as u32);
+        let addr_part = (field_addr >> self.addr_shift) as u32;
+        let bits = match self.value_op {
+            CipherOp::Xor => rot ^ addr_part ^ self.key,
+            CipherOp::Add => rot.wrapping_add(self.key.wrapping_sub(addr_part)),
+        };
+        Some(bits)
+    }
+
+    pub const fn decode_i32(&self, raw: u32, shadow: u32, field_addr: u64) -> Option<i32> {
+        match self.decode_u32(raw, shadow, field_addr) {
+            Some(bits) => Some(bits as i32),
+            None => None,
+        }
+    }
+
+    pub fn decode_f32(&self, raw: u32, shadow: u32, field_addr: u64) -> Option<f32> {
+        let bits = self.decode_u32(raw, shadow, field_addr)?;
+        let val = f32::from_bits(bits);
+        val.is_finite().then_some(val)
+    }
+
+    #[cfg(test)]
+    pub const fn encode_u32(&self, plain: u32, field_addr: u64) -> (u32, u32) {
+        let addr_part = (field_addr >> self.addr_shift) as u32;
+        let pre = match self.value_op {
+            CipherOp::Xor => plain ^ addr_part ^ self.key,
+            CipherOp::Add => plain.wrapping_sub(self.key.wrapping_sub(addr_part)),
+        };
+        let raw = pre.rotate_right(self.rot_left as u32);
+        let shadow = match self.shadow_op {
+            ShadowOp::Xor => raw ^ self.shadow_mask,
+            ShadowOp::Add => raw.wrapping_add(self.shadow_mask),
+        };
+        (raw, shadow)
+    }
+}
+
+/// Dynamic 16-bit obfuscated-stat cipher parameters (extracted from `.text` on new builds).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct StatCipher16 {
+    pub addr_shift: u8,
+    pub rot_left: u8,
+    pub value_op: CipherOp,
+    pub key: u16,
+    pub shadow_op: ShadowOp,
+    pub shadow_mask: u16,
+}
+
+impl StatCipher16 {
+    pub const fn is_valid(&self) -> bool {
+        self.addr_shift > 0 && self.addr_shift <= 16 && self.rot_left < 16 && self.key != 0 && self.shadow_mask != 0
+    }
+
+    pub const fn shadow_matches(&self, raw: u16, shadow: u16) -> bool {
+        match self.shadow_op {
+            ShadowOp::Xor => (raw ^ shadow) == self.shadow_mask,
+            ShadowOp::Add => raw.wrapping_add(self.shadow_mask) == shadow,
+        }
+    }
+
+    pub const fn decode_u16(&self, raw: u16, shadow: u16, field_addr: u64) -> Option<u16> {
+        if !self.is_valid() || !self.shadow_matches(raw, shadow) {
+            return None;
+        }
+        let rot = raw.rotate_left(self.rot_left as u32);
+        let addr_part = (field_addr >> self.addr_shift) as u16;
+        let val = match self.value_op {
+            CipherOp::Xor => rot ^ addr_part ^ self.key,
+            CipherOp::Add => rot.wrapping_add(self.key.wrapping_sub(addr_part)),
+        };
+        Some(val)
+    }
+
+    #[cfg(test)]
+    pub const fn encode_u16(&self, plain: u16, field_addr: u64) -> (u16, u16) {
+        let addr_part = (field_addr >> self.addr_shift) as u16;
+        let pre = match self.value_op {
+            CipherOp::Xor => plain ^ addr_part ^ self.key,
+            CipherOp::Add => plain.wrapping_sub(self.key.wrapping_sub(addr_part)),
+        };
+        let raw = pre.rotate_right(self.rot_left as u32);
+        let shadow = match self.shadow_op {
+            ShadowOp::Xor => raw ^ self.shadow_mask,
+            ShadowOp::Add => raw.wrapping_add(self.shadow_mask),
+        };
+        (raw, shadow)
+    }
+}
+
+/// Verified build ciphers for [`EXPECTED_VITALS_EXE_SHA256`].
+pub const DEFAULT_CIPHER_I32: StatCipher32 = StatCipher32 {
+    addr_shift: 4,
+    rot_left: 15, // ror 17
+    value_op: CipherOp::Add,
+    key: 0xD87E_C5E0,
+    shadow_op: ShadowOp::Add,
+    shadow_mask: 0xAED9_EA40,
+};
+pub const DEFAULT_CIPHER_F32: StatCipher32 = StatCipher32 {
+    addr_shift: 3,
+    rot_left: 8, // ror 24
+    value_op: CipherOp::Xor,
+    key: 0x8B5D_1835,
+    shadow_op: ShadowOp::Add,
+    shadow_mask: 0x1197_D07D,
+};
+pub const DEFAULT_CIPHER_U16: StatCipher16 = StatCipher16 {
+    addr_shift: 4,
+    rot_left: 6, // ror 10
+    value_op: CipherOp::Add,
+    key: 0xF6BB,
+    shadow_op: ShadowOp::Xor,
+    shadow_mask: 0x243A,
+};
 
 /// Verified memory layout offsets for `TennoAvatar`, `DamageController`, `LotusInventoryController`,
 /// `PowerSuit`, and `LotusWeapon`. Zero vtable RVAs: class identity is verified via `TypeInfo`.
@@ -52,9 +212,15 @@ pub struct VitalsOffsets {
     pub avatar_inventory_ctrl_handle_off: u64,
     pub dc_owner_off: u64,
     pub dc_shield_off: u64,
+    pub dc_dmg_mult_off: u64,
+    pub dc_invulnerable_off: u64,
+    pub dc_is_predeath_off: u64,
     pub ic_channel_slot_off: u64,
     pub ic_weapons_array_off: u64,
-    pub ic_ammo_types_off: u64,
+    /// Unified ammo-pool array `{ ptr: u64, byte_len: u32 }` on `LotusInventoryController`.
+    pub ic_ammo_entries_off: u64,
+    pub ic_ammo_entry_stride: u64,
+    pub ic_ammo_entry_value_off: u64,
     pub ic_power_suit_handle_off: u64,
     pub ic_delegation_flag_off: u64,
     pub suit_owner_handle_off: u64,
@@ -72,13 +238,13 @@ pub struct VitalsOffsets {
     pub weapon_incarnon_unlocked_off: u64,
     pub weapon_cur_charges_off: u64,
     pub weapon_max_charges_off: u64,
-    pub key_i32: u32,
-    pub key_f32: u32,
-    pub key_u16: u16,
+    pub cipher_i32: StatCipher32,
+    pub cipher_f32: StatCipher32,
+    pub cipher_u16: StatCipher16,
 }
 
 impl VitalsOffsets {
-    /// Returns `true` only when `intern_table_rva` and every required struct field offset & key are populated.
+    /// Returns `true` only when `intern_table_rva`, every field offset, and all 3 ciphers are valid.
     pub const fn is_verified(&self) -> bool {
         self.intern_table_rva != 0
             && self.avatar_hp_off != 0
@@ -89,9 +255,14 @@ impl VitalsOffsets {
             && self.avatar_inventory_ctrl_handle_off != 0
             && self.dc_owner_off != 0
             && self.dc_shield_off != 0
+            && self.dc_dmg_mult_off != 0
+            && self.dc_invulnerable_off != 0
+            && self.dc_is_predeath_off != 0
             && self.ic_channel_slot_off != 0
             && self.ic_weapons_array_off != 0
-            && self.ic_ammo_types_off != 0
+            && self.ic_ammo_entries_off != 0
+            && self.ic_ammo_entry_stride >= 0x10
+            && self.ic_ammo_entry_value_off >= 2
             && self.ic_power_suit_handle_off != 0
             && self.ic_delegation_flag_off != 0
             && self.suit_owner_handle_off != 0
@@ -109,9 +280,9 @@ impl VitalsOffsets {
             && self.weapon_incarnon_unlocked_off != 0
             && self.weapon_cur_charges_off != 0
             && self.weapon_max_charges_off != 0
-            && self.key_i32 != 0
-            && self.key_f32 != 0
-            && self.key_u16 != 0
+            && self.cipher_i32.is_valid()
+            && self.cipher_f32.is_valid()
+            && self.cipher_u16.is_valid()
     }
 }
 
@@ -125,30 +296,35 @@ pub const DEFAULT_VITALS_OFFSETS: VitalsOffsets = VitalsOffsets {
     avatar_damage_ctrl_handle_off: 0x8D0,
     avatar_inventory_ctrl_handle_off: 0x8E8,
     dc_owner_off: 0x28,
-    dc_shield_off: 0x1E54,
+    dc_shield_off: 0x1F94,
+    dc_dmg_mult_off: 0xBE8,
+    dc_invulnerable_off: 0xC59,
+    dc_is_predeath_off: 0x1679,
     ic_channel_slot_off: 0x5CB,
-    ic_weapons_array_off: 0x8E8,
-    ic_ammo_types_off: 0xC40,
-    ic_power_suit_handle_off: 0xD00,
-    ic_delegation_flag_off: 0x1A4B,
+    ic_weapons_array_off: 0x8D8,
+    ic_ammo_entries_off: 0xC30,
+    ic_ammo_entry_stride: 0x38,
+    ic_ammo_entry_value_off: 0x2A,
+    ic_power_suit_handle_off: 0xCD0,
+    ic_delegation_flag_off: 0x1A1B,
     suit_owner_handle_off: 0xF8,
-    suit_energy_off: 0x39F8,
-    suit_delegation_flag_off: 0x3F10,
-    suit_delegation_handle_off: 0x3F18,
-    weapon_clip_size_off: 0x610,
-    weapon_ammo_in_clip_plain_off: 0x630,
-    weapon_ammo_in_clip_enc_off: 0x662,
-    weapon_behaviors_off: 0x7D0,
-    weapon_active_behavior_off: 0x8A8,
-    behavior_uses_charges_off: 0x14B,
-    weapon_state_off: 0xCEA,
-    weapon_incarnon_active_off: 0x1DC8,
-    weapon_incarnon_unlocked_off: 0x1DCA,
-    weapon_cur_charges_off: 0x3218,
-    weapon_max_charges_off: 0x3220,
-    key_i32: KEY_I32,
-    key_f32: KEY_F32,
-    key_u16: KEY_U16,
+    suit_energy_off: 0x39C8,
+    suit_delegation_flag_off: 0x3EE0,
+    suit_delegation_handle_off: 0x3EE8,
+    weapon_clip_size_off: 0x620,
+    weapon_ammo_in_clip_plain_off: 0x640,
+    weapon_ammo_in_clip_enc_off: 0x672,
+    weapon_behaviors_off: 0x7E0,
+    weapon_active_behavior_off: 0x8B8,
+    behavior_uses_charges_off: 0x143,
+    weapon_state_off: 0xCFA,
+    weapon_incarnon_active_off: 0x1DD8,
+    weapon_incarnon_unlocked_off: 0x1DDA,
+    weapon_cur_charges_off: 0x31E8,
+    weapon_max_charges_off: 0x31F0,
+    cipher_i32: DEFAULT_CIPHER_I32,
+    cipher_f32: DEFAULT_CIPHER_F32,
+    cipher_u16: DEFAULT_CIPHER_U16,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -205,8 +381,6 @@ pub struct IncarnonState {
 }
 
 impl IncarnonState {
-    /// True when the active weapon has Incarnon unlocked, is in base form, is not already
-    /// transforming, and the charge gauge is 100% full (`charges >= max_charges > 0`).
     pub fn is_ready(&self) -> bool {
         self.unlocked
             && !self.active
@@ -215,7 +389,6 @@ impl IncarnonState {
             && self.charges >= self.max_charges
     }
 
-    /// True while the weapon is in `MODE_SWITCH` (`0x12`) animation.
     pub fn is_transforming_anim(&self) -> bool {
         self.switching
     }
@@ -223,12 +396,9 @@ impl IncarnonState {
 
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum IncarnonRead {
-    /// Avatar / InventoryController memory chain could not be validated or offsets are unverified.
     #[default]
     Unavailable,
-    /// InventoryController validated, but no weapon is currently held in hand (`slot == 0x0E`).
     Holstered,
-    /// Active held weapon read via `InventoryController::GetActiveWeapon`.
     Weapon(IncarnonState),
 }
 
@@ -240,46 +410,25 @@ pub struct WeaponState {
     pub reserve_ammo: Option<u16>,
 }
 
-/// Decodes an obfuscated `i32` stat (HP, base max HP, shield) with explicit key after verifying shadow XOR.
-pub fn decode_enc_i32_with_key(raw: u32, shadow: u32, field_addr: u64, key: u32) -> Option<i32> {
-    if raw ^ shadow != SHADOW_I32_MASK {
-        return None;
-    }
-    let bits = raw.rotate_left(19) ^ ((field_addr >> 3) as u32) ^ key;
-    Some(bits as i32)
+pub fn decode_enc_i32_with_cipher(
+    raw: u32,
+    shadow: u32,
+    field_addr: u64,
+    cipher: StatCipher32,
+) -> Option<i32> {
+    cipher.decode_i32(raw, shadow, field_addr)
 }
 
-/// Decodes an obfuscated `i32` stat using default build key.
 pub fn decode_enc_i32(raw: u32, shadow: u32, field_addr: u64) -> Option<i32> {
-    decode_enc_i32_with_key(raw, shadow, field_addr, KEY_I32)
+    DEFAULT_CIPHER_I32.decode_i32(raw, shadow, field_addr)
 }
 
-/// Decodes an obfuscated `f32` stat (energy) with explicit key after verifying shadow XOR and finiteness.
-pub fn decode_enc_f32_with_key(raw: u32, shadow: u32, field_addr: u64, key: u32) -> Option<f32> {
-    if raw ^ shadow != SHADOW_F32_MASK {
-        return None;
-    }
-    let bits = raw.rotate_left(17) ^ ((field_addr >> 3) as u32) ^ key;
-    let val = f32::from_bits(bits);
-    val.is_finite().then_some(val)
-}
-
-/// Decodes an obfuscated `f32` stat using default build key.
 pub fn decode_enc_f32(raw: u32, shadow: u32, field_addr: u64) -> Option<f32> {
-    decode_enc_f32_with_key(raw, shadow, field_addr, KEY_F32)
+    DEFAULT_CIPHER_F32.decode_f32(raw, shadow, field_addr)
 }
 
-/// Decodes an obfuscated `u16` stat (reserve ammo, encrypted clip ammo) with explicit key.
-pub fn decode_enc_u16_with_key(raw: u16, shadow: u16, field_addr: u64, key: u16) -> Option<u16> {
-    if raw ^ shadow != SHADOW_U16_MASK {
-        return None;
-    }
-    Some(raw.rotate_left(1) ^ ((field_addr >> 3) as u16) ^ key)
-}
-
-/// Decodes an obfuscated `u16` stat using default build key.
 pub fn decode_enc_u16(raw: u16, shadow: u16, field_addr: u64) -> Option<u16> {
-    decode_enc_u16_with_key(raw, shadow, field_addr, KEY_U16)
+    DEFAULT_CIPHER_U16.decode_u16(raw, shadow, field_addr)
 }
 
 fn read_u8<M: Memory>(mem: &M, addr: u64) -> Option<u8> {
@@ -302,7 +451,6 @@ fn read_u64<M: Memory>(mem: &M, addr: u64) -> Option<u64> {
     mem.read(addr, &mut buf).then(|| u64::from_le_bytes(buf))
 }
 
-/// Double-dereferences an engine handle `**(obj + off)`.
 fn deref_handle<M: Memory>(mem: &M, handle_slot_addr: u64) -> Option<u64> {
     let h = read_u64(mem, handle_slot_addr)?;
     if h == 0 {
@@ -312,22 +460,22 @@ fn deref_handle<M: Memory>(mem: &M, handle_slot_addr: u64) -> Option<u64> {
     (ptr != 0).then_some(ptr)
 }
 
-fn read_enc_i32<M: Memory>(mem: &M, field_addr: u64, key: u32) -> Option<i32> {
+fn read_enc_i32<M: Memory>(mem: &M, field_addr: u64, cipher: StatCipher32) -> Option<i32> {
     let shadow = read_u32(mem, field_addr.checked_sub(4)?)?;
     let raw = read_u32(mem, field_addr)?;
-    decode_enc_i32_with_key(raw, shadow, field_addr, key)
+    cipher.decode_i32(raw, shadow, field_addr)
 }
 
-fn read_enc_f32<M: Memory>(mem: &M, field_addr: u64, key: u32) -> Option<f32> {
+fn read_enc_f32<M: Memory>(mem: &M, field_addr: u64, cipher: StatCipher32) -> Option<f32> {
     let shadow = read_u32(mem, field_addr.checked_sub(4)?)?;
     let raw = read_u32(mem, field_addr)?;
-    decode_enc_f32_with_key(raw, shadow, field_addr, key)
+    cipher.decode_f32(raw, shadow, field_addr)
 }
 
-fn read_enc_u16<M: Memory>(mem: &M, field_addr: u64, key: u16) -> Option<u16> {
+fn read_enc_u16<M: Memory>(mem: &M, field_addr: u64, cipher: StatCipher16) -> Option<u16> {
     let shadow = read_u16(mem, field_addr.checked_sub(2)?)?;
     let raw = read_u16(mem, field_addr)?;
-    decode_enc_u16_with_key(raw, shadow, field_addr, key)
+    cipher.decode_u16(raw, shadow, field_addr)
 }
 
 /// Reads confirmed player vitals and weapon state via explicit [`VitalsOffsets`] and vtable-free
@@ -350,11 +498,11 @@ pub fn read_vitals_and_weapon_with_offsets<M: Memory>(
         return (vitals, weapon_state);
     }
 
-    vitals.hp = read_enc_i32(mem, avatar.wrapping_add(offsets.avatar_hp_off), offsets.key_i32);
+    vitals.hp = read_enc_i32(mem, avatar.wrapping_add(offsets.avatar_hp_off), offsets.cipher_i32);
     vitals.base_max_hp = read_enc_i32(
         mem,
         avatar.wrapping_add(offsets.avatar_base_max_hp_off),
-        offsets.key_i32,
+        offsets.cipher_i32,
     );
     if enable_experimental {
         vitals.dead = read_u8(mem, avatar.wrapping_add(offsets.avatar_dead_off)).map(|b| b != 0);
@@ -364,7 +512,8 @@ pub fn read_vitals_and_weapon_with_offsets<M: Memory>(
         if verify_type_inherits(mem, module_base, offsets.intern_table_rva, dc, "DamageController")
             && read_u64(mem, dc.wrapping_add(offsets.dc_owner_off)) == Some(avatar)
         {
-            vitals.shield = read_enc_i32(mem, dc.wrapping_add(offsets.dc_shield_off), offsets.key_i32);
+            vitals.shield =
+                read_enc_i32(mem, dc.wrapping_add(offsets.dc_shield_off), offsets.cipher_i32);
         }
     }
 
@@ -414,7 +563,7 @@ pub fn read_vitals_and_weapon_with_offsets<M: Memory>(
         weapon_state.ammo_in_clip = read_enc_u16(
             mem,
             weapon.wrapping_add(offsets.weapon_ammo_in_clip_enc_off),
-            offsets.key_u16,
+            offsets.cipher_u16,
         )
         .or_else(|| read_u16(mem, weapon.wrapping_add(offsets.weapon_ammo_in_clip_plain_off)));
     }
@@ -426,7 +575,6 @@ pub fn read_vitals_and_weapon_with_offsets<M: Memory>(
     (vitals, weapon_state)
 }
 
-/// Convenience wrapper using [`DEFAULT_VITALS_OFFSETS`] (prefer [`read_vitals_and_weapon_with_offsets`]).
 pub fn read_vitals_and_weapon<M: Memory>(
     mem: &M,
     module_base: u64,
@@ -472,17 +620,16 @@ fn read_suit_energy<M: Memory>(
                 return read_enc_f32(
                     mem,
                     deleg_suit.wrapping_add(offsets.suit_energy_off),
-                    offsets.key_f32,
+                    offsets.cipher_f32,
                 )
                 .filter(|&e| e >= 0.0);
             }
         }
     }
-    read_enc_f32(mem, suit.wrapping_add(offsets.suit_energy_off), offsets.key_f32)
+    read_enc_f32(mem, suit.wrapping_add(offsets.suit_energy_off), offsets.cipher_f32)
         .filter(|&e| e >= 0.0)
 }
 
-/// Reads active form energy via explicit [`VitalsOffsets`] and vtable-free `TypeInfo` validation.
 pub fn read_active_form_energy_with_offsets<M: Memory>(
     mem: &M,
     module_base: u64,
@@ -519,7 +666,6 @@ pub fn read_active_form_energy_with_offsets<M: Memory>(
     read_suit_energy(mem, module_base, avatar, ic, allow_delegated_suit, offsets)
 }
 
-/// Convenience wrapper using [`DEFAULT_VITALS_OFFSETS`].
 pub fn read_active_form_energy<M: Memory>(
     mem: &M,
     module_base: u64,
@@ -535,8 +681,6 @@ pub fn read_active_form_energy<M: Memory>(
     )
 }
 
-/// Reads Incarnon charge, active-form, and mode-switch animation state via explicit [`VitalsOffsets`]
-/// and vtable-free `TypeInfo` validation. Fails closed when `!offsets.is_verified()`.
 pub fn read_active_incarnon_with_offsets<M: Memory>(
     mem: &M,
     module_base: u64,
@@ -608,7 +752,6 @@ pub fn read_active_incarnon_with_offsets<M: Memory>(
     })
 }
 
-/// Convenience wrapper using [`DEFAULT_VITALS_OFFSETS`].
 pub fn read_active_incarnon<M: Memory>(mem: &M, module_base: u64, avatar: u64) -> IncarnonRead {
     read_active_incarnon_with_offsets(mem, module_base, avatar, &DEFAULT_VITALS_OFFSETS)
 }
@@ -663,28 +806,212 @@ fn read_reserve_ammo<M: Memory>(
     if ammo_type == 0 {
         return None;
     }
-    let types = read_u64(mem, ic.wrapping_add(offsets.ic_ammo_types_off))?;
-    let count = (read_u32(mem, ic.wrapping_add(offsets.ic_ammo_types_off + 8))? / 0x20).min(256) as u64;
-    let pool = read_u64(mem, ic.wrapping_add(offsets.ic_ammo_types_off + 0x10))?;
-    if types == 0 || pool == 0 {
+    let entries = read_u64(mem, ic.wrapping_add(offsets.ic_ammo_entries_off))?;
+    let byte_len = read_u32(mem, ic.wrapping_add(offsets.ic_ammo_entries_off + 8))? as u64;
+    if entries == 0 || offsets.ic_ammo_entry_stride == 0 {
         return None;
     }
+    let count = (byte_len / offsets.ic_ammo_entry_stride).min(256);
     for i in 0..count {
-        if read_u64(mem, types.wrapping_add(i * 0x20)) == Some(ammo_type) {
-            let field = pool.wrapping_add(i * 0x10 + 0x0A);
-            return read_enc_u16(mem, field, offsets.key_u16);
+        let entry = entries.wrapping_add(i * offsets.ic_ammo_entry_stride);
+        if read_u64(mem, entry) == Some(ammo_type) {
+            let field = entry.wrapping_add(offsets.ic_ammo_entry_value_off);
+            return read_enc_u16(mem, field, offsets.cipher_u16);
         }
     }
     None
 }
 
-// ---------- PE .rdata / .text auto-resolver + strict SHA-256 gate ----------
+// ---------- Dynamic StatCipher & PE .rdata/.text auto-resolver ----------
 
-fn resolve_avatar_handle_via_typeinfo(
-    text: &[u8],
-    text_va: u64,
-    ti_rva: u64,
-) -> Option<u64> {
+fn parse_sar_imm8(win: &[u8]) -> Option<u8> {
+    for w in win.windows(4) {
+        if matches!(w[0], 0x48 | 0x49)
+            && w[1] == 0xC1
+            && (0xF8..=0xFF).contains(&w[2])
+            && (1..=16).contains(&w[3])
+        {
+            return Some(w[3]);
+        }
+    }
+    None
+}
+
+fn parse_rot32(win: &[u8]) -> Option<u8> {
+    for w in win.windows(3) {
+        if w[0] == 0xC1 && (0xC0..=0xCF).contains(&w[1]) && w[2] > 0 && w[2] < 32 {
+            return Some(if w[1] < 0xC8 { w[2] } else { (32 - w[2]) & 31 });
+        }
+    }
+    None
+}
+
+fn parse_rot16(win: &[u8]) -> Option<u8> {
+    for i in 0..win.len().saturating_sub(2) {
+        if win[i] == 0x66 {
+            if win[i + 1] == 0xD1 && (0xC0..=0xCF).contains(&win[i + 2]) {
+                return Some(if win[i + 2] < 0xC8 { 1 } else { 15 });
+            }
+            if i + 3 < win.len()
+                && win[i + 1] == 0xC1
+                && (0xC0..=0xCF).contains(&win[i + 2])
+                && win[i + 3] > 0
+                && win[i + 3] < 16
+            {
+                return Some(if win[i + 2] < 0xC8 { win[i + 3] } else { (16 - win[i + 3]) & 15 });
+            }
+        }
+    }
+    None
+}
+
+/// Byte length of an x86-64 `mov [mem]/reg, r32` (`[REX] 89 <modrm> [sib] [disp]`) instruction.
+fn x64_store32_len(code: &[u8]) -> Option<usize> {
+    let p = usize::from(!code.is_empty() && (0x40..=0x4F).contains(&code[0]));
+    if code.len() < p + 2 || code[p] != 0x89 {
+        return None;
+    }
+    let modrm = code[p + 1];
+    let md = modrm >> 6;
+    let rm = modrm & 7;
+    let mut len = p + 2;
+    match md {
+        0 => {
+            if rm == 5 {
+                len += 4;
+            } else if rm == 4 {
+                let sib = *code.get(len)?;
+                len += 1 + if (sib & 7) == 5 { 4 } else { 0 };
+            }
+        }
+        1 => len += 1 + usize::from(rm == 4),
+        2 => len += 4 + usize::from(rm == 4),
+        _ => {}
+    }
+    (len <= code.len()).then_some(len)
+}
+
+/// Scans `.text` for an encoder (`key` followed closely by inverse 32-bit rotate + shadow store)
+/// to extract `(ShadowOp, shadow_mask)`.
+fn find_shadow_op32(text: &[u8], key: u32, decode_rot_left: u8) -> Option<(ShadowOp, u32)> {
+    let enc_rol = (32 - decode_rot_left) & 31; // inverse of decode's rot_left is rol (32-r) / ror r
+    let key_b = key.to_le_bytes();
+    let neg_key_b = key.wrapping_neg().to_le_bytes();
+    let mut pos = 0usize;
+    while pos + 4 <= text.len() {
+        let Some(rel) = text[pos..].windows(4).position(|w| w == key_b || w == neg_key_b) else {
+            break;
+        };
+        let idx = pos + rel;
+        let tail = &text[idx..(idx + 0x58).min(text.len())];
+        // Find inverse rotate instruction (`C1 C0..C7 enc_rol` or `C1 C8..CF decode_rot_left`)
+        for k in 0..tail.len().saturating_sub(14) {
+            let is_inv_rot = tail[k] == 0xC1
+                && ((matches!(tail[k + 1], 0xC0..=0xC7) && tail[k + 2] == enc_rol)
+                    || (matches!(tail[k + 1], 0xC8..=0xCF) && tail[k + 2] == decode_rot_left));
+            if !is_inv_rot {
+                continue;
+            }
+            let after = &tail[k + 3..(k + 24).min(tail.len())];
+            // Step past the raw `89` store instruction so ModR/M `0x05` (`[rip+disp32]`) is never mistaken for `add eax, imm32`.
+            let Some(store_end) = x64_store32_len(after) else {
+                continue;
+            };
+            let rest = &after[store_end..];
+            for m in 0..rest.len().saturating_sub(5) {
+                // `05 imm32` (add eax, imm32)
+                if rest[m] == 0x05 && m + 6 <= rest.len() && rest[m + 5..].contains(&0x89) {
+                    let mask = u32_le(rest, m + 1);
+                    if mask != 0 && mask != key {
+                        return Some((ShadowOp::Add, mask));
+                    }
+                }
+                // `8D 8x imm32` (lea reg, [reg + imm32])
+                if rest[m] == 0x8D
+                    && (rest[m + 1] & 0xC0) == 0x80
+                    && m + 7 <= rest.len()
+                    && rest[m + 6..].contains(&0x89)
+                {
+                    let mask = u32_le(rest, m + 2);
+                    if mask != 0 && mask != key {
+                        return Some((ShadowOp::Add, mask));
+                    }
+                }
+                // `35 imm32` (xor eax, imm32) or `81 F0..F7 imm32` (xor r32, imm32)
+                if rest[m] == 0x35 && m + 6 <= rest.len() && rest[m + 5..].contains(&0x89) {
+                    let mask = u32_le(rest, m + 1);
+                    if mask != 0 && mask != key {
+                        return Some((ShadowOp::Xor, mask));
+                    }
+                }
+                if rest[m] == 0x81
+                    && (0xF0..=0xF7).contains(&rest[m + 1])
+                    && m + 7 <= rest.len()
+                    && rest[m + 6..].contains(&0x89)
+                {
+                    let mask = u32_le(rest, m + 2);
+                    if mask != 0 && mask != key {
+                        return Some((ShadowOp::Xor, mask));
+                    }
+                }
+            }
+        }
+        pos = idx + 1;
+    }
+    None
+}
+
+/// Scans `.text` for a 16-bit encoder (`66 C1 C0..C7 enc_rol` or `66 D1 C8..CF` near `key`)
+/// to extract `(ShadowOp, shadow_mask)`.
+fn find_shadow_op16(text: &[u8], key: u16, decode_rot_left: u8) -> Option<(ShadowOp, u16)> {
+    let enc_rol = (16 - decode_rot_left) & 15;
+    let key_b = key.to_le_bytes();
+    let mut pos = 0usize;
+    while pos + 2 <= text.len() {
+        let Some(rel) = text[pos..].windows(2).position(|w| w == key_b) else {
+            break;
+        };
+        let idx = pos + rel;
+        let win_lo = idx.saturating_sub(0x30);
+        let win = &text[win_lo..(idx + 0x78).min(text.len())];
+        for k in 0..win.len().saturating_sub(14) {
+            let is_inv_rot = win[k] == 0x66
+                && ((win[k + 1] == 0xC1
+                    && ((matches!(win[k + 2], 0xC0..=0xC7) && win[k + 3] == enc_rol)
+                        || (matches!(win[k + 2], 0xC8..=0xCF) && win[k + 3] == decode_rot_left)))
+                    || (win[k + 1] == 0xD1
+                        && ((matches!(win[k + 2], 0xC0..=0xC7) && enc_rol == 1)
+                            || (matches!(win[k + 2], 0xC8..=0xCF) && decode_rot_left == 1))));
+            if !is_inv_rot {
+                continue;
+            }
+            let pre = &win[k.saturating_sub(18)..k];
+            let after = &win[k..(k + 24).min(win.len())];
+            // Pattern: `mov r32, imm16` (`B8..BF xx xx 00 00` or `41 B8..BF xx xx 00 00`) in `pre`,
+            // followed by `66 89` (store raw) + `66 [41] 33` (xor) or `66 [41] 03` (add) + `66 89` (store shadow).
+            let has_xor = after.windows(2).any(|w| w == [0x66, 0x33])
+                || after.windows(3).any(|w| w == [0x66, 0x41, 0x33]);
+            let has_add = after.windows(2).any(|w| w == [0x66, 0x03])
+                || after.windows(3).any(|w| w == [0x66, 0x41, 0x03]);
+            if !has_xor && !has_add {
+                continue;
+            }
+            for m in (0..pre.len().saturating_sub(4)).rev() {
+                if (0xB8..=0xBF).contains(&pre[m]) && pre[m + 3] == 0 && pre[m + 4] == 0 {
+                    let mask = u16::from_le_bytes([pre[m + 1], pre[m + 2]]);
+                    if mask != 0 && mask != key {
+                        let op = if has_xor { ShadowOp::Xor } else { ShadowOp::Add };
+                        return Some((op, mask));
+                    }
+                }
+            }
+        }
+        pos = idx + 1;
+    }
+    None
+}
+
+fn resolve_avatar_handle_via_typeinfo(text: &[u8], text_va: u64, ti_rva: u64) -> Option<u64> {
     let xrefs = collect_rip_lea_xrefs(text, text_va, &[ti_rva]);
     let mut found = None;
     for &x in xrefs.get(&ti_rva)? {
@@ -693,8 +1020,6 @@ fn resolve_avatar_handle_via_typeinfo(
         if win.len() < 16 {
             continue;
         }
-        // Look for `mov rax, [reg + disp32]` followed closely by handle deref (`mov r8/rbx, [rax]`)
-        // and TypeInfo load (`mov rcx/rdx, [r8/rbx + 0x08]`).
         for k in 0..=win.len() - 16 {
             if win[k] == 0x48 && win[k + 1] == 0x8B && (win[k + 2] & 0xF8) == 0x80 {
                 let disp = i32_le(win, k + 3);
@@ -706,7 +1031,10 @@ fn resolve_avatar_handle_via_typeinfo(
                     matches!(w, [0x4C, 0x8B, 0x00] | [0x48, 0x8B, 0x18] | [0x48, 0x8B, 0x08])
                 });
                 let has_ti_load = tail.windows(4).any(|w| {
-                    matches!(w, [0x49, 0x8B, 0x48, 0x08] | [0x48, 0x8B, 0x53, 0x08] | [0x48, 0x8B, 0x49, 0x08])
+                    matches!(
+                        w,
+                        [0x49, 0x8B, 0x48, 0x08] | [0x48, 0x8B, 0x53, 0x08] | [0x48, 0x8B, 0x49, 0x08]
+                    )
                 });
                 if has_deref && has_ti_load {
                     let cand = disp as u64;
@@ -721,8 +1049,9 @@ fn resolve_avatar_handle_via_typeinfo(
     found
 }
 
-/// Resolves all [`VitalsOffsets`] fields from PE `.rdata`/`.text` anchors without trusting any
-/// hardcoded offsets or vtable RVAs. Returns `None` (fail-closed) if any anchor fails.
+/// Resolves all [`VitalsOffsets`] fields and dynamic [`StatCipher32`]/[`StatCipher16`] parameters
+/// directly from PE `.rdata`/`.text` anchors without trusting any hardcoded offsets or vtable RVAs.
+/// Returns `None` (fail-closed) if any single anchor or cipher cannot be uniquely resolved.
 pub fn resolve_vitals_offsets_from_pe_bytes(
     pe: &[u8],
     intern_table_rva: u64,
@@ -733,47 +1062,167 @@ pub fn resolve_vitals_offsets_from_pe_bytes(
     let (text_va, text) = find_pe_section_slice(pe, b".text")?;
     let (rdata_va, rdata) = find_pe_section_slice(pe, b".rdata")?;
 
-    // 1. PowerSuit::GetEnergy -> suit_delegation_handle, suit_delegation_flag, suit_energy, key_f32
+    // 1. PowerSuit::GetEnergy -> suit_delegation_handle, suit_delegation_flag, suit_energy, cipher_f32
     let h_energy = scan_pattern(
         text,
-        "48 8B 81 ? ? 00 00 48 8B 10 48 85 D2 74 ? 80 B9 ? ? 00 00 00 74 ? 48 8B 02 48 8B CA 48 FF A0 ? ? 00 00 48 8D 81 ? ? 00 00 8B 08 C1 C1 11 48 C1 F8 03 33 C8 81 F1 ? ? ? ? 66 0F 6E C1 C3",
+        "48 8B 81 ? ? 00 00 48 8B 10 48 85 D2 74 ? 80 B9 ? ? 00 00 00 74 ? 48 8B 02 48 8B CA 48 FF A0 ? ? 00 00",
     )?;
     let suit_delegation_handle_off = u32_le(text, h_energy + 3) as u64;
     let suit_delegation_flag_off = u32_le(text, h_energy + 17) as u64;
-    let suit_energy_off = u32_le(text, h_energy + 40) as u64;
-    let key_f32 = u32_le(text, h_energy + 57);
-
-    // 2. Avatar::SetHealth -> avatar_hp_off, avatar_dead_off (hp + 0x0C), key_i32
-    let h_hp = scan_pattern(
-        text,
-        "8B 81 ? ? 00 00 48 8B D9 48 89 74 24 60 48 89 7C 24 78 48 8D B9 ? ? 00 00 48 C1 FF 03 8B F7 C1 C0 13 81 F6 ? ? ? ?",
-    )?;
-    let avatar_hp_off = u32_le(text, h_hp + 2) as u64;
-    if u32_le(text, h_hp + 22) as u64 != avatar_hp_off {
+    let e_tail = &text[h_energy + 37..(h_energy + 96).min(text.len())];
+    if e_tail.len() < 28 || &e_tail[0..3] != [0x48, 0x8D, 0x81] {
         return None;
     }
-    let key_i32 = u32_le(text, h_hp + 37);
-    let avatar_dead_off = avatar_hp_off.checked_add(0x0C)?;
+    let suit_energy_off = u32_le(e_tail, 3) as u64;
+    let f32_addr_shift = parse_sar_imm8(e_tail)?;
+    let f32_rot_left = parse_rot32(e_tail)?;
+    let (f32_value_op, f32_key) = e_tail
+        .windows(6)
+        .find_map(|w| {
+            if w[0] == 0x81 && (0xF0..=0xF7).contains(&w[1]) {
+                Some((CipherOp::Xor, u32_le(w, 2)))
+            } else {
+                None
+            }
+        })
+        .or_else(|| {
+            e_tail.windows(5).find_map(|w| {
+                if (0xB8..=0xBF).contains(&w[0]) && e_tail.contains(&0x03) {
+                    Some((CipherOp::Add, u32_le(w, 1)))
+                } else {
+                    None
+                }
+            })
+        })?;
+    let (f32_shadow_op, f32_shadow_mask) = find_shadow_op32(text, f32_key, f32_rot_left)?;
+    let cipher_f32 = StatCipher32 {
+        addr_shift: f32_addr_shift,
+        rot_left: f32_rot_left,
+        value_op: f32_value_op,
+        key: f32_key,
+        shadow_op: f32_shadow_op,
+        shadow_mask: f32_shadow_mask,
+    };
 
-    // 3. Avatar::GetMaxHealth -> avatar_base_max_hp_off
-    let h_max_hp = scan_pattern(
+    // 2. Avatar::SetHealth -> avatar_hp_off, avatar_dead_off, cipher_i32
+    let h_hp_anchor = scan_pattern(
         text,
-        "8B 99 ? ? 00 00 48 8D B1 ? ? 00 00 C1 C3 13 0F B6 EA 48 C1 FE 03 48 8B F9 33 DE 81 F3 ? ? ? ?",
+        "0F 8F ? ? 00 00 85 D2 0F 8E ? ? 00 00 4C 89 64 24",
     )?;
-    let avatar_base_max_hp_off = u32_le(text, h_max_hp + 2) as u64;
-    if u32_le(text, h_max_hp + 9) as u64 != avatar_base_max_hp_off {
+    let hp_pre = &text[h_hp_anchor.saturating_sub(0x48)..h_hp_anchor];
+    let avatar_hp_off = hp_pre
+        .windows(7)
+        .find_map(|w| {
+            if w[0] == 0x48 && w[1] == 0x8D && matches!(w[2], 0x81 | 0xB9) {
+                let d = u32_le(w, 3) as u64;
+                (0x300..=0x900).contains(&d).then_some(d)
+            } else {
+                None
+            }
+        })?;
+    let i32_addr_shift = parse_sar_imm8(hp_pre)?;
+    let i32_rot_left = parse_rot32(hp_pre)?;
+    let (i32_value_op, i32_key) = hp_pre
+        .windows(6)
+        .find_map(|w| {
+            if w[0] == 0x81 && (0xF0..=0xF7).contains(&w[1]) {
+                Some((CipherOp::Xor, u32_le(w, 2)))
+            } else {
+                None
+            }
+        })
+        .or_else(|| {
+            hp_pre.windows(5).find_map(|w| {
+                if (0xB8..=0xBF).contains(&w[0]) && hp_pre.contains(&0x03) {
+                    let k = u32_le(w, 1);
+                    (k > 0xFFFF).then_some((CipherOp::Add, k))
+                } else {
+                    None
+                }
+            })
+        })?;
+    let (i32_shadow_op, i32_shadow_mask) = find_shadow_op32(text, i32_key, i32_rot_left)?;
+    let cipher_i32 = StatCipher32 {
+        addr_shift: i32_addr_shift,
+        rot_left: i32_rot_left,
+        value_op: i32_value_op,
+        key: i32_key,
+        shadow_op: i32_shadow_op,
+        shadow_mask: i32_shadow_mask,
+    };
+    let hp_post = &text[h_hp_anchor..(h_hp_anchor + 0x1A0).min(text.len())];
+    let avatar_dead_off = hp_post
+        .windows(7)
+        .find_map(|w| {
+            if w[0] == 0x80 && w[1] == 0xBB && w[6] == 0x00 {
+                let d = u32_le(w, 2) as u64;
+                (d > avatar_hp_off && d <= avatar_hp_off + 0x20).then_some(d)
+            } else {
+                None
+            }
+        })?;
+
+    // 3. Avatar::GetBaseMaxHealth (verified getter at avatar_hp_off - 0x38 with cipher_i32.key)
+    let cand_max_hp = avatar_hp_off.checked_sub(0x38)?;
+    let max_hp_lea = [0x48, 0x8D, 0x91]
+        .into_iter()
+        .chain((cand_max_hp as u32).to_le_bytes())
+        .collect::<Vec<u8>>();
+    let max_hp_ok = text.windows(max_hp_lea.len()).enumerate().any(|(i, w)| {
+        w == max_hp_lea.as_slice()
+            && text[i..(i + 0x28).min(text.len())]
+                .windows(4)
+                .any(|k| k == i32_key.to_le_bytes())
+    });
+    if !max_hp_ok {
         return None;
     }
+    let avatar_base_max_hp_off = cand_max_hp;
 
-    // 4. DamageController shield -> dc_shield_off
-    let h_shield = scan_pattern(
-        text,
-        "8B 99 ? ? 00 00 48 8D A9 ? ? 00 00 48 8B 01 48 8B F2 C1 C3 13 45 33 C0 48 C1 FD 03 48 8B F9 33 DD 81 F3 ? ? ? ?",
-    )?;
-    let dc_shield_off = u32_le(text, h_shield + 2) as u64;
-    if u32_le(text, h_shield + 9) as u64 != dc_shield_off {
-        return None;
+    // 4. DamageController::GetMaxShield -> dc_shield_off (mMaxShield - 0x18, verified with cipher_i32.key)
+    let mut dc_shield_off: Option<u64> = None;
+    let mut search_pos = 0usize;
+    while search_pos < text.len() {
+        let Some(rel) = scan_pattern(
+            &text[search_pos..],
+            "48 83 B9 E0 01 00 00 00 74 ? E8 ? ? ? ? 48 8B 08 48 8B",
+        ) else {
+            break;
+        };
+        let hit = search_pos + rel;
+        let pre = &text[hit.saturating_sub(0x40)..hit];
+        // GetMaxShield loads `dc_owner = [rcx + 0x28]` (`48 8B 49 28`) and `mMaxShield` (`4C 8D 81 <disp>`).
+        if pre.windows(4).any(|w| w == [0x48, 0x8B, 0x49, 0x28])
+            && pre.windows(4).any(|w| w == i32_key.to_le_bytes())
+        {
+            if let Some(m_max_shield) = pre.windows(7).find_map(|w| {
+                if matches!(w[0], 0x48 | 0x4C) && w[1] == 0x8D && (w[2] & 0xC7) == 0x81 {
+                    let d = u32_le(w, 3) as u64;
+                    (0x1800..=0x2200).contains(&d).then_some(d)
+                } else {
+                    None
+                }
+            }) {
+                let shield_cand = m_max_shield.checked_sub(0x18)?;
+                // Verify shield_cand actually appears in a `GetShield` getter with cipher_i32.key!
+                let shield_lea = [0x48, 0x8D, 0x91]
+                    .into_iter()
+                    .chain((shield_cand as u32).to_le_bytes())
+                    .collect::<Vec<u8>>();
+                if text.windows(shield_lea.len()).enumerate().any(|(i, w)| {
+                    w == shield_lea.as_slice()
+                        && text[i..(i + 0x28).min(text.len())]
+                            .windows(4)
+                            .any(|k| k == i32_key.to_le_bytes())
+                }) {
+                    dc_shield_off = Some(shield_cand);
+                    break;
+                }
+            }
+        }
+        search_pos = hit + 1;
     }
+    let dc_shield_off = dc_shield_off?;
 
     // 5. Avatar::IsFriendlyTo -> avatar_faction_off
     let h_fac = scan_pattern(
@@ -785,7 +1234,7 @@ pub fn resolve_vitals_offsets_from_pe_bytes(
         return None;
     }
 
-    // 6. Avatar -> DamageController & InventoryController handle offsets via TypeInfo registrations
+    // 6. Avatar -> DamageController & InventoryController handle offsets + DC::IsInvulnerable / IsInPreDeath
     let s_dc = find_unique_cstr_rva(rdata, rdata_va, b"DamageController")?;
     let s_lic = find_unique_cstr_rva(rdata, rdata_va, b"LotusInventoryController")?;
     let cls_xrefs = collect_rip_lea_xrefs(text, text_va, &[s_dc, s_lic]);
@@ -798,7 +1247,36 @@ pub fn resolve_vitals_offsets_from_pe_bytes(
     let avatar_inventory_ctrl_handle_off =
         resolve_avatar_handle_via_typeinfo(text, text_va, lic_parent_ti)?;
 
-    // 7. InventoryController: channel slot, weapons array, PowerSuit handle, ammo pool + delegation flag
+    let h_invuln = scan_pattern(
+        text,
+        "40 53 48 83 EC 20 80 B9 ? ? 00 00 00 48 8B D9 75 ? 0F 57 C0 0F 2E 81 ? ? 00 00 74 ? 48 8B 01 FF 90 ? ? 00 00 84 C0 74 ?",
+    )?;
+    let dc_invulnerable_off = u32_le(text, h_invuln + 8) as u64;
+    let dc_dmg_mult_off = u32_le(text, h_invuln + 24) as u64;
+    let dc_predeath_vslot = u32_le(text, h_invuln + 35) as usize;
+    let dc_vt_rva =
+        resolve_class_vtable_from_registration(text, text_va, rdata_va, rdata.len(), dc_reg)?;
+    let dc_vt_off = usize::try_from(dc_vt_rva.checked_sub(rdata_va)?).ok()?;
+    let slot_pos = dc_vt_off.checked_add(dc_predeath_vslot)?;
+    if slot_pos + 8 > rdata.len() {
+        return None;
+    }
+    let predeath_va = u64::from_le_bytes(rdata[slot_pos..slot_pos + 8].try_into().ok()?);
+    let predeath_rva = predeath_va.checked_sub(PE_DEFAULT_IMAGE_BASE)?;
+    let predeath_off = usize::try_from(predeath_rva.checked_sub(text_va)?).ok()?;
+    let predeath_win = &text[predeath_off..(predeath_off + 0x30).min(text.len())];
+    let dc_is_predeath_off = predeath_win
+        .windows(7)
+        .find_map(|w| {
+            if w[0] == 0x80 && w[1] == 0xB9 && w[6] == 0x00 {
+                let d = u32_le(w, 2) as u64;
+                (0x1000..=0x2200).contains(&d).then_some(d)
+            } else {
+                None
+            }
+        })?;
+
+    // 7. InventoryController: channel slot, weapons array, PowerSuit handle, unified ReserveAmmo + delegation flag
     let h_chan = scan_pattern(
         text,
         "80 FA 04 72 02 CD 2C 0F B6 C2 48 03 C0 0F B6 84 C1 ? ? 00 00 C3",
@@ -813,19 +1291,49 @@ pub fn resolve_vitals_offsets_from_pe_bytes(
 
     let h_ps = scan_pattern(
         text,
-        "48 8B 81 ? ? 00 00 48 8B F1 49 8B D8 48 8B FA 48 8B 08 48 85 C9 74 ? 48 8B 01 FF 90 F0 0E 00 00",
+        "48 8B 81 ? ? 00 00 48 8B F1 49 8B D8 48 8B FA 48 8B 08 48 85 C9 74 ? 48 8B 01 FF 90 ? ? 00 00",
     )?;
     let ic_power_suit_handle_off = u32_le(text, h_ps + 3) as u64;
 
     let h_res = scan_pattern(
         text,
-        "44 8B 89 ? ? 00 00 45 33 C0 49 C1 E9 05 4D 85 C9 74 ? 4C 8B 12 48 8B 91 ? ? 00 00",
+        "44 8B 89 ? ? 00 00 48 B8 93 24 49 92 24 49 92 24 4C 8B D2 45 33 C0 49 F7 E1 4C 2B CA 49 D1 E9 4C 03 CA 49 C1 E9 05",
     )?;
-    let ic_ammo_types_len_off = u32_le(text, h_res + 3) as u64;
-    let ic_ammo_types_off = u32_le(text, h_res + 25) as u64;
-    if ic_ammo_types_len_off != ic_ammo_types_off + 8 {
+    let res_win = &text[h_res..(h_res + 0x80).min(text.len())];
+    let ic_ammo_len_off = u32_le(res_win, 3) as u64;
+    let ic_ammo_entries_off = res_win
+        .windows(7)
+        .find_map(|w| {
+            if w[0] == 0x4C && w[1] == 0x8B && w[2] == 0x91 {
+                Some(u32_le(w, 3) as u64)
+            } else {
+                None
+            }
+        })?;
+    if ic_ammo_len_off != ic_ammo_entries_off + 8 {
         return None;
     }
+    let ic_ammo_entry_stride = res_win
+        .windows(4)
+        .find_map(|w| (w[0] == 0x48 && w[1] == 0x83 && w[2] == 0xC1).then_some(w[3] as u64))
+        .filter(|&s| s >= 0x10 && s <= 0x100)?;
+    let ic_ammo_entry_value_off = res_win
+        .windows(8)
+        .find_map(|w| {
+            if w[0] == 0x49
+                && w[1] == 0x6B
+                && w[2] == 0xC8
+                && w[3] as u64 == ic_ammo_entry_stride
+                && w[4] == 0x48
+                && w[5] == 0x83
+                && w[6] == 0xC1
+            {
+                Some(w[7] as u64)
+            } else {
+                None
+            }
+        })?;
+
     let reserve_fn_rva = text_va + h_res as u64;
     let mut ic_delegation_flag_off: Option<u64> = None;
     if text.len() >= 5 {
@@ -835,7 +1343,7 @@ pub fn resolve_vitals_offsets_from_pe_bytes(
                 if (text_va + (idx + 5) as u64).checked_add_signed(rel as i64)
                     == Some(reserve_fn_rva)
                 {
-                    let win = &text[idx.saturating_sub(0x70)..idx];
+                    let win = &text[idx.saturating_sub(0x80)..idx];
                     if win.len() >= 7 {
                         for k in 0..=win.len() - 7 {
                             if win[k] == 0x80 && win[k + 1] == 0xB9 && win[k + 6] == 0x00 {
@@ -856,14 +1364,44 @@ pub fn resolve_vitals_offsets_from_pe_bytes(
     }
     let ic_delegation_flag_off = ic_delegation_flag_off?;
 
-    // 8. LotusWeapon: clip ammo (enc + plain + key_u16), behaviors & active_behavior, state & Incarnon
+    // 8. LotusWeapon: clip ammo (enc + plain + cipher_u16), behaviors & active_behavior, state & Incarnon
     let h_clip = scan_pattern(
         text,
-        "48 8D 83 ? ? 00 00 0F B7 08 48 C1 F8 03 66 D1 C1 66 33 C8 B8 ? ? 00 00 66 33 C8 0F B7 C1 48 83 C4 20 5B C3 0F B7 83 ? ? 00 00",
+        "F6 43 21 07 75 ? 48 85 C0 74 ? 48 8B 08 48 8B 91 ? ? 00 00 48 8B C8 FF D2 84 C0 75 ? F6 43 21 11 74 ?",
     )?;
-    let weapon_ammo_in_clip_enc_off = u32_le(text, h_clip + 3) as u64;
-    let key_u16 = u16::from_le_bytes(text[h_clip + 21..h_clip + 23].try_into().ok()?);
-    let weapon_ammo_in_clip_plain_off = u32_le(text, h_clip + 40) as u64;
+    let clip_tail = &text[h_clip + 36..(h_clip + 110).min(text.len())];
+    if clip_tail.len() < 40 || clip_tail[0] != 0x48 || clip_tail[1] != 0x8D || !matches!(clip_tail[2], 0x83 | 0x8B) {
+        return None;
+    }
+    let weapon_ammo_in_clip_enc_off = u32_le(clip_tail, 3) as u64;
+    let u16_addr_shift = parse_sar_imm8(clip_tail)?;
+    let u16_rot_left = parse_rot16(clip_tail)?;
+    let u16_key = clip_tail.windows(5).find_map(|w| {
+        (w[0] == 0xB8 && w[3] == 0 && w[4] == 0).then(|| u16::from_le_bytes([w[1], w[2]]))
+    })?;
+    let u16_value_op = if clip_tail.windows(3).any(|w| w[0] == 0x66 && w[1] == 0x03) {
+        CipherOp::Add
+    } else if clip_tail.windows(3).any(|w| w[0] == 0x66 && w[1] == 0x33) {
+        CipherOp::Xor
+    } else {
+        return None;
+    };
+    let (u16_shadow_op, u16_shadow_mask) = find_shadow_op16(text, u16_key, u16_rot_left)?;
+    let cipher_u16 = StatCipher16 {
+        addr_shift: u16_addr_shift,
+        rot_left: u16_rot_left,
+        value_op: u16_value_op,
+        key: u16_key,
+        shadow_op: u16_shadow_op,
+        shadow_mask: u16_shadow_mask,
+    };
+    let weapon_ammo_in_clip_plain_off = clip_tail
+        .windows(7)
+        .find_map(|w| {
+            (w[0] == 0x0F && w[1] == 0xB7 && w[2] == 0x83)
+                .then(|| u32_le(w, 3) as u64)
+                .filter(|&d| (0x400..=0x900).contains(&d))
+        })?;
     let weapon_clip_size_off = weapon_ammo_in_clip_plain_off.checked_sub(0x20)?;
 
     let h_beh = scan_pattern(
@@ -883,7 +1421,8 @@ pub fn resolve_vitals_offsets_from_pe_bytes(
     let state_call_rel = i32_le(text, h_state + 14);
     let state_fn_off =
         usize::try_from((h_state as i64 + 18).checked_add(state_call_rel as i64)?).ok()?;
-    if state_fn_off + 7 > text.len() || &text[state_fn_off..state_fn_off + 3] != [0x0F, 0xB6, 0x81] {
+    if state_fn_off + 7 > text.len() || &text[state_fn_off..state_fn_off + 3] != [0x0F, 0xB6, 0x81]
+    {
         return None;
     }
     let weapon_state_off = u32_le(text, state_fn_off + 3) as u64;
@@ -901,7 +1440,6 @@ pub fn resolve_vitals_offsets_from_pe_bytes(
         .map(|w| u32_le(w, 2) as u64)
         .filter(|&d| (0x80..=0x400).contains(&d))?;
 
-    // Anchor WeaponChargesFull by unique string or unique code sequence
     let s_wcf = find_unique_cstr_rva(rdata, rdata_va, b"WeaponChargesFull")?;
     let wcf_xrefs = collect_rip_lea_xrefs(text, text_va, &[s_wcf]);
     if wcf_xrefs.get(&s_wcf).map_or(0, Vec::len) != 1 {
@@ -924,9 +1462,14 @@ pub fn resolve_vitals_offsets_from_pe_bytes(
         avatar_inventory_ctrl_handle_off,
         dc_owner_off: 0x28,
         dc_shield_off,
+        dc_dmg_mult_off,
+        dc_invulnerable_off,
+        dc_is_predeath_off,
         ic_channel_slot_off,
         ic_weapons_array_off,
-        ic_ammo_types_off,
+        ic_ammo_entries_off,
+        ic_ammo_entry_stride,
+        ic_ammo_entry_value_off,
         ic_power_suit_handle_off,
         ic_delegation_flag_off,
         suit_owner_handle_off: 0xF8,
@@ -944,17 +1487,14 @@ pub fn resolve_vitals_offsets_from_pe_bytes(
         weapon_incarnon_unlocked_off,
         weapon_cur_charges_off,
         weapon_max_charges_off,
-        key_i32,
-        key_f32,
-        key_u16,
+        cipher_i32,
+        cipher_f32,
+        cipher_u16,
     };
     resolved.is_verified().then_some(resolved)
 }
 
-/// Strict SHA-256 invalidation gate for [`VitalsOffsets`]:
-/// - `sha256 == expected_sha256` -> uses [`DEFAULT_VITALS_OFFSETS`];
-/// - `sha256 != expected_sha256` -> resolves from PE `.rdata`/`.text` anchors, or invalidates to
-///   [`VitalsOffsets::default`] (`is_verified() == false` -> fail-closed).
+/// Strict SHA-256 invalidation gate for [`VitalsOffsets`].
 pub fn resolve_vitals_offsets_for_build(
     pe_bytes: &[u8],
     expected_sha256: &str,
@@ -1019,20 +1559,17 @@ mod tests {
             self.write_bytes(addr, &v.to_le_bytes());
         }
         fn write_enc_i32(&mut self, field_addr: u64, val: i32) {
-            let raw = ((val as u32) ^ ((field_addr >> 3) as u32) ^ KEY_I32).rotate_right(19);
-            let shadow = raw ^ SHADOW_I32_MASK;
+            let (raw, shadow) = DEFAULT_CIPHER_I32.encode_u32(val as u32, field_addr);
             self.write_u32(field_addr - 4, shadow);
             self.write_u32(field_addr, raw);
         }
         fn write_enc_f32(&mut self, field_addr: u64, val: f32) {
-            let raw = (val.to_bits() ^ ((field_addr >> 3) as u32) ^ KEY_F32).rotate_right(17);
-            let shadow = raw ^ SHADOW_F32_MASK;
+            let (raw, shadow) = DEFAULT_CIPHER_F32.encode_u32(val.to_bits(), field_addr);
             self.write_u32(field_addr - 4, shadow);
             self.write_u32(field_addr, raw);
         }
         fn write_enc_u16(&mut self, field_addr: u64, val: u16) {
-            let raw = (val ^ ((field_addr >> 3) as u16) ^ KEY_U16).rotate_right(1);
-            let shadow = raw ^ SHADOW_U16_MASK;
+            let (raw, shadow) = DEFAULT_CIPHER_U16.encode_u16(val, field_addr);
             self.write_u16(field_addr - 2, shadow);
             self.write_u16(field_addr, raw);
         }
@@ -1068,31 +1605,56 @@ mod tests {
     }
 
     #[test]
-    fn decode_enc_u16_matches_live_paris_probe() {
+    fn stat_ciphers_support_both_xor_and_add_encodings_and_reject_bad_shadow() {
+        // Legacy XOR/XOR build cipher (previous build dae10020...): Paris probe bytes.
+        let legacy_u16 = StatCipher16 {
+            addr_shift: 3,
+            rot_left: 1,
+            value_op: CipherOp::Xor,
+            key: 0x810B,
+            shadow_op: ShadowOp::Xor,
+            shadow_mask: 0xE85E,
+        };
         let field = 0x282F_0B96_45A_u64;
-        assert_eq!(decode_enc_u16(0x56E4, 0xBEBA, field), Some(72));
-        assert_eq!(decode_enc_u16(0xD6E3, 0x3EBD, field), Some(71));
-        assert_eq!(decode_enc_u16(0x56E4, 0xBEBB, field), None, "shadow mismatch must reject");
-    }
+        assert_eq!(legacy_u16.decode_u16(0x56E4, 0xBEBA, field), Some(72));
+        assert_eq!(legacy_u16.decode_u16(0xD6E3, 0x3EBD, field), Some(71));
+        assert_eq!(legacy_u16.decode_u16(0x56E4, 0xBEBB, field), None);
 
-    #[test]
-    fn decode_enc_i32_and_f32_roundtrip_and_reject_bad_shadow() {
+        // Current build Add/Add i32, Xor/Add f32, Add/Xor u16 ciphers.
         let hp_addr = 0x0000_0282_4DB3_21AC_u64;
-        let raw_hp = ((64u32) ^ ((hp_addr >> 3) as u32) ^ KEY_I32).rotate_right(19);
-        assert_eq!(decode_enc_i32(raw_hp, raw_hp ^ SHADOW_I32_MASK, hp_addr), Some(64));
-        assert_eq!(decode_enc_i32(raw_hp, raw_hp ^ SHADOW_I32_MASK ^ 1, hp_addr), None);
+        let (raw_hp, sh_hp) = DEFAULT_CIPHER_I32.encode_u32(64, hp_addr);
+        assert_eq!(decode_enc_i32(raw_hp, sh_hp, hp_addr), Some(64));
+        assert_eq!(decode_enc_i32(raw_hp, sh_hp ^ 1, hp_addr), None);
 
         let energy_addr = 0x0000_0282_4DB1_1988_u64;
-        let raw_e = (85.0_f32.to_bits() ^ ((energy_addr >> 3) as u32) ^ KEY_F32).rotate_right(17);
-        assert_eq!(decode_enc_f32(raw_e, raw_e ^ SHADOW_F32_MASK, energy_addr), Some(85.0));
-        assert_eq!(decode_enc_f32(raw_e, raw_e ^ SHADOW_F32_MASK ^ 2, energy_addr), None);
+        let (raw_e, sh_e) = DEFAULT_CIPHER_F32.encode_u32(85.0_f32.to_bits(), energy_addr);
+        assert_eq!(decode_enc_f32(raw_e, sh_e, energy_addr), Some(85.0));
+        assert_eq!(decode_enc_f32(raw_e, sh_e ^ 2, energy_addr), None);
 
-        let raw_nan = (f32::NAN.to_bits() ^ ((energy_addr >> 3) as u32) ^ KEY_F32).rotate_right(17);
-        assert_eq!(decode_enc_f32(raw_nan, raw_nan ^ SHADOW_F32_MASK, energy_addr), None);
+        let (raw_nan, sh_nan) = DEFAULT_CIPHER_F32.encode_u32(f32::NAN.to_bits(), energy_addr);
+        assert_eq!(decode_enc_f32(raw_nan, sh_nan, energy_addr), None);
+
+        let (raw_u16, sh_u16) = DEFAULT_CIPHER_U16.encode_u16(71, field);
+        assert_eq!(decode_enc_u16(raw_u16, sh_u16, field), Some(71));
+        assert_eq!(decode_enc_u16(raw_u16, sh_u16 ^ 1, field), None);
+
+        // Regression: `mov [rip+disp32], eax` (`89 05 ...`) must not fool `find_shadow_op32` into reading disp32 as `05 imm32`.
+        let mut encoder = Vec::new();
+        encoder.extend_from_slice(&DEFAULT_CIPHER_I32.key.wrapping_neg().to_le_bytes());
+        encoder.extend_from_slice(&[0xC1, 0xC0, 17]); // rol eax, 17
+        encoder.extend_from_slice(&[0x89, 0x05, 0x63, 0x8A, 0x8E, 0x02]); // mov [rip+0x028E8A63], eax
+        encoder.push(0x05);
+        encoder.extend_from_slice(&DEFAULT_CIPHER_I32.shadow_mask.to_le_bytes()); // add eax, shadow_mask
+        encoder.extend_from_slice(&[0x89, 0x05, 0x54, 0x8A, 0x8E, 0x02, 0xC3]);
+        assert_eq!(
+            find_shadow_op32(&encoder, DEFAULT_CIPHER_I32.key, DEFAULT_CIPHER_I32.rot_left),
+            Some((ShadowOp::Add, DEFAULT_CIPHER_I32.shadow_mask))
+        );
     }
 
     fn build_full_fixture() -> (FakeMem, u64, u64) {
         let mut mem = FakeMem::new();
+        let o = DEFAULT_VITALS_OFFSETS;
         let base = 0x0000_7FF7_8EF3_0000_u64;
         let intern_table = 0x0000_0282_3000_0000_u64;
         let bucket_base = 0x0000_0282_3001_0000_u64;
@@ -1116,8 +1678,7 @@ mod tests {
         let records = 0x0000_0282_5000_0100_u64;
         let mode = 0x0000_0282_5000_0200_u64;
         let ammo_type = 0x0000_0282_5000_0300_u64;
-        let types = 0x0000_0282_5000_0400_u64;
-        let pool = 0x0000_0282_F0B9_6440_u64;
+        let ammo_entries = 0x0000_0282_5000_0400_u64;
 
         mem.write_u64(base + STATIC_INTERN_TABLE_RVA, intern_table);
         mem.install_type_info(intern_table, bucket_base, ti_tenno, 0, 0x00, "TennoAvatar");
@@ -1127,55 +1688,53 @@ mod tests {
         mem.install_type_info(intern_table, bucket_base, ti_suit, 0, 0xC0, "PowerSuit");
         mem.install_type_info(intern_table, bucket_base, ti_weapon, 0, 0xE0, "LotusWeapon");
 
-        // Avatar (arbitrary non-zero vtable proves zero vtable-RVA dependency!)
+        // Avatar
         mem.write_u64(avatar, base + 0x111_1110);
         mem.write_u64(avatar + 0x08, ti_tenno);
-        mem.write_enc_i32(avatar + 0x50C, 64);
-        mem.write_enc_i32(avatar + 0x4D4, 270);
-        mem.write_u8(avatar + 0x518, 0);
-        mem.write_u64(avatar + 0x8D0, dc_h);
+        mem.write_enc_i32(avatar + o.avatar_hp_off, 64);
+        mem.write_enc_i32(avatar + o.avatar_base_max_hp_off, 270);
+        mem.write_u8(avatar + o.avatar_dead_off, 0);
+        mem.write_u64(avatar + o.avatar_damage_ctrl_handle_off, dc_h);
         mem.write_u64(dc_h, dc);
-        mem.write_u64(avatar + 0x8E8, ic_h);
+        mem.write_u64(avatar + o.avatar_inventory_ctrl_handle_off, ic_h);
         mem.write_u64(ic_h, ic);
 
         // TennoDamageController (inherits DamageController)
         mem.write_u64(dc, base + 0x222_2220);
         mem.write_u64(dc + 0x08, ti_dc_tenno);
-        mem.write_u64(dc + 0x28, avatar);
-        mem.write_enc_i32(dc + 0x1E54, 300);
+        mem.write_u64(dc + o.dc_owner_off, avatar);
+        mem.write_enc_i32(dc + o.dc_shield_off, 300);
 
-        // LotusInventoryController
+        // LotusInventoryController (unified 0x38-byte ammo entries array)
         mem.write_u64(ic, base + 0x333_3330);
         mem.write_u64(ic + 0x08, ti_ic);
-        mem.write_u64(ic + 0xD00, suit_h);
+        mem.write_u64(ic + o.ic_power_suit_handle_off, suit_h);
         mem.write_u64(suit_h, suit);
-        mem.write_u8(ic + 0x5CB, 1);
-        mem.write_u8(ic + 0x1A4B, 0);
-        mem.write_u64(ic + 0x8E8 + 8, weap_h);
+        mem.write_u8(ic + o.ic_channel_slot_off, 1);
+        mem.write_u8(ic + o.ic_delegation_flag_off, 0);
+        mem.write_u64(ic + o.ic_weapons_array_off + 8, weap_h);
         mem.write_u64(weap_h, weap);
-        mem.write_u64(ic + 0xC40, types);
-        mem.write_u32(ic + 0xC48, 0x40);
-        mem.write_u64(ic + 0xC50, pool);
-        mem.write_u64(types + 0x20, ammo_type);
-        let field = pool + 0x10 + 0x0A;
-        mem.write_u16(field - 2, 0x3EBD);
-        mem.write_u16(field, 0xD6E3);
+        mem.write_u64(ic + o.ic_ammo_entries_off, ammo_entries);
+        mem.write_u32(ic + o.ic_ammo_entries_off + 8, (o.ic_ammo_entry_stride * 2) as u32);
+        let entry1 = ammo_entries + o.ic_ammo_entry_stride;
+        mem.write_u64(entry1, ammo_type);
+        mem.write_enc_u16(entry1 + o.ic_ammo_entry_value_off, 71);
 
         // PowerSuit
         mem.write_u64(suit, base + 0x444_4440);
         mem.write_u64(suit + 0x08, ti_suit);
-        mem.write_u64(suit + 0xF8, owner_h);
+        mem.write_u64(suit + o.suit_owner_handle_off, owner_h);
         mem.write_u64(owner_h, avatar);
-        mem.write_u8(suit + 0x3F10, 0);
-        mem.write_enc_f32(suit + 0x39F8, 85.0);
+        mem.write_u8(suit + o.suit_delegation_flag_off, 0);
+        mem.write_enc_f32(suit + o.suit_energy_off, 85.0);
 
         // LotusWeapon
         mem.write_u64(weap, base + 0x555_5550);
         mem.write_u64(weap + 0x08, ti_weapon);
-        mem.write_u16(weap + 0x610, 30);
-        mem.write_enc_u16(weap + 0x662, 18);
-        mem.write_u64(weap + 0x7D0, records);
-        mem.write_u32(weap + 0x7D8, 0x60);
+        mem.write_u16(weap + o.weapon_clip_size_off, 30);
+        mem.write_enc_u16(weap + o.weapon_ammo_in_clip_enc_off, 18);
+        mem.write_u64(weap + o.weapon_behaviors_off, records);
+        mem.write_u32(weap + o.weapon_behaviors_off + 8, 0x60);
         mem.write_u64(records + 0x18, mode);
         mem.write_u64(mode + 0x38, ammo_type);
 
@@ -1203,7 +1762,6 @@ mod tests {
         assert_eq!(w_exp.ammo_in_clip, Some(18));
         assert_eq!(w_exp.reserve_ammo, Some(71));
 
-        // Unverified (zeroed) VitalsOffsets must fail closed on every API.
         let unverified = VitalsOffsets::default();
         assert!(!unverified.is_verified());
         assert_eq!(
@@ -1223,14 +1781,14 @@ mod tests {
     #[test]
     fn delegation_flags_and_wrong_typeinfo_skip_fields_safely() {
         let (mut mem, base, avatar) = build_full_fixture();
-        mem.write_u8(0x0000_0282_4DB0_DF90 + 0x3F10, 1);
-        mem.write_u8(0x0000_0282_4DBA_08A0 + 0x1A4B, 1);
+        let o = DEFAULT_VITALS_OFFSETS;
+        mem.write_u8(0x0000_0282_4DB0_DF90 + o.suit_delegation_flag_off, 1);
+        mem.write_u8(0x0000_0282_4DBA_08A0 + o.ic_delegation_flag_off, 1);
         let (v, w) = read_vitals_and_weapon(&mem, base, avatar, Some(1), false);
-        assert_eq!(v.energy, None, "delegated suit must skip energy");
-        assert_eq!(w.reserve_ammo, None, "delegated ic must skip reserve ammo");
+        assert_eq!(v.energy, None);
+        assert_eq!(w.reserve_ammo, None);
         assert_eq!(v.hp, Some(64));
 
-        // Corrupt avatar TypeInfo descriptor -> everything defaults to None.
         mem.write_u64(avatar + 0x08, 0xDEAD);
         let (v2, w2) = read_vitals_and_weapon(&mem, base, avatar, Some(1), true);
         assert_eq!(v2, PlayerVitals::default());
@@ -1240,6 +1798,7 @@ mod tests {
     #[test]
     fn read_active_form_energy_supports_delegated_suits_and_validates_shadow() {
         let (mut mem, base, avatar) = build_full_fixture();
+        let o = DEFAULT_VITALS_OFFSETS;
         let suit = 0x0000_0282_4DB0_DF90_u64;
         let intern_table = 0x0000_0282_3000_0000_u64;
         let bucket_base = 0x0000_0282_3001_0000_u64;
@@ -1248,15 +1807,14 @@ mod tests {
 
         assert_eq!(read_active_form_energy(&mem, base, avatar, false), Some(85.0));
 
-        // Delegated Archwing/Necramech flag (suit+0x3F10 == 1) and non-TennoAvatar TypeInfo.
-        mem.write_u8(suit + 0x3F10, 1);
+        mem.write_u8(suit + o.suit_delegation_flag_off, 1);
         mem.write_u64(avatar + 0x08, ti_mech);
-        mem.write_enc_f32(suit + 0x39F8, 142.5);
+        mem.write_enc_f32(suit + o.suit_energy_off, 142.5);
 
         assert_eq!(read_active_form_energy(&mem, base, avatar, false), None);
         assert_eq!(read_active_form_energy(&mem, base, avatar, true), Some(142.5));
 
-        let energy_field = suit + 0x39F8;
+        let energy_field = suit + o.suit_energy_off;
         let orig_shadow = read_u32(&mem, energy_field - 4).unwrap();
         mem.write_u32(energy_field - 4, orig_shadow ^ 1);
         assert_eq!(read_active_form_energy(&mem, base, avatar, true), None);
@@ -1275,16 +1833,17 @@ mod tests {
     #[test]
     fn read_active_form_energy_follows_delegation_handle_when_delegated() {
         let (mut mem, base, avatar) = build_full_fixture();
+        let o = DEFAULT_VITALS_OFFSETS;
         let suit = 0x0000_0282_4DB0_DF90_u64;
         let deleg_h = 0x0000_0282_4000_0090_u64;
         let deleg_suit = 0x0000_0282_6000_1000_u64;
 
-        mem.write_u8(suit + 0x3F10, 1);
-        mem.write_enc_f32(suit + 0x39F8, 10.0);
-        mem.write_u64(suit + DEFAULT_VITALS_OFFSETS.suit_delegation_handle_off, deleg_h);
+        mem.write_u8(suit + o.suit_delegation_flag_off, 1);
+        mem.write_enc_f32(suit + o.suit_energy_off, 10.0);
+        mem.write_u64(suit + o.suit_delegation_handle_off, deleg_h);
         mem.write_u64(deleg_h, deleg_suit);
         mem.write_u64(deleg_suit, base + 0x999_8880);
-        mem.write_enc_f32(deleg_suit + 0x39F8, 140.0);
+        mem.write_enc_f32(deleg_suit + o.suit_energy_off, 140.0);
 
         assert_eq!(read_active_form_energy(&mem, base, avatar, true), Some(140.0));
         let (v_strict, _) = read_vitals_and_weapon(&mem, base, avatar, Some(1), false);
@@ -1359,7 +1918,6 @@ mod tests {
         };
         assert!(s_act.active && !s_act.switching && !s_act.is_ready());
 
-        // PowerSuit in weapon slot -> Holstered (via TypeInfo, not vtable RVA).
         mem.write_u64(weap + 0x08, 0x0000_0282_3002_0400_u64);
         assert_eq!(read_active_incarnon(&mem, base, avatar), IncarnonRead::Holstered);
         mem.write_u64(weap + 0x08, 0x0000_0282_3002_0500_u64);
@@ -1367,7 +1925,6 @@ mod tests {
         mem.write_u8(ic + o.ic_channel_slot_off, 0x0E);
         assert_eq!(read_active_incarnon(&mem, base, avatar), IncarnonRead::Holstered);
 
-        // Corrupt avatar TypeInfo -> Unavailable.
         mem.write_u64(avatar + 0x08, 0xDEAD);
         assert_eq!(read_active_incarnon(&mem, base, avatar), IncarnonRead::Unavailable);
     }

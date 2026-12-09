@@ -12,8 +12,8 @@ import entity_dump
 def _encode_enc_f32(field_addr: int, val: float) -> tuple[int, int]:
     bits = struct.unpack("<I", struct.pack("<f", val))[0]
     x = (bits ^ ((field_addr >> 3) & 0xFFFFFFFF) ^ probe.KEY_F32) & 0xFFFFFFFF
-    raw = ((x >> 17) | ((x << 15) & 0xFFFFFFFF)) & 0xFFFFFFFF
-    shadow = raw ^ probe.SHADOW_F32_MASK
+    raw = ((x >> 8) | ((x << 24) & 0xFFFFFFFF)) & 0xFFFFFFFF
+    shadow = (raw + probe.SHADOW_F32_MASK) & 0xFFFFFFFF
     return shadow, raw
 
 
@@ -279,7 +279,7 @@ class OutputAndCliTests(unittest.TestCase):
             "pub const ABILITY_COOLDOWN_OFF: usize = 0x14;",
             "pub const ABILITY_CHANNELED_OFF: usize = 0x20;",
             "pub const ABILITY_USABLE_OFF: usize = 0x24;",
-            "pub const powerSuitEnergyDelegationHandle: usize = 0x3F18;",
+            "pub const powerSuitEnergyDelegationHandle: usize = 0x3EE8;",
             'pub const VEHICLE_NECRAMECH: &[&str] = &["Voidrig", "Bonewidow", "Necramech", "MechAvatar", "LotusMechAvatar"];',
         ):
             self.assertIn(expected_line, rs)

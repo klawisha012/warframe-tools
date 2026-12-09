@@ -16,17 +16,17 @@ use crate::sys_proc_linux::Proc;
 
 type R<T> = Result<T, String>;
 
-const EXPECTED_SHA256: &str = "dae100202115919c89440c9ef320f691113ee8dcaf01205cbd180072c35aabdb";
-const CONTEXT_HANDLE_RVA: u64 = 0x2798870;
-/// Fallback global `CompactArray<Pair<u64, Handle>>` (`ptr` at `+0x270F0C8`, `byte_len: u32` at `+0x270F0D0`)
+const EXPECTED_SHA256: &str = "ddfde1fcc67a8896b81703939438ac2d621e074ecd974b1aed6163a21eebb3fd";
+const CONTEXT_HANDLE_RVA: u64 = 0x27B8010;
+/// Fallback global `CompactArray<Pair<u64, Handle>>` (`ptr` at `+0x272E278`, `byte_len: u32` at `+0x272E280`)
 /// holding live subsystem singletons sorted by pointer key (including `RegionMgrImpl`), which stays
 /// populated when `CONTEXT_HANDLE_RVA` points to the static null handle (Sanctuary Onslaught / client squad).
 /// Because the array is key-sorted, `RegionMgrImpl`'s slot index shifts across sessions and multiplayer squads.
-const CLIENT_REGION_ARRAY_RVA: u64 = 0x270F0C8;
+const CLIENT_REGION_ARRAY_RVA: u64 = 0x272E278;
 const CLIENT_REGION_ENTRY_BYTES: usize = 16;
 const CLIENT_REGION_MAX_ENTRIES: usize = 256;
-const INTERN_TABLE_RVA: u64 = 0x288E610;
-const ENTITY_TYPE_RVA: u64 = 0x28BFB20;
+const INTERN_TABLE_RVA: u64 = 0x28AF250;
+const ENTITY_TYPE_RVA: u64 = 0x28E0960;
 const MAX_BYTES: u32 = 64 * 1024 * 1024;
 const TICK: Duration = Duration::from_millis(50);
 
@@ -1129,9 +1129,6 @@ fn watch(p: &Process, pid: u32, base: u64, rvas: &RuntimeRvas, registry: &RwLock
 /// врагов с флагами 0x08120000 против 0x081A0000/0x091A0000). Такие враги пропускаются каждый тик: флаг может появиться позже.
 const ACTIVE_FLAG: u32 = 0x80000;
 const HEAD_OFFSET: u64 = 0x4B0;
-const DC_DMG_MULT_OFFSET: u64 = 0xB68;
-const DC_INVULNERABLE_OFFSET: u64 = 0xBD9;
-const DC_IS_PREDEATH_OFFSET: u64 = 0x1569;
 
 fn is_friendly_faction_name(name: &str) -> bool {
     name.eq_ignore_ascii_case("TENNO")
@@ -1267,11 +1264,11 @@ fn enemy_is_damageable(p: &Process, addr: u64, vitals: &crate::vitals::VitalsOff
         if p.read_into(addr + vitals.avatar_hp_off - 4, &mut hp_buf).is_ok() {
             let shadow = u32::from_le_bytes(hp_buf[0..4].try_into().unwrap());
             let raw = u32::from_le_bytes(hp_buf[4..8].try_into().unwrap());
-            crate::vitals::decode_enc_i32_with_key(
+            crate::vitals::decode_enc_i32_with_cipher(
                 raw,
                 shadow,
                 addr + vitals.avatar_hp_off,
-                vitals.key_i32,
+                vitals.cipher_i32,
             )
         } else {
             None
@@ -1281,14 +1278,14 @@ fn enemy_is_damageable(p: &Process, addr: u64, vitals: &crate::vitals::VitalsOff
     if let Ok(dc) = p.q(addr + vitals.avatar_damage_ctrl_handle_off).and_then(|h| p.q(h)) {
         if dc != 0 && p.q(dc + vitals.dc_owner_off).ok() == Some(addr) {
             let mut b = [0u8; 1];
-            if p.read_into(dc + DC_INVULNERABLE_OFFSET, &mut b).is_ok() {
+            if p.read_into(dc + vitals.dc_invulnerable_off, &mut b).is_ok() {
                 dc_invuln = b[0] != 0;
             }
             let mut f = [0u8; 4];
-            if p.read_into(dc + DC_DMG_MULT_OFFSET, &mut f).is_ok() {
+            if p.read_into(dc + vitals.dc_dmg_mult_off, &mut f).is_ok() {
                 dc_dmg_mult = Some(f32::from_le_bytes(f));
             }
-            if p.read_into(dc + DC_IS_PREDEATH_OFFSET, &mut b).is_ok() {
+            if p.read_into(dc + vitals.dc_is_predeath_off, &mut b).is_ok() {
                 dc_predeath = b[0] != 0;
             }
         }

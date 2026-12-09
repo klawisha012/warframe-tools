@@ -9,19 +9,19 @@ FORMATS = ("json", "hpp", "cs", "rs", "zig")
 
 # Module-relative addresses only. Structure-relative fields belong in CLASSES.
 OFFSETS = {
-    "contextHandle": 0x2798870,
-    "internTable": 0x288E610,
-    "vtableContextImpl": 0x219CD00,
-    "vtableRegionMgrImpl": 0x21A0A28,
-    "vtableCamera": 0x20B8E28,
-    "vtableTennoAvatar": 0x22F5230,
-    "vtableDamageController": 0x23D1880,
-    "vtableLotusInventoryController": 0x2331A78,
-    "vtablePowerSuit": 0x2392E10,
-    "vtableLotusWeapon": 0x22FE958,
-    "typeEntity": 0x28BFB20,
-    "vtableNavMeshRuntime": 0x20F5230,
-    "typeNavMeshRuntime": 0x28C3C50,
+    "contextHandle": 0x27B8010,
+    "internTable": 0x28AF250,
+    "vtableContextImpl": 0x21B4BB8,
+    "vtableRegionMgrImpl": 0x21B8958,
+    "vtableCamera": 0x20D0B30,
+    "vtableTennoAvatar": 0x230EF08,
+    "vtableDamageController": 0x23EBE70,
+    "vtableLotusInventoryController": 0x234B888,
+    "vtablePowerSuit": 0x23AD130,
+    "vtableLotusWeapon": 0x23185D8,
+    "typeEntity": 0x28E0960,
+    "vtableNavMeshRuntime": 0x210CAF0,
+    "typeNavMeshRuntime": 0x28E4AA0,
 }
 
 # Names are analyst labels, not recovered source field names.
@@ -42,17 +42,17 @@ FIELDS = {
     "TennoAvatar": {"baseMaxHealthShadow": 0x4D0, "baseMaxHealthEncrypted": 0x4D4,
                     "healthShadow": 0x508, "healthEncrypted": 0x50C, "deadFlag": 0x518,
                     "damageControllerHandle": 0x8D0, "inventoryControllerHandle": 0x8E8},
-    "DamageController": {"avatar": 0x28, "shieldShadow": 0x1E50, "shieldEncrypted": 0x1E54,
-                         "baseMaxShieldEncrypted": 0x1E6C},
-    "LotusInventoryController": {"weaponSlotHandles": 0x618, "weaponHandleMirrors": 0x8E8,
-                                 "powerSuitHandle": 0xD00, "ammoTypes": 0xC40, "ammoTypesSizeBytes": 0xC48,
-                                 "ammoValues": 0xC50, "ammoValuesSizeBytes": 0xC58, "ammoDelegationFlag": 0x1A4B},
-    "PowerSuit": {"ownerHandle": 0xF8, "energyShadow": 0x39F4, "energyEncrypted": 0x39F8,
-                  "baseMaxEnergyEncrypted": 0x3A10, "energyDelegationFlag": 0x3F10,
-                  "energyDelegationHandle": 0x3F18},
-    "LotusWeapon": {"ownerHandle": 0xF8, "ammoCapacity": 0x600, "ammoClipSize": 0x610,
-                    "ammoInClip": 0x630, "ammoInClipShadow": 0x660, "ammoInClipEncrypted": 0x662,
-                    "fireModes": 0x7D0, "fireModesSizeBytes": 0x7D8},
+    "DamageController": {"avatar": 0x28, "shieldShadow": 0x1F90, "shieldEncrypted": 0x1F94,
+                         "baseMaxShieldEncrypted": 0x1FAC},
+    "LotusInventoryController": {"weaponSlotHandles": 0x618, "weaponHandleMirrors": 0x8D8,
+                                 "powerSuitHandle": 0xCD0, "ammoEntries": 0xC30, "ammoEntriesSizeBytes": 0xC38,
+                                 "ammoDelegationFlag": 0x1A1B},
+    "PowerSuit": {"ownerHandle": 0xF8, "energyShadow": 0x39C4, "energyEncrypted": 0x39C8,
+                  "baseMaxEnergyEncrypted": 0x39E0, "energyDelegationFlag": 0x3EE0,
+                  "energyDelegationHandle": 0x3EE8},
+    "LotusWeapon": {"ownerHandle": 0xF8, "ammoCapacity": 0x610, "ammoClipSize": 0x620,
+                    "ammoInClip": 0x640, "ammoInClipShadow": 0x670, "ammoInClipEncrypted": 0x672,
+                    "fireModes": 0x7E0, "fireModesSizeBytes": 0x7E8},
     "CombatOperatorAvatar": {"headPosition": 0x4B0, "healthShadow": 0x508, "healthEncrypted": 0x50C, "deadFlag": 0x518},
     "FlightJetPack": {"ownerHandle": 0xF8},
     "LotusVehicleAvatar": {"headPosition": 0x4B0, "deadFlag": 0x518},
@@ -74,10 +74,10 @@ LAYOUT_OFFSETS = {
     "triggerBoundsMin": 0x100,
     "triggerBoundsMax": 0x110,
     "inventoryControllerHandle": 0x8E8,
-    "powerSuitHandle": 0xD00,
-    "powerSuitEnergyShadow": 0x39F4,
-    "powerSuitEnergyEncrypted": 0x39F8,
-    "powerSuitEnergyDelegationFlag": 0x3F10,
+    "powerSuitHandle": 0xCD0,
+    "powerSuitEnergyShadow": 0x39C4,
+    "powerSuitEnergyEncrypted": 0x39C8,
+    "powerSuitEnergyDelegationFlag": 0x3EE0,
 }
 
 ENTITY_CATALOG = {
@@ -286,7 +286,7 @@ def export(snapshot, directory, offsets=None, profile="verified_static_build_pro
                                       "classes_with_fields": sum(1 for c in classes.values() if c["fields"]),
                                       "inferred_from_runs": snapshot.get("inferred_runs", 1),
                                       "classes_omitted_from_code": sorted(set(classes) - set(groups))}, indent=2) + "\n"}
-    files["README.md"] = """# Warframe dump\n\n""" + f"""Build SHA-256: `{snapshot['executable_sha256']}`\nSnapshot complete: `{str(snapshot['complete']).lower()}`\n\n""" + """`offsets.*` contains module-relative RVAs. `warframe_x64_exe.*` contains structure-relative field offsets and class names observed in this snapshot. JSON preserves observed inheritance; fields are analyst-assigned labels and only a small verified subset is known. The game uses no CS2 schema or enums here.\n\nThe offsets come from a verified static profile or PE `.text` RIP-relative signature scan when a minor hotfix changes the executable hash. Runtime classes depend on the current level; if `info.json` reports an incomplete snapshot, some classes may be missing. Live object addresses and coordinates are not offsets; use `--entities-output` for the separate entity snapshot.\n\nPointer and decode rules:\n\n- `context = **(module_base + contextHandle)`; `region = **(context + ContextImpl.regionManagerHandle)`; `camera = **(region + RegionMgrImpl.cameraHandle)`.\n- `Entity.position` is a float3. For encrypted int32: `rol32(raw,19) ^ u32(field_address >> 3) ^ 0xAC7E8740`. For encrypted float32: reinterpret `rol32(raw,17) ^ u32(field_address >> 3) ^ 0x8637D1B6` as float. Shift the full 64-bit address before truncation.\n- The energy getter may delegate to another suit. Ammo reserve is a type-indexed inventory pool, not the weapon capacity field. See `Warframe_anticheat_analysis.md` for the validated chains and limits.\n- Type names: `TypeDescriptor.nameId` → `*(internTable + (id & 0xFFFF) * 16) + (id >> 16)` is a NUL-terminated name; walk `parentDescriptor` for the hierarchy. A type is an entity when `typeEntity` is in the chain.\n- `Entity.objectFlags` bit `0x80000` is set on active avatars; inactive pooled NPCs lack it. `Avatar.deadFlag` bit 0 is set at the moment of death, 1–3 s before the active bit clears. `Avatar.headPosition` is a world-space float4 (x, y, z, 1).\n- Navmesh: `mesh = *(LevelInfo + navMeshHandle)`, validated by `vtableNavMeshRuntime` at +0 and `typeNavMeshRuntime` at +8. Arrays are `{ptr u64, sizeBytes u32, capacity u32}`; vertices are local float3 (world = v · `LevelInfo.levelTransform`), edges are 5×u16 `(vA, vB, polyA, polyB, 0xFFFF)`, `polyB = 0xFFFF` on boundary edges.\n- PhysX (`physx_dll.*`): `NpPhysics = *(PhysX.dll + npPhysicsInstance)` → `NpScene*` array → `NpScene.rigidActors` → `NpRigidActor.shapes` (a single pointer when `shapeCount == 1`, else a pointer list) → `NpShape.geometry`. Object kind is `PxBase.concreteType`: 1 height field, 2 convex mesh, 3/4 triangle mesh, 5 dynamic actor, 6 static actor, 7 shape. `shapeFlags`: 2 scene query, 4 trigger; `queryFilterData` word0 `0x22` marks character collision used for line of sight.\n\nInferred fields (`layout_infer.py`, listed per class in `inferred_fields` in the JSON) come from this snapshot, not from analysis: a field is kept only if it holds in every sampled instance of the class, before the detected end of the instance (the next object header). Names are `<kind>_<offset>`: `<target>Handle` (handle cell of an engine object, whose self-handle at +0x10 points back), `<target>Ptr` (object address), `modulePtr` (same pointer into the module in every instance: subobject vtable or static object), `string`, `rotation` (unit quaternion), `rotationMatrix` (orthonormal 3x3 in 16-byte rows), `nearPosition` (float3 within 4 m of the position), `boundsMin`/`boundsMax`. References are accepted from one instance; float kinds need two differing instances. A field shared by at least two analysed subclasses and contradicted by none is placed on their base type, so it is a hypothesis for subclasses that were not observed. Fields depend on the level and on which objects are alive, so observations of every run of the same build are merged (`layout_samples.json`, run count in `info.json`): a field found on one level is dropped when another level sampled the same class there and did not find it; classes seen on any level are listed. A namespace without own fields inherits them from its `// Parent:`.\n"""
+    files["README.md"] = """# Warframe dump\n\n""" + f"""Build SHA-256: `{snapshot['executable_sha256']}`\nSnapshot complete: `{str(snapshot['complete']).lower()}`\n\n""" + """`offsets.*` contains module-relative RVAs. `warframe_x64_exe.*` contains structure-relative field offsets and class names observed in this snapshot. JSON preserves observed inheritance; fields are analyst-assigned labels and only a small verified subset is known. The game uses no CS2 schema or enums here.\n\nThe offsets come from a verified static profile or PE `.text` RIP-relative signature scan when a minor hotfix changes the executable hash. Runtime classes depend on the current level; if `info.json` reports an incomplete snapshot, some classes may be missing. Live object addresses and coordinates are not offsets; use `--entities-output` for the separate entity snapshot.\n\nPointer and decode rules:\n\n- `context = **(module_base + contextHandle)`; `region = **(context + ContextImpl.regionManagerHandle)`; `camera = **(region + RegionMgrImpl.cameraHandle)`.\n- `Entity.position` is a float3. Encrypted `i32`/`f32`/`u16` stats use per-build randomized `StatCipher32`/`StatCipher16` (`rol` + `(addr >> shift)` + `Xor`/`Add` key and shadow check, auto-resolved from `.text` in `crates/wf_mem/src/vitals.rs`). Shift the full 64-bit address before truncation.\n- The energy getter may delegate to another suit. Ammo reserve is a type-indexed inventory pool, not the weapon capacity field. See `Warframe_anticheat_analysis.md` for the validated chains and limits.\n- Type names: `TypeDescriptor.nameId` → `*(internTable + (id & 0xFFFF) * 16) + (id >> 16)` is a NUL-terminated name; walk `parentDescriptor` for the hierarchy. A type is an entity when `typeEntity` is in the chain.\n- `Entity.objectFlags` bit `0x80000` is set on active avatars; inactive pooled NPCs lack it. `Avatar.deadFlag` bit 0 is set at the moment of death, 1–3 s before the active bit clears. `Avatar.headPosition` is a world-space float4 (x, y, z, 1).\n- Navmesh: `mesh = *(LevelInfo + navMeshHandle)`, validated by `vtableNavMeshRuntime` at +0 and `typeNavMeshRuntime` at +8. Arrays are `{ptr u64, sizeBytes u32, capacity u32}`; vertices are local float3 (world = v · `LevelInfo.levelTransform`), edges are 5×u16 `(vA, vB, polyA, polyB, 0xFFFF)`, `polyB = 0xFFFF` on boundary edges.\n- PhysX (`physx_dll.*`): `NpPhysics = *(PhysX.dll + npPhysicsInstance)` → `NpScene*` array → `NpScene.rigidActors` → `NpRigidActor.shapes` (a single pointer when `shapeCount == 1`, else a pointer list) → `NpShape.geometry`. Object kind is `PxBase.concreteType`: 1 height field, 2 convex mesh, 3/4 triangle mesh, 5 dynamic actor, 6 static actor, 7 shape. `shapeFlags`: 2 scene query, 4 trigger; `queryFilterData` word0 `0x22` marks character collision used for line of sight.\n\nInferred fields (`layout_infer.py`, listed per class in `inferred_fields` in the JSON) come from this snapshot, not from analysis: a field is kept only if it holds in every sampled instance of the class, before the detected end of the instance (the next object header). Names are `<kind>_<offset>`: `<target>Handle` (handle cell of an engine object, whose self-handle at +0x10 points back), `<target>Ptr` (object address), `modulePtr` (same pointer into the module in every instance: subobject vtable or static object), `string`, `rotation` (unit quaternion), `rotationMatrix` (orthonormal 3x3 in 16-byte rows), `nearPosition` (float3 within 4 m of the position), `boundsMin`/`boundsMax`. References are accepted from one instance; float kinds need two differing instances. A field shared by at least two analysed subclasses and contradicted by none is placed on their base type, so it is a hypothesis for subclasses that were not observed. Fields depend on the level and on which objects are alive, so observations of every run of the same build are merged (`layout_samples.json`, run count in `info.json`): a field found on one level is dropped when another level sampled the same class there and did not find it; classes seen on any level are listed. A namespace without own fields inherits them from its `// Parent:`.\n"""
     for fmt in FORMATS[1:]:
         if fmt == "rs":
             files["offsets.rs"] = rust_offsets_code(active_offsets, PHYSX_OFFSETS, timestamp)

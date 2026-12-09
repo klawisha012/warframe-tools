@@ -20,12 +20,12 @@ from wfmem import Process
 
 # Confirmed PowerSuit & InventoryController layout offsets (see cs2_export.py & crates/wf_mem/src/vitals.rs).
 INVENTORY_CONTROLLER_HANDLE_OFF = 0x8E8
-POWER_SUIT_HANDLE_OFF = 0xD00
+POWER_SUIT_HANDLE_OFF = 0xCD0
 SUIT_OWNER_HANDLE_OFF = 0xF8
-POWER_SUIT_ENERGY_SHADOW_OFF = 0x39F4
-POWER_SUIT_ENERGY_ENCRYPTED_OFF = 0x39F8
-POWER_SUIT_ENERGY_DELEGATION_FLAG_OFF = 0x3F10
-POWER_SUIT_ENERGY_DELEGATION_HANDLE_OFF = 0x3F18
+POWER_SUIT_ENERGY_SHADOW_OFF = 0x39C4
+POWER_SUIT_ENERGY_ENCRYPTED_OFF = 0x39C8
+POWER_SUIT_ENERGY_DELEGATION_FLAG_OFF = 0x3EE0
+POWER_SUIT_ENERGY_DELEGATION_HANDLE_OFF = 0x3EE8
 POWER_SUIT_ABILITIES_VEC_OFF = 0x3458
 
 # Verified LotusHudRedux + PowerSuitAbility read-only offsets (zero fragile vtable RVAs).
@@ -39,12 +39,12 @@ HUD_READY_VEC_OFF = 0x4B8
 HUD_BLOCKED_VEC_OFF = 0x4C8
 HUD_ENERGY_OFF = 0x500
 HUD_MAX_ENERGY_OFF = 0x508
-ABILITY_CHANNELED_OFF = 0x63C
-ABILITY_COOLDOWN_OFF = 0x664
-ABILITY_ACTIVE_OFF = 0x678
+ABILITY_CHANNELED_OFF = 0x64C
+ABILITY_COOLDOWN_OFF = 0x674
+ABILITY_ACTIVE_OFF = 0x688
 
-SHADOW_F32_MASK = 0x2C67_B217
-KEY_F32 = 0x8637_D1B6
+SHADOW_F32_MASK = 0x1197_D07D
+KEY_F32 = 0x8B5D_1835
 
 ABILITY_BAR_SLOT_COUNT = 4
 MIN_SLOT_STRIDE = 0x08
@@ -138,10 +138,10 @@ def _deref_handle(mem, handle_slot_addr: int) -> tuple[int | None, int | None]:
 
 
 def decode_enc_f32(raw: int, shadow: int, field_addr: int) -> float | None:
-    """Decode Warframe encrypted `f32` stat after verifying shadow XOR and finiteness."""
-    if ((raw ^ shadow) & 0xFFFFFFFF) != SHADOW_F32_MASK:
+    """Decode Warframe encrypted `f32` stat after verifying shadow ADD and finiteness."""
+    if ((raw + SHADOW_F32_MASK) & 0xFFFFFFFF) != (shadow & 0xFFFFFFFF):
         return None
-    rot = (((raw << 17) | (raw >> 15)) & 0xFFFFFFFF)
+    rot = (((raw << 8) | (raw >> 24)) & 0xFFFFFFFF)
     bits = (rot ^ ((field_addr >> 3) & 0xFFFFFFFF) ^ KEY_F32) & 0xFFFFFFFF
     val = struct.unpack("<f", struct.pack("<I", bits))[0]
     return val if math.isfinite(val) else None
