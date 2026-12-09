@@ -402,11 +402,24 @@ class OutputAndCliTests(unittest.TestCase):
             raw[15] = 15 - len(b)
             mem.put_bytes(addr, bytes(raw))
 
+        intern_rva = probe.sig_scanner.STATIC_RVAS["internTable"]
+        intern_table = 0x262_9000_0000
+        bucket = 0x262_9001_0000
+        hud_desc = 0x262_9002_0000
+        psa_desc = 0x262_9002_0100
+        mem.put_bytes(base + intern_rva, struct.pack("<Q", intern_table))
+        mem.put_bytes(intern_table + 16, struct.pack("<Q", bucket))
+        mem.put_bytes(bucket, b"LotusHudRedux\x00".ljust(64, b"\x00"))
+        mem.put_bytes(bucket + 0x40, b"PowerSuitAbility\x00".ljust(64, b"\x00"))
+        mem.put_bytes(hud_desc + 0x2C, struct.pack("<I", 1))
+        mem.put_bytes(psa_desc + 0x2C, struct.pack("<I", (0x40 << 16) | 1))
+
         mem.put_bytes(avatar + probe.AVATAR_CLIENT_OWNER_HANDLE_OFF, struct.pack("<Q", owner_h))
         mem.put_bytes(owner_h, struct.pack("<Q", owner))
         mem.put_bytes(owner + probe.OWNER_HUD_HANDLE_OFF, struct.pack("<Q", hud_h))
         mem.put_bytes(hud_h, struct.pack("<Q", hud))
-        mem.put_bytes(hud, struct.pack("<Q", base + probe.VT_LOTUS_HUD_REDUX_RVA))
+        mem.put_bytes(hud, struct.pack("<Q", base + 0x1111_0000))
+        mem.put_bytes(hud + 8, struct.pack("<Q", hud_desc))
         mem.put_bytes(hud + probe.HUD_ENERGY_OFF, struct.pack("<fff", 112.5, 0.0, 230.0))
         mem.put_bytes(hud + probe.HUD_ABILITIES_VEC_OFF, struct.pack("<QI", ab_vec, 4 * 8))
         mem.put_bytes(hud + probe.HUD_DISP_TIMERS_VEC_OFF, struct.pack("<QI", disp_vec, 4 * 16))
@@ -426,7 +439,8 @@ class OutputAndCliTests(unittest.TestCase):
             ab = 0x262_7100_0000 + i * 0x1000
             mem.put_bytes(ab_vec + i * 8, struct.pack("<Q", h))
             mem.put_bytes(h, struct.pack("<Q", ab))
-            mem.put_bytes(ab, struct.pack("<Q", base + probe.VT_POWER_SUIT_ABILITY_RVA))
+            mem.put_bytes(ab, struct.pack("<Q", base + 0x2222_0000))
+            mem.put_bytes(ab + 8, struct.pack("<Q", psa_desc))
             mem.put_bytes(ab + probe.ABILITY_ACTIVE_OFF, bytes([act]))
             mem.put_bytes(ab + probe.ABILITY_CHANNELED_OFF, bytes([ch]))
             mem.put_bytes(ab + probe.ABILITY_COOLDOWN_OFF, struct.pack("<f", cd))
@@ -441,7 +455,7 @@ class OutputAndCliTests(unittest.TestCase):
             else:
                 mem.put_bytes(cpp_vec + i * 16, struct.pack("<QI", 0, 0))
 
-        bar = probe.probe_hud_ability_bar(mem, avatar, base)
+        bar = probe.probe_hud_ability_bar(mem, avatar, base, intern_table_rva=intern_rva)
         self.assertIsNotNone(bar)
         self.assertAlmostEqual(bar["energy"], 112.5, places=3)
         self.assertAlmostEqual(bar["max_energy"], 230.0, places=3)
@@ -455,31 +469,10 @@ class OutputAndCliTests(unittest.TestCase):
         self.assertTrue(bar["slots"][3]["active"])
         self.assertTrue(bar["slots"][3]["channeled"])
 
-        # Corrupted LotusHudRedux vtable fails closed
-        mem.put_bytes(hud, struct.pack("<Q", base + 0x1111))
-        self.assertIsNone(probe.probe_hud_ability_bar(mem, avatar, base))
-
-        # TypeInfo fallback validates LotusHudRedux + PowerSuitAbility even when vtable RVAs are 0
-        intern_rva = 0x288_E610
-        intern_table = 0x262_9000_0000
-        bucket = 0x262_9001_0000
-        hud_desc = 0x262_9002_0000
-        psa_desc = 0x262_9002_0100
-        mem.put_bytes(base + intern_rva, struct.pack("<Q", intern_table))
-        mem.put_bytes(intern_table + 16, struct.pack("<Q", bucket))
-        mem.put_bytes(bucket, b"LotusHudRedux\x00".ljust(64, b"\x00"))
-        mem.put_bytes(bucket + 0x40, b"PowerSuitAbility\x00".ljust(64, b"\x00"))
-        mem.put_bytes(hud_desc + 0x2C, struct.pack("<I", 1))
-        mem.put_bytes(psa_desc + 0x2C, struct.pack("<I", (0x40 << 16) | 1))
+        # Corrupted LotusHudRedux TypeInfo descriptor fails closed
+        mem.put_bytes(hud + 8, struct.pack("<Q", base + 0x1111))
+        self.assertIsNone(probe.probe_hud_ability_bar(mem, avatar, base, intern_table_rva=intern_rva))
         mem.put_bytes(hud + 8, struct.pack("<Q", hud_desc))
-        for i in range(4):
-            mem.put_bytes((0x262_7100_0000 + i * 0x1000) + 8, struct.pack("<Q", psa_desc))
-        ti_offsets = dict(probe.sig_scanner.STATIC_ABILITY_OFFSETS)
-        ti_offsets["vt_lotus_hud_redux_rva"] = 0
-        ti_offsets["vt_power_suit_ability_rva"] = 0
-        bar_ti = probe.probe_hud_ability_bar(mem, avatar, base, offsets=ti_offsets, intern_table_rva=intern_rva)
-        self.assertIsNotNone(bar_ti)
-        self.assertAlmostEqual(bar_ti["slots"][0]["remaining_s"], 1.366, places=3)
 
         # Invalidated empty offsets fail closed immediately
         self.assertIsNone(probe.probe_hud_ability_bar(mem, avatar, base, offsets={}, intern_table_rva=intern_rva))

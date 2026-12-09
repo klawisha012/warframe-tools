@@ -28,11 +28,9 @@ POWER_SUIT_ENERGY_DELEGATION_FLAG_OFF = 0x3F10
 POWER_SUIT_ENERGY_DELEGATION_HANDLE_OFF = 0x3F18
 POWER_SUIT_ABILITIES_VEC_OFF = 0x3458
 
-# Verified LotusHudRedux + PowerSuitAbility read-only offsets (Warframe.x64.exe, image base 0x140000000).
+# Verified LotusHudRedux + PowerSuitAbility read-only offsets (zero fragile vtable RVAs).
 AVATAR_CLIENT_OWNER_HANDLE_OFF = 0x520
 OWNER_HUD_HANDLE_OFF = 0xB0
-VT_LOTUS_HUD_REDUX_RVA = 0x232AD58
-VT_POWER_SUIT_ABILITY_RVA = 0x2392BA0
 HUD_ABILITIES_VEC_OFF = 0xD0
 HUD_DISP_TIMERS_VEC_OFF = 0x448
 HUD_LUA_TIMERS_VEC_OFF = 0x458
@@ -610,15 +608,12 @@ def _verify_object_type(
     mem,
     module_base: int,
     obj_addr: int,
-    expected_vtable_rva: int,
     intern_table_rva: int,
     expected_class_name: str,
 ) -> bool:
-    if expected_vtable_rva and _read_u64(mem, obj_addr) == module_base + expected_vtable_rva:
-        return True
-    if intern_table_rva:
-        return _read_type_info_name(mem, module_base, intern_table_rva, obj_addr) == expected_class_name
-    return False
+    if not intern_table_rva:
+        return False
+    return _read_type_info_name(mem, module_base, intern_table_rva, obj_addr) == expected_class_name
 
 
 def probe_hud_ability_bar(
@@ -630,6 +625,7 @@ def probe_hud_ability_bar(
 ) -> dict | None:
     """Decode the live 4-slot ability bar via verified LotusHudRedux + PowerSuitAbility offsets.
 
+    Validates both classes strictly via `TypeInfo` (`obj + 0x08 -> internTable`, zero vtable RVAs).
     When `offsets` is explicitly `{}` (empty dict, e.g. invalidated after a patch), fails closed (`None`).
     """
     if not _is_valid_ptr(avatar_addr) or not module_base:
@@ -654,9 +650,10 @@ def probe_hud_ability_bar(
     )
     if any(not off.get(k) for k in req):
         return None
-    vt_hud = int(off.get("vt_lotus_hud_redux_rva", 0))
-    vt_psa = int(off.get("vt_power_suit_ability_rva", 0))
-    if not ((vt_hud and vt_psa) or intern_table_rva):
+    effective_intern = intern_table_rva or (
+        sig_scanner.STATIC_RVAS["internTable"] if offsets is None else 0
+    )
+    if not effective_intern:
         return None
 
     _, owner = _deref_handle(mem, avatar_addr + off["avatar_client_owner_handle_off"])
@@ -665,7 +662,7 @@ def probe_hud_ability_bar(
     _, hud = _deref_handle(mem, owner + off["owner_hud_handle_off"])
     if not _is_valid_ptr(hud):
         return None
-    if not _verify_object_type(mem, module_base, hud, vt_hud, intern_table_rva, "LotusHudRedux"):
+    if not _verify_object_type(mem, module_base, hud, effective_intern, "LotusHudRedux"):
         return None
 
     ab_hdr = mem.read(hud + off["hud_abilities_vec_off"], 12)
@@ -704,7 +701,7 @@ def probe_hud_ability_bar(
     for idx in range(min(ABILITY_BAR_SLOT_COUNT, total_slots)):
         _, ab = _deref_handle(mem, ab_ptr + idx * 8)
         if not _is_valid_ptr(ab) or not _verify_object_type(
-            mem, module_base, ab, vt_psa, intern_table_rva, "PowerSuitAbility"
+            mem, module_base, ab, effective_intern, "PowerSuitAbility"
         ):
             return None
         raw_active = _read_u8(mem, ab + off["ability_active_off"])

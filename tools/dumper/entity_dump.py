@@ -145,13 +145,18 @@ def qword(p, address):
 
 def resolve(p, base, rvas=None):
     active = _active_rvas(rvas)
+    if not active.get("contextHandle") or not active.get("internTable"):
+        raise ReadError("core RVAs (contextHandle / internTable) are unresolved")
+    table = qword(p, base + active["internTable"])
     cell = qword(p, base + active["contextHandle"])
     context = qword(p, cell)
-    if qword(p, context) != base + active["contextVtable"]:
-        raise ReadError("current context is unavailable or has an unexpected vtable")
+    ctx_names, _ = type_info(p, base, table, qword(p, context + 8), {}, active)
+    if not ctx_names or ctx_names[0] != "ContextImpl":
+        raise ReadError("current context is unavailable or failed ContextImpl TypeInfo check")
     region = qword(p, qword(p, context + 0x90))
-    if qword(p, region) != base + active["regionVtable"]:
-        raise ReadError("RegionMgr is unavailable or has an unexpected vtable")
+    reg_names, _ = type_info(p, base, table, qword(p, region + 8), {}, active)
+    if not reg_names or reg_names[0] != "RegionMgrImpl":
+        raise ReadError("RegionMgr is unavailable or failed RegionMgrImpl TypeInfo check")
     return cell, context, region
 
 
@@ -176,7 +181,7 @@ def type_info(p, base, table, descriptor, cache, rvas=None):
         if current in seen or len(seen) >= 64:
             raise ReadError("invalid type inheritance chain")
         seen.add(current)
-        if current == base + active["entityType"]:
+        if active.get("entityType") and current == base + active["entityType"]:
             is_entity = True
         data = read(p, current, 0x30)
         parent = struct.unpack_from("<Q", data, 0x18)[0]
@@ -193,7 +198,10 @@ def type_info(p, base, table, descriptor, cache, rvas=None):
                 continue
         if raw is None or b"\0" not in raw:
             raise ReadError(f"cannot read complete type name at {address:#x}")
-        names.append(raw.split(b"\0", 1)[0].decode("utf-8", errors="replace"))
+        name = raw.split(b"\0", 1)[0].decode("utf-8", errors="replace")
+        if name == "Entity":
+            is_entity = True
+        names.append(name)
         current = parent
     result = (names, is_entity)
     cache[descriptor] = result

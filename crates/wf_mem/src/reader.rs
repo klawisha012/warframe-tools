@@ -25,36 +25,41 @@ const CONTEXT_HANDLE_RVA: u64 = 0x2798870;
 const CLIENT_REGION_ARRAY_RVA: u64 = 0x270F0C8;
 const CLIENT_REGION_ENTRY_BYTES: usize = 16;
 const CLIENT_REGION_MAX_ENTRIES: usize = 256;
-const CONTEXT_VTABLE_RVA: u64 = 0x219CD00;
-const REGION_VTABLE_RVA: u64 = 0x21A0A28;
 const INTERN_TABLE_RVA: u64 = 0x288E610;
 const ENTITY_TYPE_RVA: u64 = 0x28BFB20;
-const CAMERA_VTABLE_RVA: u64 = 0x20B8E28;
 const MAX_BYTES: u32 = 64 * 1024 * 1024;
 const TICK: Duration = Duration::from_millis(50);
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// Resolved module-relative RVAs and subsystem field offsets for the attached `Warframe.x64.exe` build.
+/// Zero fragile vtable RVAs: all engine classes (`ContextImpl`, `RegionMgrImpl`, `Camera`, `TennoAvatar`,
+/// `DamageController`, `LotusInventoryController`, `PowerSuit`, `LotusHudRedux`, `PowerSuitAbility`)
+/// are validated via `TypeInfo` (`obj + 0x08 -> internTable`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct RuntimeRvas {
     pub context_handle: u64,
-    pub context_vtable: u64,
-    pub region_vtable: u64,
+    pub client_region_array: u64,
     pub intern_table: u64,
     pub entity_type: u64,
-    pub camera_vtable: u64,
     pub ability_offsets: crate::ability_reader::AbilityOffsets,
+    pub vitals_offsets: crate::vitals::VitalsOffsets,
 }
 
 impl RuntimeRvas {
     pub const fn static_known() -> Self {
         Self {
             context_handle: CONTEXT_HANDLE_RVA,
-            context_vtable: CONTEXT_VTABLE_RVA,
-            region_vtable: REGION_VTABLE_RVA,
+            client_region_array: CLIENT_REGION_ARRAY_RVA,
             intern_table: INTERN_TABLE_RVA,
             entity_type: ENTITY_TYPE_RVA,
-            camera_vtable: CAMERA_VTABLE_RVA,
             ability_offsets: crate::ability_reader::DEFAULT_OFFSETS,
+            vitals_offsets: crate::vitals::DEFAULT_VITALS_OFFSETS,
         }
+    }
+
+    /// Returns `true` only when core engine RVAs required to traverse the world registry and
+    /// validate `TypeInfo` class names are resolved.
+    pub const fn is_core_verified(&self) -> bool {
+        self.context_handle != 0 && self.intern_table != 0
     }
 }
 
@@ -133,169 +138,95 @@ pub fn resolve_rip_rva(
     (target > 0 && target <= 0xFFFF_FFFF).then_some(target)
 }
 
-const TEXT_SIGNATURES: &[(&[(&str, usize, usize)], fn(&mut RuntimeRvas, u64))] = &[
+/// Verified `.text` signatures against `Warframe.x64.exe`: `(pattern, disp_offset, insn_len, delta)`.
+const TEXT_SIGNATURES: &[(&[(&str, usize, usize, i64)], fn(&mut RuntimeRvas, u64))] = &[
     (
         &[
-            ("48 8B 05 ? ? ? ? 48 85 C0 74 ? 48 8B 08 48 8B 81 90 00 00 00", 3, 7),
-            ("48 8B 0D ? ? ? ? 48 85 C9 74 ? 48 8B 09 48 8B 81 90 00 00 00", 3, 7),
+            ("48 8B 05 ? ? ? ? 48 8B 08 48 8B 81 90 00 00 00 48 8B 08", 3, 7, 0),
+            ("48 8B 05 ? ? ? ? 48 83 38 00 75 ? 49 8B 87 88 07 00 00", 3, 7, 0),
         ],
         |r, v| r.context_handle = v,
     ),
     (
         &[
-            ("48 8D 05 ? ? ? ? 48 89 01 48 89 ? 90 00 00 00", 3, 7),
-            ("48 8D 0D ? ? ? ? 48 39 08 75 ? 48 8B 80 90 00 00 00", 3, 7),
-        ],
-        |r, v| r.context_vtable = v,
-    ),
-    (
-        &[
-            ("48 8D 05 ? ? ? ? 48 89 01 48 89 ? 00 02 00 00", 3, 7),
-            ("48 8D 0D ? ? ? ? 48 39 08 75 ? 48 8B 80 00 02 00 00", 3, 7),
-        ],
-        |r, v| r.region_vtable = v,
-    ),
-    (
-        &[
-            ("48 8B 05 ? ? ? ? 8B 49 2C 0F B7 D1 48 C1 E2 04", 3, 7),
-            ("8B 41 2C 48 8B 05 ? ? ? ? 0F B7 D0 48 C1 E2 04", 6, 10),
+            ("4C 8B 15 ? ? ? ? 41 0F B7 C0 48 03 C0 49 C1 E8 10 4D 8B 0C C2 4D 03 C8", 3, 7, 0),
+            ("4C 8B 15 ? ? ? ? 44 8B 09 41 0F B7 C0 48 03 C0 49 C1 E8 10 49 8B 04 C2 49 03 C0", 3, 7, 0),
+            ("48 8B 05 ? ? ? ? 41 0F B7 C8 48 03 C9 49 C1 E8 10 48 8B 0C C8 49 03 C8", 3, 7, 0),
         ],
         |r, v| r.intern_table = v,
     ),
     (
-        &[
-            ("48 8D 0D ? ? ? ? 48 3B D1 74 ? 48 8B 52 18", 3, 7),
-            ("48 8D 05 ? ? ? ? 48 3B D0 74 ? 48 8B 52 18", 3, 7),
-        ],
-        |r, v| r.entity_type = v,
-    ),
-    (
-        &[
-            ("48 8D 05 ? ? ? ? 48 89 01 0F 28 ? F0 04 00 00", 3, 7),
-            ("48 8D 0D ? ? ? ? 48 8B 80 08 03 00 00 48 8B 00 48 39 08", 3, 7),
-        ],
-        |r, v| r.camera_vtable = v,
+        &[(
+            "B9 48 00 00 00 83 05 ? ? ? ? 03 E8 ? ? ? ? B9 30 00 00 00 48 89 00 48 89 40 08 48 89 40 10 66 C7 40 18 01 01 48 89 05 ? ? ? ? 33 C0",
+            42,
+            46,
+            -0x10,
+        )],
+        |r, v| r.client_region_array = v,
     ),
 ];
 
+/// Resolves core engine RVAs from `.text` starting from zeroed [`RuntimeRvas::default`]
+/// (strict fail-closed: never seeds stale static RVAs on an unverified build).
 pub fn resolve_rvas_from_text(text: &[u8], text_rva: u64) -> (RuntimeRvas, usize) {
-    resolve_rvas_with_mask(text, text_rva).0
-}
-
-fn resolve_rvas_with_mask(text: &[u8], text_rva: u64) -> ((RuntimeRvas, usize), u8) {
-    let mut rvas = RuntimeRvas::static_known();
+    let mut rvas = RuntimeRvas::default();
     let mut matched = 0usize;
-    let mut mask = 0u8;
-    for (idx, &(rules, setter)) in TEXT_SIGNATURES.iter().enumerate() {
-        for &(pat, disp_off, insn_len) in rules {
+    for &(rules, setter) in TEXT_SIGNATURES {
+        for &(pat, disp_off, insn_len, delta) in rules {
             if let Some(hit) = scan_pattern(text, pat) {
-                if let Some(rva) = resolve_rip_rva(text, hit, disp_off, insn_len, text_rva) {
+                if let Some(rva) = resolve_rip_rva(text, hit, disp_off, insn_len, text_rva)
+                    .and_then(|v| v.checked_add_signed(delta))
+                    .filter(|&v| v > 0 && v <= 0xFFFF_FFFF)
+                {
                     setter(&mut rvas, rva);
                     matched += 1;
-                    mask |= 1u8 << idx;
                     break;
                 }
             }
         }
     }
-    ((rvas, matched), mask)
+    (rvas, matched)
 }
 
-fn find_pe_section(pe_header: &[u8], section_name: &[u8]) -> Option<(u64, usize, usize, usize)> {
-    if pe_header.len() < 0x100 || &pe_header[0..2] != b"MZ" {
-        return None;
-    }
-    let e_lfanew = u32::from_le_bytes(pe_header[0x3C..0x40].try_into().ok()?) as usize;
-    if e_lfanew + 24 > pe_header.len() || &pe_header[e_lfanew..e_lfanew + 4] != b"PE\0\0" {
-        return None;
-    }
-    let num_sections = u16::from_le_bytes(pe_header[e_lfanew + 6..e_lfanew + 8].try_into().ok()?) as usize;
-    let opt_size = u16::from_le_bytes(pe_header[e_lfanew + 20..e_lfanew + 22].try_into().ok()?) as usize;
-    let sec_table = e_lfanew + 24 + opt_size;
-    if sec_table + num_sections * 40 > pe_header.len() {
-        return None;
-    }
-    for i in 0..num_sections {
-        let off = sec_table + i * 40;
-        let name_raw = &pe_header[off..off + 8];
-        let len = name_raw.iter().position(|&b| b == 0).unwrap_or(8);
-        if &name_raw[..len] == section_name {
-            let vsize = u32::from_le_bytes(pe_header[off + 8..off + 12].try_into().ok()?) as usize;
-            let va = u32::from_le_bytes(pe_header[off + 12..off + 16].try_into().ok()?) as u64;
-            let raw_size = u32::from_le_bytes(pe_header[off + 16..off + 20].try_into().ok()?) as usize;
-            let raw_ptr = u32::from_le_bytes(pe_header[off + 20..off + 24].try_into().ok()?) as usize;
-            return Some((va, vsize, raw_ptr, raw_size));
+fn resolve_entity_type_from_pe(pe: &[u8]) -> Option<u64> {
+    let (text_va, text) = crate::type_info::find_pe_section_slice(pe, b".text")?;
+    let (rdata_va, rdata) = crate::type_info::find_pe_section_slice(pe, b".rdata")?;
+    let s_cam = crate::type_info::find_unique_cstr_rva(rdata, rdata_va, b"Camera")?;
+    let xrefs = crate::type_info::collect_rip_lea_xrefs(text, text_va, &[s_cam]);
+    for &x in xrefs.get(&s_cam)? {
+        if let Some((_, Some(parent_ti))) =
+            crate::type_info::resolve_class_typeinfo_from_registration(text, text_va, x)
+        {
+            return Some(parent_ti);
         }
     }
     None
 }
 
+/// Resolves all engine RVAs, `entity_type`, `ability_offsets`, and `vitals_offsets` directly from
+/// PE `.text`/`.rdata` starting from zeroed [`RuntimeRvas::default`] (strict fail-closed).
 pub fn resolve_rvas_from_pe_bytes(pe_bytes: &[u8]) -> (RuntimeRvas, usize) {
-    let Some((va, vsize, raw_ptr, raw_size)) = find_pe_section(pe_bytes, b".text") else {
-        return (RuntimeRvas::static_known(), 0);
+    let Some((va, vsize, raw_ptr, raw_size)) = crate::type_info::find_pe_section(pe_bytes, b".text") else {
+        return (RuntimeRvas::default(), 0);
     };
     let span = raw_size.max(vsize).min(pe_bytes.len().saturating_sub(raw_ptr));
     if raw_ptr >= pe_bytes.len() || span == 0 {
-        return (RuntimeRvas::static_known(), 0);
+        return (RuntimeRvas::default(), 0);
     }
-    resolve_rvas_from_text(&pe_bytes[raw_ptr..raw_ptr + span], va)
-}
-
-fn refine_vtables_from_memory<M: crate::geometry::Memory>(
-    mem: &M,
-    base: u64,
-    module_size: u64,
-    rvas: &mut RuntimeRvas,
-    matched_mask: u8,
-) {
-    let read_q = |addr: u64| -> Option<u64> {
-        if addr == 0 {
-            return None;
-        }
-        let mut b = [0u8; 8];
-        mem.read(addr, &mut b).then(|| u64::from_le_bytes(b))
-    };
-    let in_mod = |vt: u64| vt > base && vt < base.saturating_add(module_size);
-
-    let Some(ctx_cell) = read_q(base.wrapping_add(rvas.context_handle)).filter(|&c| c != 0) else {
-        return;
-    };
-    let Some(ctx) = read_q(ctx_cell).filter(|&p| p != 0) else {
-        return;
-    };
-    if read_q(ctx.wrapping_add(0x10)) != Some(ctx_cell) {
-        return;
+    let (mut rvas, mut matched) = resolve_rvas_from_text(&pe_bytes[raw_ptr..raw_ptr + span], va);
+    if let Some(entity_ti) = resolve_entity_type_from_pe(pe_bytes) {
+        rvas.entity_type = entity_ti;
+        matched += 1;
     }
-    if matched_mask & (1 << 1) == 0 {
-        if let Some(vt) = read_q(ctx).filter(|&vt| in_mod(vt)) {
-            rvas.context_vtable = vt - base;
-        }
+    if rvas.intern_table != 0 {
+        rvas.ability_offsets =
+            crate::ability_reader::resolve_ability_offsets_from_pe_bytes(pe_bytes, rvas.intern_table)
+                .unwrap_or_default();
+        rvas.vitals_offsets =
+            crate::vitals::resolve_vitals_offsets_from_pe_bytes(pe_bytes, rvas.intern_table)
+                .unwrap_or_default();
     }
-    let Some(reg_cell) = read_q(ctx.wrapping_add(0x90)).filter(|&c| c != 0) else {
-        return;
-    };
-    let Some(reg) = read_q(reg_cell).filter(|&p| p != 0) else {
-        return;
-    };
-    if read_q(reg.wrapping_add(0x10)) != Some(reg_cell) {
-        return;
-    }
-    if matched_mask & (1 << 2) == 0 {
-        if let Some(vt) = read_q(reg).filter(|&vt| in_mod(vt)) {
-            rvas.region_vtable = vt - base;
-        }
-    }
-    if matched_mask & (1 << 5) == 0 {
-        if let Some(cam_cell) = read_q(reg.wrapping_add(0x308)).filter(|&c| c != 0) {
-            if let Some(cam) = read_q(cam_cell).filter(|&p| p != 0) {
-                if read_q(cam.wrapping_add(0x10)) == Some(cam_cell) {
-                    if let Some(vt) = read_q(cam).filter(|&vt| in_mod(vt)) {
-                        rvas.camera_vtable = vt - base;
-                    }
-                }
-            }
-        }
-    }
+    (rvas, matched)
 }
 
 #[cfg(windows)]
@@ -403,30 +334,19 @@ impl Process {
 
     #[cfg(windows)]
     fn resolve_runtime_rvas(&self, pid: u32) -> R<(u64, RuntimeRvas)> {
-        let (base, mod_size) = self.module_info(pid, "Warframe.x64.exe")?;
+        let (base, _mod_size) = self.module_info(pid, "Warframe.x64.exe")?;
         let (digest, path) = self.exe_sha256_and_path()?;
         if digest == EXPECTED_SHA256 {
             return Ok((base, RuntimeRvas::static_known()));
         }
-        // Strict SHA-256 gate: on any updated build, do NOT trust static AbilityOffsets.
-        // Read PE from disk (for both .text signatures and .rdata/.text ability anchors),
-        // falling back to RPM .text scan only for the 6 engine RVAs if disk read fails.
-        let pe_bytes = std::fs::read(&path).ok();
-        let ((mut rvas, matched), mask) = if let Some(ref pe) = pe_bytes {
-            if let Some((va, vsize, raw_ptr, raw_size)) = find_pe_section(pe, b".text") {
-                let span = raw_size.max(vsize).min(pe.len().saturating_sub(raw_ptr));
-                if raw_ptr < pe.len() && span > 0 {
-                    resolve_rvas_with_mask(&pe[raw_ptr..raw_ptr + span], va)
-                } else {
-                    ((RuntimeRvas::static_known(), 0), 0)
-                }
-            } else {
-                ((RuntimeRvas::static_known(), 0), 0)
-            }
+        // Strict SHA-256 gate: on any updated build, NEVER trust static RVAs or static offsets.
+        // Resolve every required RVA/offset from PE .text/.rdata (or fail closed to zeroed defaults).
+        let (rvas, matched) = if let Ok(pe) = std::fs::read(&path) {
+            resolve_rvas_from_pe_bytes(&pe)
         } else {
             let mut hdr = [0u8; 0x1000];
             if self.read_into(base, &mut hdr).is_ok() {
-                if let Some((va, vsize, _, raw_size)) = find_pe_section(&hdr, b".text") {
+                if let Some((va, vsize, _, raw_size)) = crate::type_info::find_pe_section(&hdr, b".text") {
                     let len = vsize.max(raw_size).min(128 * 1024 * 1024);
                     let mut text = vec![0u8; len];
                     let mut off = 0usize;
@@ -438,60 +358,51 @@ impl Process {
                         }
                         off += chunk;
                     }
-                    resolve_rvas_with_mask(&text, va)
+                    resolve_rvas_from_text(&text, va)
                 } else {
-                    ((RuntimeRvas::static_known(), 0), 0)
+                    (RuntimeRvas::default(), 0)
                 }
             } else {
-                ((RuntimeRvas::static_known(), 0), 0)
+                (RuntimeRvas::default(), 0)
             }
         };
-        refine_vtables_from_memory(self, base, mod_size, &mut rvas, mask);
-        rvas.ability_offsets = pe_bytes
-            .as_deref()
-            .and_then(|pe| {
-                crate::ability_reader::resolve_ability_offsets_from_pe_bytes(pe, rvas.intern_table)
-            })
-            .unwrap_or_default();
+        if !rvas.is_core_verified() {
+            return Err(format!(
+                "Обновлённая сборка игры ({}): не удалось однозначно разрешить базовые RVA (найдено {matched}/4)",
+                &digest[..12.min(digest.len())]
+            ));
+        }
         match resolve_with(self, base, &rvas) {
             Ok(_) => Ok((base, rvas)),
             Err(err) => Err(format!(
-                "Обновлённая сборка игры ({}): сигнатуры .text нашли {matched}/6 RVA; {err}",
+                "Обновлённая сборка игры ({}): сигнатуры .text/.rdata нашли {matched}/4 RVA; {err}",
                 &digest[..12.min(digest.len())]
             )),
         }
     }
 
     /// Hotfix fallback на Linux: `.text`/`.rdata` читаются из файла образа, чтобы не подгружать страницы в память игры
-    /// (ADR 0029); из памяти берутся только перекрёстные ссылки на таблицы.
+    /// (ADR 0029); при несовпадении SHA-256 статические смещения не доверяются.
     #[cfg(target_os = "linux")]
     fn resolve_runtime_rvas(&self, pid: u32) -> R<(u64, RuntimeRvas)> {
-        let (base, mod_size) = self.module_info(pid, "Warframe.x64.exe")?;
+        let (base, _mod_size) = self.module_info(pid, "Warframe.x64.exe")?;
         let (digest, path) = self.exe_sha256_and_path()?;
         if digest == EXPECTED_SHA256 {
             return Ok((base, RuntimeRvas::static_known()));
         }
-        let pe_bytes = std::fs::read(&path).ok();
-        let ((mut rvas, matched), mask) = pe_bytes
-            .as_deref()
-            .and_then(|pe| {
-                let (va, vsize, raw_ptr, raw_size) = find_pe_section(pe, b".text")?;
-                let span = raw_size.max(vsize).min(pe.len().saturating_sub(raw_ptr));
-                (raw_ptr < pe.len() && span > 0)
-                    .then(|| resolve_rvas_with_mask(&pe[raw_ptr..raw_ptr + span], va))
-            })
-            .unwrap_or(((RuntimeRvas::static_known(), 0), 0));
-        refine_vtables_from_memory(self, base, mod_size, &mut rvas, mask);
-        rvas.ability_offsets = pe_bytes
-            .as_deref()
-            .and_then(|pe| {
-                crate::ability_reader::resolve_ability_offsets_from_pe_bytes(pe, rvas.intern_table)
-            })
-            .unwrap_or_default();
+        let (rvas, matched) = std::fs::read(&path)
+            .map(|pe| resolve_rvas_from_pe_bytes(&pe))
+            .unwrap_or((RuntimeRvas::default(), 0));
+        if !rvas.is_core_verified() {
+            return Err(format!(
+                "Обновлённая сборка игры ({}): не удалось однозначно разрешить базовые RVA (найдено {matched}/4)",
+                &digest[..12.min(digest.len())]
+            ));
+        }
         match resolve_with(self, base, &rvas) {
             Ok(_) => Ok((base, rvas)),
             Err(err) => Err(format!(
-                "Обновлённая сборка игры ({}): сигнатуры .text нашли {matched}/6 RVA; {err}",
+                "Обновлённая сборка игры ({}): сигнатуры .text/.rdata нашли {matched}/4 RVA; {err}",
                 &digest[..12.min(digest.len())]
             )),
         }
@@ -741,26 +652,28 @@ fn categories(name: &str, h: &[String]) -> Vec<String> {
 }
 
 fn resolve_via_context(p: &Process, base: u64, rvas: &RuntimeRvas) -> R<(u64, u64, u64)> {
+    if !rvas.is_core_verified() {
+        return Err("core engine RVAs are unverified".into());
+    }
     let cell = p.q(base + rvas.context_handle).map_err(|e| format!("ctx_handle: {e}"))?;
     let context = p.q(cell).map_err(|e| format!("ctx_cell: {e}"))?;
-    if p.q(context).map_err(|e| format!("ctx: {e}"))? != base + rvas.context_vtable {
-        return Err("current context is unavailable or has an unexpected vtable".into());
+    if !crate::type_info::verify_type_exact(p, base, rvas.intern_table, context, "ContextImpl") {
+        return Err("current context is unavailable or failed ContextImpl TypeInfo check".into());
     }
     let reg_handle = p.q(context + 0x90).map_err(|e| format!("ctx_reg_handle: {e}"))?;
     let region = p.q(reg_handle).map_err(|e| format!("ctx_reg_cell: {e}"))?;
-    if p.q(region).map_err(|e| format!("ctx_reg: {e}"))? != base + rvas.region_vtable {
-        return Err("RegionMgr is unavailable or has an unexpected vtable".into());
+    if !crate::type_info::verify_type_exact(p, base, rvas.intern_table, region, "RegionMgrImpl") {
+        return Err("RegionMgr is unavailable or failed RegionMgrImpl TypeInfo check".into());
     }
     Ok((cell, context, region))
 }
 
 fn pick_client_region_from_entries<F>(
     entries: &[u8],
-    expected_vtable: u64,
     mut inspect_handle: F,
 ) -> Option<(u64, u64)>
 where
-    F: FnMut(u64) -> Option<(u64, u64, u32)>,
+    F: FnMut(u64) -> Option<(u64, bool, u32)>,
 {
     let mut best: Option<(u64, u64, u32)> = None;
     for chunk in entries.chunks_exact(CLIENT_REGION_ENTRY_BYTES) {
@@ -768,10 +681,10 @@ where
         if reg_cell == 0 {
             continue;
         }
-        let Some((region, vtable, reg_len)) = inspect_handle(reg_cell) else {
+        let Some((region, is_region_mgr, reg_len)) = inspect_handle(reg_cell) else {
             continue;
         };
-        if vtable != expected_vtable {
+        if !is_region_mgr {
             continue;
         }
         if best.is_none_or(|(_, _, best_len)| reg_len > best_len) {
@@ -782,8 +695,11 @@ where
 }
 
 fn resolve_via_client_owner(p: &Process, base: u64, rvas: &RuntimeRvas) -> R<(u64, u64, u64)> {
+    if rvas.client_region_array == 0 || rvas.intern_table == 0 {
+        return Err("client RegionMgr array RVA is unresolved".into());
+    }
     let mut hdr = [0u8; 12];
-    p.read_into(base + CLIENT_REGION_ARRAY_RVA, &mut hdr)
+    p.read_into(base + rvas.client_region_array, &mut hdr)
         .map_err(|e| format!("client_reg_array: {e}"))?;
     let array_ptr = u64_at(&hdr, 0);
     let byte_len = u32::from_le_bytes(hdr[8..12].try_into().unwrap()) as usize;
@@ -794,16 +710,16 @@ fn resolve_via_client_owner(p: &Process, base: u64, rvas: &RuntimeRvas) -> R<(u6
     let entries = p
         .bytes(array_ptr, count * CLIENT_REGION_ENTRY_BYTES)
         .map_err(|e| format!("client_reg_entries: {e}"))?;
-    let expected_vt = base + rvas.region_vtable;
-    let Some((reg_cell, region)) = pick_client_region_from_entries(&entries, expected_vt, |cell| {
+    let Some((reg_cell, region)) = pick_client_region_from_entries(&entries, |cell| {
         let region = p.q(cell).ok()?;
-        let vt = p.q(region).ok()?;
-        let len = if vt == expected_vt {
+        let is_region_mgr =
+            crate::type_info::verify_type_exact(p, base, rvas.intern_table, region, "RegionMgrImpl");
+        let len = if is_region_mgr {
             header(p, region).map(|(_, l)| l).unwrap_or(0)
         } else {
             0
         };
-        Some((region, vt, len))
+        Some((region, is_region_mgr, len))
     }) else {
         return Err(format!("client RegionMgr not found in {count} entries"));
     };
@@ -832,7 +748,7 @@ fn type_info_with(p: &Process, base: u64, rvas: &RuntimeRvas, table: u64, descri
     while current != 0 {
         if seen.contains(&current) || seen.len() >= 64 { return Err("invalid type inheritance chain".into()); }
         seen.push(current);
-        if current == base + rvas.entity_type { is_entity = true; }
+        if rvas.entity_type != 0 && current == base + rvas.entity_type { is_entity = true; }
         let mut d = [0u8; 0x30];
         p.read_into(current, &mut d)?;
         let parent = u64_at(&d, 0x18);
@@ -842,7 +758,9 @@ fn type_info_with(p: &Process, base: u64, rvas: &RuntimeRvas, table: u64, descri
         let raw = [256usize, 128, 64, 32, 16].iter().find_map(|&n| p.bytes(address, n).ok())
             .filter(|r| r.contains(&0)).ok_or_else(|| format!("cannot read complete type name at {address:#x}"))?;
         let end = raw.iter().position(|&b| b == 0).unwrap();
-        names.push(String::from_utf8_lossy(&raw[..end]).into_owned());
+        let name = String::from_utf8_lossy(&raw[..end]).into_owned();
+        if name == "Entity" { is_entity = true; }
+        names.push(name);
         current = parent;
     }
     let categories = categories(&names[0], &names);
@@ -967,10 +885,19 @@ fn read_player_suit_hierarchy(
     avatar: u64,
     cache: &mut HashMap<u64, Arc<TypeInfo>>,
 ) -> Vec<String> {
-    let Ok(ic) = p.q(avatar + 0x8E8).and_then(|h| p.q(h)) else {
+    if !rvas.vitals_offsets.is_verified() {
+        return Vec::new();
+    }
+    let Ok(ic) = p
+        .q(avatar + rvas.vitals_offsets.avatar_inventory_ctrl_handle_off)
+        .and_then(|h| p.q(h))
+    else {
         return Vec::new();
     };
-    let Ok(suit) = p.q(ic + 0xD00).and_then(|h| p.q(h)) else {
+    let Ok(suit) = p
+        .q(ic + rvas.vitals_offsets.ic_power_suit_handle_off)
+        .and_then(|h| p.q(h))
+    else {
         return Vec::new();
     };
     let Ok(desc) = p.q(suit + 0x08) else {
@@ -996,13 +923,15 @@ fn build_frame_with(p: &Process, base: u64, rvas: &RuntimeRvas, cache: &mut Hash
         .q(region + 0x308)
         .and_then(|h| p.q(h))
         .ok()
-        .filter(|&c| c != 0 && p.q(c).ok() == Some(base + rvas.camera_vtable));
+        .filter(|&c| {
+            c != 0 && crate::type_info::verify_type_exact(p, base, rvas.intern_table, c, "Camera")
+        });
     let cap = capture_with(p, base, rvas, cache, direct_camera.unwrap_or(0))?;
     let cam_obj = direct_camera
         .and_then(|cam| cap.objects.iter().find(|o| o.address == cam && o.position.is_some()))
         .or_else(|| {
             cap.objects.iter().find(|o| {
-                o.position.is_some() && p.q(o.address).ok() == Some(base + rvas.camera_vtable)
+                o.position.is_some() && o.info.names.iter().any(|n| n == "Camera")
             })
         })
         .ok_or_else(|| "Current camera was not found in the registry snapshot".to_owned())?;
@@ -1200,18 +1129,6 @@ fn watch(p: &Process, pid: u32, base: u64, rvas: &RuntimeRvas, registry: &RwLock
 /// врагов с флагами 0x08120000 против 0x081A0000/0x091A0000). Такие враги пропускаются каждый тик: флаг может появиться позже.
 const ACTIVE_FLAG: u32 = 0x80000;
 const HEAD_OFFSET: u64 = 0x4B0;
-const HEALTH_SHADOW_OFFSET: u64 = 0x508;
-const HEALTH_VALUE_OFFSET: u64 = 0x50C;
-/// Байт смерти: бит 0 встаёт в момент убийства (до падения тела); ACTIVE_FLAG снимается только через 1–3 с.
-/// Проверено на живой игре: 4 из 6 убийств — бит раньше падения головы на 0,5–1,5 с, у живых 1 ложный замер из 1009.
-const DEAD_OFFSET: u64 = 0x518;
-/// `Avatar::mFaction` (interned string ID; checked by `Avatar::IsFriendlyTo` `0x140F053F0` and
-/// `LotusGameRules::CanDamage` `0x14053E730`). Allies (Nekros shadows, mind-controlled enemies,
-/// specters, converted adversaries, companions, defense/invasion allies) share `"TENNO"` / player faction.
-const AVATAR_REPLICATED_FACTION_OFFSET: u64 = 0x664;
-const AVATAR_FACTION_OFFSET: u64 = 0x688;
-const DAMAGE_CTRL_HANDLE_OFFSET: u64 = 0x8D0;
-const DC_OWNER_OFFSET: u64 = 0x28;
 const DC_DMG_MULT_OFFSET: u64 = 0xB68;
 const DC_INVULNERABLE_OFFSET: u64 = 0xBD9;
 const DC_IS_PREDEATH_OFFSET: u64 = 0x1569;
@@ -1251,10 +1168,14 @@ fn read_intern_string(p: &Process, table: u64, id: u32) -> Option<String> {
     Some(String::from_utf8_lossy(&raw[..end]).into_owned())
 }
 
-fn read_avatar_faction(p: &Process, addr: u64) -> Option<u32> {
+fn read_avatar_faction(p: &Process, addr: u64, vitals: &crate::vitals::VitalsOffsets) -> Option<u32> {
+    if !vitals.is_verified() {
+        return None;
+    }
     let mut b = [0u8; 4];
-    for off in [AVATAR_FACTION_OFFSET, AVATAR_REPLICATED_FACTION_OFFSET] {
-        if p.read_into(addr + off, &mut b).is_ok() {
+    let replicated_off = vitals.avatar_faction_off.saturating_sub(0x24);
+    for off in [vitals.avatar_faction_off, replicated_off] {
+        if off != 0 && p.read_into(addr + off, &mut b).is_ok() {
             let id = u32::from_le_bytes(b);
             if id != 0 {
                 return Some(id);
@@ -1297,8 +1218,9 @@ fn enemy_is_allied(
     addr: u64,
     player_faction: Option<u32>,
     intern_table: Option<u64>,
+    vitals: &crate::vitals::VitalsOffsets,
 ) -> bool {
-    let tf = read_avatar_faction(p, addr);
+    let tf = read_avatar_faction(p, addr, vitals);
     if is_allied_faction(tf, player_faction, None) {
         return true;
     }
@@ -1334,22 +1256,30 @@ fn is_target_damageable(
     true
 }
 
-fn enemy_is_damageable(p: &Process, addr: u64) -> Option<bool> {
+fn enemy_is_damageable(p: &Process, addr: u64, vitals: &crate::vitals::VitalsOffsets) -> Option<bool> {
+    if !vitals.is_verified() {
+        return Some(true);
+    }
     let mut dead = [0u8; 1];
-    p.read_into(addr + DEAD_OFFSET, &mut dead).ok()?;
+    p.read_into(addr + vitals.avatar_dead_off, &mut dead).ok()?;
     let decoded_hp = {
         let mut hp_buf = [0u8; 8];
-        if p.read_into(addr + HEALTH_SHADOW_OFFSET, &mut hp_buf).is_ok() {
+        if p.read_into(addr + vitals.avatar_hp_off - 4, &mut hp_buf).is_ok() {
             let shadow = u32::from_le_bytes(hp_buf[0..4].try_into().unwrap());
             let raw = u32::from_le_bytes(hp_buf[4..8].try_into().unwrap());
-            crate::vitals::decode_enc_i32(raw, shadow, addr + HEALTH_VALUE_OFFSET)
+            crate::vitals::decode_enc_i32_with_key(
+                raw,
+                shadow,
+                addr + vitals.avatar_hp_off,
+                vitals.key_i32,
+            )
         } else {
             None
         }
     };
     let (mut dc_invuln, mut dc_dmg_mult, mut dc_predeath) = (false, None, false);
-    if let Ok(dc) = p.q(addr + DAMAGE_CTRL_HANDLE_OFFSET).and_then(|h| p.q(h)) {
-        if dc != 0 && p.q(dc + DC_OWNER_OFFSET).ok() == Some(addr) {
+    if let Ok(dc) = p.q(addr + vitals.avatar_damage_ctrl_handle_off).and_then(|h| p.q(h)) {
+        if dc != 0 && p.q(dc + vitals.dc_owner_off).ok() == Some(addr) {
             let mut b = [0u8; 1];
             if p.read_into(dc + DC_INVULNERABLE_OFFSET, &mut b).is_ok() {
                 dc_invuln = b[0] != 0;
@@ -1475,7 +1405,7 @@ fn tick(p: &Process, base: u64, rvas: &RuntimeRvas, hwnd: isize, pid: u32, regis
         }
     }
     if !finite(&matrix) || !finite(&player) { return Err("Invalid camera or player coordinates".into()); }
-    let player_faction = read_avatar_faction(p, active_avatar);
+    let player_faction = read_avatar_faction(p, active_avatar, &rvas.vitals_offsets);
     let intern_table = p.q(base + rvas.intern_table).ok();
     // Live boss HitProxy weakspot sub-entities: attach ONLY by verified owner handle (+0x388/+0x3A0)
     // so unrelated map props/floor proxies never pull aim to enemies' feet.
@@ -1512,7 +1442,10 @@ fn tick(p: &Process, base: u64, rvas: &RuntimeRvas, hwnd: isize, pid: u32, regis
             p.read_into(e.address + 0x24, &mut flags).ok()?;
             if u32::from_le_bytes(flags) & ACTIVE_FLAG == 0 { return None; }
         }
-        if enemy && (enemy_is_allied(p, e.address, player_faction, intern_table) || !enemy_is_damageable(p, e.address)?) {
+        if enemy
+            && (enemy_is_allied(p, e.address, player_faction, intern_table, &rvas.vitals_offsets)
+                || !enemy_is_damageable(p, e.address, &rvas.vitals_offsets)?)
+        {
             return None;
         }
         let pos = p.pos(e.address + 0x70).ok()?;
@@ -1610,6 +1543,7 @@ fn tick(p: &Process, base: u64, rvas: &RuntimeRvas, hwnd: isize, pid: u32, regis
         form,
         &frame.suit_hierarchy,
         &rvas.ability_offsets,
+        &rvas.vitals_offsets,
     );
     if ability_avatar != active_avatar
         && live_ab
@@ -1624,10 +1558,17 @@ fn tick(p: &Process, base: u64, rvas: &RuntimeRvas, hwnd: isize, pid: u32, regis
             form,
             &frame.suit_hierarchy,
             &rvas.ability_offsets,
+            &rvas.vitals_offsets,
         );
     }
     if live_ab.energy.is_none() && ability_avatar != active_avatar {
-        live_ab.energy = crate::vitals::read_active_form_energy(p, base, active_avatar, true);
+        live_ab.energy = crate::vitals::read_active_form_energy_with_offsets(
+            p,
+            base,
+            active_avatar,
+            true,
+            &rvas.vitals_offsets,
+        );
     }
     live_ab.suit_class = crate::capability_reader::extract_active_suit_class(
         form,
@@ -1800,7 +1741,12 @@ pub fn start(shared: Arc<RwLock<Shared>>, pid: Option<u32>) {
                             *crate::LIVE_PLAYER.write().unwrap() = Some(p);
                         }
                         if (fast_tick & 3) == 0 {
-                            let inc = crate::vitals::read_active_incarnon(&process, base, avatar);
+                            let inc = crate::vitals::read_active_incarnon_with_offsets(
+                                &process,
+                                base,
+                                avatar,
+                                &rvas.vitals_offsets,
+                            );
                             *crate::LIVE_INCARNON.write().unwrap() = inc;
                         }
                         fast_tick = fast_tick.wrapping_add(1);
@@ -1811,11 +1757,19 @@ pub fn start(shared: Arc<RwLock<Shared>>, pid: Option<u32>) {
                                 let mut flags_b = [0u8; 4];
                                 let active = process.read_into(t_addr + 0x24, &mut flags_b).is_ok()
                                     && (u32::from_le_bytes(flags_b) & ACTIVE_FLAG != 0);
-                                let player_faction = read_avatar_faction(&process, avatar);
+                                let player_faction =
+                                    read_avatar_faction(&process, avatar, &rvas.vitals_offsets);
                                 let intern_table = process.q(base + rvas.intern_table).ok();
                                 let alive = active
-                                    && !enemy_is_allied(&process, t_addr, player_faction, intern_table)
-                                    && enemy_is_damageable(&process, t_addr).unwrap_or(false);
+                                    && !enemy_is_allied(
+                                        &process,
+                                        t_addr,
+                                        player_faction,
+                                        intern_table,
+                                        &rvas.vitals_offsets,
+                                    )
+                                    && enemy_is_damageable(&process, t_addr, &rvas.vitals_offsets)
+                                        .unwrap_or(false);
                                 if let Ok(t_pos) = process.pos(t_addr + 0x70) {
                                     if finite(&t_pos) {
                                         let bmin = process.pos(t_addr + 0x100).ok();
@@ -1861,7 +1815,14 @@ pub fn start(shared: Arc<RwLock<Shared>>, pid: Option<u32>) {
                 if let Ok(ref snap) = res {
                     // Stage 3A: подтверждённые цепочки (HP, щит, энергия, reserve_ammo); экспериментальные
                     // поля (ammo_in_clip, channel slot, TennoAvatar+0x518) выключены до живой проверки.
-                    let (v, w) = crate::vitals::read_vitals_and_weapon(&process, base, snap.avatar, None, false);
+                    let (v, w) = crate::vitals::read_vitals_and_weapon_with_offsets(
+                        &process,
+                        base,
+                        snap.avatar,
+                        None,
+                        false,
+                        &rvas.vitals_offsets,
+                    );
                     if let Some(energy) = v.energy {
                         crate::capability_reader::update_live_frame_energy(energy);
                     }
@@ -1988,7 +1949,6 @@ mod tests {
 
     #[test]
     fn client_region_array_scan_finds_shifted_slot_and_prefers_populated_region() {
-        let expected_vt = 0x1421A_0A28u64;
         let mut entries = Vec::new();
         let rows: [(u64, u64); 10] = [
             (0x1001, 0),      // null handle
@@ -2006,11 +1966,11 @@ mod tests {
             entries.extend_from_slice(&key.to_le_bytes());
             entries.extend_from_slice(&cell.to_le_bytes());
         }
-        let found = pick_client_region_from_entries(&entries, expected_vt, |cell| match cell {
-            0xA002 => Some((0x2002, expected_vt, 0)),
-            0xA006 => Some((0x2006, 0x14219_8588, 0)),
-            0xA008 => Some((0x2008, expected_vt, 4096)),
-            _ => Some((0x2000 + cell, 0x14200_0000, 0)),
+        let found = pick_client_region_from_entries(&entries, |cell| match cell {
+            0xA002 => Some((0x2002, true, 0)),
+            0xA006 => Some((0x2006, false, 0)),
+            0xA008 => Some((0x2008, true, 4096)),
+            _ => Some((0x2000 + cell, false, 0)),
         });
         assert_eq!(found, Some((0xA008, 0x2008)));
     }
@@ -2048,10 +2008,14 @@ mod tests {
     }
 
     #[test]
-    fn resolves_shifted_rip_relative_signatures_in_text_section() {
+    fn resolves_shifted_rip_relative_signatures_in_pe_and_fails_closed_when_unmatched() {
         let shift = 0x1480u64;
         let text_rva = 0x1000u64;
+        let rdata_rva = 0x200_0000u64;
         let mut text = vec![0x90u8; 0x6000];
+        let mut rdata = vec![0u8; 0x1000];
+        rdata[0x20..0x27].copy_from_slice(b"Camera\0");
+        let s_cam_rva = rdata_rva + 0x20;
         let mut cur = 0x1480usize;
 
         let mut place = |prefix: &[u8], target: u64, suffix: &[u8]| {
@@ -2063,88 +2027,100 @@ mod tests {
             cur += prefix.len() + 4 + suffix.len() + 0x40;
         };
 
-        place(&[0x48, 0x8B, 0x05], CONTEXT_HANDLE_RVA + shift, &[0x48, 0x85, 0xC0, 0x74, 0x0C, 0x48, 0x8B, 0x08, 0x48, 0x8B, 0x81, 0x90, 0x00, 0x00, 0x00]);
-        place(&[0x48, 0x8D, 0x05], CONTEXT_VTABLE_RVA + shift, &[0x48, 0x89, 0x01, 0x48, 0x89, 0x91, 0x90, 0x00, 0x00, 0x00]);
-        place(&[0x48, 0x8D, 0x05], REGION_VTABLE_RVA + shift, &[0x48, 0x89, 0x01, 0x48, 0x89, 0x91, 0x00, 0x02, 0x00, 0x00]);
-        place(&[0x48, 0x8B, 0x05], INTERN_TABLE_RVA + shift, &[0x8B, 0x49, 0x2C, 0x0F, 0xB7, 0xD1, 0x48, 0xC1, 0xE2, 0x04]);
-        place(&[0x48, 0x8D, 0x0D], ENTITY_TYPE_RVA + shift, &[0x48, 0x3B, 0xD1, 0x74, 0x08, 0x48, 0x8B, 0x52, 0x18]);
-        place(&[0x48, 0x8D, 0x0D], CAMERA_VTABLE_RVA + shift, &[0x48, 0x8B, 0x80, 0x08, 0x03, 0x00, 0x00, 0x48, 0x8B, 0x00, 0x48, 0x39, 0x08]);
+        // 1. context_handle
+        place(
+            &[0x48, 0x8B, 0x05],
+            CONTEXT_HANDLE_RVA + shift,
+            &[0x48, 0x8B, 0x08, 0x48, 0x8B, 0x81, 0x90, 0x00, 0x00, 0x00, 0x48, 0x8B, 0x08],
+        );
+        // 2. intern_table
+        place(
+            &[0x4C, 0x8B, 0x15],
+            INTERN_TABLE_RVA + shift,
+            &[0x41, 0x0F, 0xB7, 0xC0, 0x48, 0x03, 0xC0, 0x49, 0xC1, 0xE8, 0x10, 0x4D, 0x8B, 0x0C, 0xC2, 0x4D, 0x03, 0xC8],
+        );
+        // 3. client_region_array (singleton store at +0x10 -> resolves -0x10)
+        place(
+            &[
+                0xB9, 0x48, 0x00, 0x00, 0x00, 0x83, 0x05, 0x01, 0x00, 0x00, 0x00, 0x03,
+                0xE8, 0x00, 0x00, 0x00, 0x00, 0xB9, 0x30, 0x00, 0x00, 0x00, 0x48, 0x89, 0x00,
+                0x48, 0x89, 0x40, 0x08, 0x48, 0x89, 0x40, 0x10, 0x66, 0xC7, 0x40, 0x18, 0x01, 0x01,
+                0x48, 0x89, 0x05,
+            ],
+            CLIENT_REGION_ARRAY_RVA + shift + 0x10,
+            &[0x33, 0xC0],
+        );
+        // 4. Camera registration -> entity_type (parent TypeInfo)
+        let emit_lea = |buf: &mut [u8], pos: usize, rex: u8, modrm: u8, target: u64| {
+            let disp = (target as i64 - (text_rva + pos as u64 + 7) as i64) as i32;
+            buf[pos] = rex;
+            buf[pos + 1] = 0x8D;
+            buf[pos + 2] = modrm;
+            buf[pos + 3..pos + 7].copy_from_slice(&disp.to_le_bytes());
+        };
+        emit_lea(&mut text, 0x200, 0x48, 0x15, s_cam_rva);
+        emit_lea(&mut text, 0x210, 0x48, 0x0D, text_rva + 0x300);
+        emit_lea(&mut text, 0x220, 0x4C, 0x0D, ENTITY_TYPE_RVA + shift);
+        emit_lea(&mut text, 0x230, 0x48, 0x0D, 0x28B_6BC0 + shift);
 
         let (resolved, matched) = resolve_rvas_from_text(&text, text_rva);
-        assert_eq!(matched, 6);
+        assert_eq!(matched, 3);
+        assert!(resolved.is_core_verified());
         assert_eq!(resolved.context_handle, CONTEXT_HANDLE_RVA + shift);
-        assert_eq!(resolved.context_vtable, CONTEXT_VTABLE_RVA + shift);
-        assert_eq!(resolved.region_vtable, REGION_VTABLE_RVA + shift);
         assert_eq!(resolved.intern_table, INTERN_TABLE_RVA + shift);
-        assert_eq!(resolved.entity_type, ENTITY_TYPE_RVA + shift);
-        assert_eq!(resolved.camera_vtable, CAMERA_VTABLE_RVA + shift);
+        assert_eq!(resolved.client_region_array, CLIENT_REGION_ARRAY_RVA + shift);
+        assert_eq!(resolved.entity_type, 0);
 
-        // Minimal PE32+ wrapper with `.text` at raw offset 0x200 and VA 0x1000.
-        let mut pe = vec![0u8; 0x200 + text.len()];
+        // Minimal PE32+ wrapper with `.text` + `.rdata`.
+        let text_ptr = 0x400usize;
+        let rdata_ptr = text_ptr + text.len();
+        let mut pe = vec![0u8; rdata_ptr + rdata.len()];
         pe[0..2].copy_from_slice(b"MZ");
         pe[0x3C..0x40].copy_from_slice(&0x80u32.to_le_bytes());
         pe[0x80..0x84].copy_from_slice(b"PE\0\0");
-        pe[0x86..0x88].copy_from_slice(&1u16.to_le_bytes()); // NumberOfSections = 1
-        pe[0x94..0x96].copy_from_slice(&0xF0u16.to_le_bytes()); // SizeOfOptionalHeader
+        pe[0x86..0x88].copy_from_slice(&2u16.to_le_bytes());
+        pe[0x94..0x96].copy_from_slice(&0xF0u16.to_le_bytes());
         let sec = 0x80 + 24 + 0xF0;
         pe[sec..sec + 5].copy_from_slice(b".text");
         pe[sec + 8..sec + 12].copy_from_slice(&(text.len() as u32).to_le_bytes());
         pe[sec + 12..sec + 16].copy_from_slice(&(text_rva as u32).to_le_bytes());
         pe[sec + 16..sec + 20].copy_from_slice(&(text.len() as u32).to_le_bytes());
-        pe[sec + 20..sec + 24].copy_from_slice(&0x200u32.to_le_bytes());
-        pe[0x200..].copy_from_slice(&text);
+        pe[sec + 20..sec + 24].copy_from_slice(&(text_ptr as u32).to_le_bytes());
+        let sec2 = sec + 40;
+        pe[sec2..sec2 + 6].copy_from_slice(b".rdata");
+        pe[sec2 + 8..sec2 + 12].copy_from_slice(&(rdata.len() as u32).to_le_bytes());
+        pe[sec2 + 12..sec2 + 16].copy_from_slice(&(rdata_rva as u32).to_le_bytes());
+        pe[sec2 + 16..sec2 + 20].copy_from_slice(&(rdata.len() as u32).to_le_bytes());
+        pe[sec2 + 20..sec2 + 24].copy_from_slice(&(rdata_ptr as u32).to_le_bytes());
+        pe[text_ptr..text_ptr + text.len()].copy_from_slice(&text);
+        pe[rdata_ptr..rdata_ptr + rdata.len()].copy_from_slice(&rdata);
 
         let (pe_resolved, pe_matched) = resolve_rvas_from_pe_bytes(&pe);
-        assert_eq!(pe_matched, 6);
-        assert_eq!(pe_resolved, resolved);
+        assert_eq!(pe_matched, 4);
+        assert!(pe_resolved.is_core_verified());
+        assert_eq!(pe_resolved.context_handle, CONTEXT_HANDLE_RVA + shift);
+        assert_eq!(pe_resolved.intern_table, INTERN_TABLE_RVA + shift);
+        assert_eq!(pe_resolved.client_region_array, CLIENT_REGION_ARRAY_RVA + shift);
+        assert_eq!(pe_resolved.entity_type, ENTITY_TYPE_RVA + shift);
+        // Synthetic PE has no ability/vitals anchors -> both fail closed to default()!
+        assert!(!pe_resolved.ability_offsets.is_verified());
+        assert!(!pe_resolved.vitals_offsets.is_verified());
+
+        // Strict fail-closed: blank PE must NOT fall back to static_known()!
+        let (empty_resolved, empty_matched) = resolve_rvas_from_pe_bytes(&vec![0x90u8; 0x1000]);
+        assert_eq!(empty_matched, 0);
+        assert_eq!(empty_resolved, RuntimeRvas::default());
+        assert!(!empty_resolved.is_core_verified());
     }
 
     #[test]
-    fn refines_vtables_via_self_handle_cross_ref_when_unmatched() {
-        struct MapMem(HashMap<u64, u8>);
-        impl MapMem {
-            fn put_u64(&mut self, addr: u64, val: u64) {
-                for (i, b) in val.to_le_bytes().into_iter().enumerate() {
-                    self.0.insert(addr + i as u64, b);
-                }
-            }
-        }
-        impl crate::geometry::Memory for MapMem {
-            fn read(&self, addr: u64, out: &mut [u8]) -> bool {
-                for (i, slot) in out.iter_mut().enumerate() {
-                    let Some(&b) = self.0.get(&(addr + i as u64)) else { return false };
-                    *slot = b;
-                }
-                true
-            }
-        }
-
-        let base = 0x1_4000_0000u64;
-        let mod_size = 0x0400_0000u64;
-        let mut rvas = RuntimeRvas::static_known();
-        rvas.context_handle = 0x279_9CF0;
-        let (ctx_cell, ctx) = (0x200_0000_1000u64, 0x200_0000_2000u64);
-        let (reg_cell, reg) = (0x200_0000_1010u64, 0x200_0000_3000u64);
-        let (cam_cell, cam) = (0x200_0000_1020u64, 0x200_0000_4000u64);
-
-        let mut mem = MapMem(HashMap::new());
-        mem.put_u64(base + rvas.context_handle, ctx_cell);
-        mem.put_u64(ctx_cell, ctx);
-        mem.put_u64(ctx, base + 0x219_E180);
-        mem.put_u64(ctx + 0x10, ctx_cell);
-        mem.put_u64(ctx + 0x90, reg_cell);
-        mem.put_u64(reg_cell, reg);
-        mem.put_u64(reg, base + 0x21A_1EA8);
-        mem.put_u64(reg + 0x10, reg_cell);
-        mem.put_u64(reg + 0x308, cam_cell);
-        mem.put_u64(cam_cell, cam);
-        mem.put_u64(cam, base + 0x20B_A2A8);
-        mem.put_u64(cam + 0x10, cam_cell);
-
-        refine_vtables_from_memory(&mem, base, mod_size, &mut rvas, 1 << 0);
-        assert_eq!(rvas.context_vtable, 0x219_E180);
-        assert_eq!(rvas.region_vtable, 0x21A_1EA8);
-        assert_eq!(rvas.camera_vtable, 0x20B_A2A8);
+    #[ignore]
+    fn resolves_all_runtime_rvas_from_real_warframe_exe() {
+        let pe = std::fs::read(r"A:\SteamLibrary\steamapps\common\Warframe\Warframe.x64.exe")
+            .expect("Warframe.x64.exe must exist locally");
+        let (resolved, matched) = resolve_rvas_from_pe_bytes(&pe);
+        assert_eq!(matched, 4);
+        assert_eq!(resolved, RuntimeRvas::static_known());
     }
 
     #[cfg(windows)]

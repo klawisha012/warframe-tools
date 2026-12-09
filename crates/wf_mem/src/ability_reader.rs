@@ -10,7 +10,13 @@
 
 use crate::capability_reader::extract_active_suit_class;
 use crate::geometry::Memory;
-use crate::vitals::read_active_form_energy;
+use crate::type_info::{
+    collect_rip_lea_xrefs, find_pe_section_slice, find_unique_cstr_rva, i32_le,
+    resolve_class_typeinfo_from_registration, verify_type_exact,
+};
+use crate::vitals::{
+    read_active_form_energy_with_offsets, VitalsOffsets, DEFAULT_VITALS_OFFSETS,
+};
 use crate::Object;
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
@@ -73,17 +79,13 @@ pub fn latest_abilities() -> AbilityBarSnapshot {
 }
 
 /// Verified memory layout offsets for reading the active ability bar via `LotusHudRedux`
-/// and `PowerSuitAbility`.
+/// and `PowerSuitAbility`. Zero fragile vtable RVAs: both classes are validated via `TypeInfo`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct AbilityOffsets {
     /// Offset from `avatar` to the `LotusClientPlayer` owner handle slot (`0x520`).
     pub avatar_client_owner_handle_off: u64,
     /// Offset from `LotusClientPlayer` to the `LotusHudRedux` handle slot (`0xB0`, `GetLotusHudRedux`).
     pub owner_hud_handle_off: u64,
-    /// Module-relative vtable RVA of `LotusHudRedux` (`0x232AD58`, optional when `intern_table_rva != 0`).
-    pub vt_lotus_hud_redux_rva: u64,
-    /// Module-relative vtable RVA of `PowerSuitAbility` (`0x2392BA0`, optional when `intern_table_rva != 0`).
-    pub vt_power_suit_ability_rva: u64,
     /// Module-relative `internTable` RVA (`0x288E610`) for vtable-independent `TypeInfo` class validation.
     pub intern_table_rva: u64,
     /// Offset in `LotusHudRedux` to `{ ptr: u64, byte_len: u32 }` of `PowerSuitAbility` handles (`0xD0`).
@@ -109,14 +111,12 @@ pub struct AbilityOffsets {
 }
 
 impl AbilityOffsets {
-    /// Returns `true` only when every required pointer-chain, type-validation, HUD, and
+    /// Returns `true` only when `intern_table_rva` and every required pointer-chain, HUD, and
     /// `PowerSuitAbility` field offset is populated.
     pub const fn is_verified(&self) -> bool {
-        let has_type_check = (self.vt_lotus_hud_redux_rva != 0 && self.vt_power_suit_ability_rva != 0)
-            || self.intern_table_rva != 0;
         self.avatar_client_owner_handle_off != 0
             && self.owner_hud_handle_off != 0
-            && has_type_check
+            && self.intern_table_rva != 0
             && self.hud_abilities_vec_off != 0
             && self.hud_disp_timers_vec_off != 0
             && self.hud_lua_timers_vec_off != 0
@@ -134,8 +134,6 @@ impl AbilityOffsets {
 pub const DEFAULT_OFFSETS: AbilityOffsets = AbilityOffsets {
     avatar_client_owner_handle_off: 0x520,
     owner_hud_handle_off: 0xB0,
-    vt_lotus_hud_redux_rva: 0x232_AD58,
-    vt_power_suit_ability_rva: 0x239_2BA0,
     intern_table_rva: STATIC_INTERN_TABLE_RVA,
     hud_abilities_vec_off: 0xD0,
     hud_disp_timers_vec_off: 0x448,
@@ -346,71 +344,6 @@ fn read_hud_u8_flag<M: Memory>(
     (val <= 1).then_some(val)
 }
 
-fn read_u32<M: Memory>(mem: &M, addr: u64) -> Option<u32> {
-    let mut buf = [0u8; 4];
-    mem.read(addr, &mut buf).then(|| u32::from_le_bytes(buf))
-}
-
-fn read_type_info_name<M: Memory>(
-    mem: &M,
-    module_base: u64,
-    intern_table_rva: u64,
-    obj_addr: u64,
-) -> Option<String> {
-    if module_base == 0 || intern_table_rva == 0 || obj_addr == 0 {
-        return None;
-    }
-    let descriptor = read_u64(mem, obj_addr.checked_add(8)?)?;
-    if descriptor == 0 {
-        return None;
-    }
-    let intern_id = read_u32(mem, descriptor.checked_add(0x2C)?)?;
-    let table = read_u64(mem, module_base.checked_add(intern_table_rva)?)?;
-    if table == 0 {
-        return None;
-    }
-    let bucket_addr = table.checked_add(((intern_id & 0xFFFF) as u64) * 16)?;
-    let bucket_base = read_u64(mem, bucket_addr)?;
-    if bucket_base == 0 {
-        return None;
-    }
-    let str_addr = bucket_base.checked_add((intern_id >> 16) as u64)?;
-    let mut raw = [0u8; 64];
-    if !mem.read(str_addr, &mut raw) {
-        return None;
-    }
-    let nul = raw.iter().position(|&b| b == 0)?;
-    if nul == 0 || !raw[..nul].iter().all(|&b| (0x20..0x7F).contains(&b)) {
-        return None;
-    }
-    std::str::from_utf8(&raw[..nul]).ok().map(str::to_owned)
-}
-
-/// Validates an engine object by resolved vtable RVA (fast path) or vtable-independent `TypeInfo`
-/// class name via `internTable` (survives hotfix vtable shifts). Fail-closed when both fail.
-fn verify_object_type<M: Memory>(
-    mem: &M,
-    module_base: u64,
-    obj_addr: u64,
-    expected_vtable_rva: u64,
-    intern_table_rva: u64,
-    expected_class_name: &str,
-) -> bool {
-    if expected_vtable_rva != 0 {
-        if let Some(expected_vt) = module_base.checked_add(expected_vtable_rva) {
-            if read_u64(mem, obj_addr) == Some(expected_vt) {
-                return true;
-            }
-        }
-    }
-    if intern_table_rva != 0 {
-        if let Some(name) = read_type_info_name(mem, module_base, intern_table_rva, obj_addr) {
-            return name == expected_class_name;
-        }
-    }
-    false
-}
-
 fn resolve_lotus_hud_redux<M: Memory>(
     mem: &M,
     module_base: u64,
@@ -422,12 +355,11 @@ fn resolve_lotus_hud_redux<M: Memory>(
     }
     let owner = deref_handle(mem, avatar.checked_add(offsets.avatar_client_owner_handle_off)?)?;
     let hud = deref_handle(mem, owner.checked_add(offsets.owner_hud_handle_off)?)?;
-    verify_object_type(
+    verify_type_exact(
         mem,
         module_base,
-        hud,
-        offsets.vt_lotus_hud_redux_rva,
         offsets.intern_table_rva,
+        hud,
         "LotusHudRedux",
     )
     .then_some(hud)
@@ -474,12 +406,11 @@ fn read_slots_from_hud<M: Memory>(
         let Some(ability) = deref_handle(mem, handle_slot_addr) else {
             return fail;
         };
-        if !verify_object_type(
+        if !verify_type_exact(
             mem,
             module_base,
-            ability,
-            offsets.vt_power_suit_ability_rva,
             offsets.intern_table_rva,
+            ability,
             "PowerSuitAbility",
         ) {
             return fail;
@@ -636,7 +567,7 @@ pub fn detect_in_combat_zone(
     is_combat_suit_hierarchy(suit_hierarchy)
 }
 
-/// Decodes the active ability bar using explicit [`AbilityOffsets`] (primary testing seam).
+/// Decodes the active ability bar using explicit [`AbilityOffsets`] and [`VitalsOffsets`].
 pub fn read_ability_bar_with_offsets<M: Memory>(
     mem: &M,
     module_base: u64,
@@ -644,12 +575,20 @@ pub fn read_ability_bar_with_offsets<M: Memory>(
     form: AvatarForm,
     suit_hierarchy: &[String],
     offsets: &AbilityOffsets,
+    vitals_offsets: &VitalsOffsets,
 ) -> AbilityBarSnapshot {
     let allow_delegated = !matches!(form, AvatarForm::Warframe);
     let hud = resolve_lotus_hud_redux(mem, module_base, avatar, offsets);
     let hud_energy = hud.and_then(|h| read_hud_energy(mem, h, offsets));
-    let energy = hud_energy
-        .or_else(|| read_active_form_energy(mem, module_base, avatar, allow_delegated));
+    let energy = hud_energy.or_else(|| {
+        read_active_form_energy_with_offsets(
+            mem,
+            module_base,
+            avatar,
+            allow_delegated,
+            vitals_offsets,
+        )
+    });
     let suit_class = extract_active_suit_class(form, suit_hierarchy, &[], [0.0; 3]);
     let in_combat_zone = is_combat_suit_hierarchy(suit_hierarchy);
     let slots = match hud {
@@ -665,7 +604,7 @@ pub fn read_ability_bar_with_offsets<M: Memory>(
     }
 }
 
-/// Decodes the active ability bar using verified [`DEFAULT_OFFSETS`].
+/// Decodes the active ability bar using verified [`DEFAULT_OFFSETS`] and [`DEFAULT_VITALS_OFFSETS`].
 pub fn read_ability_bar<M: Memory>(
     mem: &M,
     module_base: u64,
@@ -680,168 +619,24 @@ pub fn read_ability_bar<M: Memory>(
         form,
         suit_hierarchy,
         &DEFAULT_OFFSETS,
+        &DEFAULT_VITALS_OFFSETS,
     )
 }
 
-fn find_pe_section_slice<'a>(pe: &'a [u8], section_name: &[u8]) -> Option<(u64, &'a [u8])> {
-    if pe.len() < 0x100 || &pe[0..2] != b"MZ" {
-        return None;
-    }
-    let e_lfanew = u32::from_le_bytes(pe[0x3C..0x40].try_into().ok()?) as usize;
-    if e_lfanew + 24 > pe.len() || &pe[e_lfanew..e_lfanew + 4] != b"PE\0\0" {
-        return None;
-    }
-    let num_sections = u16::from_le_bytes(pe[e_lfanew + 6..e_lfanew + 8].try_into().ok()?) as usize;
-    let opt_size = u16::from_le_bytes(pe[e_lfanew + 20..e_lfanew + 22].try_into().ok()?) as usize;
-    let sec_table = e_lfanew + 24 + opt_size;
-    if sec_table + num_sections * 40 > pe.len() {
-        return None;
-    }
-    for i in 0..num_sections {
-        let off = sec_table + i * 40;
-        let name_raw = &pe[off..off + 8];
-        let name_len = name_raw.iter().position(|&b| b == 0).unwrap_or(8);
-        if &name_raw[..name_len] == section_name {
-            let va = u32::from_le_bytes(pe[off + 12..off + 16].try_into().ok()?) as u64;
-            let raw_size = u32::from_le_bytes(pe[off + 16..off + 20].try_into().ok()?) as usize;
-            let raw_ptr = u32::from_le_bytes(pe[off + 20..off + 24].try_into().ok()?) as usize;
-            let end = raw_ptr.checked_add(raw_size)?.min(pe.len());
-            if raw_ptr <= end {
-                return Some((va, &pe[raw_ptr..end]));
-            }
-        }
-    }
-    None
-}
-
-fn find_exact_cstr_rvas(rdata: &[u8], rdata_va: u64, needle: &[u8]) -> Vec<u64> {
-    let mut pat = Vec::with_capacity(needle.len() + 1);
-    pat.extend_from_slice(needle);
-    pat.push(0);
-    let mut out = Vec::new();
-    let mut pos = 0usize;
-    while pos + pat.len() <= rdata.len() {
-        let Some(rel) = rdata[pos..].windows(pat.len()).position(|w| w == pat.as_slice()) else {
-            break;
-        };
-        let idx = pos + rel;
-        if idx == 0 || rdata[idx - 1] == 0 {
-            out.push(rdata_va + idx as u64);
-        }
-        pos = idx + 1;
-    }
-    out
-}
-
-fn find_unique_cstr_rva(rdata: &[u8], rdata_va: u64, needle: &[u8]) -> Option<u64> {
-    let hits = find_exact_cstr_rvas(rdata, rdata_va, needle);
-    (hits.len() == 1).then(|| hits[0])
-}
-
-fn collect_rip_lea_xrefs(
-    text: &[u8],
-    text_va: u64,
-    targets: &[u64],
-) -> HashMap<u64, Vec<usize>> {
-    let mut out: HashMap<u64, Vec<usize>> = targets.iter().map(|&t| (t, Vec::new())).collect();
-    if targets.is_empty() || text.len() < 7 {
-        return out;
-    }
-    for i in 1..text.len() - 5 {
-        if text[i] == 0x8D && matches!(text[i - 1], 0x48 | 0x4C) && (text[i + 1] & 0xC7) == 0x05 {
-            let disp = i32::from_le_bytes(text[i + 2..i + 6].try_into().unwrap());
-            if let Some(target) = (text_va + (i + 6) as u64).checked_add_signed(disp as i64) {
-                if let Some(list) = out.get_mut(&target) {
-                    list.push(i - 1);
-                }
-            }
-        }
-    }
-    out
-}
-
-fn i32_le(slice: &[u8], off: usize) -> i32 {
-    i32::from_le_bytes(slice[off..off + 4].try_into().unwrap())
-}
-
-fn resolve_class_from_registration(
-    text: &[u8],
-    text_va: u64,
-    rdata_va: u64,
-    rdata_len: usize,
-    reg_off: usize,
-) -> Option<(u64, u64, Option<u64>)> {
-    let text_end_rva = text_va + text.len() as u64;
-    let rdata_end_rva = rdata_va + rdata_len as u64;
-    let end = (reg_off + 0x70).min(text.len());
-    let mut factory_rva: Option<u64> = None;
-    let mut parent_rva: Option<u64> = None;
-    let mut typeinfo_rva: Option<u64> = None;
-    let mut p = reg_off;
-    while p + 7 <= end {
-        let rex = text[p];
-        if matches!(rex, 0x48 | 0x4C) && text[p + 1] == 0x8D && (text[p + 2] & 0xC7) == 0x05 {
-            let modrm = text[p + 2];
-            let disp = i32_le(text, p + 3);
-            if let Some(target) = (text_va + (p + 7) as u64).checked_add_signed(disp as i64) {
-                if rex == 0x48 && modrm == 0x0D && target >= text_va && target < text_end_rva && factory_rva.is_none() {
-                    factory_rva = Some(target);
-                } else if rex == 0x4C && modrm == 0x0D && target >= text_end_rva && parent_rva.is_none() {
-                    parent_rva = Some(target);
-                } else if rex == 0x48 && modrm == 0x0D && target >= text_end_rva {
-                    typeinfo_rva = Some(target);
-                }
-            }
-            p += 7;
-        } else {
-            p += 1;
-        }
-    }
-    let factory_rva = factory_rva?;
-    let typeinfo_rva = typeinfo_rva?;
-    let mut fn_off = usize::try_from(factory_rva.checked_sub(text_va)?).ok()?;
-    if fn_off + 5 <= text.len() && text[fn_off] == 0xE9 {
-        let rel = i32_le(text, fn_off + 1);
-        let ctor_rva = (factory_rva + 5).checked_add_signed(rel as i64)?;
-        fn_off = usize::try_from(ctor_rva.checked_sub(text_va)?).ok()?;
-    }
-    let ctor_end = (fn_off + 0x60).min(text.len());
-    let mut vt_rva = None;
-    if ctor_end >= fn_off + 7 {
-        for q in fn_off..=ctor_end - 7 {
-            if text[q] == 0x48 && text[q + 1] == 0x8D && text[q + 2] == 0x05 {
-                let disp = i32_le(text, q + 3);
-                if let Some(cand) = (text_va + (q + 7) as u64).checked_add_signed(disp as i64) {
-                    if cand >= rdata_va && cand < rdata_end_rva {
-                        let tail_end = (q + 24).min(text.len());
-                        let tail = &text[q + 7..tail_end];
-                        let stores_vt = tail.windows(3).any(|w| {
-                            w[0] == 0x48 && w[1] == 0x89 && matches!(w[2], 0x01 | 0x03 | 0x06 | 0x07)
-                        });
-                        if stores_vt {
-                            vt_rva = Some(cand);
-                            break;
-                        }
-                    }
-                }
-            }
-        }
-    }
-    Some((vt_rva?, typeinfo_rva, parent_rva))
-}
-
-/// Resolves all 14 `LotusHudRedux` + `PowerSuitAbility` offsets directly from PE `.rdata`/`.text`
-/// string anchors (zero hardcoded addresses or function prologues).
-/// Returns `None` (fail-closed) if any single offset cannot be uniquely resolved.
+/// Resolves all 12 `LotusHudRedux` + `PowerSuitAbility` field offsets directly from PE `.rdata`/`.text`
+/// string anchors (zero hardcoded addresses, zero vtable RVAs).
+/// Returns `None` (fail-closed) if `intern_table_rva == 0` or any single offset cannot be uniquely resolved.
 pub fn resolve_ability_offsets_from_pe_bytes(
     pe: &[u8],
     intern_table_rva: u64,
 ) -> Option<AbilityOffsets> {
+    if intern_table_rva == 0 {
+        return None;
+    }
     let (text_va, text) = find_pe_section_slice(pe, b".text")?;
     let (rdata_va, rdata) = find_pe_section_slice(pe, b".rdata")?;
 
     let s_hud_cls = find_unique_cstr_rva(rdata, rdata_va, b"LotusHudRedux")?;
-    let s_psa_cls = find_unique_cstr_rva(rdata, rdata_va, b"PowerSuitAbility")?;
     let s_panel = find_unique_cstr_rva(rdata, rdata_va, b"AbilityPanel.Ability")?;
     let s_blocked = find_unique_cstr_rva(rdata, rdata_va, b".Blocked.gotoAndPlay")?;
     let s_dots = find_unique_cstr_rva(rdata, rdata_va, b"AbilityDots.Ability")?;
@@ -853,22 +648,18 @@ pub fn resolve_ability_offsets_from_pe_bytes(
     let s_inuse = find_unique_cstr_rva(rdata, rdata_va, b"/Lotus/Language/Game/AbilityInUse")?;
 
     let anchors = [
-        s_hud_cls, s_psa_cls, s_panel, s_blocked, s_dots, s_atc, s_uat, s_ebar, s_act, s_cd,
-        s_inuse,
+        s_hud_cls, s_panel, s_blocked, s_dots, s_atc, s_uat, s_ebar, s_act, s_cd, s_inuse,
     ];
     let xrefs = collect_rip_lea_xrefs(text, text_va, &anchors);
 
-    // 1. LotusHudRedux & PowerSuitAbility vtable RVAs + HudRedux parent TypeInfo RVA
+    // 1. HudRedux parent TypeInfo RVA from LotusHudRedux registration (no vtable RVAs needed)
     let hud_reg_xrefs = xrefs.get(&s_hud_cls)?;
-    let psa_reg_xrefs = xrefs.get(&s_psa_cls)?;
-    if hud_reg_xrefs.len() != 1 || psa_reg_xrefs.len() != 1 {
+    if hud_reg_xrefs.len() != 1 {
         return None;
     }
-    let (vt_lotus_hud_redux_rva, _, hud_parent_ti) =
-        resolve_class_from_registration(text, text_va, rdata_va, rdata.len(), hud_reg_xrefs[0])?;
+    let (_, hud_parent_ti) =
+        resolve_class_typeinfo_from_registration(text, text_va, hud_reg_xrefs[0])?;
     let hud_parent_ti = hud_parent_ti?;
-    let (vt_power_suit_ability_rva, _, _) =
-        resolve_class_from_registration(text, text_va, rdata_va, rdata.len(), psa_reg_xrefs[0])?;
 
     // 2. GetLotusHudRedux -> owner_hud_handle_off (0xB0) & callers -> avatar_client_owner_handle_off (0x520)
     let parent_xrefs = collect_rip_lea_xrefs(text, text_va, &[hud_parent_ti]);
@@ -1203,8 +994,6 @@ pub fn resolve_ability_offsets_from_pe_bytes(
     let resolved = AbilityOffsets {
         avatar_client_owner_handle_off,
         owner_hud_handle_off,
-        vt_lotus_hud_redux_rva,
-        vt_power_suit_ability_rva,
         intern_table_rva,
         hud_abilities_vec_off,
         hud_disp_timers_vec_off,
@@ -1264,9 +1053,6 @@ mod tests {
     use crate::Rarity;
     use std::collections::HashMap;
 
-    const VT_TENNO_AVATAR: u64 = 0x22F_5230;
-    const VT_INVENTORY_CTRL: u64 = 0x233_1A78;
-    const VT_POWER_SUIT: u64 = 0x239_2E10;
     const SHADOW_F32_MASK: u32 = 0x2C67_B217;
     const KEY_F32: u32 = 0x8637_D1B6;
 
@@ -1321,6 +1107,23 @@ mod tests {
             let shadow = raw ^ SHADOW_F32_MASK;
             self.write_u32(field_addr - 4, shadow);
             self.write_u32(field_addr, raw);
+        }
+        fn install_type_info(
+            &mut self,
+            intern_table: u64,
+            bucket_base: u64,
+            desc_addr: u64,
+            parent_desc: u64,
+            str_off: u16,
+            class_name: &str,
+        ) {
+            let mut raw = class_name.as_bytes().to_vec();
+            raw.push(0);
+            self.write_bytes(bucket_base + str_off as u64, &raw);
+            self.write_u64(intern_table + 1 * 16, bucket_base);
+            let intern_id = ((str_off as u32) << 16) | 1u32;
+            self.write_u64(desc_addr + 0x18, parent_desc);
+            self.write_u32(desc_addr + 0x2C, intern_id);
         }
     }
 
@@ -1385,10 +1188,26 @@ mod tests {
         let ready_vec_ptr = 0x0000_0262_6000_4000_u64;
         let blocked_vec_ptr = 0x0000_0262_6000_5000_u64;
 
-        mem.write_u64(
-            avatar,
-            base + if delegated { 0x22F_9990 } else { VT_TENNO_AVATAR },
-        );
+        let intern_table = 0x0000_0262_9000_0000_u64;
+        let bucket_base = 0x0000_0262_9001_0000_u64;
+        let ti_tenno = 0x0000_0262_9002_0000_u64;
+        let ti_mech = 0x0000_0262_9002_0080_u64;
+        let ti_ic = 0x0000_0262_9002_0100_u64;
+        let ti_suit = 0x0000_0262_9002_0180_u64;
+        let ti_hud = 0x0000_0262_9002_0200_u64;
+        let ti_psa = 0x0000_0262_9002_0280_u64;
+
+        mem.write_u64(base + STATIC_INTERN_TABLE_RVA, intern_table);
+        mem.install_type_info(intern_table, bucket_base, ti_tenno, 0, 0x00, "TennoAvatar");
+        mem.install_type_info(intern_table, bucket_base, ti_mech, 0, 0x20, "LotusMechAvatar");
+        mem.install_type_info(intern_table, bucket_base, ti_ic, 0, 0x40, "LotusInventoryController");
+        mem.install_type_info(intern_table, bucket_base, ti_suit, 0, 0x70, "PowerSuit");
+        mem.install_type_info(intern_table, bucket_base, ti_hud, 0, 0x90, "LotusHudRedux");
+        mem.install_type_info(intern_table, bucket_base, ti_psa, 0, 0xB0, "PowerSuitAbility");
+
+        // Arbitrary non-zero vtables prove zero vtable-RVA dependency.
+        mem.write_u64(avatar, base + 0x111_1110);
+        mem.write_u64(avatar + 8, if delegated { ti_mech } else { ti_tenno });
         mem.write_u64(avatar + o.avatar_client_owner_handle_off, owner_h);
         mem.write_u64(owner_h, owner);
         mem.write_u64(owner + o.owner_hud_handle_off, hud_h);
@@ -1397,20 +1216,20 @@ mod tests {
         // Also wire PowerSuit energy fallback chain
         mem.write_u64(avatar + 0x8E8, ic_h);
         mem.write_u64(ic_h, ic);
-        mem.write_u64(ic, base + VT_INVENTORY_CTRL);
+        mem.write_u64(ic, base + 0x222_2220);
+        mem.write_u64(ic + 8, ti_ic);
         mem.write_u64(ic + 0xD00, suit_h);
         mem.write_u64(suit_h, suit);
-        mem.write_u64(
-            suit,
-            base + if delegated { 0x239_9990 } else { VT_POWER_SUIT },
-        );
+        mem.write_u64(suit, base + 0x333_3330);
+        mem.write_u64(suit + 8, ti_suit);
         mem.write_u64(suit + 0xF8, suit_owner_h);
         mem.write_u64(suit_owner_h, avatar);
         mem.write_u8(suit + 0x3F10, u8::from(delegated));
         mem.write_enc_f32(suit + 0x39F8, energy);
 
         // LotusHudRedux header & vectors
-        mem.write_u64(hud, base + o.vt_lotus_hud_redux_rva);
+        mem.write_u64(hud, base + 0x444_4440);
+        mem.write_u64(hud + 8, ti_hud);
         mem.write_f32(hud + o.hud_energy_off, energy);
         mem.write_vec_hdr(hud + o.hud_abilities_vec_off, abilities_vec_ptr, (slot_count * 8) as u32);
         mem.write_vec_hdr(hud + o.hud_disp_timers_vec_off, disp_vec_ptr, (slot_count * 16) as u32);
@@ -1428,7 +1247,8 @@ mod tests {
             }
             mem.write_u64(abilities_vec_ptr + (i as u64) * 8, ab_handle);
             mem.write_u64(ab_handle, ab_addr);
-            mem.write_u64(ab_addr, base + o.vt_power_suit_ability_rva);
+            mem.write_u64(ab_addr, base + 0x555_5550);
+            mem.write_u64(ab_addr + 8, ti_psa);
             mem.write_u8(ab_addr + o.ability_active_off, spec.active);
             mem.write_u8(ab_addr + o.ability_channeled_off, spec.channeled);
             mem.write_f32(ab_addr + o.ability_cooldown_off, spec.cooldown_s);
@@ -1505,9 +1325,23 @@ mod tests {
             AvatarForm::Warframe,
             &suit_h,
             &zero,
+            &DEFAULT_VITALS_OFFSETS,
         );
         assert_eq!(snap.energy, Some(200.0));
         assert_eq!(snap.slots, [AbilitySlotTelemetry::Unavailable; 4]);
+
+        // Unverified VitalsOffsets also fails closed on fallback energy.
+        let snap_both_zero = read_ability_bar_with_offsets(
+            &mem,
+            addrs.base,
+            addrs.avatar,
+            AvatarForm::Warframe,
+            &suit_h,
+            &zero,
+            &VitalsOffsets::default(),
+        );
+        assert_eq!(snap_both_zero.energy, None);
+        assert_eq!(snap_both_zero.slots, [AbilitySlotTelemetry::Unavailable; 4]);
     }
 
     #[test]
@@ -1609,15 +1443,15 @@ mod tests {
         ];
         let suit_h = vec!["VoltPowerSuit".to_owned(), "PowerSuit".to_owned()];
 
-        // Corrupted LotusHudRedux vtable
+        // Corrupted LotusHudRedux TypeInfo descriptor
         let (mut mem, addrs) = build_hud_fixture(false, 100.0, 4, &specs);
-        mem.write_u64(addrs.hud, addrs.base + 0x111_1111);
+        mem.write_u64(addrs.hud + 8, addrs.base + 0x111_1111);
         let snap = read_ability_bar(&mem, addrs.base, addrs.avatar, AvatarForm::Warframe, &suit_h);
         assert_eq!(snap.slots, [AbilitySlotTelemetry::Unavailable; 4]);
 
-        // Corrupted PowerSuitAbility vtable on slot 2
+        // Corrupted PowerSuitAbility TypeInfo descriptor on slot 2
         let (mut mem, addrs) = build_hud_fixture(false, 100.0, 4, &specs);
-        mem.write_u64(addrs.ability_addrs[2], addrs.base + 0x999_9999);
+        mem.write_u64(addrs.ability_addrs[2] + 8, addrs.base + 0x999_9999);
         let snap = read_ability_bar(&mem, addrs.base, addrs.avatar, AvatarForm::Warframe, &suit_h);
         assert_eq!(snap.slots, [AbilitySlotTelemetry::Unavailable; 4]);
 
@@ -1770,11 +1604,11 @@ mod tests {
             mem.write_u64(ab + 8, psa_desc);
         }
 
-        // Zero out vtable RVAs (simulate hotfix vtable shift) -> TypeInfo validates both classes!
-        let mut ti_offsets = DEFAULT_OFFSETS;
-        ti_offsets.vt_lotus_hud_redux_rva = 0;
-        ti_offsets.vt_power_suit_ability_rva = 0;
-        assert!(ti_offsets.is_verified());
+        // Any vtable shift still passes because validation uses TypeInfo, not vtable RVAs!
+        mem.write_u64(addrs.hud, addrs.base + 0xBEEF_0000);
+        for &ab in &addrs.ability_addrs {
+            mem.write_u64(ab, addrs.base + 0xCAFE_0000);
+        }
 
         let suit_h = vec!["VoltPowerSuit".to_owned(), "PowerSuit".to_owned()];
         let snap = read_ability_bar_with_offsets(
@@ -1783,7 +1617,8 @@ mod tests {
             addrs.avatar,
             AvatarForm::Warframe,
             &suit_h,
-            &ti_offsets,
+            &DEFAULT_OFFSETS,
+            &DEFAULT_VITALS_OFFSETS,
         );
         assert_eq!(
             snap.slots[0],
@@ -1816,7 +1651,8 @@ mod tests {
             addrs.avatar,
             AvatarForm::Warframe,
             &suit_h,
-            &ti_offsets,
+            &DEFAULT_OFFSETS,
+            &DEFAULT_VITALS_OFFSETS,
         );
         assert_eq!(snap_bad.slots, [AbilitySlotTelemetry::Unavailable; 4]);
     }
@@ -1837,7 +1673,6 @@ mod tests {
         };
 
         let s_hud_cls = add_str(b"LotusHudRedux");
-        let s_psa_cls = add_str(b"PowerSuitAbility");
         let s_panel = add_str(b"AbilityPanel.Ability");
         let s_blocked = add_str(b".Blocked.gotoAndPlay");
         let s_dots = add_str(b"AbilityDots.Ability");
@@ -1858,33 +1693,13 @@ mod tests {
 
         let hud_parent_ti: u64 = 0x28C_1C30;
         let hud_ti: u64 = 0x29B_4580;
-        let psa_ti: u64 = 0x29D_5BA0;
-        let hud_ctor_rva: u64 = text_va + 0x200;
         let hud_thunk_rva: u64 = text_va + 0x180;
-        let psa_ctor_rva: u64 = text_va + 0x280;
-        let psa_thunk_rva: u64 = text_va + 0x1A0;
 
-        // 1. LotusHudRedux registration @ 0x100 + thunk + ctor
+        // 1. LotusHudRedux registration @ 0x100 (parent TypeInfo only; zero vtable extraction)
         emit_lea(&mut text, 0x100, 0x48, 0x15, s_hud_cls);
         emit_lea(&mut text, 0x110, 0x48, 0x0D, hud_thunk_rva);
         emit_lea(&mut text, 0x120, 0x4C, 0x0D, hud_parent_ti);
         emit_lea(&mut text, 0x130, 0x48, 0x0D, hud_ti);
-        text[0x180] = 0xE9;
-        let rel = (hud_ctor_rva as i64 - (hud_thunk_rva + 5) as i64) as i32;
-        text[0x181..0x185].copy_from_slice(&rel.to_le_bytes());
-        emit_lea(&mut text, 0x208, 0x48, 0x05, expected.vt_lotus_hud_redux_rva);
-        text[0x212..0x215].copy_from_slice(&[0x48, 0x89, 0x01]);
-
-        // PowerSuitAbility registration @ 0x300 + thunk + ctor
-        emit_lea(&mut text, 0x300, 0x48, 0x15, s_psa_cls);
-        emit_lea(&mut text, 0x310, 0x48, 0x0D, psa_thunk_rva);
-        emit_lea(&mut text, 0x320, 0x4C, 0x0D, 0x28B_F040);
-        emit_lea(&mut text, 0x330, 0x48, 0x0D, psa_ti);
-        text[0x1A0] = 0xE9;
-        let rel = (psa_ctor_rva as i64 - (psa_thunk_rva + 5) as i64) as i32;
-        text[0x1A1..0x1A5].copy_from_slice(&rel.to_le_bytes());
-        emit_lea(&mut text, 0x288, 0x48, 0x05, expected.vt_power_suit_ability_rva);
-        text[0x292..0x295].copy_from_slice(&[0x48, 0x89, 0x03]);
 
         // 2. GetLotusHudRedux @ 0x400 + caller @ 0x500
         let get_hud_off = 0x400usize;
@@ -1991,8 +1806,6 @@ mod tests {
         let shifted = AbilityOffsets {
             avatar_client_owner_handle_off: 0x538,
             owner_hud_handle_off: 0xC0,
-            vt_lotus_hud_redux_rva: 0x200_1200,
-            vt_power_suit_ability_rva: 0x200_1400,
             intern_table_rva: 0x289_0000,
             hud_abilities_vec_off: 0xE0,
             hud_disp_timers_vec_off: 0x450,

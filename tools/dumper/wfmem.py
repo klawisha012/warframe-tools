@@ -148,7 +148,6 @@ def main():
     try:
         base, size = p.module_base()
         print(f"base={base:#x} size={size:#x}")
-        pat = struct.pack("<Q", base + 0x22F5230)
         n = 0
         for b, s, prot in p.regions():
             n += 1

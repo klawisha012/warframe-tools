@@ -15,8 +15,13 @@ def _pack_rip_disp32(section_rva: int, insn_offset: int, insn_len: int, target_r
     return struct.pack("<i", disp)
 
 
-def _build_synthetic_pe(text_buf: bytes, text_rva: int = 0x1000, rdata_rva: int = 0x2000000) -> bytes:
-    """Build a minimal valid x64 PE buffer with a .text section for read-only signature tests."""
+def _build_synthetic_pe(
+    text_buf: bytes,
+    text_rva: int = 0x1000,
+    rdata_rva: int = 0x2000000,
+    rdata_buf: bytes = b"",
+) -> bytes:
+    """Build a minimal valid x64 PE buffer with .text and .rdata sections for read-only signature tests."""
     dos = bytearray(0x80)
     dos[0:2] = b"MZ"
     struct.pack_into("<I", dos, 0x3C, 0x80)  # e_lfanew
@@ -32,81 +37,98 @@ def _build_synthetic_pe(text_buf: bytes, text_rva: int = 0x1000, rdata_rva: int 
     text_raw_ptr = headers_raw
     text_raw_size = ((len(text_buf) + 0x1FF) // 0x200) * 0x200
     rdata_raw_ptr = text_raw_ptr + text_raw_size
-    rdata_raw_size = 0x200
+    rdata_raw_size = max(0x200, ((len(rdata_buf) + 0x1FF) // 0x200) * 0x200)
 
     def section_hdr(name: bytes, vsize: int, va: int, raw_size: int, raw_ptr: int, chars: int) -> bytes:
         padded_name = name.ljust(8, b"\x00")[:8]
         return struct.pack("<8sIIIIIIHHI", padded_name, vsize, va, raw_size, raw_ptr, 0, 0, 0, 0, chars)
 
     sec_text = section_hdr(b".text", len(text_buf), text_rva, text_raw_size, text_raw_ptr, 0x60000020)
-    sec_rdata = section_hdr(b".rdata", 0x1000000, rdata_rva, rdata_raw_size, rdata_raw_ptr, 0x40000040)
+    sec_rdata = section_hdr(b".rdata", max(0x1000000, len(rdata_buf)), rdata_rva, rdata_raw_size, rdata_raw_ptr, 0x40000040)
 
     hdr = dos + pe_sig + coff + opt + sec_text + sec_rdata
     image = bytearray(rdata_raw_ptr + rdata_raw_size)
     image[: len(hdr)] = hdr
     image[text_raw_ptr : text_raw_ptr + len(text_buf)] = text_buf
+    if rdata_buf:
+        image[rdata_raw_ptr : rdata_raw_ptr + len(rdata_buf)] = rdata_buf
     return bytes(image)
 
 
 class SigScannerTests(unittest.TestCase):
     SHIFT = 0x1480
     TEXT_RVA = 0x1000
+    RDATA_RVA = 0x2000000
 
     def _shifted_targets(self) -> dict[str, int]:
         return {k: v + self.SHIFT for k, v in sig_scanner.STATIC_RVAS.items()}
 
-    def _emit_hotfix_text(self, targets: dict[str, int]) -> bytes:
+    def _emit_hotfix_sections(self, targets: dict[str, int]) -> tuple[bytes, bytes]:
         buf = bytearray(0x8000)
+        rdata = bytearray(0x200000)
         # Pad initial bytes with hotfix prologue shift (+0x1480) so offsets and SHA256 differ.
         buf[: self.SHIFT] = b"\x90" * self.SHIFT
         cursor = self.SHIFT
 
         def place(prefix: bytes, target_rva: int, suffix: bytes) -> None:
             nonlocal cursor
-            insn_len = len(prefix) + 4 + len(suffix)
-            # For standard 7-byte mov/lea [rip+disp32] followed by anchor bytes, RIP is after disp32 (len(prefix)+4).
             disp = _pack_rip_disp32(self.TEXT_RVA, cursor, len(prefix) + 4, target_rva)
             blob = prefix + disp + suffix
             buf[cursor : cursor + len(blob)] = blob
             cursor += len(blob) + 0x40
 
-        # 1. contextHandle: mov rax, [rip+disp32]; test rax, rax; jz +0x0C; mov rcx, [rax]; mov rax, [rcx+0x90]
+        # 1. contextHandle (verified real signature)
         place(
             bytes.fromhex("48 8B 05"),
             targets["contextHandle"],
-            bytes.fromhex("48 85 C0 74 0C 48 8B 08 48 8B 81 90 00 00 00"),
+            bytes.fromhex("48 8B 08 48 8B 81 90 00 00 00 48 8B 08"),
         )
-        # 2. contextVtable: lea rax, [rip+disp32]; mov [rcx], rax; mov [rcx+0x90], rdx
+        # 2. internTable (verified real signature)
         place(
-            bytes.fromhex("48 8D 05"),
-            targets["contextVtable"],
-            bytes.fromhex("48 89 01 48 89 91 90 00 00 00"),
-        )
-        # 3. regionVtable: lea rax, [rip+disp32]; mov [rcx], rax; mov [rcx+0x200], rdx
-        place(
-            bytes.fromhex("48 8D 05"),
-            targets["regionVtable"],
-            bytes.fromhex("48 89 01 48 89 91 00 02 00 00"),
-        )
-        # 4. internTable: mov rax, [rip+disp32]; mov ecx, [rcx+0x2C]; movzx edx, cx; shl rdx, 4
-        place(
-            bytes.fromhex("48 8B 05"),
+            bytes.fromhex("4C 8B 15"),
             targets["internTable"],
-            bytes.fromhex("8B 49 2C 0F B7 D1 48 C1 E2 04"),
+            bytes.fromhex("41 0F B7 C0 48 03 C0 49 C1 E8 10 4D 8B 0C C2 4D 03 C8"),
         )
-        # 5. entityType: lea rcx, [rip+disp32]; cmp rdx, rcx; jz +0x08; mov rdx, [rdx+0x18]
+        # 3. clientRegionArray (singleton store at +0x10 -> resolves -0x10)
         place(
-            bytes.fromhex("48 8D 0D"),
-            targets["entityType"],
-            bytes.fromhex("48 3B D1 74 08 48 8B 52 18"),
+            bytes.fromhex(
+                "B9 48 00 00 00 83 05 01 00 00 00 03 E8 00 00 00 00 "
+                "B9 30 00 00 00 48 89 00 48 89 40 08 48 89 40 10 66 C7 40 18 01 01 48 89 05"
+            ),
+            targets["clientRegionArray"] + 0x10,
+            bytes.fromhex("33 C0"),
         )
-        # 6. cameraVtable: lea rcx, [rip+disp32]; mov rax, [rax+0x308]; mov rax, [rax]; cmp [rax], rcx
-        place(
-            bytes.fromhex("48 8D 0D"),
-            targets["cameraVtable"],
-            bytes.fromhex("48 8B 80 08 03 00 00 48 8B 00 48 39 08"),
-        )
-        return bytes(buf)
+
+        # 4. Class registrations for ContextImpl, RegionMgrImpl, Camera (-> entityType parent)
+        rcur = 0x20
+        def add_str(s: bytes) -> int:
+            nonlocal rcur
+            rva = self.RDATA_RVA + rcur
+            rdata[rcur : rcur + len(s)] = s
+            rdata[rcur + len(s)] = 0
+            rcur += len(s) + 2
+            return rva
+
+        def emit_lea(pos: int, rex: int, modrm: int, target_rva: int):
+            disp = _pack_rip_disp32(self.TEXT_RVA, pos, 7, target_rva)
+            buf[pos : pos + 7] = bytes([rex, 0x8D, modrm]) + disp
+
+        for idx, (cls, vt_key, parent_rva) in enumerate((
+            (b"ContextImpl", "contextVtable", 0x28B9080 + self.SHIFT),
+            (b"RegionMgrImpl", "regionVtable", 0x28C5D70 + self.SHIFT),
+            (b"Camera", "cameraVtable", targets["entityType"]),
+        )):
+            s_rva = add_str(cls)
+            reg_off = 0x200 + idx * 0x100
+            ctor_off = 0x600 + idx * 0x100
+            emit_lea(reg_off, 0x48, 0x15, s_rva)
+            emit_lea(reg_off + 0x10, 0x48, 0x0D, self.TEXT_RVA + ctor_off)
+            emit_lea(reg_off + 0x20, 0x4C, 0x0D, parent_rva)
+            emit_lea(reg_off + 0x30, 0x48, 0x0D, 0x28D0000 + idx * 0x100)
+            emit_lea(ctor_off + 8, 0x48, 0x05, targets[vt_key])
+            buf[ctor_off + 0x12 : ctor_off + 0x15] = b"\x48\x89\x01"
+
+        return bytes(buf), bytes(rdata)
 
     def test_scan_pattern_and_rip_relative_resolution(self):
         buf = bytearray(b"\xCC" * 0x120)
@@ -120,8 +142,10 @@ class SigScannerTests(unittest.TestCase):
 
     def test_shifted_pe_resolves_all_rvas_and_exports_valid_offsets_rs(self):
         expected_targets = self._shifted_targets()
-        text_buf = self._emit_hotfix_text(expected_targets)
-        pe_bytes = _build_synthetic_pe(text_buf, text_rva=self.TEXT_RVA)
+        text_buf, rdata_buf = self._emit_hotfix_sections(expected_targets)
+        pe_bytes = _build_synthetic_pe(
+            text_buf, text_rva=self.TEXT_RVA, rdata_rva=self.RDATA_RVA, rdata_buf=rdata_buf
+        )
         digest = hashlib.sha256(pe_bytes).hexdigest()
         self.assertNotEqual(digest, entity_dump.EXPECTED_SHA256)
 
@@ -184,18 +208,16 @@ class SigScannerTests(unittest.TestCase):
             info = json.loads((out / "info.json").read_text(encoding="utf-8"))
             self.assertEqual(info["profile"], "pe_signature_resolved")
 
-    def test_unmatched_patterns_fall_back_to_static_rvas(self):
+    def test_unmatched_patterns_fail_closed_without_stale_static_rvas(self):
         empty_pe = _build_synthetic_pe(b"\x90" * 0x2000, text_rva=self.TEXT_RVA)
         resolved, matched = sig_scanner.scan_rvas(empty_pe)
         self.assertEqual(matched, set())
-        self.assertEqual(resolved, sig_scanner.STATIC_RVAS)
+        self.assertEqual(resolved, {})
 
     def test_ability_offsets_sha256_gate_resolves_shifted_pe_and_invalidates_on_broken_anchor(self):
         shifted = {
             "avatar_client_owner_handle_off": 0x538,
             "owner_hud_handle_off": 0xC0,
-            "vt_lotus_hud_redux_rva": 0x2001200,
-            "vt_power_suit_ability_rva": 0x2001400,
             "hud_abilities_vec_off": 0xE0,
             "hud_disp_timers_vec_off": 0x450,
             "hud_lua_timers_vec_off": 0x460,
@@ -242,17 +264,6 @@ class SigScannerTests(unittest.TestCase):
         emit_lea(0x110, 0x48, 0x0D, text_va + 0x180)
         emit_lea(0x120, 0x4C, 0x0D, hud_parent_ti)
         emit_lea(0x130, 0x48, 0x0D, 0x29B4580)
-        text[0x180:0x185] = b"\xE9" + struct.pack("<i", (text_va + 0x200) - (text_va + 0x185))
-        emit_lea(0x208, 0x48, 0x05, shifted["vt_lotus_hud_redux_rva"])
-        text[0x212:0x215] = b"\x48\x89\x01"
-
-        emit_lea(0x300, 0x48, 0x15, s_psa_cls)
-        emit_lea(0x310, 0x48, 0x0D, text_va + 0x1A0)
-        emit_lea(0x320, 0x4C, 0x0D, 0x28BF040)
-        emit_lea(0x330, 0x48, 0x0D, 0x29D5BA0)
-        text[0x1A0:0x1A5] = b"\xE9" + struct.pack("<i", (text_va + 0x280) - (text_va + 0x1A5))
-        emit_lea(0x288, 0x48, 0x05, shifted["vt_power_suit_ability_rva"])
-        text[0x292:0x295] = b"\x48\x89\x03"
 
         text[0x400:0x40B] = b"\x48\x8B\x81" + struct.pack("<i", shifted["owner_hud_handle_off"]) + b"\x48\x83\x38\x00"
         emit_lea(0x430, 0x4C, 0x0D, hud_parent_ti)

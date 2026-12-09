@@ -5,6 +5,7 @@ import struct
 
 STATIC_RVAS = {
     "contextHandle": 0x2798870,
+    "clientRegionArray": 0x270F0C8,
     "contextVtable": 0x219CD00,
     "regionVtable": 0x21A0A28,
     "internTable": 0x288E610,
@@ -12,12 +13,10 @@ STATIC_RVAS = {
     "cameraVtable": 0x20B8E28,
 }
 
-# Verified LotusHudRedux + PowerSuitAbility offsets for EXPECTED_SHA256 (image base 0x140000000).
+# Verified LotusHudRedux + PowerSuitAbility offsets for EXPECTED_SHA256 (zero vtable RVAs).
 STATIC_ABILITY_OFFSETS = {
     "avatar_client_owner_handle_off": 0x520,
     "owner_hud_handle_off": 0xB0,
-    "vt_lotus_hud_redux_rva": 0x232AD58,
-    "vt_power_suit_ability_rva": 0x2392BA0,
     "hud_abilities_vec_off": 0xD0,
     "hud_disp_timers_vec_off": 0x448,
     "hud_lua_timers_vec_off": 0x458,
@@ -30,31 +29,24 @@ STATIC_ABILITY_OFFSETS = {
     "ability_active_off": 0x678,
 }
 
-# Each key maps to candidate (pattern, disp_offset, insn_len) signatures in .text.
+# Verified `.text` signatures against Warframe.x64.exe: `(pattern, disp_offset, insn_len[, delta])`.
 DEFAULT_SIGNATURES = {
     "contextHandle": (
-        ("48 8B 05 ? ? ? ? 48 85 C0 74 ? 48 8B 08 48 8B 81 90 00 00 00", 3, 7),
-        ("48 8B 0D ? ? ? ? 48 85 C9 74 ? 48 8B 09 48 8B 81 90 00 00 00", 3, 7),
-    ),
-    "contextVtable": (
-        ("48 8D 05 ? ? ? ? 48 89 01 48 89 ? 90 00 00 00", 3, 7),
-        ("48 8D 0D ? ? ? ? 48 39 08 75 ? 48 8B 80 90 00 00 00", 3, 7),
-    ),
-    "regionVtable": (
-        ("48 8D 05 ? ? ? ? 48 89 01 48 89 ? 00 02 00 00", 3, 7),
-        ("48 8D 0D ? ? ? ? 48 39 08 75 ? 48 8B 80 00 02 00 00", 3, 7),
+        ("48 8B 05 ? ? ? ? 48 8B 08 48 8B 81 90 00 00 00 48 8B 08", 3, 7, 0),
+        ("48 8B 05 ? ? ? ? 48 83 38 00 75 ? 49 8B 87 88 07 00 00", 3, 7, 0),
     ),
     "internTable": (
-        ("48 8B 05 ? ? ? ? 8B 49 2C 0F B7 D1 48 C1 E2 04", 3, 7),
-        ("8B 41 2C 48 8B 05 ? ? ? ? 0F B7 D0 48 C1 E2 04", 6, 10),
+        ("4C 8B 15 ? ? ? ? 41 0F B7 C0 48 03 C0 49 C1 E8 10 4D 8B 0C C2 4D 03 C8", 3, 7, 0),
+        ("4C 8B 15 ? ? ? ? 44 8B 09 41 0F B7 C0 48 03 C0 49 C1 E8 10 49 8B 04 C2 49 03 C0", 3, 7, 0),
+        ("48 8B 05 ? ? ? ? 41 0F B7 C8 48 03 C9 49 C1 E8 10 48 8B 0C C8 49 03 C8", 3, 7, 0),
     ),
-    "entityType": (
-        ("48 8D 0D ? ? ? ? 48 3B D1 74 ? 48 8B 52 18", 3, 7),
-        ("48 8D 05 ? ? ? ? 48 3B D0 74 ? 48 8B 52 18", 3, 7),
-    ),
-    "cameraVtable": (
-        ("48 8D 05 ? ? ? ? 48 89 01 0F 28 ? F0 04 00 00", 3, 7),
-        ("48 8D 0D ? ? ? ? 48 8B 80 08 03 00 00 48 8B 00 48 39 08", 3, 7),
+    "clientRegionArray": (
+        (
+            "B9 48 00 00 00 83 05 ? ? ? ? 03 E8 ? ? ? ? B9 30 00 00 00 48 89 00 48 89 40 08 48 89 40 10 66 C7 40 18 01 01 48 89 05 ? ? ? ? 33 C0",
+            42,
+            46,
+            -0x10,
+        ),
     ),
 }
 
@@ -174,9 +166,12 @@ def scan_rvas(
     signatures: dict | None = None,
     fallback: dict[str, int] | None = None,
 ) -> tuple[dict[str, int], set[str]]:
-    """Scan PE `.text` (or a raw `.text` byte slice) for engine RVAs, falling back to static RVAs."""
+    """Scan PE `.text`/`.rdata` for engine RVAs.
+
+    Strict fail-closed by default (`fallback={}`): never leaks stale `STATIC_RVAS` onto a mismatched build.
+    """
     sigs = DEFAULT_SIGNATURES if signatures is None else signatures
-    resolved = dict(STATIC_RVAS if fallback is None else fallback)
+    resolved = dict({} if fallback is None else fallback)
     sections = parse_pe_sections(pe_or_text)
     if ".text" in sections:
         sec_rva, text_buf = sections[".text"]
@@ -185,16 +180,47 @@ def scan_rvas(
 
     matched: set[str] = set()
     for name, rules in sigs.items():
-        for pattern, disp_off, insn_len in rules:
+        for rule in rules:
+            pattern, disp_off, insn_len = rule[0], rule[1], rule[2]
+            delta = rule[3] if len(rule) > 3 else 0
             hit = scan_pattern(text_buf, pattern)
             if hit is None:
                 continue
             try:
-                resolved[name] = resolve_rip_rva(text_buf, hit, disp_off, insn_len, section_rva=sec_rva)
-                matched.add(name)
-                break
+                val = resolve_rip_rva(text_buf, hit, disp_off, insn_len, section_rva=sec_rva) + delta
+                if 0 < val <= 0xFFFFFFFF:
+                    resolved[name] = val
+                    matched.add(name)
+                    break
             except ValueError:
                 continue
+
+    if signatures is None and ".text" in sections and ".rdata" in sections:
+        rdata_va, rdata_buf = sections[".rdata"]
+        class_targets: dict[str, int] = {}
+        for cls_name in (b"ContextImpl", b"RegionMgrImpl", b"Camera"):
+            c_rva = _find_unique_cstr_rva(rdata_buf, rdata_va, cls_name)
+            if c_rva is not None:
+                class_targets[cls_name.decode()] = c_rva
+        if class_targets:
+            xrefs = _collect_rip_lea_xrefs(text_buf, sec_rva, set(class_targets.values()))
+            for cls_name, rva_key in (
+                ("ContextImpl", "contextVtable"),
+                ("RegionMgrImpl", "regionVtable"),
+                ("Camera", "cameraVtable"),
+            ):
+                s_rva = class_targets.get(cls_name)
+                if s_rva is None:
+                    continue
+                for x in xrefs.get(s_rva, ()):
+                    reg = _resolve_class_from_registration(text_buf, sec_rva, rdata_va, len(rdata_buf), x)
+                    if reg:
+                        resolved[rva_key] = reg[0]
+                        matched.add(rva_key)
+                        if cls_name == "Camera" and reg[2] is not None:
+                            resolved["entityType"] = reg[2]
+                            matched.add("entityType")
+                        break
     return resolved, matched
 
 
@@ -217,7 +243,7 @@ def _find_exact_cstr_rvas(rdata: bytes, rdata_va: int, needle: bytes) -> list[in
         idx = rdata.find(pat, pos)
         if idx < 0:
             break
-        if idx == 0 or rdata[idx - 1] == 0:
+        if idx == 0 or not (0x20 <= rdata[idx - 1] < 0x7F):
             out.append(rdata_va + idx)
         pos = idx + 1
     return out
@@ -298,10 +324,39 @@ def _resolve_class_from_registration(
     return vt_rva, typeinfo_rva, parent_rva
 
 
-def resolve_ability_offsets_from_pe(pe_bytes: bytes | bytearray | memoryview) -> dict[str, int] | None:
-    """Resolve all 14 LotusHudRedux + PowerSuitAbility offsets from PE `.rdata`/`.text` string anchors.
+def _resolve_typeinfo_from_registration(
+    text: bytes, text_va: int, reg_off: int
+) -> tuple[int, int | None] | None:
+    text_end_rva = text_va + len(text)
+    end = min(len(text), reg_off + 0x70)
+    saw_factory = False
+    parent_rva: int | None = None
+    typeinfo_rva: int | None = None
+    p = reg_off
+    while p + 7 <= end:
+        rex = text[p]
+        if rex in (0x48, 0x4C) and text[p + 1] == 0x8D and (text[p + 2] & 0xC7) == 0x05:
+            modrm = text[p + 2]
+            disp = struct.unpack_from("<i", text, p + 3)[0]
+            target = text_va + p + 7 + disp
+            if rex == 0x48 and modrm == 0x0D and text_va <= target < text_end_rva and not saw_factory:
+                saw_factory = True
+            elif rex == 0x4C and modrm == 0x0D and target >= text_end_rva and parent_rva is None:
+                parent_rva = target
+            elif rex == 0x48 and modrm == 0x0D and target >= text_end_rva:
+                typeinfo_rva = target
+            p += 7
+        else:
+            p += 1
+    if not saw_factory or typeinfo_rva is None:
+        return None
+    return typeinfo_rva, parent_rva
 
-    Returns `None` (strict fail-closed) if any single offset cannot be uniquely resolved.
+
+def resolve_ability_offsets_from_pe(pe_bytes: bytes | bytearray | memoryview) -> dict[str, int] | None:
+    """Resolve all 12 LotusHudRedux + PowerSuitAbility field offsets from PE `.rdata`/`.text` anchors.
+
+    Zero vtable RVAs: class identity is verified via `TypeInfo`. Returns `None` if any anchor fails.
     """
     sections = parse_pe_sections(pe_bytes)
     if ".text" not in sections or ".rdata" not in sections:
@@ -310,7 +365,6 @@ def resolve_ability_offsets_from_pe(pe_bytes: bytes | bytearray | memoryview) ->
     rdata_va, rdata = sections[".rdata"]
 
     s_hud_cls = _find_unique_cstr_rva(rdata, rdata_va, b"LotusHudRedux")
-    s_psa_cls = _find_unique_cstr_rva(rdata, rdata_va, b"PowerSuitAbility")
     s_panel = _find_unique_cstr_rva(rdata, rdata_va, b"AbilityPanel.Ability")
     s_blocked = _find_unique_cstr_rva(rdata, rdata_va, b".Blocked.gotoAndPlay")
     s_dots = _find_unique_cstr_rva(rdata, rdata_va, b"AbilityDots.Ability")
@@ -320,21 +374,19 @@ def resolve_ability_offsets_from_pe(pe_bytes: bytes | bytearray | memoryview) ->
     s_act = _find_unique_cstr_rva(rdata, rdata_va, b")   Active: ")
     s_cd = _find_unique_cstr_rva(rdata, rdata_va, b"   Cooldown: ")
     s_inuse = _find_unique_cstr_rva(rdata, rdata_va, b"/Lotus/Language/Game/AbilityInUse")
-    anchors = [s_hud_cls, s_psa_cls, s_panel, s_blocked, s_dots, s_atc, s_uat, s_ebar, s_act, s_cd, s_inuse]
+    anchors = [s_hud_cls, s_panel, s_blocked, s_dots, s_atc, s_uat, s_ebar, s_act, s_cd, s_inuse]
     if any(a is None for a in anchors):
         return None
 
     xrefs = _collect_rip_lea_xrefs(text, text_va, set(anchors))  # type: ignore[arg-type]
 
-    # 1. LotusHudRedux & PowerSuitAbility vtable RVAs
-    if len(xrefs[s_hud_cls]) != 1 or len(xrefs[s_psa_cls]) != 1:  # type: ignore[index]
+    # 1. HudRedux parent TypeInfo RVA (no fragile vtable extraction)
+    if len(xrefs[s_hud_cls]) != 1:  # type: ignore[index]
         return None
-    hud_reg = _resolve_class_from_registration(text, text_va, rdata_va, len(rdata), xrefs[s_hud_cls][0])  # type: ignore[index]
-    psa_reg = _resolve_class_from_registration(text, text_va, rdata_va, len(rdata), xrefs[s_psa_cls][0])  # type: ignore[index]
-    if not hud_reg or not psa_reg or hud_reg[2] is None:
+    hud_reg = _resolve_typeinfo_from_registration(text, text_va, xrefs[s_hud_cls][0])  # type: ignore[index]
+    if not hud_reg or hud_reg[1] is None:
         return None
-    vt_hud, _, hud_parent_ti = hud_reg
-    vt_psa, _, _ = psa_reg
+    _, hud_parent_ti = hud_reg
 
     # 2. GetLotusHudRedux -> owner_hud_handle_off (0xB0) & callers -> avatar_client_owner_handle_off (0x520)
     owner_hud_off: int | None = None
@@ -540,8 +592,6 @@ def resolve_ability_offsets_from_pe(pe_bytes: bytes | bytearray | memoryview) ->
     return {
         "avatar_client_owner_handle_off": avatar_owner_off,
         "owner_hud_handle_off": owner_hud_off,
-        "vt_lotus_hud_redux_rva": vt_hud,
-        "vt_power_suit_ability_rva": vt_psa,
         "hud_abilities_vec_off": hud_ab_off,
         "hud_disp_timers_vec_off": hud_disp_off,
         "hud_lua_timers_vec_off": hud_lua_off,

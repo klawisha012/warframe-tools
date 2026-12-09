@@ -6,6 +6,7 @@ pub mod hud_waypoint;
 pub mod names;
 pub mod offsets;
 pub mod reader;
+pub mod type_info;
 #[cfg(target_os = "linux")]
 mod sys_input_linux;
 #[cfg(target_os = "linux")]
