@@ -116,6 +116,8 @@ pub enum TargetKind {
     /// High-priority support target (e.g. Arbitration Shield Drone shielding nearby enemies).
     PriorityEnemy { is_objective: bool },
     HostileEnemy { is_objective: bool },
+    /// Destructible object yielding mission/loot drops when destroyed.
+    DestructibleLoot,
 }
 
 /// Maximum number of tracked vulnerable hit locations per candidate (inline, zero-alloc).
@@ -269,6 +271,12 @@ impl TasCombat {
                     }
                     3u8
                 }
+                TargetKind::DestructibleLoot => {
+                    if non_weapon_mode || dist > max_range {
+                        continue;
+                    }
+                    3u8
+                }
             };
 
             // Skip LOS raycast if a strictly better-ranked or closer same-rank candidate already exists.
@@ -278,7 +286,12 @@ impl TasCombat {
                 }
             }
 
-            let clear_aim = if inp.weakpoint_only && !matches!(c.kind, TargetKind::DestructibleGrate) {
+            let clear_aim = if inp.weakpoint_only
+                && !matches!(
+                    c.kind,
+                    TargetKind::DestructibleGrate | TargetKind::DestructibleLoot
+                )
+            {
                 let Some(wp) = select_best_weakpoint(inp.sight_geom, inp.coll_geom, eye, muzzle, c) else {
                     continue;
                 };
@@ -307,7 +320,7 @@ impl TasCombat {
             }
 
             let aim_point = match (c.kind, active_spec) {
-                (TargetKind::DestructibleGrate, _) => clear_aim,
+                (TargetKind::DestructibleGrate | TargetKind::DestructibleLoot, _) => clear_aim,
                 (_, Some(spec)) => lead_aim_point(clear_aim, c.vel, aim_dist, spec.proj_speed_m_s),
                 (_, None) => clear_aim,
             };
@@ -367,6 +380,7 @@ impl TasCombat {
 fn target_base_aim(c: &CombatCandidate) -> [f32; 3] {
     match c.kind {
         TargetKind::DestructibleGrate => c.pos,
+        TargetKind::DestructibleLoot => c.head.unwrap_or(c.pos),
         TargetKind::CaptureTarget => c.head.unwrap_or([c.pos[0], c.pos[1] + 1.50, c.pos[2]]),
         TargetKind::PriorityEnemy { .. } | TargetKind::HostileEnemy { .. } => c
             .head
@@ -409,9 +423,9 @@ fn los_clear(
     if sight_geom.is_some_and(|g| g.blocked(eye, target)) {
         return false;
     }
-    // DestructibleGrate itself has a collider in Static World Collision; only check coll_geom
-    // (eye + muzzle rays) for live targets so fences/railings below eye level block fire.
-    if !matches!(kind, TargetKind::DestructibleGrate)
+    // DestructibleGrate/DestructibleLoot may have a collider around their own center; only check
+    // coll_geom (eye + muzzle rays) for live targets so fences/railings below eye level block fire.
+    if !matches!(kind, TargetKind::DestructibleGrate | TargetKind::DestructibleLoot)
         && coll_geom.is_some_and(|g| g.blocked(eye, target) || g.blocked(muzzle, target))
     {
         return false;
@@ -468,7 +482,7 @@ fn select_clear_aim_point(
     if los_clear(sight_geom, coll_geom, c.kind, eye, muzzle, base_aim) {
         return Some(base_aim);
     }
-    if matches!(c.kind, TargetKind::DestructibleGrate) {
+    if matches!(c.kind, TargetKind::DestructibleGrate | TargetKind::DestructibleLoot) {
         return None;
     }
     let fallbacks = [

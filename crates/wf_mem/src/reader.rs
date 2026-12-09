@@ -522,6 +522,7 @@ const GAMEPLAY_DECO: &[&str] = &[
     "BaseMediumLootCrate", "CollectibleDeco", "LoreFragmentDeco", "GameplayObject",
     "LotusExplodingDecoration", "ExplodingTank", "ProximityMine", "Malfunction",
     "ArachnoidSpawnerDeco", "ThumperLureItem", "VulnerableToTypeDecoration", "BardAmplifierDecoration",
+    "SentientCityDynamicDestructibleTemplate", "SentientCitySmallDestructibleTemplate",
 ];
 
 /// Небоевые/служебные аватары: игрок, оператор, витрины, спутники, союзники, корабль, меню, мотоцикл.
@@ -564,6 +565,13 @@ fn categories(name: &str, h: &[String]) -> Vec<String> {
     if name.ends_with("ScanDeco") || has("LoreFragmentDeco") || has("CollectibleDeco") { c.push("scan"); }
     if has("SyndicateObjectPickup") { c.push("syndicate"); }
     else if has("PickUp") && !has("PickUpAction") { c.push("pickups"); }
+    // Разрушаемые объекты с добычей миссии (например, контейнеры/урны/лимo в Tau Fornax Mayhem).
+    if has("SentientCityDynamicDestructibleTemplate")
+        || has("SentientCitySmallDestructibleTemplate")
+        || name == "FNXxVeinDamagedADestructible"
+    {
+        c.push("destructibles");
+    }
     if matches!(name, "PanicButton" | "IntelHackAction") || has("CipherAction") { c.push("interaction"); }
     // Динамические мосты/ворота, открываемые нажимными плитами (подтверждено живым дампом #106).
     if name == "DynamicNavmeshBridge" {
@@ -1447,7 +1455,8 @@ fn tick(p: &Process, base: u64, rvas: &RuntimeRvas, hwnd: isize, pid: u32, regis
         }
         let pos = p.pos(e.address + 0x70).ok()?;
         if !finite(&pos) { return None; }
-        let bounds = enemy
+        let destructible = e.info.categories.iter().any(|c| c == "destructibles");
+        let bounds = (enemy || destructible)
             .then(|| {
                 let bmin = p.pos(e.address + 0x100).ok()?;
                 let bmax = p.pos(e.address + 0x110).ok()?;
@@ -1455,10 +1464,18 @@ fn tick(p: &Process, base: u64, rvas: &RuntimeRvas, hwnd: isize, pid: u32, regis
             })
             .flatten();
         // Голова (+0x4B0) с учётом живого AABB (+0x100/+0x110): корректно отслеживает присед, прыжок, полёт и сбитие с ног.
-        let raw_head = enemy.then(|| p.pos(e.address + HEAD_OFFSET).ok()).flatten();
-        let head = enemy
-            .then(|| crate::resolve_posture_head(&e.info.names[0], &e.info.names, pos, bounds, raw_head))
-            .flatten();
+        let head = if enemy {
+            let raw_head = p.pos(e.address + HEAD_OFFSET).ok();
+            crate::resolve_posture_head(&e.info.names[0], &e.info.names, pos, bounds, raw_head)
+        } else if destructible {
+            Some(bounds.map_or(pos, |(lo, hi)| [
+                0.5 * (lo[0] + hi[0]),
+                0.5 * (lo[1] + hi[1]),
+                0.5 * (lo[2] + hi[2]),
+            ]))
+        } else {
+            None
+        };
         let weakpoints = if enemy {
             let attached: Vec<crate::Weakpoint> = proxy_by_owner
                 .get(&e.address)
@@ -1942,6 +1959,21 @@ mod tests {
         let mark = h(&["CaptureTargetObjectiveMarker", "AttackMarkerInfo", "ObjectiveMarkerInfo", "MarkerInfo", "BaseMarkerInfo", "Entity"]);
         assert_eq!(categories(&mark[0], &mark), ["objectives"]);
         assert!(service(&mark, &categories(&mark[0], &mark)));
+        // Разрушаемые объекты с добычей миссии (`Tau Fornax Mayhem`): ящики, урны, клетки, лимо, повреждённая вена.
+        for mayhem_obj in [
+            &["DrugBoxCrateDestructible", "SentientCityDynamicDestructibleTemplate", "Decoration", "Entity"][..],
+            &["FNXxDrugUrnOpenFullDestructible", "SentientCitySmallDestructibleTemplate", "Decoration", "Entity"][..],
+            &["SentMafiaLimoDestructible", "SentientCityDynamicDestructibleTemplate", "Decoration", "Entity"][..],
+            &["FNXxVeinDamagedADestructible", "Decoration", "Entity"][..],
+        ] {
+            let chain = h(mayhem_obj);
+            let cats = categories(&chain[0], &chain);
+            assert_eq!(cats, ["destructibles"], "{} должен попадать в destructibles", chain[0]);
+            assert!(!service(&chain, &cats));
+        }
+        // Декоративные укрытия без добычи (`SentientCityDestructibleTemplate`) не должны попадать в `destructibles`.
+        let shelter = h(&["HomelessShelterNarrowPostDestructible", "SentientCityDestructibleTemplate", "Decoration", "Entity"]);
+        assert!(categories(&shelter[0], &shelter).is_empty());
     }
 
     #[test]

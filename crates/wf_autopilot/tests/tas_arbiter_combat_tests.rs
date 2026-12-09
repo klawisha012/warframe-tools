@@ -1,5 +1,6 @@
 use wf_spatial::physx::Geometry;
 use wf_autopilot::tas_arbiter::{SCAN_CTRL, SCAN_R, SCAN_SHIFT, SCAN_SPACE};
+use wf_autopilot::tas_combat::Weakpoint;
 use wf_autopilot::{
     compute_ground_wasd, CombatAction, CombatCandidate, CombatEvalInput, FireMode, KeySequencer,
     LoadoutPolicy, MoveMode, PxPerRadCalibrator, TargetKind, TasCombat, WeaponSlot, WeaponSpec,
@@ -532,4 +533,110 @@ fn weakpoint_only_aims_at_max_multiplier_and_never_falls_back_to_body() {
         weakpoint_only: false,
     });
     assert!(matches!(d_normal.action, CombatAction::Shoot { target_id: 51, .. }));
+}
+
+#[test]
+fn destructible_loot_targets_bypass_weakpoint_only_and_compete_by_distance_with_regular_enemies() {
+    let policy = LoadoutPolicy {
+        allow_primary: true,
+        allow_secondary: false,
+        allow_melee: false,
+        primary: WeaponSpec {
+            fire_mode: FireMode::Auto,
+            proj_speed_m_s: 0.0,
+            range_m: 45.0,
+        },
+        ..LoadoutPolicy::default()
+    };
+    let combat = TasCombat::new(policy);
+    let weapon_ok = WeaponState {
+        active_slot: WeaponSlot::Primary,
+        ammo_in_clip: 20,
+        clip_size: 30,
+        reserve_ammo: 100,
+    };
+    let loot_near = CombatCandidate {
+        id: 70,
+        kind: TargetKind::DestructibleLoot,
+        pos: [0.0, 0.0, 5.0],
+        head: Some([0.0, 0.4, 5.0]),
+        weakpoints: [None; 4],
+        vel: [0.0; 3],
+        alive: true,
+    };
+    let far_enemy = CombatCandidate {
+        id: 71,
+        kind: TargetKind::HostileEnemy { is_objective: false },
+        pos: [0.0, 0.0, 25.0],
+        head: Some([0.0, 1.6, 25.0]),
+        weakpoints: [Some(Weakpoint { pos: [0.0, 1.6, 25.0], multiplier: 3.0 }), None, None, None],
+        vel: [0.0; 3],
+        alive: true,
+    };
+    let priority_enemy = CombatCandidate {
+        id: 72,
+        kind: TargetKind::PriorityEnemy { is_objective: false },
+        pos: [0.0, 0.0, 20.0],
+        head: Some([0.0, 1.6, 20.0]),
+        weakpoints: [Some(Weakpoint { pos: [0.0, 1.6, 20.0], multiplier: 2.0 }), None, None, None],
+        vel: [0.0; 3],
+        alive: true,
+    };
+
+    // Even with `weakpoint_only = true`, a closer `DestructibleLoot` beats a distant trash enemy.
+    let d1 = combat.evaluate(&CombatEvalInput {
+        player_pos: [0.0; 3],
+        player_vel: [0.0; 3],
+        move_dir: [0.0, 0.0, 1.0],
+        mode: MoveMode::ParkourGround,
+        in_wukong_cloud: false,
+        sight_geom: None,
+        coll_geom: None,
+        weapon: weapon_ok,
+        candidates: &[far_enemy, loot_near],
+        allow_idle_reload: false,
+        weakpoint_only: true,
+    });
+    assert!(matches!(
+        d1.action,
+        CombatAction::Shoot {
+            target_id: 70,
+            kind: TargetKind::DestructibleLoot,
+            aim_point,
+            ..
+        } if (aim_point[1] - 0.4).abs() < 0.01
+    ));
+
+    // PriorityEnemy outranks DestructibleLoot even when further away.
+    let d2 = combat.evaluate(&CombatEvalInput {
+        player_pos: [0.0; 3],
+        player_vel: [0.0; 3],
+        move_dir: [0.0, 0.0, 1.0],
+        mode: MoveMode::ParkourGround,
+        in_wukong_cloud: false,
+        sight_geom: None,
+        coll_geom: None,
+        weapon: weapon_ok,
+        candidates: &[loot_near, priority_enemy],
+        allow_idle_reload: false,
+        weakpoint_only: true,
+    });
+    assert!(matches!(d2.action, CombatAction::Shoot { target_id: 72, .. }));
+
+    // OperatorSling / WukongCloud must not drop Warframe weapons for DestructibleLoot.
+    let d3 = combat.evaluate(&CombatEvalInput {
+        player_pos: [0.0; 3],
+        player_vel: [0.0; 3],
+        move_dir: [0.0, 0.0, 1.0],
+        mode: MoveMode::OperatorSling,
+        in_wukong_cloud: false,
+        sight_geom: None,
+        coll_geom: None,
+        weapon: weapon_ok,
+        candidates: &[loot_near],
+        allow_idle_reload: false,
+        weakpoint_only: true,
+    });
+    assert!(!d3.need_warframe_weapons);
+    assert_eq!(d3.action, CombatAction::None);
 }

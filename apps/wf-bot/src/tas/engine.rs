@@ -1473,7 +1473,7 @@ fn sync_live_target_metadata(action: CombatAction, objects: &[Object]) -> (u64, 
         .find(|(idx, o)| (o.address != 0 && o.address == target_id) || (*idx as u64 == target_id))
         .map(|(_, o)| o);
     if let Some(o) = matched {
-        if o.address != 0 && o.handle != 0 {
+        if o.categories.iter().any(|c| c == "enemies") && o.address != 0 && o.handle != 0 {
             *wf_mem::LIVE_TARGET_REF.write().unwrap() = Some((o.address, o.handle));
             let base_head = o.head.unwrap_or([o.pos[0], o.pos[1] + 1.55, o.pos[2]]);
             let raw_off = [
@@ -1647,6 +1647,11 @@ fn collect_combat_candidates(
             } else {
                 TargetKind::HostileEnemy { is_objective: is_exterminate }
             }
+        } else if o.categories.iter().any(|c| c == "destructibles") {
+            if suppress_side_combat {
+                continue;
+            }
+            TargetKind::DestructibleLoot
         } else {
             continue;
         };
@@ -1840,7 +1845,10 @@ fn collect_dynamic_targets(objects: &[Object], player: [f32; 3]) -> Vec<replay::
             DynamicTargetKind::Npc
         } else if o.categories.iter().any(|c| c == "objectives") && o.kind != "ExitMarkerInfo" {
             DynamicTargetKind::Objective
-        } else if o.kind.contains("Grate") || o.kind.contains("Hatch") {
+        } else if o.kind.contains("Grate")
+            || o.kind.contains("Hatch")
+            || o.categories.iter().any(|c| c == "destructibles")
+        {
             DynamicTargetKind::Destructible
         } else {
             continue;
@@ -4931,6 +4939,64 @@ mod tests {
         );
         assert_eq!(cands.len(), 1, "only DestructibleGrate may be targeted during InteractObjective");
         assert_eq!(cands[0].kind, TargetKind::DestructibleGrate);
+    }
+
+    #[test]
+    fn standalone_combat_targets_destructible_loot_without_setting_live_enemy_ref() {
+        let objs = vec![Object {
+            address: 0xDEAD_BEEF,
+            handle: 0xCAFE_BABE,
+            pos: [0.0, 0.0, 6.0],
+            bounds: Some(([-0.4, 0.0, 5.6], [0.4, 0.6, 6.4])),
+            head: Some([0.0, 0.3, 6.0]),
+            weakpoints: Vec::new(),
+            kind: "FNXxDrugUrnOpenFullDestructible".to_owned(),
+            hierarchy: vec![
+                "FNXxDrugUrnOpenFullDestructible".to_owned(),
+                "SentientCitySmallDestructibleTemplate".to_owned(),
+                "Decoration".to_owned(),
+            ],
+            categories: vec!["destructibles".to_owned()],
+            rarity: wf_mem::Rarity::Common,
+            projected: None,
+            distance: 6.0,
+            service: false,
+        }];
+        let mut cfg = TasConfig::default_const();
+        cfg.on = false;
+        cfg.auto_aim = true;
+        cfg.autofire = true;
+        cfg.weakpoint_only = true;
+        cfg.visible_only = false;
+        let weapon = WeaponState {
+            active_slot: WeaponSlot::Primary,
+            ammo_in_clip: 20,
+            clip_size: 30,
+            reserve_ammo: 100,
+        };
+        let cam_matrix = wf_autopilot::tas_arbiter::matrix_from_yaw_pitch(0.0, 0.0);
+        let dir = build_standalone_combat_directive(
+            &cfg,
+            &objs,
+            [0.0; 3],
+            [0.0; 3],
+            [0.0, 1.5, 0.0],
+            &cam_matrix,
+            None,
+            None,
+            weapon,
+        );
+        assert!(matches!(
+            dir.combat.action,
+            CombatAction::Shoot {
+                target_id: 0xDEAD_BEEF,
+                kind: TargetKind::DestructibleLoot,
+                aim_point,
+                ..
+            } if (aim_point[1] - 0.3).abs() < 0.01
+        ));
+        assert_eq!(dir.combat_target_addr, 0);
+        assert!(wf_mem::LIVE_TARGET_REF.read().unwrap().is_none());
     }
 
     #[test]
