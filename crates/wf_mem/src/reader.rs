@@ -1205,11 +1205,108 @@ const HEALTH_VALUE_OFFSET: u64 = 0x50C;
 /// Байт смерти: бит 0 встаёт в момент убийства (до падения тела); ACTIVE_FLAG снимается только через 1–3 с.
 /// Проверено на живой игре: 4 из 6 убийств — бит раньше падения головы на 0,5–1,5 с, у живых 1 ложный замер из 1009.
 const DEAD_OFFSET: u64 = 0x518;
+/// `Avatar::mFaction` (interned string ID; checked by `Avatar::IsFriendlyTo` `0x140F053F0` and
+/// `LotusGameRules::CanDamage` `0x14053E730`). Allies (Nekros shadows, mind-controlled enemies,
+/// specters, converted adversaries, companions, defense/invasion allies) share `"TENNO"` / player faction.
+const AVATAR_REPLICATED_FACTION_OFFSET: u64 = 0x664;
+const AVATAR_FACTION_OFFSET: u64 = 0x688;
 const DAMAGE_CTRL_HANDLE_OFFSET: u64 = 0x8D0;
 const DC_OWNER_OFFSET: u64 = 0x28;
 const DC_DMG_MULT_OFFSET: u64 = 0xB68;
 const DC_INVULNERABLE_OFFSET: u64 = 0xBD9;
 const DC_IS_PREDEATH_OFFSET: u64 = 0x1569;
+
+fn is_friendly_faction_name(name: &str) -> bool {
+    name.eq_ignore_ascii_case("TENNO")
+        || name.eq_ignore_ascii_case("TENNO_TEAM")
+        || name.eq_ignore_ascii_case("TENNO_ALLY")
+        || name.eq_ignore_ascii_case("FRIENDLY")
+        || name.eq_ignore_ascii_case("ALLY")
+}
+
+fn is_allied_faction(
+    target_faction: Option<u32>,
+    player_faction: Option<u32>,
+    target_faction_name: Option<&str>,
+) -> bool {
+    let Some(tf) = target_faction.filter(|&id| id != 0) else {
+        return false;
+    };
+    if player_faction.is_some_and(|pf| pf != 0 && pf == tf) {
+        return true;
+    }
+    target_faction_name.is_some_and(is_friendly_faction_name)
+}
+
+fn read_intern_string(p: &Process, table: u64, id: u32) -> Option<String> {
+    if table == 0 || id == 0 {
+        return None;
+    }
+    let address = p.q(table + (id & 0xFFFF) as u64 * 16).ok()? + (id >> 16) as u64;
+    let raw = [64usize, 32, 16]
+        .iter()
+        .find_map(|&n| p.bytes(address, n).ok())
+        .filter(|r| r.contains(&0))?;
+    let end = raw.iter().position(|&b| b == 0)?;
+    Some(String::from_utf8_lossy(&raw[..end]).into_owned())
+}
+
+fn read_avatar_faction(p: &Process, addr: u64) -> Option<u32> {
+    let mut b = [0u8; 4];
+    for off in [AVATAR_FACTION_OFFSET, AVATAR_REPLICATED_FACTION_OFFSET] {
+        if p.read_into(addr + off, &mut b).is_ok() {
+            let id = u32::from_le_bytes(b);
+            if id != 0 {
+                return Some(id);
+            }
+        }
+    }
+    None
+}
+
+static FACTION_ALLY_CACHE: OnceLock<RwLock<(u64, HashMap<u32, bool>)>> = OnceLock::new();
+
+fn faction_id_is_friendly_name(p: &Process, table: u64, faction_id: u32) -> bool {
+    if table == 0 || faction_id == 0 {
+        return false;
+    }
+    let lock = FACTION_ALLY_CACHE.get_or_init(|| RwLock::new((0, HashMap::new())));
+    {
+        let guard = lock.read().unwrap();
+        if guard.0 == table {
+            if let Some(&cached) = guard.1.get(&faction_id) {
+                return cached;
+            }
+        }
+    }
+    let friendly = read_intern_string(p, table, faction_id)
+        .is_some_and(|name| is_friendly_faction_name(&name));
+    let mut guard = lock.write().unwrap();
+    if guard.0 != table {
+        guard.0 = table;
+        guard.1.clear();
+    }
+    if guard.1.len() < 128 {
+        guard.1.insert(faction_id, friendly);
+    }
+    friendly
+}
+
+fn enemy_is_allied(
+    p: &Process,
+    addr: u64,
+    player_faction: Option<u32>,
+    intern_table: Option<u64>,
+) -> bool {
+    let tf = read_avatar_faction(p, addr);
+    if is_allied_faction(tf, player_faction, None) {
+        return true;
+    }
+    match (tf, intern_table) {
+        (Some(id), Some(table)) => faction_id_is_friendly_name(p, table, id),
+        _ => false,
+    }
+}
 
 /// Mirrors `Avatar::IsDead()` (`hp <= 0 || dead_flag != 0`) and `DamageController::IsInvulnerable()`
 /// (`mInvulnerable != 0 || mDamageMultiplier <= 0.0 || mIsPreDeath != 0`) so downed bosses/capture
@@ -1378,6 +1475,8 @@ fn tick(p: &Process, base: u64, rvas: &RuntimeRvas, hwnd: isize, pid: u32, regis
         }
     }
     if !finite(&matrix) || !finite(&player) { return Err("Invalid camera or player coordinates".into()); }
+    let player_faction = read_avatar_faction(p, active_avatar);
+    let intern_table = p.q(base + rvas.intern_table).ok();
     // Live boss HitProxy weakspot sub-entities: attach ONLY by verified owner handle (+0x388/+0x3A0)
     // so unrelated map props/floor proxies never pull aim to enemies' feet.
     let mut proxy_by_owner: HashMap<u64, Vec<crate::Weakpoint>> = HashMap::new();
@@ -1413,7 +1512,7 @@ fn tick(p: &Process, base: u64, rvas: &RuntimeRvas, hwnd: isize, pid: u32, regis
             p.read_into(e.address + 0x24, &mut flags).ok()?;
             if u32::from_le_bytes(flags) & ACTIVE_FLAG == 0 { return None; }
         }
-        if enemy && !enemy_is_damageable(p, e.address)? {
+        if enemy && (enemy_is_allied(p, e.address, player_faction, intern_table) || !enemy_is_damageable(p, e.address)?) {
             return None;
         }
         let pos = p.pos(e.address + 0x70).ok()?;
@@ -1712,7 +1811,10 @@ pub fn start(shared: Arc<RwLock<Shared>>, pid: Option<u32>) {
                                 let mut flags_b = [0u8; 4];
                                 let active = process.read_into(t_addr + 0x24, &mut flags_b).is_ok()
                                     && (u32::from_le_bytes(flags_b) & ACTIVE_FLAG != 0);
+                                let player_faction = read_avatar_faction(&process, avatar);
+                                let intern_table = process.q(base + rvas.intern_table).ok();
                                 let alive = active
+                                    && !enemy_is_allied(&process, t_addr, player_faction, intern_table)
                                     && enemy_is_damageable(&process, t_addr).unwrap_or(false);
                                 if let Ok(t_pos) = process.pos(t_addr + 0x70) {
                                     if finite(&t_pos) {
@@ -1923,6 +2025,26 @@ mod tests {
         assert!(!is_target_damageable(0, Some(500), true, Some(1.0), false));
         assert!(!is_target_damageable(0, Some(500), false, Some(0.0), false));
         assert!(!is_target_damageable(0, Some(500), false, Some(1.0), true));
+    }
+
+    #[test]
+    fn allied_faction_filters_tenno_summons_and_keeps_hostile_factions() {
+        let tenno = 0x64a6_0000u32;
+        let orokin = 0x9b9b_0001u32;
+        let tenno_team = 0x7777_0002u32;
+        // Same faction as player (Nekros shadows, mind-controlled enemies, specters, companions).
+        assert!(is_allied_faction(Some(tenno), Some(tenno), None));
+        // Explicit friendly faction names even if player faction is unavailable or differs.
+        assert!(is_allied_faction(Some(tenno), None, Some("TENNO")));
+        assert!(is_allied_faction(Some(tenno_team), Some(tenno), Some("TENNO_TEAM")));
+        assert!(is_allied_faction(Some(tenno_team), None, Some("tenno_ally")));
+        // Hostile factions remain valid targets.
+        assert!(!is_allied_faction(Some(orokin), Some(tenno), Some("Orokin")));
+        assert!(!is_allied_faction(Some(orokin), Some(tenno), Some("Grineer")));
+        assert!(!is_allied_faction(Some(orokin), Some(tenno), Some("Corpus")));
+        // Missing/zero faction does not falsely suppress targets.
+        assert!(!is_allied_faction(None, Some(tenno), None));
+        assert!(!is_allied_faction(Some(0), Some(0), None));
     }
 
     #[test]
