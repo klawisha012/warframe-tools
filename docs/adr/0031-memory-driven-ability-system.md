@@ -1,6 +1,6 @@
 # ADR-0031: Автономная подсистема способностей на чтении памяти (`Ability System`)
 
-**Статус:** `Accepted` (дизайн согласован; впереди Фаза 0 RE/дамп оффсетов и реализация).  
+**Статус:** `Active` (реализовано и подтверждено read-only на живой миссии через `LotusHudRedux` + `PowerSuitAbility`).  
 **Опирается на:** `ADR-0017` (границы крейтов), `ADR-0020` (**WF Overlay** и конфиги), `ADR-0022` (**Guard Orchestrator** и **Input Lease**), `ADR-0028` (**NavV2Pipeline**, **PolicyAdapter**, **PredictiveInputArbiter**), `ADR-0030` (кросс-платформенный ввод и чтение памяти).
 
 ## Context

@@ -117,6 +117,25 @@ reserve = rol16(u16(field), 1) ^ ((field >> 3) & 0xFFFF) ^ 0x810B
 - `weapon+0x3218` (`u64`): текущий заряд (`WeaponChargesFull` `0x1402D348A`, `HasEnoughCharges` `0x140E53AB0`).
 - `weapon+0x3220` (`u64`): `mMaxCharges` (сериализатор `0x1403C93CA`, live: `270` на `InfVomitGunWep`). Готовность 100%: `unlocked && !active && !switching && max_charges > 0 && charges >= max_charges`.
 
+### Способности (`LotusHudRedux` и `PowerSuitAbility`)
+
+Подтверждено статически (`Warframe.x64.exe` SHA-256 `dae10020…`, image base `0x140000000`) и read-only на живой миссии (Cyte-09, PID `31152`):
+
+- **O(1)-цепочка HUD:** `owner = **(avatar + 0x520)` → `hud = **(owner + 0xB0)` (`GetLotusHudRedux` VA `0x140ED7460`, vtable RVA **`0x232AD58`**). `**(hud + 0x78)` указывает на активный `PowerSuit`.
+- **Массив слотов:** `hud + 0xD0` (`ptr: u64`, `+0xD8` `byte_len: u32`, шаг 8, `ability_i = **(ptr + i*8)`) — совпадает с `PowerSuit::GetAbilities()` (`0x1404880E0`, `suit + 0x3458` после цепочки делегирования `suit + 0x3F10 / 0x3F18`). У каждого `PowerSuitAbility` vtable RVA **`0x2392BA0`** (размер `0x7E0`).
+- **Таймеры в `LotusHudRedux::UpdateAbilityTimers` (`0x140EF77D0`):**
+  - `hud + 0x478`: массив per-slot векторов C++-таймеров (`16` байт `{ ptr: u64, byte_len: u32 }`; элемент `16` байт, остаток `f32` по `+0x08`).
+  - `hud + 0x458`: массив 16-байтных Warframe SSO-строк Lua-таймеров (`tag = entry[15]`: `0xFF` → heap `{ ptr: u64, len: u32 & 0x0FFFFFFF }`; `<= 0x0F` → inline длиной `15 - tag`; live Cyte-09 слот 1 «Поиск»: `'49'` → `'47'` → `'23'` → `'1.366'` → `''`).
+  - `hud + 0x448`: итоговая отображаемая SSO-строка HUD (объединяет `+0x478`, `+0x458` и кулдаун `ability + 0x664`; при `>= 10 с` округляет до целых).
+- **Готовность / блокировка / энергия в `LotusHudRedux::UpdateAbilityBar` (`0x1409179A9`):**
+  - `hud + 0x4B8` (`u8[n]`): готовность слота к применению (`CanUse` `0x140EB0DE0` && разблокирован `+0x418[i]` && `+0x428[i]`).
+  - `hud + 0x4C8` (`u8[n]`): блокировка слота (`IsBlocked` `0x14147AAA0`, управляет `.Blocked.gotoAndPlay("Show"/"Hide")`). Итог: `usable = (ready != 0) && (blocked == 0)`.
+  - `hud + 0x500` (`f32`) / `+0x508` (`f32`): текущая и максимальная энергия активной формы в HUD (live: `170.0 → 112.5 / 230.0`, совпало с HUD `112`).
+- **Поля `PowerSuitAbility` (`PowerSuit::DumpDebugInfo` `0x14107B141`, `TryActivateAbility` `0x14090E36E`):**
+  - `ability + 0x63C` (`u8`): `channeled` / переключаемая способность (live Cyte-09: `[0, 0, 0, 1]` на ульте Neutralize).
+  - `ability + 0x664` (`f32`): оставшийся кулдаун в секундах (`'   Cooldown: '` в `0x14107B37B`, блокирует `CanUse` в `0x140EB0E09`).
+  - `ability + 0x678` (`u8`): `mActive` (`')   Active: Yes/No'` в `0x14107B245`). Итоговая активность слота: `mActive != 0 || remaining_s > 0.0`.
+
 ## 5. Проверка «жив ли объект»
 
 ```

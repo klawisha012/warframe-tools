@@ -380,6 +380,85 @@ class OutputAndCliTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             probe.main(["--before", "a.json", "--after", "b.json", "--slot", "5"])
 
+    def test_probe_hud_ability_bar_decodes_verified_lotus_hud_redux_layout(self):
+        mem = probe.BufferMem()
+        base = 0x7FF7_2AF9_0000
+        avatar = 0x261_C4F9_0270
+        owner_h = 0x261_4000_0010
+        owner = 0x261_5000_0000
+        hud_h = 0x261_4000_0018
+        hud = 0x262_B9DE_6A80
+        ab_vec = 0x262_6000_0000
+        disp_vec = 0x262_6000_1000
+        lua_vec = 0x262_6000_2000
+        cpp_vec = 0x262_6000_3000
+        ready_vec = 0x262_6000_4000
+        blk_vec = 0x262_6000_5000
+
+        def put_sso(addr: int, text: str):
+            raw = bytearray(16)
+            b = text.encode("utf-8")
+            raw[: len(b)] = b
+            raw[15] = 15 - len(b)
+            mem.put_bytes(addr, bytes(raw))
+
+        mem.put_bytes(avatar + probe.AVATAR_CLIENT_OWNER_HANDLE_OFF, struct.pack("<Q", owner_h))
+        mem.put_bytes(owner_h, struct.pack("<Q", owner))
+        mem.put_bytes(owner + probe.OWNER_HUD_HANDLE_OFF, struct.pack("<Q", hud_h))
+        mem.put_bytes(hud_h, struct.pack("<Q", hud))
+        mem.put_bytes(hud, struct.pack("<Q", base + probe.VT_LOTUS_HUD_REDUX_RVA))
+        mem.put_bytes(hud + probe.HUD_ENERGY_OFF, struct.pack("<fff", 112.5, 0.0, 230.0))
+        mem.put_bytes(hud + probe.HUD_ABILITIES_VEC_OFF, struct.pack("<QI", ab_vec, 4 * 8))
+        mem.put_bytes(hud + probe.HUD_DISP_TIMERS_VEC_OFF, struct.pack("<QI", disp_vec, 4 * 16))
+        mem.put_bytes(hud + probe.HUD_LUA_TIMERS_VEC_OFF, struct.pack("<QI", lua_vec, 4 * 16))
+        mem.put_bytes(hud + probe.HUD_CPP_TIMERS_VEC_OFF, struct.pack("<QI", cpp_vec, 4 * 16))
+        mem.put_bytes(hud + probe.HUD_READY_VEC_OFF, struct.pack("<QI", ready_vec, 4))
+        mem.put_bytes(hud + probe.HUD_BLOCKED_VEC_OFF, struct.pack("<QI", blk_vec, 4))
+
+        specs = [
+            (0, 0, 0.0, 1, 0, "1.366", "1.366"),
+            (1, 0, 0.0, 1, 1, "13", ""),
+            (0, 0, 45.0, 0, 0, "45", ""),
+            (1, 1, 0.0, 1, 0, "", ""),
+        ]
+        for i, (act, ch, cd, rdy, blk, disp_s, lua_s) in enumerate(specs):
+            h = 0x262_7000_0000 + i * 8
+            ab = 0x262_7100_0000 + i * 0x1000
+            mem.put_bytes(ab_vec + i * 8, struct.pack("<Q", h))
+            mem.put_bytes(h, struct.pack("<Q", ab))
+            mem.put_bytes(ab, struct.pack("<Q", base + probe.VT_POWER_SUIT_ABILITY_RVA))
+            mem.put_bytes(ab + probe.ABILITY_ACTIVE_OFF, bytes([act]))
+            mem.put_bytes(ab + probe.ABILITY_CHANNELED_OFF, bytes([ch]))
+            mem.put_bytes(ab + probe.ABILITY_COOLDOWN_OFF, struct.pack("<f", cd))
+            mem.put_bytes(ready_vec + i, bytes([rdy]))
+            mem.put_bytes(blk_vec + i, bytes([blk]))
+            put_sso(disp_vec + i * 16, disp_s)
+            put_sso(lua_vec + i * 16, lua_s)
+            if i == 1:
+                t_ptr = 0x262_7200_0000
+                mem.put_bytes(cpp_vec + i * 16, struct.pack("<QI", t_ptr, 16))
+                mem.put_bytes(t_ptr, struct.pack("<Qff", 0, 12.5, 0.0))
+            else:
+                mem.put_bytes(cpp_vec + i * 16, struct.pack("<QI", 0, 0))
+
+        bar = probe.probe_hud_ability_bar(mem, avatar, base)
+        self.assertIsNotNone(bar)
+        self.assertAlmostEqual(bar["energy"], 112.5, places=3)
+        self.assertAlmostEqual(bar["max_energy"], 230.0, places=3)
+        self.assertEqual(len(bar["slots"]), 4)
+        self.assertTrue(bar["slots"][0]["active"])
+        self.assertAlmostEqual(bar["slots"][0]["remaining_s"], 1.366, places=3)
+        self.assertAlmostEqual(bar["slots"][1]["remaining_s"], 12.5, places=3)
+        self.assertFalse(bar["slots"][1]["usable"])
+        self.assertEqual(bar["slots"][2]["remaining_s"], 0.0)
+        self.assertAlmostEqual(bar["slots"][2]["cooldown_s"], 45.0, places=3)
+        self.assertTrue(bar["slots"][3]["active"])
+        self.assertTrue(bar["slots"][3]["channeled"])
+
+        # Corrupted LotusHudRedux vtable fails closed
+        mem.put_bytes(hud, struct.pack("<Q", base + 0x1111))
+        self.assertIsNone(probe.probe_hud_ability_bar(mem, avatar, base))
+
 
 if __name__ == "__main__":
     unittest.main()

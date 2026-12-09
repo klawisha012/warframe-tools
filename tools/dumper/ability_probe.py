@@ -25,6 +25,24 @@ POWER_SUIT_ENERGY_SHADOW_OFF = 0x39F4
 POWER_SUIT_ENERGY_ENCRYPTED_OFF = 0x39F8
 POWER_SUIT_ENERGY_DELEGATION_FLAG_OFF = 0x3F10
 POWER_SUIT_ENERGY_DELEGATION_HANDLE_OFF = 0x3F18
+POWER_SUIT_ABILITIES_VEC_OFF = 0x3458
+
+# Verified LotusHudRedux + PowerSuitAbility read-only offsets (Warframe.x64.exe, image base 0x140000000).
+AVATAR_CLIENT_OWNER_HANDLE_OFF = 0x520
+OWNER_HUD_HANDLE_OFF = 0xB0
+VT_LOTUS_HUD_REDUX_RVA = 0x232AD58
+VT_POWER_SUIT_ABILITY_RVA = 0x2392BA0
+HUD_ABILITIES_VEC_OFF = 0xD0
+HUD_DISP_TIMERS_VEC_OFF = 0x448
+HUD_LUA_TIMERS_VEC_OFF = 0x458
+HUD_CPP_TIMERS_VEC_OFF = 0x478
+HUD_READY_VEC_OFF = 0x4B8
+HUD_BLOCKED_VEC_OFF = 0x4C8
+HUD_ENERGY_OFF = 0x500
+HUD_MAX_ENERGY_OFF = 0x508
+ABILITY_CHANNELED_OFF = 0x63C
+ABILITY_COOLDOWN_OFF = 0x664
+ABILITY_ACTIVE_OFF = 0x678
 
 SHADOW_F32_MASK = 0x2C67_B217
 KEY_F32 = 0x8637_D1B6
@@ -520,11 +538,157 @@ def _parse_addr(val) -> int:
     return int(val, 16) if isinstance(val, str) else int(val)
 
 
+def _read_sso_string(mem, entry_addr: int) -> str | None:
+    raw = mem.read(entry_addr, 16)
+    if not raw or len(raw) != 16:
+        return None
+    tag = raw[15]
+    if tag == 0xFF:
+        ptr = struct.unpack_from("<Q", raw, 0)[0]
+        blen = struct.unpack_from("<I", raw, 8)[0] & 0x0FFF_FFFF
+        if blen == 0:
+            return ""
+        if not _is_valid_ptr(ptr) or blen > 64:
+            return None
+        buf = mem.read(ptr, blen)
+        return buf.decode("utf-8", errors="replace") if buf is not None else None
+    if tag <= 0x0F:
+        slen = 15 - tag
+        return raw[:slen].decode("utf-8", errors="replace")
+    return None
+
+
+def _parse_timer_text(text: str | None) -> float:
+    if not text:
+        return 0.0
+    s = text.strip().rstrip("\x00").strip()
+    if not s:
+        return 0.0
+    if ":" in s:
+        parts = s.split(":", 1)
+        try:
+            total = float(parts[0].strip()) * 60.0 + float(parts[1].strip())
+            return total if math.isfinite(total) and 0.0 <= total <= MAX_TIMER_S else 0.0
+        except ValueError:
+            return 0.0
+    try:
+        val = float(s[:-1].strip() if s.endswith("s") else s)
+        return val if math.isfinite(val) and 0.0 <= val <= MAX_TIMER_S else 0.0
+    except ValueError:
+        return 0.0
+
+
+def probe_hud_ability_bar(mem, avatar_addr: int, module_base: int) -> dict | None:
+    """Decode the live 4-slot ability bar via verified LotusHudRedux + PowerSuitAbility offsets."""
+    if not _is_valid_ptr(avatar_addr) or not module_base:
+        return None
+    _, owner = _deref_handle(mem, avatar_addr + AVATAR_CLIENT_OWNER_HANDLE_OFF)
+    if not _is_valid_ptr(owner):
+        return None
+    _, hud = _deref_handle(mem, owner + OWNER_HUD_HANDLE_OFF)
+    if not _is_valid_ptr(hud):
+        return None
+    if _read_u64(mem, hud) != module_base + VT_LOTUS_HUD_REDUX_RVA:
+        return None
+
+    ab_hdr = mem.read(hud + HUD_ABILITIES_VEC_OFF, 12)
+    if not ab_hdr or len(ab_hdr) != 12:
+        return None
+    ab_ptr, ab_len = struct.unpack("<QI", ab_hdr)
+    if not _is_valid_ptr(ab_ptr) or ab_len == 0 or (ab_len % 8) != 0:
+        return None
+    total_slots = ab_len // 8
+    if total_slots > 32:
+        return None
+
+    def _vec(off: int) -> tuple[int, int]:
+        hdr = mem.read(hud + off, 12)
+        if not hdr or len(hdr) != 12:
+            return (0, 0)
+        return struct.unpack("<QI", hdr)
+
+    disp_ptr, disp_len = _vec(HUD_DISP_TIMERS_VEC_OFF)
+    lua_ptr, lua_len = _vec(HUD_LUA_TIMERS_VEC_OFF)
+    cpp_ptr, cpp_len = _vec(HUD_CPP_TIMERS_VEC_OFF)
+    ready_ptr, ready_len = _vec(HUD_READY_VEC_OFF)
+    blk_ptr, blk_len = _vec(HUD_BLOCKED_VEC_OFF)
+
+    energy_raw = mem.read(hud + HUD_ENERGY_OFF, 12)
+    hud_energy = None
+    hud_max_energy = None
+    if energy_raw and len(energy_raw) == 12:
+        e_cur, _, e_max = struct.unpack("<fff", energy_raw)
+        if math.isfinite(e_cur) and 0.0 <= e_cur <= 100000.0:
+            hud_energy = e_cur
+        if math.isfinite(e_max) and 0.0 <= e_max <= 100000.0:
+            hud_max_energy = e_max
+
+    slots: list[dict] = []
+    for idx in range(min(ABILITY_BAR_SLOT_COUNT, total_slots)):
+        _, ab = _deref_handle(mem, ab_ptr + idx * 8)
+        if not _is_valid_ptr(ab) or _read_u64(mem, ab) != module_base + VT_POWER_SUIT_ABILITY_RVA:
+            return None
+        raw_active = _read_u8(mem, ab + ABILITY_ACTIVE_OFF)
+        raw_channeled = _read_u8(mem, ab + ABILITY_CHANNELED_OFF)
+        cd_raw = mem.read(ab + ABILITY_COOLDOWN_OFF, 4)
+        if raw_active not in (0, 1) or raw_channeled not in (0, 1) or not cd_raw or len(cd_raw) != 4:
+            return None
+        cooldown_s = struct.unpack("<f", cd_raw)[0]
+        if not math.isfinite(cooldown_s) or not (0.0 <= cooldown_s <= MAX_TIMER_S):
+            return None
+
+        ready = _read_u8(mem, ready_ptr + idx) if (_is_valid_ptr(ready_ptr) and idx < ready_len) else None
+        blocked = _read_u8(mem, blk_ptr + idx) if (_is_valid_ptr(blk_ptr) and idx < blk_len) else None
+        if ready not in (0, 1) or blocked not in (0, 1):
+            return None
+
+        cpp_t = 0.0
+        if _is_valid_ptr(cpp_ptr) and (idx + 1) * 16 <= cpp_len:
+            sv = mem.read(cpp_ptr + idx * 16, 12)
+            if sv and len(sv) == 12:
+                vptr, vlen = struct.unpack("<QI", sv)
+                if _is_valid_ptr(vptr) and 0 < vlen <= 16 * 64 and (vlen % 16) == 0:
+                    vraw = mem.read(vptr, vlen)
+                    if vraw and len(vraw) == vlen:
+                        for j in range(vlen // 16):
+                            tv = struct.unpack_from("<f", vraw, j * 16 + 8)[0]
+                            if math.isfinite(tv) and 0.0 <= tv <= MAX_TIMER_S:
+                                cpp_t = max(cpp_t, tv)
+
+        lua_s = _read_sso_string(mem, lua_ptr + idx * 16) if (_is_valid_ptr(lua_ptr) and (idx + 1) * 16 <= lua_len) else ""
+        disp_s = _read_sso_string(mem, disp_ptr + idx * 16) if (_is_valid_ptr(disp_ptr) and (idx + 1) * 16 <= disp_len) else ""
+        lua_t = _parse_timer_text(lua_s)
+        disp_t = _parse_timer_text(disp_s)
+        exact_t = max(cpp_t, lua_t)
+        remaining_s = exact_t if exact_t > 0.0 else (0.0 if cooldown_s > 0.0 else disp_t)
+
+        slots.append({
+            "slot": idx + 1,
+            "ability_addr": hex(ab),
+            "active": bool(raw_active) or remaining_s > 0.0,
+            "remaining_s": round(remaining_s, 3),
+            "cooldown_s": round(cooldown_s, 3),
+            "channeled": bool(raw_channeled),
+            "usable": bool(ready) and not bool(blocked),
+            "disp_timer_text": disp_s or "",
+            "lua_timer_text": lua_s or "",
+        })
+
+    return {
+        "hud_addr": hex(hud),
+        "total_slots": total_slots,
+        "energy": hud_energy,
+        "max_energy": hud_max_energy,
+        "slots": slots,
+    }
+
+
 def probe_live_snapshot(
     mem,
     snapshot: dict,
     suit_size: int = DEFAULT_SUIT_SCAN_SIZE,
     slot_stride_hint: int | None = None,
+    module_base: int | None = None,
 ) -> dict:
     """Inspect a captured entity registry snapshot + live memory for active suit, energy, arrays, and Necramech."""
     objects = snapshot.get("objects", [])
@@ -567,6 +731,11 @@ def probe_live_snapshot(
         if suit_addr is not None
         else []
     )
+    hud_bar = (
+        probe_hud_ability_bar(mem, avatar_addr, module_base)
+        if avatar_addr is not None and module_base
+        else None
+    )
     return {
         "pid": snapshot.get("pid"),
         "avatar_addr": hex(avatar_addr) if avatar_addr is not None else None,
@@ -574,6 +743,7 @@ def probe_live_snapshot(
         "suit_addr": hex(suit_addr) if suit_addr is not None else None,
         "suit_class": suit_class,
         "energy": energy,
+        "hud_ability_bar": hud_bar,
         "array_candidates": [
             {
                 "ptr_off": a["ptr_off"],
@@ -756,7 +926,13 @@ def main(argv: list[str] | None = None) -> int:
             digest, active_rvas, matched = _resolve_live_rvas(p)
             base, p.module_size = p.module_base()
             snap = entity_dump.capture(p, base, rvas=active_rvas)
-            live = probe_live_snapshot(p, snap, suit_size=args.suit_size, slot_stride_hint=args.stride)
+            live = probe_live_snapshot(
+                p,
+                snap,
+                suit_size=args.suit_size,
+                slot_stride_hint=args.stride,
+                module_base=base,
+            )
             live["executable_sha256"] = digest
             live["matched_rvas"] = len(matched)
             if args.capture_out:

@@ -1482,6 +1482,20 @@ fn tick(p: &Process, base: u64, hwnd: isize, pid: u32, registry: &RwLock<Registr
         form,
         &frame.suit_hierarchy,
     );
+    if ability_avatar != active_avatar
+        && live_ab
+            .slots
+            .iter()
+            .all(|s| matches!(s, wf_proto::AbilitySlotTelemetry::Unavailable))
+    {
+        live_ab = crate::ability_reader::read_ability_bar(
+            p,
+            base,
+            active_avatar,
+            form,
+            &frame.suit_hierarchy,
+        );
+    }
     if live_ab.energy.is_none() && ability_avatar != active_avatar {
         live_ab.energy = crate::vitals::read_active_form_energy(p, base, active_avatar, true);
     }
