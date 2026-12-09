@@ -287,6 +287,7 @@ impl AbilityController {
         let AbilitySlotTelemetry::Ready {
             active,
             cooldown_s,
+            channeled,
             usable,
             ..
         } = telemetry
@@ -307,8 +308,8 @@ impl AbilityController {
             self.slots[idx].prev_abnormal = abnormal_now;
         } else if self.slots[idx].prev_active {
             self.slots[idx].prev_active = false;
-            if self.slots[idx].armed && !(abnormal_now || self.slots[idx].prev_abnormal) {
-                // Healthy drop while player is in control: respect manual toggle-off.
+            if channeled && self.slots[idx].armed && !(abnormal_now || self.slots[idx].prev_abnormal) {
+                // Healthy drop of a channeled toggle while player is in control: respect manual toggle-off.
                 self.slots[idx].armed = false;
             }
             self.slots[idx].prev_abnormal = false;

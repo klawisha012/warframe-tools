@@ -300,6 +300,16 @@ fn keep_active_auto_start_true_always_reenables() {
     assert_eq!(out.state.slots[3].status, SlotRuntimeStatus::Casting);
 }
 
+fn ready_channeled(active: bool, usable: bool) -> AbilitySlotTelemetry {
+    AbilitySlotTelemetry::Ready {
+        active,
+        remaining_s: 0.0,
+        cooldown_s: 0.0,
+        channeled: true,
+        usable,
+    }
+}
+
 #[test]
 fn keep_active_auto_start_false_disarms_on_healthy_manual_toggle_off() {
     let mut ctrl = AbilityController::new();
@@ -310,7 +320,7 @@ fn keep_active_auto_start_false_disarms_on_healthy_manual_toggle_off() {
     let out = ctrl.step(&base_input(
         0,
         &profile,
-        [AbilitySlotTelemetry::Unavailable, AbilitySlotTelemetry::Unavailable, ready(false, 0.0, true), AbilitySlotTelemetry::Unavailable],
+        [AbilitySlotTelemetry::Unavailable, AbilitySlotTelemetry::Unavailable, ready_channeled(false, true), AbilitySlotTelemetry::Unavailable],
     ));
     assert_eq!(out.cast, None);
     assert_eq!(out.state.slots[2].status, SlotRuntimeStatus::WaitingForManualCast);
@@ -319,7 +329,7 @@ fn keep_active_auto_start_false_disarms_on_healthy_manual_toggle_off() {
     let out = ctrl.step(&base_input(
         1_000,
         &profile,
-        [AbilitySlotTelemetry::Unavailable, AbilitySlotTelemetry::Unavailable, ready(true, 0.0, true), AbilitySlotTelemetry::Unavailable],
+        [AbilitySlotTelemetry::Unavailable, AbilitySlotTelemetry::Unavailable, ready_channeled(true, true), AbilitySlotTelemetry::Unavailable],
     ));
     assert_eq!(out.cast, None);
     assert_eq!(out.state.slots[2].status, SlotRuntimeStatus::Armed);
@@ -329,7 +339,7 @@ fn keep_active_auto_start_false_disarms_on_healthy_manual_toggle_off() {
     let out = ctrl.step(&base_input(
         2_000,
         &profile,
-        [AbilitySlotTelemetry::Unavailable, AbilitySlotTelemetry::Unavailable, ready(false, 0.0, true), AbilitySlotTelemetry::Unavailable],
+        [AbilitySlotTelemetry::Unavailable, AbilitySlotTelemetry::Unavailable, ready_channeled(false, true), AbilitySlotTelemetry::Unavailable],
     ));
     assert_eq!(out.cast, None);
     assert_eq!(out.state.slots[2].status, SlotRuntimeStatus::WaitingForManualCast);
@@ -339,10 +349,37 @@ fn keep_active_auto_start_false_disarms_on_healthy_manual_toggle_off() {
     let out = ctrl.step(&base_input(
         3_000,
         &profile,
-        [AbilitySlotTelemetry::Unavailable, AbilitySlotTelemetry::Unavailable, ready(false, 0.0, true), AbilitySlotTelemetry::Unavailable],
+        [AbilitySlotTelemetry::Unavailable, AbilitySlotTelemetry::Unavailable, ready_channeled(false, true), AbilitySlotTelemetry::Unavailable],
     ));
     assert_eq!(out.cast, None);
     assert_eq!(out.state.slots[2].status, SlotRuntimeStatus::WaitingForManualCast);
+}
+
+#[test]
+fn keep_active_auto_start_false_recasts_expired_non_channeled_ability() {
+    let mut ctrl = AbilityController::new();
+    let mut profile = AbilityProfile::default();
+    profile.slots[3] = rule(AbilityRuleMode::KeepActive, false);
+
+    // Player casts non-channeled duration ability (e.g. Energized Munitions) -> arms.
+    let out = ctrl.step(&base_input(
+        1_000,
+        &profile,
+        [AbilitySlotTelemetry::Unavailable, AbilitySlotTelemetry::Unavailable, AbilitySlotTelemetry::Unavailable, ready(true, 10.0, false)],
+    ));
+    assert_eq!(out.cast, None);
+    assert_eq!(out.state.slots[3].status, SlotRuntimeStatus::Armed);
+    assert!(out.state.slots[3].armed);
+
+    // Natural expiry while healthy (channeled == false) -> stays armed and recasts immediately.
+    let out = ctrl.step(&base_input(
+        11_000,
+        &profile,
+        [AbilitySlotTelemetry::Unavailable, AbilitySlotTelemetry::Unavailable, AbilitySlotTelemetry::Unavailable, ready(false, 0.0, true)],
+    ));
+    assert_eq!(out.cast.map(|c| c.slot_idx), Some(3));
+    assert_eq!(out.state.slots[3].status, SlotRuntimeStatus::Casting);
+    assert!(out.state.slots[3].armed);
 }
 
 #[test]
@@ -408,12 +445,12 @@ fn keep_active_auto_start_false_recovers_after_nullifier_low_energy_and_respawn_
     ctrl_recover.step(&base_input(
         0,
         &profile,
-        [ready(true, 0.0, true), AbilitySlotTelemetry::Unavailable, AbilitySlotTelemetry::Unavailable, AbilitySlotTelemetry::Unavailable],
+        [ready_channeled(true, true), AbilitySlotTelemetry::Unavailable, AbilitySlotTelemetry::Unavailable, AbilitySlotTelemetry::Unavailable],
     ));
     let mut dip = base_input(
         500,
         &profile,
-        [ready(true, 0.0, true), AbilitySlotTelemetry::Unavailable, AbilitySlotTelemetry::Unavailable, AbilitySlotTelemetry::Unavailable],
+        [ready_channeled(true, true), AbilitySlotTelemetry::Unavailable, AbilitySlotTelemetry::Unavailable, AbilitySlotTelemetry::Unavailable],
     );
     dip.energy = 10.0;
     ctrl_recover.step(&dip);
@@ -421,13 +458,13 @@ fn keep_active_auto_start_false_recovers_after_nullifier_low_energy_and_respawn_
     ctrl_recover.step(&base_input(
         1_000,
         &profile,
-        [ready(true, 0.0, true), AbilitySlotTelemetry::Unavailable, AbilitySlotTelemetry::Unavailable, AbilitySlotTelemetry::Unavailable],
+        [ready_channeled(true, true), AbilitySlotTelemetry::Unavailable, AbilitySlotTelemetry::Unavailable, AbilitySlotTelemetry::Unavailable],
     ));
     // Manual toggle-off:
     let out = ctrl_recover.step(&base_input(
         1_500,
         &profile,
-        [ready(false, 0.0, true), AbilitySlotTelemetry::Unavailable, AbilitySlotTelemetry::Unavailable, AbilitySlotTelemetry::Unavailable],
+        [ready_channeled(false, true), AbilitySlotTelemetry::Unavailable, AbilitySlotTelemetry::Unavailable, AbilitySlotTelemetry::Unavailable],
     ));
     assert_eq!(out.cast, None);
     assert_eq!(out.state.slots[0].status, SlotRuntimeStatus::WaitingForManualCast);
