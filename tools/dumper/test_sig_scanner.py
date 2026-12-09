@@ -190,6 +190,137 @@ class SigScannerTests(unittest.TestCase):
         self.assertEqual(matched, set())
         self.assertEqual(resolved, sig_scanner.STATIC_RVAS)
 
+    def test_ability_offsets_sha256_gate_resolves_shifted_pe_and_invalidates_on_broken_anchor(self):
+        shifted = {
+            "avatar_client_owner_handle_off": 0x538,
+            "owner_hud_handle_off": 0xC0,
+            "vt_lotus_hud_redux_rva": 0x2001200,
+            "vt_power_suit_ability_rva": 0x2001400,
+            "hud_abilities_vec_off": 0xE0,
+            "hud_disp_timers_vec_off": 0x450,
+            "hud_lua_timers_vec_off": 0x460,
+            "hud_cpp_timers_vec_off": 0x480,
+            "hud_ready_vec_off": 0x4C0,
+            "hud_blocked_vec_off": 0x4D0,
+            "hud_energy_off": 0x510,
+            "ability_channeled_off": 0x640,
+            "ability_cooldown_off": 0x668,
+            "ability_active_off": 0x680,
+        }
+        text_va = 0x1000
+        rdata_va = 0x2000000
+        text = bytearray(b"\xCC" * 0x3000)
+        rdata = bytearray(0x2000)
+        rcur = 0x10
+
+        def add_str(s: bytes) -> int:
+            nonlocal rcur
+            rva = rdata_va + rcur
+            rdata[rcur : rcur + len(s)] = s
+            rdata[rcur + len(s)] = 0
+            rcur += len(s) + 2
+            return rva
+
+        s_hud_cls = add_str(b"LotusHudRedux")
+        s_psa_cls = add_str(b"PowerSuitAbility")
+        s_panel = add_str(b"AbilityPanel.Ability")
+        s_blocked = add_str(b".Blocked.gotoAndPlay")
+        s_dots = add_str(b"AbilityDots.Ability")
+        s_atc = add_str(b"AbilityTimerComplete")
+        s_uat = add_str(b"UpdateAbilityTimer")
+        s_ebar = add_str(b"AbilityPanel.EnergyBar.gotoAndStop")
+        s_act = add_str(b")   Active: ")
+        s_cd = add_str(b"   Cooldown: ")
+        s_inuse = add_str(b"/Lotus/Language/Game/AbilityInUse")
+
+        def emit_lea(pos: int, rex: int, modrm: int, target_rva: int):
+            disp = _pack_rip_disp32(text_va, pos, 7, target_rva)
+            text[pos : pos + 7] = bytes([rex, 0x8D, modrm]) + disp
+
+        hud_parent_ti = 0x28C1C30
+        emit_lea(0x100, 0x48, 0x15, s_hud_cls)
+        emit_lea(0x110, 0x48, 0x0D, text_va + 0x180)
+        emit_lea(0x120, 0x4C, 0x0D, hud_parent_ti)
+        emit_lea(0x130, 0x48, 0x0D, 0x29B4580)
+        text[0x180:0x185] = b"\xE9" + struct.pack("<i", (text_va + 0x200) - (text_va + 0x185))
+        emit_lea(0x208, 0x48, 0x05, shifted["vt_lotus_hud_redux_rva"])
+        text[0x212:0x215] = b"\x48\x89\x01"
+
+        emit_lea(0x300, 0x48, 0x15, s_psa_cls)
+        emit_lea(0x310, 0x48, 0x0D, text_va + 0x1A0)
+        emit_lea(0x320, 0x4C, 0x0D, 0x28BF040)
+        emit_lea(0x330, 0x48, 0x0D, 0x29D5BA0)
+        text[0x1A0:0x1A5] = b"\xE9" + struct.pack("<i", (text_va + 0x280) - (text_va + 0x1A5))
+        emit_lea(0x288, 0x48, 0x05, shifted["vt_power_suit_ability_rva"])
+        text[0x292:0x295] = b"\x48\x89\x03"
+
+        text[0x400:0x40B] = b"\x48\x8B\x81" + struct.pack("<i", shifted["owner_hud_handle_off"]) + b"\x48\x83\x38\x00"
+        emit_lea(0x430, 0x4C, 0x0D, hud_parent_ti)
+
+        text[0x500:0x50D] = b"\x48\x8B\x80" + struct.pack("<i", shifted["avatar_client_owner_handle_off"]) + b"\x48\x8B\x08\x48\x85\xC9"
+        text[0x511:0x516] = b"\xE8" + struct.pack("<i", (text_va + 0x400) - (text_va + 0x516))
+
+        text[0x710:0x717] = b"\x48\x8D\xBB" + struct.pack("<i", shifted["hud_abilities_vec_off"])
+        emit_lea(0x720, 0x48, 0x35, s_panel)
+        emit_lea(0x880, 0x48, 0x05, s_dots)
+        text[0x8A0:0x8A7] = b"\x48\x8B\x83" + struct.pack("<i", shifted["hud_ready_vec_off"])
+        text[0xA00:0xA07] = b"\x48\x8B\x83" + struct.pack("<i", shifted["hud_blocked_vec_off"])
+        emit_lea(0xA20, 0x4C, 0x05, s_blocked)
+
+        text[0x1040:0x1048] = b"\x49\x8B\x84\x24" + struct.pack("<i", shifted["hud_cpp_timers_vec_off"])
+        text[0x1200:0x1208] = b"\x49\x8B\x94\x24" + struct.pack("<i", shifted["hud_lua_timers_vec_off"])
+        emit_lea(0x1480, 0x48, 0x15, s_atc)
+        emit_lea(0x14A0, 0x48, 0x15, s_uat)
+        text[0x14B0:0x14B8] = b"\x49\x8B\x84\x24" + struct.pack("<i", shifted["hud_disp_timers_vec_off"])
+
+        text[0x1810:0x1818] = b"\xF3\x0F\x10\x81" + struct.pack("<i", shifted["hud_energy_off"] + 4)
+        text[0x1820:0x1828] = b"\xF3\x0F\x10\xB1" + struct.pack("<i", shifted["hud_energy_off"])
+        text[0x1830:0x1838] = b"\xF3\x0F\x10\x91" + struct.pack("<i", shifted["hud_energy_off"] + 8)
+        emit_lea(0x18B0, 0x48, 0x15, s_ebar)
+
+        emit_lea(0x1A00, 0x48, 0x15, s_act)
+        text[0x1A20:0x1A27] = b"\x44\x38\xB2" + struct.pack("<i", shifted["ability_active_off"])
+        emit_lea(0x1A80, 0x48, 0x15, s_cd)
+        text[0x1A90:0x1A98] = b"\xF3\x0F\x10\x89" + struct.pack("<i", shifted["ability_cooldown_off"])
+
+        text[0x1C10:0x1C17] = b"\x80\xBA" + struct.pack("<i", shifted["ability_channeled_off"]) + b"\x00"
+        text[0x1C19:0x1C20] = b"\x80\xBA" + struct.pack("<i", 0x6A5) + b"\x00"
+        text[0x1C22:0x1C29] = b"\x80\xBA" + struct.pack("<i", shifted["ability_active_off"]) + b"\x00"
+        text[0x1C2B:0x1C32] = b"\x80\xBA" + struct.pack("<i", shifted["ability_active_off"] + 1) + b"\x00"
+        emit_lea(0x1D40, 0x48, 0x15, s_inuse)
+
+        # Build PE with both .text and populated .rdata
+        dos = bytearray(0x80)
+        dos[0:2] = b"MZ"
+        struct.pack_into("<I", dos, 0x3C, 0x80)
+        coff = struct.pack("<HHIIIHH", 0x8664, 2, 0, 0, 0, 0xF0, 0x0022)
+        opt = bytearray(0xF0)
+        struct.pack_into("<H", opt, 0, 0x20B)
+        sec_text = struct.pack("<8sIIIIIIHHI", b".text\x00\x00\x00", len(text), text_va, len(text), 0x400, 0, 0, 0, 0, 0x60000020)
+        sec_rdata = struct.pack("<8sIIIIIIHHI", b".rdata\x00\x00", len(rdata), rdata_va, len(rdata), 0x400 + len(text), 0, 0, 0, 0, 0x40000040)
+        pe = bytearray(0x400 + len(text) + len(rdata))
+        hdr = dos + b"PE\x00\x00" + coff + opt + sec_text + sec_rdata
+        pe[: len(hdr)] = hdr
+        pe[0x400 : 0x400 + len(text)] = text
+        pe[0x400 + len(text) :] = rdata
+
+        digest, resolved, src = sig_scanner.resolve_ability_offsets_for_build(bytes(pe), entity_dump.EXPECTED_SHA256)
+        self.assertEqual(src, "pe_string_anchor_resolved")
+        self.assertEqual(resolved, shifted)
+
+        # Matching SHA-256 uses static offsets directly
+        _, static_off, src_static = sig_scanner.resolve_ability_offsets_for_build(bytes(pe), digest)
+        self.assertEqual(src_static, "static_verified_sha256")
+        self.assertEqual(static_off, sig_scanner.STATIC_ABILITY_OFFSETS)
+
+        # Breaking any anchor string strictly invalidates to None
+        broken = bytearray(pe)
+        idx = broken.find(b")   Active: ")
+        broken[idx : idx + 12] = b")   Broken: "
+        _, bad_off, src_bad = sig_scanner.resolve_ability_offsets_for_build(bytes(broken), entity_dump.EXPECTED_SHA256)
+        self.assertEqual(src_bad, "invalidated_unresolved")
+        self.assertIsNone(bad_off)
+
 
 if __name__ == "__main__":
     unittest.main()

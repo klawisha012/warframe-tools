@@ -459,6 +459,31 @@ class OutputAndCliTests(unittest.TestCase):
         mem.put_bytes(hud, struct.pack("<Q", base + 0x1111))
         self.assertIsNone(probe.probe_hud_ability_bar(mem, avatar, base))
 
+        # TypeInfo fallback validates LotusHudRedux + PowerSuitAbility even when vtable RVAs are 0
+        intern_rva = 0x288_E610
+        intern_table = 0x262_9000_0000
+        bucket = 0x262_9001_0000
+        hud_desc = 0x262_9002_0000
+        psa_desc = 0x262_9002_0100
+        mem.put_bytes(base + intern_rva, struct.pack("<Q", intern_table))
+        mem.put_bytes(intern_table + 16, struct.pack("<Q", bucket))
+        mem.put_bytes(bucket, b"LotusHudRedux\x00".ljust(64, b"\x00"))
+        mem.put_bytes(bucket + 0x40, b"PowerSuitAbility\x00".ljust(64, b"\x00"))
+        mem.put_bytes(hud_desc + 0x2C, struct.pack("<I", 1))
+        mem.put_bytes(psa_desc + 0x2C, struct.pack("<I", (0x40 << 16) | 1))
+        mem.put_bytes(hud + 8, struct.pack("<Q", hud_desc))
+        for i in range(4):
+            mem.put_bytes((0x262_7100_0000 + i * 0x1000) + 8, struct.pack("<Q", psa_desc))
+        ti_offsets = dict(probe.sig_scanner.STATIC_ABILITY_OFFSETS)
+        ti_offsets["vt_lotus_hud_redux_rva"] = 0
+        ti_offsets["vt_power_suit_ability_rva"] = 0
+        bar_ti = probe.probe_hud_ability_bar(mem, avatar, base, offsets=ti_offsets, intern_table_rva=intern_rva)
+        self.assertIsNotNone(bar_ti)
+        self.assertAlmostEqual(bar_ti["slots"][0]["remaining_s"], 1.366, places=3)
+
+        # Invalidated empty offsets fail closed immediately
+        self.assertIsNone(probe.probe_hud_ability_bar(mem, avatar, base, offsets={}, intern_table_rva=intern_rva))
+
 
 if __name__ == "__main__":
     unittest.main()

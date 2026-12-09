@@ -135,6 +135,9 @@ reserve = rol16(u16(field), 1) ^ ((field >> 3) & 0xFFFF) ^ 0x810B
   - `ability + 0x63C` (`u8`): `channeled` / переключаемая способность (live Cyte-09: `[0, 0, 0, 1]` на ульте Neutralize).
   - `ability + 0x664` (`f32`): оставшийся кулдаун в секундах (`'   Cooldown: '` в `0x14107B37B`, блокирует `CanUse` в `0x140EB0E09`).
   - `ability + 0x678` (`u8`): `mActive` (`')   Active: Yes/No'` в `0x14107B245`). Итоговая активность слота: `mActive != 0 || remaining_s > 0.0`.
+- **Инвалидация и авто-резолв при патчах (`ability_reader.rs`, `reader.rs`, `sig_scanner.py`, `ability_probe.py --pe`):**
+  - При `SHA-256 == EXPECTED_SHA256` используются статические `DEFAULT_OFFSETS`. При несовпадении `SHA-256` статические смещения не доверяются: запускается однопроходный парсер `.rdata`/`.text` по строковым якорям (`LotusHudRedux`, `PowerSuitAbility`, `AbilityPanel.Ability`, `AbilityDots.Ability`, `.Blocked.gotoAndPlay`, `AbilityTimerComplete`, `UpdateAbilityTimer`, `AbilityPanel.EnergyBar.gotoAndStop`, `)   Active: `, `   Cooldown: `, `/Lotus/Language/Game/AbilityInUse`) для всех 14 смещений; при сбое любого якоря ридер строго инвалидируется в `AbilityOffsets::default()` (`Unavailable`).
+  - Проверка типов `LotusHudRedux` и `PowerSuitAbility` поддерживает фоллбэк на `TypeInfo` (`obj + 0x08` → `internTable`), не зависящий от RVA vtable.
 
 ## 5. Проверка «жив ли объект»
 

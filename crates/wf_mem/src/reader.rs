@@ -41,6 +41,7 @@ pub struct RuntimeRvas {
     pub intern_table: u64,
     pub entity_type: u64,
     pub camera_vtable: u64,
+    pub ability_offsets: crate::ability_reader::AbilityOffsets,
 }
 
 impl RuntimeRvas {
@@ -52,6 +53,7 @@ impl RuntimeRvas {
             intern_table: INTERN_TABLE_RVA,
             entity_type: ENTITY_TYPE_RVA,
             camera_vtable: CAMERA_VTABLE_RVA,
+            ability_offsets: crate::ability_reader::DEFAULT_OFFSETS,
         }
     }
 }
@@ -402,33 +404,55 @@ impl Process {
     #[cfg(windows)]
     fn resolve_runtime_rvas(&self, pid: u32) -> R<(u64, RuntimeRvas)> {
         let (base, mod_size) = self.module_info(pid, "Warframe.x64.exe")?;
-        let (digest, _path) = self.exe_sha256_and_path()?;
+        let (digest, path) = self.exe_sha256_and_path()?;
         if digest == EXPECTED_SHA256 {
             return Ok((base, RuntimeRvas::static_known()));
         }
-        // Hotfix fallback: read-only PE `.text` signature scan + self-referential vtable cross-ref.
-        let mut hdr = [0u8; 0x1000];
-        let ((mut rvas, matched), mask) = if self.read_into(base, &mut hdr).is_ok() {
-            if let Some((va, vsize, _, raw_size)) = find_pe_section(&hdr, b".text") {
-                let len = vsize.max(raw_size).min(128 * 1024 * 1024);
-                let mut text = vec![0u8; len];
-                let mut off = 0usize;
-                while off < len {
-                    let chunk = (len - off).min(1024 * 1024);
-                    if self.read_into(base + va + off as u64, &mut text[off..off + chunk]).is_err() {
-                        text.truncate(off);
-                        break;
-                    }
-                    off += chunk;
+        // Strict SHA-256 gate: on any updated build, do NOT trust static AbilityOffsets.
+        // Read PE from disk (for both .text signatures and .rdata/.text ability anchors),
+        // falling back to RPM .text scan only for the 6 engine RVAs if disk read fails.
+        let pe_bytes = std::fs::read(&path).ok();
+        let ((mut rvas, matched), mask) = if let Some(ref pe) = pe_bytes {
+            if let Some((va, vsize, raw_ptr, raw_size)) = find_pe_section(pe, b".text") {
+                let span = raw_size.max(vsize).min(pe.len().saturating_sub(raw_ptr));
+                if raw_ptr < pe.len() && span > 0 {
+                    resolve_rvas_with_mask(&pe[raw_ptr..raw_ptr + span], va)
+                } else {
+                    ((RuntimeRvas::static_known(), 0), 0)
                 }
-                resolve_rvas_with_mask(&text, va)
             } else {
                 ((RuntimeRvas::static_known(), 0), 0)
             }
         } else {
-            ((RuntimeRvas::static_known(), 0), 0)
+            let mut hdr = [0u8; 0x1000];
+            if self.read_into(base, &mut hdr).is_ok() {
+                if let Some((va, vsize, _, raw_size)) = find_pe_section(&hdr, b".text") {
+                    let len = vsize.max(raw_size).min(128 * 1024 * 1024);
+                    let mut text = vec![0u8; len];
+                    let mut off = 0usize;
+                    while off < len {
+                        let chunk = (len - off).min(1024 * 1024);
+                        if self.read_into(base + va + off as u64, &mut text[off..off + chunk]).is_err() {
+                            text.truncate(off);
+                            break;
+                        }
+                        off += chunk;
+                    }
+                    resolve_rvas_with_mask(&text, va)
+                } else {
+                    ((RuntimeRvas::static_known(), 0), 0)
+                }
+            } else {
+                ((RuntimeRvas::static_known(), 0), 0)
+            }
         };
         refine_vtables_from_memory(self, base, mod_size, &mut rvas, mask);
+        rvas.ability_offsets = pe_bytes
+            .as_deref()
+            .and_then(|pe| {
+                crate::ability_reader::resolve_ability_offsets_from_pe_bytes(pe, rvas.intern_table)
+            })
+            .unwrap_or_default();
         match resolve_with(self, base, &rvas) {
             Ok(_) => Ok((base, rvas)),
             Err(err) => Err(format!(
@@ -438,27 +462,32 @@ impl Process {
         }
     }
 
-    /// Hotfix fallback на Linux: `.text` читается из файла образа, чтобы не подгружать страницы в память игры
+    /// Hotfix fallback на Linux: `.text`/`.rdata` читаются из файла образа, чтобы не подгружать страницы в память игры
     /// (ADR 0029); из памяти берутся только перекрёстные ссылки на таблицы.
     #[cfg(target_os = "linux")]
     fn resolve_runtime_rvas(&self, pid: u32) -> R<(u64, RuntimeRvas)> {
-        use std::io::{Read, Seek, SeekFrom};
         let (base, mod_size) = self.module_info(pid, "Warframe.x64.exe")?;
         let (digest, path) = self.exe_sha256_and_path()?;
         if digest == EXPECTED_SHA256 {
             return Ok((base, RuntimeRvas::static_known()));
         }
-        let ((mut rvas, matched), mask) = std::fs::File::open(&path).ok().and_then(|mut f| {
-            let mut head = vec![0u8; 0x1000];
-            f.read_exact(&mut head).ok()?;
-            let (va, vsize, raw_ptr, raw_size) = find_pe_section(&head, b".text")?;
-            f.seek(SeekFrom::Start(raw_ptr as u64)).ok()?;
-            let len = vsize.max(raw_size).min(128 * 1024 * 1024);
-            let mut text = Vec::new();
-            f.take(len as u64).read_to_end(&mut text).ok()?;
-            Some(resolve_rvas_with_mask(&text, va))
-        }).unwrap_or(((RuntimeRvas::static_known(), 0), 0));
+        let pe_bytes = std::fs::read(&path).ok();
+        let ((mut rvas, matched), mask) = pe_bytes
+            .as_deref()
+            .and_then(|pe| {
+                let (va, vsize, raw_ptr, raw_size) = find_pe_section(pe, b".text")?;
+                let span = raw_size.max(vsize).min(pe.len().saturating_sub(raw_ptr));
+                (raw_ptr < pe.len() && span > 0)
+                    .then(|| resolve_rvas_with_mask(&pe[raw_ptr..raw_ptr + span], va))
+            })
+            .unwrap_or(((RuntimeRvas::static_known(), 0), 0));
         refine_vtables_from_memory(self, base, mod_size, &mut rvas, mask);
+        rvas.ability_offsets = pe_bytes
+            .as_deref()
+            .and_then(|pe| {
+                crate::ability_reader::resolve_ability_offsets_from_pe_bytes(pe, rvas.intern_table)
+            })
+            .unwrap_or_default();
         match resolve_with(self, base, &rvas) {
             Ok(_) => Ok((base, rvas)),
             Err(err) => Err(format!(
@@ -1249,7 +1278,7 @@ struct AvatarTracker {
 
 static AVATAR_TRACKER: OnceLock<Mutex<AvatarTracker>> = OnceLock::new();
 
-fn tick(p: &Process, base: u64, hwnd: isize, pid: u32, registry: &RwLock<Registry>) -> R<Snapshot> {
+fn tick(p: &Process, base: u64, rvas: &RuntimeRvas, hwnd: isize, pid: u32, registry: &RwLock<Registry>) -> R<Snapshot> {
     let (frame, watch_error) = { let r = registry.read().unwrap(); (r.frame.clone(), r.error.clone()) };
     let frame = frame.filter(|f| f.captured.elapsed() <= Duration::from_secs(5))
         .ok_or_else(|| watch_error.clone().unwrap_or_else(|| "Поиск объектов…".into()))?;
@@ -1475,12 +1504,13 @@ fn tick(p: &Process, base: u64, hwnd: isize, pid: u32, registry: &RwLock<Registr
     } else {
         active_avatar
     };
-    let mut live_ab = crate::ability_reader::read_ability_bar(
+    let mut live_ab = crate::ability_reader::read_ability_bar_with_offsets(
         p,
         base,
         ability_avatar,
         form,
         &frame.suit_hierarchy,
+        &rvas.ability_offsets,
     );
     if ability_avatar != active_avatar
         && live_ab
@@ -1488,12 +1518,13 @@ fn tick(p: &Process, base: u64, hwnd: isize, pid: u32, registry: &RwLock<Registr
             .iter()
             .all(|s| matches!(s, wf_proto::AbilitySlotTelemetry::Unavailable))
     {
-        live_ab = crate::ability_reader::read_ability_bar(
+        live_ab = crate::ability_reader::read_ability_bar_with_offsets(
             p,
             base,
             active_avatar,
             form,
             &frame.suit_hierarchy,
+            &rvas.ability_offsets,
         );
     }
     if live_ab.energy.is_none() && ability_avatar != active_avatar {
@@ -1722,7 +1753,7 @@ pub fn start(shared: Arc<RwLock<Shared>>, pid: Option<u32>) {
             // На Linux `window_alive` возвращает `Err` при обрыве X11-соединения: `unwrap_or(false)` завершает цикл, и супервизор переподключается.
             while window_alive(hwnd).unwrap_or(false) {
                 let started = Instant::now();
-                let res = tick(&process, base, hwnd, pid, &registry);
+                let res = tick(&process, base, &rvas, hwnd, pid, &registry);
                 if let Ok(ref snap) = res {
                     // Stage 3A: подтверждённые цепочки (HP, щит, энергия, reserve_ammo); экспериментальные
                     // поля (ammo_in_clip, channel slot, TennoAvatar+0x518) выключены до живой проверки.
@@ -2002,7 +2033,7 @@ mod tests {
         let mut cache = HashMap::new();
         let frame = build_frame(&p, base, &mut cache).unwrap();
         let registry = RwLock::new(Registry { frame: Some(Arc::new(frame)), error: None });
-        let snap = tick(&p, base, hwnd, pid, &registry).unwrap();
+        let snap = tick(&p, base, &RuntimeRvas::static_known(), hwnd, pid, &registry).unwrap();
         println!("player={:?}", snap.player);
         let mut v: Vec<_> = snap.objects.iter().filter(|o| o.categories.iter().any(|c| c == "enemies")).collect();
         v.sort_by(|a, b| a.distance.total_cmp(&b.distance));
@@ -2024,7 +2055,7 @@ mod tests {
         let physx = p.module(pid, "PhysX.dll").unwrap();
         let frame = build_frame(&p, base, &mut HashMap::new()).unwrap();
         let registry = RwLock::new(Registry { frame: Some(Arc::new(frame)), error: None });
-        let snap = tick(&p, base, hwnd, pid, &registry).unwrap();
+        let snap = tick(&p, base, &RuntimeRvas::static_known(), hwnd, pid, &registry).unwrap();
         let eye = [snap.player[0], snap.player[1] + crate::aim::HEAD, snap.player[2]];
         let mut cache = HashMap::new();
         let movement = |s: &ShapeInfo| !s.dynamic && s.flags & FLAG_TRIGGER == 0 && s.flags & FLAG_SCENE_QUERY != 0 && s.query[0] & crate::aim::VIEW_BITS == 0;
@@ -2101,7 +2132,7 @@ mod tests {
         println!("capture#2 {:?}: objects={} partial={}", t.elapsed(), frame.objects.len(), frame.partial);
         let registry = RwLock::new(Registry { frame: Some(Arc::new(frame)), error: None });
         let t = Instant::now();
-        let snap = tick(&p, base, hwnd, pid, &registry).unwrap();
+        let snap = tick(&p, base, &RuntimeRvas::static_known(), hwnd, pid, &registry).unwrap();
         println!("tick {:?}: objects={} visible={} rect={:?}", t.elapsed(), snap.objects.len(),
                  snap.objects.iter().filter(|o| o.projected.is_some()).count(), snap.rect);
         let door_hints = registry.read().unwrap().frame.as_ref().unwrap().door_hints.clone();

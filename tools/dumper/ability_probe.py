@@ -15,6 +15,7 @@ import time
 from pathlib import Path
 
 import entity_dump
+import sig_scanner
 from wfmem import Process
 
 # Confirmed PowerSuit & InventoryController layout offsets (see cs2_export.py & crates/wf_mem/src/vitals.rs).
@@ -578,20 +579,96 @@ def _parse_timer_text(text: str | None) -> float:
         return 0.0
 
 
-def probe_hud_ability_bar(mem, avatar_addr: int, module_base: int) -> dict | None:
-    """Decode the live 4-slot ability bar via verified LotusHudRedux + PowerSuitAbility offsets."""
+def _read_type_info_name(mem, module_base: int, intern_table_rva: int, obj_addr: int) -> str | None:
+    if not module_base or not intern_table_rva or not _is_valid_ptr(obj_addr):
+        return None
+    desc = _read_u64(mem, obj_addr + 8)
+    if not _is_valid_ptr(desc):
+        return None
+    intern_id = _read_u32(mem, desc + 0x2C)
+    if intern_id is None:
+        return None
+    table = _read_u64(mem, module_base + intern_table_rva)
+    if not _is_valid_ptr(table):
+        return None
+    bucket = _read_u64(mem, table + (intern_id & 0xFFFF) * 16)
+    if not _is_valid_ptr(bucket):
+        return None
+    raw = mem.read(bucket + (intern_id >> 16), 64)
+    if not raw:
+        return None
+    nul = raw.find(b"\x00")
+    if nul <= 0:
+        return None
+    part = raw[:nul]
+    if not all(0x20 <= b < 0x7F for b in part):
+        return None
+    return part.decode("ascii")
+
+
+def _verify_object_type(
+    mem,
+    module_base: int,
+    obj_addr: int,
+    expected_vtable_rva: int,
+    intern_table_rva: int,
+    expected_class_name: str,
+) -> bool:
+    if expected_vtable_rva and _read_u64(mem, obj_addr) == module_base + expected_vtable_rva:
+        return True
+    if intern_table_rva:
+        return _read_type_info_name(mem, module_base, intern_table_rva, obj_addr) == expected_class_name
+    return False
+
+
+def probe_hud_ability_bar(
+    mem,
+    avatar_addr: int,
+    module_base: int,
+    offsets: dict[str, int] | None = None,
+    intern_table_rva: int = 0,
+) -> dict | None:
+    """Decode the live 4-slot ability bar via verified LotusHudRedux + PowerSuitAbility offsets.
+
+    When `offsets` is explicitly `{}` (empty dict, e.g. invalidated after a patch), fails closed (`None`).
+    """
     if not _is_valid_ptr(avatar_addr) or not module_base:
         return None
-    _, owner = _deref_handle(mem, avatar_addr + AVATAR_CLIENT_OWNER_HANDLE_OFF)
-    if not _is_valid_ptr(owner):
+    if offsets is None:
+        off = sig_scanner.STATIC_ABILITY_OFFSETS
+    else:
+        off = offsets
+    req = (
+        "avatar_client_owner_handle_off",
+        "owner_hud_handle_off",
+        "hud_abilities_vec_off",
+        "hud_disp_timers_vec_off",
+        "hud_lua_timers_vec_off",
+        "hud_cpp_timers_vec_off",
+        "hud_ready_vec_off",
+        "hud_blocked_vec_off",
+        "hud_energy_off",
+        "ability_channeled_off",
+        "ability_cooldown_off",
+        "ability_active_off",
+    )
+    if any(not off.get(k) for k in req):
         return None
-    _, hud = _deref_handle(mem, owner + OWNER_HUD_HANDLE_OFF)
-    if not _is_valid_ptr(hud):
-        return None
-    if _read_u64(mem, hud) != module_base + VT_LOTUS_HUD_REDUX_RVA:
+    vt_hud = int(off.get("vt_lotus_hud_redux_rva", 0))
+    vt_psa = int(off.get("vt_power_suit_ability_rva", 0))
+    if not ((vt_hud and vt_psa) or intern_table_rva):
         return None
 
-    ab_hdr = mem.read(hud + HUD_ABILITIES_VEC_OFF, 12)
+    _, owner = _deref_handle(mem, avatar_addr + off["avatar_client_owner_handle_off"])
+    if not _is_valid_ptr(owner):
+        return None
+    _, hud = _deref_handle(mem, owner + off["owner_hud_handle_off"])
+    if not _is_valid_ptr(hud):
+        return None
+    if not _verify_object_type(mem, module_base, hud, vt_hud, intern_table_rva, "LotusHudRedux"):
+        return None
+
+    ab_hdr = mem.read(hud + off["hud_abilities_vec_off"], 12)
     if not ab_hdr or len(ab_hdr) != 12:
         return None
     ab_ptr, ab_len = struct.unpack("<QI", ab_hdr)
@@ -601,19 +678,19 @@ def probe_hud_ability_bar(mem, avatar_addr: int, module_base: int) -> dict | Non
     if total_slots > 32:
         return None
 
-    def _vec(off: int) -> tuple[int, int]:
-        hdr = mem.read(hud + off, 12)
+    def _vec(vec_off: int) -> tuple[int, int]:
+        hdr = mem.read(hud + vec_off, 12)
         if not hdr or len(hdr) != 12:
             return (0, 0)
         return struct.unpack("<QI", hdr)
 
-    disp_ptr, disp_len = _vec(HUD_DISP_TIMERS_VEC_OFF)
-    lua_ptr, lua_len = _vec(HUD_LUA_TIMERS_VEC_OFF)
-    cpp_ptr, cpp_len = _vec(HUD_CPP_TIMERS_VEC_OFF)
-    ready_ptr, ready_len = _vec(HUD_READY_VEC_OFF)
-    blk_ptr, blk_len = _vec(HUD_BLOCKED_VEC_OFF)
+    disp_ptr, disp_len = _vec(off["hud_disp_timers_vec_off"])
+    lua_ptr, lua_len = _vec(off["hud_lua_timers_vec_off"])
+    cpp_ptr, cpp_len = _vec(off["hud_cpp_timers_vec_off"])
+    ready_ptr, ready_len = _vec(off["hud_ready_vec_off"])
+    blk_ptr, blk_len = _vec(off["hud_blocked_vec_off"])
 
-    energy_raw = mem.read(hud + HUD_ENERGY_OFF, 12)
+    energy_raw = mem.read(hud + off["hud_energy_off"], 12)
     hud_energy = None
     hud_max_energy = None
     if energy_raw and len(energy_raw) == 12:
@@ -626,11 +703,13 @@ def probe_hud_ability_bar(mem, avatar_addr: int, module_base: int) -> dict | Non
     slots: list[dict] = []
     for idx in range(min(ABILITY_BAR_SLOT_COUNT, total_slots)):
         _, ab = _deref_handle(mem, ab_ptr + idx * 8)
-        if not _is_valid_ptr(ab) or _read_u64(mem, ab) != module_base + VT_POWER_SUIT_ABILITY_RVA:
+        if not _is_valid_ptr(ab) or not _verify_object_type(
+            mem, module_base, ab, vt_psa, intern_table_rva, "PowerSuitAbility"
+        ):
             return None
-        raw_active = _read_u8(mem, ab + ABILITY_ACTIVE_OFF)
-        raw_channeled = _read_u8(mem, ab + ABILITY_CHANNELED_OFF)
-        cd_raw = mem.read(ab + ABILITY_COOLDOWN_OFF, 4)
+        raw_active = _read_u8(mem, ab + off["ability_active_off"])
+        raw_channeled = _read_u8(mem, ab + off["ability_channeled_off"])
+        cd_raw = mem.read(ab + off["ability_cooldown_off"], 4)
         if raw_active not in (0, 1) or raw_channeled not in (0, 1) or not cd_raw or len(cd_raw) != 4:
             return None
         cooldown_s = struct.unpack("<f", cd_raw)[0]
@@ -689,6 +768,9 @@ def probe_live_snapshot(
     suit_size: int = DEFAULT_SUIT_SCAN_SIZE,
     slot_stride_hint: int | None = None,
     module_base: int | None = None,
+    ability_offsets: dict[str, int] | None = None,
+    ability_offsets_source: str | None = None,
+    intern_table_rva: int = 0,
 ) -> dict:
     """Inspect a captured entity registry snapshot + live memory for active suit, energy, arrays, and Necramech."""
     objects = snapshot.get("objects", [])
@@ -731,8 +813,17 @@ def probe_live_snapshot(
         if suit_addr is not None
         else []
     )
+    effective_ab_offsets = (
+        {} if ability_offsets_source == "invalidated_unresolved" else ability_offsets
+    )
     hud_bar = (
-        probe_hud_ability_bar(mem, avatar_addr, module_base)
+        probe_hud_ability_bar(
+            mem,
+            avatar_addr,
+            module_base,
+            offsets=effective_ab_offsets,
+            intern_table_rva=intern_table_rva,
+        )
         if avatar_addr is not None and module_base
         else None
     )
@@ -743,6 +834,8 @@ def probe_live_snapshot(
         "suit_addr": hex(suit_addr) if suit_addr is not None else None,
         "suit_class": suit_class,
         "energy": energy,
+        "ability_offsets_source": ability_offsets_source,
+        "hud_ability_offsets": ability_offsets,
         "hud_ability_bar": hud_bar,
         "array_candidates": [
             {
@@ -854,10 +947,26 @@ def render_rust_snippet(report: dict) -> str:
         "// Paste into generated/offsets/offsets.rs -> pub mod entity_catalog",
         f"pub const VEHICLE_NECRAMECH: &[&str] = &[{necramech_items}];",
     ]
+    hud_off = report.get("hud_ability_offsets")
+    ab_src = report.get("ability_offsets_source")
+    if hud_off is not None or ab_src is not None:
+        lines.append("")
+        lines.append(f"// LotusHudRedux + PowerSuitAbility (source: {ab_src or 'unknown'})")
+        if hud_off:
+            lines.append("pub const DEFAULT_OFFSETS: AbilityOffsets = AbilityOffsets {")
+            for key in sig_scanner.STATIC_ABILITY_OFFSETS:
+                raw_v = hud_off.get(key)
+                iv = int(raw_v, 16) if isinstance(raw_v, str) else int(raw_v or 0)
+                lines.append(f"    {key}: 0x{iv:X},")
+            lines.append("    intern_table_rva: STATIC_INTERN_TABLE_RVA,")
+            lines.append("};")
+        else:
+            lines.append("// INVALIDATED: at least one PE string anchor failed; keep fail-closed default")
+            lines.append("pub const DEFAULT_OFFSETS: AbilityOffsets = AbilityOffsets::default();")
     return "\n".join(lines) + "\n"
 
 
-def _resolve_live_rvas(p: Process) -> tuple[str, dict[str, int], set[str]]:
+def _read_live_exe_bytes(p: Process) -> bytes:
     query = ctypes.WinDLL("kernel32", use_last_error=True).QueryFullProcessImageNameW
     query.argtypes = [wintypes.HANDLE, wintypes.DWORD, wintypes.LPWSTR, ctypes.POINTER(wintypes.DWORD)]
     query.restype = wintypes.BOOL
@@ -865,8 +974,11 @@ def _resolve_live_rvas(p: Process) -> tuple[str, dict[str, int], set[str]]:
     length = wintypes.DWORD(len(image))
     if not query(p.h, 0, image, ctypes.byref(length)):
         raise OSError(ctypes.get_last_error(), "cannot determine process image path")
-    exe_bytes = Path(image.value).read_bytes()
-    return entity_dump.resolve_executable_rvas(exe_bytes)
+    return Path(image.value).read_bytes()
+
+
+def _resolve_live_rvas(p: Process) -> tuple[str, dict[str, int], set[str]]:
+    return entity_dump.resolve_executable_rvas(_read_live_exe_bytes(p))
 
 
 def _slot_index(one_based: int | None) -> int | None:
@@ -880,6 +992,7 @@ def _slot_index(one_based: int | None) -> int | None:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("pid", nargs="?", type=int, help="Warframe PID for live read-only probing")
+    parser.add_argument("--pe", type=Path, help="Offline PE binary (Warframe.x64.exe) for SHA-256 + string-anchor offset resolution")
     parser.add_argument("--before", type=Path, help="Offline before-cast fixture JSON")
     parser.add_argument("--after", type=Path, help="Offline after-cast fixture JSON")
     parser.add_argument("--capture-out", type=Path, help="Save live suit memory snapshot to an offline fixture JSON")
@@ -899,7 +1012,25 @@ def main(argv: list[str] | None = None) -> int:
     cast_slot = _slot_index(args.slot)
     channeled_slot = _slot_index(args.channeled_slot)
 
-    if args.before or args.after:
+    if args.pe:
+        exe_bytes = args.pe.read_bytes()
+        digest, active_rvas, matched = entity_dump.resolve_executable_rvas(exe_bytes)
+        _, ab_offsets, ab_source = sig_scanner.resolve_ability_offsets_for_build(
+            exe_bytes, entity_dump.EXPECTED_SHA256
+        )
+        report = {
+            "executable_sha256": digest,
+            "expected_sha256": entity_dump.EXPECTED_SHA256,
+            "matched_rvas": len(matched),
+            "engine_rvas": {k: hex(v) for k, v in active_rvas.items()},
+            "ability_offsets_source": ab_source,
+            "hud_ability_offsets": (
+                {k: hex(v) for k, v in ab_offsets.items()} if ab_offsets is not None else None
+            ),
+            "resolved_offsets": {},
+            "vehicle_necramech": list(VEHICLE_NECRAMECH),
+        }
+    elif args.before or args.after:
         if not (args.before and args.after):
             raise ValueError("offline diff requires both --before and --after fixture paths")
         suit_before, size_before, before_mem, _ = load_fixture(args.before)
@@ -923,7 +1054,11 @@ def main(argv: list[str] | None = None) -> int:
         pid = args.pid if args.pid is not None else entity_dump.find_warframe_pid()
         p = Process(pid)
         try:
-            digest, active_rvas, matched = _resolve_live_rvas(p)
+            exe_bytes = _read_live_exe_bytes(p)
+            digest, active_rvas, matched = entity_dump.resolve_executable_rvas(exe_bytes)
+            _, ab_offsets, ab_source = sig_scanner.resolve_ability_offsets_for_build(
+                exe_bytes, entity_dump.EXPECTED_SHA256
+            )
             base, p.module_size = p.module_base()
             snap = entity_dump.capture(p, base, rvas=active_rvas)
             live = probe_live_snapshot(
@@ -932,6 +1067,9 @@ def main(argv: list[str] | None = None) -> int:
                 suit_size=args.suit_size,
                 slot_stride_hint=args.stride,
                 module_base=base,
+                ability_offsets=ab_offsets,
+                ability_offsets_source=ab_source,
+                intern_table_rva=active_rvas.get("internTable", 0),
             )
             live["executable_sha256"] = digest
             live["matched_rvas"] = len(matched)
