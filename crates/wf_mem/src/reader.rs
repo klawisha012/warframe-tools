@@ -1536,8 +1536,10 @@ fn tick(p: &Process, base: u64, rvas: &RuntimeRvas, hwnd: isize, pid: u32, regis
         &cap_objects,
         player,
     );
+    // Do not pass `frame.partial`: transient entity churn (`!cap.stable` / `cap.errors > 0`)
+    // happens constantly during combat and would flicker `in_combat_zone` off and wipe ability arming.
     live_ab.in_combat_zone = crate::ability_reader::detect_in_combat_zone(
-        frame.partial || watch_error.is_some(),
+        watch_error.is_some(),
         &frame.suit_hierarchy,
         &objects,
         &frame.catalog,
