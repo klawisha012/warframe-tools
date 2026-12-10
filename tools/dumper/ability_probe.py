@@ -611,9 +611,48 @@ def _verify_object_type(
     intern_table_rva: int,
     expected_class_name: str,
 ) -> bool:
-    if not intern_table_rva:
+    if not intern_table_rva or not _is_valid_ptr(obj_addr):
         return False
-    return _read_type_info_name(mem, module_base, intern_table_rva, obj_addr) == expected_class_name
+    table_raw = mem.read(module_base + intern_table_rva, 8)
+    if not table_raw or len(table_raw) != 8:
+        return False
+    table = struct.unpack("<Q", table_raw)[0]
+    desc_raw = mem.read(obj_addr + 8, 8)
+    if not _is_valid_ptr(table) or not desc_raw or len(desc_raw) != 8:
+        return False
+    cur = struct.unpack("<Q", desc_raw)[0]
+    seen: set[int] = set()
+    for _ in range(64):
+        if not _is_valid_ptr(cur) or cur in seen:
+            return False
+        seen.add(cur)
+        id_raw = mem.read(cur + 0x2C, 4)
+        if not id_raw or len(id_raw) != 4:
+            return False
+        intern_id = struct.unpack("<I", id_raw)[0]
+        bucket_raw = mem.read(table + (intern_id & 0xFFFF) * 16, 8)
+        if not bucket_raw or len(bucket_raw) != 8:
+            return False
+        bucket_base = struct.unpack("<Q", bucket_raw)[0]
+        if not _is_valid_ptr(bucket_base):
+            return False
+        s_raw = mem.read(bucket_base + (intern_id >> 16), 64)
+        if not s_raw:
+            return False
+        nul = s_raw.find(b"\x00")
+        if nul <= 0:
+            return False
+        try:
+            name = s_raw[:nul].decode("ascii")
+        except UnicodeDecodeError:
+            return False
+        if name == expected_class_name:
+            return True
+        parent_raw = mem.read(cur + 0x18, 8)
+        if not parent_raw or len(parent_raw) != 8:
+            return False
+        cur = struct.unpack("<Q", parent_raw)[0]
+    return False
 
 
 def probe_hud_ability_bar(

@@ -12,7 +12,7 @@ use crate::capability_reader::extract_active_suit_class;
 use crate::geometry::Memory;
 use crate::type_info::{
     collect_rip_lea_xrefs, find_pe_section_slice, find_unique_cstr_rva, i32_le,
-    resolve_class_typeinfo_from_registration, verify_type_exact,
+    resolve_class_typeinfo_from_registration, verify_type_inherits,
 };
 use crate::vitals::{
     read_active_form_energy_with_offsets, VitalsOffsets, DEFAULT_VITALS_OFFSETS,
@@ -369,7 +369,7 @@ fn resolve_lotus_hud_redux<M: Memory>(
             .checked_add(slot_off)
             .and_then(|addr| deref_handle(mem, addr))
         {
-            if verify_type_exact(
+            if verify_type_inherits(
                 mem,
                 module_base,
                 offsets.intern_table_rva,
@@ -424,7 +424,7 @@ fn read_slots_from_hud<M: Memory>(
         let Some(ability) = deref_handle(mem, handle_slot_addr) else {
             return fail;
         };
-        if !verify_type_exact(
+        if !verify_type_inherits(
             mem,
             module_base,
             offsets.intern_table_rva,
@@ -1929,6 +1929,43 @@ mod tests {
             }
         );
         assert_eq!(snap.energy, Some(150.0));
+    }
+
+    #[test]
+    fn accepts_powersuit_ability_subclasses_via_typeinfo_inheritance() {
+        let specs = [SlotSpec {
+            active: 1,
+            channeled: 0,
+            cooldown_s: 0.0,
+            ready: 1,
+            blocked: 0,
+            disp_text: "48",
+            lua_text: "48",
+            cpp_timers: &[],
+        }];
+        let (mut mem, addrs) = build_hud_fixture(false, 115.0, 1, &specs);
+        // Point slot 0's TypeInfo to FrumentariusScanAbility -> PlayerPowerSuitAbility -> PowerSuitAbility.
+        let intern_table = read_u64(&mem, addrs.base + STATIC_INTERN_TABLE_RVA).unwrap();
+        let bucket_base = read_u64(&mem, intern_table + 16).unwrap();
+        let ti_psa = read_u64(&mem, addrs.ability_addrs[0] + 8).unwrap();
+        let ti_player_psa = 0x0000_0262_9002_0400_u64;
+        let ti_frum_scan = 0x0000_0262_9002_0480_u64;
+        mem.install_type_info(intern_table, bucket_base, ti_player_psa, ti_psa, 0x200, "PlayerPowerSuitAbility");
+        mem.install_type_info(intern_table, bucket_base, ti_frum_scan, ti_player_psa, 0x240, "FrumentariusScanAbility");
+        mem.write_u64(addrs.ability_addrs[0] + 8, ti_frum_scan);
+
+        let suit_h = vec!["FrumentariusPowerSuit".to_owned(), "PowerSuit".to_owned()];
+        let snap = read_ability_bar(&mem, addrs.base, addrs.avatar, AvatarForm::Warframe, &suit_h);
+        assert_eq!(
+            snap.slots[0],
+            AbilitySlotTelemetry::Ready {
+                active: true,
+                remaining_s: 48.0,
+                cooldown_s: 0.0,
+                channeled: false,
+                usable: true,
+            }
+        );
     }
 
     #[test]

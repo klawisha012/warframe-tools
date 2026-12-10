@@ -131,9 +131,6 @@ pub fn verify_type_inherits<M: Memory>(
         }
         seen[depth] = current;
         depth += 1;
-        let Some(parent) = current.checked_add(0x18).and_then(|a| read_u64(mem, a)) else {
-            return false;
-        };
         let Some(intern_id) = current.checked_add(0x2C).and_then(|a| read_u32(mem, a)) else {
             return false;
         };
@@ -144,6 +141,9 @@ pub fn verify_type_inherits<M: Memory>(
         } else {
             return false;
         }
+        let Some(parent) = current.checked_add(0x18).and_then(|a| read_u64(mem, a)) else {
+            return false;
+        };
         current = parent;
     }
     false
