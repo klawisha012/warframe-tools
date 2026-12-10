@@ -186,6 +186,11 @@ pub static NAMES: &[(&str, &str)] = &[
     ("HexDogTagQuincy", "35-мм плёнка"),
     ("HexDogTagUncommon", "Аргоновый бургер"),
     ("HexDogTagRare", "Пицца «Биг байтс»"),
+    ("TauFornaxDogTagJokerPickup", "Карта Альянса Форнакса: Джокер"),
+    ("TauFornaxDogTagJackPickup", "Карта Альянса Форнакса: Валет"),
+    ("TauFornaxDogTagQueenPickup", "Карта Альянса Форнакса: Дама"),
+    ("TauFornaxDogTagKingPickup", "Карта Альянса Форнакса: Король"),
+    ("TauFornaxDogTagAcePickup", "Карта Альянса Форнакса: Туз"),
     // ── Контейнеры ресурсов и Аятан ──────────────────────────────────────────
     ("ArgonCrystal", "Кристалл аргона"),
     ("ArgonCrystalContainer", "Кристалл аргона"),
@@ -245,6 +250,7 @@ pub static PREFIX_ALIASES: &[(&str, &str)] = &[
     ("ZarimanDogTag", "Перо Бездны"),
     ("EntratiLabDogTag", "Вока"),
     ("HexDogTag", "Жетон Гекс"),
+    ("TauFornaxDogTag", "Карта Альянса Форнакса"),
 ];
 
 /// Resolves a Russian alias for an internal entity class name by exact match or known prefix.
@@ -279,5 +285,8 @@ mod tests {
         assert_eq!(lookup_alias("DuviriProcessedItemContainer"), Some("Жемчужина Саггена"));
         assert_eq!(lookup_alias("CommonDayPlantItem"), Some("Солнечный зерномол"));
         assert_eq!(lookup_alias("AyatanSculptureAnasa"), Some("Скульптура Аятан"));
+        assert_eq!(lookup_alias("TauFornaxDogTagJackPickup"), Some("Карта Альянса Форнакса: Валет"));
+        assert_eq!(lookup_alias("TauFornaxDogTagAcePickup"), Some("Карта Альянса Форнакса: Туз"));
+        assert_eq!(lookup_alias("TauFornaxDogTagCustomPickup"), Some("Карта Альянса Форнакса"));
     }
 }

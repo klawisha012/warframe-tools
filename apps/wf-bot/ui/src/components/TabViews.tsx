@@ -33,6 +33,7 @@ const OBJECT_CATEGORIES = [
   { id: "exit_pad", label: "Выход" },
   { id: "containers", label: "Контейнеры" },
   { id: "caches", label: "Тайники" },
+  { id: "reputation", label: "Репутация" },
   { id: "terminals", label: "Терминалы" },
 ] as const;
 

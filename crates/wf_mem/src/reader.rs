@@ -535,7 +535,7 @@ const SERVICE_AVATAR: &[&str] = &[
 /// Служебные и фоновые сущности движка (эффекты, звук, триггеры, объёмы, хинты, маркеры, свет, камеры,
 /// кат-сцены, спавнеры, порты, пробы, ткань, рэгдоллы, снаряды, обвес, декор уровня/корабля, игрок и спутники).
 /// Классификация основана на полном дереве нативных классов `Entity` из `Warframe.x64.exe` и runtime-снимках.
-/// Объекты пользовательских категорий (`safes`, `caches`, `containers`, `scan`, `syndicate`, `pickups`,
+/// Объекты пользовательских категорий (`safes`, `caches`, `containers`, `scan`, `reputation`, `pickups`,
 /// `interaction`, `enemies`) служебными не считаются; внутренняя категория `objectives` для маршрутизатора — служебная.
 fn service(h: &[String], categories: &[String]) -> bool {
     if categories.iter().any(|c| !matches!(c.as_str(), "objectives" | "exit_pad" | "extraction_unlocked" | "floor_switch" | "door_control" | "navmesh_bridge")) { return false; }
@@ -563,7 +563,14 @@ fn categories(name: &str, h: &[String]) -> Vec<String> {
     if name.ends_with("StorageLockerCache") { c.extend(["caches", "containers"]); }
     else if has("BaseMediumLootCrate") || name.ends_with("StorageLocker") { c.push("containers"); }
     if name.ends_with("ScanDeco") || has("LoreFragmentDeco") || has("CollectibleDeco") { c.push("scan"); }
-    if has("SyndicateObjectPickup") { c.push("syndicate"); }
+    let is_reputation_pickup = has("PickUp")
+        && !has("PickUpAction")
+        && (name.contains("DogTag")
+            || name == "VoidAngelItem"
+            || name.contains("SentientCore")
+            || name.contains("Toroid")
+            || name.contains("OrokinMatrix"));
+    if has("SyndicateObjectPickup") || is_reputation_pickup { c.push("reputation"); }
     else if has("PickUp") && !has("PickUpAction") { c.push("pickups"); }
     // Разрушаемые объекты с добычей миссии (например, контейнеры/урны/лимo в Tau Fornax Mayhem).
     if has("SentientCityDynamicDestructibleTemplate")
@@ -2057,6 +2064,22 @@ mod tests {
         // Декоративные укрытия без добычи (`SentientCityDestructibleTemplate`) не должны попадать в `destructibles`.
         let shelter = h(&["HomelessShelterNarrowPostDestructible", "SentientCityDestructibleTemplate", "Decoration", "Entity"]);
         assert!(categories(&shelter[0], &shelter).is_empty());
+        // Объекты, обмениваемые на репутацию (карточки Форнакса, перья Заримана, воки, жетоны), попадают в `reputation`.
+        for rep_obj in [
+            &["TauFornaxDogTagJackPickup", "BaseDogTagPickupScript", "BaseDogTagPickup", "SyndicateObjectPickup", "LotusPickUp", "PickUp", "Entity"][..],
+            &["ZarimanDogTagCommon", "SyndicateObjectPickup", "LotusPickUp", "PickUp", "Entity"][..],
+            &["EntratiLabDogTagRare", "SyndicateObjectPickup", "LotusPickUp", "PickUp", "Entity"][..],
+            &["HexDogTagAmir", "SyndicateObjectPickup", "LotusPickUp", "PickUp", "Entity"][..],
+            &["VoidAngelItem", "LotusPickUp", "PickUp", "Entity"][..],
+        ] {
+            let chain = h(rep_obj);
+            let cats = categories(&chain[0], &chain);
+            assert_eq!(cats, ["reputation"], "{} должен попадать в reputation", chain[0]);
+            assert!(!service(&chain, &cats));
+        }
+        let dec = h(&["DogTagNewLokaDecoration", "Decoration", "Entity"]);
+        assert!(categories(&dec[0], &dec).is_empty());
+        assert!(service(&dec, &[]));
     }
 
     #[test]

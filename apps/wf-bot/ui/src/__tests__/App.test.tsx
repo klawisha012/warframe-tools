@@ -407,6 +407,8 @@ describe("App overlay UI", () => {
     fireEvent.click(getByTestId("tab-btn-objects"));
     fireEvent.click(getByTestId("esp-toggle-btn"));
     fireEvent.click(getByTestId("esp-cat-containers"));
+    fireEvent.click(getByTestId("esp-cat-reputation"));
+    fireEvent.click(getByTestId("objects-cat-reputation"));
 
     expect(calls).toContainEqual({
       url: "http://127.0.0.1:17845/esp/config",
@@ -418,6 +420,12 @@ describe("App overlay UI", () => {
       method: "POST",
       body: { categories: ["containers"] },
     });
+    expect(calls).toContainEqual({
+      url: "http://127.0.0.1:17845/esp/config",
+      method: "POST",
+      body: { categories: ["containers", "reputation"] },
+    });
+    expect(calls.some((c) => c.url.includes("/objects?category=reputation"))).toBe(true);
 
     fireEvent.click(getByTestId("tab-btn-tune"));
     const input = getByTestId("preset-name-input") as HTMLInputElement;
