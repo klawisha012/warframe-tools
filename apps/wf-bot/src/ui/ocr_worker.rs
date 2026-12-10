@@ -106,14 +106,28 @@ pub struct PaddleOcrWorker {
     process: Mutex<Option<WorkerProcess>>,
 }
 
+fn materialize_worker_script() -> Result<std::path::PathBuf, String> {
+    let path = std::env::temp_dir().join("wf_bot_ocr_worker.py");
+    let needs_write = std::fs::read_to_string(&path)
+        .map(|existing| existing != OCR_WORKER_SCRIPT)
+        .unwrap_or(true);
+    if needs_write {
+        std::fs::write(&path, OCR_WORKER_SCRIPT)
+            .map_err(|e| format!("write embedded ocr_worker.py to {}: {e}", path.display()))?;
+    }
+    Ok(path)
+}
+
 impl PaddleOcrWorker {
     pub fn global() -> &'static Self {
         static GLOBAL: OnceLock<PaddleOcrWorker> = OnceLock::new();
         GLOBAL.get_or_init(|| {
-            Self::with_command(
-                OCR_PYTHON,
-                vec!["-u".to_owned(), "-c".to_owned(), OCR_WORKER_SCRIPT.to_owned()],
-            )
+            // Materialize the embedded Python script to a temp file so Windows CreateProcess
+            // never hits the 32,767-char command-line limit (os error 206).
+            let script_arg = materialize_worker_script()
+                .map(|p| p.to_string_lossy().into_owned())
+                .unwrap_or_else(|_| "apps/wf-bot/scripts/ocr_worker.py".to_owned());
+            Self::with_command(OCR_PYTHON, vec!["-u".to_owned(), script_arg])
         })
     }
 
@@ -126,6 +140,10 @@ impl PaddleOcrWorker {
     }
 
     fn spawn(&self) -> Result<WorkerProcess, String> {
+        // Re-materialize if an OS temp cleaner removed the script between restarts.
+        if self.args.len() == 2 && self.args[0] == "-u" && !Path::new(&self.args[1]).is_file() {
+            let _ = materialize_worker_script();
+        }
         let mut cmd = Command::new(&self.program);
         cmd.args(&self.args)
             .env("PYTHONUTF8", "1")
@@ -291,6 +309,17 @@ mod tests {
     fn ocr_python_is_the_platform_interpreter() {
         let expected = if cfg!(windows) { "python" } else { "python3" };
         assert_eq!(OCR_PYTHON, expected);
+    }
+
+    #[test]
+    fn materialize_worker_script_keeps_cli_args_short_for_windows_create_process() {
+        let path = materialize_worker_script().expect("materialize embedded ocr_worker.py");
+        assert!(path.is_file());
+        assert!(path.to_string_lossy().len() < 1024);
+        assert_eq!(
+            std::fs::read_to_string(&path).expect("read materialized script"),
+            OCR_WORKER_SCRIPT
+        );
     }
 
     #[test]
