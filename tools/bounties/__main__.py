@@ -15,7 +15,7 @@ import time
 
 from .cetus import CetusBounties, DEFAULT_FILTER, fetch_cetus_bounties
 from .telegram import (
-    DEFAULT_CONFIG_PATH,
+    DEFAULT_ENV_PATH,
     format_bounties_html,
     load_telegram_config,
     send_telegram_message,
@@ -73,10 +73,10 @@ def build_parser() -> argparse.ArgumentParser:
         )
         if name in ("notify", "watch"):
             p.add_argument(
-                "--config",
+                "--env",
                 type=Path,
-                default=DEFAULT_CONFIG_PATH,
-                help=f"Path to Telegram TOML config (default: {DEFAULT_CONFIG_PATH}).",
+                default=DEFAULT_ENV_PATH,
+                help=f"Path to .env file with TELEGRAM_BOT_TOKEN/TELEGRAM_CHAT_ID (default: {DEFAULT_ENV_PATH}).",
             )
             p.add_argument(
                 "--silent",
@@ -111,7 +111,7 @@ def main(argv: list[str] | None = None) -> int:
         _print_bounties(bounties, filter_query)
         return 0
 
-    config = load_telegram_config(args.config)
+    config = load_telegram_config(args.env)
 
     if args.command == "notify":
         bounties = fetch_cetus_bounties()

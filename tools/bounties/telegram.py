@@ -7,13 +7,12 @@ import html
 import json
 import os
 from pathlib import Path
-import tomllib
 import urllib.error
 import urllib.request
 
 from .cetus import BountyJob, CetusBounties
 
-DEFAULT_CONFIG_PATH = Path("config/telegram.toml")
+DEFAULT_ENV_PATH = Path(".env")
 TELEGRAM_API_BASE = "https://api.telegram.org"
 
 
@@ -23,29 +22,44 @@ class TelegramConfig:
     chat_id: str
 
 
-def load_telegram_config(config_path: Path | None = None) -> TelegramConfig:
-    """Load Telegram credentials from env vars or `config/telegram.toml`.
+def _parse_dotenv(path: Path) -> dict[str, str]:
+    values: dict[str, str] = {}
+    for raw_line in path.read_text(encoding="utf-8").splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, val = line.split("=", 1)
+        key = key.strip()
+        if key.startswith("export "):
+            key = key[7:].strip()
+        val = val.strip()
+        if len(val) >= 2 and val[0] == val[-1] and val[0] in ("'", '"'):
+            val = val[1:-1]
+        if key:
+            values[key] = val
+    return values
 
-    Environment variables (`TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID`) take
-    precedence over the TOML file.
+
+def load_telegram_config(env_path: Path | None = None) -> TelegramConfig:
+    """Load Telegram credentials from environment variables or a `.env` file.
+
+    Real environment variables (`TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID`) take
+    precedence over values in `.env`.
     """
-    bot_token = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
-    chat_id = os.environ.get("TELEGRAM_CHAT_ID", "").strip()
+    path = env_path or DEFAULT_ENV_PATH
+    dotenv = _parse_dotenv(path) if path.is_file() else {}
 
-    path = config_path or DEFAULT_CONFIG_PATH
-    if (not bot_token or not chat_id) and path.is_file():
-        with path.open("rb") as f:
-            data = tomllib.load(f)
-        section = data.get("telegram", data)
-        if not bot_token:
-            bot_token = str(section.get("bot_token", "")).strip()
-        if not chat_id:
-            chat_id = str(section.get("chat_id", "")).strip()
+    bot_token = (
+        os.environ.get("TELEGRAM_BOT_TOKEN") or dotenv.get("TELEGRAM_BOT_TOKEN") or ""
+    ).strip()
+    chat_id = (
+        os.environ.get("TELEGRAM_CHAT_ID") or dotenv.get("TELEGRAM_CHAT_ID") or ""
+    ).strip()
 
     if not bot_token or not chat_id:
         raise ValueError(
             "Telegram credentials missing: set TELEGRAM_BOT_TOKEN and "
-            f"TELEGRAM_CHAT_ID env vars, or create {path} with bot_token and chat_id."
+            f"TELEGRAM_CHAT_ID in environment or in {path}."
         )
     return TelegramConfig(bot_token=bot_token, chat_id=chat_id)
 

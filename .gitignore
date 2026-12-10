@@ -47,5 +47,5 @@ runs.jsonl
 node_modules/
 apps/wf-bot/ui/dist/
 
-# Local Telegram notification secrets
-config/telegram.toml
+# Local secrets (.env)
+.env

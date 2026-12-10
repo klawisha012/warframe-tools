@@ -106,27 +106,27 @@ def test_watch_deduplication():
     assert ok3 is False
 
 
-def test_load_telegram_config_from_toml_and_env(tmp_path: Path, monkeypatch):
+def test_load_telegram_config_from_dotenv_and_env(tmp_path: Path, monkeypatch):
     monkeypatch.delenv("TELEGRAM_BOT_TOKEN", raising=False)
     monkeypatch.delenv("TELEGRAM_CHAT_ID", raising=False)
 
-    cfg_file = tmp_path / "telegram.toml"
-    cfg_file.write_text(
-        '[telegram]\nbot_token = "123:abc"\nchat_id = "999"\n',
+    env_file = tmp_path / ".env"
+    env_file.write_text(
+        '# comment\nTELEGRAM_BOT_TOKEN="123:abc"\nTELEGRAM_CHAT_ID=999\n',
         encoding="utf-8",
     )
-    cfg = load_telegram_config(cfg_file)
+    cfg = load_telegram_config(env_file)
     assert cfg == TelegramConfig(bot_token="123:abc", chat_id="999")
 
-    # Env var overrides TOML.
+    # Process env var overrides .env.
     monkeypatch.setenv("TELEGRAM_CHAT_ID", "777")
-    cfg2 = load_telegram_config(cfg_file)
+    cfg2 = load_telegram_config(env_file)
     assert cfg2 == TelegramConfig(bot_token="123:abc", chat_id="777")
 
     # Missing credentials fail cleanly.
     monkeypatch.delenv("TELEGRAM_CHAT_ID", raising=False)
     with pytest.raises(ValueError, match="Telegram credentials missing"):
-        load_telegram_config(tmp_path / "missing.toml")
+        load_telegram_config(tmp_path / "missing.env")
 
 
 def test_send_telegram_message_posts_json():
