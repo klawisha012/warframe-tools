@@ -1586,6 +1586,7 @@ fn read_avatar_animated_pose(
     pos: [f32; 3],
     intern_table: Option<u64>,
     off: &crate::SkeletonOffsets,
+    prefer_head_ext: bool,
 ) -> AvatarAnimatedPose {
     let mut out = AvatarAnimatedPose::default();
     if !off.is_verified() {
@@ -1608,10 +1609,22 @@ fn read_avatar_animated_pose(
         .filter(|&i| i > 0 && i < nbones);
     let sdata_bones = resolve_sdata_bones(p, mesh_handle, intern_table, off);
 
-    if let Some(hi) = m_head_bone {
-        if let Some(w) = read_bone_world(p, &world_mat, pos, bptr, nbones, hi) {
-            out.head = Some(w);
-            out.bones.head = Some(hi);
+    // Esoptrolyst (Hokra Brothers) weakpoint crystal sits on GAME_C1_HEADEXT1 between the upper
+    // shoulders, whereas m_head_bone (GAME_C1_HEAD1) sits lower in the chest.
+    if prefer_head_ext {
+        if let Some(hi) = sdata_bones.head_ext.filter(|&i| i > 0 && i < nbones) {
+            if let Some(w) = read_bone_world(p, &world_mat, pos, bptr, nbones, hi) {
+                out.head = Some(w);
+                out.bones.head = Some(hi);
+            }
+        }
+    }
+    if out.head.is_none() {
+        if let Some(hi) = m_head_bone {
+            if let Some(w) = read_bone_world(p, &world_mat, pos, bptr, nbones, hi) {
+                out.head = Some(w);
+                out.bones.head = Some(hi);
+            }
         }
     }
     if out.head.is_none() {
@@ -1821,12 +1834,14 @@ fn tick(p: &Process, base: u64, rvas: &RuntimeRvas, hwnd: isize, pid: u32, regis
         // Живой анимированный скелет (`*(avatar+0x130)`) отслеживает ползание, присед, наклон и сбитие с ног;
         // при отсутствии анимации (далеко за стеной) откатываемся к `+0x4B0` и живому AABB (`+0x100/+0x110`).
         let (head, torso, bones) = if enemy {
+            let prefer_head_ext = e.info.names.iter().any(|n| n.contains("Esoptrolyst"));
             let pose = read_avatar_animated_pose(
                 p,
                 e.address,
                 pos,
                 intern_table,
                 &rvas.skeleton_offsets,
+                prefer_head_ext,
             );
             let head = pose.head.or_else(|| {
                 let raw_head = p.pos(e.address + HEAD_OFFSET).ok();

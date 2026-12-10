@@ -18,9 +18,9 @@
     "semantic_hash": ""
   },
   "GLOSSARY.md": {
-    "mtime": 1796866780.0259635,
-    "seen": 1796866808.5141957,
-    "ast_hash": "aa6b0c449f71b47f3abe492c63c6d647",
+    "mtime": 1796910794.593166,
+    "seen": 1796910816.841707,
+    "ast_hash": "05771c1263d28b559e74ddf6745d9912",
     "semantic_hash": ""
   },
   "config/overlay.lua": {
@@ -78,21 +78,21 @@
     "semantic_hash": ""
   },
   "crates/wf_autopilot/src/tas_combat.rs": {
-    "mtime": 1796853797.1986887,
-    "seen": 1796853953.748356,
-    "ast_hash": "b6f4e40f42bf8e87ce0c14050de819a3",
+    "mtime": 1796910488.5433493,
+    "seen": 1796910776.513207,
+    "ast_hash": "e603dce1538fdf1c6c0e7976fc9d651c",
     "semantic_hash": ""
   },
   "crates/wf_autopilot/tests/tas_abilities_tests.rs": {
-    "mtime": 1796656567.3644397,
-    "seen": 1796656582.055417,
-    "ast_hash": "ac39b8f42ee7708aadfe599878bb5dd8",
+    "mtime": 1796910591.940405,
+    "seen": 1796910776.513207,
+    "ast_hash": "0f9c4f0bfa599ce8693c6832966576dc",
     "semantic_hash": ""
   },
   "crates/wf_autopilot/tests/tas_arbiter_combat_tests.rs": {
-    "mtime": 1796853834.2844422,
-    "seen": 1796853953.748356,
-    "ast_hash": "3e44b96b1534fafd587e461ba602ca28",
+    "mtime": 1796910609.710745,
+    "seen": 1796910776.513207,
+    "ast_hash": "ad91f77ae6fa4265870a685d75a93116",
     "semantic_hash": ""
   },
   "crates/wf_autopilot/tests/tas_core_tests.rs": {
@@ -102,15 +102,15 @@
     "semantic_hash": ""
   },
   "crates/wf_mem/src/capability_reader.rs": {
-    "mtime": 1796768394.3575397,
-    "seen": 1796768402.7215884,
-    "ast_hash": "41484dac44de52138cf4e370ace3c4f1",
+    "mtime": 1796910356.4021826,
+    "seen": 1796910433.2158256,
+    "ast_hash": "452e8c47aa123be8c62362ffa5b54f07",
     "semantic_hash": ""
   },
   "crates/wf_mem/src/lib.rs": {
-    "mtime": 1796873204.9612868,
-    "seen": 1796873299.9369838,
-    "ast_hash": "3e7dd164ccf8bead2ca5b2738141c32f",
+    "mtime": 1796917924.762144,
+    "seen": 1796918021.9926653,
+    "ast_hash": "63465c8e183195e910b24f66807e51ce",
     "semantic_hash": ""
   },
   "crates/wf_mem/src/names.rs": {
@@ -126,9 +126,9 @@
     "semantic_hash": ""
   },
   "crates/wf_mem/src/reader.rs": {
-    "mtime": 1796873204.68222,
-    "seen": 1796873299.9369838,
-    "ast_hash": "91c4e7e9540717c80070b185123098eb",
+    "mtime": 1796917938.5775464,
+    "seen": 1796918021.9926653,
+    "ast_hash": "da2d6d2c7e943d2098e0206c8995a291",
     "semantic_hash": ""
   },
   "crates/wf_mem/src/vitals.rs": {
@@ -282,15 +282,15 @@
     "semantic_hash": ""
   },
   "tools/dumper/sig_scanner.py": {
-    "mtime": 1796841467.589757,
-    "seen": 1796841507.6558208,
-    "ast_hash": "9f3867cf8afd0395325692fe83855639",
+    "mtime": 1796910068.206578,
+    "seen": 1796910337.5432973,
+    "ast_hash": "ff6e9cb81b586867fb5e9ea64412c3f6",
     "semantic_hash": ""
   },
   "tools/dumper/test_sig_scanner.py": {
-    "mtime": 1796782756.342204,
-    "seen": 1796782833.1267004,
-    "ast_hash": "bd689668f997cd0da4e04e0d6011bef2",
+    "mtime": 1796910082.6918566,
+    "seen": 1796910337.5432973,
+    "ast_hash": "dd98efc2c177e3c4c694d67f541b8303",
     "semantic_hash": ""
   },
   "tools/dumper/hud_waypoint_probe.py": {
@@ -696,9 +696,9 @@
     "semantic_hash": ""
   },
   "apps/wf-bot/scripts/ocr_worker.py": {
-    "mtime": 1796871261.4224849,
-    "seen": 1796871331.1627364,
-    "ast_hash": "d8b5abb4a1f9a89eaf780bcde7d852a7",
+    "mtime": 1796874881.5921412,
+    "seen": 1796874941.0910783,
+    "ast_hash": "e901110689339e8f69922d498ea31b89",
     "semantic_hash": ""
   },
   "apps/wf-bot/src/main.rs": {
@@ -708,9 +708,9 @@
     "semantic_hash": ""
   },
   "apps/wf-bot/src/overlay.rs": {
-    "mtime": 1796870082.2473428,
-    "seen": 1796870164.3352175,
-    "ast_hash": "6acb4f2fc595835ff90bfbe3f6b74729",
+    "mtime": 1796910614.9144776,
+    "seen": 1796910776.513207,
+    "ast_hash": "ae67f80be83c50ed7ef822a680693eae",
     "semantic_hash": ""
   },
   "apps/wf-bot/src/runtime/arc_slot.rs": {
@@ -726,9 +726,9 @@
     "semantic_hash": ""
   },
   "apps/wf-bot/src/runtime/input_lease.rs": {
-    "mtime": 1796740039.909079,
-    "seen": 1796740651.4557953,
-    "ast_hash": "304348d63dfc62ebce0e5131d0742405",
+    "mtime": 1796876762.2785428,
+    "seen": 1796876803.0346725,
+    "ast_hash": "ca45b73014cca67e2f304baf25674716",
     "semantic_hash": ""
   },
   "apps/wf-bot/src/runtime/mod.rs": {
@@ -762,9 +762,9 @@
     "semantic_hash": ""
   },
   "apps/wf-bot/src/tas/engine.rs": {
-    "mtime": 1796863259.4224863,
-    "seen": 1796863329.6917052,
-    "ast_hash": "5365396c4bb281ec576ae31c593574c0",
+    "mtime": 1796910541.7981582,
+    "seen": 1796910776.513207,
+    "ast_hash": "a455a58f109b32941d484197333c8589",
     "semantic_hash": ""
   },
   "apps/wf-bot/src/tas/mod.rs": {
@@ -816,9 +816,9 @@
     "semantic_hash": ""
   },
   "apps/wf-bot/tauri.conf.json": {
-    "mtime": 1796739437.8569145,
-    "seen": 1796740651.4557953,
-    "ast_hash": "636c7debdb5791a4dee7b21a14b18817",
+    "mtime": 1796910615.163376,
+    "seen": 1796910776.513207,
+    "ast_hash": "8e5323f6a36ac6ceeca3e7d10063e5c4",
     "semantic_hash": ""
   },
   "apps/wf-bot/tests/wfs3_navmesh_bench.rs": {
@@ -834,15 +834,15 @@
     "semantic_hash": ""
   },
   "apps/wf-bot/ui/src/App.tsx": {
-    "mtime": 1796867679.0480978,
-    "seen": 1796867708.0012941,
-    "ast_hash": "b2a47725e9bfcb01946588c03b10d850",
+    "mtime": 1796910671.9736423,
+    "seen": 1796910776.513207,
+    "ast_hash": "78bf78a5530d9d6aed83a7c7bbc077bf",
     "semantic_hash": ""
   },
   "apps/wf-bot/ui/src/__tests__/App.test.tsx": {
-    "mtime": 1796872122.1517904,
-    "seen": 1796872213.696327,
-    "ast_hash": "9957560e69b679514bc36f31e137f415",
+    "mtime": 1796910733.6450608,
+    "seen": 1796910776.513207,
+    "ast_hash": "445622b3cc42e85fe94a9f4e12576a01",
     "semantic_hash": ""
   },
   "apps/wf-bot/ui/src/__tests__/api.test.ts": {
@@ -858,9 +858,9 @@
     "semantic_hash": ""
   },
   "apps/wf-bot/ui/src/components/ControlPanel.tsx": {
-    "mtime": 1796867588.578686,
-    "seen": 1796867630.1415207,
-    "ast_hash": "49dcb635e2e805cff5935bf398a601c3",
+    "mtime": 1796910672.4925072,
+    "seen": 1796910776.513207,
+    "ast_hash": "82e2f8941d069809d6af9168962f851d",
     "semantic_hash": ""
   },
   "apps/wf-bot/ui/src/components/EspCanvas.tsx": {
@@ -1104,9 +1104,9 @@
     "semantic_hash": ""
   },
   "tools/dumper/ability_probe.py": {
-    "mtime": 1796841468.080755,
-    "seen": 1796841507.6558208,
-    "ast_hash": "6778f4f60f76959acc735bf4d4b12f72",
+    "mtime": 1796913050.2416697,
+    "seen": 1796916603.3896105,
+    "ast_hash": "c6095451886edc143b8e35f90ab9175f",
     "semantic_hash": ""
   },
   "tools/dumper/test_ability_probe.py": {
@@ -1122,15 +1122,15 @@
     "semantic_hash": ""
   },
   "crates/wf_mem/src/ability_reader.rs": {
-    "mtime": 1796861519.6755342,
-    "seen": 1796861602.0918715,
-    "ast_hash": "e91240387f81274ee7edabb41ff207e2",
+    "mtime": 1796913059.5820053,
+    "seen": 1796916603.3896105,
+    "ast_hash": "529b49691327a929a0a229fadd0c3abe",
     "semantic_hash": ""
   },
   "crates/wf_mem/src/type_info.rs": {
-    "mtime": 1796840220.173592,
-    "seen": 1796840417.4438848,
-    "ast_hash": "3e3f4fd54ee2557884aa7909d5f9d4be",
+    "mtime": 1796913029.1871965,
+    "seen": 1796913048.8188567,
+    "ast_hash": "2b3d25b599b1cb59d9f817c383ae43be",
     "semantic_hash": ""
   },
   "docs/adr/0032-portau-minigame-solver-and-interface-section.md": {
@@ -1140,9 +1140,9 @@
     "semantic_hash": ""
   },
   "crates/wf_autopilot/src/portau.rs": {
-    "mtime": 1796873936.0726757,
-    "seen": 1796873954.7970784,
-    "ast_hash": "055a4e9c079f651eb5214dbdd7b79cd0",
+    "mtime": 1796876005.9814453,
+    "seen": 1796876036.416331,
+    "ast_hash": "3667106b0c233af2cee64a940dc6cee5",
     "semantic_hash": ""
   },
   "crates/wf_proto/src/portau.rs": {
@@ -1152,20 +1152,20 @@
     "semantic_hash": ""
   },
   "apps/wf-bot/src/ui/portau_vision.rs": {
-    "mtime": 1796873263.4442008,
-    "seen": 1796873299.9369838,
-    "ast_hash": "8643e30ee620892e60c650eda3d25cda",
+    "mtime": 1796905782.5482826,
+    "seen": 1796905834.4900584,
+    "ast_hash": "2c85dc0f0793798d3ff9a7513b0ad230",
     "semantic_hash": ""
   },
   "apps/wf-bot/src/ui/portau_worker.rs": {
-    "mtime": 1796873900.8135014,
-    "seen": 1796873954.7958078,
-    "ast_hash": "74e714b8490c8639de88500fcf35086d",
+    "mtime": 1796905793.1986752,
+    "seen": 1796905834.4900584,
+    "ast_hash": "b18ab23c2290a8cd6784f9cf7883ea64",
     "semantic_hash": ""
   },
   "apps/wf-bot/config/abilities.json": {
-    "mtime": 1796867496.2111535,
-    "seen": 1796867630.1415207,
+    "mtime": 1796910732.6317196,
+    "seen": 1796910776.513207,
     "ast_hash": "2636008e02c1881e66bf0cd9d8ba302f",
     "semantic_hash": ""
   },

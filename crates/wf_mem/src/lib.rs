@@ -146,6 +146,7 @@ pub struct LiveTargetTrack {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct SkeletonBoneIndices {
     pub head: Option<u32>,
+    pub head_ext: Option<u32>,
     pub torso: Option<u32>,
 }
 
@@ -478,6 +479,7 @@ pub fn transform_bone_local_to_world(world_mat: &[f32; 16], bone_mat3x4: &[f32; 
 /// Skips index `0` (`GAME_C1_ROOT`) and rejects unskinned mesh/attachment nodes (`mesh_`, `ATT_`, `FX_`, `OG`).
 pub fn classify_skeleton_bones(bone_names: &[&str]) -> SkeletonBoneIndices {
     let mut best_head: Option<(u8, u32)> = None;
+    let mut head_ext: Option<u32> = None;
     let mut best_torso: Option<(u8, u32)> = None;
     let mut best_generic_head: Option<(u8, u32)> = None;
     let mut best_generic_torso: Option<(u8, u32)> = None;
@@ -499,6 +501,9 @@ pub fn classify_skeleton_bones(bone_names: &[&str]) -> SkeletonBoneIndices {
         }
         let i = idx as u32;
         if up.starts_with("GAME_") {
+            if up == "GAME_C1_HEADEXT1" && head_ext.is_none() {
+                head_ext = Some(i);
+            }
             let h_score = if up == "GAME_C1_HEAD1" {
                 100
             } else if up.contains("HEAD") && !up.contains("HEADCNCT") && !up.contains("HELM") {
@@ -569,6 +574,7 @@ pub fn classify_skeleton_bones(bone_names: &[&str]) -> SkeletonBoneIndices {
 
     SkeletonBoneIndices {
         head: best_head.or(best_generic_head).map(|(_, i)| i),
+        head_ext,
         torso: best_torso.or(best_generic_torso).map(|(_, i)| i),
     }
 }
@@ -872,7 +878,23 @@ mod weakpoint_tests {
         ];
         let idx = classify_skeleton_bones(&names);
         assert_eq!(idx.head, Some(5));
+        assert_eq!(idx.head_ext, None);
         assert_eq!(idx.torso, Some(3));
+
+        // TscEsoptrolystAvatar (Hokra Brothers): glowing crystal weakpoint sits on GAME_C1_HEADEXT1
+        // above chest-level GAME_C1_HEAD1.
+        let esop_names = [
+            "GAME_C1_ROOT",
+            "GAME_C1_SPINE2",
+            "GAME_C1_HEAD1",
+            "GAME_C1_HEAD2",
+            "GAME_C1_HEADEXT1",
+            "GAME_C1_HEADEXT4",
+        ];
+        let esop_idx = classify_skeleton_bones(&esop_names);
+        assert_eq!(esop_idx.head, Some(2));
+        assert_eq!(esop_idx.head_ext, Some(4));
+        assert_eq!(esop_idx.torso, Some(1));
 
         // 90° yaw world transform at (10, 2, -5): local +Z maps to world +X.
         let world_mat = [
