@@ -38,6 +38,9 @@ struct PortauInner {
     last_fingerprint: u64,
     last_layout: PortauLayout,
     last_autoplay_at: Option<Instant>,
+    /// Tracks consecutive identical PaddleOCR parses so transient animation frames never trigger moves.
+    stable_scan_hash: u64,
+    stable_scan_hits: u8,
     started: bool,
 }
 
@@ -53,6 +56,8 @@ impl Default for PortauInner {
             last_fingerprint: 0,
             last_layout: PortauLayout::for_aspect(16.0 / 9.0),
             last_autoplay_at: None,
+            stable_scan_hash: 0,
+            stable_scan_hits: 0,
             started: false,
         }
     }
@@ -352,6 +357,30 @@ impl PortauRuntime {
             Some(false) => 1,
             None => g.game.turn,
         };
+
+        // Guard against partial/mid-animation frames: require all 4 cards in active player's hand
+        // to be recognized cleanly and match across 2 consecutive scans before publishing ESP / Autoplay!
+        let scan_sig = hash_portau_scan(&board, &my_hand, &opp_hand, my_score, opp_score, turn);
+        if scan_sig == g.stable_scan_hash {
+            g.stable_scan_hits = g.stable_scan_hits.saturating_add(1);
+        } else {
+            g.stable_scan_hash = scan_sig;
+            g.stable_scan_hits = 1;
+            // Force one quick confirmation poll on next tick even if frame fingerprint matches.
+            g.last_fingerprint = 0;
+        }
+
+        let my_hand_incomplete = my_hand.iter().any(|&c| c == Card::Empty);
+        if turn == 0 && (my_hand_incomplete || (!force_rescan && g.stable_scan_hits < 2)) {
+            g.state_dto.esp_hint = None;
+            g.state_dto.status = if my_hand_incomplete {
+                "Ожидание стабилизации карт в руке...".to_owned()
+            } else {
+                "Подтверждение кадра...".to_owned()
+            };
+            return;
+        }
+
         g.game = g
             .tracker
             .observe(board, [my_hand, opp_hand], [my_score, opp_score], turn);
@@ -515,6 +544,39 @@ impl PortauInner {
     fn last_error_clear(&mut self) {
         self.state_dto.last_error = None;
     }
+}
+
+fn hash_portau_scan(
+    board: &[SlotState; BOARD_SLOTS],
+    my_hand: &[Card; HAND_SIZE],
+    opp_hand: &[Card; HAND_SIZE],
+    my_score: i16,
+    opp_score: i16,
+    turn: u8,
+) -> u64 {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    let mut mix = |v: u64| {
+        h ^= v;
+        h = h.wrapping_mul(0x0000_0100_0000_01b3);
+    };
+    for &s in board {
+        mix(match s {
+            SlotState::Empty => 0,
+            SlotState::Normal => 1,
+            SlotState::Joker => 2,
+        });
+    }
+    for &c in my_hand.iter().chain(opp_hand.iter()) {
+        mix(match c {
+            Card::Empty => 0,
+            Card::Rank(r) => (r as u64) + 1,
+            Card::Joker => 14,
+        });
+    }
+    mix(my_score as u16 as u64);
+    mix(opp_score as u16 as u64);
+    mix(turn as u64);
+    h
 }
 
 fn capture_live_frame(shared: &RwLock<Shared>) -> Result<RgbaFrame, String> {

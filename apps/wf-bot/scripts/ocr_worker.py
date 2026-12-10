@@ -343,11 +343,34 @@ def _portau_find_cards(
         card_w_est = rh * 0.72
         n_split = max(1, min(4, int(round(rw / max(card_w_est, 1.0)))))
         if n_split > 1 and rw > card_w_est * 1.45:
-            sub_w = rw / n_split
+            # Snap split seams to actual dark valleys between adjacent fanned cards (upper 65%).
+            sub_roi = roi[ry : ry + rh, rx : rx + rw]
+            sb, sg, sr = (
+                sub_roi[:, :, 0].astype(np.int16),
+                sub_roi[:, :, 1].astype(np.int16),
+                sub_roi[:, :, 2].astype(np.int16),
+            )
+            pure_w = (
+                (sr > 170) & (sg > 170) & (sb > 170) & (np.abs(sr - sb) < 30)
+            ).astype(np.uint8)
+            col_proj = pure_w[: max(1, int(rh * 0.65)), :].sum(axis=0)
+            seams = [0]
+            margin = max(2, int(round(rw * 0.045)))
+            for k in range(1, n_split):
+                approx = int(round(rw * k / float(n_split)))
+                lo = max(seams[-1] + 8, approx - margin)
+                hi = min(rw - 8, approx + margin)
+                if hi > lo:
+                    seam = lo + int(np.argmin(col_proj[lo:hi]))
+                else:
+                    seam = approx
+                seams.append(seam)
+            seams.append(rw)
             for k in range(n_split):
-                cards.append(
-                    (x0 + int(round(rx + k * sub_w)), y0 + ry, int(round(sub_w)), rh)
-                )
+                sx0, sx1 = seams[k], seams[k + 1]
+                if sx1 - sx0 < 10:
+                    continue
+                cards.append((x0 + rx + sx0, y0 + ry, sx1 - sx0, rh))
         else:
             cards.append((x0 + rx, y0 + ry, rw, rh))
     cards.sort(key=lambda b: b[0])
@@ -388,11 +411,13 @@ def _portau_deskew_card(card_bgr: np.ndarray) -> np.ndarray:
     return card_bgr[int(ys.min()) : int(ys.max()) + 1, int(xs.min()) : int(xs.max()) + 1]
 
 
-def _portau_rec_en(ocr_en: RapidOCR, crop_bgr: np.ndarray, scale: float) -> tuple[str, float]:
+def _portau_rec_en(
+    ocr_en: RapidOCR, crop_bgr: np.ndarray, scale: float, use_min_ch: bool = False
+) -> tuple[str, float]:
     if crop_bgr.size == 0 or crop_bgr.shape[0] < 4 or crop_bgr.shape[1] < 4:
         return ("", 0.0)
     up = cv2.resize(crop_bgr, None, fx=scale, fy=scale, interpolation=cv2.INTER_CUBIC)
-    gray = cv2.cvtColor(up, cv2.COLOR_BGR2GRAY)
+    gray = np.min(up, axis=2) if use_min_ch else cv2.cvtColor(up, cv2.COLOR_BGR2GRAY)
     lo, hi = np.percentile(gray, [5, 92])
     if hi > lo + 10:
         norm = np.clip((gray.astype(np.float32) - lo) * (255.0 / (hi - lo)), 0, 255).astype(
@@ -449,12 +474,10 @@ def _portau_parse_court_fuzzy(txt: str, score: float) -> str | None:
     s = re.sub(r"[^A-Z0-9!)\]]", "", raw)
     if not s:
         return None
-    if score >= 0.50 and s in ("1", "I", "L", "T", "!", "7", ")", "]", "J1", "IJ", "JI", "1J"):
+    if score >= 0.55 and s in ("1", "I", "L", "T", "!", "7", ")", "]", "J1", "IJ", "JI", "1J"):
         return "J"
-    if score >= 0.55 and s in ("O", "0", "G", "C", "D", "QO", "OQ"):
+    if score >= 0.65 and s in ("O", "0", "G", "QO", "OQ"):
         return "Q"
-    if score >= 0.55 and s in ("R", "X", "H"):
-        return "K"
     return None
 
 
@@ -468,13 +491,37 @@ def _portau_classify_card(
     court = _portau_is_court_center(card)
 
     if not court:
+        # Non-court card (A..10): check upper-center, then top-left, then bottom-right rotated 180°.
         ctr_crop = card[int(ch * 0.14) : int(ch * 0.54), int(cw * 0.20) : int(cw * 0.80)]
         t_ctr, s_ctr = _portau_rec_en(ocr_en, ctr_crop, 3.0)
         r_ctr = _portau_parse_center(t_ctr)
         if r_ctr is not None and s_ctr >= 0.55:
             return (r_ctr, s_ctr)
 
-    # 1. Explicit vertical "JOKER" check first on left & mirrored right edges (handles high-res JOKER cleanly).
+        tl_crop = card[int(ch * 0.02) : int(ch * 0.24), int(cw * 0.02) : int(cw * 0.26)]
+        t_tl, s_tl = _portau_rec_en(ocr_en, tl_crop, 4.0)
+        r_tl = _portau_parse_center(t_tl)
+        if r_tl is not None and s_tl >= 0.55:
+            return (r_tl, s_tl)
+
+        br_crop = cv2.rotate(
+            card[int(ch * 0.78) : int(ch * 0.98), int(cw * 0.76) : int(cw * 0.98)],
+            cv2.ROTATE_180,
+        )
+        best_br: tuple[str, float] | None = None
+        for use_min in (True, False):
+            t_br, s_br = _portau_rec_en(ocr_en, br_crop, 4.0, use_min_ch=use_min)
+            r_br = _portau_parse_center(t_br)
+            if r_br is not None and s_br >= 0.55 and (best_br is None or s_br > best_br[1]):
+                best_br = (r_br, s_br)
+        if best_br is not None:
+            return best_br
+
+        # Never hallucinate JOKER on a non-court card!
+        return ("—", 0.0)
+
+    # Court / Joker card:
+    # 1. Explicit vertical "JOKER" check first on left & mirrored right edges.
     j_strip_l = card[int(ch * 0.02) : int(ch * 0.54), int(cw * 0.01) : max(6, int(cw * 0.20))]
     j_strip_r = card[int(ch * 0.46) : int(ch * 0.98), min(cw - 6, int(cw * 0.80)) : int(cw * 0.99)]
     for strip in (j_strip_l, j_strip_r):
@@ -493,9 +540,9 @@ def _portau_classify_card(
         r_tl = _portau_parse_court(t_tl)
         if r_tl is not None:
             exact_cands.append((r_tl, s_tl))
-            if s_tl >= 0.72:
+            if s_tl >= 0.70:
                 return (r_tl, s_tl)
-        elif court:
+        else:
             f_tl = _portau_parse_court_fuzzy(t_tl, s_tl)
             if f_tl is not None:
                 fuzzy_cands.append((f_tl, s_tl))
@@ -508,9 +555,9 @@ def _portau_classify_card(
         r_br = _portau_parse_court(t_br)
         if r_br is not None:
             exact_cands.append((r_br, s_br))
-            if s_br >= 0.72:
+            if s_br >= 0.70:
                 return (r_br, s_br)
-        elif court:
+        else:
             f_br = _portau_parse_court_fuzzy(t_br, s_br)
             if f_br is not None:
                 fuzzy_cands.append((f_br, s_br))
@@ -520,16 +567,16 @@ def _portau_classify_card(
         if exact_cands[0][1] >= 0.28:
             return exact_cands[0]
 
+    # Secondary wider top-left corner check (handles slightly shifted fanned cards like Q next to 10).
+    tl_wide = card[int(ch * 0.01) : int(ch * 0.24), int(cw * 0.01) : int(cw * 0.26)]
+    t_tw, s_tw = _portau_rec_en(ocr_en, tl_wide, 4.0)
+    r_tw = _portau_parse_court(t_tw)
+    if r_tw is not None and s_tw >= 0.40:
+        return (r_tw, s_tw)
+
     if fuzzy_cands:
         fuzzy_cands.sort(key=lambda p: p[1], reverse=True)
         return fuzzy_cands[0]
-
-    if not court:
-        tl_crop = card[int(ch * 0.02) : int(ch * 0.24), int(cw * 0.02) : int(cw * 0.26)]
-        t_tl, s_tl = _portau_rec_en(ocr_en, tl_crop, 4.0)
-        r_tl = _portau_parse_center(t_tl)
-        if r_tl is not None and s_tl >= 0.55:
-            return (r_tl, s_tl)
 
     return ("JOKER", 0.5)
 
@@ -619,7 +666,9 @@ def _handle_portau_request(
     for txt, cx, cy, _sc in left_boxes:
         compact = re.sub(r"\s+", "", txt.upper())
         if any(k in compact for k in ("ОЧКИ", "SCORE", "PTS", "POINTS")):
-            m = re.search(r"-?\d+", compact)
+            tail = compact.split(":", 1)[-1] if ":" in compact else re.sub(r"^(ОЧКИ|SCORE|PTS|POINTS)", "", compact)
+            tail_digits = tail.translate(str.maketrans({"О": "0", "O": "0", "І": "1", "I": "1", "З": "3", "Б": "6"}))
+            m = re.search(r"-?\d+", tail_digits)
             if m:
                 val = int(m.group(0))
                 if cy < 0.22:

@@ -60,6 +60,23 @@ fn apply_overlay_mode(window: &WebviewWindow, expanded: bool) -> Result<(), Stri
     Ok(())
 }
 
+#[cfg(windows)]
+fn exclude_window_from_capture(window: &WebviewWindow) {
+    #[link(name = "user32")]
+    extern "system" {
+        fn SetWindowDisplayAffinity(hwnd: isize, affinity: u32) -> i32;
+    }
+    const WDA_EXCLUDEFROMCAPTURE: u32 = 0x0000_0011;
+    if let Ok(hwnd) = window.hwnd() {
+        unsafe {
+            let _ = SetWindowDisplayAffinity(hwnd.0 as isize, WDA_EXCLUDEFROMCAPTURE);
+        }
+    }
+}
+
+#[cfg(not(windows))]
+fn exclude_window_from_capture(_window: &WebviewWindow) {}
+
 /// На Wayland слой меняет размер через GTK, иначе — как раньше, через tao.
 fn set_window_size(window: &WebviewWindow, width: f64, height: f64) -> Result<(), String> {
     #[cfg(target_os = "linux")]
@@ -172,6 +189,7 @@ pub fn run(port: u16, on_exit: impl FnOnce() + Send + 'static) {
                 let _ = apply_overlay_mode(&window, false);
             }
             if let Some(esp_window) = app.get_webview_window(ESP_WINDOW_LABEL) {
+                exclude_window_from_capture(&esp_window);
                 #[cfg(windows)]
                 let _ = esp_window.set_ignore_cursor_events(true);
                 let _ = esp_window.hide();
