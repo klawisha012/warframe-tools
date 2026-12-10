@@ -20,11 +20,8 @@ use wf_proto::{
 use crate::aim;
 use crate::runtime::input_lease::{global_input_lease, InputLeaseOwner};
 use crate::ui::capture::{capture_client_roi, find_warframe_window, NormRect, RgbaFrame};
-use crate::ui::ocr_worker::{OcrWorkerRequest, PaddleOcrWorker};
-use crate::ui::portau_vision::{
-    annotate_debug_rois, detect_portau_visual, frame_fingerprint, parse_ocr_into_observation,
-    PortauLayout,
-};
+use crate::ui::ocr_worker::{PaddleOcrWorker, PortauPaddleScan};
+use crate::ui::portau_vision::{frame_fingerprint, PortauLayout};
 use crate::Shared;
 
 const POLL_INTERVAL: Duration = Duration::from_millis(260);
@@ -39,7 +36,7 @@ struct PortauInner {
     manual_override: bool,
     force_rescan: bool,
     last_fingerprint: u64,
-    last_aspect: f32,
+    last_layout: PortauLayout,
     last_autoplay_at: Option<Instant>,
     started: bool,
 }
@@ -54,7 +51,7 @@ impl Default for PortauInner {
             manual_override: false,
             force_rescan: false,
             last_fingerprint: 0,
-            last_aspect: 16.0 / 9.0,
+            last_layout: PortauLayout::for_aspect(16.0 / 9.0),
             last_autoplay_at: None,
             started: false,
         }
@@ -224,15 +221,13 @@ impl PortauRuntime {
 
     pub fn save_debug_frame(&self, shared: &RwLock<Shared>, out_dir: &Path) -> Result<PortauStateDto, String> {
         let frame = capture_live_frame(shared)?;
-        let annotated = annotate_debug_rois(&frame);
-        let rgb = annotated.to_rgb_image()?;
         std::fs::create_dir_all(out_dir).map_err(|e| format!("create debug dir: {e}"))?;
         let ts = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default()
             .as_millis();
         let path = out_dir.join(format!("portau_debug_{ts}.png"));
-        rgb.save(&path).map_err(|e| format!("save portau debug png: {e}"))?;
+        let _ = scan_frame_portau_paddle(&frame, Some(&path))?;
 
         let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         g.state_dto.last_debug_path = Some(path.to_string_lossy().into_owned());
@@ -293,59 +288,73 @@ impl PortauRuntime {
             }
         };
 
-        let visual = detect_portau_visual(&frame);
-        if !visual.detected {
-            let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-            if g.mode != PortauMode::Off && !g.manual_override {
-                g.state_dto.detected = false;
-                g.state_dto.esp_hint = None;
-                g.state_dto.best_move = None;
-                g.state_dto.ranked_moves.clear();
-                g.state_dto.status = match mode {
-                    PortauMode::Advisor => "Советник: ожидание стола Порто...".to_owned(),
-                    PortauMode::Autoplay => "Автоигра: ожидание стола Порто...".to_owned(),
-                    PortauMode::Off => "Выключено".to_owned(),
-                };
-                g.state_dto.last_error = None;
-            }
-            return;
-        }
-
         let fp = frame_fingerprint(&frame);
         if !force_rescan && fp == prev_fp {
             return;
         }
 
-        let boxes = match scan_frame_ocr(&frame) {
-            Ok(b) => b,
+        let scan = match scan_frame_portau_paddle(&frame, None) {
+            Ok(s) => s,
             Err(err) => {
                 let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
                 g.state_dto.last_error = Some(err);
-                Vec::new()
+                return;
             }
         };
-        let aspect = frame.aspect_w_over_h();
-        let obs = parse_ocr_into_observation(&visual, aspect, &boxes);
 
         let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         if g.mode == PortauMode::Off || g.manual_override {
             return;
         }
         g.last_fingerprint = fp;
-        g.last_aspect = aspect;
-        g.state_dto.detected = obs.detected;
+        if !scan.detected {
+            g.state_dto.detected = false;
+            g.state_dto.esp_hint = None;
+            g.state_dto.best_move = None;
+            g.state_dto.ranked_moves.clear();
+            g.state_dto.status = match mode {
+                PortauMode::Advisor => "Советник: ожидание стола Порто...".to_owned(),
+                PortauMode::Autoplay => "Автоигра: ожидание стола Порто...".to_owned(),
+                PortauMode::Off => "Выключено".to_owned(),
+            };
+            g.state_dto.last_error = None;
+            return;
+        }
+
+        let mut dyn_layout = PortauLayout::for_aspect(frame.aspect_w_over_h());
+        dyn_layout.board_slots = scan.board_slots_xy;
+        dyn_layout.my_hand = scan.my_hand_xy;
+        dyn_layout.swap_one = scan.swap_one_xy;
+        dyn_layout.swap_all = scan.swap_all_xy;
+        g.last_layout = dyn_layout;
+        g.state_dto.detected = true;
         g.state_dto.last_error = None;
 
-        let my_score = obs.my_score.unwrap_or(g.game.scores[0]);
-        let opp_score = obs.opp_score.unwrap_or(g.game.scores[1]);
-        let turn = match obs.my_turn {
+        let mut board = [SlotState::Empty; BOARD_SLOTS];
+        for i in 0..BOARD_SLOTS {
+            board[i] = match scan.board[i].as_str() {
+                "normal" => SlotState::Normal,
+                "joker" => SlotState::Joker,
+                _ => SlotState::Empty,
+            };
+        }
+        let mut my_hand = [Card::Empty; HAND_SIZE];
+        let mut opp_hand = [Card::Empty; HAND_SIZE];
+        for i in 0..HAND_SIZE {
+            my_hand[i] = Card::parse(&scan.my_hand[i]).unwrap_or(Card::Empty);
+            opp_hand[i] = Card::parse(&scan.opp_hand[i]).unwrap_or(Card::Empty);
+        }
+
+        let my_score = scan.my_score.unwrap_or(g.game.scores[0]);
+        let opp_score = scan.opp_score.unwrap_or(g.game.scores[1]);
+        let turn = match scan.my_turn {
             Some(true) => 0,
             Some(false) => 1,
             None => g.game.turn,
         };
         g.game = g
             .tracker
-            .observe(obs.board, [obs.my_hand, obs.opp_hand], [my_score, opp_score], turn);
+            .observe(board, [my_hand, opp_hand], [my_score, opp_score], turn);
         recompute_solution(&mut g);
     }
 
@@ -520,17 +529,15 @@ fn capture_live_frame(shared: &RwLock<Shared>) -> Result<RgbaFrame, String> {
     capture_client_roi(win, NormRect::FULL).map_err(str::to_owned)
 }
 
-fn scan_frame_ocr(frame: &RgbaFrame) -> Result<Vec<crate::ui::ocr_worker::OcrWorkerBox>, String> {
+fn scan_frame_portau_paddle(
+    frame: &RgbaFrame,
+    debug_path: Option<&Path>,
+) -> Result<PortauPaddleScan, String> {
     let rgb = frame.to_rgb_image()?;
     let tmp = std::env::temp_dir().join("wf_portau_scan.png");
     rgb.save(&tmp)
         .map_err(|e| format!("save temp portau png: {e}"))?;
-    let resp = PaddleOcrWorker::global().scan(&OcrWorkerRequest {
-        raw_path: &tmp,
-        prep_path: None,
-        boxes_path: None,
-    })?;
-    Ok(resp.boxes)
+    PaddleOcrWorker::global().scan_portau(&tmp, debug_path)
 }
 
 fn slot_to_dto(s: SlotState) -> PortauSlotDto {
@@ -699,8 +706,7 @@ fn recompute_solution(g: &mut PortauInner) {
         .map(|&ev| format_move_dto(&g.game, ev))
         .collect();
     let best = ranked.first().cloned();
-    let layout = PortauLayout::for_aspect(g.last_aspect);
-    let hint = best.as_ref().map(|b| build_esp_hint(&layout, b));
+    let hint = best.as_ref().map(|b| build_esp_hint(&g.last_layout, b));
 
     g.state_dto.depth_reached = search.depth_reached;
     g.state_dto.nodes_searched = search.nodes_searched;

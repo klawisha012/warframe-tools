@@ -12,6 +12,7 @@ import importlib.util
 import json
 import logging
 import os
+import re
 import site
 import sys
 from pathlib import Path
@@ -282,8 +283,437 @@ def _emit(payload: dict[str, Any]) -> None:
     _PROTO_OUT.flush()
 
 
+def _init_en_engine() -> RapidOCR:
+    _redirect_loggers_to_stderr()
+    ort_cfg, _ = _select_ort_config()
+    params: dict[str, Any] = {
+        "Global.use_cls": False,
+        "Global.log_level": "warning",
+        "Det.engine_type": EngineType.ONNXRUNTIME,
+        "Det.lang_type": LangDet.CH,
+        "Det.model_type": ModelType.MOBILE,
+        "Det.ocr_version": OCRVersion.PPOCRV5,
+        "Rec.engine_type": EngineType.ONNXRUNTIME,
+        "Rec.lang_type": LangRec.EN,
+        "Rec.model_type": ModelType.MOBILE,
+        "Rec.ocr_version": OCRVersion.PPOCRV5,
+    }
+    params.update(ort_cfg)
+    ocr = RapidOCR(params=params)
+    _redirect_loggers_to_stderr()
+    return ocr
+
+
+def _portau_white_mask(bgr: np.ndarray) -> np.ndarray:
+    hsv = cv2.cvtColor(bgr, cv2.COLOR_BGR2HSV)
+    return ((hsv[:, :, 2] > 162) & (hsv[:, :, 1] < 72)).astype(np.uint8) * 255
+
+
+def _portau_find_cards(
+    bgr: np.ndarray,
+    y0_f: float,
+    y1_f: float,
+    x0_f: float,
+    x1_f: float,
+    min_fill: float,
+) -> list[tuple[int, int, int, int]]:
+    h, w = bgr.shape[:2]
+    y0, y1 = max(0, int(h * y0_f)), min(h, int(h * y1_f))
+    x0, x1 = max(0, int(w * x0_f)), min(w, int(w * x1_f))
+    if y1 <= y0 + 8 or x1 <= x0 + 8:
+        return []
+    roi = bgr[y0:y1, x0:x1]
+    white = _portau_white_mask(roi)
+    k_close = cv2.getStructuringElement(
+        cv2.MORPH_RECT, (max(3, int(w * 0.006)), max(5, int(h * 0.025)))
+    )
+    closed = cv2.morphologyEx(white, cv2.MORPH_CLOSE, k_close)
+    k_sep = cv2.getStructuringElement(cv2.MORPH_RECT, (max(3, int(w * 0.005)), 1))
+    sep = cv2.erode(closed, k_sep, iterations=1)
+    contours, _ = cv2.findContours(sep, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+    cards: list[tuple[int, int, int, int]] = []
+    min_w, min_h = w * 0.032, h * 0.075
+    for c in contours:
+        rx, ry, rw, rh = cv2.boundingRect(c)
+        if rw < min_w or rh < min_h:
+            continue
+        fill = float(white[ry : ry + rh, rx : rx + rw].mean()) / 255.0
+        if fill < min_fill:
+            continue
+        card_w_est = rh * 0.72
+        n_split = max(1, min(4, int(round(rw / max(card_w_est, 1.0)))))
+        if n_split > 1 and rw > card_w_est * 1.45:
+            sub_w = rw / n_split
+            for k in range(n_split):
+                cards.append(
+                    (x0 + int(round(rx + k * sub_w)), y0 + ry, int(round(sub_w)), rh)
+                )
+        else:
+            cards.append((x0 + rx, y0 + ry, rw, rh))
+    cards.sort(key=lambda b: b[0])
+    return cards
+
+
+def _portau_deskew_card(card_bgr: np.ndarray) -> np.ndarray:
+    hsv = cv2.cvtColor(card_bgr, cv2.COLOR_BGR2HSV)
+    paper = ((hsv[:, :, 2] > 155) & (hsv[:, :, 1] < 80)).astype(np.uint8) * 255
+    k = cv2.getStructuringElement(cv2.MORPH_RECT, (5, 5))
+    paper = cv2.morphologyEx(paper, cv2.MORPH_CLOSE, k)
+    cnts, _ = cv2.findContours(paper, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+    if not cnts:
+        return card_bgr
+    c = max(cnts, key=cv2.contourArea)
+    (cx, cy), (rw, rh), angle = cv2.minAreaRect(c)
+    if rw > rh:
+        rw, rh = rh, rw
+        angle += 90.0
+    if angle > 45.0:
+        angle -= 90.0
+    elif angle < -45.0:
+        angle += 90.0
+    if 1.0 < abs(angle) < 25.0:
+        m = cv2.getRotationMatrix2D((cx, cy), angle, 1.0)
+        rot = cv2.warpAffine(
+            card_bgr, m, (card_bgr.shape[1], card_bgr.shape[0]), borderValue=(230, 230, 230)
+        )
+        x0 = max(0, int(round(cx - rw / 2)))
+        y0 = max(0, int(round(cy - rh / 2)))
+        x1 = min(rot.shape[1], int(round(cx + rw / 2)))
+        y1 = min(rot.shape[0], int(round(cy + rh / 2)))
+        if x1 - x0 >= 16 and y1 - y0 >= 20:
+            return rot[y0:y1, x0:x1]
+    ys, xs = np.where(paper > 0)
+    if len(xs) < 20:
+        return card_bgr
+    return card_bgr[int(ys.min()) : int(ys.max()) + 1, int(xs.min()) : int(xs.max()) + 1]
+
+
+def _portau_rec_en(ocr_en: RapidOCR, crop_bgr: np.ndarray, scale: float) -> tuple[str, float]:
+    if crop_bgr.size == 0 or crop_bgr.shape[0] < 4 or crop_bgr.shape[1] < 4:
+        return ("", 0.0)
+    up = cv2.resize(crop_bgr, None, fx=scale, fy=scale, interpolation=cv2.INTER_CUBIC)
+    gray = cv2.cvtColor(up, cv2.COLOR_BGR2GRAY)
+    lo, hi = np.percentile(gray, [5, 92])
+    if hi > lo + 10:
+        norm = np.clip((gray.astype(np.float32) - lo) * (255.0 / (hi - lo)), 0, 255).astype(
+            np.uint8
+        )
+    else:
+        norm = gray
+    clean = cv2.cvtColor(norm, cv2.COLOR_GRAY2BGR)
+    pad = cv2.copyMakeBorder(clean, 14, 14, 20, 20, cv2.BORDER_CONSTANT, value=(255, 255, 255))
+    res = ocr_en(pad, use_det=False, use_cls=False, use_rec=True)
+    if res is not None and res.txts:
+        return (str(res.txts[0]).strip(), float(res.scores[0]) if res.scores else 0.0)
+    return ("", 0.0)
+
+
+def _portau_is_court_center(card: np.ndarray) -> bool:
+    ch, cw = card.shape[:2]
+    ctr = card[int(ch * 0.16) : int(ch * 0.84), int(cw * 0.18) : int(cw * 0.82)]
+    if ctr.size == 0:
+        return False
+    b, g, r = ctr[:, :, 0], ctr[:, :, 1], ctr[:, :, 2]
+    dark = (r < 95) & (g < 105) & (b < 95)
+    green = (
+        (g > 85)
+        & (g.astype(np.int16) - r.astype(np.int16) > 14)
+        & (g.astype(np.int16) - b.astype(np.int16) > 10)
+    )
+    return float((dark | green).mean()) > 0.14
+
+
+def _portau_parse_center(txt: str) -> str | None:
+    s = re.sub(r"[^A-Z0-9]", "", txt.strip().upper())
+    if s in ("A", "AA"):
+        return "A"
+    if s in ("10", "IO", "1O", "LO", "I0"):
+        return "10"
+    if s in ("2", "3", "4", "5", "6", "7", "8", "9"):
+        return s
+    return None
+
+
+def _portau_parse_court(txt: str) -> str | None:
+    s = re.sub(r"[^A-Z0-9]", "", txt.strip().upper())
+    if "JOK" in s or "OKER" in s or s == "JK":
+        return "JOKER"
+    if s in ("J", "Q", "K"):
+        return s
+    return None
+
+
+def _portau_classify_card(
+    ocr_en: RapidOCR, bgr: np.ndarray, box: tuple[int, int, int, int]
+) -> tuple[str, float]:
+    x, y, w, h = box
+    raw_card = bgr[y : y + h, x : x + w]
+    card = _portau_deskew_card(raw_card)
+    ch, cw = card.shape[:2]
+    court = _portau_is_court_center(card)
+
+    if not court:
+        ctr_crop = card[int(ch * 0.14) : int(ch * 0.54), int(cw * 0.20) : int(cw * 0.80)]
+        t_ctr, s_ctr = _portau_rec_en(ocr_en, ctr_crop, 3.0)
+        r_ctr = _portau_parse_center(t_ctr)
+        if r_ctr is not None and s_ctr >= 0.55:
+            return (r_ctr, s_ctr)
+
+    candidates: list[tuple[str, float]] = []
+    for variant in (card, raw_card):
+        vh, vw = variant.shape[:2]
+        tl_crop = variant[int(vh * 0.02) : int(vh * 0.22), int(vw * 0.02) : int(vw * 0.24)]
+        t_tl, s_tl = _portau_rec_en(ocr_en, tl_crop, 4.0)
+        r_tl = _portau_parse_court(t_tl)
+        if r_tl is not None:
+            candidates.append((r_tl, s_tl))
+            if s_tl >= 0.72:
+                return (r_tl, s_tl)
+
+        br_crop = cv2.rotate(
+            variant[int(vh * 0.78) : int(vh * 0.98), int(vw * 0.76) : int(vw * 0.98)],
+            cv2.ROTATE_180,
+        )
+        t_br, s_br = _portau_rec_en(ocr_en, br_crop, 4.0)
+        r_br = _portau_parse_court(t_br)
+        if r_br is not None:
+            candidates.append((r_br, s_br))
+            if s_br >= 0.72:
+                return (r_br, s_br)
+
+    if candidates:
+        candidates.sort(key=lambda p: p[1], reverse=True)
+        if candidates[0][1] >= 0.28:
+            return candidates[0]
+
+    j_strip = card[int(ch * 0.02) : int(ch * 0.50), int(cw * 0.01) : max(6, int(cw * 0.19))]
+    t_jcw, s_jcw = _portau_rec_en(ocr_en, cv2.rotate(j_strip, cv2.ROTATE_90_CLOCKWISE), 4.0)
+    t_jccw, s_jccw = _portau_rec_en(
+        ocr_en, cv2.rotate(j_strip, cv2.ROTATE_90_COUNTERCLOCKWISE), 4.0
+    )
+    if _portau_parse_court(t_jcw) == "JOKER" or _portau_parse_court(t_jccw) == "JOKER":
+        return ("JOKER", max(s_jcw, s_jccw))
+
+    if not court:
+        tl_crop = card[int(ch * 0.02) : int(ch * 0.24), int(cw * 0.02) : int(cw * 0.26)]
+        t_tl, s_tl = _portau_rec_en(ocr_en, tl_crop, 4.0)
+        r_tl = _portau_parse_center(t_tl)
+        if r_tl is not None and s_tl >= 0.55:
+            return (r_tl, s_tl)
+
+    return ("JOKER", 0.5)
+
+
+def _portau_locate_board(bgr: np.ndarray) -> tuple[float, float, float]:
+    h, w = bgr.shape[:2]
+    y0, y1 = int(h * 0.30), int(h * 0.64)
+    band = bgr[y0:y1, :]
+    hsv = cv2.cvtColor(band, cv2.COLOR_BGR2HSV)
+    cyan = (
+        (hsv[:, :, 0] >= 85)
+        & (hsv[:, :, 0] <= 118)
+        & (hsv[:, :, 1] > 45)
+        & (hsv[:, :, 2] > 95)
+    ).astype(np.uint8)
+    row_proj = cyan.sum(axis=1)
+    if row_proj.max() > 10:
+        ys = np.arange(len(row_proj))
+        top_mask = row_proj > row_proj.max() * 0.35
+        y_board = (y0 + float(np.average(ys[top_mask], weights=row_proj[top_mask]))) / h
+    else:
+        y_board = 0.46
+
+    white = ((hsv[:, :, 2] > 165) & (hsv[:, :, 1] < 65)).astype(np.uint8)
+    combined = np.maximum(cyan, white)
+    by0 = max(0, int((y_board - 0.08) * h) - y0)
+    by1 = min(combined.shape[0], int((y_board + 0.08) * h) - y0)
+    col_proj = combined[by0:by1, :].sum(axis=0)
+    xs = np.where(col_proj > max(4, (by1 - by0) * 0.14))[0]
+    if len(xs) > 20:
+        left_edge = xs[0] / w
+        right_edge = xs[-1] / w
+        span = right_edge - left_edge
+        if span > 0.55:
+            inset = span / 26.0
+            # Keep the 13-slot row symmetric around center if left table glare pulls left_edge outward.
+            x_r = min(0.945, right_edge - inset)
+            x_l = max(0.055, left_edge + inset)
+            half_r = max(0.32, x_r - 0.5)
+            half_l = max(0.32, 0.5 - x_l)
+            half = min(half_l, half_r) if abs(half_l - half_r) > 0.035 else 0.5 * (half_l + half_r)
+            return (0.5 - half, 0.5 + half, y_board)
+    return (0.078, 0.922, y_board)
+
+
+def _portau_ocr_strip(
+    ocr_ru: RapidOCR, bgr: np.ndarray, x0_f: float, y0_f: float, x1_f: float, y1_f: float
+) -> list[tuple[str, float, float, float]]:
+    h, w = bgr.shape[:2]
+    x0, x1 = max(0, int(w * x0_f)), min(w, int(w * x1_f))
+    y0, y1 = max(0, int(h * y0_f)), min(h, int(h * y1_f))
+    crop = _preprocess_bgr(bgr[y0:y1, x0:x1])
+    res = ocr_ru(crop)
+    out: list[tuple[str, float, float, float]] = []
+    if res is not None and res.boxes is not None and res.txts is not None:
+        scores = res.scores if res.scores is not None else [1.0] * len(res.txts)
+        for poly, txt, sc in zip(res.boxes, res.txts, scores):
+            xs = [(float(pt[0]) + x0) / w for pt in poly]
+            ys = [(float(pt[1]) + y0) / h for pt in poly]
+            out.append((str(txt).strip(), (min(xs) + max(xs)) * 0.5, (min(ys) + max(ys)) * 0.5, float(sc)))
+    return out
+
+
+def _handle_portau_request(
+    ocr_ru: RapidOCR, ocr_en: RapidOCR, req: dict[str, Any]
+) -> dict[str, Any]:
+    raw_path = req.get("raw_path")
+    if not isinstance(raw_path, str) or not raw_path.strip():
+        raise ValueError("missing or invalid 'raw_path'")
+
+    raw_bgr = _read_bgr_unicode(raw_path)
+    h, w = raw_bgr.shape[:2]
+    if w <= 0 or h <= 0:
+        raise ValueError(f"invalid image dimensions: {w}x{h}")
+
+    # 1. Read scores, turn status, and swap buttons strictly from left & bottom-right strips via PaddleOCR.
+    left_boxes = _portau_ocr_strip(ocr_ru, raw_bgr, 0.0, 0.0, 0.24, 1.0)
+    right_boxes = _portau_ocr_strip(ocr_ru, raw_bgr, 0.70, 0.56, 1.0, 1.0)
+
+    opp_score: int | None = None
+    my_score: int | None = None
+    my_turn: bool | None = None
+    swap_one_xy: list[float] | None = None
+    swap_all_xy: list[float] | None = None
+    anchor_hits = 0
+
+    for txt, cx, cy, _sc in left_boxes:
+        compact = re.sub(r"\s+", "", txt.upper())
+        if any(k in compact for k in ("ОЧКИ", "SCORE", "PTS", "POINTS")):
+            m = re.search(r"-?\d+", compact)
+            if m:
+                val = int(m.group(0))
+                if cy < 0.22:
+                    opp_score = val
+                    anchor_hits += 1
+                elif 0.52 <= cy <= 0.82:
+                    my_score = val
+                    anchor_hits += 1
+        if any(k in compact for k in ("ВИГРЕ", "PLAYING", "YOURTURN", "INPLAY")):
+            anchor_hits += 1
+            my_turn = cy > 0.50
+        elif any(k in compact for k in ("ОЖИДАНИЕ", "WAITING")):
+            anchor_hits += 1
+            if my_turn is None:
+                my_turn = cy < 0.50
+
+    for txt, cx, cy, _sc in right_boxes:
+        compact = re.sub(r"\s+", "", txt.upper())
+        if any(k in compact for k in ("ОБМЕНВСЕХ", "ВСЕХКАРТ", "SWAPALL")):
+            swap_all_xy = [round(cx, 5), round(cy, 5)]
+            anchor_hits += 1
+        elif any(k in compact for k in ("ОБМЕНА", "ПЕРЕТАЩИТ", "DRAGTO", "SWAP")) and "ВСЕХ" not in compact:
+            swap_one_xy = [round(max(0.78, min(0.92, cx)), 5), round(max(0.68, min(0.86, cy + 0.025)), 5)]
+            anchor_hits += 1
+
+    # 2. Locate 13 board slots dynamically and segment white cards in all 3 rows.
+    x_slot0, x_slot12, y_board = _portau_locate_board(raw_bgr)
+    slot_step = (x_slot12 - x_slot0) / 12.0
+    board_slots_xy = [
+        [round(x_slot0 + i * slot_step, 5), round(y_board, 5)] for i in range(13)
+    ]
+
+    opp_boxes = _portau_find_cards(
+        raw_bgr, max(0.05, y_board - 0.36), max(0.24, y_board - 0.12), 0.24, 0.76, 0.22
+    )
+    board_boxes = _portau_find_cards(
+        raw_bgr, max(0.24, y_board - 0.14), min(0.68, y_board + 0.14), 0.02, 0.98, 0.32
+    )
+    my_boxes = _portau_find_cards(
+        raw_bgr, min(0.75, y_board + 0.16), 0.99, 0.22, 0.76, 0.28
+    )
+
+    detected = anchor_hits >= 2 and (len(my_boxes) >= 2 or len(opp_boxes) >= 2)
+    board = ["empty"] * 13
+    opp_hand = ["—"] * 4
+    my_hand = ["—"] * 4
+    my_hand_xy = [
+        [round(0.365 + i * 0.09, 5), round(min(0.90, y_board + 0.35), 5)] for i in range(4)
+    ]
+
+    if detected:
+        for box in board_boxes:
+            cx = (box[0] + box[2] * 0.5) / w
+            slot_idx = int(round((cx - x_slot0) / max(slot_step, 1e-4)))
+            if 0 <= slot_idx < 13:
+                rank, conf = _portau_classify_card(ocr_en, raw_bgr, box)
+                if rank == "JOKER" and (slot_idx < 10 or conf >= 0.60):
+                    board[slot_idx] = "joker"
+                else:
+                    board[slot_idx] = "normal"
+
+        for i, box in enumerate(opp_boxes[:4]):
+            rank, _ = _portau_classify_card(ocr_en, raw_bgr, box)
+            opp_hand[i] = rank
+
+        for i, box in enumerate(my_boxes[:4]):
+            rank, _ = _portau_classify_card(ocr_en, raw_bgr, box)
+            my_hand[i] = rank
+            my_hand_xy[i] = [
+                round((box[0] + box[2] * 0.5) / w, 5),
+                round((box[1] + box[3] * 0.5) / h, 5),
+            ]
+
+    if swap_one_xy is None:
+        swap_one_xy = [0.855, round(min(0.84, y_board + 0.30), 5)]
+    if swap_all_xy is None:
+        swap_all_xy = [0.862, round(min(0.95, y_board + 0.43), 5)]
+
+    debug_path = req.get("debug_path")
+    if isinstance(debug_path, str) and debug_path.strip():
+        rgb = cv2.cvtColor(raw_bgr, cv2.COLOR_BGR2RGB)
+        img = Image.fromarray(rgb)
+        draw = ImageDraw.Draw(img)
+        font = _load_font(max(12, int(h * 0.022)))
+        for i, (sx, sy) in enumerate(board_slots_xy):
+            px, py = int(sx * w), int(sy * h)
+            col = (255, 210, 60) if board[i] == "joker" else (80, 255, 140) if board[i] == "normal" else (80, 190, 255)
+            draw.rectangle([px - 22, py - 34, px + 22, py + 34], outline=col, width=2)
+        for i, box in enumerate(my_boxes[:4]):
+            x, y, bw, bh = box
+            draw.rectangle([x, y, x + bw, y + bh], outline=(80, 255, 140), width=2)
+            draw.text((x + 4, max(0, y - 18)), my_hand[i], fill=(80, 255, 140), font=font)
+        for i, box in enumerate(opp_boxes[:4]):
+            x, y, bw, bh = box
+            draw.rectangle([x, y, x + bw, y + bh], outline=(255, 130, 130), width=2)
+            draw.text((x + 4, max(0, y - 18)), opp_hand[i], fill=(255, 130, 130), font=font)
+        draw.text(
+            (12, 10),
+            f"Portau PaddleOCR: det={detected} turn={my_turn} score={my_score}:{opp_score}",
+            fill=(255, 230, 90),
+            font=font,
+        )
+        out_p = Path(debug_path)
+        out_p.parent.mkdir(parents=True, exist_ok=True)
+        img.save(out_p, format="PNG")
+
+    return {
+        "detected": detected,
+        "board": board,
+        "my_hand": my_hand,
+        "opp_hand": opp_hand,
+        "my_score": my_score,
+        "opp_score": opp_score,
+        "my_turn": my_turn,
+        "board_slots_xy": board_slots_xy,
+        "my_hand_xy": my_hand_xy,
+        "swap_one_xy": swap_one_xy,
+        "swap_all_xy": swap_all_xy,
+    }
+
+
 def main() -> None:
     ocr: RapidOCR | None = None
+    ocr_en: RapidOCR | None = None
     active_provider = "none"
     # Eagerly initialize CUDA/ONNX on worker startup so background warmup absorbs cold-start latency.
     try:
@@ -315,6 +745,21 @@ def main() -> None:
             req = json.loads(line)
             if not isinstance(req, dict):
                 raise ValueError("request must be a JSON object")
+            if req.get("mode") == "portau":
+                if ocr_en is None:
+                    ocr_en = _init_en_engine()
+                portau_out = _handle_portau_request(ocr, ocr_en, req)
+                _emit(
+                    {
+                        "ok": True,
+                        "engine": ENGINE_NAME,
+                        "provider": active_provider,
+                        "boxes": [],
+                        "portau": portau_out,
+                        "error": None,
+                    }
+                )
+                continue
             boxes = _handle_request(ocr, req)
             _emit(
                 {

@@ -45,11 +45,34 @@ pub struct OcrWorkerResponse {
     pub boxes: Vec<OcrWorkerBox>,
 }
 
+/// Structured Portau recognition result returned by `PaddleOcrWorker::scan_portau`.
+#[derive(Clone, Debug, PartialEq, serde::Deserialize)]
+pub struct PortauPaddleScan {
+    pub detected: bool,
+    pub board: [String; 13],
+    pub my_hand: [String; 4],
+    pub opp_hand: [String; 4],
+    pub my_score: Option<i16>,
+    pub opp_score: Option<i16>,
+    pub my_turn: Option<bool>,
+    pub board_slots_xy: [[f32; 2]; 13],
+    pub my_hand_xy: [[f32; 2]; 4],
+    pub swap_one_xy: [f32; 2],
+    pub swap_all_xy: [f32; 2],
+}
+
 #[derive(serde::Serialize)]
 struct WireRequest<'a> {
     raw_path: Cow<'a, str>,
     prep_path: Option<Cow<'a, str>>,
     boxes_path: Option<Cow<'a, str>>,
+}
+
+#[derive(serde::Serialize)]
+struct WirePortauRequest<'a> {
+    mode: &'static str,
+    raw_path: Cow<'a, str>,
+    debug_path: Option<Cow<'a, str>>,
 }
 
 #[derive(serde::Deserialize)]
@@ -59,6 +82,8 @@ struct WireResponse {
     provider: String,
     #[serde(default)]
     boxes: Vec<OcrWorkerBox>,
+    #[serde(default)]
+    portau: Option<PortauPaddleScan>,
     error: Option<String>,
 }
 
@@ -199,6 +224,57 @@ impl PaddleOcrWorker {
                 provider: resp.provider,
                 boxes: resp.boxes,
             })
+        } else {
+            Err(resp
+                .error
+                .unwrap_or_else(|| "ocr worker returned error without message".to_owned()))
+        }
+    }
+
+    /// Runs the dedicated PaddleOCR PP-OCRv5 (`ESLAV` + `EN`) Portau table & card recognizer.
+    pub fn scan_portau(
+        &self,
+        raw_path: &Path,
+        debug_path: Option<&Path>,
+    ) -> Result<PortauPaddleScan, String> {
+        let wire_req = WirePortauRequest {
+            mode: "portau",
+            raw_path: raw_path.to_string_lossy(),
+            debug_path: debug_path.map(Path::to_string_lossy),
+        };
+        let mut payload = serde_json::to_string(&wire_req)
+            .map_err(|e| format!("ocr worker serialize portau request: {e}"))?;
+        payload.push('\n');
+
+        let mut guard = self.process.lock().unwrap_or_else(|e| e.into_inner());
+        let mut line = None;
+        for attempt in 0..2 {
+            if guard.is_none() {
+                *guard = Some(self.spawn()?);
+            }
+            let proc = guard.as_mut().expect("worker process initialized");
+            match Self::exchange(proc, &payload) {
+                Ok(resp_line) => {
+                    line = Some(resp_line);
+                    break;
+                }
+                Err(err) => {
+                    *guard = None;
+                    if attempt == 1 {
+                        return Err(err);
+                    }
+                }
+            }
+        }
+        let line = line.expect("loop exits with line or early Err");
+
+        let resp: WireResponse = serde_json::from_str(line.trim_end()).map_err(|e| {
+            *guard = None;
+            format!("ocr worker invalid portau json: {e}")
+        })?;
+        if resp.ok {
+            resp.portau
+                .ok_or_else(|| "ocr worker returned ok without portau payload".to_owned())
         } else {
             Err(resp
                 .error
