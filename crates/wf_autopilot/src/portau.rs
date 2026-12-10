@@ -499,13 +499,14 @@ impl Default for SolverConfig {
     }
 }
 
-const TT_SIZE: usize = 1 << 16;
+const TT_SIZE: usize = 1 << 18;
 const TT_MASK: usize = TT_SIZE - 1;
 
 #[derive(Clone, Copy, Default)]
 struct TtEntry {
     key: u64,
     value: f32,
+    best_move: Option<PortauMove>,
     bound: u8, // 0 = empty, 1 = exact, 2 = lower, 3 = upper
 }
 
@@ -881,6 +882,42 @@ fn order_moves(state: &PortauState, moves: &mut [PortauMove]) {
 /// - When `chance_plies > 0`, placement replacement draws branch over compact chance buckets.
 /// - Deeper plies use deterministic visible-hand continuation + `expected_unknown_draw_bonus`,
 ///   allowing 5–7+ ply tactical lookahead over the 8 visible cards in both hands!
+/// Leaf evaluation that incorporates the next 2 scheduled draws when `known_deck` is available.
+fn evaluate_leaf(state: &PortauState, deck_pos: usize, known_deck: &[Card]) -> f32 {
+    let base = evaluate_state(state);
+    if known_deck.is_empty() || state.is_terminal() {
+        return base;
+    }
+    let empty = state.empty_slots();
+    let card_val = |c: Card| -> f32 {
+        match c {
+            Card::Joker => if empty >= 3 { 4.8 } else { 3.5 },
+            Card::Rank(r) if (r as usize) < NUM_RANKS => match state.board[r as usize] {
+                SlotState::Empty => match score_placement(&state.board, r as usize) {
+                    7 => 2.4,
+                    4 => 0.7,
+                    _ => 0.2,
+                },
+                SlotState::Joker => if empty >= 3 { 1.8 } else { 0.0 },
+                SlotState::Normal => -0.65,
+            },
+            _ => 0.0,
+        }
+    };
+    let mut delta_pts = 0.0f32;
+    let sign_cur = if state.turn == 0 { 1.0 } else { -1.0 };
+    if let Some(&c0) = known_deck.get(deck_pos) {
+        delta_pts += sign_cur * card_val(c0) * 0.55;
+    }
+    if empty >= 2 {
+        if let Some(&c1) = known_deck.get(deck_pos + 1) {
+            delta_pts -= sign_cur * card_val(c1) * 0.35;
+        }
+    }
+    let scale = 3.2 + 1.15 * empty as f32;
+    (base + delta_pts * (0.5 + 26.0 / scale)).clamp(-99.0, 99.0)
+}
+
 #[allow(clippy::too_many_arguments)]
 fn alphabeta(
     state: &PortauState,
@@ -894,19 +931,21 @@ fn alphabeta(
     ctx: &mut SearchCtx<'_>,
 ) -> f32 {
     if ctx.aborted || ctx.tick_node() {
-        return evaluate_state(state);
+        return evaluate_leaf(state, deck_pos, ctx.known_deck);
     }
     if state.is_terminal() {
         return terminal_utility(state.scores);
     }
     if depth == 0 {
-        return evaluate_state(state);
+        return evaluate_leaf(state, deck_pos, ctx.known_deck);
     }
 
     let key = state.hash_key(depth, swap_chain, deck_pos);
     let idx = (key as usize) & TT_MASK;
     let entry = ctx.tt[idx];
+    let mut tt_move = None;
     if entry.bound != 0 && entry.key == key {
+        tt_move = entry.best_move;
         match entry.bound {
             1 => return entry.value,
             2 if entry.value >= beta => return entry.value,
@@ -918,9 +957,23 @@ fn alphabeta(
     let orig_alpha = alpha;
     let orig_beta = beta;
     let maximizing = state.turn == 0;
-    let include_swaps = allow_swap_one && swap_chain < 1 && depth >= 2;
+    let known = !ctx.known_deck.is_empty();
+    let max_swap_chain = if known { 2 } else { 1 };
+    let include_swaps = allow_swap_one && swap_chain < max_swap_chain && depth >= if known { 1 } else { 2 };
     let mut moves = state.legal_moves(include_swaps);
+    if known {
+        // Never waste -1 pt discarding a Joker; fresh_mask already blocks re-swapping a card.
+        let p = state.turn as usize;
+        moves.retain(|&m| {
+            !matches!(m, PortauMove::SwapOne { hand_idx } if state.hands[p][hand_idx as usize] == Card::Joker)
+        });
+    }
     order_moves(state, &mut moves);
+    if let Some(tm) = tt_move {
+        if let Some(pos) = moves.iter().position(|&m| m == tm) {
+            moves.swap(0, pos);
+        }
+    }
 
     // Prune obviously dominated SwapAll inside deep search when playable placements exist.
     let has_placement = moves
@@ -932,33 +985,82 @@ fn alphabeta(
     } else {
         f32::INFINITY
     };
+    let mut best_mv: Option<PortauMove> = None;
 
-    for mv in moves {
-        if has_placement && matches!(mv, PortauMove::SwapAll) && depth <= 2 {
+    for (m_idx, mv) in moves.into_iter().enumerate() {
+        if has_placement && matches!(mv, PortauMove::SwapAll) && depth <= if known { 1 } else { 2 } {
             continue;
         }
-        let val = eval_move_in_tree(
-            state,
-            mv,
-            depth,
-            alpha,
-            beta,
-            swap_chain,
-            chance_plies,
-            allow_swap_one,
-            deck_pos,
-            ctx,
-        );
+        let val = if known && m_idx > 0 && depth >= 3 {
+            // Principal Variation Search (zero-window probe first, re-search only if it improves bound).
+            let probe = if maximizing {
+                eval_move_in_tree(
+                    state,
+                    mv,
+                    depth,
+                    alpha,
+                    alpha + 0.01,
+                    swap_chain,
+                    0,
+                    allow_swap_one,
+                    deck_pos,
+                    ctx,
+                )
+            } else {
+                eval_move_in_tree(
+                    state,
+                    mv,
+                    depth,
+                    beta - 0.01,
+                    beta,
+                    swap_chain,
+                    0,
+                    allow_swap_one,
+                    deck_pos,
+                    ctx,
+                )
+            };
+            if !ctx.aborted && ((maximizing && probe > alpha && probe < beta) || (!maximizing && probe < beta && probe > alpha)) {
+                eval_move_in_tree(
+                    state,
+                    mv,
+                    depth,
+                    alpha,
+                    beta,
+                    swap_chain,
+                    0,
+                    allow_swap_one,
+                    deck_pos,
+                    ctx,
+                )
+            } else {
+                probe
+            }
+        } else {
+            eval_move_in_tree(
+                state,
+                mv,
+                depth,
+                alpha,
+                beta,
+                swap_chain,
+                chance_plies,
+                allow_swap_one,
+                deck_pos,
+                ctx,
+            )
+        };
         if ctx.aborted {
             return if best.is_finite() {
                 best
             } else {
-                evaluate_state(state)
+                evaluate_leaf(state, deck_pos, ctx.known_deck)
             };
         }
         if maximizing {
             if val > best {
                 best = val;
+                best_mv = Some(mv);
             }
             if best > alpha {
                 alpha = best;
@@ -966,6 +1068,7 @@ fn alphabeta(
         } else {
             if val < best {
                 best = val;
+                best_mv = Some(mv);
             }
             if best < beta {
                 beta = best;
@@ -987,6 +1090,7 @@ fn alphabeta(
         ctx.tt[idx] = TtEntry {
             key,
             value: best,
+            best_move: best_mv,
             bound,
         };
     }
@@ -1109,7 +1213,7 @@ fn eval_move_in_tree(
                     beta,
                     swap_chain + 1,
                     0,
-                    false,
+                    allow_swap_one,
                     deck_pos + 1,
                     ctx,
                 );
@@ -1379,11 +1483,16 @@ fn extract_forecast(
     max_plies: usize,
     flipped: bool,
     known_deck: &[Card],
+    tt: &[TtEntry],
+    root_depth: u8,
 ) -> Vec<ForecastStep> {
     let mut out = Vec::with_capacity(max_plies);
     let mut cur = *norm;
     let mut mv = first_mv;
     let mut deck_pos = 0usize;
+    let mut swap_chain = 0u8;
+    let mut rem_search_depth = root_depth;
+    let known = !known_deck.is_empty();
 
     for step in 0..max_plies {
         let p = cur.turn as usize;
@@ -1398,9 +1507,11 @@ fn extract_forecast(
 
         let next = match mv {
             PortauMove::Place { hand_idx, slot } => {
+                swap_chain = 0;
+                rem_search_depth = rem_search_depth.saturating_sub(1);
                 if is_joker_steal {
                     cur.apply_place(hand_idx, slot, None)
-                } else if !known_deck.is_empty() {
+                } else if known {
                     let drawn = known_deck.get(deck_pos).copied();
                     if drawn.is_some() {
                         deck_pos += 1;
@@ -1411,7 +1522,8 @@ fn extract_forecast(
                 }
             }
             PortauMove::SwapOne { hand_idx } => {
-                if !known_deck.is_empty() {
+                swap_chain = swap_chain.saturating_add(1);
+                if known {
                     let drawn = known_deck.get(deck_pos).copied();
                     if drawn.is_some() {
                         deck_pos += 1;
@@ -1422,8 +1534,10 @@ fn extract_forecast(
                 }
             }
             PortauMove::SwapAll => {
+                swap_chain = 0;
+                rem_search_depth = rem_search_depth.saturating_sub(1);
                 let mut drawn = [Card::Empty; HAND_SIZE];
-                if !known_deck.is_empty() {
+                if known {
                     for slot in &mut drawn {
                         if let Some(&c) = known_deck.get(deck_pos) {
                             *slot = c;
@@ -1452,7 +1566,7 @@ fn extract_forecast(
         });
 
         // Stop forecast after unknown random-draw swaps or terminal board.
-        if (known_deck.is_empty() && !matches!(mv, PortauMove::Place { .. }))
+        if (!known && !matches!(mv, PortauMove::Place { .. }))
             || next.is_terminal()
             || step + 1 >= max_plies
         {
@@ -1460,20 +1574,42 @@ fn extract_forecast(
         }
         cur = next;
 
-        let mut moves = cur.legal_moves(false);
+        let allow_swaps = known && swap_chain < 2;
+        let mut moves = cur.legal_moves(allow_swaps);
+        if known {
+            let cp = cur.turn as usize;
+            moves.retain(|&m| {
+                !matches!(m, PortauMove::SwapOne { hand_idx } if cur.hands[cp][hand_idx as usize] == Card::Joker)
+            });
+        }
         if moves.is_empty() {
             break;
         }
+
+        // Prefer the exact Principal Variation move stored in the main search TT.
+        if known && rem_search_depth >= 1 {
+            let key = cur.hash_key(rem_search_depth, swap_chain, deck_pos);
+            let entry = tt[(key as usize) & (TT_SIZE - 1)];
+            if entry.key == key {
+                if let Some(tm) = entry.best_move {
+                    if moves.contains(&tm) {
+                        mv = tm;
+                        continue;
+                    }
+                }
+            }
+        }
+
         order_moves(&cur, &mut moves);
 
-        let rem_depth = ((max_plies - step - 1) as u8).clamp(1, 4);
+        let rem_depth = ((max_plies - step - 1) as u8).clamp(1, if known { 5 } else { 4 });
         let mut pv_ctx = SearchCtx::new(
             SolverConfig {
                 time_budget_ms: 0,
                 max_depth: rem_depth,
-                max_nodes: 12_000,
+                max_nodes: 20_000,
                 swap_all_samples: 3,
-                allow_swap_one_in_search: false,
+                allow_swap_one_in_search: allow_swaps,
             },
             known_deck,
         );
@@ -1491,9 +1627,9 @@ fn extract_forecast(
                 rem_depth,
                 -200.0,
                 200.0,
+                swap_chain,
                 0,
-                0,
-                false,
+                allow_swaps,
                 deck_pos,
                 &mut pv_ctx,
             );
@@ -1556,10 +1692,22 @@ pub fn solve_with_known_deck(
     moves.retain(|&m| !matches!(m, PortauMove::SwapOne { hand_idx } if norm.hands[0][hand_idx as usize] == Card::Joker));
     order_moves(&norm, &mut moves);
 
-    let mut ctx = SearchCtx::new(cfg, known_deck);
+    let known = !known_deck.is_empty();
+    let mut effective_cfg = cfg;
+    if known && effective_cfg.time_budget_ms > 0 {
+        // Pure deterministic Alpha-Beta + PVS explores orders of magnitude faster than
+        // Expectiminimax; raise node ceiling so iterative deepening uses its time budget
+        // to solve deep into the endgame (or exact terminal).
+        effective_cfg.max_nodes = effective_cfg.max_nodes.max(1_200_000);
+    }
+    let mut ctx = SearchCtx::new(effective_cfg, known_deck);
     let empty = norm.empty_slots();
     // Cap max depth sensibly to remaining plies (plus room for swaps/steals).
-    let target_max_depth = cfg.max_depth.max(1).min((empty as u8).saturating_add(3));
+    let target_max_depth = if known {
+        (empty as u8).saturating_add(6).min(18).max(effective_cfg.max_depth)
+    } else {
+        effective_cfg.max_depth.max(1).min((empty as u8).saturating_add(3))
+    };
 
     let mut best_ranked: Vec<EvaluatedMove> = Vec::new();
     let mut depth_reached = 0u8;
@@ -1569,7 +1717,7 @@ pub fn solve_with_known_deck(
         let mut completed = true;
 
         for &mv in &moves {
-            let val = eval_root_move(&norm, mv, depth, cfg, &mut ctx);
+            let val = eval_root_move(&norm, mv, depth, effective_cfg, &mut ctx);
             if ctx.aborted && depth > 1 {
                 completed = false;
                 break;
@@ -1598,8 +1746,22 @@ pub fn solve_with_known_deck(
     let best_move = best_ranked.first().copied();
     let forecast = best_move
         .map(|b| {
-            let max_plies = (empty + usize::from(matches!(b.mv, PortauMove::SwapOne { .. }))).clamp(1, 5);
-            extract_forecast(&norm, b.mv, max_plies, flipped, known_deck)
+            let cap = if known { 6 } else { 5 };
+            let extra = if known {
+                2
+            } else {
+                usize::from(matches!(b.mv, PortauMove::SwapOne { .. }))
+            };
+            let max_plies = (empty + extra).clamp(1, cap);
+            extract_forecast(
+                &norm,
+                b.mv,
+                max_plies,
+                flipped,
+                known_deck,
+                &ctx.tt,
+                depth_reached,
+            )
         })
         .unwrap_or_default();
 
@@ -2141,6 +2303,167 @@ mod tests {
             res.forecast.len() >= 2 && res.forecast[1].immediate_pts == 7,
             "forecast must continue through known-deck swap to +7 win: {:?}",
             res.forecast
+        );
+    }
+
+    #[test]
+    fn known_deck_double_swap_digs_two_cards_deep_to_win() {
+        // 1 empty slot left (slot 6 = 7, +7 pts). Score 18 vs 22, 2 swaps left, all 4 hand cards dead.
+        // Deck top is [dead A, Joker]. Only a 2-swap chain on two distinct slots (-1, -1, +7 = 23 vs 22) wins!
+        let mut st = PortauState::default();
+        for s in 0..BOARD_SLOTS {
+            if s != 6 {
+                st.board[s] = SlotState::Normal;
+            }
+        }
+        st.hands[0] = [Card::Rank(0), Card::Rank(1), Card::Rank(2), Card::Rank(3)];
+        st.hands[1] = [Card::Rank(6), Card::Rank(5), Card::Rank(7), Card::Rank(8)];
+        st.scores = [18, 22];
+        st.swaps_left = [2, 0];
+        st.deck = infer_remaining_deck(&st.board, &st.hands);
+
+        let known_deck = [Card::Rank(0), Card::Joker, Card::Rank(1)];
+        let res = solve_with_known_deck(&st, SolverConfig::default(), &known_deck);
+        let best = res.best_move.expect("best move");
+        assert!(
+            matches!(best.mv, PortauMove::SwapOne { .. }),
+            "must start 2-swap dig for 2nd-card Joker, got {best:?}"
+        );
+        assert!(best.expected_value > 100.0, "must prove exact 23-22 win: {best:?}");
+        assert!(
+            res.forecast.len() >= 3,
+            "forecast must show full SwapOne -> SwapOne -> Place(+7) chain: {:?}",
+            res.forecast
+        );
+        match (res.forecast[0].mv, res.forecast[1].mv, res.forecast[2].mv) {
+            (
+                PortauMove::SwapOne { hand_idx: h0 },
+                PortauMove::SwapOne { hand_idx: h1 },
+                PortauMove::Place { slot: 6, .. },
+            ) => {
+                assert_ne!(h0, h1, "2nd swap must target a different slot (fresh_mask rule)");
+                assert_eq!(res.forecast[2].immediate_pts, 7);
+            }
+            other => panic!("unexpected forecast chain: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn benchmark_known_deck_dominates_expectiminimax() {
+        let mut rng = 0x7a0c_0de5_2026_1337u64;
+        let games = if cfg!(debug_assertions) { 30 } else { 80 };
+        let kd_cfg = SolverConfig {
+            time_budget_ms: 0,
+            max_depth: 10,
+            max_nodes: if cfg!(debug_assertions) { 8_000 } else { 40_000 },
+            swap_all_samples: 6,
+            allow_swap_one_in_search: true,
+        };
+        let em_cfg = SolverConfig {
+            time_budget_ms: 0,
+            max_depth: 4,
+            max_nodes: if cfg!(debug_assertions) { 2_000 } else { 8_000 },
+            swap_all_samples: 6,
+            allow_swap_one_in_search: true,
+        };
+
+        let mut wins = 0u32;
+        let mut losses = 0u32;
+        let mut draws = 0u32;
+        let mut diff_sum = 0i64;
+
+        for i in 0..games {
+            // Build and Fisher-Yates shuffle a full 56-card deck.
+            let mut deck = Vec::with_capacity(56);
+            for r in 0..BOARD_SLOTS {
+                for _ in 0..4 {
+                    deck.push(Card::Rank(r as u8));
+                }
+            }
+            for _ in 0..4 {
+                deck.push(Card::Joker);
+            }
+            for idx in (1..deck.len()).rev() {
+                let j = (xorshift64(&mut rng) as usize) % (idx + 1);
+                deck.swap(idx, j);
+            }
+
+            let mut st = PortauState::default();
+            st.turn = (i % 2) as u8;
+            let mut deck_pos = 0usize;
+            for p in 0..2 {
+                for h in 0..HAND_SIZE {
+                    st.hands[p][h] = deck[deck_pos];
+                    deck_pos += 1;
+                }
+            }
+            st.deck = infer_remaining_deck(&st.board, &st.hands);
+
+            let mut plies = 0u32;
+            while !st.is_terminal() && plies < 120 {
+                plies += 1;
+                let mv = if st.turn == 0 {
+                    solve_with_known_deck(&st, kd_cfg, &deck[deck_pos..])
+                        .best_move
+                        .unwrap()
+                        .mv
+                } else {
+                    solve(&st, em_cfg).best_move.unwrap().mv
+                };
+                match mv {
+                    PortauMove::Place { hand_idx, slot } => {
+                        if st.is_joker_steal(mv) {
+                            st = st.apply_place(hand_idx, slot, None);
+                        } else {
+                            let drawn = deck.get(deck_pos).copied();
+                            if drawn.is_some() {
+                                deck_pos += 1;
+                            }
+                            st = st.apply_place(hand_idx, slot, drawn);
+                        }
+                    }
+                    PortauMove::SwapOne { hand_idx } => {
+                        let drawn = deck.get(deck_pos).copied();
+                        if drawn.is_some() {
+                            deck_pos += 1;
+                        }
+                        st = st.apply_swap_one(hand_idx, drawn);
+                    }
+                    PortauMove::SwapAll => {
+                        let mut drawn = [Card::Empty; HAND_SIZE];
+                        for slot in &mut drawn {
+                            if let Some(&c) = deck.get(deck_pos) {
+                                *slot = c;
+                                deck_pos += 1;
+                            }
+                        }
+                        st = st.apply_swap_all(drawn);
+                    }
+                }
+            }
+
+            let diff = st.scores[0] - st.scores[1];
+            diff_sum += diff as i64;
+            if diff > 0 {
+                wins += 1;
+            } else if diff < 0 {
+                losses += 1;
+            } else {
+                draws += 1;
+            }
+        }
+
+        let win_rate = wins as f64 / (wins + losses).max(1) as f64;
+        eprintln!(
+            "[portau bench known-deck vs expectiminimax] {games} games: W={wins} L={losses} D={draws} \
+             winrate={:.1}% avg_diff={:+.2}",
+            win_rate * 100.0,
+            diff_sum as f64 / games as f64
+        );
+        assert!(
+            win_rate >= 0.62,
+            "expected known-deck solver >= 62% winrate vs Expectiminimax, got {:.1}% (W={wins} L={losses} D={draws})",
+            win_rate * 100.0
         );
     }
 
