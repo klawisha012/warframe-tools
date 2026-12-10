@@ -1609,8 +1609,8 @@ fn read_avatar_animated_pose(
         .filter(|&i| i > 0 && i < nbones);
     let sdata_bones = resolve_sdata_bones(p, mesh_handle, intern_table, off);
 
-    // Esoptrolyst (Hokra Brothers) weakpoint crystal sits on GAME_C1_HEADEXT1 between the upper
-    // shoulders, whereas m_head_bone (GAME_C1_HEAD1) sits lower in the chest.
+    // Esoptrolyst (Hokra Brothers) weakpoint crystal sits on GAME_C1_HEAD2 (front of upper hood,
+    // above chest-level m_head_bone GAME_C1_HEAD1 and just below GAME_C1_HEADEXT1).
     if prefer_head_ext {
         if let Some(hi) = sdata_bones.head_ext.filter(|&i| i > 0 && i < nbones) {
             if let Some(w) = read_bone_world(p, &world_mat, pos, bptr, nbones, hi) {

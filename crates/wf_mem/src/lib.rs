@@ -501,7 +501,9 @@ pub fn classify_skeleton_bones(bone_names: &[&str]) -> SkeletonBoneIndices {
         }
         let i = idx as u32;
         if up.starts_with("GAME_") {
-            if up == "GAME_C1_HEADEXT1" && head_ext.is_none() {
+            if up == "GAME_C1_HEAD2" {
+                head_ext = Some(i);
+            } else if up == "GAME_C1_HEADEXT1" && head_ext.is_none() {
                 head_ext = Some(i);
             }
             let h_score = if up == "GAME_C1_HEAD1" {
@@ -881,8 +883,8 @@ mod weakpoint_tests {
         assert_eq!(idx.head_ext, None);
         assert_eq!(idx.torso, Some(3));
 
-        // TscEsoptrolystAvatar (Hokra Brothers): glowing crystal weakpoint sits on GAME_C1_HEADEXT1
-        // above chest-level GAME_C1_HEAD1.
+        // TscEsoptrolystAvatar (Hokra Brothers): glowing crystal weakpoint sits on GAME_C1_HEAD2
+        // (above chest-level GAME_C1_HEAD1 and just below the hood apex GAME_C1_HEADEXT1).
         let esop_names = [
             "GAME_C1_ROOT",
             "GAME_C1_SPINE2",
@@ -893,7 +895,7 @@ mod weakpoint_tests {
         ];
         let esop_idx = classify_skeleton_bones(&esop_names);
         assert_eq!(esop_idx.head, Some(2));
-        assert_eq!(esop_idx.head_ext, Some(4));
+        assert_eq!(esop_idx.head_ext, Some(3));
         assert_eq!(esop_idx.torso, Some(1));
 
         // 90° yaw world transform at (10, 2, -5): local +Z maps to world +X.

@@ -108,9 +108,9 @@
     "semantic_hash": ""
   },
   "crates/wf_mem/src/lib.rs": {
-    "mtime": 1796917924.762144,
-    "seen": 1796918021.9926653,
-    "ast_hash": "63465c8e183195e910b24f66807e51ce",
+    "mtime": 1796921063.510345,
+    "seen": 1796921097.8641798,
+    "ast_hash": "b0f2502a08ca78459752978e56cae096",
     "semantic_hash": ""
   },
   "crates/wf_mem/src/names.rs": {
@@ -126,9 +126,9 @@
     "semantic_hash": ""
   },
   "crates/wf_mem/src/reader.rs": {
-    "mtime": 1796917938.5775464,
-    "seen": 1796918021.9926653,
-    "ast_hash": "da2d6d2c7e943d2098e0206c8995a291",
+    "mtime": 1796921063.765463,
+    "seen": 1796921097.8641798,
+    "ast_hash": "c46250fc2800086c3e7e2a36a00df3fa",
     "semantic_hash": ""
   },
   "crates/wf_mem/src/vitals.rs": {
