@@ -13,7 +13,7 @@ from pathlib import Path
 import sys
 import time
 
-from .cetus import CetusBounties, DEFAULT_FILTER, fetch_cetus_bounties
+from .cetus import CetusBounties, DEFAULT_FILTER, TENT_LABELS, fetch_cetus_bounties
 from .telegram import (
     DEFAULT_ENV_PATH,
     format_bounties_html,
@@ -23,18 +23,30 @@ from .telegram import (
 
 
 def _print_bounties(bounties: CetusBounties, filter_query: str | None) -> None:
-    matched = bounties.filter_jobs(filter_query) if filter_query else []
-    matched_keys = {(j.job_type, j.min_level, j.max_level) for j in matched}
+    tent_matches = bounties.filter_tent_jobs(filter_query) if filter_query else []
+    main_matches = bounties.filter_jobs(filter_query) if filter_query else []
+    matched_keys = {(j.job_type, j.min_level, j.max_level) for j in main_matches}
     rem = bounties.remaining_seconds()
     hours, rem_s = divmod(rem, 3600)
     mins = rem_s // 60
     print(f"Cetus / Plains of Eidolon bounties (rotation ends in {hours}h {mins:02d}m, seed={bounties.seed}):")
+
+    if bounties.tents:
+        print("\nTents (level = your active bounty tier, e.g. 40-60):")
+        for tent_name, tent_jobs in bounties.tents.items():
+            print(f"  {TENT_LABELS.get(tent_name, tent_name)}:")
+            for idx, job in enumerate(tent_jobs, 1):
+                mark = "*" if filter_query and job.matches(filter_query) else " "
+                print(f"   {mark} {idx}. {job.title_ru} / {job.title_en} [{job.slug}]")
+
+    print("\nMain board (Konzu):")
     for idx, job in enumerate(bounties.jobs, 1):
         mark = "*" if (job.job_type, job.min_level, job.max_level) in matched_keys else " "
         tags = f" [{', '.join(job.tags)}]" if job.tags else ""
         print(f" {mark} {idx}. {job.title_ru} / {job.title_en} (lvl {job.level_label}{tags}) [{job.slug}]")
+
     if filter_query:
-        print(f"\nFilter '{filter_query}': {len(matched)} match(es).")
+        print(f"\nFilter '{filter_query}': {len(tent_matches)} match(es) in tents, {len(main_matches)} in main board.")
 
 
 def _should_notify(
@@ -43,10 +55,20 @@ def _should_notify(
     only_match: bool,
     last_notified_key: tuple[int, tuple[str, ...]] | None,
 ) -> tuple[bool, tuple[int, tuple[str, ...]]]:
-    matched = bounties.filter_jobs(filter_query) if filter_query else list(bounties.jobs)
-    if only_match and not matched:
+    if filter_query:
+        matched_ids = tuple(
+            f"{tent}:{job.job_type}"
+            for tent, job in bounties.filter_tent_jobs(filter_query)
+        )
+    else:
+        matched_ids = tuple(
+            f"{tent}:{job.job_type}"
+            for tent, jobs in bounties.tents.items()
+            for job in jobs
+        )
+    if only_match and not matched_ids:
         return False, last_notified_key or (0, ())
-    key = (bounties.expiry_ms, tuple(j.job_type for j in matched))
+    key = (bounties.expiry_ms, matched_ids)
     if last_notified_key == key:
         return False, key
     return True, key
@@ -116,8 +138,8 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "notify":
         bounties = fetch_cetus_bounties()
         _print_bounties(bounties, filter_query)
-        if args.only_match and filter_query and not bounties.filter_jobs(filter_query):
-            print("No matching bounty; skipping Telegram notification (--only-match).")
+        if args.only_match and filter_query and not bounties.filter_tent_jobs(filter_query):
+            print("No matching tent bounty; skipping Telegram notification (--only-match).")
             return 0
         msg = format_bounties_html(bounties, filter_query=filter_query)
         send_telegram_message(config, msg, disable_notification=args.silent)

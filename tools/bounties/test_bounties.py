@@ -1,4 +1,4 @@
-"""Unit tests for Plains of Eidolon bounty parser and Telegram notifier."""
+"""Unit tests for Plains of Eidolon main & tent bounty parser and Telegram notifier."""
 
 from __future__ import annotations
 
@@ -54,20 +54,41 @@ SAMPLE_WORLDSTATE = {
     ]
 }
 
+SAMPLE_TENTS = {
+    "CetusSyndicate": {
+        "TentA": [
+            "/Lotus/Types/Gameplay/Eidolon/Jobs/AttritionBountySab",
+            "/Lotus/Types/Gameplay/Eidolon/Jobs/CaptureBountyCapOne",
+            "/Lotus/Types/Gameplay/Eidolon/Jobs/CaptureBountyCapTwo",
+        ],
+        "TentB": [
+            "/Lotus/Types/Gameplay/Eidolon/Jobs/RescueBountyResc",
+            "/Lotus/Types/Gameplay/Eidolon/Jobs/CaptureBountyCapTwo",
+            "/Lotus/Types/Gameplay/Eidolon/Jobs/SabotageBountySab",
+        ],
+        "TentC": [
+            "/Lotus/Types/Gameplay/Eidolon/Jobs/CaptureBountyCapOne",
+            "/Lotus/Types/Gameplay/Eidolon/Jobs/CaptureBountyCapTwo",
+            "/Lotus/Types/Gameplay/Eidolon/Jobs/SabotageBountySab",
+        ],
+    }
+}
 
-def test_parse_cetus_bounties_and_filter():
-    bounties = parse_cetus_bounties(SAMPLE_WORLDSTATE)
+
+def test_parse_cetus_bounties_and_tents():
+    bounties = parse_cetus_bounties(SAMPLE_WORLDSTATE, SAMPLE_TENTS)
     assert bounties.seed == 20784
     assert bounties.expiry_ms == 1796924018112
     assert len(bounties.jobs) == 4
+    assert list(bounties.tents.keys()) == ["TentA", "TentB", "TentC"]
+    assert all(len(jobs) == 3 for jobs in bounties.tents.values())
 
-    ru_matches = bounties.filter_jobs("разыскать и спасти")
-    assert len(ru_matches) == 1
-    assert ru_matches[0].slug == "RescueBountyResc"
-    assert ru_matches[0].level_label == "10–30"
+    tent_matches = bounties.filter_tent_jobs("разыскать и спасти")
+    assert len(tent_matches) == 1
+    assert tent_matches[0][0] == "TentB"
+    assert tent_matches[0][1].slug == "RescueBountyResc"
 
-    en_matches = bounties.filter_jobs("Search and Rescue")
-    assert en_matches == ru_matches
+    assert bounties.filter_tent_jobs("Search and Rescue") == tent_matches
 
     steel_path = bounties.jobs[2]
     assert steel_path.is_steel_path is True
@@ -79,30 +100,40 @@ def test_parse_cetus_bounties_and_filter():
     assert "Нармер" in narmer.tags
 
 
-def test_format_bounties_html_highlights_match():
-    bounties = parse_cetus_bounties(SAMPLE_WORLDSTATE)
+def test_format_bounties_html_includes_tents_and_highlights_match():
+    bounties = parse_cetus_bounties(SAMPLE_WORLDSTATE, SAMPLE_TENTS)
     msg = format_bounties_html(
         bounties,
         filter_query="разыскать и спасти",
         now_ms=1796924018112 - 3900_000,
     )
-    assert "✅ Найден заказ «разыскать и спасти» (1):" in msg
-    assert "🎯 <b>Разыскать и спасти</b> (ур. 10–30)" in msg
+    assert "✅ В палатках найден заказ «разыскать и спасти»: <b>Палатка B (TentB)</b>" in msg
+    assert "<b>Палатка A (TentA):</b>" in msg
+    assert "<b>Палатка B (TentB):</b>" in msg
+    assert "<b>Палатка C (TentC):</b>" in msg
+    assert "🎯 <b>Разыскать и спасти</b>" in msg
     assert "1 ч 05 мин" in msg
 
 
-def test_watch_deduplication():
-    bounties = parse_cetus_bounties(SAMPLE_WORLDSTATE)
+def test_watch_deduplication_and_tent_trigger():
+    bounties = parse_cetus_bounties(SAMPLE_WORLDSTATE, SAMPLE_TENTS)
     ok, key = _should_notify(bounties, "разыскать и спасти", True, None)
     assert ok is True
+    assert key == (1796924018112, ("TentB:/Lotus/Types/Gameplay/Eidolon/Jobs/RescueBountyResc",))
 
     # Same rotation must not re-notify.
     ok2, key2 = _should_notify(bounties, "разыскать и спасти", True, key)
     assert ok2 is False
     assert key2 == key
 
-    # Non-matching filter with only_match=True must not notify.
-    ok3, _ = _should_notify(bounties, "несуществующий заказ", True, None)
+    # If RescueBountyResc is only in Konzu main board and NOT in tents, do not notify.
+    no_rescue_tents = {
+        "CetusSyndicate": {
+            "TentA": ["/Lotus/Types/Gameplay/Eidolon/Jobs/AttritionBountySab"],
+        }
+    }
+    bounties_no_tent = parse_cetus_bounties(SAMPLE_WORLDSTATE, no_rescue_tents)
+    ok3, _ = _should_notify(bounties_no_tent, "разыскать и спасти", True, None)
     assert ok3 is False
 
 
