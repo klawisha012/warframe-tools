@@ -279,6 +279,117 @@ impl PortauRuntime {
         force_rescan: bool,
         prev_fp: u64,
     ) {
+        // 1. Primary path: read exact Portau match state directly from Warframe's Lua VM memory.
+        //    OCR is only invoked in Autoplay mode (for pixel-accurate drag-and-drop coordinates)
+        //    or as a fallback if memory discovery fails.
+        let mem_ctx = {
+            let s = shared.read().unwrap_or_else(|e| e.into_inner());
+            s.snapshot.as_ref().map(|snap| (snap.pid, snap.rect))
+        };
+        if let Some((pid, rect)) = mem_ctx {
+            match wf_mem::portau_reader::read_live_portau(pid) {
+                Ok(Some(mem_snap)) => {
+                    let mut board = [SlotState::Empty; BOARD_SLOTS];
+                    for i in 0..BOARD_SLOTS {
+                        board[i] = match mem_snap.board[i] {
+                            1 => SlotState::Normal,
+                            2 => SlotState::Joker,
+                            _ => SlotState::Empty,
+                        };
+                    }
+                    let decode_card = |c: u8| match c {
+                        1..=13 => Card::Rank(c - 1),
+                        14 => Card::Joker,
+                        _ => Card::Empty,
+                    };
+                    let my_hand = std::array::from_fn(|i| decode_card(mem_snap.my_hand[i]));
+                    let opp_hand = std::array::from_fn(|i| decode_card(mem_snap.opp_hand[i]));
+                    let turn = if mem_snap.my_turn { 0 } else { 1 };
+                    let scan_sig = hash_portau_scan(
+                        &board,
+                        &my_hand,
+                        &opp_hand,
+                        mem_snap.my_score,
+                        mem_snap.opp_score,
+                        turn,
+                    );
+
+                    {
+                        let g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+                        if g.mode == PortauMode::Off || g.manual_override {
+                            return;
+                        }
+                        if !force_rescan && g.state_dto.detected && scan_sig == g.stable_scan_hash {
+                            return;
+                        }
+                    }
+
+                    let aspect = if rect[2] > 0 && rect[3] > 0 {
+                        rect[2] as f32 / rect[3] as f32
+                    } else {
+                        16.0 / 9.0
+                    };
+                    let mut dyn_layout = PortauLayout::for_aspect(aspect);
+
+                    // In Autoplay mode, calibrate drag-and-drop coordinates via OCR on our turn.
+                    if mode == PortauMode::Autoplay && turn == 0 && mem_snap.active {
+                        if let Ok(frame) = capture_live_frame(shared) {
+                            if let Ok(scan) = scan_frame_portau_paddle(&frame, None) {
+                                if scan.detected {
+                                    dyn_layout.board_slots = scan.board_slots_xy;
+                                    dyn_layout.my_hand = scan.my_hand_xy;
+                                    dyn_layout.swap_one = scan.swap_one_xy;
+                                    dyn_layout.swap_all = scan.swap_all_xy;
+                                }
+                            }
+                        }
+                    }
+
+                    let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+                    if g.mode == PortauMode::Off || g.manual_override {
+                        return;
+                    }
+                    g.stable_scan_hash = scan_sig;
+                    g.stable_scan_hits = 2;
+                    g.last_layout = dyn_layout;
+                    g.state_dto.detected = true;
+                    g.state_dto.last_error = None;
+                    g.game = g.tracker.observe(
+                        board,
+                        [my_hand, opp_hand],
+                        [mem_snap.my_score, mem_snap.opp_score],
+                        turn,
+                    );
+                    g.game.swaps_left[0] = mem_snap.my_swaps_left.min(4);
+                    g.game.swaps_left[1] = mem_snap.opp_swaps_left.min(4);
+                    g.tracker.set_swaps_left(0, mem_snap.my_swaps_left);
+                    g.tracker.set_swaps_left(1, mem_snap.opp_swaps_left);
+                    recompute_solution(&mut g);
+                    return;
+                }
+                Ok(None) => {
+                    let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+                    if g.mode != PortauMode::Off && !g.manual_override {
+                        g.state_dto.detected = false;
+                        g.state_dto.esp_hint = None;
+                        g.state_dto.best_move = None;
+                        g.state_dto.ranked_moves.clear();
+                        g.state_dto.forecast.clear();
+                        g.state_dto.status = match mode {
+                            PortauMode::Advisor => "Советник: ожидание стола Порто...".to_owned(),
+                            PortauMode::Autoplay => "Автоигра: ожидание стола Порто...".to_owned(),
+                            PortauMode::Off => "Выключено".to_owned(),
+                        };
+                        g.state_dto.last_error = None;
+                    }
+                    return;
+                }
+                Err(_) => {
+                    // Fallback to full PaddleOCR CV path if memory Lua discovery is unavailable.
+                }
+            }
+        }
+
         let frame = match capture_live_frame(shared) {
             Ok(f) => f,
             Err(err) => {

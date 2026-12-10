@@ -27,8 +27,8 @@ impl PortauLayout {
     /// `16:9` (`1.778`) and `21:9` (`2.08–2.39`) aspect ratios.
     pub fn for_aspect(aspect: f32) -> Self {
         let a = aspect.clamp(1.25, 3.0);
-        // On ultrawide (>= 1.95) slots span ±0.868 vh; on 16:9 clamp smoothly inside screen edges.
-        let board_half_span_vh = 0.868f32.min(a * 0.432);
+        // Calibrated to Warframe's 13-slot board (~0.085..0.915 on 16:9, y=0.486).
+        let board_half_span_vh = 0.740f32.min(a * 0.415);
         let vh_to_norm = |u_h: f32, v_h: f32| -> [f32; 2] {
             [(0.5 + u_h / a).clamp(0.01, 0.99), (0.5 + v_h).clamp(0.01, 0.99)]
         };
@@ -36,7 +36,7 @@ impl PortauLayout {
         let mut board_slots = [[0.0f32; 2]; BOARD_SLOTS];
         for (i, slot) in board_slots.iter_mut().enumerate() {
             let t = (i as f32 - 6.0) / 6.0;
-            *slot = vh_to_norm(t * board_half_span_vh, 0.0);
+            *slot = vh_to_norm(t * board_half_span_vh, -0.014);
         }
 
         let opp_u = [-0.244f32, -0.081, 0.081, 0.244];

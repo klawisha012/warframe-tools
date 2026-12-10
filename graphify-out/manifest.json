@@ -108,9 +108,9 @@
     "semantic_hash": ""
   },
   "crates/wf_mem/src/lib.rs": {
-    "mtime": 1796863158.3992836,
-    "seen": 1796863222.174363,
-    "ast_hash": "63768a58699cd84a4621e6655a4edba6",
+    "mtime": 1796873204.9612868,
+    "seen": 1796873299.9369838,
+    "ast_hash": "3e7dd164ccf8bead2ca5b2738141c32f",
     "semantic_hash": ""
   },
   "crates/wf_mem/src/names.rs": {
@@ -126,9 +126,9 @@
     "semantic_hash": ""
   },
   "crates/wf_mem/src/reader.rs": {
-    "mtime": 1796866683.2133715,
-    "seen": 1796866753.808915,
-    "ast_hash": "ec42b4a85f6bc6f1759a473261fbd1b2",
+    "mtime": 1796873204.68222,
+    "seen": 1796873299.9369838,
+    "ast_hash": "91c4e7e9540717c80070b185123098eb",
     "semantic_hash": ""
   },
   "crates/wf_mem/src/vitals.rs": {
@@ -318,9 +318,9 @@
     "semantic_hash": ""
   },
   "ARCHITECTURE.md": {
-    "mtime": 1796869497.9822311,
-    "seen": 1796869726.220298,
-    "ast_hash": "5501883deeae122a9bd4c7df5dba20e6",
+    "mtime": 1796873316.772193,
+    "seen": 1796873345.6724746,
+    "ast_hash": "8536de871b98f68dab50d21ef92942d7",
     "semantic_hash": ""
   },
   "crates/wf_replay/src/geometry_audit.rs": {
@@ -1134,9 +1134,9 @@
     "semantic_hash": ""
   },
   "docs/adr/0032-portau-minigame-solver-and-interface-section.md": {
-    "mtime": 1796869443.9103527,
-    "seen": 1796869454.4629095,
-    "ast_hash": "5529a0e767965f49773974cdff4a16f3",
+    "mtime": 1796873317.0582306,
+    "seen": 1796873345.6724746,
+    "ast_hash": "f6fcfb9aa28b9fb8db0b1647ea0a5e6f",
     "semantic_hash": ""
   },
   "crates/wf_autopilot/src/portau.rs": {
@@ -1152,15 +1152,15 @@
     "semantic_hash": ""
   },
   "apps/wf-bot/src/ui/portau_vision.rs": {
-    "mtime": 1796867377.3452995,
-    "seen": 1796867397.040914,
-    "ast_hash": "9e064ba4c35ac6a10f0fdb61341787f9",
+    "mtime": 1796873263.4442008,
+    "seen": 1796873299.9369838,
+    "ast_hash": "8643e30ee620892e60c650eda3d25cda",
     "semantic_hash": ""
   },
   "apps/wf-bot/src/ui/portau_worker.rs": {
-    "mtime": 1796872088.4748695,
-    "seen": 1796872213.696327,
-    "ast_hash": "e45339dbf04f69b6b700216c5c7e195b",
+    "mtime": 1796873263.1456687,
+    "seen": 1796873299.9369838,
+    "ast_hash": "1966b670a48f7cc58e7863b23d4e0f66",
     "semantic_hash": ""
   },
   "apps/wf-bot/config/abilities.json": {
@@ -1173,6 +1173,12 @@
     "mtime": 1796872121.890805,
     "seen": 1796872213.696327,
     "ast_hash": "2391bba372dfe389c64872ba2f9fc0ad",
+    "semantic_hash": ""
+  },
+  "crates/wf_mem/src/portau_reader.rs": {
+    "mtime": 1796873205.2540624,
+    "seen": 1796873299.9369838,
+    "ast_hash": "858a49a7e82f4ea75b43bf41bd8b18a8",
     "semantic_hash": ""
   }
 }

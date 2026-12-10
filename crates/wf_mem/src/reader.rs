@@ -267,21 +267,21 @@ extern "system" {
 
 /// Дескриптор с правами PROCESS_QUERY_INFORMATION | PROCESS_VM_READ; ReadProcessMemory потокобезопасен.
 #[cfg(windows)]
-struct Process(isize);
+pub(crate) struct Process(isize);
 #[cfg(windows)]
 impl Drop for Process { fn drop(&mut self) { unsafe { CloseHandle(self.0); } } }
 /// Только чтение через `process_vm_readv(2)`; `maps` прочитан один раз при подключении.
 #[cfg(target_os = "linux")]
-struct Process(Proc);
+pub(crate) struct Process(Proc);
 
 impl Process {
     #[cfg(windows)]
-    fn open(pid: u32) -> R<Self> {
+    pub(crate) fn open(pid: u32) -> R<Self> {
         let handle = unsafe { OpenProcess(0x0400 | 0x0010, 0, pid) };
         if handle == 0 { Err(format!("Не удалось открыть процесс {pid} (права или игра закрыта)")) } else { Ok(Self(handle)) }
     }
     #[cfg(target_os = "linux")]
-    fn open(pid: u32) -> R<Self> { Proc::open(pid).map(Self) }
+    pub(crate) fn open(pid: u32) -> R<Self> { Proc::open(pid).map(Self) }
 
     #[cfg(windows)]
     fn read_into(&self, address: u64, out: &mut [u8]) -> R<()> {
@@ -422,7 +422,7 @@ impl Process {
     fn module(&self, pid: u32, name: &str) -> R<u64> { self.module_info(pid, name).map(|(b, _)| b) }
 
     #[cfg(windows)]
-    fn module_info(&self, pid: u32, name: &str) -> R<(u64, u64)> {
+    pub(crate) fn module_info(&self, pid: u32, name: &str) -> R<(u64, u64)> {
         unsafe {
             let snap = CreateToolhelp32Snapshot(0x08 | 0x10, pid);
             if snap == -1 { return Err("Не удалось получить список модулей".into()); }
@@ -443,7 +443,7 @@ impl Process {
         }
     }
     #[cfg(target_os = "linux")]
-    fn module_info(&self, _: u32, name: &str) -> R<(u64, u64)> { self.0.module_info(name) }
+    pub(crate) fn module_info(&self, _: u32, name: &str) -> R<(u64, u64)> { self.0.module_info(name) }
 }
 
 impl crate::geometry::Memory for Process {

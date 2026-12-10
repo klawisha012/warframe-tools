@@ -5,6 +5,7 @@ pub mod capability_reader;
 pub mod hud_waypoint;
 pub mod names;
 pub mod offsets;
+pub mod portau_reader;
 pub mod reader;
 pub mod type_info;
 #[cfg(target_os = "linux")]
