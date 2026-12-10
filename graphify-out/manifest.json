@@ -318,9 +318,9 @@
     "semantic_hash": ""
   },
   "ARCHITECTURE.md": {
-    "mtime": 1796867782.89947,
-    "seen": 1796867848.6196778,
-    "ast_hash": "b8e1bfd389b9f1606f1089188809033d",
+    "mtime": 1796869497.9822311,
+    "seen": 1796869726.220298,
+    "ast_hash": "5501883deeae122a9bd4c7df5dba20e6",
     "semantic_hash": ""
   },
   "crates/wf_replay/src/geometry_audit.rs": {
@@ -696,9 +696,9 @@
     "semantic_hash": ""
   },
   "apps/wf-bot/scripts/ocr_worker.py": {
-    "mtime": 1796739237.837008,
-    "seen": 1796740651.4557953,
-    "ast_hash": "4c8b854e2ab3ee6fb58faa453169bd8c",
+    "mtime": 1796871261.4224849,
+    "seen": 1796871331.1627364,
+    "ast_hash": "d8b5abb4a1f9a89eaf780bcde7d852a7",
     "semantic_hash": ""
   },
   "apps/wf-bot/src/main.rs": {
@@ -708,9 +708,9 @@
     "semantic_hash": ""
   },
   "apps/wf-bot/src/overlay.rs": {
-    "mtime": 1796860782.6223266,
-    "seen": 1796860843.9484563,
-    "ast_hash": "e3d95cde8d94d917229e925bb63fd480",
+    "mtime": 1796870082.2473428,
+    "seen": 1796870164.3352175,
+    "ast_hash": "6acb4f2fc595835ff90bfbe3f6b74729",
     "semantic_hash": ""
   },
   "apps/wf-bot/src/runtime/arc_slot.rs": {
@@ -798,9 +798,9 @@
     "semantic_hash": ""
   },
   "apps/wf-bot/src/ui/ocr_worker.rs": {
-    "mtime": 1796739237.8411481,
-    "seen": 1796740651.4557953,
-    "ast_hash": "7aeb457e88df5f0395497617ab1ac9b4",
+    "mtime": 1796870357.7849238,
+    "seen": 1796870404.4423206,
+    "ast_hash": "626a244d273f35e0dc871e46d90679a7",
     "semantic_hash": ""
   },
   "apps/wf-bot/src/ui_vision.rs": {
@@ -1134,15 +1134,15 @@
     "semantic_hash": ""
   },
   "docs/adr/0032-portau-minigame-solver-and-interface-section.md": {
-    "mtime": 1796867083.0968323,
-    "seen": 1796867106.181218,
-    "ast_hash": "9a62dca562a66cf669dd686cf807ea51",
+    "mtime": 1796869443.9103527,
+    "seen": 1796869454.4629095,
+    "ast_hash": "5529a0e767965f49773974cdff4a16f3",
     "semantic_hash": ""
   },
   "crates/wf_autopilot/src/portau.rs": {
-    "mtime": 1796867800.8086715,
-    "seen": 1796867848.6196778,
-    "ast_hash": "3ce713d4fd54d6ed06c623f84ae2bb73",
+    "mtime": 1796869771.0095024,
+    "seen": 1796869852.1682484,
+    "ast_hash": "af3649836fb85cd0d8620b99080792e0",
     "semantic_hash": ""
   },
   "crates/wf_proto/src/portau.rs": {
@@ -1158,9 +1158,9 @@
     "semantic_hash": ""
   },
   "apps/wf-bot/src/ui/portau_worker.rs": {
-    "mtime": 1796867456.8550675,
-    "seen": 1796867486.254141,
-    "ast_hash": "3547fc3a09064f535b7b8bddf819e44b",
+    "mtime": 1796870084.5464025,
+    "seen": 1796870164.3352175,
+    "ast_hash": "449b856f9ae83d35f378ae2d00300686",
     "semantic_hash": ""
   },
   "apps/wf-bot/config/abilities.json": {

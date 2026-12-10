@@ -583,43 +583,82 @@ def _portau_classify_card(
 
 def _portau_locate_board(bgr: np.ndarray) -> tuple[float, float, float]:
     h, w = bgr.shape[:2]
-    y0, y1 = int(h * 0.30), int(h * 0.64)
+    y0, y1 = int(h * 0.34), int(h * 0.62)
     band = bgr[y0:y1, :]
     hsv = cv2.cvtColor(band, cv2.COLOR_BGR2HSV)
     cyan = (
         (hsv[:, :, 0] >= 85)
-        & (hsv[:, :, 0] <= 118)
-        & (hsv[:, :, 1] > 45)
-        & (hsv[:, :, 2] > 95)
+        & (hsv[:, :, 0] <= 120)
+        & (hsv[:, :, 1] > 40)
+        & (hsv[:, :, 2] > 60)
     ).astype(np.uint8)
-    row_proj = cyan.sum(axis=1)
-    if row_proj.max() > 10:
-        ys = np.arange(len(row_proj))
-        top_mask = row_proj > row_proj.max() * 0.35
-        y_board = (y0 + float(np.average(ys[top_mask], weights=row_proj[top_mask]))) / h
-    else:
-        y_board = 0.46
+    white = ((hsv[:, :, 2] > 162) & (hsv[:, :, 1] < 72)).astype(np.uint8)
 
-    white = ((hsv[:, :, 2] > 165) & (hsv[:, :, 1] < 65)).astype(np.uint8)
-    combined = np.maximum(cyan, white)
-    by0 = max(0, int((y_board - 0.08) * h) - y0)
-    by1 = min(combined.shape[0], int((y_board + 0.08) * h) - y0)
-    col_proj = combined[by0:by1, :].sum(axis=0)
-    xs = np.where(col_proj > max(4, (by1 - by0) * 0.14))[0]
-    if len(xs) > 20:
-        left_edge = xs[0] / w
-        right_edge = xs[-1] / w
-        span = right_edge - left_edge
-        if span > 0.55:
-            inset = span / 26.0
-            # Keep the 13-slot row symmetric around center if left table glare pulls left_edge outward.
-            x_r = min(0.945, right_edge - inset)
-            x_l = max(0.055, left_edge + inset)
-            half_r = max(0.32, x_r - 0.5)
-            half_l = max(0.32, 0.5 - x_l)
-            half = min(half_l, half_r) if abs(half_l - half_r) > 0.035 else 0.5 * (half_l + half_r)
-            return (0.5 - half, 0.5 + half, y_board)
-    return (0.078, 0.922, y_board)
+    w_row = white.sum(axis=1)
+    c_row = cyan.sum(axis=1)
+    if w_row.max() >= w * 0.05:
+        # Lock y_board onto solid card bodies rather than the bottom horizontal neon rail.
+        w_ys = np.where(w_row > w_row.max() * 0.45)[0]
+        y_board = (y0 + 0.5 * (int(w_ys[0]) + int(w_ys[-1]))) / h
+    elif c_row.max() > 10:
+        c_ys = np.where(c_row > c_row.max() * 0.18)[0]
+        y_board = (y0 + 0.5 * (int(c_ys[0]) + int(c_ys[-1]))) / h
+    else:
+        return (0.085, 0.915, 0.485)
+
+    # Fit a 13-slot comb in the upper-mid board band above the bottom neon rail.
+    by0 = max(0, int((y_board - 0.065) * h) - y0)
+    by1 = min(band.shape[0], int((y_board + 0.035) * h) - y0)
+    if by1 <= by0 + 4:
+        return (0.085, 0.915, y_board)
+    sig = np.maximum(cyan[by0:by1, :], white[by0:by1, :]).mean(axis=0).astype(np.float32)
+    csum = np.concatenate(([0.0], np.cumsum(sig)))
+
+    cx0s = np.linspace(0.485, 0.515, 25, dtype=np.float32)[:, None]
+    halfs = np.linspace(0.22, 0.44, 89, dtype=np.float32)[None, :]
+    steps = halfs / 6.0
+    score = np.zeros((len(cx0s), halfs.shape[1]), dtype=np.float32)
+    for i in range(13):
+        sx = cx0s + (i - 6) * steps
+        ia = np.clip((sx - 0.30 * steps) * w, 0, w).astype(np.int32)
+        ib = np.clip((sx + 0.30 * steps) * w, 0, w).astype(np.int32)
+        score += (csum[ib] - csum[ia]) / np.maximum(1, ib - ia)
+    for i in range(12):
+        gx = cx0s + (i - 5.5) * steps
+        ia = np.clip((gx - 0.10 * steps) * w, 0, w).astype(np.int32)
+        ib = np.clip((gx + 0.10 * steps) * w, 0, w).astype(np.int32)
+        score -= 0.7 * (csum[ib] - csum[ia]) / np.maximum(1, ib - ia)
+
+    ri, ci = divmod(int(np.argmax(score)), halfs.shape[1])
+    cx0 = float(cx0s[ri, 0])
+    half = float(halfs[0, ci])
+    return (cx0 - half, cx0 + half, y_board)
+
+
+def _portau_find_board_slot_card(
+    bgr: np.ndarray, sx: float, y_board: float, slot_step: float
+) -> tuple[int, int, int, int] | None:
+    h, w = bgr.shape[:2]
+    x0 = max(0, int(round((sx - 0.45 * slot_step) * w)))
+    x1 = min(w, int(round((sx + 0.45 * slot_step) * w)))
+    y0 = max(0, int(round((y_board - 0.11) * h)))
+    y1 = min(h, int(round((y_board + 0.10) * h)))
+    if x1 <= x0 + 8 or y1 <= y0 + 8:
+        return None
+    white = _portau_white_mask(bgr[y0:y1, x0:x1])
+    rh, rw = white.shape
+    core = white[int(rh * 0.26) : int(rh * 0.74), int(rw * 0.14) : int(rw * 0.86)]
+    if core.size == 0 or float(core.mean()) / 255.0 < 0.28:
+        return None
+    col_frac = white[int(rh * 0.20) : int(rh * 0.78), :].mean(axis=0) / 255.0
+    xs = np.where(col_frac > 0.25)[0]
+    if len(xs) < w * 0.025:
+        return None
+    row_frac = white[: int(rh * 0.85), int(xs[0]) : int(xs[-1]) + 1].mean(axis=1) / 255.0
+    ys = np.where(row_frac > 0.18)[0]
+    if len(ys) < h * 0.055:
+        return None
+    return (x0 + int(xs[0]), y0 + int(ys[0]), int(xs[-1] - xs[0] + 1), int(ys[-1] - ys[0] + 1))
 
 
 def _portau_ocr_strip(
@@ -704,9 +743,6 @@ def _handle_portau_request(
     opp_boxes = _portau_find_cards(
         raw_bgr, max(0.05, y_board - 0.36), max(0.24, y_board - 0.12), 0.24, 0.76, 0.22
     )
-    board_boxes = _portau_find_cards(
-        raw_bgr, max(0.24, y_board - 0.14), min(0.68, y_board + 0.14), 0.02, 0.98, 0.32
-    )
     my_boxes = _portau_find_cards(
         raw_bgr, min(0.75, y_board + 0.16), 0.99, 0.22, 0.76, 0.28
     )
@@ -720,15 +756,16 @@ def _handle_portau_request(
     ]
 
     if detected:
-        for box in board_boxes:
-            cx = (box[0] + box[2] * 0.5) / w
-            slot_idx = int(round((cx - x_slot0) / max(slot_step, 1e-4)))
-            if 0 <= slot_idx < 13:
-                rank, conf = _portau_classify_card(ocr_en, raw_bgr, box)
-                if rank == "JOKER" and (slot_idx < 10 or conf >= 0.60):
-                    board[slot_idx] = "joker"
-                else:
-                    board[slot_idx] = "normal"
+        for slot_idx in range(13):
+            sx = x_slot0 + slot_idx * slot_step
+            box = _portau_find_board_slot_card(raw_bgr, sx, y_board, slot_step)
+            if box is None:
+                continue
+            rank, conf = _portau_classify_card(ocr_en, raw_bgr, box)
+            if rank == "JOKER" and (slot_idx < 10 or conf >= 0.60):
+                board[slot_idx] = "joker"
+            else:
+                board[slot_idx] = "normal"
 
         for i, box in enumerate(opp_boxes[:4]):
             rank, _ = _portau_classify_card(ocr_en, raw_bgr, box)
