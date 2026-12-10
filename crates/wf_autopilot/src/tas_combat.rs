@@ -137,6 +137,8 @@ pub struct CombatCandidate {
     pub kind: TargetKind,
     pub pos: [f32; 3],
     pub head: Option<[f32; 3]>,
+    #[serde(default)]
+    pub torso: Option<[f32; 3]>,
     pub weakpoints: [Option<Weakpoint>; MAX_WEAKPOINTS],
     pub vel: [f32; 3],
     pub alive: bool,
@@ -485,10 +487,28 @@ fn select_clear_aim_point(
     if matches!(c.kind, TargetKind::DestructibleGrate | TargetKind::DestructibleLoot) {
         return None;
     }
-    let fallbacks = [
-        [c.pos[0], c.pos[1] + 1.40, c.pos[2]],
-        [c.pos[0], c.pos[1] + 1.20, c.pos[2]],
-    ];
+    if let Some(torso) = c.torso {
+        if los_clear(sight_geom, coll_geom, c.kind, eye, muzzle, torso) {
+            return Some(torso);
+        }
+    }
+    // Scale body fallbacks to the enemy's live posture so occluded heads on crawling/bent enemies
+    // never jump up to standing chest height (+1.40 m) in empty air.
+    let fallbacks = if c.head.is_some() {
+        let lerp = |t: f32| {
+            [
+                c.pos[0] + (base_aim[0] - c.pos[0]) * t,
+                c.pos[1] + (base_aim[1] - c.pos[1]) * t,
+                c.pos[2] + (base_aim[2] - c.pos[2]) * t,
+            ]
+        };
+        [lerp(0.65), lerp(0.40)]
+    } else {
+        [
+            [c.pos[0], c.pos[1] + 1.40, c.pos[2]],
+            [c.pos[0], c.pos[1] + 1.20, c.pos[2]],
+        ]
+    };
     fallbacks
         .into_iter()
         .find(|&pt| los_clear(sight_geom, coll_geom, c.kind, eye, muzzle, pt))

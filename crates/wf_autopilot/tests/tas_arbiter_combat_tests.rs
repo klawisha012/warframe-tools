@@ -143,6 +143,7 @@ fn combat_priority_and_non_weapon_mode_suppression() {
         kind: TargetKind::DestructibleGrate,
         pos: [0.0, 1.5, 10.0],
         head: None,
+        torso: None,
         vel: [0.0; 3],
         weakpoints: [None; 4],
         alive: true,
@@ -152,6 +153,7 @@ fn combat_priority_and_non_weapon_mode_suppression() {
         kind: TargetKind::CaptureTarget,
         pos: [3.0, 0.0, 12.0],
         head: Some([3.0, 1.6, 12.0]),
+        torso: None,
         vel: [0.0; 3],
         weakpoints: [None; 4],
         alive: true,
@@ -161,6 +163,7 @@ fn combat_priority_and_non_weapon_mode_suppression() {
         kind: TargetKind::HostileEnemy { is_objective: true },
         pos: [-3.0, 0.0, 9.0],
         head: Some([-3.0, 1.6, 9.0]),
+        torso: None,
         vel: [0.0; 3],
         weakpoints: [None; 4],
         alive: true,
@@ -170,6 +173,7 @@ fn combat_priority_and_non_weapon_mode_suppression() {
         kind: TargetKind::HostileEnemy { is_objective: false },
         pos: [4.0, 0.0, 20.0],
         head: Some([4.0, 1.6, 20.0]),
+        torso: None,
         vel: [10.0, 0.0, 0.0],
         weakpoints: [None; 4],
         alive: true,
@@ -371,6 +375,7 @@ fn combat_does_not_shoot_through_balcony_fence_in_coll_geom() {
         kind: TargetKind::CaptureTarget,
         pos: [0.0, 1.8, 20.0],
         head: Some([0.0, 3.3, 20.0]),
+        torso: None,
         vel: [0.0; 3],
         weakpoints: [None; 4],
         alive: true,
@@ -397,6 +402,7 @@ fn combat_does_not_shoot_through_balcony_fence_in_coll_geom() {
         kind: TargetKind::DestructibleGrate,
         pos: [0.0, 1.5, 10.0],
         head: None,
+        torso: None,
         vel: [0.0; 3],
         weakpoints: [None; 4],
         alive: true,
@@ -442,6 +448,7 @@ fn weakpoint_only_aims_at_max_multiplier_and_never_falls_back_to_body() {
         kind: TargetKind::HostileEnemy { is_objective: true },
         pos: [0.0, 0.0, 12.0],
         head: Some([0.0, 2.0, 12.0]),
+        torso: None,
         weakpoints: [
             Some(Weakpoint { pos: [0.0, 0.6, 11.5], multiplier: 2.0 }),
             Some(Weakpoint { pos: [0.0, 2.4, 12.2], multiplier: 4.0 }),
@@ -500,6 +507,7 @@ fn weakpoint_only_aims_at_max_multiplier_and_never_falls_back_to_body() {
         kind: TargetKind::HostileEnemy { is_objective: false },
         pos: [0.0, 0.0, 12.0],
         head: Some([0.0, 2.2, 12.0]),
+        torso: Some([0.0, 0.95, 12.0]),
         weakpoints: [Some(Weakpoint { pos: [0.0, 2.2, 12.0], multiplier: 3.0 }), None, None, None],
         vel: [0.0; 3],
         alive: true,
@@ -560,6 +568,7 @@ fn destructible_loot_targets_bypass_weakpoint_only_and_compete_by_distance_with_
         kind: TargetKind::DestructibleLoot,
         pos: [0.0, 0.0, 5.0],
         head: Some([0.0, 0.4, 5.0]),
+        torso: None,
         weakpoints: [None; 4],
         vel: [0.0; 3],
         alive: true,
@@ -569,6 +578,7 @@ fn destructible_loot_targets_bypass_weakpoint_only_and_compete_by_distance_with_
         kind: TargetKind::HostileEnemy { is_objective: false },
         pos: [0.0, 0.0, 25.0],
         head: Some([0.0, 1.6, 25.0]),
+        torso: None,
         weakpoints: [Some(Weakpoint { pos: [0.0, 1.6, 25.0], multiplier: 3.0 }), None, None, None],
         vel: [0.0; 3],
         alive: true,
@@ -578,6 +588,7 @@ fn destructible_loot_targets_bypass_weakpoint_only_and_compete_by_distance_with_
         kind: TargetKind::PriorityEnemy { is_objective: false },
         pos: [0.0, 0.0, 20.0],
         head: Some([0.0, 1.6, 20.0]),
+        torso: None,
         weakpoints: [Some(Weakpoint { pos: [0.0, 1.6, 20.0], multiplier: 2.0 }), None, None, None],
         vel: [0.0; 3],
         alive: true,
@@ -639,4 +650,46 @@ fn destructible_loot_targets_bypass_weakpoint_only_and_compete_by_distance_with_
     });
     assert!(!d3.need_warframe_weapons);
     assert_eq!(d3.action, CombatAction::None);
+}
+
+#[test]
+fn crawling_enemy_occluded_head_falls_back_to_animated_torso_not_standing_height() {
+    let combat = TasCombat::new(LoadoutPolicy::default());
+    let weapon_ok = WeaponState {
+        active_slot: WeaponSlot::Primary,
+        ammo_in_clip: 20,
+        clip_size: 30,
+        reserve_ammo: 100,
+    };
+    // Narrow post blocks the crawling head at x=0.8, y=0.22, z=10.0, while torso at x=0.0, y=0.28, z=10.0 is clear.
+    let post = Geometry::from_tris(box_tris([0.4, 0.0, 5.8], [1.2, 2.0, 6.2]));
+    let crawler = CombatCandidate {
+        id: 99,
+        kind: TargetKind::HostileEnemy { is_objective: false },
+        pos: [0.0, 0.0, 10.0],
+        head: Some([0.8, 0.22, 10.0]),
+        torso: Some([0.0, 0.28, 10.0]),
+        weakpoints: [Some(Weakpoint { pos: [0.8, 0.22, 10.0], multiplier: 2.0 }), None, None, None],
+        vel: [0.0; 3],
+        alive: true,
+    };
+    let d = combat.evaluate(&CombatEvalInput {
+        player_pos: [0.0; 3],
+        player_vel: [0.0; 3],
+        move_dir: [0.0, 0.0, 1.0],
+        mode: MoveMode::ParkourGround,
+        in_wukong_cloud: false,
+        sight_geom: Some(&post),
+        coll_geom: None,
+        weapon: weapon_ok,
+        candidates: &[crawler],
+        allow_idle_reload: false,
+        weakpoint_only: false,
+    });
+    match d.action {
+        CombatAction::Shoot { target_id: 99, aim_point, .. } => {
+            assert!((aim_point[1] - 0.28).abs() < 0.01, "must aim at animated torso y=0.28, got {:?}", aim_point);
+        }
+        other => panic!("expected Shoot on crawling torso, got {:?}", other),
+    }
 }

@@ -1330,6 +1330,8 @@ mod tests {
             distance: 0.0,
             rarity: Rarity::Unknown,
             head: None,
+            torso: None,
+            bones: crate::SkeletonBoneIndices::default(),
             bounds: None,
             weakpoints: Vec::new(),
             service: false,

@@ -143,6 +143,51 @@ pub struct LiveTargetTrack {
     pub updated: Instant,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SkeletonBoneIndices {
+    pub head: Option<u32>,
+    pub torso: Option<u32>,
+}
+
+/// Verified offsets for reading live animated bone transforms from `Avatar -> AnimInstance -> Skeleton`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SkeletonOffsets {
+    pub avatar_world_mat_off: u64,
+    pub avatar_skel_ptr_off: u64,
+    pub avatar_head_bone_off: u64,
+    pub skel_buffers_off: u64,
+    pub skel_mesh_handle_off: u64,
+    pub skel_active_buf_off: u64,
+    pub skel_buf_ready_off: u64,
+    pub skel_use_prev_off: u64,
+    pub mesh_sdata_handle_off: u64,
+    pub sdata_bones_off: u64,
+}
+
+impl SkeletonOffsets {
+    pub const fn static_known() -> Self {
+        Self {
+            avatar_world_mat_off: 0xA0,
+            avatar_skel_ptr_off: 0x130,
+            avatar_head_bone_off: 0x5A0,
+            skel_buffers_off: 0x3E8,
+            skel_mesh_handle_off: 0x4B0,
+            skel_active_buf_off: 0x4C0,
+            skel_buf_ready_off: 0x4C4,
+            skel_use_prev_off: 0x4C5,
+            mesh_sdata_handle_off: 0x6A0,
+            sdata_bones_off: 0x78,
+        }
+    }
+
+    pub const fn is_verified(&self) -> bool {
+        self.avatar_skel_ptr_off != 0
+            && self.skel_buffers_off != 0
+            && self.skel_active_buf_off > self.skel_buffers_off
+            && self.skel_use_prev_off >= self.skel_active_buf_off
+    }
+}
+
 #[derive(Clone)]
 pub struct Object {
     pub address: u64,
@@ -155,6 +200,10 @@ pub struct Object {
     pub distance: f32,
     pub rarity: Rarity,
     pub head: Option<[f32; 3]>,
+    /// Live animated chest/spine/hip bone (or AABB center) for posture-aware torso fallback.
+    pub torso: Option<[f32; 3]>,
+    /// Resolved skeleton bone indices for 1 kHz live animated tracking.
+    pub bones: SkeletonBoneIndices,
     /// Live world-space entity AABB `(boundsMin +0x100, boundsMax +0x110)` when valid.
     pub bounds: Option<([f32; 3], [f32; 3])>,
     /// Vulnerable hit locations sorted by damage multiplier descending (highest multiplier first).
@@ -194,6 +243,8 @@ pub struct LiveTargetRef {
     pub addr: u64,
     pub handle: u64,
     pub kind: LiveTargetKind,
+    /// Resolved animated skeleton bone index (head or torso) for 1 kHz tracking.
+    pub bone_idx: Option<u32>,
 }
 
 /// Currently locked combat target polled at ~1 kHz for zero-lag posture tracking and liveness.
@@ -395,6 +446,133 @@ pub fn valid_entity_bounds(pos: [f32; 3], bmin: [f32; 3], bmax: [f32; 3]) -> Opt
     Some((bmin, bmax))
 }
 
+/// Transforms a bone's local 3x4 row-major matrix (`[m00,m01,m02,tx, m10,m11,m12,ty, m20,m21,m22,tz]`)
+/// into world space via the entity's 4x4 row-major `worldTransform` (`+0xA0..+0xDF`), matching
+/// `Avatar::EyePosition()`. Rejects unskinned local-origin nodes (`|local| < 0.03 m`).
+pub fn transform_bone_local_to_world(world_mat: &[f32; 16], bone_mat3x4: &[f32; 12]) -> Option<[f32; 3]> {
+    let lx = bone_mat3x4[3];
+    let ly = bone_mat3x4[7];
+    let lz = bone_mat3x4[11];
+    if !lx.is_finite() || !ly.is_finite() || !lz.is_finite() {
+        return None;
+    }
+    if lx * lx + ly * ly + lz * lz < 0.03 * 0.03 {
+        return None;
+    }
+    if !world_mat.iter().all(|v| v.is_finite()) {
+        return None;
+    }
+    let wx = lx * world_mat[0] + ly * world_mat[4] + lz * world_mat[8] + world_mat[12];
+    let wy = lx * world_mat[1] + ly * world_mat[5] + lz * world_mat[9] + world_mat[13];
+    let wz = lx * world_mat[2] + ly * world_mat[6] + lz * world_mat[10] + world_mat[14];
+    let ww = lx * world_mat[3] + ly * world_mat[7] + lz * world_mat[11] + world_mat[15];
+    let out = if ww.abs() > 1e-6 {
+        [wx / ww, wy / ww, wz / ww]
+    } else {
+        [wx, wy, wz]
+    };
+    out.iter().all(|v| v.is_finite()).then_some(out)
+}
+
+/// Selects the best animated `head` and `torso` bone indices from a skeleton's bone name list.
+/// Skips index `0` (`GAME_C1_ROOT`) and rejects unskinned mesh/attachment nodes (`mesh_`, `ATT_`, `FX_`, `OG`).
+pub fn classify_skeleton_bones(bone_names: &[&str]) -> SkeletonBoneIndices {
+    let mut best_head: Option<(u8, u32)> = None;
+    let mut best_torso: Option<(u8, u32)> = None;
+    let mut best_generic_head: Option<(u8, u32)> = None;
+    let mut best_generic_torso: Option<(u8, u32)> = None;
+
+    for (idx, &raw) in bone_names.iter().enumerate().skip(1) {
+        if raw.is_empty() {
+            continue;
+        }
+        let up = raw.to_ascii_uppercase();
+        if up.starts_with("MESH_")
+            || up.starts_with("ATT_")
+            || up.starts_with("FX_")
+            || up.starts_with("OG")
+            || up.contains("ATTACH")
+            || up.contains("WEAPON")
+            || up.contains("PROJ")
+        {
+            continue;
+        }
+        let i = idx as u32;
+        if up.starts_with("GAME_") {
+            let h_score = if up == "GAME_C1_HEAD1" {
+                100
+            } else if up.contains("HEAD") && !up.contains("HEADCNCT") && !up.contains("HELM") {
+                95
+            } else if up.contains("HEADCNCT") {
+                85
+            } else if up.contains("NOSE")
+                || up.contains("FACE")
+                || up.contains("SKULL")
+                || up.contains("JAW")
+                || (up.contains("EYE") && !up.contains("LID") && !up.contains("LASH") && !up.contains("BROW"))
+            {
+                80
+            } else if up.contains("NECK2") {
+                72
+            } else if up.contains("NECK") {
+                70
+            } else if up.contains("BODYTOP") || up.contains("CHEST") || up.contains("TORSO") {
+                55
+            } else if let Some(pos) = up.find("SPINE") {
+                let digit = up[pos + 5..]
+                    .bytes()
+                    .next()
+                    .and_then(|b| b.is_ascii_digit().then_some(b - b'0'))
+                    .unwrap_or(1);
+                50 + digit.min(4)
+            } else if up.contains("COG") || up.contains("CORE") || up.contains("HIP") || up.contains("PELVIS") {
+                40
+            } else {
+                0
+            };
+            if h_score > 0 && best_head.is_none_or(|(s, _)| h_score > s) {
+                best_head = Some((h_score, i));
+            }
+
+            let t_score = if up.contains("TORSO") || up.contains("CHEST") || up.contains("BODYTOP") {
+                100
+            } else if up == "GAME_C1_SPINE3" || up == "GAME_C1_SPINE2" || up == "GAME_C1_SPINE4" {
+                95
+            } else if up.contains("SPINE") {
+                85
+            } else if up.contains("COG") || up.contains("CORE") {
+                75
+            } else if up.contains("HIP") || up.contains("PELVIS") {
+                70
+            } else {
+                0
+            };
+            if t_score > 0 && best_torso.is_none_or(|(s, _)| t_score > s) {
+                best_torso = Some((t_score, i));
+            }
+        } else {
+            // Non-GAME_ fallback only for custom rigs that lack standard GAME_* bone names.
+            if (up.contains("HEAD") || up.contains("NECK")) && !up.contains("HEADB") && up.len() <= 24 {
+                let s = if up.contains("HEAD") { 60 } else { 50 };
+                if best_generic_head.is_none_or(|(bs, _)| s > bs) {
+                    best_generic_head = Some((s, i));
+                }
+            }
+            if up.contains("SPINE") || up.contains("CHEST") || up.contains("TORSO") || up.contains("PELVIS") {
+                let s = if up.contains("SPINE") || up.contains("CHEST") { 60 } else { 50 };
+                if best_generic_torso.is_none_or(|(bs, _)| s > bs) {
+                    best_generic_torso = Some((s, i));
+                }
+            }
+        }
+    }
+
+    SkeletonBoneIndices {
+        head: best_head.or(best_generic_head).map(|(_, i)| i),
+        torso: best_torso.or(best_generic_torso).map(|(_, i)| i),
+    }
+}
+
 /// Resolves the live posture-aware head position from `Avatar.headPosition (+0x4B0)` and
 /// `boundsMin/boundsMax (+0x100/+0x110)` so crouched, knocked-down, jumped, and lifted enemies
 /// are tracked at their real animated height rather than a fixed standing offset.
@@ -411,13 +589,13 @@ pub fn resolve_posture_head(
         let dy = h[1] - pos[1];
         if d_root >= 0.12 && hdist < 2.2 {
             if let Some((bmin, bmax)) = bounds {
-                let pad = 0.45;
-                let in_box = h[0] >= bmin[0] - pad
-                    && h[0] <= bmax[0] + pad
-                    && h[1] >= bmin[1] - pad
-                    && h[1] <= bmax[1] + pad
-                    && h[2] >= bmin[2] - pad
-                    && h[2] <= bmax[2] + pad;
+                let pad_xz = 0.45;
+                let in_box = h[0] >= bmin[0] - pad_xz
+                    && h[0] <= bmax[0] + pad_xz
+                    && h[1] >= bmin[1] - 0.15
+                    && h[1] <= bmax[1] + 0.20
+                    && h[2] >= bmin[2] - pad_xz
+                    && h[2] <= bmax[2] + pad_xz;
                 if in_box {
                     return Some(h);
                 }
@@ -677,5 +855,60 @@ mod weakpoint_tests {
         let nox = resolve_enemy_weakpoints("GrineerNoxAvatar", &[], pos, head, &[]);
         assert_eq!(nox.len(), 1);
         assert_eq!(nox[0].multiplier, 4.0);
+    }
+
+    #[test]
+    fn skeleton_bone_classifier_and_transform_track_crawling_posture() {
+        let names = [
+            "GAME_C1_ROOT",
+            "GAME_C1_HIP1",
+            "GAME_C1_SPINE1",
+            "GAME_C1_SPINE3",
+            "GAME_C1_NECK1",
+            "GAME_C1_HEAD1",
+            "Head",
+            "mesh_HeadA",
+            "ATT_C1_CHESTARMOUR",
+        ];
+        let idx = classify_skeleton_bones(&names);
+        assert_eq!(idx.head, Some(5));
+        assert_eq!(idx.torso, Some(3));
+
+        // 90° yaw world transform at (10, 2, -5): local +Z maps to world +X.
+        let world_mat = [
+            0.0, 0.0, -1.0, 0.0,
+            0.0, 1.0, 0.0, 0.0,
+            1.0, 0.0, 0.0, 0.0,
+            10.0, 2.0, -5.0, 1.0,
+        ];
+        // Crawling enemy: head bone is 0.22 m off ground and 0.85 m forward along local +Z.
+        let crawling_head = [
+            1.0, 0.0, 0.0, 0.0,
+            0.0, 1.0, 0.0, 0.22,
+            0.0, 0.0, 1.0, 0.85,
+        ];
+        let w = transform_bone_local_to_world(&world_mat, &crawling_head).unwrap();
+        assert!((w[0] - 10.85).abs() < 1e-4);
+        assert!((w[1] - 2.22).abs() < 1e-4);
+        assert!((w[2] - (-5.0)).abs() < 1e-4);
+
+        // Unskinned mesh node at local (0,0,0) is rejected.
+        let origin_node = [
+            1.0, 0.0, 0.0, 0.0,
+            0.0, 1.0, 0.0, 0.0,
+            0.0, 0.0, 1.0, 0.0,
+        ];
+        assert_eq!(transform_bone_local_to_world(&world_mat, &origin_node), None);
+
+        // Tightened AABB top check rejects stale standing +1.60 headPosition when AABB is crouched/crawling.
+        let stale_standing = resolve_posture_head(
+            "RifleLancerAvatar",
+            &[],
+            [0.0, 0.0, 0.0],
+            valid_entity_bounds([0.0, 0.0, 0.0], [-0.5, 0.0, -0.5], [0.5, 0.65, 0.5]),
+            Some([0.0, 1.60, 0.0]),
+        )
+        .unwrap();
+        assert!(stale_standing[1] < 0.65, "stale +1.60 must not override crawling AABB, got {:?}", stale_standing);
     }
 }

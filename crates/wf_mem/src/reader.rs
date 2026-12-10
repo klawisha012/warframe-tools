@@ -42,6 +42,7 @@ pub struct RuntimeRvas {
     pub entity_type: u64,
     pub ability_offsets: crate::ability_reader::AbilityOffsets,
     pub vitals_offsets: crate::vitals::VitalsOffsets,
+    pub skeleton_offsets: crate::SkeletonOffsets,
 }
 
 impl RuntimeRvas {
@@ -53,6 +54,7 @@ impl RuntimeRvas {
             entity_type: ENTITY_TYPE_RVA,
             ability_offsets: crate::ability_reader::DEFAULT_OFFSETS,
             vitals_offsets: crate::vitals::DEFAULT_VITALS_OFFSETS,
+            skeleton_offsets: crate::SkeletonOffsets::static_known(),
         }
     }
 
@@ -203,8 +205,71 @@ fn resolve_entity_type_from_pe(pe: &[u8]) -> Option<u64> {
     None
 }
 
-/// Resolves all engine RVAs, `entity_type`, `ability_offsets`, and `vitals_offsets` directly from
-/// PE `.text`/`.rdata` starting from zeroed [`RuntimeRvas::default`] (strict fail-closed).
+/// Resolves live skeleton bone-buffer offsets directly from `Avatar::EyePosition()` in `.text`,
+/// anchored by the unique error string `"Bad Avatar SimTransform in EyePosition()"`.
+pub fn resolve_skeleton_offsets_from_pe_bytes(pe_bytes: &[u8]) -> Option<crate::SkeletonOffsets> {
+    let (text_va, text_vsz, text_raw, text_rsz) = crate::type_info::find_pe_section(pe_bytes, b".text")?;
+    let (rdata_va, _, rdata_raw, rdata_rsz) = crate::type_info::find_pe_section(pe_bytes, b".rdata")?;
+    let text = pe_bytes.get(text_raw..text_raw + text_rsz.max(text_vsz).min(pe_bytes.len() - text_raw))?;
+    let rdata = pe_bytes.get(rdata_raw..rdata_raw + rdata_rsz.min(pe_bytes.len() - rdata_raw))?;
+    let needle = b"Bad Avatar SimTransform in EyePosition()\0";
+    let s_off = rdata.windows(needle.len()).position(|w| w == needle)?;
+    let s_rva = rdata_va + s_off as u64;
+    let xrefs = crate::type_info::collect_rip_lea_xrefs(text, text_va, &[s_rva]);
+    let xref_pos = *xrefs.get(&s_rva)?.first()?;
+    let win_start = xref_pos.saturating_sub(0x900);
+    let win = &text[win_start..xref_pos];
+    // Triple-buffer `(active + 2) % 3` division magic inside Avatar::EyePosition().
+    let div3 = [0x48u8, 0xB8, 0xAB, 0xAA, 0xAA, 0xAA, 0xAA, 0xAA, 0xAA, 0xAA, 0x48, 0x83, 0xC1, 0x02, 0x48, 0xF7, 0xE1];
+    let magic = win.windows(div3.len()).position(|w| w == div3)?;
+    let pre = &win[magic.saturating_sub(0x60)..magic];
+    let post = &win[magic + div3.len()..(magic + div3.len() + 0x90).min(win.len())];
+
+    let read_u32 = |s: &[u8], i: usize| -> u64 {
+        u32::from_le_bytes(s[i..i + 4].try_into().unwrap()) as u64
+    };
+    let head_p = pre.windows(10).position(|w| {
+        w[0..3] == [0x44, 0x8B, 0x8E] && w[7..10] == [0x41, 0x83, 0xF9]
+    })?;
+    let skel_p = pre.windows(10).position(|w| {
+        w[0..3] == [0x4C, 0x8B, 0x86] && w[7..10] == [0x4D, 0x85, 0xC0]
+    })?;
+    let use_prev_p = pre.windows(9).position(|w| {
+        w[0..3] == [0x41, 0x80, 0xB8] && w[7] == 0x00 && w[8] == 0x74
+    })?;
+    let active_p = pre.windows(7).rposition(|w| w[0..3] == [0x41, 0x8B, 0x88])?;
+    let buf_p = post.windows(8).position(|w| w[0..4] == [0x4A, 0x03, 0x84, 0x01])?;
+    let ready_p = post.windows(9).position(|w| {
+        w[0..3] == [0x41, 0x80, 0xB8] && w[7] == 0x00 && w[8] == 0x74
+    })?;
+    let mut out = crate::SkeletonOffsets {
+        avatar_world_mat_off: 0xA0,
+        avatar_skel_ptr_off: read_u32(pre, skel_p + 3),
+        avatar_head_bone_off: read_u32(pre, head_p + 3),
+        skel_buffers_off: read_u32(post, buf_p + 4),
+        skel_mesh_handle_off: 0x4B0,
+        skel_active_buf_off: read_u32(pre, active_p + 3),
+        skel_buf_ready_off: read_u32(post, ready_p + 3),
+        skel_use_prev_off: read_u32(pre, use_prev_p + 3),
+        mesh_sdata_handle_off: 0x6A0,
+        sdata_bones_off: 0x78,
+    };
+    // Follow `call GetBoneMatrix` (`41 8B D1 49 8B C8 E8 <rel32>`) to extract `skel_mesh_handle_off`.
+    if let Some(call_p) = post.windows(11).position(|w| w[0..7] == [0x41, 0x8B, 0xD1, 0x49, 0x8B, 0xC8, 0xE8]) {
+        let rel = i32::from_le_bytes(post[call_p + 7..call_p + 11].try_into().unwrap()) as i64;
+        let next_pos = (win_start + magic + div3.len() + call_p + 11) as i64;
+        let callee = (next_pos + rel) as usize;
+        if let Some(body) = text.get(callee..callee.saturating_add(16).min(text.len())) {
+            if body.len() >= 7 && body[0..3] == [0x48, 0x8B, 0x81] {
+                out.skel_mesh_handle_off = read_u32(body, 3);
+            }
+        }
+    }
+    out.is_verified().then_some(out)
+}
+
+/// Resolves all engine RVAs, `entity_type`, `ability_offsets`, `vitals_offsets`, and `skeleton_offsets`
+/// directly from PE `.text`/`.rdata` starting from zeroed [`RuntimeRvas::default`] (strict fail-closed).
 pub fn resolve_rvas_from_pe_bytes(pe_bytes: &[u8]) -> (RuntimeRvas, usize) {
     let Some((va, vsize, raw_ptr, raw_size)) = crate::type_info::find_pe_section(pe_bytes, b".text") else {
         return (RuntimeRvas::default(), 0);
@@ -226,6 +291,7 @@ pub fn resolve_rvas_from_pe_bytes(pe_bytes: &[u8]) -> (RuntimeRvas, usize) {
             crate::vitals::resolve_vitals_offsets_from_pe_bytes(pe_bytes, rvas.intern_table)
                 .unwrap_or_default();
     }
+    rvas.skeleton_offsets = resolve_skeleton_offsets_from_pe_bytes(pe_bytes).unwrap_or_default();
     (rvas, matched)
 }
 
@@ -984,7 +1050,7 @@ fn build_frame_with(p: &Process, base: u64, rvas: &RuntimeRvas, cache: &mut Hash
     let catalog = cap.objects.iter().filter(positioned).filter_map(|o| o.position.map(|pos| Object {
         address: o.address, handle: o.handle, pos, kind: o.info.names[0].clone(), hierarchy: o.info.names.clone(), categories: o.info.categories.clone(),
         projected: None, distance: (0..3).map(|i| (pos[i] - me[i]).powi(2)).sum::<f32>().sqrt(),
-        rarity: rarity(&o.info.names[0]), head: None, bounds: None, weakpoints: Vec::new(), service: o.info.service })).collect();
+        rarity: rarity(&o.info.names[0]), head: None, torso: None, bones: crate::SkeletonBoneIndices::default(), bounds: None, weakpoints: Vec::new(), service: o.info.service })).collect();
     let door_hints = cap.objects.iter().filter(|o| o.info.is_door_hint).map(|o| (o.address, o.handle)).collect();
     let avatars = cap.objects.iter()
         .filter(|o| o.id >= 0 && o.position.is_some() && o.info.names.iter().any(|n| n == "TennoAvatar"))
@@ -1352,6 +1418,245 @@ fn bounds_center_or_pos(pos: [f32; 3], bounds: Option<([f32; 3], [f32; 3])>) -> 
     ])
 }
 
+static SKELETON_BONE_CACHE: OnceLock<RwLock<(u64, HashMap<u64, crate::SkeletonBoneIndices>)>> =
+    OnceLock::new();
+
+#[derive(Default)]
+struct AvatarAnimatedPose {
+    head: Option<[f32; 3]>,
+    torso: Option<[f32; 3]>,
+    bones: crate::SkeletonBoneIndices,
+}
+
+fn read_world_matrix(p: &Process, addr: u64, pos: [f32; 3], off: &crate::SkeletonOffsets) -> Option<[f32; 16]> {
+    let mut raw = [0u8; 64];
+    p.read_into(addr + off.avatar_world_mat_off, &mut raw).ok()?;
+    let m: [f32; 16] = std::array::from_fn(|i| f32_at(&raw, i * 4));
+    if !finite(&m) {
+        return None;
+    }
+    let d2 = (m[12] - pos[0]).powi(2) + (m[13] - pos[1]).powi(2) + (m[14] - pos[2]).powi(2);
+    (d2 <= 2.0 * 2.0).then_some(m)
+}
+
+/// Reads the active triple-buffered bone matrix array `(buf_ptr, bone_count, mesh_handle)` from `AnimInstance`.
+fn read_skel_active_buffer(
+    p: &Process,
+    skel: u64,
+    off: &crate::SkeletonOffsets,
+) -> Option<(u64, u32, u64)> {
+    if skel < 0x10000 || !off.is_verified() {
+        return None;
+    }
+    let span = (off.skel_use_prev_off - off.skel_buffers_off + 1) as usize;
+    if !(48..=512).contains(&span) {
+        return None;
+    }
+    let mut hdr = [0u8; 512];
+    let slice = &mut hdr[..span];
+    p.read_into(skel + off.skel_buffers_off, slice).ok()?;
+    let act_rel = (off.skel_active_buf_off - off.skel_buffers_off) as usize;
+    let ready_rel = (off.skel_buf_ready_off - off.skel_buffers_off) as usize;
+    let prev_rel = (off.skel_use_prev_off - off.skel_buffers_off) as usize;
+    if act_rel + 4 > span || ready_rel >= span || prev_rel >= span {
+        return None;
+    }
+    let active = u32::from_le_bytes(slice[act_rel..act_rel + 4].try_into().ok()?);
+    let ready = slice[ready_rel];
+    let use_prev = slice[prev_rel];
+    let slot = if use_prev != 0 {
+        (active.wrapping_add(2) % 3) as usize
+    } else if ready != 0 {
+        (active % 3) as usize
+    } else {
+        return None;
+    };
+    let bptr = u64_at(slice, slot * 16);
+    let blen = u32::from_le_bytes(slice[slot * 16 + 8..slot * 16 + 12].try_into().ok()?);
+    let nbones = blen / 48;
+    if bptr < 0x10000 || nbones == 0 || nbones > 1024 {
+        return None;
+    }
+    let mesh_rel = off.skel_mesh_handle_off.checked_sub(off.skel_buffers_off)? as usize;
+    let mesh_handle = if mesh_rel + 8 <= span { u64_at(slice, mesh_rel) } else { 0 };
+    Some((bptr, nbones, mesh_handle))
+}
+
+fn read_bone_world(
+    p: &Process,
+    world_mat: &[f32; 16],
+    pos: [f32; 3],
+    bptr: u64,
+    nbones: u32,
+    bone_idx: u32,
+) -> Option<[f32; 3]> {
+    if bone_idx == 0 || bone_idx >= nbones {
+        return None;
+    }
+    let mut raw = [0u8; 48];
+    p.read_into(bptr + bone_idx as u64 * 48, &mut raw).ok()?;
+    let bm: [f32; 12] = std::array::from_fn(|i| f32_at(&raw, i * 4));
+    let w = crate::transform_bone_local_to_world(world_mat, &bm)?;
+    let d2 = (w[0] - pos[0]).powi(2) + (w[1] - pos[1]).powi(2) + (w[2] - pos[2]).powi(2);
+    (d2 <= 6.0 * 6.0).then_some(w)
+}
+
+fn resolve_sdata_bones(
+    p: &Process,
+    mesh_handle: u64,
+    intern_table: Option<u64>,
+    off: &crate::SkeletonOffsets,
+) -> crate::SkeletonBoneIndices {
+    let Some(table) = intern_table.filter(|&t| t != 0) else {
+        return crate::SkeletonBoneIndices::default();
+    };
+    if mesh_handle < 0x10000 {
+        return crate::SkeletonBoneIndices::default();
+    }
+    let Ok(mesh) = p.q(mesh_handle) else {
+        return crate::SkeletonBoneIndices::default();
+    };
+    if mesh < 0x10000 {
+        return crate::SkeletonBoneIndices::default();
+    }
+    let Ok(sdata_h) = p.q(mesh + off.mesh_sdata_handle_off) else {
+        return crate::SkeletonBoneIndices::default();
+    };
+    if sdata_h < 0x10000 {
+        return crate::SkeletonBoneIndices::default();
+    }
+    let Ok(sdata) = p.q(sdata_h) else {
+        return crate::SkeletonBoneIndices::default();
+    };
+    if sdata < 0x10000 {
+        return crate::SkeletonBoneIndices::default();
+    }
+
+    let lock = SKELETON_BONE_CACHE.get_or_init(|| RwLock::new((0, HashMap::new())));
+    {
+        let guard = lock.read().unwrap();
+        if guard.0 == table {
+            if let Some(&cached) = guard.1.get(&sdata) {
+                return cached;
+            }
+        }
+    }
+
+    let mut hdr = [0u8; 16];
+    let resolved = if p.read_into(sdata + off.sdata_bones_off, &mut hdr).is_ok() {
+        let dptr = u64_at(&hdr, 0);
+        let dlen = u32::from_le_bytes(hdr[8..12].try_into().unwrap()) as usize;
+        let count = (dlen / 12).min(512);
+        if dptr >= 0x10000 && count > 1 {
+            if let Ok(raw) = p.bytes(dptr, count * 12) {
+                let owned: Vec<String> = (0..count)
+                    .map(|i| {
+                        let nid = u32::from_le_bytes(raw[i * 12..i * 12 + 4].try_into().unwrap());
+                        read_intern_string(p, table, nid).unwrap_or_default()
+                    })
+                    .collect();
+                let refs: Vec<&str> = owned.iter().map(String::as_str).collect();
+                crate::classify_skeleton_bones(&refs)
+            } else {
+                crate::SkeletonBoneIndices::default()
+            }
+        } else {
+            crate::SkeletonBoneIndices::default()
+        }
+    } else {
+        crate::SkeletonBoneIndices::default()
+    };
+
+    let mut guard = lock.write().unwrap();
+    if guard.0 != table {
+        guard.0 = table;
+        guard.1.clear();
+    }
+    if guard.1.len() < 512 {
+        guard.1.insert(sdata, resolved);
+    }
+    resolved
+}
+
+/// Reads an enemy avatar's live animated head and torso bone world coordinates from `*(avatar + 0x130)`.
+/// Tracks crawling, crouching, bending, staggering, and knocked-down poses directly from the rendered skeleton.
+fn read_avatar_animated_pose(
+    p: &Process,
+    addr: u64,
+    pos: [f32; 3],
+    intern_table: Option<u64>,
+    off: &crate::SkeletonOffsets,
+) -> AvatarAnimatedPose {
+    let mut out = AvatarAnimatedPose::default();
+    if !off.is_verified() {
+        return out;
+    }
+    let Some(world_mat) = read_world_matrix(p, addr, pos, off) else {
+        return out;
+    };
+    let Ok(skel) = p.q(addr + off.avatar_skel_ptr_off) else {
+        return out;
+    };
+    let Some((bptr, nbones, mesh_handle)) = read_skel_active_buffer(p, skel, off) else {
+        return out;
+    };
+    let mut h_raw = [0u8; 4];
+    let m_head_bone = p
+        .read_into(addr + off.avatar_head_bone_off, &mut h_raw)
+        .ok()
+        .map(|()| u32::from_le_bytes(h_raw))
+        .filter(|&i| i > 0 && i < nbones);
+    let sdata_bones = resolve_sdata_bones(p, mesh_handle, intern_table, off);
+
+    if let Some(hi) = m_head_bone {
+        if let Some(w) = read_bone_world(p, &world_mat, pos, bptr, nbones, hi) {
+            out.head = Some(w);
+            out.bones.head = Some(hi);
+        }
+    }
+    if out.head.is_none() {
+        if let Some(hi) = sdata_bones.head.filter(|&i| i > 0 && i < nbones) {
+            if let Some(w) = read_bone_world(p, &world_mat, pos, bptr, nbones, hi) {
+                out.head = Some(w);
+                out.bones.head = Some(hi);
+            }
+        }
+    }
+    if let Some(ti) = sdata_bones.torso.filter(|&i| i > 0 && i < nbones) {
+        if Some(ti) == out.bones.head {
+            out.torso = out.head;
+            out.bones.torso = Some(ti);
+        } else if let Some(w) = read_bone_world(p, &world_mat, pos, bptr, nbones, ti) {
+            out.torso = Some(w);
+            out.bones.torso = Some(ti);
+        }
+    }
+    out
+}
+
+/// Fast 1 kHz live animated bone lookup for the currently locked combat target (zero string/cache lookups).
+fn read_avatar_bone_fast(
+    p: &Process,
+    addr: u64,
+    pos: [f32; 3],
+    bone_idx: Option<u32>,
+    off: &crate::SkeletonOffsets,
+) -> Option<[f32; 3]> {
+    if !off.is_verified() {
+        return None;
+    }
+    let world_mat = read_world_matrix(p, addr, pos, off)?;
+    let skel = p.q(addr + off.avatar_skel_ptr_off).ok()?;
+    let (bptr, nbones, _) = read_skel_active_buffer(p, skel, off)?;
+    let idx = bone_idx.or_else(|| {
+        let mut raw = [0u8; 4];
+        p.read_into(addr + off.avatar_head_bone_off, &mut raw).ok()?;
+        let v = u32::from_le_bytes(raw);
+        (v > 0 && v < nbones).then_some(v)
+    })?;
+    read_bone_world(p, &world_mat, pos, bptr, nbones, idx)
+}
+
 #[derive(Default)]
 struct AvatarTracker {
     active_addr: u64,
@@ -1513,14 +1818,27 @@ fn tick(p: &Process, base: u64, rvas: &RuntimeRvas, hwnd: isize, pid: u32, regis
         let bounds = (enemy || destructible)
             .then(|| read_entity_bounds(p, e.address, pos))
             .flatten();
-        // Голова (+0x4B0) с учётом живого AABB (+0x100/+0x110): корректно отслеживает присед, прыжок, полёт и сбитие с ног.
-        let head = if enemy {
-            let raw_head = p.pos(e.address + HEAD_OFFSET).ok();
-            crate::resolve_posture_head(&e.info.names[0], &e.info.names, pos, bounds, raw_head)
+        // Живой анимированный скелет (`*(avatar+0x130)`) отслеживает ползание, присед, наклон и сбитие с ног;
+        // при отсутствии анимации (далеко за стеной) откатываемся к `+0x4B0` и живому AABB (`+0x100/+0x110`).
+        let (head, torso, bones) = if enemy {
+            let pose = read_avatar_animated_pose(
+                p,
+                e.address,
+                pos,
+                intern_table,
+                &rvas.skeleton_offsets,
+            );
+            let head = pose.head.or_else(|| {
+                let raw_head = p.pos(e.address + HEAD_OFFSET).ok();
+                crate::resolve_posture_head(&e.info.names[0], &e.info.names, pos, bounds, raw_head)
+            });
+            let torso = pose.torso.or_else(|| bounds.map(|_| bounds_center_or_pos(pos, bounds)));
+            (head, torso, pose.bones)
         } else if destructible {
-            Some(bounds_center_or_pos(pos, bounds))
+            let c = bounds_center_or_pos(pos, bounds);
+            (Some(c), Some(c), crate::SkeletonBoneIndices::default())
         } else {
-            None
+            (None, None, crate::SkeletonBoneIndices::default())
         };
         let weakpoints = if enemy {
             let attached: Vec<crate::Weakpoint> = proxy_by_owner
@@ -1550,7 +1868,7 @@ fn tick(p: &Process, base: u64, rvas: &RuntimeRvas, hwnd: isize, pid: u32, regis
         }
         Some(Object { address: e.address, handle: e.handle, pos, kind: e.info.names[0].clone(), hierarchy: e.info.names.clone(),
                       categories: cats, projected: project(&matrix, &pos),
-                      distance, rarity: rarity(&e.info.names[0]), head, bounds, weakpoints, service: e.info.service })
+                      distance, rarity: rarity(&e.info.names[0]), head, torso, bones, bounds, weakpoints, service: e.info.service })
     }).collect();
     let cap_objects: Vec<Object> = frame.objects.par_iter()
         .filter(|e| e.info.capability_relevant)
@@ -1575,6 +1893,8 @@ fn tick(p: &Process, base: u64, rvas: &RuntimeRvas, hwnd: isize, pid: u32, regis
                 distance,
                 rarity: rarity(&e.info.names[0]),
                 head: None,
+                torso: None,
+                bones: crate::SkeletonBoneIndices::default(),
                 bounds: None,
                 weakpoints: Vec::new(),
                 service: e.info.service,
@@ -1835,15 +2155,24 @@ pub fn start(shared: Arc<RwLock<Shared>>, pid: Option<u32>) {
                                                 .unwrap_or(false);
                                         if let Ok(t_pos) = process.pos(tgt.addr + 0x70) {
                                             if finite(&t_pos) {
-                                                let bounds = read_entity_bounds(&process, tgt.addr, t_pos);
-                                                let raw_head = process.pos(tgt.addr + HEAD_OFFSET).ok();
-                                                let aim_pos = crate::resolve_posture_head(
-                                                    "",
-                                                    &[],
+                                                let aim_pos = read_avatar_bone_fast(
+                                                    &process,
+                                                    tgt.addr,
                                                     t_pos,
-                                                    bounds,
-                                                    raw_head,
+                                                    tgt.bone_idx,
+                                                    &rvas.skeleton_offsets,
                                                 )
+                                                .or_else(|| {
+                                                    let bounds = read_entity_bounds(&process, tgt.addr, t_pos);
+                                                    let raw_head = process.pos(tgt.addr + HEAD_OFFSET).ok();
+                                                    crate::resolve_posture_head(
+                                                        "",
+                                                        &[],
+                                                        t_pos,
+                                                        bounds,
+                                                        raw_head,
+                                                    )
+                                                })
                                                 .unwrap_or([t_pos[0], t_pos[1] + 1.55, t_pos[2]]);
                                                 *crate::LIVE_TARGET_TRACK.write().unwrap() =
                                                     Some(crate::LiveTargetTrack {
@@ -2399,6 +2728,17 @@ mod tests {
         assert_eq!(Some(base), lowest);
         println!("rect={:?} minimized={} alive={} focused={}", client_rect(hwnd).unwrap(), window_minimized(hwnd).unwrap(),
                  window_alive(hwnd).unwrap(), crate::aim::game_focused(pid));
+    }
+
+    #[test]
+    fn skeleton_offsets_resolve_from_live_exe_if_installed() {
+        assert!(crate::SkeletonOffsets::static_known().is_verified());
+        let exe = std::path::Path::new(r"A:\SteamLibrary\steamapps\common\Warframe\Warframe.x64.exe");
+        if let Ok(pe) = std::fs::read(exe) {
+            let resolved = resolve_skeleton_offsets_from_pe_bytes(&pe)
+                .expect("skeleton offsets should resolve from Warframe.x64.exe");
+            assert_eq!(resolved, crate::SkeletonOffsets::static_known());
+        }
     }
 }
 #[cfg(test)] #[cfg(windows)] mod tmp_probe { // TEMPPROBE

@@ -520,6 +520,8 @@ mod tests {
             distance: (pos[0] * pos[0] + pos[1] * pos[1] + pos[2] * pos[2]).sqrt(),
             rarity: Rarity::Unknown,
             head: None,
+            torso: None,
+            bones: crate::SkeletonBoneIndices::default(),
             bounds: None,
             weakpoints: Vec::new(),
             service: true,

@@ -1525,17 +1525,28 @@ fn sync_live_target_metadata(action: CombatAction, objects: &[Object]) -> (u64, 
             None
         };
         if let (Some(kind), true) = (live_kind, o.address != 0 && o.handle != 0) {
+            let (bone_idx, base_anchor) = match kind {
+                wf_mem::LiveTargetKind::Enemy => {
+                    let head_anchor = o.head.unwrap_or([o.pos[0], o.pos[1] + 1.55, o.pos[2]]);
+                    let use_torso = o.torso.is_some_and(|t| {
+                        o.bones.torso.is_some()
+                            && d3(aim_point, t) < 0.35
+                            && d3(aim_point, t) + 0.05 < d3(aim_point, head_anchor)
+                    });
+                    if use_torso {
+                        (o.bones.torso, o.torso.unwrap())
+                    } else {
+                        (o.bones.head, head_anchor)
+                    }
+                }
+                wf_mem::LiveTargetKind::Destructible => (None, o.head.unwrap_or(o.pos)),
+            };
             *wf_mem::LIVE_TARGET_REF.write().unwrap() = Some(wf_mem::LiveTargetRef {
                 addr: o.address,
                 handle: o.handle,
                 kind,
+                bone_idx,
             });
-            let base_anchor = match kind {
-                wf_mem::LiveTargetKind::Enemy => {
-                    o.head.unwrap_or([o.pos[0], o.pos[1] + 1.55, o.pos[2]])
-                }
-                wf_mem::LiveTargetKind::Destructible => o.head.unwrap_or(o.pos),
-            };
             let raw_off = [
                 aim_point[0] - base_anchor[0],
                 aim_point[1] - base_anchor[1],
@@ -1728,6 +1739,7 @@ fn collect_combat_candidates(
             kind,
             pos: o.pos,
             head: o.head,
+            torso: o.torso,
             weakpoints,
             vel: if kind == TargetKind::CaptureTarget { cap_vel } else { [0.0; 3] },
             alive: true,
@@ -4853,6 +4865,8 @@ mod tests {
             pos,
             bounds: None,
             head: Some([pos[0], pos[1] + 1.5, pos[2]]),
+            torso: None,
+            bones: wf_mem::SkeletonBoneIndices::default(),
             weakpoints: Vec::new(),
             kind: kind.to_owned(),
             hierarchy: vec![kind.to_owned()],
@@ -4890,6 +4904,8 @@ mod tests {
             pos,
             bounds: None,
             head: Some([pos[0], pos[1] + 1.6, pos[2]]),
+            torso: None,
+            bones: wf_mem::SkeletonBoneIndices::default(),
             weakpoints: vec![wf_mem::Weakpoint {
                 pos: [pos[0], pos[1] + 1.6, pos[2]],
                 multiplier: 3.0,
@@ -5038,6 +5054,8 @@ mod tests {
             pos,
             bounds: None,
             head: Some([pos[0], pos[1] + 1.5, pos[2]]),
+            torso: None,
+            bones: wf_mem::SkeletonBoneIndices::default(),
             weakpoints: Vec::new(),
             kind: kind.to_owned(),
             hierarchy: vec![kind.to_owned()],
@@ -5079,6 +5097,8 @@ mod tests {
             pos: [0.0, 0.0, 6.0],
             bounds: Some(([-0.4, 0.0, 5.6], [0.4, 0.6, 6.4])),
             head: Some([0.0, 0.3, 6.0]),
+            torso: Some([0.0, 0.3, 6.0]),
+            bones: wf_mem::SkeletonBoneIndices::default(),
             weakpoints: Vec::new(),
             kind: "FNXxDrugUrnOpenFullDestructible".to_owned(),
             hierarchy: vec![
@@ -5134,6 +5154,7 @@ mod tests {
                 addr: 0xDEAD_BEEF,
                 handle: 0xCAFE_BABE,
                 kind: wf_mem::LiveTargetKind::Destructible,
+                bone_idx: None,
             })
         );
 
@@ -5561,6 +5582,8 @@ mod tests {
             pos: [0.0, 2.0, 8.0],
             bounds: None,
             head: Some([0.0, 2.0, 8.0]),
+            torso: None,
+            bones: wf_mem::SkeletonBoneIndices::default(),
             weakpoints: vec![wf_mem::Weakpoint { pos: [0.0, 2.0, 8.0], multiplier: 2.0 }],
             distance: 8.0,
             projected: None,
@@ -5612,6 +5635,8 @@ mod tests {
             pos: [0.0, 0.0, 5.0],
             bounds: None,
             head: Some([0.0, 1.6, 5.0]),
+            torso: None,
+            bones: wf_mem::SkeletonBoneIndices::default(),
             weakpoints: vec![wf_mem::Weakpoint { pos: [0.0, 1.6, 5.0], multiplier: 3.0 }],
             distance: 5.0,
             projected: None,
@@ -5627,6 +5652,8 @@ mod tests {
             pos: [0.0, 2.2, 14.0],
             bounds: None,
             head: Some([0.0, 2.2, 14.0]),
+            torso: None,
+            bones: wf_mem::SkeletonBoneIndices::default(),
             weakpoints: vec![wf_mem::Weakpoint { pos: [0.0, 2.2, 14.0], multiplier: 2.0 }],
             distance: 14.0,
             projected: None,
@@ -5667,6 +5694,8 @@ mod tests {
             pos: [0.0, 0.0, 18.0],
             bounds: None,
             head: Some([0.0, 1.7, 18.0]),
+            torso: None,
+            bones: wf_mem::SkeletonBoneIndices::default(),
             weakpoints: vec![wf_mem::Weakpoint { pos: [0.0, 1.7, 18.0], multiplier: 3.0 }],
             distance: 18.0,
             projected: None,
@@ -5705,6 +5734,8 @@ mod tests {
             pos: [0.0, 0.0, 22.0],
             bounds: None,
             head: Some([0.0, 1.7, 22.0]),
+            torso: None,
+            bones: wf_mem::SkeletonBoneIndices::default(),
             weakpoints: vec![wf_mem::Weakpoint { pos: [0.0, 1.7, 22.0], multiplier: 4.0 }],
             distance: 22.0,
             projected: None,
@@ -5720,6 +5751,8 @@ mod tests {
             pos: [0.0, 1.5, 22.0],
             bounds: None,
             head: None,
+            torso: None,
+            bones: wf_mem::SkeletonBoneIndices::default(),
             weakpoints: Vec::new(),
             distance: 22.0,
             projected: None,
