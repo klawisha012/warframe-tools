@@ -167,11 +167,10 @@ impl UnifiedTasConfig {
         })
     }
 
-    /// Atomically writes `LocomotionPolicy` flat keys into `path` (temp file + rename),
-    /// preserving all unrelated keys, comments, and blank lines.
-    pub fn save_locomotion_atomic(&self, path: &Path) -> io::Result<()> {
+    /// Returns the 11 `LocomotionPolicy` TOML key-value pairs.
+    pub fn locomotion_entries(&self) -> [(&'static str, String); 11] {
         let p = &self.locomotion;
-        let entries: [(&str, String); 11] = [
+        [
             ("allow_operator", p.allow_operator.to_string()),
             ("allow_archwing", p.allow_archwing.to_string()),
             ("allow_kdrive", p.allow_kdrive.to_string()),
@@ -186,55 +185,87 @@ impl UnifiedTasConfig {
             ("allow_gauss", p.frames.gauss.to_string()),
             ("allow_zephyr", p.frames.zephyr.to_string()),
             ("allow_saryn", p.frames.saryn.to_string()),
-        ];
+        ]
+    }
 
-        let existing = match std::fs::read_to_string(path) {
-            Ok(s) => s,
-            Err(e) if e.kind() == io::ErrorKind::NotFound => String::new(),
-            Err(e) => return Err(e),
+    /// Returns all persisted runtime, combat, loadout, tune, locomotion, and optional ESP entries.
+    pub fn full_persisted_entries(
+        &self,
+        esp: Option<&wf_proto::EspConfigDto>,
+    ) -> Vec<(&'static str, String)> {
+        let hack_str = match self.director_cfg.hack_mode {
+            HackMode::AutoCipherWithFallback => "auto",
+            HackMode::CipherOnly => "cipher",
+            HackMode::ManualSolverOnly => "manual",
         };
+        let mut out: Vec<(&'static str, String)> = self.locomotion_entries().into_iter().collect();
+        out.extend([
+            ("titania_energy_min", self.abilities.titania_energy_min.to_string()),
+            ("titania_capsule_radius", self.abilities.titania_capsule_radius.to_string()),
+            ("cloud_duration_s", self.abilities.cloud_duration_s.to_string()),
+            ("cloud_energy_cost", self.abilities.cloud_energy_cost.to_string()),
+            ("speed_duration_s", self.abilities.speed_duration_s.to_string()),
+            ("target_rotations", self.director_cfg.target_rotations.to_string()),
+            ("hack_mode", format!("\"{hack_str}\"")),
+            ("bounty_tier", self.director_cfg.bounty_tier.to_string()),
+            ("auto_accept_hub_bounty", self.director_cfg.auto_accept_hub_bounty.to_string()),
+            ("bounty_repeat", self.director_cfg.bounty_repeat.to_string()),
+            ("director_enabled", self.director_enabled.to_string()),
+            ("auto_capabilities", self.auto_capabilities.to_string()),
+            ("profile", format!("\"{}\"", crate::tas::engine::profile_label(self.profile))),
+            ("combat_on", self.combat_on.to_string()),
+            ("auto_aim", self.auto_aim.to_string()),
+            ("weakpoint_only", self.weakpoint_only.to_string()),
+            ("visible_only", self.visible_only.to_string()),
+            ("aim_smoothness", self.aim_smoothness.to_string()),
+            ("aim_fov_deg", self.aim_fov_deg.to_string()),
+            ("combat_range_m", self.combat_range_m.to_string()),
+            ("auto_incarnon", self.auto_incarnon.to_string()),
+            ("auto_ads", self.auto_ads.to_string()),
+            ("autofire", self.autofire.to_string()),
+            ("allow_primary", self.loadout.allow_primary.to_string()),
+            ("allow_secondary", self.loadout.allow_secondary.to_string()),
+            ("allow_melee", self.loadout.allow_melee.to_string()),
+            ("record_replay", self.record_replay.to_string()),
+        ]);
+        if let Some(e) = esp {
+            out.extend([
+                ("esp_enabled", e.enabled.to_string()),
+                ("esp_max_dist_m", e.max_dist_m.to_string()),
+                ("esp_categories", format!("\"{}\"", e.categories.join(","))),
+                ("esp_exact", format!("\"{}\"", e.exact.join(","))),
+            ]);
+        }
+        out
+    }
 
-        let mut written = [false; 11];
-        let mut out_lines: Vec<String> = Vec::new();
-        for raw in existing.lines() {
-            let code = raw.split('#').next().unwrap_or("").trim();
-            if let Some((k, _)) = code.split_once('=') {
-                let key = k.trim();
-                if let Some(idx) = entries.iter().position(|(ek, _)| *ek == key) {
-                    if !written[idx] {
-                        out_lines.push(format!("{} = {}", entries[idx].0, entries[idx].1));
-                        written[idx] = true;
-                    }
-                    continue;
-                }
-            }
-            out_lines.push(raw.to_owned());
-        }
-        for (idx, (k, v)) in entries.iter().enumerate() {
-            if !written[idx] {
-                out_lines.push(format!("{k} = {v}"));
-            }
-        }
-        let mut content = out_lines.join("\n");
-        content.push('\n');
+    /// Atomically writes `LocomotionPolicy` flat keys into `path` (temp file + rename),
+    /// preserving all unrelated keys, comments, and blank lines.
+    pub fn save_locomotion_atomic(&self, path: &Path) -> io::Result<()> {
+        save_toml_entries_atomic(path, &self.locomotion_entries())
+    }
 
-        if let Some(parent) = path.parent() {
-            if !parent.as_os_str().is_empty() {
-                std::fs::create_dir_all(parent)?;
-            }
+    /// Atomically writes all persisted settings (plus optional ESP state) into `path`,
+    /// preserving unrelated keys (such as keybinds), comments, and blank lines.
+    pub fn save_all_atomic(
+        &self,
+        path: &Path,
+        esp: Option<&wf_proto::EspConfigDto>,
+    ) -> io::Result<()> {
+        save_toml_entries_atomic(path, &self.full_persisted_entries(esp))
+    }
+
+    /// Atomically persists only the keys listed in `keys` from the current config state.
+    pub fn save_selected_keys_atomic(&self, path: &Path, keys: &[String]) -> io::Result<()> {
+        let all = self.full_persisted_entries(None);
+        let selected: Vec<(&str, String)> = all
+            .into_iter()
+            .filter(|(k, _)| keys.iter().any(|wanted| wanted == k))
+            .collect();
+        if selected.is_empty() {
+            return Ok(());
         }
-        let seq = TOML_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
-        let file_name = path
-            .file_name()
-            .and_then(|s| s.to_str())
-            .unwrap_or("tas.toml");
-        let tmp_path = path.with_file_name(format!("{file_name}.tmp.{}.{seq}", std::process::id()));
-        std::fs::write(&tmp_path, content)?;
-        if let Err(e) = std::fs::rename(&tmp_path, path) {
-            let _ = std::fs::remove_file(&tmp_path);
-            return Err(e);
-        }
-        Ok(())
+        save_toml_entries_atomic(path, &selected)
     }
 
     fn apply_field(&mut self, key: &str, val: ConfigVal<'_>) -> bool {
@@ -391,6 +422,18 @@ impl UnifiedTasConfig {
                 let Some(b) = val.as_bool() else { return false };
                 self.autofire = b;
             }
+            "allow_primary" => {
+                let Some(b) = val.as_bool() else { return false };
+                self.loadout.allow_primary = b;
+            }
+            "allow_secondary" => {
+                let Some(b) = val.as_bool() else { return false };
+                self.loadout.allow_secondary = b;
+            }
+            "allow_melee" => {
+                let Some(b) = val.as_bool() else { return false };
+                self.loadout.allow_melee = b;
+            }
             "record_replay" => {
                 let Some(b) = val.as_bool() else { return false };
                 self.record_replay = b;
@@ -413,6 +456,99 @@ impl UnifiedTasConfig {
 impl Default for UnifiedTasConfig {
     fn default() -> Self {
         Self::default_const()
+    }
+}
+
+/// Atomically upserts flat `key = value` entries into a TOML file, preserving unrelated keys and comments.
+fn save_toml_entries_atomic(path: &Path, entries: &[(&str, String)]) -> io::Result<()> {
+    let existing = match std::fs::read_to_string(path) {
+        Ok(s) => s,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => String::new(),
+        Err(e) => return Err(e),
+    };
+
+    let mut written = vec![false; entries.len()];
+    let mut out_lines: Vec<String> = Vec::new();
+    for raw in existing.lines() {
+        let code = raw.split('#').next().unwrap_or("").trim();
+        if let Some((k, _)) = code.split_once('=') {
+            let key = k.trim();
+            if let Some(idx) = entries.iter().position(|(ek, _)| *ek == key) {
+                if !written[idx] {
+                    out_lines.push(format!("{} = {}", entries[idx].0, entries[idx].1));
+                    written[idx] = true;
+                }
+                continue;
+            }
+        }
+        out_lines.push(raw.to_owned());
+    }
+    for (idx, (k, v)) in entries.iter().enumerate() {
+        if !written[idx] {
+            out_lines.push(format!("{k} = {v}"));
+        }
+    }
+    let mut content = out_lines.join("\n");
+    content.push('\n');
+
+    if let Some(parent) = path.parent() {
+        if !parent.as_os_str().is_empty() {
+            std::fs::create_dir_all(parent)?;
+        }
+    }
+    let seq = TOML_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let file_name = path
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("tas.toml");
+    let tmp_path = path.with_file_name(format!("{file_name}.tmp.{}.{seq}", std::process::id()));
+    std::fs::write(&tmp_path, content)?;
+    if let Err(e) = std::fs::rename(&tmp_path, path) {
+        let _ = std::fs::remove_file(&tmp_path);
+        return Err(e);
+    }
+    Ok(())
+}
+
+/// Parses optional `esp_*` flat TOML keys into `esp` (`esp_categories` / `esp_exact` comma-separated).
+pub fn parse_esp_toml_str(text: &str, esp: &mut wf_proto::EspConfigDto) {
+    let split_list = |raw: &str| -> Vec<String> {
+        let mut seen = std::collections::HashSet::new();
+        raw.split(',')
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && seen.insert((*s).to_owned()))
+            .map(ToOwned::to_owned)
+            .collect()
+    };
+    for raw in text.lines() {
+        let line = raw.split('#').next().unwrap_or("").trim();
+        let Some((k, v)) = line.split_once('=') else {
+            continue;
+        };
+        let key = k.trim();
+        let val = v.trim().trim_matches('"').trim_matches('\'');
+        match key {
+            "esp_enabled" => {
+                if let Some(b) = ConfigVal::Toml(val).as_bool() {
+                    esp.enabled = b;
+                }
+            }
+            "esp_max_dist_m" => {
+                if let Some(d) = ConfigVal::Toml(val).as_f32() {
+                    esp.max_dist_m = d.clamp(0.0, 2000.0);
+                }
+            }
+            "esp_categories" => {
+                esp.categories = split_list(val)
+                    .into_iter()
+                    .map(|c| c.to_ascii_lowercase())
+                    .collect();
+            }
+            "esp_exact" => {
+                esp.exact = split_list(val);
+            }
+            _ => {}
+        }
     }
 }
 
@@ -750,5 +886,91 @@ mod tests {
 
         kb.toggle_abilities = Some("   ".to_owned());
         assert_eq!(parse_toggle_abilities_hotkey(&kb), None);
+    }
+
+    #[test]
+    fn save_all_atomic_persists_all_runtime_combat_loadout_and_esp_settings() {
+        let dir = std::env::temp_dir().join(format!(
+            "warframe_tas_full_cfg_{}",
+            std::process::id()
+        ));
+        let path = dir.join("tas.toml");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(&path, "# keep header\ntoggle_autopilot = \"F8\"\n").unwrap();
+
+        let mut cfg = UnifiedTasConfig::default();
+        cfg.on = true;
+        cfg.profile = MovementProfile::WukongCloud;
+        cfg.combat_on = false;
+        cfg.auto_aim = false;
+        cfg.weakpoint_only = true;
+        cfg.visible_only = false;
+        cfg.aim_smoothness = 0.0;
+        cfg.aim_fov_deg = 360.0;
+        cfg.combat_range_m = 255.0;
+        cfg.loadout.primary.range_m = 255.0;
+        cfg.loadout.secondary.range_m = 255.0;
+        cfg.auto_incarnon = false;
+        cfg.auto_ads = true;
+        cfg.autofire = false;
+        cfg.loadout.allow_primary = false;
+        cfg.loadout.allow_secondary = true;
+        cfg.loadout.allow_melee = true;
+        cfg.record_replay = false;
+        cfg.director_enabled = false;
+        cfg.director_cfg.target_rotations = 5;
+        cfg.director_cfg.hack_mode = HackMode::ManualSolverOnly;
+        cfg.director_cfg.bounty_tier = 4;
+        cfg.director_cfg.auto_accept_hub_bounty = false;
+        cfg.director_cfg.bounty_repeat = false;
+        cfg.abilities.titania_energy_min = 90.0;
+        cfg.auto_capabilities = false;
+
+        let esp = wf_proto::EspConfigDto {
+            enabled: true,
+            categories: vec!["containers".into(), "destructibles".into()],
+            exact: vec!["ArgonCrystal".into()],
+            max_dist_m: 180.0,
+        };
+
+        cfg.save_all_atomic(&path, Some(&esp)).expect("save_all_atomic succeeds");
+        let saved = std::fs::read_to_string(&path).unwrap();
+        assert!(saved.contains("# keep header"));
+        assert!(saved.contains("toggle_autopilot = \"F8\""));
+
+        let mut reloaded = UnifiedTasConfig::default();
+        reloaded.apply_toml_str(&saved);
+        let mut reloaded_esp = wf_proto::EspConfigDto::default();
+        parse_esp_toml_str(&saved, &mut reloaded_esp);
+
+        assert!(!reloaded.on, "walk must stay off on restart");
+        assert_eq!(reloaded.profile, MovementProfile::WukongCloud);
+        assert!(!reloaded.combat_on);
+        assert!(!reloaded.auto_aim);
+        assert!(reloaded.weakpoint_only);
+        assert!(!reloaded.visible_only);
+        assert!((reloaded.aim_smoothness - 0.0).abs() < 1e-6);
+        assert!((reloaded.aim_fov_deg - 360.0).abs() < 1e-6);
+        assert!((reloaded.combat_range_m - 255.0).abs() < 1e-6);
+        assert!((reloaded.loadout.primary.range_m - 255.0).abs() < 1e-6);
+        assert!(!reloaded.auto_incarnon);
+        assert!(reloaded.auto_ads);
+        assert!(!reloaded.autofire);
+        assert!(!reloaded.loadout.allow_primary);
+        assert!(reloaded.loadout.allow_secondary);
+        assert!(reloaded.loadout.allow_melee);
+        assert!(!reloaded.record_replay);
+        assert!(!reloaded.director_enabled);
+        assert_eq!(reloaded.director_cfg.target_rotations, 5);
+        assert_eq!(reloaded.director_cfg.hack_mode, HackMode::ManualSolverOnly);
+        assert_eq!(reloaded.director_cfg.bounty_tier, 4);
+        assert!(!reloaded.director_cfg.auto_accept_hub_bounty);
+        assert!(!reloaded.director_cfg.bounty_repeat);
+        assert!((reloaded.abilities.titania_energy_min - 90.0).abs() < 1e-6);
+        assert!(!reloaded.auto_capabilities);
+        assert_eq!(reloaded_esp, esp);
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

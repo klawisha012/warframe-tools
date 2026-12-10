@@ -55,6 +55,18 @@ fn esp_config() -> &'static RwLock<EspConfigDto> {
     ESP_CONFIG.get_or_init(|| RwLock::new(EspConfigDto::default()))
 }
 
+pub(crate) fn current_esp_config() -> EspConfigDto {
+    esp_config().read().unwrap_or_else(|e| e.into_inner()).clone()
+}
+
+pub(crate) fn try_current_esp_config() -> Option<EspConfigDto> {
+    esp_config().try_read().ok().map(|g| g.clone())
+}
+
+pub(crate) fn set_esp_config(cfg: EspConfigDto) {
+    *esp_config().write().unwrap_or_else(|e| e.into_inner()) = cfg;
+}
+
 fn active_preset() -> &'static RwLock<Option<String>> {
     ACTIVE_PRESET.get_or_init(|| RwLock::new(None))
 }
@@ -253,7 +265,10 @@ fn route_request(method: &str, path: &str, query_str: &str, body: &str, shared: 
             (200, serde_json::to_string(&cfg).unwrap())
         }
         ("POST", "/esp/config") => match apply_esp_config_patch(body) {
-            Ok(cfg) => (200, serde_json::to_string(&cfg).unwrap()),
+            Ok(cfg) => {
+                crate::tas::persist_all_settings();
+                (200, serde_json::to_string(&cfg).unwrap())
+            }
             Err(e) => (400, format!(r#"{{"error":"{e}"}}"#)),
         },
         ("GET", "/presets") => {
@@ -329,6 +344,7 @@ fn route_request(method: &str, path: &str, query_str: &str, body: &str, shared: 
         ("POST", "/ctrl") => match serde_json::from_str::<CtrlRequest>(body) {
             Ok(req) => {
                 apply_ctrl(&req);
+                crate::tas::persist_all_settings();
                 let resp = build_state(shared);
                 (200, serde_json::to_string(&resp).unwrap())
             }
@@ -703,6 +719,7 @@ fn build_state(shared: &RwLock<Shared>) -> StateResponse {
 #[cfg(windows)]
 fn execute_reload(req: &ReloadRequest, port: u16) -> Result<ReloadResponse, String> {
     use std::os::windows::process::CommandExt;
+    crate::tas::persist_all_settings();
     let exe = std::env::current_exe().map_err(|e| format!("current_exe: {e}"))?;
     let exe_str = exe.to_string_lossy().replace('\'', "''");
     let pid = std::process::id();
@@ -806,6 +823,7 @@ fn reload_script(
 #[cfg(target_os = "linux")]
 fn execute_reload(req: &ReloadRequest, port: u16) -> Result<ReloadResponse, String> {
     use std::os::unix::process::CommandExt;
+    crate::tas::persist_all_settings();
     let exe = std::env::current_exe().map_err(|e| format!("current_exe: {e}"))?;
     let exe_str = exe.to_string_lossy();
     let exe_dir = exe
@@ -2105,7 +2123,7 @@ fn load_preset_in(dir: &Path, raw_name: &str) -> Result<PresetsListResponse, Str
     let file: PresetFile = serde_json::from_str(&raw)
         .map_err(|e| format!("повреждён файл конфигурации «{name}»: {e}"))?;
 
-    let policy = {
+    {
         let mut cfg = engine::CONFIG.lock().unwrap();
         cfg.auto_aim = file.ctrl.auto_aim;
         cfg.weakpoint_only = file.ctrl.weakpoint_only;
@@ -2130,10 +2148,9 @@ fn load_preset_in(dir: &Path, raw_name: &str) -> Result<PresetsListResponse, Str
         cfg.loadout.allow_melee = file.ctrl.allow_melee;
         cfg.director_enabled = file.ctrl.director_enabled;
         cfg.apply_tune_json(&file.tune);
-        cfg.locomotion
-    };
-    let _ = engine::save_default_tas_toml(&policy);
-    *esp_config().write().unwrap() = file.esp;
+    }
+    *esp_config().write().unwrap() = file.esp.clone();
+    let _ = engine::save_all_default_tas_toml(Some(&file.esp));
     if let Some(ab) = file.abilities {
         crate::tas::abilities_store::update_config(ab)?;
     }
@@ -2495,8 +2512,7 @@ fn build_tune_map() -> serde_json::Value {
 fn apply_tune_patch(body: &str) -> Result<serde_json::Value, String> {
     let patch: serde_json::Map<String, serde_json::Value> =
         serde_json::from_str(body).map_err(|e| format!("invalid tune json: {e}"))?;
-    let mut locomotion_to_save: Option<wf_proto::LocomotionPolicy> = None;
-    {
+    let applied_keys = {
         let mut cfg = engine::CONFIG.lock().unwrap();
         let mut draft = cfg.clone();
         let applied = draft.apply_tune_json(&patch);
@@ -2508,14 +2524,10 @@ fn apply_tune_patch(body: &str) -> Result<serde_json::Value, String> {
                 .unwrap_or("?");
             return Err(format!("неизвестный или некорректный параметр TAS tune: '{bad_key}'"));
         }
-        if applied.iter().any(|k| engine::TasConfig::is_locomotion_key(k)) {
-            locomotion_to_save = Some(draft.locomotion);
-        }
         *cfg = draft;
-    }
-    if let Some(policy) = locomotion_to_save {
-        engine::save_default_tas_toml(&policy)?;
-    }
+        applied
+    };
+    engine::save_selected_default_tas_toml(&applied_keys)?;
     Ok(build_tune_map())
 }
 
@@ -3319,6 +3331,72 @@ pub(crate) mod tests {
         assert!(dir.join("ocr_bad_0001_raw.png").is_file());
         assert!(dir.join("ocr_1_0001_raw.png").is_dir());
 
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn persist_all_settings_and_reload_toml_round_trip() {
+        let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let saved_cfg = engine::CONFIG.lock().unwrap().clone();
+        let saved_esp = current_esp_config();
+        let dir = std::env::temp_dir().join(format!(
+            "wf-tas-persist-exit-{}",
+            SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_nanos()
+        ));
+        let toml_path = dir.join("tas.toml");
+        let abilities_path = dir.join("abilities.json");
+        engine::set_tas_toml_path_override(Some(toml_path.clone()));
+        crate::tas::abilities_store::set_config_path_override(Some(abilities_path));
+        crate::tas::abilities_store::reset_for_tests();
+
+        let shared = RwLock::new(Shared {
+            snapshot: None,
+            error: String::new(),
+        });
+        let (st, _) = route_request(
+            "POST",
+            "/ctrl",
+            "",
+            r#"{"auto_aim":false,"weakpoint_only":true,"visible_only":false,"aim_fov_deg":360,"combat_range_m":185,"autofire":false,"allow_melee":true}"#,
+            &shared,
+            DEFAULT_TAS_PORT,
+        );
+        assert_eq!(st, 200);
+        let (st, _) = route_request(
+            "POST",
+            "/esp/config",
+            "",
+            r#"{"enabled":true,"categories":["destructibles"],"exact":["ArgonCrystal"],"max_dist_m":140}"#,
+            &shared,
+            DEFAULT_TAS_PORT,
+        );
+        assert_eq!(st, 200);
+
+        crate::tas::persist_all_settings();
+
+        *engine::CONFIG.lock().unwrap() = engine::TasConfig::default();
+        set_esp_config(EspConfigDto::default());
+        engine::load_config_toml(None);
+
+        let reloaded = engine::CONFIG.lock().unwrap().clone();
+        let reloaded_esp = current_esp_config();
+        assert!(!reloaded.auto_aim);
+        assert!(reloaded.weakpoint_only);
+        assert!(!reloaded.visible_only);
+        assert!((reloaded.aim_fov_deg - 360.0).abs() < 1e-3);
+        assert!((reloaded.combat_range_m - 185.0).abs() < 1e-3);
+        assert!(!reloaded.autofire);
+        assert!(reloaded.loadout.allow_melee);
+        assert!(reloaded_esp.enabled);
+        assert_eq!(reloaded_esp.categories, vec!["destructibles".to_owned()]);
+        assert_eq!(reloaded_esp.exact, vec!["ArgonCrystal".to_owned()]);
+        assert!((reloaded_esp.max_dist_m - 140.0).abs() < 1e-3);
+
+        engine::set_tas_toml_path_override(None);
+        crate::tas::abilities_store::set_config_path_override(None);
+        crate::tas::abilities_store::reset_for_tests();
+        *engine::CONFIG.lock().unwrap() = saved_cfg;
+        set_esp_config(saved_esp);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

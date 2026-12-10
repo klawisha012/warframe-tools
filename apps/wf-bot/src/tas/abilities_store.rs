@@ -178,6 +178,27 @@ pub fn init_from_disk() {
     state_lock().write().unwrap_or_else(|e| e.into_inner()).enabled = enabled;
 }
 
+/// Flushes the in-memory abilities config to disk if the store was initialized.
+pub fn flush_to_disk() -> Result<(), String> {
+    let Some(lock) = CONFIG_STORE.get() else {
+        return Ok(());
+    };
+    let cfg = lock.read().unwrap_or_else(|e| e.into_inner()).clone();
+    let path = config_path();
+    save_atomic(&path, &cfg).map_err(|e| format!("save {}: {e}", path.display()))
+}
+
+/// Non-blocking best-effort flush for panic/signal hooks; skips silently if locked.
+pub fn try_flush_to_disk() {
+    let Some(lock) = CONFIG_STORE.get() else {
+        return;
+    };
+    let Ok(guard) = lock.try_read() else {
+        return;
+    };
+    let _ = save_atomic(&config_path(), &guard);
+}
+
 pub fn current_config() -> AbilitySystemConfig {
     config_lock().read().unwrap_or_else(|e| e.into_inner()).clone()
 }

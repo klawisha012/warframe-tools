@@ -199,7 +199,9 @@ pub fn run(port: u16, on_exit: impl FnOnce() + Send + 'static) {
         .expect("error while building wf-bot Tauri application");
 
     app.run(move |_app_handle, event| {
-        if matches!(event, RunEvent::Exit) {
+        if matches!(event, RunEvent::ExitRequested { .. }) {
+            crate::tas::persist_all_settings();
+        } else if matches!(event, RunEvent::Exit) {
             if let Some(cb) = exit_hook.lock().unwrap_or_else(|e| e.into_inner()).take() {
                 cb();
             }

@@ -178,11 +178,35 @@ pub fn save_default_tas_toml(policy: &wf_proto::LocomotionPolicy) -> Result<(), 
     save_locomotion_to_toml(&tas_toml_path(), policy)
 }
 
-/// Loads `config/keybinds.toml`, optional `tas_toml_path()`, and optional `--config <path>` into `CONFIG`.
+/// Atomically writes all persisted `TasConfig` fields (plus optional ESP state) to `path`.
+pub fn save_all_to_toml(
+    path: &std::path::Path,
+    cfg: &TasConfig,
+    esp: Option<&wf_proto::EspConfigDto>,
+) -> Result<(), String> {
+    cfg.save_all_atomic(path, esp)
+        .map_err(|e| format!("save {}: {e}", path.display()))
+}
+
+pub fn save_all_default_tas_toml(esp: Option<&wf_proto::EspConfigDto>) -> Result<(), String> {
+    let cfg = CONFIG.lock().unwrap().clone();
+    save_all_to_toml(&tas_toml_path(), &cfg, esp)
+}
+
+pub fn save_selected_default_tas_toml(keys: &[String]) -> Result<(), String> {
+    let cfg = CONFIG.lock().unwrap().clone();
+    let path = tas_toml_path();
+    cfg.save_selected_keys_atomic(&path, keys)
+        .map_err(|e| format!("save {}: {e}", path.display()))
+}
+
+/// Loads `config/keybinds.toml`, optional `tas_toml_path()`, and optional `--config <path>` into `CONFIG` and ESP.
 pub fn load_config_toml(extra_path: Option<&str>) {
     let mut cfg = CONFIG.lock().unwrap();
+    let mut esp = wf_proto::EspConfigDto::default();
     if let Ok(src) = std::fs::read_to_string("config/keybinds.toml") {
         cfg.apply_toml_str(&src);
+        crate::tas::config::parse_esp_toml_str(&src, &mut esp);
         let keybinds = wf_proto::KeybindsConfig::parse_toml_subset(&src);
         if let Some(vk) = crate::tas::config::parse_toggle_abilities_hotkey(&keybinds) {
             cfg.abilities_hotkey = Some(vk);
@@ -190,12 +214,16 @@ pub fn load_config_toml(extra_path: Option<&str>) {
     }
     if let Ok(src) = std::fs::read_to_string(tas_toml_path()) {
         cfg.apply_toml_str(&src);
+        crate::tas::config::parse_esp_toml_str(&src, &mut esp);
     }
     if let Some(path) = extra_path {
         if let Ok(src) = std::fs::read_to_string(path) {
             cfg.apply_toml_str(&src);
+            crate::tas::config::parse_esp_toml_str(&src, &mut esp);
         }
     }
+    drop(cfg);
+    crate::tas::dev_api::set_esp_config(esp);
 }
 
 pub static CONFIG: Mutex<TasConfig> = Mutex::new(TasConfig::default_const());
@@ -496,6 +524,11 @@ pub fn toggle_combat() -> bool {
 pub fn request_shutdown() {
     SHUTDOWN.store(true, Ordering::Release);
     set_enabled(false);
+}
+
+#[cfg(target_os = "linux")]
+pub fn signal_shutdown_atomic() {
+    SHUTDOWN.store(true, Ordering::Release);
 }
 
 pub fn shutdown_requested() -> bool {

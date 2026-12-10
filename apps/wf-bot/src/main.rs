@@ -50,6 +50,39 @@ extern "system" {
     fn CreateMutexW(attrs: *const std::ffi::c_void, initial_owner: i32, name: *const u16) -> isize;
     fn GetLastError() -> u32;
     fn CloseHandle(handle: isize) -> i32;
+    fn SetConsoleCtrlHandler(
+        handler: Option<unsafe extern "system" fn(u32) -> i32>,
+        add: i32,
+    ) -> i32;
+}
+
+#[cfg(windows)]
+unsafe extern "system" fn console_ctrl_handler(ctrl_type: u32) -> i32 {
+    if matches!(ctrl_type, 0 | 1 | 2 | 5 | 6) {
+        tas::try_persist_all_settings();
+        tas::engine::request_shutdown();
+        return 1;
+    }
+    0
+}
+
+#[cfg(target_os = "linux")]
+extern "C" fn posix_signal_handler(_sig: libc::c_int) {
+    // Async-signal-safe: only atomic stores inside `request_shutdown` (`SHUTDOWN` + `RELEASE_REQUESTED`)?
+    // Wait: `request_shutdown` calls `set_enabled(false)` which locks `CONFIG`! Set `SHUTDOWN` directly via helper.
+    tas::engine::signal_shutdown_atomic();
+}
+
+fn install_shutdown_handlers() {
+    #[cfg(windows)]
+    unsafe {
+        let _ = SetConsoleCtrlHandler(Some(console_ctrl_handler), 1);
+    }
+    #[cfg(target_os = "linux")]
+    unsafe {
+        libc::signal(libc::SIGINT, posix_signal_handler as libc::sighandler_t);
+        libc::signal(libc::SIGTERM, posix_signal_handler as libc::sighandler_t);
+    }
 }
 
 #[cfg(windows)]
@@ -154,6 +187,7 @@ fn spawn_hotkeys() {
             end_prev = end;
             if end_press {
                 eprintln!("[wf-bot] End pressed — shutting down cleanly");
+                tas::persist_all_settings();
                 tas::engine::request_shutdown();
                 break;
             }
@@ -204,6 +238,7 @@ fn spawn_hotkeys() {
 
             if f7_press || combat_cfg_press {
                 let combat_on = tas::engine::toggle_combat();
+                tas::persist_all_settings();
                 eprintln!(
                     "[wf-bot] combat (auto_aim + autofire) {}",
                     if combat_on { "ON" } else { "OFF" }
@@ -247,6 +282,7 @@ fn install_panic_hook() {
     }
     let default_hook = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
+        tas::try_persist_all_settings();
         let reentrant = IN_PANIC_HOOK.with(|flag| {
             let was = flag.get();
             flag.set(true);
@@ -294,6 +330,7 @@ fn install_panic_hook() {
 
 fn main() {
     install_panic_hook();
+    install_shutdown_handlers();
     #[cfg(windows)]
     unsafe {
         SetProcessDpiAwarenessContext(-4);
@@ -335,12 +372,14 @@ fn main() {
         while !tas::engine::shutdown_requested() {
             std::thread::sleep(Duration::from_millis(50));
         }
+        tas::persist_all_settings();
         tas::engine::release_all();
         engine_handles.join();
         drop(instance_lock);
         eprintln!("[wf-bot] shutdown complete");
     } else {
         overlay::run(port, move || {
+            tas::persist_all_settings();
             tas::engine::request_shutdown();
             tas::engine::release_all();
             engine_handles.join();
