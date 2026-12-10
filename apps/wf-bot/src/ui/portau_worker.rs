@@ -574,14 +574,14 @@ impl PortauRuntime {
         let executed = {
             let lease_arc = global_input_lease();
             let mut lease = lease_arc.lock().unwrap_or_else(|e| e.into_inner());
-            if !lease.acquire(InputLeaseOwner::UiModalOrConsole, Duration::from_secs(2)) {
+            if !lease.acquire(InputLeaseOwner::UiModalOrConsole, Duration::from_secs(3)) {
                 false
             } else {
                 let ok = match best.kind {
                     PortauMoveKindDto::SwapAll => {
                         let (tx, ty) = to_screen(hint.to_x, hint.to_y);
                         let _ = lease.set_cursor_pos(InputLeaseOwner::UiModalOrConsole, tx, ty);
-                        std::thread::sleep(Duration::from_millis(45));
+                        std::thread::sleep(Duration::from_millis(55));
                         if self.autoplay_still_allowed(pid) {
                             let _ = lease.send_mouse_btn(
                                 InputLeaseOwner::UiModalOrConsole,
@@ -594,6 +594,7 @@ impl PortauRuntime {
                                 true,
                                 false,
                             );
+                            std::thread::sleep(Duration::from_millis(120));
                             true
                         } else {
                             false
@@ -602,11 +603,13 @@ impl PortauRuntime {
                     PortauMoveKindDto::Place
                     | PortauMoveKindDto::StealJoker
                     | PortauMoveKindDto::SwapOne => {
+                        let before_mem = wf_mem::portau_reader::read_live_portau(pid)
+                            .ok()
+                            .flatten();
                         let (fx, fy) = to_screen(hint.from_x, hint.from_y);
                         let (tx, ty) = to_screen(hint.to_x, hint.to_y);
                         let _ = lease.set_cursor_pos(InputLeaseOwner::UiModalOrConsole, fx, fy);
-                        let _ = lease.send_mouse_move_rel(InputLeaseOwner::UiModalOrConsole, 0, 0);
-                        std::thread::sleep(Duration::from_millis(60));
+                        std::thread::sleep(Duration::from_millis(65));
                         if !self.autoplay_still_allowed(pid) {
                             false
                         } else {
@@ -615,7 +618,7 @@ impl PortauRuntime {
                                 true,
                                 true,
                             );
-                            std::thread::sleep(Duration::from_millis(75));
+                            std::thread::sleep(Duration::from_millis(80));
                             let mut aborted = false;
                             for step in 1..=DRAG_STEPS {
                                 if !self.autoplay_still_allowed(pid) {
@@ -632,33 +635,23 @@ impl PortauRuntime {
                                     ix,
                                     iy,
                                 );
-                                let _ = lease.send_mouse_move_rel(
-                                    InputLeaseOwner::UiModalOrConsole,
-                                    0,
-                                    0,
-                                );
                                 std::thread::sleep(Duration::from_millis(14));
                             }
                             if !aborted {
-                                // Emit a real hardware micro-move over the drop slot and wait so
-                                // Scaleform's card lerp & drop-target highlight settle before LMB up.
-                                std::thread::sleep(Duration::from_millis(70));
+                                // Let Scaleform's card lerp & drop-target highlight settle over the slot.
+                                std::thread::sleep(Duration::from_millis(60));
                                 let _ = lease.set_cursor_pos(
                                     InputLeaseOwner::UiModalOrConsole,
                                     tx + 2,
                                     ty,
                                 );
-                                let _ = lease.send_mouse_move_rel(
-                                    InputLeaseOwner::UiModalOrConsole,
-                                    -2,
-                                    0,
-                                );
+                                std::thread::sleep(Duration::from_millis(20));
                                 let _ = lease.set_cursor_pos(
                                     InputLeaseOwner::UiModalOrConsole,
                                     tx,
                                     ty,
                                 );
-                                std::thread::sleep(Duration::from_millis(110));
+                                std::thread::sleep(Duration::from_millis(100));
                             }
                             // Always release LMB cleanly even if aborted mid-drag.
                             let _ = lease.send_mouse_btn(
@@ -666,7 +659,49 @@ impl PortauRuntime {
                                 true,
                                 false,
                             );
-                            std::thread::sleep(Duration::from_millis(45));
+                            std::thread::sleep(Duration::from_millis(140));
+                            // If Lua VM state did not advance (e.g. sticky click-pickup kept the card
+                            // attached to the cursor over the target slot), emit a drop click at (tx, ty).
+                            if !aborted && self.autoplay_still_allowed(pid) {
+                                let still_unchanged = before_mem.as_ref().is_some_and(|before| {
+                                    wf_mem::portau_reader::read_live_portau(pid)
+                                        .ok()
+                                        .flatten()
+                                        .is_some_and(|after| {
+                                            after.my_turn == before.my_turn
+                                                && after.board == before.board
+                                                && after.my_hand == before.my_hand
+                                                && after.my_swaps_left == before.my_swaps_left
+                                                && after.deck_order.len() == before.deck_order.len()
+                                        })
+                                });
+                                if still_unchanged {
+                                    let _ = lease.set_cursor_pos(
+                                        InputLeaseOwner::UiModalOrConsole,
+                                        tx + 2,
+                                        ty,
+                                    );
+                                    std::thread::sleep(Duration::from_millis(20));
+                                    let _ = lease.set_cursor_pos(
+                                        InputLeaseOwner::UiModalOrConsole,
+                                        tx,
+                                        ty,
+                                    );
+                                    std::thread::sleep(Duration::from_millis(45));
+                                    let _ = lease.send_mouse_btn(
+                                        InputLeaseOwner::UiModalOrConsole,
+                                        true,
+                                        true,
+                                    );
+                                    std::thread::sleep(Duration::from_millis(65));
+                                    let _ = lease.send_mouse_btn(
+                                        InputLeaseOwner::UiModalOrConsole,
+                                        true,
+                                        false,
+                                    );
+                                    std::thread::sleep(Duration::from_millis(120));
+                                }
+                            }
                             !aborted
                         }
                     }

@@ -67,6 +67,22 @@ struct RawIn {
 extern "system" {
     fn SendInput(n: u32, inputs: *const RawIn, size: i32) -> u32;
     fn SetCursorPos(x: i32, y: i32) -> i32;
+    fn GetSystemMetrics(n_index: i32) -> i32;
+}
+
+/// Maps screen pixel `(x, y)` onto Win32 `MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK`
+/// normalized `[0..=65535]` coordinates for the virtual desktop `(vx, vy, vw, vh)`.
+#[cfg(any(windows, test))]
+#[inline]
+fn screen_to_abs_virtual(x: i32, y: i32, vx: i32, vy: i32, vw: i32, vh: i32) -> Option<(i32, i32)> {
+    if vw <= 1 || vh <= 1 {
+        return None;
+    }
+    let dw = (vw - 1) as i64;
+    let dh = (vh - 1) as i64;
+    let ax = (((x - vx) as i64 * 65535 + dw / 2) / dw).clamp(0, 65535) as i32;
+    let ay = (((y - vy) as i64 * 65535 + dh / 2) / dh).clamp(0, 65535) as i32;
+    Some((ax, ay))
 }
 
 #[cfg(windows)]
@@ -164,7 +180,32 @@ impl InputBackend for Win32InputBackend {
 
     fn set_cursor_pos(&mut self, x: i32, y: i32) {
         unsafe {
-            SetCursorPos(x, y);
+            // Emit a genuine hardware SendInput absolute move so games/Scaleform update
+            // both Win32 cursor position and RawInput drag state (SetCursorPos alone does not).
+            let vx = GetSystemMetrics(76); // SM_XVIRTUALSCREEN
+            let vy = GetSystemMetrics(77); // SM_YVIRTUALSCREEN
+            let vw = GetSystemMetrics(78); // SM_CXVIRTUALSCREEN
+            let vh = GetSystemMetrics(79); // SM_CYVIRTUALSCREEN
+            if let Some((dx, dy)) = screen_to_abs_virtual(x, y, vx, vy, vw, vh) {
+                let inp = RawIn {
+                    kind: 0,
+                    _pad: 0,
+                    data: RawInData {
+                        mouse: MouseIn {
+                            dx,
+                            dy,
+                            data: 0,
+                            flags: 0x0001 | 0x4000 | 0x8000, // MOVE | VIRTUALDESK | ABSOLUTE
+                            time: 0,
+                            _pad: 0,
+                            extra: 0,
+                        },
+                    },
+                };
+                SendInput(1, &inp, std::mem::size_of::<RawIn>() as i32);
+            } else {
+                SetCursorPos(x, y);
+            }
         }
     }
 
@@ -738,5 +779,22 @@ mod tests {
         assert!(!mgr.send_mouse_move_rel(InputLeaseOwner::DevApiOrLauncher, 99, 99));
         assert_eq!(mgr.owner(), InputLeaseOwner::None);
         assert_eq!(mgr.backend().events.len(), 1);
+    }
+
+    #[test]
+    fn screen_to_abs_virtual_maps_edges_and_negative_monitor_origins() {
+        assert_eq!(screen_to_abs_virtual(0, 0, 0, 0, 1920, 1080), Some((0, 0)));
+        assert_eq!(
+            screen_to_abs_virtual(1919, 1079, 0, 0, 1920, 1080),
+            Some((65535, 65535))
+        );
+        // Secondary monitor to the left (`vx = -1920`, total width `3840`).
+        assert_eq!(
+            screen_to_abs_virtual(-1920, 0, -1920, 0, 3840, 1080),
+            Some((0, 0))
+        );
+        let (ax, ay) = screen_to_abs_virtual(960, 540, 0, 0, 1920, 1080).unwrap();
+        assert!((ax - 32785).abs() <= 1 && (ay - 32798).abs() <= 1);
+        assert_eq!(screen_to_abs_virtual(10, 10, 0, 0, 1, 1080), None);
     }
 }
