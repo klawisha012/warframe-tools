@@ -46,3 +46,6 @@ runs.jsonl
 # Node / frontend build artifacts (apps/wf-bot/ui)
 node_modules/
 apps/wf-bot/ui/dist/
+
+# Local Telegram notification secrets
+config/telegram.toml

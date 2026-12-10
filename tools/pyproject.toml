@@ -4,4 +4,4 @@ version = "0.2.0"
 requires-python = ">=3.10"
 
 [tool.pytest.ini_options]
-testpaths = ["dumper"]
+testpaths = ["dumper", "bounties"]
