@@ -1,16 +1,16 @@
 # Graph Report - warframe-tools  (2026-12-10)
 
 ## Corpus Check
-- 200 files · ~484,849 words
+- 200 files · ~484,914 words
 - Verdict: corpus is large enough that graph structure adds value.
 
 ## Summary
-- 5671 nodes · 14951 edges · 424 communities (203 shown, 221 thin omitted)
+- 5671 nodes · 14951 edges · 429 communities (208 shown, 221 thin omitted)
 - Extraction: 97% EXTRACTED · 3% INFERRED · 0% AMBIGUOUS · INFERRED: 419 edges (avg confidence: 0.85)
 - Token cost: 0 input · 0 output
 
 ## Graph Freshness
-- Built from commit: `ec1eb54c`
+- Built from commit: `8d0adbfc`
 - Run `git rev-parse HEAD` and compare to check if the graph is stale.
 - Run `graphify update .` after code changes (no API cost).
 
@@ -35,7 +35,7 @@
 - wf_mem/src/lib.rs
 - ocr_worker.rs
 - landscape/mod.rs
-- session_hazards.rs
+- wf_autopilot/src/portau.rs
 - types.ts
 - tas_combat.rs
 - osstr
@@ -45,7 +45,7 @@
 - HazardDetector
 - SensedEntity
 - Iso
-- App.tsx
+- api.ts
 - corridor_dp.rs
 - ability_reader.rs
 - Warframe Tools
@@ -61,7 +61,7 @@
 - compilerOptions
 - director/mod.rs
 - 1. Аудит текущих слоёв чтения (`wf_mem`, PhysX, `InteractiveBarrier`, `WFS3`)
-- GoalRouter
+- goal_router.rs
 - SceneDump
 - digest
 - PredictiveInputArbiter
@@ -83,20 +83,20 @@
 - permissions
 - Geometry
 - workers.rs
-- R
+- Process
 - ability_controller_tests.rs
 - hud_waypoint_probe.py
 - sig_scanner.py
 - nav_v2_executor_tests.rs
 - route_request
-- types.rs
-- Option
+- .new
+- .read
 - ReachabilityTable
 - capability_reader.rs
 - wf-bot/src/main.rs
 - navmesh_overlay.rs
 - audit_replay_dir
-- api.ts
+- finiteNumber
 - ArcSlot
 - InputLeaseOwner
 - inputleaseowner
@@ -109,7 +109,7 @@
 - NavV2Pipeline
 - tauri.conf.json
 - dev_api.rs
-- wf_autopilot/src/portau.rs
+- PortauState
 - replay_inspector.rs
 - wf_spatial/build.rs
 - Исследование: выбор вариантов узла в UI Vision и контракт `wf-overlay`
@@ -123,27 +123,27 @@
 - .new
 - definitions
 - Rust overlay
-- IndoorNavMeshDriver
+- Snapshot
 - definitions
 - InterfaceTabs.tsx
 - Навигация и маршрут на миникарте
 - entity_dump.py
 - properties
-- start_planner_thread
+- start_arbiter_thread
 - nav_v2_arrival_tests.rs
 - capture_with
 - triage-labels.md
-- Process
+- .read_into
 - ioctl
 - test_ability_probe.py
 - SCurveCameraArbiter
-- navmesh_worker.rs
+- TileCoord
 - properties
 - Object
 - reachability_tests.rs
 - RcGuard
 - AsyncReplayWriter
-- generate_parkour_links
+- nav_v2_vertical_recovery_tests.rs
 - WfQueryFilter
 - minigames.rs
 - Issue tracker: GitHub
@@ -153,7 +153,7 @@
 - adapters.rs
 - super
 - FakeProcess
-- .with_backend
+- InputLeaseManager
 - EspCanvas.tsx
 - Domain Docs
 - start_as_start_eelog
@@ -161,12 +161,12 @@
 - Option
 - Handoff: кросс-платформенная поддержка Linux + Wayland + KDE
 - webviews
-- windows
+- webviews
 - root_cause.rs
-- offmesh_links.rs
+- funnel_elastic_band_tests.rs
 - Decision
 - CapabilityRemote
-- portau_worker.rs
+- PortauStateDto
 - Local3DPath
 - wf-debug/src/main.rs
 - WorldBarrierWorker
@@ -176,9 +176,9 @@
 - permissions
 - ARCHITECTURE.md
 - Capability
-- PortauInner
+- portau_worker.rs
 - Capability
-- Option
+- .to_tune_patch
 - Viewport3DState
 - ExportTests
 - desktop-schema.json
@@ -186,7 +186,7 @@
 - windows-schema.json
 - physx.rs
 - ADR-0025: Уверенные решения паркура (Ballistic Carry Horizon, Pre-Align Gate и Maneuver Commitment)
-- ReplaySession
+- DecisionFrame
 - DirectorObservation
 - ADR-0031: Автономная подсистема способностей на чтении памяти (`Ability System`)
 - recast_ffi_tests.rs
@@ -197,7 +197,7 @@
 - build_hud_fixture
 - Архитектура Warframe Tools (`ARCHITECTURE.md`)
 - agentstate
-- goal_router.rs
+- AgentState
 - align2
 - wf_spatial/src/physics.rs
 - analyze_path_clearance
@@ -213,7 +213,7 @@
 - asyncreplaywriter
 - atomenum
 - SigScannerTests
-- http_call
+- LiveMissionEval
 - ADR-0026: Персистентный PaddleOCR PP-OCRv5 GPU-воркер и визуальная диагностика UI Vision
 - ADR-0027: Corridor Maneuver Plan и Action Safety Tube
 - audit_corridor_clips
@@ -410,29 +410,34 @@
 - TasPhysics
 - WfBorderEdge
 - ADR-0022: Гибридная архитектура воркеров, Guard Orchestrator и единый Input Lease
-- 2. Что осталось сделать
-- CarryItemKind
-- build_nav_v2_replay_records
+- Self
+- .eval_p2_carry_to_socket
+- save_all_to_toml
 - compare.rs
 - local
 - .new
-- Target
+- normalizeStateResponse
 - launcher_worker.rs
 - description
-- Value
+- WfOffMeshLink
 - PxPerRadCalibrator
 - replay_3d.rs
-- missions_file
+- ADR-0030: Кросс-платформенная поддержка Linux + Wayland + KDE (игра под Proton)
 - test_bounties.py
 - capture_screen_region
 - tas_abilities_tests.rs
-- WfCorridorPortal
+- local
 - tau
 - RgbaFrame
 - ProcessDiscoveryTests
 - tas_arbiter_combat_tests.rs
 - format_hud_waypoint
+- VitalsOffsetResolution
 - DesyncObserver
+- ADR-0023: Kinodynamic Reachability Table, временная маршрутизация паркур-срезов и Adaptive Tapered Beam
+- identifier
+- PermissionEntry
+- IncarnonState
 
 ## God Nodes (most connected - your core abstractions)
 1. `Geometry` - 193 edges
@@ -463,15 +468,15 @@
 - 2-file cycle: `crates/wf_mem/src/ability_reader.rs -> crates/wf_mem/src/lib.rs -> crates/wf_mem/src/ability_reader.rs`
 - 2-file cycle: `crates/wf_mem/src/hud_waypoint.rs -> crates/wf_mem/src/lib.rs -> crates/wf_mem/src/hud_waypoint.rs`
 
-## Communities (424 total, 221 thin omitted)
+## Communities (429 total, 221 thin omitted)
 
 ### Community 0 - "level_render.rs"
-Cohesion: 0.14
-Nodes (38): analyze_path_clearance(), analyze_path_clearance_classifies_clip_tight_and_clear(), box_tris(), canon_edge_key(), cross(), dot(), FeatureEdge, filtered_picking_skips_hidden_layers_and_ceiling_cut_and_returns_exact_hit_point() (+30 more)
+Cohesion: 0.13
+Nodes (39): analyze_path_clearance(), analyze_path_clearance_classifies_clip_tight_and_clear(), box_tris(), canon_edge_key(), ClearanceClass, cross(), dot(), FeatureEdge (+31 more)
 
 ### Community 1 - "vertical_recovery.rs"
 Cohesion: 0.08
-Nodes (48): norm_xz_or(), SkillContext, SkillDirective, CompositeNavV2Extension, ActiveClimb, ActiveDrop, ActiveStaticRecovery, compute_wall_separation_dir_xz() (+40 more)
+Nodes (46): norm_xz_or(), SkillContext, ActiveClimb, ActiveDrop, ActiveStaticRecovery, compute_wall_separation_dir_xz(), constrain_to_forward_halfplane(), detect_drop_railing() (+38 more)
 
 ### Community 2 - "Warframe — смещения игровых сущностей (локальный read-only разбор)"
 Cohesion: 0.12
@@ -479,7 +484,7 @@ Nodes (16): 1. Как найдена сущность (без pointer-scan по 
 
 ### Community 3 - "dev_proto.rs"
 Cohesion: 0.07
-Nodes (53): build_trace_summary(), execute_raycast(), pct_f32(), run_elapsed(), BallisticProfileDto, CameraArbiterDto, CtrlRequest, default_layer() (+45 more)
+Nodes (54): build_trace_summary(), execute_raycast(), pct_f32(), run_elapsed(), BallisticProfileDto, CameraArbiterDto, CtrlRequest, default_layer() (+46 more)
 
 ### Community 4 - "wayland.rs"
 Cohesion: 0.20
@@ -510,8 +515,8 @@ Cohesion: 0.20
 Nodes (3): KeySequencer, Option, Vec
 
 ### Community 12 - "mining_worker.rs"
-Cohesion: 0.10
-Nodes (21): aim, always_targets_gem_spot_even_when_passing_sweet_spot(), evaluate_node(), falls_back_to_sweet_spot_when_no_gem_spot(), lead_compensation_triggers_just_before_narrow_gem_spot(), MiningDecision, MiningInner, MiningRuntime (+13 more)
+Cohesion: 0.12
+Nodes (19): aim, always_targets_gem_spot_center_even_when_passing_sweet_spot(), evaluate_node(), lead_compensation_triggers_for_scalar_gem_spot_center(), MiningDecision, MiningInner, MiningRuntime, MiningTargetKind (+11 more)
 
 ### Community 13 - "Memory"
 Cohesion: 0.06
@@ -526,8 +531,8 @@ Cohesion: 0.50
 Nodes (3): Источники, Названия классов сущностей Warframe, Формат и обновление
 
 ### Community 16 - "ReplayApp"
-Cohesion: 0.13
-Nodes (19): App, static_layer_visible(), apply_theme(), inspected_key(), ReplayApp, Context, Instant, Option (+11 more)
+Cohesion: 0.14
+Nodes (18): App, apply_theme(), inspected_key(), ReplayApp, Context, Instant, Option, PathBuf (+10 more)
 
 ### Community 17 - "wf_mem/src/lib.rs"
 Cohesion: 0.09
@@ -541,16 +546,16 @@ Nodes (31): materialize_worker_script(), materialize_worker_script_keeps_cli_arg
 Cohesion: 0.07
 Nodes (34): binaryheap, AStarNode, build_synthetic_4km_landscape(), cave_transition_detector_flags_entrance_dismount_and_switches_to_subterranean_without_thrashing(), CaveTransitionDetector, detect_world_topology(), find_forward_cave_portal(), GroundTrack (+26 more)
 
-### Community 20 - "session_hazards.rs"
-Cohesion: 0.12
-Nodes (9): DoorApproachTrack, FailureCluster, FailureEscalation, FailureReason, Self, seg_dist_xz(), seg_intersects_hazard(), SpatialFailureMemory (+1 more)
+### Community 20 - "wf_autopilot/src/portau.rs"
+Cohesion: 0.19
+Nodes (28): benchmark_known_deck_dominates_expectiminimax(), encode_canon_move(), EvaluatedMove, extract_forecast(), ForecastStep, greedy_bot_move(), infer_remaining_deck(), joker_steal_gives_zero_points_replaces_card_and_switches_turn() (+20 more)
 
 ### Community 21 - "types.ts"
-Cohesion: 0.07
-Nodes (37): normalizeStateResponse(), AbilitiesResponse, AbilitiesUpdateRequest, AbilityProfileDeleteResponse, AbilitySlotStateDto, defaultFrameAbilityToggles(), defaultLocomotionPolicy(), defaultOverlaySnapshot() (+29 more)
+Cohesion: 0.05
+Nodes (50): HOLD_MAX_MS, HOLD_MIN_MS, PERIODIC_MIN_INTERVAL_S, AbilitiesTab(), AbilitiesTabProps, AVATAR_FORM_LABELS, BadgeTone, defaultModeForKind() (+42 more)
 
 ### Community 22 - "tas_combat.rs"
-Cohesion: 0.16
+Cohesion: 0.17
 Nodes (23): MoveMode, CombatAction, CombatCandidate, CombatDirective, CombatEvalInput, FireMode, grate_blocks_trajectory(), lead_aim_point() (+15 more)
 
 ### Community 24 - "sys_x11_linux.rs"
@@ -562,31 +567,31 @@ Cohesion: 0.13
 Nodes (24): clamping_bounds_are_identical_between_toml_and_json(), ConfigVal, ConfigVal<'a>, invalid_and_unknown_inputs_are_rejected_without_corrupting_state(), json_map(), parse_esp_toml_str(), Default, LocomotionPolicy (+16 more)
 
 ### Community 26 - "MovementProfile"
-Cohesion: 0.33
+Cohesion: 0.29
 Nodes (3): parse_profile(), profile_label(), MovementProfile
 
 ### Community 27 - "HazardDetector"
-Cohesion: 0.17
-Nodes (8): HazardDetector, HazardTickInput, polyline_intersects_hazard(), B, Option, Vec, SessionHazard, SessionHazardKind
+Cohesion: 0.09
+Nodes (17): DoorApproachTrack, FailureCluster, FailureEscalation, FailureReason, HazardDetector, HazardTickInput, polyline_intersects_hazard(), B (+9 more)
 
 ### Community 28 - "SensedEntity"
-Cohesion: 0.13
+Cohesion: 0.14
 Nodes (26): is_blocking_pressure_plate(), is_boss_target(), is_bounty_explore_marker(), is_bounty_npc(), is_capture_downed(), is_capture_live(), is_demolisher(), is_destructible_grate() (+18 more)
 
 ### Community 29 - "Iso"
 Cohesion: 0.10
 Nodes (60): append_box(), append_capsule(), append_convex(), append_height(), append_mesh(), append_shape(), append_sphere(), box_obb_from_shape() (+52 more)
 
-### Community 30 - "App.tsx"
-Cohesion: 0.13
-Nodes (39): buildDaemonBaseUrl(), fetchEspConfig(), fetchMiningState(), fetchObjects(), fetchPortauState(), fetchPresets(), fetchRouteAudit(), fetchState() (+31 more)
+### Community 30 - "api.ts"
+Cohesion: 0.14
+Nodes (47): buildDaemonBaseUrl(), deleteAbilityProfile(), fetchEspConfig(), fetchMiningState(), fetchObjects(), fetchPortauState(), fetchPresets(), fetchRouteAudit() (+39 more)
 
 ### Community 31 - "corridor_dp.rs"
-Cohesion: 0.17
-Nodes (29): air_dist(), air_roll_ceiling_clear(), air_speed(), air_time_for_dist(), angle_between_xz(), bj_ceiling_clear(), chord_aligned(), CorridorDpPlan (+21 more)
+Cohesion: 0.16
+Nodes (30): air_dist(), air_roll_ceiling_clear(), air_speed(), air_time_for_dist(), angle_between_xz(), bj_ceiling_clear(), chord_aligned(), CorridorDpPlan (+22 more)
 
 ### Community 32 - "ability_reader.rs"
-Cohesion: 0.12
+Cohesion: 0.13
 Nodes (43): AbilityBarSnapshot, AbilityOffsetResolution, AbilityOffsets, AbilityOffsetSource, build_synthetic_ability_pe(), decodes_lua_sso_cpp_timers_cooldowns_and_channeled_slots(), decodes_necramech_archwing_and_two_slot_operator_forms(), default_offsets_are_verified_and_zero_offsets_fail_closed() (+35 more)
 
 ### Community 33 - "Warframe Tools"
@@ -594,16 +599,16 @@ Cohesion: 0.22
 Nodes (8): 1. Модель мира и геометрия, 2. Навигация и поиск пути (`Nav v2`, слои 1–2), 3. Архитектура воркеров, безопасности и оркестрации, 4. Тактическое движение, физика и ввод (`Nav v2`, слои 3–4), 5. Бой, директор миссий и интерфейсы, 6. Реплеи и диагностика, 7. Платформа, Warframe Tools
 
 ### Community 34 - "indoor_navmesh_router_tests.rs"
-Cohesion: 0.06
-Nodes (60): guided_climb_balcony_5_5m_chains_bj_apex_dj_and_air_roll_onto_landing_pad(), guided_climb_closed_loop_prediction_brakes_on_overshoot_and_fires_dj_or_air_roll_when_short(), guided_climb_gap_leap_crosses_chasm_without_premature_completion(), guided_climb_penalizes_link_after_two_misses_and_reroutes_onto_real_navmesh_stairs(), guided_climb_refuses_to_latch_when_far_off_launch_floor(), guided_climb_vaults_popup_barrier_with_low_bj_and_uses_dj_under_low_ceiling(), guided_climb_wall_hop_shaft_14m_climbs_real_navmesh_shaft_and_mantles_top(), guided_drop_avoids_respawn_pit_hops_railing_and_cancels_heavy_landing() (+52 more)
+Cohesion: 0.08
+Nodes (47): d3(), IndoorCorridorQuery, plan_indoor_corridor(), Option, build_dynamic_cost_boxes(), center_walking_corners(), mark_respawn_pits(), plan_indoor_navmesh() (+39 more)
 
 ### Community 35 - "IndoorNavMesh"
-Cohesion: 0.09
-Nodes (20): cell, filter_parkour_borders(), IndoorNavMesh, IndoorNavMeshInner, HashMap, LinkCostFn, Option, ParkourLinkPricer (+12 more)
+Cohesion: 0.06
+Nodes (34): cell, resolve_climb_pitch(), seg_walk(), filter_parkour_borders(), IndoorNavMesh, IndoorNavMeshInner, HashMap, LinkCostFn (+26 more)
 
 ### Community 37 - "vitals.rs"
-Cohesion: 0.10
-Nodes (50): u32_le(), active_behavior_uses_charges(), CipherOp, decode_enc_f32(), decode_enc_i32(), decode_enc_i32_with_cipher(), decode_enc_u16(), deref_handle() (+42 more)
+Cohesion: 0.12
+Nodes (45): verify_type_exact(), active_behavior_uses_charges(), CipherOp, decode_enc_f32(), decode_enc_i32(), decode_enc_i32_with_cipher(), decode_enc_u16(), deref_handle() (+37 more)
 
 ### Community 38 - "devDependencies"
 Cohesion: 0.06
@@ -618,12 +623,12 @@ Cohesion: 0.20
 Nodes (22): args(), dyn_obs_near(), fmt_keys(), fmt_opt_m(), handle_replay_cmd(), handle_replay_cmd_with_store(), replay_events_merges_incidents_and_filters_by_kind(), replay_report_hotspots_diff_and_batch_include_root_causes_and_3d_metrics() (+14 more)
 
 ### Community 41 - "input_lease.rs"
-Cohesion: 0.09
-Nodes (15): InputBackend, InputLeaseManager, KeyIn, MockBackend, MockEvent, MouseIn, prime_platform_device(), RawIn (+7 more)
+Cohesion: 0.11
+Nodes (11): InputBackend, KeyIn, MockBackend, MockEvent, MouseIn, RawIn, Send, screen_to_abs_virtual() (+3 more)
 
 ### Community 42 - "Card"
-Cohesion: 0.11
-Nodes (27): hash_portau_scan(), benchmark_1000_games_crushes_greedy_and_beats_tactical_1ply(), benchmark_known_deck_dominates_expectiminimax(), Card, deal_random_game(), draw_random_card(), draw_specific(), infer_remaining_deck() (+19 more)
+Cohesion: 0.15
+Nodes (14): benchmark_1000_games_crushes_greedy_and_beats_tactical_1ply(), Card, deal_random_game(), draw_random_card(), draw_specific(), play_match(), PortauDeckTracker, Option (+6 more)
 
 ### Community 43 - "ui_vision.rs"
 Cohesion: 0.12
@@ -641,9 +646,9 @@ Nodes (12): chase_atom(), DirectorDecision, hold_atom(), interact_atom(), ModalA
 Cohesion: 0.18
 Nodes (10): 1.1. Реестр сущностей `wf_mem` (`crates/wf_mem/src/reader.rs`, `capability_reader.rs`, `names.rs`), 1.2. PhysX 4.1 (`crates/wf_spatial/src/physx.rs`, `crates/wf_mem/src/reader.rs`, `world_shims.rs`), 1.3. `InteractiveBarrier` и запись в `WFR1`/`WFS3`, 1. Аудит текущих слоёв чтения (`wf_mem`, PhysX, `InteractiveBarrier`, `WFS3`), 2.1. Последний прогон `tas_1796259327854` (27.3 с, 545 кадров, `focus_lost`, rev `609cf0ef`), 2.2. Прогоны Ukko с `door_or_barrier` у закрытых `DoorLeaf`, 2. Аудит сохранённых реплеев `WFR1`/`WFS3` (Ukko, Бездна Орокин), 3. Что отсутствует и почему нужен `task`-тикет на живой дамп (+2 more)
 
-### Community 47 - "GoalRouter"
-Cohesion: 0.11
-Nodes (9): CorridorRebuildEvent, GoalRouter, GoalRouteUpdate, RebuildEventCounts, Default, Option, Self, Vec (+1 more)
+### Community 47 - "goal_router.rs"
+Cohesion: 0.08
+Nodes (28): CorridorRebuildEvent, direct_fallback_path(), exp_binary_search_furthest(), exp_binary_search_furthest_matches_linear_in_o_log_jump_probes(), finite3(), GoalRouteInput, GoalRouter, GoalRouteUpdate (+20 more)
 
 ### Community 48 - "SceneDump"
 Cohesion: 0.15
@@ -651,11 +656,11 @@ Nodes (20): TraceSample, binary_wfs3_scene_dump_roundtrips_3d_geometry_and_dynam
 
 ### Community 50 - "PredictiveInputArbiter"
 Cohesion: 0.13
-Nodes (11): SCurveStepOutput, FlatInputOwner, nonzero_dir3(), PredictiveArbiterInput, PredictiveArbiterInput<'static>, PredictiveArbiterOutput, PredictiveInputArbiter, Default (+3 more)
+Nodes (11): FlatInputOwner, nonzero_dir3(), PredictiveArbiterInput, PredictiveArbiterInput<'static>, PredictiveArbiterOutput, PredictiveInputArbiter, Default, Option (+3 more)
 
 ### Community 51 - "TacticalSkillExecutor"
-Cohesion: 0.09
-Nodes (24): AheadWindow, compensate_dj_momentum(), compute_look_and_preturn(), curb_hop_cell(), CurbHopLock, detect_curb_step(), dir3_from_xz_pitch(), dot2() (+16 more)
+Cohesion: 0.11
+Nodes (22): AheadWindow, compensate_dj_momentum(), compute_look_and_preturn(), curb_hop_cell(), CurbHopLock, detect_curb_step(), dir3_from_xz_pitch(), dot2() (+14 more)
 
 ### Community 52 - "modal_worker.rs"
 Cohesion: 0.09
@@ -663,15 +668,15 @@ Nodes (29): EndlessVoteResolution, evaluate_modal_frame(), modal_worker_clamps_p
 
 ### Community 53 - "replay.rs"
 Cohesion: 0.07
-Nodes (76): BufWriter, aggregate_batch(), analyze_frames(), analyze_frames_detects_stall_hotspot_excluding_kneel(), analyze_frames_with_geometry(), analyze_frames_with_geometry_classifies_wall_clip_and_legacy_tile_id_deserializes(), analyze_replay_dir(), analyze_replay_dir_with_geometry() (+68 more)
+Nodes (65): BufWriter, aggregate_batch(), analyze_frames(), analyze_frames_detects_stall_hotspot_excluding_kneel(), analyze_frames_with_geometry(), analyze_frames_with_geometry_classifies_wall_clip_and_legacy_tile_id_deserializes(), analyze_replay_dir(), analyze_replay_dir_with_geometry() (+57 more)
 
 ### Community 55 - "PrecisionArrivalController"
-Cohesion: 0.15
+Cohesion: 0.16
 Nodes (15): ArrivalDecision, ArrivalInput, ArrivalTargetKind, detect_approach_curb(), effective_interact_radius(), finite3(), horizontal_wall_blocked(), norm3_or() (+7 more)
 
 ### Community 58 - "engine.rs"
-Cohesion: 0.06
-Nodes (30): capture_chase_with_suppress_side_combat_still_targets_capture_npc(), default_tas_config_disables_operator_and_uses_universal_parkour(), derive_ability_guard_gate_blocks_safety_guards_modals_lease_incarnon_and_kdrive(), evaluate_live_mission(), incarnon_controller_triggers_instantly_and_pauses_all_actions_until_transform_finishes(), IncarnonController, IncarnonPhase, IncarnonStepOutput (+22 more)
+Cohesion: 0.07
+Nodes (26): capture_chase_with_suppress_side_combat_still_targets_capture_npc(), collect_combat_candidates(), default_tas_config_disables_operator_and_uses_universal_parkour(), derive_ability_guard_gate_blocks_safety_guards_modals_lease_incarnon_and_kdrive(), downed_capture_target_during_interact_objective_suppresses_combat(), incarnon_controller_triggers_instantly_and_pauses_all_actions_until_transform_finishes(), is_priority_kill_marker(), live_aim_tracks_posture_without_velocity_lead_and_drops_dead() (+18 more)
 
 ### Community 59 - "ballistics.rs"
 Cohesion: 0.13
@@ -679,7 +684,7 @@ Nodes (21): bisect_zero(), ImpactPrediction, ImpulseKind, ImpulseObservation, Li
 
 ### Community 61 - "ControlPanel.tsx"
 Cohesion: 0.07
-Nodes (61): ControlPanelProps, FLAT_TABS, NAV_GROUPS, NavGroupDef, NavTabDef, formatLocomotionLabel(), HudBadge(), HudBadgeProps (+53 more)
+Nodes (47): ControlPanel(), FLAT_TABS, NAV_GROUPS, NavGroupDef, NavTabDef, CardsIcon(), CloseIcon(), CompassIcon() (+39 more)
 
 ### Community 62 - "eelog.rs"
 Cohesion: 0.07
@@ -698,16 +703,16 @@ Cohesion: 0.12
 Nodes (15): description, identifier, permissions, $schema, windows, core:default, core:window:allow-hide, core:window:allow-set-ignore-cursor-events (+7 more)
 
 ### Community 67 - "Geometry"
-Cohesion: 0.08
-Nodes (68): plan_navmesh_with_boxes(), shortcut_flight_3d(), d3(), dxz(), audit_corridor_clips(), point_in_aabb(), Vec, seg_hits_aabb() (+60 more)
+Cohesion: 0.14
+Nodes (43): BallisticTubeArcChecker, dxz(), BandNode, build_segment_metadata(), build_segment_metadata_cached(), collect_blocking_dynamics(), crouch_corridor_sweep(), detour_blocking_dynamics() (+35 more)
 
 ### Community 68 - "workers.rs"
 Cohesion: 0.05
 Nodes (22): GuardContext, GuardOrchestrator, GuardWorker, Box, Default, Self, Send, Sync (+14 more)
 
-### Community 69 - "R"
-Cohesion: 0.16
-Nodes (15): all_types(), client_rect(), game_window(), live_dynamic_masks(), live_enemies(), live_geometry(), live_linux_attach(), live_snapshot() (+7 more)
+### Community 69 - "Process"
+Cohesion: 0.18
+Nodes (14): all_types(), game_window(), live_dynamic_masks(), live_enemies(), live_geometry(), live_linux_attach(), live_snapshot(), Process (+6 more)
 
 ### Community 70 - "ability_controller_tests.rs"
 Cohesion: 0.09
@@ -726,20 +731,20 @@ Cohesion: 0.15
 Nodes (22): ahead_window_capsule_sweep_blocks_tall_pillar_and_popup_barrier_but_allows_door_leaf(), ahead_window_compute_with_hint_prevents_multifloor_loop_jump_and_falls_back_off_corridor(), ahead_window_detects_l_corner_post_corner_chord_and_signed_lateral_err(), ahead_window_stops_straight_clear_at_low_vent_narrow_width_parkour_edge_and_stop_goal(), air_chain_brakes_high_speed_wall_slam_even_with_air_jump_remaining(), air_chain_brakes_with_aim_glide_counter_wasd_on_wall_hit_or_fast_stop_goal(), build_parkour_chain_corridor(), build_wide_l_corridor() (+14 more)
 
 ### Community 74 - "route_request"
-Cohesion: 0.12
-Nodes (34): global_input_lease(), Mutex, apply_ctrl(), build_esp_frame(), build_objects(), build_route(), build_state(), build_trace_events() (+26 more)
+Cohesion: 0.13
+Nodes (33): global_input_lease(), Mutex, apply_ctrl(), build_esp_frame(), build_objects(), build_route(), build_state(), build_trace_events() (+25 more)
 
-### Community 75 - "types.rs"
+### Community 75 - ".new"
+Cohesion: 0.23
+Nodes (14): drop_shuts_down_cleanly_while_idle_and_while_baking(), empty_geom(), indoor_navmesh_worker_parallel_bake_and_concurrent_queries_have_zero_deadlocks(), NavMeshWorker<D>, parallel_batch_driver_publishes_immediate_player_priority_first_then_full_mission_and_links(), prioritizes_tiles_within_64m_of_player_and_goal_then_drains_rest_into_arc_slot(), Arc, D (+6 more)
+
+### Community 76 - ".read"
 Cohesion: 0.31
-Nodes (7): Option, seg_parkour(), CorridorEdgeKind, NavMeshDebugSnapshot, NavMeshPoly, ParkourLinkKind, Vec
-
-### Community 76 - "Option"
-Cohesion: 0.22
-Nodes (21): bounds_center_or_pos(), decoration_is_damageable(), enemy_is_allied(), enemy_is_damageable(), f32_at(), finite(), is_allied_faction(), is_decoration_damageable() (+13 more)
+Nodes (9): capture_visual_static(), read_visual_static(), refresh_geometry(), AtomicBool, Duration, MeshCache, Result, sleep_unless() (+1 more)
 
 ### Community 77 - "ReachabilityTable"
-Cohesion: 0.19
-Nodes (12): fill_interior_gaps(), ReachabilityCapabilities, ReachabilityTable, ReachCombo, ReachEntry, record_cell(), Default, Option (+4 more)
+Cohesion: 0.09
+Nodes (41): aerial_caps(), BorderSample, ceiling_y(), classify_and_verify(), combo_risk_margin_s(), generate_parkour_links(), price_aerial(), price_parkour_link() (+33 more)
 
 ### Community 78 - "capability_reader.rs"
 Cohesion: 0.06
@@ -753,9 +758,9 @@ Nodes (19): cli_arg_value(), cli_has_flag(), install_panic_hook(), install_shutd
 Cohesion: 0.15
 Nodes (25): above_cut(), append_ab_route_geometry(), append_parabolic_link(), append_wall_hop_shaft_link(), BakedPayload, BakerHandle, build_static_overlay_buffers(), NavMeshOverlaySettings (+17 more)
 
-### Community 82 - "api.ts"
-Cohesion: 0.10
-Nodes (43): deleteAbilityProfile(), finiteNumber(), getAbilities(), HOLD_MAX_MS, HOLD_MIN_MS, normalizeAbilityProfile(), normalizeAbilityRuleMode(), normalizeAbilitySlotRule() (+35 more)
+### Community 82 - "finiteNumber"
+Cohesion: 0.31
+Nodes (10): finiteNumber(), normalizeAbilityProfile(), normalizeAbilityRuleMode(), normalizeAbilitySlotRule(), normalizeAbilitySlotState(), normalizeAbilitySlotTelemetry(), normalizeCastGesture(), parseSlotRuntimeStatus() (+2 more)
 
 ### Community 83 - "ArcSlot"
 Cohesion: 0.23
@@ -775,7 +780,7 @@ Nodes (24): AbilitiesPatchRequest, active_preset(), delete_preset_in(), EspConfi
 
 ### Community 89 - "wf_recast_shim.cpp"
 Cohesion: 0.12
-Nodes (25): cmath, wf_navmesh_add_tile(), wf_navmesh_create(), wf_navmesh_destroy(), wf_navmesh_export_tile_borders(), wf_navmesh_export_tile_polys(), wf_navmesh_find_straight_path(), wf_navmesh_has_tile_at() (+17 more)
+Nodes (26): cmath, wf_navmesh_add_tile(), wf_navmesh_create(), wf_navmesh_destroy(), wf_navmesh_export_tile_borders(), wf_navmesh_export_tile_polys(), wf_navmesh_find_straight_path(), wf_navmesh_has_tile_at() (+18 more)
 
 ### Community 90 - "WfTilePolyMesh"
 Cohesion: 0.12
@@ -786,8 +791,8 @@ Cohesion: 0.14
 Nodes (8): bounty_tier_slot_norm(), capture_lifecycle_chase_kill_to_downed_interact_to_extract(), ent(), nearby_elevator_door_control_console_triggers_interact_with_cooldown(), open_world_hub_npc_bounty_board_gate_5_stages_and_field_or_hub_requeue(), passive_exit_pad_never_preempts_capture_target(), priority_order_all_8_atoms_and_lockdown_preempts_extract(), interactivebarrierkind
 
 ### Community 93 - "NavV2Pipeline"
-Cohesion: 0.09
-Nodes (16): camera_basis_from_matrix, is_impulse_aligned(), BallisticTubeArcChecker, CompositeNavV2Extension<'a, 'b>, dp_step_reason(), min_dist_xz_to_polyline(), NavV2Pipeline, NavV2TickInput (+8 more)
+Cohesion: 0.08
+Nodes (16): camera_basis_from_matrix, is_impulse_aligned(), CompositeNavV2Extension, CompositeNavV2Extension<'a, 'b>, dp_step_reason(), min_dist_xz_to_polyline(), NavV2Pipeline, NavV2TickInput (+8 more)
 
 ### Community 94 - "tauri.conf.json"
 Cohesion: 0.12
@@ -797,9 +802,9 @@ Nodes (16): app, security, windows, withGlobalTauri, build, devUrl, frontendDist
 Cohesion: 0.07
 Nodes (38): AbilitiesDeleteResponse, AbilitiesMutationResponse, AbilitiesResponse, append_ocr_log(), audit_route_3d(), configured_port(), format_http_response(), handle_client() (+30 more)
 
-### Community 96 - "wf_autopilot/src/portau.rs"
-Cohesion: 0.22
-Nodes (28): alphabeta(), compressed_draw_buckets(), encode_canon_move(), eval_move_in_tree(), eval_root_move(), eval_swap_all_sampled(), evaluate_leaf(), evaluate_state() (+20 more)
+### Community 96 - "PortauState"
+Cohesion: 0.30
+Nodes (15): alphabeta(), compressed_draw_buckets(), eval_move_in_tree(), eval_root_move(), eval_swap_all_sampled(), evaluate_leaf(), evaluate_state(), evaluate_state_adv() (+7 more)
 
 ### Community 97 - "replay_inspector.rs"
 Cohesion: 0.20
@@ -814,44 +819,44 @@ Cohesion: 0.21
 Nodes (18): abilitybuildparams, matrix_from_yaw_pitch(), build_corner_into_straight_corridor(), combat_owns_camera_never_poisons_impulse_calibrator_with_ghost_samples(), end_to_end_combat_standoff_and_sanitized_telemetry_metrics(), end_to_end_corridor_bake_corner_slide_roll_parkour_chain_precision_arrival_and_arbiter(), end_to_end_guided_climb_reaches_elevated_balcony_via_parkour_offmesh_link(), end_to_end_landscape_bridge_routes_open_world_and_triggers_archwing() (+10 more)
 
 ### Community 101 - "uinput_linux.rs"
-Cohesion: 0.13
-Nodes (20): key_to_scancode(), char_events(), char_key(), cursor_events(), every_printable_ascii_char_types_on_the_us_layout(), key_events(), letter_key(), mouse_btn_events() (+12 more)
+Cohesion: 0.12
+Nodes (22): key_to_scancode(), Option, char_events(), char_key(), cursor_events(), every_printable_ascii_char_types_on_the_us_layout(), ioc(), key_events() (+14 more)
 
 ### Community 102 - "ocr_worker.py"
 Cohesion: 0.10
-Nodes (44): Any, _box_color(), _emit(), _handle_portau_request(), _handle_request(), _init_en_engine(), _init_engine(), _load_font() (+36 more)
+Nodes (45): Any, _box_color(), _emit(), _handle_portau_request(), _handle_request(), _init_en_engine(), _init_engine(), _load_font() (+37 more)
 
 ### Community 103 - "plan_parkour_chain"
-Cohesion: 0.27
-Nodes (16): plan_parkour_chain(), project_onto_seg(), calibrated_35ms_model_90deg_tight_corner_at_12m_schedules_pre_corner_ground_roll(), calibrated_35ms_model_90deg_wide_corner_at_12m_redirects_with_double_jump_not_wall_slam(), degenerate_and_empty_paths_return_none(), full_45m_solve_is_deterministic_and_under_budget(), low_doorway_lintel_at_4m_selects_ground_roll_then_bullet_jump_air_roll(), low_doorway_segment_metadata_selects_ground_roll_then_bullet_jump_air_roll() (+8 more)
+Cohesion: 0.30
+Nodes (15): plan_parkour_chain(), calibrated_35ms_model_90deg_tight_corner_at_12m_schedules_pre_corner_ground_roll(), calibrated_35ms_model_90deg_wide_corner_at_12m_redirects_with_double_jump_not_wall_slam(), degenerate_and_empty_paths_return_none(), full_45m_solve_is_deterministic_and_under_budget(), low_doorway_lintel_at_4m_selects_ground_roll_then_bullet_jump_air_roll(), low_doorway_segment_metadata_selects_ground_roll_then_bullet_jump_air_roll(), low_vent_ceiling_below_1_85m_emits_zero_bullet_jumps_and_uses_slide() (+7 more)
 
 ### Community 105 - "capture.rs"
-Cohesion: 0.07
-Nodes (41): bgra_to_rgba(), bitblt_rgba(), BitmapGuard, BitmapInfoHeader, capture_area(), capture_area_wire_format_matches_kwin_signature(), capture_body(), capture_client_roi() (+33 more)
+Cohesion: 0.06
+Nodes (47): bgra_to_rgba(), bitblt_rgba(), BitmapGuard, BitmapInfoHeader, capture_area(), capture_area_wire_format_matches_kwin_signature(), capture_body(), capture_client_roi() (+39 more)
 
 ### Community 107 - "PhysicsModel"
 Cohesion: 0.13
 Nodes (9): ImpulseCalibrator, Self, corner_speed_cap(), ground_step_time(), AlwaysClearChecker, LCornerWallChecker, LintelArcChecker, PhysicsModel (+1 more)
 
 ### Community 108 - ".new"
-Cohesion: 0.12
-Nodes (21): append_dynamic_targets_emits_geometry_for_npcs_and_combat_target(), arc_probes_distinguish_ceiling_roll_and_bj_off_route(), build_level_buffers(), ceiling_cut_filters_geometry_above_player_plus_height(), deviation_color(), deviation_color_scale_matches_thresholds(), GlRenderer, height_ramp_rgb() (+13 more)
+Cohesion: 0.15
+Nodes (18): append_dynamic_targets_emits_geometry_for_npcs_and_combat_target(), camera_collision_blocks_follow_and_freefly_from_entering_walls_and_fov_is_wider(), ceiling_cut_filters_geometry_above_player_plus_height(), clipping_overlay_highlights_clip_and_tight_segments_on_route_and_trail(), compute_camera_vp_handles_all_three_modes(), GlRenderer, mul_mat4_vec4(), pick_at_screen_pos_hits_shape_and_misses_empty_space() (+10 more)
 
 ### Community 109 - "definitions"
 Cohesion: 0.13
-Nodes (15): definitions, Identifier, Number, PermissionEntry, Value, description, oneOf, type (+7 more)
+Nodes (15): definitions, Identifier, Number, PermissionEntry, Target, Value, oneOf, anyOf (+7 more)
 
-### Community 111 - "IndoorNavMeshDriver"
-Cohesion: 0.20
-Nodes (6): IndoorNavMeshDriver, Arc, Default, Option, Self, Vec
+### Community 111 - "Snapshot"
+Cohesion: 0.18
+Nodes (8): IndoorNavMeshDriver, Arc, Default, Option, Self, Vec, Arc, Snapshot
 
 ### Community 112 - "definitions"
 Cohesion: 0.13
-Nodes (15): definitions, Identifier, Number, PermissionEntry, Target, description, oneOf, type (+7 more)
+Nodes (15): definitions, Identifier, Number, Target, Value, description, oneOf, type (+7 more)
 
 ### Community 113 - "InterfaceTabs.tsx"
-Cohesion: 0.16
-Nodes (16): CARD_OPTIONS, ConsoleHackTab(), formatMoveBadge(), HACK_MODES, MinigamesTab(), MinigamesTabProps, nextSlotState(), PORTAU_MODES (+8 more)
+Cohesion: 0.10
+Nodes (33): ControlPanelProps, formatLocomotionLabel(), HudBadge(), HudBadgeProps, RefreshIcon(), CARD_OPTIONS, ConsoleHackTab(), ConsoleHackTabProps (+25 more)
 
 ### Community 115 - "entity_dump.py"
 Cohesion: 0.25
@@ -861,25 +866,25 @@ Nodes (19): Exception, _active_rvas(), capture(), export_catalog(), find_warfram
 Cohesion: 0.15
 Nodes (13): properties, default, description, type, array, null, description, type (+5 more)
 
-### Community 117 - "start_planner_thread"
-Cohesion: 0.13
-Nodes (23): AbilityDispatch, AbilityStepParams, directive_slot(), EngineHandles, incarnon_memory_needs_pause(), key_down(), map_weapon_state(), no_locomotion_directive_stays_active_for_abilities_without_touching_wasd() (+15 more)
+### Community 117 - "start_arbiter_thread"
+Cohesion: 0.31
+Nodes (9): directive_slot(), EngineHandles, key_down(), Arc, JoinHandle, RwLock, start(), start_arbiter_thread() (+1 more)
 
 ### Community 118 - "nav_v2_arrival_tests.rs"
 Cohesion: 0.33
 Nodes (14): airborne_arrival_at_22_m_s_uses_aim_glide_and_counter_wasd_brake_then_settles(), combat_standoff_keeps_5_to_8_m_ring_from_point_blank_and_far_starts_wasd_only(), combat_standoff_wall_probe_flips_strafe_and_holds_when_boxed_in(), eval_single(), extraction_pad_sweeps_after_3s_motionless_hold(), extraction_pad_walks_inward_from_1_9m_and_runs_monotonic_expanding_spiral_without_reset(), frame_to_phys_keys(), grounded_approach_18_and_25_m_s_brakes_smoothly_with_zero_overshoot_and_zero_reversals() (+6 more)
 
 ### Community 119 - "capture_with"
-Cohesion: 0.29
-Nodes (20): Name, build_frame(), build_frame_with(), Capture, capture_with(), categories(), describe(), Entry (+12 more)
+Cohesion: 0.24
+Nodes (24): Name, AvatarTracker, build_frame(), build_frame_with(), Capture, capture_with(), categories(), describe() (+16 more)
 
-### Community 121 - "Process"
-Cohesion: 0.27
-Nodes (15): Self, SkeletonOffsets, header(), Process, read_avatar_animated_pose(), read_avatar_bone_fast(), read_bone_world(), read_door_box() (+7 more)
+### Community 121 - ".read_into"
+Cohesion: 0.23
+Nodes (15): Self, SkeletonOffsets, client_region_array_scan_finds_shifted_slot_and_prefers_populated_region(), header(), pick_client_region_from_entries(), read_avatar_animated_pose(), read_avatar_bone_fast(), read_bone_world() (+7 more)
 
 ### Community 122 - "ioctl"
-Cohesion: 0.19
-Nodes (14): ioc(), ioctl(), ioctl_value(), live_uinput_device_appears(), c_int, Drop, File, Result (+6 more)
+Cohesion: 0.21
+Nodes (13): ioctl(), ioctl_value(), live_uinput_device_appears(), c_int, Drop, File, Result, Self (+5 more)
 
 ### Community 123 - "test_ability_probe.py"
 Cohesion: 0.08
@@ -887,19 +892,19 @@ Nodes (22): datetime, json, math, pathlib, re, struct, tempfile, classes_from_sn
 
 ### Community 124 - "SCurveCameraArbiter"
 Cohesion: 0.13
-Nodes (7): CursorModeStepOutput, Default, Option, Self, SCurveCameraArbiter, SCurveConfig, CursorMode
+Nodes (8): CursorModeStepOutput, Default, Option, Self, SCurveCameraArbiter, SCurveConfig, SCurveStepOutput, CursorMode
 
-### Community 125 - "navmesh_worker.rs"
-Cohesion: 0.11
-Nodes (38): BatchMockDriver, BatchSnapshot, drop_shuts_down_cleanly_while_idle_and_while_baking(), empty_geom(), Focus, indoor_navmesh_worker_parallel_bake_and_concurrent_queries_have_zero_deadlocks(), MockDriver, MockSnapshot (+30 more)
+### Community 125 - "TileCoord"
+Cohesion: 0.17
+Nodes (23): BatchMockDriver, BatchSnapshot, Focus, MockDriver, MockSnapshot, NavMeshWorker, pick_next_tile(), player_dist_xz() (+15 more)
 
 ### Community 126 - "properties"
-Cohesion: 0.18
-Nodes (11): properties, default, description, type, local, remote, webviews, anyOf (+3 more)
+Cohesion: 0.22
+Nodes (9): properties, array, null, description, type, platforms, remote, anyOf (+1 more)
 
 ### Community 127 - "Object"
-Cohesion: 0.22
-Nodes (19): build_no_locomotion_directive(), build_no_locomotion_directive_with(), build_standalone_combat_directive(), build_standalone_combat_directive_with(), collect_combat_candidates(), collect_dynamic_targets(), dead_tracked_addr(), downed_capture_target_during_interact_objective_suppresses_combat() (+11 more)
+Cohesion: 0.23
+Nodes (16): AbilityDispatch, build_no_locomotion_directive(), build_no_locomotion_directive_with(), build_standalone_combat_directive(), build_standalone_combat_directive_with(), evaluate_live_mission(), infer_carry_kind(), is_priority_enemy() (+8 more)
 
 ### Community 128 - "reachability_tests.rs"
 Cohesion: 0.24
@@ -911,15 +916,15 @@ Nodes (13): compute_clearance_opening_mask(), RcGuard, chf, cset, dmesh, pmesh, 
 
 ### Community 130 - "AsyncReplayWriter"
 Cohesion: 0.06
-Nodes (36): AtomicU32, async_writer_roundtrip_streams_world_route_frames_and_flushes_meta(), AsyncReplayWriter, drop_without_explicit_shutdown_flushes_and_finalizes_active_run(), IncidentRecord, minimal_scene(), ReplayEvent, ReplaySender (+28 more)
+Nodes (35): AtomicU32, async_writer_roundtrip_streams_world_route_frames_and_flushes_meta(), AsyncReplayWriter, drop_without_explicit_shutdown_flushes_and_finalizes_active_run(), IncidentRecord, minimal_scene(), ReplayEvent, ReplaySender (+27 more)
 
-### Community 131 - "generate_parkour_links"
+### Community 131 - "nav_v2_vertical_recovery_tests.rs"
 Cohesion: 0.18
-Nodes (16): BorderSample, generate_parkour_links(), quant_cm(), Vec, sample_borders(), stable_link_id(), balcony_with_railing_generates_climb_and_rejects_low_ceiling(), chasm_generates_gap_leap_and_flat_floor_does_not() (+8 more)
+Nodes (17): guided_climb_balcony_5_5m_chains_bj_apex_dj_and_air_roll_onto_landing_pad(), guided_climb_closed_loop_prediction_brakes_on_overshoot_and_fires_dj_or_air_roll_when_short(), guided_climb_gap_leap_crosses_chasm_without_premature_completion(), guided_climb_penalizes_link_after_two_misses_and_reroutes_onto_real_navmesh_stairs(), guided_climb_refuses_to_latch_when_far_off_launch_floor(), guided_climb_vaults_popup_barrier_with_low_bj_and_uses_dj_under_low_ceiling(), guided_climb_wall_hop_shaft_14m_climbs_real_navmesh_shaft_and_mantles_top(), guided_drop_avoids_respawn_pit_hops_railing_and_cancels_heavy_landing() (+9 more)
 
 ### Community 132 - "WfQueryFilter"
-Cohesion: 0.13
-Nodes (19): extract_portal_points(), find_nearest_poly_with_fallback(), seg_hits_aabb_3d(), wf_navmesh_find_portal_corridor(), wf_navmesh_mark_box_area(), WfQueryFilter, m_cb, m_dyn_box_count (+11 more)
+Cohesion: 0.14
+Nodes (18): extract_portal_points(), find_nearest_poly_with_fallback(), seg_hits_aabb_3d(), wf_navmesh_find_portal_corridor(), WfQueryFilter, m_cb, m_dyn_box_count, m_dyn_boxes (+10 more)
 
 ### Community 133 - "minigames.rs"
 Cohesion: 0.06
@@ -931,11 +936,11 @@ Nodes (5): Conventions, Delete after completion, Fetch, Issue tracker: GitHub, P
 
 ### Community 135 - "wf_recast_shim.h"
 Cohesion: 0.09
-Nodes (21): WfDynamicCostBox, cost_mult, hi, lo, WfNavPoly, area, poly_ref, vert_count (+13 more)
+Nodes (21): WfCorridorPortal, area, is_offmesh_link, left, link_user_id, poly_ref, right, WfDynamicCostBox (+13 more)
 
 ### Community 136 - "reader.rs"
-Cohesion: 0.10
-Nodes (29): AvatarTracker, camera_axes(), capture_visual_static(), client_region_array_scan_finds_shifted_slot_and_prefers_populated_region(), eye_fill_follows_camera_while_avatar_position_is_frozen(), eye_from_matrix(), EyeFill, faction_id_is_friendly_name() (+21 more)
+Cohesion: 0.11
+Nodes (38): bounds_center_or_pos(), camera_axes(), client_rect(), decoration_is_damageable(), enemy_is_allied(), enemy_is_damageable(), eye_fill_follows_camera_while_avatar_position_is_frozen(), eye_from_matrix() (+30 more)
 
 ### Community 137 - "sys_input_linux.rs"
 Cohesion: 0.05
@@ -943,51 +948,51 @@ Nodes (54): device_bitmap(), Devices, evdev_to_vk(), event_paths(), eviocgkey(),
 
 ### Community 138 - "adapters.rs"
 Cohesion: 0.08
-Nodes (33): AbilityTrigger, any_frame_ability_allowed(), binary_search_furthest_clear(), binary_search_furthest_clear_matches_linear_in_log_n_probes(), ChordProbe, flight_capsule_clear(), FlightFollowCorridor, FlightFollowDecision (+25 more)
+Nodes (31): AbilityTrigger, any_frame_ability_allowed(), binary_search_furthest_clear(), binary_search_furthest_clear_matches_linear_in_log_n_probes(), ChordProbe, flight_capsule_clear(), FlightFollowCorridor, FlightFollowDecision (+23 more)
 
 ### Community 139 - "super"
 Cohesion: 0.17
 Nodes (10): lookup_alias(), Option, blocks_view(), foreground_pid(), game_focused(), key_name(), pressed_key(), Option (+2 more)
 
-### Community 141 - ".with_backend"
-Cohesion: 0.29
-Nodes (8): focus_guard_immediately_aborts_highest_other_owner(), InputLeaseManager<PlatformInputBackend>, priority_preemption_releases_all_keys_on_owner_switch(), B, Default, Self, send_mouse_move_rel_only_for_current_owner(), ttl_expiry_releases_all_and_frees_lease()
+### Community 141 - "InputLeaseManager"
+Cohesion: 0.19
+Nodes (11): focus_guard_immediately_aborts_highest_other_owner(), InputLeaseManager, InputLeaseManager<PlatformInputBackend>, prime_platform_device(), priority_preemption_releases_all_keys_on_owner_switch(), B, Default, Self (+3 more)
 
 ### Community 142 - "EspCanvas.tsx"
-Cohesion: 0.19
-Nodes (16): DEFAULT_DAEMON_PORT, fetchEspFrame(), drawEspFrame(), drawPortauHint(), EspCanvas(), hintColor(), itemColor(), RARITY_COLORS (+8 more)
+Cohesion: 0.17
+Nodes (18): DEFAULT_DAEMON_PORT, fetchEspFrame(), drawEspFrame(), drawPortauHint(), EspCanvas(), hintColor(), itemColor(), RARITY_COLORS (+10 more)
 
 ### Community 143 - "Domain Docs"
 Cohesion: 0.40
 Nodes (4): Before exploring, read these, Domain Docs, Layout, Vocabulary and ADR alignment
 
 ### Community 145 - "live.rs"
-Cohesion: 0.25
-Nodes (25): build_tune_set_patch(), DirectorCliFlags, exec_mission_step(), extract_director_flags(), handle_live_cmd(), launch_mission_vision(), launch_steps(), load_missions() (+17 more)
+Cohesion: 0.26
+Nodes (28): abort_to_orbiter(), build_tune_set_patch(), exec_mission_step(), extract_director_flags(), handle_live_cmd(), is_already_in_mission(), is_mission_loaded_state(), is_orbiter_state() (+20 more)
 
 ### Community 146 - "Option"
-Cohesion: 0.11
-Nodes (31): build_scene_dump(), current_or_last_replay_id(), derive_ability_guard_gate(), ExportWorldJob, locomotion_toml_save_and_load_roundtrip_preserves_other_keys(), parse_hack_mode(), parse_vk_code(), planner_panic_guard_finalizes_replay_and_flags_panic() (+23 more)
+Cohesion: 0.10
+Nodes (36): AbilityStepParams, build_nav_v2_replay_records(), build_scene_dump(), collect_dynamic_targets(), current_or_last_replay_id(), derive_ability_guard_gate(), ExportWorldJob, incarnon_memory_needs_pause() (+28 more)
 
 ### Community 147 - "Handoff: кросс-платформенная поддержка Linux + Wayland + KDE"
-Cohesion: 0.17
-Nodes (10): ADR-0030: Кросс-платформенная поддержка Linux + Wayland + KDE (игра под Proton), Consequences, Considered Options, Context, 1. Состояние одной страницей, 4. Правила, которые нельзя нарушать, 5. Ошибки, которые поймал только живой запуск, 6. Факты об окружении (чтобы не выводить заново) (+2 more)
+Cohesion: 0.18
+Nodes (11): 1. Состояние одной страницей, 2.1. Фаза 5 — калибровка и живые прогоны (нужно явное согласие владельца: автопилот сам играет на его аккаунте), 2.2. Фаза 6 — `wf-overlay` под Wayland, 2.3. Открытые вопросы, 2.4. Осознанно не сделано, 2. Что осталось сделать, 4. Правила, которые нельзя нарушать, 5. Ошибки, которые поймал только живой запуск (+3 more)
 
 ### Community 148 - "webviews"
 Cohesion: 0.20
 Nodes (10): type, webviews, windows, items, description, items, type, description (+2 more)
 
-### Community 149 - "windows"
-Cohesion: 0.29
-Nodes (7): type, windows, items, items, description, items, type
+### Community 149 - "webviews"
+Cohesion: 0.20
+Nodes (10): type, webviews, windows, items, description, items, type, description (+2 more)
 
 ### Community 150 - "root_cause.rs"
 Cohesion: 0.12
 Nodes (16): box_tris(), floor_quad(), physics_never_tunnels_through_thin_wall(), Vec, aabb_dist(), classifies_all_ten_root_cause_classes_in_priority_order(), classify_hotspot(), RootCauseEvidence (+8 more)
 
-### Community 151 - "offmesh_links.rs"
-Cohesion: 0.33
-Nodes (15): pricer_without_wall_hop(), aerial_caps(), ceiling_y(), classify_and_verify(), combo_risk_margin_s(), price_aerial(), price_parkour_link(), resolve_launch_pitch() (+7 more)
+### Community 151 - "funnel_elastic_band_tests.rs"
+Cohesion: 0.23
+Nodes (12): audit_corridor_clips(), point_in_aabb(), Vec, seg_hits_aabb(), longest_uninterrupted_straight_run(), make_portal(), max_turn_angle(), narrow_doorway_low_vent_and_offmesh_link_anchors_stay_centered_and_exact() (+4 more)
 
 ### Community 152 - "Decision"
 Cohesion: 0.20
@@ -997,25 +1002,25 @@ Nodes (10): Decision, Критерии проверки каждой фазы, �
 Cohesion: 0.22
 Nodes (9): description, properties, required, type, CapabilityRemote, urls, urls, description (+1 more)
 
-### Community 154 - "portau_worker.rs"
-Cohesion: 0.14
-Nodes (25): build_esp_hint(), dto_to_slot(), format_forecast_step_dto(), format_move_dto(), recompute_solution(), slot_to_dto(), EvaluatedMove, ForecastStep (+17 more)
+### Community 154 - "PortauStateDto"
+Cohesion: 0.18
+Nodes (18): build_esp_hint(), dto_to_slot(), format_forecast_step_dto(), portau_state_and_requests_roundtrip(), PortauEspHintDto, PortauForecastStepDto, PortauMode, PortauModeRequest (+10 more)
 
 ### Community 155 - "Local3DPath"
-Cohesion: 0.27
+Cohesion: 0.29
 Nodes (18): angle_between_xz(), compute_post_corner_dir(), compute_straight_chord_dir(), CorridorEvent, first_nonzero_dir_xz(), geom_turn_angle(), initial_corridor_dir_xz(), norm_xz() (+10 more)
 
 ### Community 156 - "wf-debug/src/main.rs"
 Cohesion: 0.16
-Nodes (19): director_cli_flags_build_tune_set_patch_and_validate_bounds(), main(), parse_bool(), pure_3d_http_commands_route_audit_world_trace_and_bench_work(), replay_commands_work_in_pure_3d_and_reject_map_subcommands(), String, Vec, run_cmd() (+11 more)
+Nodes (20): director_cli_flags_build_tune_set_patch_and_validate_bounds(), main(), parse_bool(), pure_3d_http_commands_route_audit_world_trace_and_bench_work(), replay_commands_work_in_pure_3d_and_reject_map_subcommands(), Result, String, Vec (+12 more)
 
 ### Community 157 - "WorldBarrierWorker"
 Cohesion: 0.19
 Nodes (7): BarrierAction, BarrierEvaluation, ElevatorRide, Option, Self, Vec, WorldBarrierWorker
 
 ### Community 158 - "tas_arbiter.rs"
-Cohesion: 0.27
-Nodes (9): sample_camera_kinematics(), sample_camera_kinematics_has_zero_spike_after_reset(), angular_error_to_dir(), ArbiterTelemetry, camera_basis_from_matrix(), CameraBasis, CameraOwner, FlickState (+1 more)
+Cohesion: 0.25
+Nodes (8): sample_camera_kinematics(), sample_camera_kinematics_has_zero_spike_after_reset(), angular_error_to_dir(), ArbiterTelemetry, camera_basis_from_matrix(), CameraBasis, FlickState, KeyPhase
 
 ### Community 159 - "permissions"
 Cohesion: 0.29
@@ -1026,32 +1031,32 @@ Cohesion: 0.26
 Nodes (9): build_full_fixture(), delegation_flags_and_wrong_typeinfo_skip_fields_safely(), FakeMem, read_active_form_energy_follows_delegation_handle_when_delegated(), read_active_form_energy_supports_delegated_suits_and_validates_shadow(), read_active_incarnon_decodes_ready_switching_active_and_holstered(), HashMap, Self (+1 more)
 
 ### Community 161 - "permissions"
-Cohesion: 0.17
-Nodes (12): $ref, array, null, description, items, type, uniqueItems, description (+4 more)
+Cohesion: 0.29
+Nodes (7): $ref, description, items, type, uniqueItems, items, permissions
 
 ### Community 162 - "ARCHITECTURE.md"
-Cohesion: 0.22
-Nodes (6): ADR-0023: Kinodynamic Reachability Table, временная маршрутизация паркур-срезов и Adaptive Tapered Beam, Consequences, Considered Options, ADR-0024: Indoor NavMesh (Recast/Detour) и Parkour Off-Mesh Link в закрытых миссиях, Consequences, Considered Options
+Cohesion: 0.38
+Nodes (3): ADR-0024: Indoor NavMesh (Recast/Detour) и Parkour Off-Mesh Link в закрытых миссиях, Consequences, Considered Options
 
 ### Community 163 - "Capability"
 Cohesion: 0.33
 Nodes (6): description, required, type, Capability, identifier, permissions
 
-### Community 164 - "PortauInner"
+### Community 164 - "portau_worker.rs"
 Cohesion: 0.11
-Nodes (18): capture_live_frame(), PortauInner, PortauRuntime, rematch_click_respects_initial_delay_cooldown_and_reset(), Arc, Condvar, Default, Instant (+10 more)
+Nodes (23): capture_live_frame(), format_move_dto(), hash_portau_scan(), PortauInner, PortauRuntime, recompute_solution(), rematch_click_respects_initial_delay_cooldown_and_reset(), Arc (+15 more)
 
 ### Community 165 - "Capability"
 Cohesion: 0.33
 Nodes (6): description, required, type, Capability, identifier, permissions
 
-### Community 166 - "Option"
-Cohesion: 0.31
-Nodes (6): capture_rect_roi(), find_warframe_window(), NormRect, Option, Self, screen_rect()
+### Community 166 - ".to_tune_patch"
+Cohesion: 0.27
+Nodes (11): DirectorCliFlags, load_missions(), load_tune_presets_dyn(), BTreeMap, Map, Option, Path, Value (+3 more)
 
 ### Community 167 - "Viewport3DState"
-Cohesion: 0.18
-Nodes (17): CameraMode, CollisionDisplay, draw_3d_hud_overlay(), draw_dynamic_target_labels(), dynamic_target_color(), invert_mat4(), project_to_screen(), Arc (+9 more)
+Cohesion: 0.19
+Nodes (16): CameraMode, CollisionDisplay, draw_3d_hud_overlay(), draw_dynamic_target_labels(), invert_mat4(), project_to_screen(), Arc, Default (+8 more)
 
 ### Community 169 - "desktop-schema.json"
 Cohesion: 0.40
@@ -1073,17 +1078,21 @@ Nodes (68): blocks_movement(), is_visual_static(), Item, xform_shape_point(), ac
 Cohesion: 0.50
 Nodes (3): ADR-0025: Уверенные решения паркура (Ballistic Carry Horizon, Pre-Align Gate и Maneuver Commitment), Consequences, Considered Options
 
+### Community 174 - "DecisionFrame"
+Cohesion: 0.20
+Nodes (13): DecisionFrame, dyn_obs_fingerprint(), extract_events(), load_frames_only(), LoadedReplay, merge_timeline_and_incidents(), recover_unfinalized_meta(), ReplaySession (+5 more)
+
 ### Community 175 - "DirectorObservation"
-Cohesion: 0.24
-Nodes (9): DirectorConfig, DirectorObservation, MissionDirector, nearest(), Default, F, HackMode, Option (+1 more)
+Cohesion: 0.26
+Nodes (8): DirectorConfig, DirectorObservation, MissionDirector, nearest(), Default, F, HackMode, Option
 
 ### Community 176 - "ADR-0031: Автономная подсистема способностей на чтении памяти (`Ability System`)"
 Cohesion: 0.33
 Nodes (5): ADR-0031: Автономная подсистема способностей на чтении памяти (`Ability System`), Consequences, Considered Options, Context, Decision
 
 ### Community 177 - "recast_ffi_tests.rs"
-Cohesion: 0.29
-Nodes (7): mark_box_area_pit_excludes_polygons_without_tile_rebuild(), navmesh_is_send_sync_and_supports_tile_remove(), offmesh_parkour_link_dynamic_cost_switches_route(), portal_corridor_exports_portals_offmesh_links_and_dynamic_cost_detour_without_mutation(), push_box(), push_ramp_z(), synthetic_scene_floor_ramp_two_floors_narrow_doorway_and_low_vent()
+Cohesion: 0.26
+Nodes (8): mark_box_area_pit_excludes_polygons_without_tile_rebuild(), navmesh_is_send_sync_and_supports_tile_remove(), offmesh_parkour_link_dynamic_cost_switches_route(), portal_corridor_exports_portals_offmesh_links_and_dynamic_cost_detour_without_mutation(), push_box(), push_ramp_z(), synthetic_scene_floor_ramp_two_floors_narrow_doorway_and_low_vent(), physicsmodel
 
 ### Community 178 - "nav_v2_world_tests.rs"
 Cohesion: 0.17
@@ -1094,24 +1103,24 @@ Cohesion: 0.33
 Nodes (5): ADR-0032: Солвер мини-игры Portau на экранном CV и раздел «Интерфейс» в WF Overlay, Consequences, Considered Options, Context, Decision
 
 ### Community 180 - "EspConfigDto"
-Cohesion: 0.11
-Nodes (21): apply_esp_config_patch(), apply_tune_patch(), build_tune_map(), current_esp_config(), esp_config(), http_state_tune_and_reset_update_locomotion_policy_and_persist_toml(), persist_all_settings_and_reload_toml_round_trip(), PresetFile (+13 more)
+Cohesion: 0.18
+Nodes (16): apply_esp_config_patch(), apply_tune_patch(), build_tune_map(), current_esp_config(), esp_config(), http_state_tune_and_reset_update_locomotion_policy_and_persist_toml(), persist_all_settings_and_reload_toml_round_trip(), PresetFile (+8 more)
 
 ### Community 181 - "ADR-0029: Nav v2 Speed & Stability Suite (45–60s Target)"
 Cohesion: 0.50
 Nodes (4): ADR-0029: Nav v2 Speed & Stability Suite (45–60s Target), Контекст, Последствия, Решение
 
 ### Community 182 - "build_hud_fixture"
-Cohesion: 0.27
+Cohesion: 0.26
 Nodes (9): accepts_powersuit_ability_subclasses_via_typeinfo_inheritance(), build_hud_fixture(), decodes_heap_sso_timer_and_mm_ss_format(), fails_closed_on_bad_vtable_nan_negative_absurd_time_or_bad_bool(), FakeMem, FixtureAddrs, HashMap, SlotSpec (+1 more)
 
 ### Community 183 - "Архитектура Warframe Tools (`ARCHITECTURE.md`)"
 Cohesion: 0.33
 Nodes (6): 1. Карта подсистем (`[svc]` / `[mod]` / `[infra]`), 2. Масштабирование и целевые уровни охвата (Target = Tier 2), 3. Структура репозитория и маппинг модулей, 4. Выбор стека и архитектурные решения (ADR Index), Архитектура Warframe Tools (`ARCHITECTURE.md`), Правила границ зависимостей (Compile-Time Import Guard)
 
-### Community 186 - "goal_router.rs"
-Cohesion: 0.20
-Nodes (17): direct_fallback_path(), exp_binary_search_furthest(), exp_binary_search_furthest_matches_linear_in_o_log_jump_probes(), finite3(), GoalRouteInput, has_unconsidered_hazard_on_remaining(), lerp3(), polyline_len() (+9 more)
+### Community 186 - "AgentState"
+Cohesion: 0.23
+Nodes (5): predicts_air_wall_hit(), AgentState, Default, Self, SpeedCalibrator
 
 ### Community 188 - "wf_spatial/src/physics.rs"
 Cohesion: 0.32
@@ -1137,9 +1146,9 @@ Nodes (5): ADR-0028: Чистая 4-слойная архитектура нав
 Cohesion: 0.27
 Nodes (4): _build_synthetic_pe(), _pack_rip_disp32(), Build a minimal valid x64 PE buffer with .text and .rdata sections for read-…, SigScannerTests
 
-### Community 204 - "http_call"
-Cohesion: 0.36
-Nodes (12): abort_to_orbiter(), is_already_in_mission(), is_mission_loaded_state(), is_orbiter_state(), StateResponse, wait_mission_loaded(), wait_orbiter(), wait_player_control() (+4 more)
+### Community 204 - "LiveMissionEval"
+Cohesion: 0.22
+Nodes (8): dead_tracked_addr(), IncarnonController, IncarnonPhase, IncarnonStepOutput, LiveMissionEval, Default, Instant, TaskAtomKind
 
 ### Community 205 - "ADR-0026: Персистентный PaddleOCR PP-OCRv5 GPU-воркер и визуальная диагностика UI Vision"
 Cohesion: 0.50
@@ -1158,8 +1167,8 @@ Cohesion: 0.25
 Nodes (8): WfSolidBox, aabb_hi, aabb_lo, axis_x, axis_y, axis_z, center, half
 
 ### Community 397 - "wfs3_navmesh_bench.rs"
-Cohesion: 0.31
-Nodes (14): bench_indoor_navmesh_candidate(), discover_wfs3_ids(), evaluate_candidate_paths(), extract_mission_milestones(), extract_route_pairs(), load_wfs3(), print_stats_row(), RouterBenchStats (+6 more)
+Cohesion: 0.29
+Nodes (15): bench_indoor_navmesh_candidate(), discover_wfs3_ids(), evaluate_candidate_paths(), extract_mission_milestones(), extract_route_pairs(), load_wfs3(), pricer_without_wall_hop(), print_stats_row() (+7 more)
 
 ### Community 398 - "TasPhysics"
 Cohesion: 0.21
@@ -1173,17 +1182,17 @@ Nodes (5): WfBorderEdge, a, b, outward_xz, poly_ref
 Cohesion: 0.50
 Nodes (3): ADR-0022: Гибридная архитектура воркеров, Guard Orchestrator и единый Input Lease, Consequences, Considered Options
 
-### Community 401 - "2. Что осталось сделать"
-Cohesion: 0.40
-Nodes (5): 2.1. Фаза 5 — калибровка и живые прогоны (нужно явное согласие владельца: автопилот сам играет на его аккаунте), 2.2. Фаза 6 — `wf-overlay` под Wayland, 2.3. Открытые вопросы, 2.4. Осознанно не сделано, 2. Что осталось сделать
+### Community 401 - "Self"
+Cohesion: 0.20
+Nodes (7): cleaned_3d_dtos_omit_obsolete_tile_navmesh_and_avoid_fields(), default_esp_max_dist_m(), LoadoutPolicyDto, Default, Self, state_response_locomotion_backwards_compat_and_roundtrip(), TuneParams
 
-### Community 402 - "CarryItemKind"
-Cohesion: 0.50
-Nodes (3): is_socket_for_item(), Option, CarryItemKind
+### Community 402 - ".eval_p2_carry_to_socket"
+Cohesion: 0.38
+Nodes (4): is_pickup_for_item(), is_socket_for_item(), Option, CarryItemKind
 
-### Community 403 - "build_nav_v2_replay_records"
-Cohesion: 0.40
-Nodes (6): build_nav_v2_replay_records(), nav_v2_bj_reject(), wfs3_replay_round_trip_from_nav_v2_output(), NavV2TickOutput, Vec, WeaponSlot
+### Community 403 - "save_all_to_toml"
+Cohesion: 0.20
+Nodes (14): locomotion_toml_save_and_load_roundtrip_preserves_other_keys(), planner_panic_guard_finalizes_replay_and_flags_panic(), LocomotionPolicy, Path, PathBuf, Result, save_all_default_tas_toml(), save_all_to_toml() (+6 more)
 
 ### Community 404 - "compare.rs"
 Cohesion: 0.27
@@ -1193,9 +1202,9 @@ Nodes (14): append_run_log(), best_logged_duration(), build_compare_report(), ha
 Cohesion: 0.50
 Nodes (4): default, description, type, local
 
-### Community 407 - "Target"
-Cohesion: 0.67
-Nodes (3): Target, description, oneOf
+### Community 407 - "normalizeStateResponse"
+Cohesion: 0.52
+Nodes (7): normalizeStateResponse(), defaultFrameAbilityToggles(), defaultLocomotionPolicy(), defaultOverlaySnapshot(), defaultRouteSummary(), defaultWalkCounters(), defaultWorldCounts()
 
 ### Community 408 - "launcher_worker.rs"
 Cohesion: 0.13
@@ -1205,41 +1214,41 @@ Nodes (17): box_at(), classify_post_node_click(), launcher_errors_when_node_rema
 Cohesion: 0.50
 Nodes (4): default, description, type, description
 
-### Community 410 - "Value"
-Cohesion: 0.67
-Nodes (3): Value, anyOf, description
+### Community 410 - "WfOffMeshLink"
+Cohesion: 0.29
+Nodes (7): WfOffMeshLink, area, bidirectional, end, radius, start, user_id
 
 ### Community 411 - "PxPerRadCalibrator"
 Cohesion: 0.33
 Nodes (3): PxPerRadCalibrator, Default, Self
 
 ### Community 412 - "replay_3d.rs"
-Cohesion: 0.14
-Nodes (51): add3(), append_aabb(), append_arc_probes(), append_capsule_wireframe(), append_cross(), append_deviation_geometry(), append_dynamic_obstacles(), append_dynamic_targets() (+43 more)
+Cohesion: 0.13
+Nodes (55): add3(), append_aabb(), append_arc_probes(), append_capsule_wireframe(), append_cross(), append_deviation_geometry(), append_dynamic_obstacles(), append_dynamic_targets() (+47 more)
 
-### Community 413 - "missions_file"
-Cohesion: 1.00
-Nodes (3): missions_file(), PathBuf, tune_presets_file()
+### Community 413 - "ADR-0030: Кросс-платформенная поддержка Linux + Wayland + KDE (игра под Proton)"
+Cohesion: 0.33
+Nodes (4): ADR-0030: Кросс-платформенная поддержка Linux + Wayland + KDE (игра под Proton), Consequences, Considered Options, Context
 
 ### Community 414 - "test_bounties.py"
-Cohesion: 0.09
-Nodes (39): ArgumentParser, os, BountyJob, CetusBounties, fetch_cetus_bounties(), _get_json(), _job_from_type(), parse_cetus_bounties() (+31 more)
+Cohesion: 0.10
+Nodes (38): ArgumentParser, BountyJob, CetusBounties, fetch_cetus_bounties(), _get_json(), _job_from_type(), parse_cetus_bounties(), _parse_job() (+30 more)
 
 ### Community 415 - "capture_screen_region"
-Cohesion: 0.32
-Nodes (5): capture_screen_region(), live_kwin_capture_screen_corner(), rgba_frame_to_rgb_image_preserves_channels(), RgbImage, String
+Cohesion: 0.60
+Nodes (4): capture_screen_region(), live_kwin_capture_screen_corner(), RgbImage, String
 
 ### Community 416 - "tas_abilities_tests.rs"
 Cohesion: 0.46
 Nodes (7): box_tris(), corridor_geom(), floor_quad(), Vec, titania_razorwing_capsule_and_desync_observer(), volt_speed_gauss_rush_and_open_world_vehicle_kinematics(), wukong_cloud_walker_ghost_flight_and_combat_filtering()
 
-### Community 417 - "WfCorridorPortal"
-Cohesion: 0.29
-Nodes (7): WfCorridorPortal, area, is_offmesh_link, left, link_user_id, poly_ref, right
+### Community 417 - "local"
+Cohesion: 0.50
+Nodes (4): default, description, type, local
 
 ### Community 419 - "RgbaFrame"
-Cohesion: 0.18
-Nodes (22): RgbaFrame, annotate_debug_rois(), count_red_glow(), detect_portau_visual(), draw_box(), frame_fingerprint(), is_card_white(), is_court_ink() (+14 more)
+Cohesion: 0.15
+Nodes (23): rgba_frame_to_rgb_image_preserves_channels(), RgbaFrame, annotate_debug_rois(), count_red_glow(), detect_portau_visual(), draw_box(), frame_fingerprint(), is_card_white() (+15 more)
 
 ### Community 421 - "tas_arbiter_combat_tests.rs"
 Cohesion: 0.25
@@ -1249,9 +1258,25 @@ Nodes (6): box_tris(), combat_does_not_shoot_through_balcony_fence_in_coll_geom(
 Cohesion: 0.25
 Nodes (9): format_objects(), format_report(), format_state(), format_trace_samples(), format_world(), ObjectsResponse, format_hud_waypoint(), formats_hud_waypoint_telemetry_line() (+1 more)
 
+### Community 423 - "VitalsOffsetResolution"
+Cohesion: 0.50
+Nodes (4): resolve_vitals_offsets_for_build(), String, VitalsOffsetResolution, VitalsOffsetSource
+
 ### Community 424 - "DesyncObserver"
 Cohesion: 0.47
 Nodes (3): DesyncCorrection, DesyncObserver, Option
+
+### Community 425 - "ADR-0023: Kinodynamic Reachability Table, временная маршрутизация паркур-срезов и Adaptive Tapered Beam"
+Cohesion: 0.50
+Nodes (3): ADR-0023: Kinodynamic Reachability Table, временная маршрутизация паркур-срезов и Adaptive Tapered Beam, Consequences, Considered Options
+
+### Community 426 - "identifier"
+Cohesion: 0.67
+Nodes (3): description, type, identifier
+
+### Community 427 - "PermissionEntry"
+Cohesion: 0.67
+Nodes (3): PermissionEntry, anyOf, description
 
 ## Knowledge Gaps
 - **383 isolated node(s):** `$schema`, `identifier`, `description`, `main`, `esp` (+378 more)
@@ -1261,17 +1286,17 @@ Nodes (3): DesyncCorrection, DesyncObserver, Option
 ## Suggested Questions
 _Questions this graph is uniquely positioned to answer:_
 
-- **Why does `Geometry` connect `Geometry` to `level_render.rs`, `vertical_recovery.rs`, `generate_parkour_links`, `nav_v2_adapters_tests.rs`, `adapters.rs`, `geometry_audit.rs`, `wfs3_navmesh_bench.rs`, `TasPhysics`, `landscape/mod.rs`, `tas_combat.rs`, `offmesh_links.rs`, `Local3DPath`, `replay_3d.rs`, `Iso`, `tas_abilities_tests.rs`, `indoor_navmesh_router_tests.rs`, `IndoorNavMesh`, `Viewport3DState`, `physx.rs`, `GoalRouter`, `nav_v2_world_tests.rs`, `TacticalSkillExecutor`, `PrecisionArrivalController`, `goal_router.rs`, `ballistics.rs`, `nav_v2_executor_tests.rs`, `navmesh_overlay.rs`, `NavV2Pipeline`, `dev_api.rs`, `nav_v2_pipeline_tests.rs`, `IndoorNavMeshDriver`, `start_planner_thread`, `nav_v2_arrival_tests.rs`, `navmesh_worker.rs`, `Object`?**
-  _High betweenness centrality (0.092) - this node is a cross-community bridge._
-- **Why does `Local3DPath` connect `Local3DPath` to `indoor_navmesh_router_tests.rs`, `Geometry`, `nav_v2_adapters_tests.rs`, `plan_parkour_chain`, `nav_v2_executor_tests.rs`, `adapters.rs`, `wfs3_navmesh_bench.rs`, `GoalRouter`, `navmesh_overlay.rs`, `TacticalSkillExecutor`, `build_nav_v2_replay_records`, `nav_v2_arrival_tests.rs`, `goal_router.rs`, `NavV2Pipeline`, `corridor_dp.rs`?**
+- **Why does `Geometry` connect `Geometry` to `level_render.rs`, `vertical_recovery.rs`, `nav_v2_adapters_tests.rs`, `adapters.rs`, `geometry_audit.rs`, `wfs3_navmesh_bench.rs`, `TasPhysics`, `Option`, `landscape/mod.rs`, `tas_combat.rs`, `funnel_elastic_band_tests.rs`, `Local3DPath`, `replay_3d.rs`, `Iso`, `tas_abilities_tests.rs`, `indoor_navmesh_router_tests.rs`, `IndoorNavMesh`, `Viewport3DState`, `physx.rs`, `goal_router.rs`, `nav_v2_world_tests.rs`, `TacticalSkillExecutor`, `PrecisionArrivalController`, `AgentState`, `ballistics.rs`, `nav_v2_executor_tests.rs`, `.new`, `ReachabilityTable`, `navmesh_overlay.rs`, `NavV2Pipeline`, `dev_api.rs`, `nav_v2_pipeline_tests.rs`, `Snapshot`, `nav_v2_arrival_tests.rs`, `TileCoord`, `Object`?**
+  _High betweenness centrality (0.091) - this node is a cross-community bridge._
+- **Why does `Local3DPath` connect `Local3DPath` to `indoor_navmesh_router_tests.rs`, `nav_v2_vertical_recovery_tests.rs`, `IndoorNavMesh`, `nav_v2_adapters_tests.rs`, `plan_parkour_chain`, `nav_v2_executor_tests.rs`, `adapters.rs`, `wfs3_navmesh_bench.rs`, `goal_router.rs`, `navmesh_overlay.rs`, `Option`, `TacticalSkillExecutor`, `nav_v2_arrival_tests.rs`, `funnel_elastic_band_tests.rs`, `NavV2Pipeline`, `corridor_dp.rs`?**
   _High betweenness centrality (0.021) - this node is a cross-community bridge._
 - **Why does `AbilityBuildParams` connect `wf_autopilot/src/abilities.rs` to `adapters.rs`, `TasPhysics`, `.new`, `UnifiedTasConfig`, `NavV2Pipeline`?**
   _High betweenness centrality (0.017) - this node is a cross-community bridge._
 - **What connects `$schema`, `identifier`, `description` to the rest of the system?**
   _383 weakly-connected nodes found - possible documentation gaps or missing edges._
 - **Should `level_render.rs` be split into smaller, more focused modules?**
-  _Cohesion score 0.13800904977375567 - nodes in this community are weakly interconnected._
+  _Cohesion score 0.13425253991291727 - nodes in this community are weakly interconnected._
 - **Should `vertical_recovery.rs` be split into smaller, more focused modules?**
-  _Cohesion score 0.07723855092276145 - nodes in this community are weakly interconnected._
+  _Cohesion score 0.07950310559006211 - nodes in this community are weakly interconnected._
 - **Should `Warframe — смещения игровых сущностей (локальный read-only разбор)` be split into smaller, more focused modules?**
   _Cohesion score 0.11764705882352941 - nodes in this community are weakly interconnected._

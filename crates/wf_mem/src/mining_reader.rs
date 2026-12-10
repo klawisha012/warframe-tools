@@ -220,7 +220,18 @@ fn read_child_tables(mem: &dyn Memory, table_addr: u64) -> Vec<u64> {
 
 fn read_spot(mem: &dyn Memory, node_table: u64, field: &str) -> Option<MiningSpot> {
     let (sp_ptr, sp_meta) = table_get_field(mem, node_table, field)?;
-    if tv_type_low(sp_meta) != LUA_TTABLE || !is_heap_ptr(sp_ptr) {
+    let tt = tv_type_low(sp_meta);
+    if tt == LUA_TNUMBER {
+        let center = tv_num(sp_ptr, sp_meta)?;
+        if center > 0.0 && center <= 1.0 {
+            return Some(MiningSpot {
+                start: center,
+                end: center,
+            });
+        }
+        return None;
+    }
+    if tt != LUA_TTABLE || !is_heap_ptr(sp_ptr) {
         return None;
     }
     let (sv, sm) = table_get_field(mem, sp_ptr, "START")?;

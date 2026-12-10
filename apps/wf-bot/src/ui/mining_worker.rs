@@ -60,17 +60,16 @@ pub fn evaluate_node(node: &MiningNodeMem, velocity_per_sec: f32) -> Option<Mini
         return None;
     };
 
-    let width = spot.width();
+    let center = spot.center();
     let predicted = node.progression + velocity_per_sec.max(0.0) * RELEASE_LEAD_SEC;
-    let in_bracket = node.progression >= spot.start && node.progression <= spot.end;
-    let about_to_enter =
-        predicted >= spot.start + width * 0.25 && node.progression >= spot.start - width * 0.5 && node.progression <= spot.end;
+    let max_prog = spot.end.max(center + 0.05);
+    let should_release = predicted >= center && node.progression <= max_prog;
 
     Some(MiningDecision {
         kind,
         spot,
         progression: node.progression,
-        should_release: in_bracket || about_to_enter,
+        should_release,
     })
 }
 
@@ -320,7 +319,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn always_targets_gem_spot_even_when_passing_sweet_spot() {
+    fn always_targets_gem_spot_center_even_when_passing_sweet_spot() {
         let node_in_sweet = MiningNodeMem {
             progression: 0.45,
             completed: false,
@@ -331,37 +330,51 @@ mod tests {
         assert_eq!(dec.kind, MiningTargetKind::GemSpot);
         assert!(!dec.should_release, "must NOT stop in sweetSpot when gemSpot exists");
 
-        let node_in_gem = MiningNodeMem {
-            progression: 0.725,
+        // At start of gemSpot (0.72), center is 0.74 -> wait until center.
+        let node_gem_start = MiningNodeMem {
+            progression: 0.72,
             ..node_in_sweet
         };
-        let dec_gem = evaluate_node(&node_in_gem, 0.5).unwrap();
+        assert!(!evaluate_node(&node_gem_start, 0.5).unwrap().should_release);
+
+        // At center of gemSpot (0.74) -> release!
+        let node_gem_center = MiningNodeMem {
+            progression: 0.735,
+            ..node_in_sweet
+        };
+        let dec_gem = evaluate_node(&node_gem_center, 0.5).unwrap();
         assert_eq!(dec_gem.kind, MiningTargetKind::GemSpot);
         assert!(dec_gem.should_release);
     }
 
     #[test]
-    fn falls_back_to_sweet_spot_when_no_gem_spot() {
-        let node = MiningNodeMem {
-            progression: 0.42,
+    fn stops_at_center_of_sweet_spot_when_no_gem_spot() {
+        let node_early = MiningNodeMem {
+            progression: 0.41,
             completed: false,
-            sweet_spot: Some(MiningSpot { start: 0.40, end: 0.55 }),
+            sweet_spot: Some(MiningSpot { start: 0.40, end: 0.60 }),
             gem_spot: None,
         };
-        let dec = evaluate_node(&node, 0.4).unwrap();
+        assert!(!evaluate_node(&node_early, 0.4).unwrap().should_release, "must wait for center (0.50), not stop at start (0.41)");
+
+        let node_center = MiningNodeMem {
+            progression: 0.496,
+            ..node_early
+        };
+        let dec = evaluate_node(&node_center, 0.4).unwrap();
         assert_eq!(dec.kind, MiningTargetKind::SweetSpot);
         assert!(dec.should_release);
     }
 
     #[test]
-    fn lead_compensation_triggers_just_before_narrow_gem_spot() {
+    fn lead_compensation_triggers_for_scalar_gem_spot_center() {
         let node = MiningNodeMem {
-            progression: 0.715,
+            progression: 0.725,
             completed: false,
             sweet_spot: Some(MiningSpot { start: 0.35, end: 0.55 }),
-            gem_spot: Some(MiningSpot { start: 0.72, end: 0.76 }),
+            gem_spot: Some(MiningSpot { start: 0.74, end: 0.74 }),
         };
-        // At 1.5 progress/sec, 12ms lead predicts 0.715 + 0.018 = 0.733 >= 0.73 (start + 25% width)
+        // At 1.5 progress/sec, 12ms lead predicts 0.725 + 0.018 = 0.743 >= 0.74
         let dec = evaluate_node(&node, 1.5).unwrap();
         assert!(dec.should_release);
     }

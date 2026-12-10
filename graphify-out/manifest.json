@@ -1218,15 +1218,15 @@
     "semantic_hash": ""
   },
   "apps/wf-bot/src/ui/mining_worker.rs": {
-    "mtime": 1796927299.1437633,
-    "seen": 1796927494.4294765,
-    "ast_hash": "2ea4bbeacbe3545702e646981b39d177",
+    "mtime": 1796927842.5914612,
+    "seen": 1796927948.8096344,
+    "ast_hash": "bba7e9d7fd3ed16fbbd7f7503f5cfe23",
     "semantic_hash": ""
   },
   "crates/wf_mem/src/mining_reader.rs": {
-    "mtime": 1796927262.16199,
-    "seen": 1796927494.4294765,
-    "ast_hash": "c04ad1e834a0544a04b26ef96a4f30b2",
+    "mtime": 1796927817.9102235,
+    "seen": 1796927948.8101358,
+    "ast_hash": "492764fc90c833d85f35f70ed0e16f7f",
     "semantic_hash": ""
   }
 }
