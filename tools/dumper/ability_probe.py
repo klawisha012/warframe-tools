@@ -659,10 +659,15 @@ def probe_hud_ability_bar(
     _, owner = _deref_handle(mem, avatar_addr + off["avatar_client_owner_handle_off"])
     if not _is_valid_ptr(owner):
         return None
-    _, hud = _deref_handle(mem, owner + off["owner_hud_handle_off"])
-    if not _is_valid_ptr(hud):
-        return None
-    if not _verify_object_type(mem, module_base, hud, effective_intern, "LotusHudRedux"):
+    hud = 0
+    for slot_off in (off["owner_hud_handle_off"], off.get("owner_hud_fallback_handle_off", 0)):
+        if not slot_off:
+            continue
+        _, cand = _deref_handle(mem, owner + slot_off)
+        if _is_valid_ptr(cand) and _verify_object_type(mem, module_base, cand, effective_intern, "LotusHudRedux"):
+            hud = cand
+            break
+    if not hud:
         return None
 
     ab_hdr = mem.read(hud + off["hud_abilities_vec_off"], 12)

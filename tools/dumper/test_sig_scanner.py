@@ -218,6 +218,7 @@ class SigScannerTests(unittest.TestCase):
         shifted = {
             "avatar_client_owner_handle_off": 0x538,
             "owner_hud_handle_off": 0xC0,
+            "owner_hud_fallback_handle_off": 0xB0,
             "hud_abilities_vec_off": 0xE0,
             "hud_disp_timers_vec_off": 0x450,
             "hud_lua_timers_vec_off": 0x460,
@@ -266,6 +267,7 @@ class SigScannerTests(unittest.TestCase):
         emit_lea(0x130, 0x48, 0x0D, 0x29B4580)
 
         text[0x400:0x40B] = b"\x48\x8B\x81" + struct.pack("<i", shifted["owner_hud_handle_off"]) + b"\x48\x83\x38\x00"
+        text[0x418:0x41F] = b"\x48\x8B\x81" + struct.pack("<i", shifted["owner_hud_fallback_handle_off"])
         emit_lea(0x430, 0x4C, 0x0D, hud_parent_ti)
 
         text[0x500:0x50D] = b"\x48\x8B\x80" + struct.pack("<i", shifted["avatar_client_owner_handle_off"]) + b"\x48\x8B\x08\x48\x85\xC9"

@@ -17,6 +17,7 @@ STATIC_RVAS = {
 STATIC_ABILITY_OFFSETS = {
     "avatar_client_owner_handle_off": 0x520,
     "owner_hud_handle_off": 0xB0,
+    "owner_hud_fallback_handle_off": 0xA0,
     "hud_abilities_vec_off": 0xD0,
     "hud_disp_timers_vec_off": 0x448,
     "hud_lua_timers_vec_off": 0x458,
@@ -388,8 +389,10 @@ def resolve_ability_offsets_from_pe(pe_bytes: bytes | bytearray | memoryview) ->
         return None
     _, hud_parent_ti = hud_reg
 
-    # 2. GetLotusHudRedux -> owner_hud_handle_off (0xB0) & callers -> avatar_client_owner_handle_off (0x520)
+    # 2. GetLotusHudRedux -> owner_hud_handle_off (0xB0), owner_hud_fallback_handle_off (0xA0)
+    #    & callers -> avatar_client_owner_handle_off (0x520)
     owner_hud_off: int | None = None
+    owner_hud_fallback_off: int = 0
     get_hud_rva: int | None = None
     parent_xrefs = _collect_rip_lea_xrefs(text, text_va, {hud_parent_ti})[hud_parent_ti]
     for x in parent_xrefs:
@@ -405,6 +408,12 @@ def resolve_ability_offsets_from_pe(pe_bytes: bytes | bytearray | memoryview) ->
                         fn_start -= 1
                     owner_hud_off = disp
                     get_hud_rva = text_va + fn_start
+                    for m in range(k + 7, len(win) - 6):
+                        if win[m : m + 3] == b"\x48\x8b\x81":
+                            disp2 = struct.unpack_from("<i", win, m + 3)[0]
+                            if 0x20 <= disp2 <= 0x400 and disp2 != disp:
+                                owner_hud_fallback_off = disp2
+                                break
                     break
         if owner_hud_off is not None:
             break
@@ -592,6 +601,7 @@ def resolve_ability_offsets_from_pe(pe_bytes: bytes | bytearray | memoryview) ->
     return {
         "avatar_client_owner_handle_off": avatar_owner_off,
         "owner_hud_handle_off": owner_hud_off,
+        "owner_hud_fallback_handle_off": owner_hud_fallback_off,
         "hud_abilities_vec_off": hud_ab_off,
         "hud_disp_timers_vec_off": hud_disp_off,
         "hud_lua_timers_vec_off": hud_lua_off,

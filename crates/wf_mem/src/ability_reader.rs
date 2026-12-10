@@ -84,8 +84,10 @@ pub fn latest_abilities() -> AbilityBarSnapshot {
 pub struct AbilityOffsets {
     /// Offset from `avatar` to the `LotusClientPlayer` owner handle slot (`0x520`).
     pub avatar_client_owner_handle_off: u64,
-    /// Offset from `LotusClientPlayer` to the `LotusHudRedux` handle slot (`0xB0`, `GetLotusHudRedux`).
+    /// Offset from `LotusClientPlayer` to the primary `LotusHudRedux` handle slot (`0xB0`, `GetLotusHudRedux`).
     pub owner_hud_handle_off: u64,
+    /// Offset from `LotusClientPlayer` to the fallback `LotusHudRedux` handle slot (`0xA0`, `GetLotusHudRedux`).
+    pub owner_hud_fallback_handle_off: u64,
     /// Module-relative `internTable` RVA (`0x28AF250`) for vtable-independent `TypeInfo` class validation.
     pub intern_table_rva: u64,
     /// Offset in `LotusHudRedux` to `{ ptr: u64, byte_len: u32 }` of `PowerSuitAbility` handles (`0xD0`).
@@ -134,6 +136,7 @@ impl AbilityOffsets {
 pub const DEFAULT_OFFSETS: AbilityOffsets = AbilityOffsets {
     avatar_client_owner_handle_off: 0x520,
     owner_hud_handle_off: 0xB0,
+    owner_hud_fallback_handle_off: 0xA0,
     intern_table_rva: STATIC_INTERN_TABLE_RVA,
     hud_abilities_vec_off: 0xD0,
     hud_disp_timers_vec_off: 0x448,
@@ -354,15 +357,30 @@ fn resolve_lotus_hud_redux<M: Memory>(
         return None;
     }
     let owner = deref_handle(mem, avatar.checked_add(offsets.avatar_client_owner_handle_off)?)?;
-    let hud = deref_handle(mem, owner.checked_add(offsets.owner_hud_handle_off)?)?;
-    verify_type_exact(
-        mem,
-        module_base,
-        offsets.intern_table_rva,
-        hud,
-        "LotusHudRedux",
-    )
-    .then_some(hud)
+    // `GetLotusHudRedux` checks `+0xB0` first and falls back to `+0xA0` when `+0xB0` holds the null handle.
+    for slot_off in [
+        offsets.owner_hud_handle_off,
+        offsets.owner_hud_fallback_handle_off,
+    ] {
+        if slot_off == 0 {
+            continue;
+        }
+        if let Some(hud) = owner
+            .checked_add(slot_off)
+            .and_then(|addr| deref_handle(mem, addr))
+        {
+            if verify_type_exact(
+                mem,
+                module_base,
+                offsets.intern_table_rva,
+                hud,
+                "LotusHudRedux",
+            ) {
+                return Some(hud);
+            }
+        }
+    }
+    None
 }
 
 fn read_hud_energy<M: Memory>(mem: &M, hud: u64, offsets: &AbilityOffsets) -> Option<f32> {
@@ -661,9 +679,11 @@ pub fn resolve_ability_offsets_from_pe_bytes(
         resolve_class_typeinfo_from_registration(text, text_va, hud_reg_xrefs[0])?;
     let hud_parent_ti = hud_parent_ti?;
 
-    // 2. GetLotusHudRedux -> owner_hud_handle_off (0xB0) & callers -> avatar_client_owner_handle_off (0x520)
+    // 2. GetLotusHudRedux -> owner_hud_handle_off (0xB0), owner_hud_fallback_handle_off (0xA0)
+    //    & callers -> avatar_client_owner_handle_off (0x520)
     let parent_xrefs = collect_rip_lea_xrefs(text, text_va, &[hud_parent_ti]);
     let mut owner_hud_handle_off: Option<u64> = None;
+    let mut owner_hud_fallback_handle_off: u64 = 0;
     let mut get_hud_rva: Option<u64> = None;
     for &x in parent_xrefs.get(&hud_parent_ti)? {
         let win_lo = x.saturating_sub(0x80);
@@ -686,6 +706,18 @@ pub fn resolve_ability_offsets_from_pe_bytes(
                     }
                     owner_hud_handle_off = Some(disp as u64);
                     get_hud_rva = Some(text_va + fn_start as u64);
+                    // Fallback slot (`mov rax, [rcx + 0xA0]`) follows immediately inside GetLotusHudRedux.
+                    if k + 14 <= win.len() {
+                        for m in k + 7..=win.len() - 7 {
+                            if &win[m..m + 3] == [0x48, 0x8B, 0x81] {
+                                let disp2 = i32_le(win, m + 3);
+                                if (0x20..=0x400).contains(&disp2) && disp2 != disp {
+                                    owner_hud_fallback_handle_off = disp2 as u64;
+                                    break;
+                                }
+                            }
+                        }
+                    }
                     break;
                 }
             }
@@ -994,6 +1026,7 @@ pub fn resolve_ability_offsets_from_pe_bytes(
     let resolved = AbilityOffsets {
         avatar_client_owner_handle_off,
         owner_hud_handle_off,
+        owner_hud_fallback_handle_off,
         intern_table_rva,
         hud_abilities_vec_off,
         hud_disp_timers_vec_off,
@@ -1705,6 +1738,11 @@ mod tests {
         text[get_hud_off + 3..get_hud_off + 7]
             .copy_from_slice(&(expected.owner_hud_handle_off as i32).to_le_bytes());
         text[get_hud_off + 7..get_hud_off + 11].copy_from_slice(&[0x48, 0x83, 0x38, 0x00]);
+        if expected.owner_hud_fallback_handle_off != 0 {
+            text[get_hud_off + 0x18..get_hud_off + 0x1B].copy_from_slice(&[0x48, 0x8B, 0x81]);
+            text[get_hud_off + 0x1B..get_hud_off + 0x1F]
+                .copy_from_slice(&(expected.owner_hud_fallback_handle_off as i32).to_le_bytes());
+        }
         emit_lea(&mut text, get_hud_off + 0x30, 0x4C, 0x0D, hud_parent_ti);
 
         let caller_off = 0x500usize;
@@ -1804,6 +1842,7 @@ mod tests {
         let shifted = AbilityOffsets {
             avatar_client_owner_handle_off: 0x538,
             owner_hud_handle_off: 0xC0,
+            owner_hud_fallback_handle_off: 0xB0,
             intern_table_rva: 0x289_0000,
             hud_abilities_vec_off: 0xE0,
             hud_disp_timers_vec_off: 0x450,
@@ -1840,6 +1879,54 @@ mod tests {
         assert_eq!(res_bad.source, AbilityOffsetSource::InvalidatedUnresolved);
         assert_eq!(res_bad.offsets, AbilityOffsets::default());
         assert!(!res_bad.offsets.is_verified());
+    }
+
+    #[test]
+    fn falls_back_to_owner_hud_slot_0xa0_when_primary_0xb0_is_null_handle() {
+        let specs = [
+            SlotSpec {
+                active: 1,
+                channeled: 0,
+                cooldown_s: 0.0,
+                ready: 1,
+                blocked: 0,
+                disp_text: "12",
+                lua_text: "12.4",
+                cpp_timers: &[],
+            },
+            SlotSpec {
+                active: 0,
+                channeled: 0,
+                cooldown_s: 0.0,
+                ready: 1,
+                blocked: 0,
+                disp_text: "",
+                lua_text: "",
+                cpp_timers: &[],
+            },
+        ];
+        let (mut mem, addrs) = build_hud_fixture(false, 150.0, 2, &specs);
+        // Move live HUD handle from +0xB0 to +0xA0 and point +0xB0 to a null handle (live Warframe behavior).
+        let owner = deref_handle(&mem, addrs.avatar + DEFAULT_OFFSETS.avatar_client_owner_handle_off).unwrap();
+        let hud_h = read_u64(&mem, owner + DEFAULT_OFFSETS.owner_hud_handle_off).unwrap();
+        let null_h = 0x0000_0261_4000_00F0_u64;
+        mem.write_u64(null_h, 0);
+        mem.write_u64(owner + DEFAULT_OFFSETS.owner_hud_handle_off, null_h);
+        mem.write_u64(owner + DEFAULT_OFFSETS.owner_hud_fallback_handle_off, hud_h);
+
+        let suit_h = vec!["FrumentariusPowerSuit".to_owned(), "PowerSuit".to_owned()];
+        let snap = read_ability_bar(&mem, addrs.base, addrs.avatar, AvatarForm::Warframe, &suit_h);
+        assert_eq!(
+            snap.slots[0],
+            AbilitySlotTelemetry::Ready {
+                active: true,
+                remaining_s: 12.4,
+                cooldown_s: 0.0,
+                channeled: false,
+                usable: true,
+            }
+        );
+        assert_eq!(snap.energy, Some(150.0));
     }
 
     #[test]
