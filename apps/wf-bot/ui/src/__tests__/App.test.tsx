@@ -247,15 +247,18 @@ describe("App overlay UI", () => {
       expect(getByTestId("telemetry-phase").textContent).toBe("Objective");
     });
 
-    // Autorun tab: hack_mode, MissionDirector toggle, route audit, emergency cancel
+    // Autorun tab: MissionDirector toggle, route audit, emergency cancel
     fireEvent.click(getByTestId("tab-btn-autorun"));
-    fireEvent.click(getByTestId("hack-mode-cipher"));
     fireEvent.click(getByTestId("toggle-director-btn"));
     fireEvent.click(getByTestId("route-audit-btn"));
     await waitFor(() => {
       expect(getByTestId("route-audit-result").textContent).toContain("0.91");
     });
     fireEvent.click(getByTestId("ctrl-cancel-btn"));
+
+    // Interface -> Console hacking tab: hack_mode lives under Interface group
+    fireEvent.click(getByTestId("tab-btn-hacking"));
+    fireEvent.click(getByTestId("hack-mode-cipher"));
 
     // Combat tab: auto-aim and loadout slot toggles
     fireEvent.click(getByTestId("tab-btn-combat"));
@@ -721,5 +724,143 @@ describe("App overlay UI", () => {
     await waitFor(() => {
       expect((getByTestId("ability-slot-1-mode") as HTMLSelectElement).value).toBe("off");
     });
+  });
+
+  it("controls Portau minigame advisor/autoplay/rescan/override under Interface -> Minigames", async () => {
+    const calls: { url: string; method: string; body?: unknown }[] = [];
+    const basePortau = {
+      mode: "off",
+      detected: true,
+      status: "Выключено",
+      board: Array(13).fill("empty"),
+      my_hand: ["9", "A", "8", "7"],
+      opp_hand: ["J", "JOKER", "3", "5"],
+      my_score: 0,
+      opp_score: 0,
+      my_turn: true,
+      my_swaps_left: 4,
+      opp_swaps_left: 4,
+      deck_remaining: 47,
+      manual_override: false,
+      depth_reached: 4,
+      nodes_searched: 1800,
+      solve_ms: 42,
+      best_move: {
+        kind: "place",
+        hand_idx: 2,
+        slot: 7,
+        card_label: "8",
+        slot_label: "8",
+        immediate_pts: 7,
+        expected_value: 34.5,
+        win_prob: 0.72,
+      },
+      ranked_moves: [
+        {
+          kind: "place",
+          hand_idx: 2,
+          slot: 7,
+          card_label: "8",
+          slot_label: "8",
+          immediate_pts: 7,
+          expected_value: 34.5,
+          win_prob: 0.72,
+        },
+      ],
+      esp_hint: null,
+      last_error: null,
+      last_debug_path: null,
+    };
+
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const url = String(input);
+      const method = init?.method ?? "GET";
+      const body = init?.body ? JSON.parse(String(init.body)) : undefined;
+      calls.push({ url, method, body });
+      if (url.endsWith("/state")) {
+        return new Response(JSON.stringify(makeLiveState()), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      if (url.endsWith("/portau")) {
+        return new Response(JSON.stringify(basePortau), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      if (url.endsWith("/portau/mode")) {
+        return new Response(
+          JSON.stringify({ ...basePortau, mode: body.mode, status: "Ваш ход: 8 → 8 (+7)" }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (url.endsWith("/portau/override")) {
+        return new Response(
+          JSON.stringify({ ...basePortau, mode: "advisor", manual_override: true }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (url.endsWith("/portau/rescan")) {
+        return new Response(JSON.stringify({ ...basePortau, mode: "advisor" }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      if (url.endsWith("/portau/debug_frame")) {
+        return new Response(
+          JSON.stringify({ ...basePortau, last_debug_path: "C:/tmp/portau_debug.png" }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      return new Response("{}", { status: 200 });
+    });
+
+    const { getByTestId } = render(() => (
+      <App initialExpanded={true} pollIntervalMs={60_000} />
+    ));
+
+    await waitFor(() => {
+      expect(getByTestId("telemetry-phase").textContent).toBe("Objective");
+    });
+
+    fireEvent.click(getByTestId("tab-btn-minigames"));
+    await waitFor(() => {
+      expect(getByTestId("portau-ranked-moves").textContent).toContain("8 → 8");
+    });
+
+    fireEvent.click(getByTestId("portau-mode-advisor"));
+    await waitFor(() => {
+      expect(getByTestId("portau-status").textContent).toContain("8 → 8");
+      expect((getByTestId("portau-slot-7") as HTMLButtonElement).disabled).toBe(false);
+    });
+    fireEvent.click(getByTestId("portau-slot-7"));
+    await waitFor(() => {
+      expect(calls.some((c) => c.url.endsWith("/portau/override") && c.method === "POST")).toBe(
+        true,
+      );
+      expect((getByTestId("portau-rescan-btn") as HTMLButtonElement).disabled).toBe(false);
+    });
+    fireEvent.click(getByTestId("portau-rescan-btn"));
+    await waitFor(() => {
+      expect(calls.some((c) => c.url.endsWith("/portau/rescan") && c.method === "POST")).toBe(true);
+      expect((getByTestId("portau-debug-btn") as HTMLButtonElement).disabled).toBe(false);
+    });
+    fireEvent.click(getByTestId("portau-debug-btn"));
+
+    await waitFor(() => {
+      expect(getByTestId("portau-debug-path").textContent).toContain("portau_debug.png");
+    });
+
+    expect(calls).toContainEqual({
+      url: "http://127.0.0.1:17845/portau/mode",
+      method: "POST",
+      body: { mode: "advisor" },
+    });
+    expect(calls.some((c) => c.url.endsWith("/portau/override") && c.method === "POST")).toBe(true);
+    expect(calls.some((c) => c.url.endsWith("/portau/rescan") && c.method === "POST")).toBe(true);
+    expect(calls.some((c) => c.url.endsWith("/portau/debug_frame") && c.method === "POST")).toBe(
+      true,
+    );
   });
 });

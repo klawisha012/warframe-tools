@@ -1,7 +1,7 @@
 import { onCleanup, onMount, type Component } from "solid-js";
 import { DEFAULT_DAEMON_PORT, fetchEspFrame } from "../api";
 import { getDaemonPort, syncEspWindow } from "../tauriBridge";
-import type { EspItem } from "../types";
+import type { EspItem, PortauEspHint } from "../types";
 
 const ACTIVE_POLL_MS = 33;
 const IDLE_POLL_MS = 350;
@@ -19,7 +19,123 @@ function itemColor(item: EspItem, isNearest: boolean): string {
   return RARITY_COLORS[item.rarity] ?? RARITY_COLORS.unknown;
 }
 
-function drawEspFrame(canvas: HTMLCanvasElement, items: EspItem[]) {
+function hintColor(kind: PortauEspHint["kind"]): string {
+  if (kind === "steal_joker") return "#FBBF24";
+  if (kind === "swap_one") return "#FB923C";
+  if (kind === "swap_all") return "#C084FC";
+  return "#34D399";
+}
+
+function drawPortauHint(
+  ctx: CanvasRenderingContext2D,
+  cssW: number,
+  cssH: number,
+  hint: PortauEspHint,
+) {
+  const fx = hint.from_x * cssW;
+  const fy = hint.from_y * cssH;
+  const tx = hint.to_x * cssW;
+  const ty = hint.to_y * cssH;
+  const color = hintColor(hint.kind);
+  const cardW = Math.max(48, cssH * 0.11);
+  const cardH = Math.max(66, cssH * 0.16);
+
+  ctx.save();
+  // Highlight source card (or swap-all button)
+  ctx.lineWidth = 3;
+  ctx.strokeStyle = color;
+  ctx.fillStyle = `${color}22`;
+  const srcW = hint.kind === "swap_all" ? Math.max(120, cssH * 0.24) : cardW;
+  const srcH = hint.kind === "swap_all" ? Math.max(30, cssH * 0.05) : cardH;
+  ctx.beginPath();
+  ctx.roundRect(fx - srcW / 2, fy - srcH / 2, srcW, srcH, 8);
+  ctx.fill();
+  ctx.stroke();
+
+  if (hint.kind !== "swap_all") {
+    // Target slot highlight
+    const dstW = Math.max(42, cssH * 0.085);
+    const dstH = Math.max(60, cssH * 0.15);
+    ctx.beginPath();
+    ctx.roundRect(tx - dstW / 2, ty - dstH / 2, dstW, dstH, 8);
+    ctx.fill();
+    ctx.stroke();
+
+    // Directional arrow from card to slot
+    const dx = tx - fx;
+    const dy = ty - fy;
+    const len = Math.hypot(dx, dy);
+    if (len > 12) {
+      const ux = dx / len;
+      const uy = dy / len;
+      const startX = fx + ux * 24;
+      const startY = fy + uy * 24;
+      const endX = tx - ux * 24;
+      const endY = ty - uy * 24;
+
+      ctx.beginPath();
+      ctx.moveTo(startX, startY);
+      ctx.lineTo(endX, endY);
+      ctx.lineWidth = 6;
+      ctx.strokeStyle = "rgba(0, 0, 0, 0.75)";
+      ctx.stroke();
+
+      ctx.beginPath();
+      ctx.moveTo(startX, startY);
+      ctx.lineTo(endX, endY);
+      ctx.lineWidth = 3;
+      ctx.strokeStyle = color;
+      ctx.stroke();
+
+      const head = 13;
+      const ang = Math.atan2(dy, dx);
+      ctx.beginPath();
+      ctx.moveTo(endX, endY);
+      ctx.lineTo(endX - head * Math.cos(ang - 0.45), endY - head * Math.sin(ang - 0.45));
+      ctx.lineTo(endX - head * Math.cos(ang + 0.45), endY - head * Math.sin(ang + 0.45));
+      ctx.closePath();
+      ctx.fillStyle = color;
+      ctx.fill();
+    }
+  }
+
+  // Crisp label pill above target
+  const badgeY = Math.max(26, ty - cardH / 2 - 14);
+  const title = hint.label;
+  const sub = hint.detail;
+  ctx.font = '700 13px "Segoe UI", system-ui, sans-serif';
+  const w1 = ctx.measureText(title).width;
+  ctx.font = '500 11px "Segoe UI", system-ui, sans-serif';
+  const w2 = ctx.measureText(sub).width;
+  const boxW = Math.max(w1, w2) + 20;
+  const boxH = 38;
+  const bx = Math.min(Math.max(12, tx - boxW / 2), cssW - boxW - 12);
+  const by = Math.max(10, badgeY - boxH);
+
+  ctx.fillStyle = "rgba(9, 11, 16, 0.88)";
+  ctx.strokeStyle = color;
+  ctx.lineWidth = 1.5;
+  ctx.beginPath();
+  ctx.roundRect(bx, by, boxW, boxH, 7);
+  ctx.fill();
+  ctx.stroke();
+
+  ctx.textAlign = "center";
+  ctx.textBaseline = "top";
+  ctx.font = '700 13px "Segoe UI", system-ui, sans-serif';
+  ctx.fillStyle = color;
+  ctx.fillText(title, bx + boxW / 2, by + 5);
+  ctx.font = '500 11px "Segoe UI", system-ui, sans-serif';
+  ctx.fillStyle = "#E4E4E7";
+  ctx.fillText(sub, bx + boxW / 2, by + 21);
+  ctx.restore();
+}
+
+function drawEspFrame(
+  canvas: HTMLCanvasElement,
+  items: EspItem[],
+  portauHint: PortauEspHint | null = null,
+) {
   const dpr = window.devicePixelRatio || 1;
   const cssW = window.innerWidth;
   const cssH = window.innerHeight;
@@ -34,7 +150,7 @@ function drawEspFrame(canvas: HTMLCanvasElement, items: EspItem[]) {
 
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   ctx.clearRect(0, 0, cssW, cssH);
-  if (items.length === 0) return;
+  if (items.length === 0 && !portauHint) return;
 
   ctx.font = '600 12px "Segoe UI", system-ui, sans-serif';
   ctx.textAlign = "center";
@@ -67,6 +183,10 @@ function drawEspFrame(canvas: HTMLCanvasElement, items: EspItem[]) {
     ctx.strokeText(text, x, textY);
     ctx.fillStyle = color;
     ctx.fillText(text, x, textY);
+  }
+
+  if (portauHint) {
+    drawPortauHint(ctx, cssW, cssH, portauHint);
   }
 }
 
@@ -101,7 +221,11 @@ export const EspCanvas: Component = () => {
         active = frame.enabled && !frame.hidden;
         void syncEspWindow(visible, frame.rect).catch(() => {});
         if (canvasRef) {
-          drawEspFrame(canvasRef, visible ? frame.items : []);
+          drawEspFrame(
+            canvasRef,
+            visible ? frame.items : [],
+            visible ? (frame.portau_hint ?? null) : null,
+          );
         }
       } catch {
         if (!disposed) {

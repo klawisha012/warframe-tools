@@ -5,7 +5,6 @@ import {
   type EspConfig,
   type EspConfigPatch,
   type FrameSourceTuneValue,
-  type HackMode,
   type ObjectsResponse,
   type OverlaySnapshot,
   type PresetsListResponse,
@@ -36,12 +35,6 @@ const OBJECT_CATEGORIES = [
   { id: "reputation", label: "Репутация" },
   { id: "terminals", label: "Терминалы" },
 ] as const;
-
-const HACK_MODES: readonly { id: HackMode; label: string }[] = [
-  { id: "auto", label: "Авто" },
-  { id: "cipher", label: "Шифр" },
-  { id: "manual", label: "Ручной" },
-];
 
 export interface LocomotionTabProps {
   connected: boolean;
@@ -334,30 +327,6 @@ export const AutorunTab: Component<AutorunTabProps> = (props) => {
           >
             {props.snapshot.directorEnabled ? "MissionDirector" : "Выкл"}
           </button>
-        </div>
-
-        <div class="space-y-1.5">
-          <div class="text-[11px] text-[var(--wf-muted)]">Взлом консолей</div>
-          <div class="wf-well grid grid-cols-3 gap-1 rounded-lg p-1">
-            <For each={HACK_MODES}>
-              {(mode) => (
-                <button
-                  type="button"
-                  data-testid={`hack-mode-${mode.id}`}
-                  disabled={!props.connected}
-                  aria-pressed={props.tune.hack_mode === mode.id}
-                  onClick={() => props.onTune({ hack_mode: mode.id })}
-                  class="wf-btn py-1.5 text-xs font-medium"
-                  classList={{
-                    "wf-btn-accent": props.tune.hack_mode === mode.id,
-                    "border-transparent bg-transparent": props.tune.hack_mode !== mode.id,
-                  }}
-                >
-                  {mode.label}
-                </button>
-              )}
-            </For>
-          </div>
         </div>
 
         <div class="grid grid-cols-2 gap-2">

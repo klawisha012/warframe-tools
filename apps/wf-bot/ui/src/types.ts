@@ -11,7 +11,102 @@ export type SupportedFrame = (typeof SUPPORTED_FRAMES)[number];
 export type FrameKind = "Generic" | SupportedFrame;
 export type VehicleKind = "None" | "Operator" | "Archwing" | "KDrive" | "Necramech";
 export type HackMode = "auto" | "cipher" | "manual";
-export type OverlayTab = "autorun" | "locomotion" | "combat" | "abilities" | "objects" | "tune";
+export type OverlayTab =
+  | "autorun"
+  | "locomotion"
+  | "combat"
+  | "abilities"
+  | "minigames"
+  | "hacking"
+  | "objects"
+  | "tune";
+
+export type PortauMode = "off" | "advisor" | "autoplay";
+export type PortauSlot = "empty" | "normal" | "joker";
+export type PortauMoveKind = "place" | "steal_joker" | "swap_one" | "swap_all";
+
+export interface PortauMove {
+  kind: PortauMoveKind;
+  hand_idx: number | null;
+  slot: number | null;
+  card_label: string;
+  slot_label: string;
+  immediate_pts: number;
+  expected_value: number;
+  win_prob: number;
+}
+
+export interface PortauEspHint {
+  kind: PortauMoveKind;
+  from_x: number;
+  from_y: number;
+  to_x: number;
+  to_y: number;
+  label: string;
+  detail: string;
+}
+
+export interface PortauState {
+  mode: PortauMode;
+  detected: boolean;
+  status: string;
+  board: PortauSlot[];
+  my_hand: string[];
+  opp_hand: string[];
+  my_score: number;
+  opp_score: number;
+  my_turn: boolean;
+  my_swaps_left: number;
+  opp_swaps_left: number;
+  deck_remaining: number;
+  manual_override: boolean;
+  depth_reached: number;
+  nodes_searched: number;
+  solve_ms: number;
+  best_move: PortauMove | null;
+  ranked_moves: PortauMove[];
+  esp_hint: PortauEspHint | null;
+  last_error: string | null;
+  last_debug_path: string | null;
+}
+
+export interface PortauOverridePayload {
+  clear?: boolean;
+  board?: PortauSlot[];
+  my_hand?: string[];
+  opp_hand?: string[];
+  my_score?: number;
+  opp_score?: number;
+  my_turn?: boolean;
+  my_swaps_left?: number;
+  opp_swaps_left?: number;
+}
+
+export function defaultPortauState(): PortauState {
+  return {
+    mode: "off",
+    detected: false,
+    status: "Выключено",
+    board: Array<PortauSlot>(13).fill("empty"),
+    my_hand: ["—", "—", "—", "—"],
+    opp_hand: ["—", "—", "—", "—"],
+    my_score: 0,
+    opp_score: 0,
+    my_turn: false,
+    my_swaps_left: 4,
+    opp_swaps_left: 4,
+    deck_remaining: 56,
+    manual_override: false,
+    depth_reached: 0,
+    nodes_searched: 0,
+    solve_ms: 0,
+    best_move: null,
+    ranked_moves: [],
+    esp_hint: null,
+    last_error: null,
+    last_debug_path: null,
+  };
+}
 
 export type AvatarForm = "warframe" | "archwing" | "necramech" | "operator";
 
@@ -346,6 +441,7 @@ export interface EspFrameResponse {
   hidden: boolean;
   rect: [number, number, number, number];
   items: EspItem[];
+  portau_hint?: PortauEspHint | null;
 }
 
 export interface PresetsListResponse {

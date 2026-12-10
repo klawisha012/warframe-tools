@@ -1,0 +1,1810 @@
+//! Pure-core deterministic rules engine and Expectiminimax solver for Warframe's **Portau**
+//! ("Порто") 2-player card minigame (ADR-0032).
+//!
+//! Zero OS/UI/FS dependencies — fully testable and benchmarkable in isolation.
+
+use std::time::Instant;
+
+pub const BOARD_SLOTS: usize = 13;
+pub const HAND_SIZE: usize = 4;
+pub const NUM_RANKS: usize = 13;
+pub const DECK_BUCKETS: usize = 14; // 0..12 = A..K, 13 = Joker
+pub const COPIES_PER_BUCKET: u8 = 4;
+pub const MAX_SWAPS_PER_MATCH: u8 = 4;
+pub const JOKER_BUCKET: usize = 13;
+
+pub const RANK_LABELS: [&str; NUM_RANKS] = [
+    "A", "2", "3", "4", "5", "6", "7", "8", "9", "10", "J", "Q", "K",
+];
+
+/// Card stored in a player's hand.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum Card {
+    #[default]
+    Empty,
+    /// Rank index `0..=12` (`A..=K`).
+    Rank(u8),
+    Joker,
+}
+
+impl Card {
+    #[inline]
+    pub fn bucket(self) -> Option<usize> {
+        match self {
+            Card::Empty => None,
+            Card::Rank(r) if (r as usize) < NUM_RANKS => Some(r as usize),
+            Card::Joker => Some(JOKER_BUCKET),
+            Card::Rank(_) => None,
+        }
+    }
+
+    #[inline]
+    pub fn from_bucket(b: usize) -> Self {
+        if b < NUM_RANKS {
+            Card::Rank(b as u8)
+        } else if b == JOKER_BUCKET {
+            Card::Joker
+        } else {
+            Card::Empty
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Card::Empty => "—",
+            Card::Rank(r) if (r as usize) < NUM_RANKS => RANK_LABELS[r as usize],
+            Card::Joker => "JOKER",
+            Card::Rank(_) => "?",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Option<Self> {
+        let t = raw.trim().to_ascii_uppercase();
+        match t.as_str() {
+            "" | "-" | "—" | "NONE" | "EMPTY" => Some(Card::Empty),
+            "JOKER" | "JK" | "W" | "WILD" => Some(Card::Joker),
+            "A" | "1" | "ACE" | "Т" | "ТУЗ" => Some(Card::Rank(0)),
+            "2" => Some(Card::Rank(1)),
+            "3" => Some(Card::Rank(2)),
+            "4" => Some(Card::Rank(3)),
+            "5" => Some(Card::Rank(4)),
+            "6" => Some(Card::Rank(5)),
+            "7" => Some(Card::Rank(6)),
+            "8" => Some(Card::Rank(7)),
+            "9" => Some(Card::Rank(8)),
+            "10" => Some(Card::Rank(9)),
+            "J" | "JACK" | "В" | "ВАЛЕТ" => Some(Card::Rank(10)),
+            "Q" | "QUEEN" | "Д" | "ДАМА" => Some(Card::Rank(11)),
+            "K" | "KING" | "К" | "КОРОЛЬ" => Some(Card::Rank(12)),
+            _ => None,
+        }
+    }
+}
+
+/// Occupancy of one of the 13 ordered board slots (`A..=K`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum SlotState {
+    #[default]
+    Empty,
+    /// Occupied by its natural matching rank card.
+    Normal,
+    /// Occupied by a wild Joker (can be stolen by playing the slot's natural rank).
+    Joker,
+}
+
+/// Legal player action on their turn.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum PortauMove {
+    /// Place `hand[hand_idx]` onto board `slot` (`0..=12`), either onto an empty slot
+    /// or onto a Joker slot to steal it.
+    Place { hand_idx: u8, slot: u8 },
+    /// Spend 1 point (max 4/match, requires score >= 1, card not freshly swapped this turn)
+    /// to discard `hand[hand_idx]` and draw a new card; does NOT consume the turn.
+    SwapOne { hand_idx: u8 },
+    /// Discard all 4 cards and draw 4 fresh cards for 0 points; consumes the turn.
+    SwapAll,
+}
+
+/// Complete observable + deck-counting game state for Portau.
+/// Player `0` is always the solver ("us"), player `1` is the opponent.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PortauState {
+    pub board: [SlotState; BOARD_SLOTS],
+    pub hands: [[Card; HAND_SIZE]; 2],
+    pub scores: [i16; 2],
+    pub swaps_left: [u8; 2],
+    /// Bitmask of hand indices freshly drawn via `SwapOne` on the current turn.
+    pub fresh_mask: [u8; 2],
+    /// Remaining unseen counts in deck: `0..12` = `A..K`, `13` = `Joker`.
+    pub deck: [u8; DECK_BUCKETS],
+    /// Active player (`0` = us, `1` = opponent).
+    pub turn: u8,
+}
+
+impl Default for PortauState {
+    fn default() -> Self {
+        Self {
+            board: [SlotState::Empty; BOARD_SLOTS],
+            hands: [[Card::Empty; HAND_SIZE]; 2],
+            scores: [0, 0],
+            swaps_left: [MAX_SWAPS_PER_MATCH, MAX_SWAPS_PER_MATCH],
+            fresh_mask: [0, 0],
+            deck: [COPIES_PER_BUCKET; DECK_BUCKETS],
+            turn: 0,
+        }
+    }
+}
+
+/// Score awarded for placing a card onto an **empty** `slot` (`0..=12`).
+///
+/// - `+2`: not between two occupied slots (open on at least one side).
+/// - `+4`: between two nearest occupied slots at unequal distances.
+/// - `+7`: strictly equidistant from the nearest occupied slots on both sides.
+#[inline]
+pub fn score_placement(board: &[SlotState; BOARD_SLOTS], slot: usize) -> i16 {
+    let mut left = None;
+    let mut i = slot;
+    while i > 0 {
+        i -= 1;
+        if board[i] != SlotState::Empty {
+            left = Some(i);
+            break;
+        }
+    }
+    let mut right = None;
+    let mut j = slot + 1;
+    while j < BOARD_SLOTS {
+        if board[j] != SlotState::Empty {
+            right = Some(j);
+            break;
+        }
+        j += 1;
+    }
+    match (left, right) {
+        (Some(l), Some(r)) => {
+            if slot - l == r - slot {
+                7
+            } else {
+                4
+            }
+        }
+        _ => 2,
+    }
+}
+
+/// Infers remaining unseen deck counts from the currently visible board and hands
+/// (upper bound when exact discard history is unavailable).
+pub fn infer_remaining_deck(
+    board: &[SlotState; BOARD_SLOTS],
+    hands: &[[Card; HAND_SIZE]; 2],
+) -> [u8; DECK_BUCKETS] {
+    let mut deck = [COPIES_PER_BUCKET; DECK_BUCKETS];
+    for (idx, &slot) in board.iter().enumerate() {
+        match slot {
+            SlotState::Empty => {}
+            SlotState::Normal => deck[idx] = deck[idx].saturating_sub(1),
+            SlotState::Joker => deck[JOKER_BUCKET] = deck[JOKER_BUCKET].saturating_sub(1),
+        }
+    }
+    for hand in hands {
+        for &c in hand {
+            if let Some(b) = c.bucket() {
+                deck[b] = deck[b].saturating_sub(1);
+            }
+        }
+    }
+    deck
+}
+
+impl PortauState {
+    #[inline]
+    pub fn empty_slots(&self) -> usize {
+        self.board.iter().filter(|&&s| s == SlotState::Empty).count()
+    }
+
+    #[inline]
+    pub fn is_terminal(&self) -> bool {
+        self.empty_slots() == 0
+    }
+
+    #[inline]
+    pub fn deck_total(&self) -> u16 {
+        self.deck.iter().map(|&c| c as u16).sum()
+    }
+
+    #[inline]
+    pub fn is_joker_steal(&self, mv: PortauMove) -> bool {
+        match mv {
+            PortauMove::Place { hand_idx, slot } => {
+                let p = self.turn as usize;
+                let s = slot as usize;
+                matches!(self.hands[p][hand_idx as usize], Card::Rank(r) if r as usize == s)
+                    && self.board[s] == SlotState::Joker
+            }
+            _ => false,
+        }
+    }
+
+    /// Immediate points delta for `mv` (before any future draws or opponent replies).
+    pub fn immediate_points(&self, mv: PortauMove) -> i16 {
+        match mv {
+            PortauMove::Place { hand_idx, slot } => {
+                let p = self.turn as usize;
+                let s = slot as usize;
+                match (self.hands[p][hand_idx as usize], self.board[s]) {
+                    (Card::Rank(r), SlotState::Empty) if r as usize == s => {
+                        score_placement(&self.board, s)
+                    }
+                    (Card::Rank(r), SlotState::Joker) if r as usize == s => 0,
+                    (Card::Joker, SlotState::Empty) => score_placement(&self.board, s),
+                    _ => 0,
+                }
+            }
+            PortauMove::SwapOne { .. } => -1,
+            PortauMove::SwapAll => 0,
+        }
+    }
+
+    /// Lists deduplicated legal moves for the active player.
+    pub fn legal_moves(&self, include_swaps: bool) -> Vec<PortauMove> {
+        let mut out = Vec::with_capacity(20);
+        if self.is_terminal() {
+            return out;
+        }
+        let p = self.turn as usize;
+        let hand = &self.hands[p];
+
+        let mut seen_rank = [false; NUM_RANKS];
+        let mut seen_joker = false;
+
+        for (h_idx, &card) in hand.iter().enumerate() {
+            match card {
+                Card::Empty => {}
+                Card::Rank(r) if (r as usize) < NUM_RANKS => {
+                    let ru = r as usize;
+                    if !seen_rank[ru] {
+                        seen_rank[ru] = true;
+                        if matches!(self.board[ru], SlotState::Empty | SlotState::Joker) {
+                            out.push(PortauMove::Place {
+                                hand_idx: h_idx as u8,
+                                slot: r,
+                            });
+                        }
+                    }
+                }
+                Card::Joker => {
+                    if !seen_joker {
+                        seen_joker = true;
+                        for (s, &st) in self.board.iter().enumerate() {
+                            if st == SlotState::Empty {
+                                out.push(PortauMove::Place {
+                                    hand_idx: h_idx as u8,
+                                    slot: s as u8,
+                                });
+                            }
+                        }
+                    }
+                }
+                Card::Rank(_) => {}
+            }
+        }
+
+        let deck_has_cards = self.deck_total() > 0;
+        if include_swaps && self.swaps_left[p] > 0 && self.scores[p] >= 1 && deck_has_cards {
+            let mut seen_swap_bucket = [false; DECK_BUCKETS];
+            for (h_idx, &card) in hand.iter().enumerate() {
+                if (self.fresh_mask[p] & (1 << h_idx)) != 0 {
+                    continue;
+                }
+                if let Some(b) = card.bucket() {
+                    if !seen_swap_bucket[b] {
+                        seen_swap_bucket[b] = true;
+                        out.push(PortauMove::SwapOne {
+                            hand_idx: h_idx as u8,
+                        });
+                    }
+                }
+            }
+        }
+
+        if include_swaps || out.is_empty() {
+            out.push(PortauMove::SwapAll);
+        }
+
+        out
+    }
+
+    /// Applies a `Place` move with an explicit replacement `drawn` card (ignored for Joker steal,
+    /// which puts `Card::Joker` into `hand[hand_idx]` without touching the deck).
+    pub fn apply_place(&self, hand_idx: u8, slot: u8, drawn: Option<Card>) -> Self {
+        let mut next = *self;
+        let p = self.turn as usize;
+        let h = hand_idx as usize;
+        let s = slot as usize;
+        let card = self.hands[p][h];
+
+        match (card, self.board[s]) {
+            (Card::Rank(r), SlotState::Joker) if r as usize == s => {
+                // Capture Joker: 0 points, Joker replaces played card, no deck draw.
+                next.board[s] = SlotState::Normal;
+                next.hands[p][h] = Card::Joker;
+            }
+            (Card::Rank(r), SlotState::Empty) if r as usize == s => {
+                next.scores[p] += score_placement(&self.board, s);
+                next.board[s] = SlotState::Normal;
+                next.hands[p][h] = draw_specific(&mut next.deck, drawn);
+            }
+            (Card::Joker, SlotState::Empty) => {
+                next.scores[p] += score_placement(&self.board, s);
+                next.board[s] = SlotState::Joker;
+                next.hands[p][h] = draw_specific(&mut next.deck, drawn);
+            }
+            _ => {}
+        }
+
+        next.fresh_mask[p] = 0;
+        next.turn = 1 - self.turn;
+        next
+    }
+
+    /// Applies `SwapOne` with an explicit `drawn` card. Turn does NOT change.
+    pub fn apply_swap_one(&self, hand_idx: u8, drawn: Option<Card>) -> Self {
+        let mut next = *self;
+        let p = self.turn as usize;
+        let h = hand_idx as usize;
+        next.scores[p] -= 1;
+        next.swaps_left[p] = next.swaps_left[p].saturating_sub(1);
+        next.hands[p][h] = draw_specific(&mut next.deck, drawn);
+        next.fresh_mask[p] |= 1 << h;
+        next
+    }
+
+    /// Applies `SwapAll` with 4 explicit replacement cards. Turn switches.
+    pub fn apply_swap_all(&self, drawn: [Card; HAND_SIZE]) -> Self {
+        let mut next = *self;
+        let p = self.turn as usize;
+        for h in 0..HAND_SIZE {
+            next.hands[p][h] = draw_specific(&mut next.deck, Some(drawn[h]));
+        }
+        next.fresh_mask[p] = 0;
+        next.turn = 1 - self.turn;
+        next
+    }
+
+    /// Compact canonical hash for transposition table (hand order normalized).
+    fn hash_key(&self, depth: u8, swap_chain: u8) -> u64 {
+        let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+        let mix = |h: &mut u64, v: u64| {
+            *h ^= v;
+            *h = h.wrapping_mul(0x0000_0100_0000_01b3);
+        };
+        let mut board_bits: u32 = 0;
+        for (i, &s) in self.board.iter().enumerate() {
+            let bits = match s {
+                SlotState::Empty => 0u32,
+                SlotState::Normal => 1u32,
+                SlotState::Joker => 2u32,
+            };
+            board_bits |= bits << (i * 2);
+        }
+        mix(&mut h, board_bits as u64);
+
+        for p in 0..2 {
+            let mut hand = [0u8; HAND_SIZE];
+            for i in 0..HAND_SIZE {
+                hand[i] = match self.hands[p][i] {
+                    Card::Empty => 0,
+                    Card::Rank(r) => r + 1,
+                    Card::Joker => 14,
+                };
+            }
+            hand.sort_unstable();
+            let packed = u32::from_le_bytes(hand) as u64;
+            mix(&mut h, packed);
+        }
+        let meta = ((self.scores[0] as u16 as u64) << 48)
+            | ((self.scores[1] as u16 as u64) << 32)
+            | ((self.swaps_left[0] as u64) << 24)
+            | ((self.swaps_left[1] as u64) << 16)
+            | ((self.turn as u64) << 12)
+            | ((depth as u64) << 4)
+            | (swap_chain as u64 & 0x0f);
+        mix(&mut h, meta);
+        h
+    }
+}
+
+#[inline]
+fn draw_specific(deck: &mut [u8; DECK_BUCKETS], drawn: Option<Card>) -> Card {
+    match drawn {
+        Some(c) => {
+            if let Some(b) = c.bucket() {
+                if deck[b] > 0 {
+                    deck[b] -= 1;
+                }
+            }
+            c
+        }
+        None => Card::Empty,
+    }
+}
+
+/// Evaluation breakdown for a candidate move returned to the overlay / autopilot.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct EvaluatedMove {
+    pub mv: PortauMove,
+    /// Immediate points delta (`+7`, `+4`, `+2`, `0` steal/swap-all, `-1` swap-one).
+    pub immediate_pts: i16,
+    /// Expected score differential / win-oriented value from player 0's perspective.
+    pub expected_value: f32,
+    /// Estimated win probability in `[0.0, 1.0]`.
+    pub win_prob: f32,
+    pub is_joker_steal: bool,
+}
+
+#[derive(Clone, Debug)]
+pub struct SearchResult {
+    pub best_move: Option<EvaluatedMove>,
+    /// Ranked candidate moves (highest `expected_value` first, up to top-N).
+    pub ranked_moves: Vec<EvaluatedMove>,
+    pub depth_reached: u8,
+    pub nodes_searched: u64,
+    pub elapsed_ms: u64,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct SolverConfig {
+    /// Soft wall-clock budget in milliseconds (`0` = node budget only, deterministic).
+    pub time_budget_ms: u64,
+    /// Maximum iterative deepening plies (1..=10).
+    pub max_depth: u8,
+    /// Hard cap on search nodes.
+    pub max_nodes: u64,
+    /// Monte Carlo samples for evaluating `SwapAll` at root.
+    pub swap_all_samples: usize,
+    /// Allow single-card swaps inside search.
+    pub allow_swap_one_in_search: bool,
+}
+
+impl Default for SolverConfig {
+    fn default() -> Self {
+        Self {
+            time_budget_ms: 350,
+            max_depth: 6,
+            max_nodes: 250_000,
+            swap_all_samples: 32,
+            allow_swap_one_in_search: true,
+        }
+    }
+}
+
+const TT_SIZE: usize = 1 << 16;
+const TT_MASK: usize = TT_SIZE - 1;
+
+#[derive(Clone, Copy, Default)]
+struct TtEntry {
+    key: u64,
+    value: f32,
+    bound: u8, // 0 = empty, 1 = exact, 2 = lower, 3 = upper
+}
+
+struct SearchCtx {
+    tt: Vec<TtEntry>,
+    start: Instant,
+    time_budget_ms: u64,
+    max_nodes: u64,
+    nodes: u64,
+    aborted: bool,
+}
+
+impl SearchCtx {
+    fn new(cfg: SolverConfig) -> Self {
+        Self {
+            tt: vec![TtEntry::default(); TT_SIZE],
+            start: Instant::now(),
+            time_budget_ms: cfg.time_budget_ms,
+            max_nodes: cfg.max_nodes,
+            nodes: 0,
+            aborted: false,
+        }
+    }
+
+    #[inline]
+    fn tick_node(&mut self) -> bool {
+        self.nodes += 1;
+        if self.nodes >= self.max_nodes {
+            self.aborted = true;
+            return true;
+        }
+        if self.time_budget_ms > 0 && (self.nodes & 511) == 0 {
+            if self.start.elapsed().as_millis() as u64 >= self.time_budget_ms {
+                self.aborted = true;
+                return true;
+            }
+        }
+        false
+    }
+}
+
+/// Terminal utility from player 0's perspective: prioritizes winning over risky point padding.
+#[inline]
+fn terminal_utility(scores: [i16; 2]) -> f32 {
+    let diff = (scores[0] - scores[1]) as f32;
+    if diff > 0.0 {
+        100.0 + 0.5 * diff
+    } else if diff < 0.0 {
+        -100.0 + 0.5 * diff
+    } else {
+        0.0
+    }
+}
+
+#[inline]
+fn utility_to_win_prob(u: f32) -> f32 {
+    // Utility maps [-100..+100] roughly to [0..1] via smooth sigmoid.
+    let z = (u / 42.0).clamp(-10.0, 10.0);
+    1.0 / (1.0 + (-z).exp())
+}
+
+/// Fast, domain-deep static evaluation from player 0's perspective, mapped to win-oriented utility.
+pub fn evaluate_state(state: &PortauState) -> f32 {
+    let empty = state.empty_slots();
+    if empty == 0 {
+        return terminal_utility(state.scores);
+    }
+
+    let mut adv = (state.scores[0] - state.scores[1]) as f32;
+
+    // Precompute placement score for every currently empty slot.
+    let mut slot_pts = [0i16; BOARD_SLOTS];
+    let mut best_empty_pts = 0i16;
+    for s in 0..BOARD_SLOTS {
+        if state.board[s] == SlotState::Empty {
+            let p = score_placement(&state.board, s);
+            slot_pts[s] = p;
+            if p > best_empty_pts {
+                best_empty_pts = p;
+            }
+        }
+    }
+
+    // Exact parity tempo: when `empty` is odd, active player gets 1 extra placement turn!
+    let parity_bonus = if empty % 2 == 1 {
+        if empty == 1 {
+            best_empty_pts as f32
+        } else {
+            3.85
+        }
+    } else {
+        0.70
+    };
+    adv += if state.turn == 0 {
+        parity_bonus
+    } else {
+        -parity_bonus
+    };
+
+    // Evaluate both visible hands: Jokers, 7-pt golden midpoints, playable cards, dead cards, steals.
+    let mut has_rank = [[false; NUM_RANKS]; 2];
+    let mut hand_val = [0.0f32; 2];
+    let empty_f = empty as f32;
+    let joker_scale = (empty_f.min(5.0) / 5.0) * 3.1 + 1.1;
+
+    for p in 0..2 {
+        let mut playable_count = 0u8;
+        let mut dead_count = 0u8;
+        let mut jokers = 0u8;
+        let mut best_hand_pts = 0i16;
+
+        for &c in &state.hands[p] {
+            match c {
+                Card::Empty => {}
+                Card::Joker => {
+                    jokers += 1;
+                    playable_count += 1;
+                    if best_empty_pts > best_hand_pts {
+                        best_hand_pts = best_empty_pts;
+                    }
+                    // Diminishing marginal value for 2nd/3rd Joker when few slots remain.
+                    let mult = if jokers == 1 {
+                        1.0
+                    } else if empty >= 3 {
+                        0.82
+                    } else {
+                        0.45
+                    };
+                    hand_val[p] += joker_scale * mult;
+                }
+                Card::Rank(r) if (r as usize) < NUM_RANKS => {
+                    let ru = r as usize;
+                    let dup = has_rank[p][ru];
+                    has_rank[p][ru] = true;
+                    match state.board[ru] {
+                        SlotState::Empty => {
+                            if !dup {
+                                playable_count += 1;
+                                let pts = slot_pts[ru];
+                                if pts > best_hand_pts {
+                                    best_hand_pts = pts;
+                                }
+                                hand_val[p] += match pts {
+                                    7 => {
+                                        if state.turn as usize == p {
+                                            2.65
+                                        } else {
+                                            1.85
+                                        }
+                                    }
+                                    4 => 0.70,
+                                    _ => 0.25,
+                                };
+                            } else {
+                                // Duplicate rank in hand becomes dead immediately after first is played.
+                                dead_count += 1;
+                                hand_val[p] -= 0.55;
+                            }
+                        }
+                        SlotState::Joker => {
+                            if !dup {
+                                // Stealing a Joker yields 0 pts and flips parity: strong early/mid, weak late.
+                                let steal_v = if empty >= 5 {
+                                    1.45
+                                } else if empty >= 3 {
+                                    0.65
+                                } else {
+                                    -0.25
+                                };
+                                hand_val[p] += steal_v;
+                                playable_count += 1;
+                            } else {
+                                dead_count += 1;
+                                hand_val[p] -= 0.55;
+                            }
+                        }
+                        SlotState::Normal => {
+                            dead_count += 1;
+                            hand_val[p] -= 0.70;
+                        }
+                    }
+                }
+                Card::Rank(_) => {}
+            }
+        }
+
+        // Severe penalty if a player has zero playable cards (forced SwapAll = loses turn + parity).
+        if playable_count == 0 {
+            hand_val[p] -= if empty % 2 == 1 { 3.5 } else { 2.2 };
+        }
+
+        // Immediate top-play strength when it is this player's turn.
+        if state.turn as usize == p && best_hand_pts > 0 {
+            hand_val[p] += (best_hand_pts as f32 - 3.5) * 0.28;
+        }
+
+        // Swap optionality is worth more when holding dead cards and early/mid game.
+        if state.swaps_left[p] > 0 && state.scores[p] >= 1 {
+            let opt = (state.swaps_left[p] as f32).min(empty_f) * 0.24;
+            let dead_relief = (dead_count as f32).min(state.swaps_left[p] as f32) * 0.25;
+            hand_val[p] += opt + dead_relief;
+        }
+    }
+
+    // 2-step equidistant synergy: if player holds two empty ranks whose midpoint is also empty & held!
+    if empty >= 2 {
+        for p in 0..2 {
+            let mut synergy = 0.0f32;
+            for mid in 1..(BOARD_SLOTS - 1) {
+                if state.board[mid] != SlotState::Empty || !has_rank[p][mid] {
+                    continue;
+                }
+                // Check if mid is NOT yet 7-pt, but placing one neighbor would make it 7-pt!
+                if slot_pts[mid] < 7 {
+                    let max_d = mid.min(BOARD_SLOTS - 1 - mid);
+                    for d in 1..=max_d {
+                        let l = mid - d;
+                        let r = mid + d;
+                        // Ensure no occupied slot strictly inside (l, r).
+                        let inner_clear = ((l + 1)..r).all(|k| state.board[k] == SlotState::Empty);
+                        if !inner_clear {
+                            break;
+                        }
+                        let l_occ = state.board[l] != SlotState::Empty;
+                        let r_occ = state.board[r] != SlotState::Empty;
+                        if (l_occ && !r_occ && has_rank[p][r])
+                            || (r_occ && !l_occ && has_rank[p][l])
+                        {
+                            synergy += 0.55;
+                            break;
+                        }
+                    }
+                }
+            }
+            hand_val[p] += synergy.min(1.65);
+        }
+    }
+
+    adv += hand_val[0] - hand_val[1];
+
+    // Smoothly map expected point advantage to win-oriented utility matching terminal ±100.
+    let scale = 3.2 + 1.15 * empty_f;
+    100.0 * (adv / scale).tanh() + 0.5 * adv
+}
+
+/// Groups remaining unseen deck into distinct strategically-unique buckets.
+/// All dead ranks (`board[r] == Normal`) are merged into ONE bucket to slash branching!
+fn compressed_draw_buckets(state: &PortauState) -> Vec<(Card, u16)> {
+    let mut out = Vec::with_capacity(DECK_BUCKETS);
+    let mut dead_weight: u16 = 0;
+    let mut dead_rep: Option<u8> = None;
+
+    for r in 0..NUM_RANKS {
+        let cnt = state.deck[r] as u16;
+        if cnt == 0 {
+            continue;
+        }
+        if state.board[r] == SlotState::Normal {
+            dead_weight += cnt;
+            if dead_rep.is_none() {
+                dead_rep = Some(r as u8);
+            }
+        } else {
+            out.push((Card::Rank(r as u8), cnt));
+        }
+    }
+    if state.deck[JOKER_BUCKET] > 0 {
+        out.push((Card::Joker, state.deck[JOKER_BUCKET] as u16));
+    }
+    if let (Some(dr), true) = (dead_rep, dead_weight > 0) {
+        out.push((Card::Rank(dr), dead_weight));
+    }
+    out
+}
+
+/// Computes expected value of a single unknown replacement card without branching inside deep search.
+/// Keeps deep plies blazing fast while preserving deck-composition awareness (Jokers / 7-pt draws left!).
+fn expected_unknown_draw_bonus(state: &PortauState, for_player: usize) -> f32 {
+    let total = state.deck_total();
+    if total == 0 {
+        return 0.0;
+    }
+    let empty = state.empty_slots();
+    if empty == 0 {
+        return 0.0;
+    }
+    let mut sum = 0.0f32;
+    for r in 0..NUM_RANKS {
+        let cnt = state.deck[r] as f32;
+        if cnt == 0.0 {
+            continue;
+        }
+        let v = match state.board[r] {
+            SlotState::Empty => match score_placement(&state.board, r) {
+                7 => 2.1,
+                4 => 0.7,
+                _ => 0.25,
+            },
+            SlotState::Joker => {
+                if empty >= 4 {
+                    1.1
+                } else {
+                    0.1
+                }
+            }
+            SlotState::Normal => -0.65,
+        };
+        sum += cnt * v;
+    }
+    if state.deck[JOKER_BUCKET] > 0 {
+        let jv = (empty.min(5) as f32 / 5.0) * 3.1 + 1.1;
+        sum += state.deck[JOKER_BUCKET] as f32 * jv;
+    }
+    let avg_pts = sum / (total as f32);
+    // Convert average card quality delta into utility scale.
+    let scale = 3.2 + 1.15 * empty as f32;
+    let sign = if for_player == 0 { 1.0 } else { -1.0 };
+    sign * avg_pts * (0.5 + 32.0 / scale)
+}
+
+/// Orders moves for maximal Alpha-Beta cutoffs.
+fn order_moves(state: &PortauState, moves: &mut [PortauMove]) {
+    let p = state.turn as usize;
+    let empty = state.empty_slots();
+    moves.sort_by_key(|&mv| {
+        let prio: i32 = match mv {
+            PortauMove::Place { hand_idx, slot } => {
+                let s = slot as usize;
+                let card = state.hands[p][hand_idx as usize];
+                if matches!(card, Card::Rank(r) if r as usize == s)
+                    && state.board[s] == SlotState::Joker
+                {
+                    // Joker steal priority: high in early/midgame, lower in late endgame.
+                    if empty >= 5 { 65 } else { 25 }
+                } else {
+                    let pts = score_placement(&state.board, s) as i32;
+                    // Prefer natural card over Joker at equal immediate score to save Joker!
+                    let save_joker = if card == Card::Joker { 0 } else { 8 };
+                    pts * 15 + save_joker
+                }
+            }
+            PortauMove::SwapOne { hand_idx } => {
+                // Prioritize swapping dead cards first.
+                match state.hands[p][hand_idx as usize] {
+                    Card::Rank(r) if state.board[r as usize] == SlotState::Normal => 45,
+                    Card::Joker => -20,
+                    _ => 10,
+                }
+            }
+            PortauMove::SwapAll => -10,
+        };
+        std::cmp::Reverse(prio)
+    });
+}
+
+/// Core Alpha-Beta / Expectiminimax recursion from player 0's perspective.
+///
+/// - When `chance_plies > 0`, placement replacement draws branch over compact chance buckets.
+/// - Deeper plies use deterministic visible-hand continuation + `expected_unknown_draw_bonus`,
+///   allowing 5–7+ ply tactical lookahead over the 8 visible cards in both hands!
+fn alphabeta(
+    state: &PortauState,
+    depth: u8,
+    mut alpha: f32,
+    mut beta: f32,
+    swap_chain: u8,
+    chance_plies: u8,
+    allow_swap_one: bool,
+    ctx: &mut SearchCtx,
+) -> f32 {
+    if ctx.aborted || ctx.tick_node() {
+        return evaluate_state(state);
+    }
+    if state.is_terminal() {
+        return terminal_utility(state.scores);
+    }
+    if depth == 0 {
+        return evaluate_state(state);
+    }
+
+    let key = state.hash_key(depth, swap_chain);
+    let idx = (key as usize) & TT_MASK;
+    let entry = ctx.tt[idx];
+    if entry.bound != 0 && entry.key == key {
+        match entry.bound {
+            1 => return entry.value,
+            2 if entry.value >= beta => return entry.value,
+            3 if entry.value <= alpha => return entry.value,
+            _ => {}
+        }
+    }
+
+    let orig_alpha = alpha;
+    let orig_beta = beta;
+    let maximizing = state.turn == 0;
+    let include_swaps = allow_swap_one && swap_chain < 1 && depth >= 2;
+    let mut moves = state.legal_moves(include_swaps);
+    order_moves(state, &mut moves);
+
+    // Prune obviously dominated SwapAll inside deep search when playable placements exist.
+    let has_placement = moves
+        .iter()
+        .any(|m| matches!(m, PortauMove::Place { .. }));
+
+    let mut best = if maximizing {
+        f32::NEG_INFINITY
+    } else {
+        f32::INFINITY
+    };
+
+    for mv in moves {
+        if has_placement && matches!(mv, PortauMove::SwapAll) && depth <= 2 {
+            continue;
+        }
+        let val = eval_move_in_tree(
+            state,
+            mv,
+            depth,
+            alpha,
+            beta,
+            swap_chain,
+            chance_plies,
+            allow_swap_one,
+            ctx,
+        );
+        if ctx.aborted {
+            return if best.is_finite() {
+                best
+            } else {
+                evaluate_state(state)
+            };
+        }
+        if maximizing {
+            if val > best {
+                best = val;
+            }
+            if best > alpha {
+                alpha = best;
+            }
+        } else {
+            if val < best {
+                best = val;
+            }
+            if best < beta {
+                beta = best;
+            }
+        }
+        if alpha >= beta {
+            break;
+        }
+    }
+
+    if !ctx.aborted && best.is_finite() {
+        let bound = if best <= orig_alpha {
+            3
+        } else if best >= orig_beta {
+            2
+        } else {
+            1
+        };
+        ctx.tt[idx] = TtEntry {
+            key,
+            value: best,
+            bound,
+        };
+    }
+    best
+}
+
+#[allow(clippy::too_many_arguments)]
+fn eval_move_in_tree(
+    state: &PortauState,
+    mv: PortauMove,
+    depth: u8,
+    alpha: f32,
+    beta: f32,
+    swap_chain: u8,
+    chance_plies: u8,
+    allow_swap_one: bool,
+    ctx: &mut SearchCtx,
+) -> f32 {
+    match mv {
+        PortauMove::Place { hand_idx, slot } => {
+            // Joker steal is completely deterministic (no deck draw!).
+            if state.is_joker_steal(mv) {
+                let next = state.apply_place(hand_idx, slot, None);
+                return alphabeta(
+                    &next,
+                    depth - 1,
+                    alpha,
+                    beta,
+                    0,
+                    chance_plies.saturating_sub(1),
+                    allow_swap_one,
+                    ctx,
+                );
+            }
+
+            // Placement onto an empty slot draws 1 card.
+            let next_base = state.apply_place(hand_idx, slot, None);
+            if next_base.is_terminal() {
+                return terminal_utility(next_base.scores);
+            }
+
+            // If we have chance plies left (or tiny endgame), integrate exact/compact chance nodes!
+            if chance_plies > 0 && state.deck_total() > 0 {
+                let buckets = compressed_draw_buckets(&next_base);
+                let total_w: f32 = buckets.iter().map(|&(_, w)| w as f32).sum();
+                if total_w > 0.0 {
+                    let mut exp = 0.0f32;
+                    for (card, w) in buckets {
+                        let child = state.apply_place(hand_idx, slot, Some(card));
+                        let v = alphabeta(
+                            &child,
+                            depth - 1,
+                            -200.0,
+                            200.0,
+                            0,
+                            chance_plies - 1,
+                            allow_swap_one,
+                            ctx,
+                        );
+                        exp += (w as f32 / total_w) * v;
+                        if ctx.aborted {
+                            return exp;
+                        }
+                    }
+                    return exp;
+                }
+            }
+
+            // Fast deep continuation: keep empty slot for unknown replacement card and add
+            // analytic expected-draw value from the exact remaining deck.
+            let actor = state.turn as usize;
+            let bonus = expected_unknown_draw_bonus(&next_base, actor);
+            let child_v = alphabeta(
+                &next_base,
+                depth - 1,
+                alpha - bonus,
+                beta - bonus,
+                0,
+                0,
+                allow_swap_one,
+                ctx,
+            );
+            child_v + bonus
+        }
+        PortauMove::SwapOne { hand_idx } => {
+            // Exact expectation over all compressed draw buckets (same player moves next!).
+            let buckets = compressed_draw_buckets(state);
+            let total_w: f32 = buckets.iter().map(|&(_, w)| w as f32).sum();
+            if total_w <= 0.0 {
+                return evaluate_state(state);
+            }
+            let mut exp = 0.0f32;
+            for (card, w) in buckets {
+                let child = state.apply_swap_one(hand_idx, Some(card));
+                let v = alphabeta(
+                    &child,
+                    depth - 1,
+                    -200.0,
+                    200.0,
+                    swap_chain + 1,
+                    0,
+                    false,
+                    ctx,
+                );
+                exp += (w as f32 / total_w) * v;
+                if ctx.aborted {
+                    return exp;
+                }
+            }
+            exp
+        }
+        PortauMove::SwapAll => {
+            // Fast 3-sample expectation inside tree (root uses full stratified sampling).
+            eval_swap_all_sampled(
+                state,
+                depth.saturating_sub(1),
+                3,
+                allow_swap_one,
+                ctx,
+            )
+        }
+    }
+}
+
+/// Deterministic xorshift64 PRNG for repeatable Monte Carlo `SwapAll` evaluation.
+#[inline]
+fn xorshift64(seed: &mut u64) -> u64 {
+    let mut x = *seed;
+    x ^= x << 13;
+    x ^= x >> 7;
+    x ^= x << 17;
+    *seed = x;
+    x
+}
+
+fn sample_hand_from_deck(deck: &[u8; DECK_BUCKETS], rng: &mut u64) -> [Card; HAND_SIZE] {
+    let mut pool = *deck;
+    let mut total: u16 = pool.iter().map(|&c| c as u16).sum();
+    let mut drawn = [Card::Empty; HAND_SIZE];
+    for slot in &mut drawn {
+        if total == 0 {
+            break;
+        }
+        let mut pick = (xorshift64(rng) % total as u64) as u16;
+        for b in 0..DECK_BUCKETS {
+            let cnt = pool[b] as u16;
+            if pick < cnt {
+                pool[b] -= 1;
+                total -= 1;
+                *slot = Card::from_bucket(b);
+                break;
+            }
+            pick -= cnt;
+        }
+    }
+    drawn
+}
+
+fn eval_swap_all_sampled(
+    state: &PortauState,
+    depth: u8,
+    samples: usize,
+    allow_swap_one: bool,
+    ctx: &mut SearchCtx,
+) -> f32 {
+    if state.deck_total() == 0 {
+        let mut pass = *state;
+        pass.fresh_mask[state.turn as usize] = 0;
+        pass.turn = 1 - state.turn;
+        return alphabeta(&pass, depth, -200.0, 200.0, 0, 0, allow_swap_one, ctx);
+    }
+    let n = samples.max(1);
+    let mut rng = state.hash_key(depth, 7) ^ 0x9e37_79b9_7f4a_7c15;
+    if rng == 0 {
+        rng = 0xdead_beef_cafe_babe;
+    }
+    let mut sum = 0.0f32;
+    let mut done = 0usize;
+    for _ in 0..n {
+        let drawn = sample_hand_from_deck(&state.deck, &mut rng);
+        let child = state.apply_swap_all(drawn);
+        let v = alphabeta(&child, depth, -200.0, 200.0, 0, 0, allow_swap_one, ctx);
+        sum += v;
+        done += 1;
+        if ctx.aborted {
+            break;
+        }
+    }
+    sum / (done.max(1) as f32)
+}
+
+/// Evaluates a single root move with **exact** expectation over the remaining unseen deck.
+fn eval_root_move(
+    state: &PortauState,
+    mv: PortauMove,
+    depth: u8,
+    cfg: SolverConfig,
+    ctx: &mut SearchCtx,
+) -> f32 {
+    let empty = state.empty_slots();
+    // In deep endgame (<= 4 empty slots), enable exact chance node at ply 1 as well!
+    let child_chance_plies = if empty <= 4 && depth >= 2 { 1 } else { 0 };
+
+    match mv {
+        PortauMove::Place { hand_idx, slot } => {
+            if state.is_joker_steal(mv) {
+                let next = state.apply_place(hand_idx, slot, None);
+                return alphabeta(
+                    &next,
+                    depth.saturating_sub(1),
+                    -200.0,
+                    200.0,
+                    0,
+                    child_chance_plies,
+                    cfg.allow_swap_one_in_search,
+                    ctx,
+                );
+            }
+            let next_base = state.apply_place(hand_idx, slot, None);
+            if next_base.is_terminal() {
+                return terminal_utility(next_base.scores);
+            }
+            if state.deck_total() == 0 {
+                return alphabeta(
+                    &next_base,
+                    depth.saturating_sub(1),
+                    -200.0,
+                    200.0,
+                    0,
+                    child_chance_plies,
+                    cfg.allow_swap_one_in_search,
+                    ctx,
+                );
+            }
+            let buckets = compressed_draw_buckets(&next_base);
+            let total_w: f32 = buckets.iter().map(|&(_, w)| w as f32).sum();
+            if total_w <= 0.0 {
+                return evaluate_state(&next_base);
+            }
+            let mut exp = 0.0f32;
+            for (card, w) in buckets {
+                let child = state.apply_place(hand_idx, slot, Some(card));
+                let v = alphabeta(
+                    &child,
+                    depth.saturating_sub(1),
+                    -200.0,
+                    200.0,
+                    0,
+                    child_chance_plies,
+                    cfg.allow_swap_one_in_search,
+                    ctx,
+                );
+                exp += (w as f32 / total_w) * v;
+                if ctx.aborted {
+                    return exp;
+                }
+            }
+            exp
+        }
+        PortauMove::SwapOne { hand_idx } => {
+            let buckets = compressed_draw_buckets(state);
+            let total_w: f32 = buckets.iter().map(|&(_, w)| w as f32).sum();
+            if total_w <= 0.0 {
+                return evaluate_state(state);
+            }
+            // Note: SwapOne keeps our turn, so search depth stays `depth` (capped at 4 to keep it crisp).
+            let sub_depth = depth.min(4);
+            let mut exp = 0.0f32;
+            for (card, w) in buckets {
+                let child = state.apply_swap_one(hand_idx, Some(card));
+                let v = alphabeta(
+                    &child,
+                    sub_depth,
+                    -200.0,
+                    200.0,
+                    1,
+                    0,
+                    cfg.allow_swap_one_in_search,
+                    ctx,
+                );
+                exp += (w as f32 / total_w) * v;
+                if ctx.aborted {
+                    return exp;
+                }
+            }
+            exp
+        }
+        PortauMove::SwapAll => eval_swap_all_sampled(
+            state,
+            depth.saturating_sub(1).min(3),
+            cfg.swap_all_samples,
+            cfg.allow_swap_one_in_search,
+            ctx,
+        ),
+    }
+}
+
+/// Computes the strongest move for the active player using iterative-deepening Expectiminimax.
+///
+/// Always evaluates from player `state.turn`'s perspective (returning `expected_value` as
+/// player-to-move's advantage so both player 0 and player 1 can invoke `solve` identically).
+pub fn solve(state: &PortauState, cfg: SolverConfig) -> SearchResult {
+    let start = Instant::now();
+    if state.is_terminal() {
+        return SearchResult {
+            best_move: None,
+            ranked_moves: Vec::new(),
+            depth_reached: 0,
+            nodes_searched: 0,
+            elapsed_ms: 0,
+        };
+    }
+
+    // Normalize perspective so active player is always player 0 inside search.
+    let flipped = state.turn == 1;
+    let norm = if flipped {
+        PortauState {
+            board: state.board,
+            hands: [state.hands[1], state.hands[0]],
+            scores: [state.scores[1], state.scores[0]],
+            swaps_left: [state.swaps_left[1], state.swaps_left[0]],
+            fresh_mask: [state.fresh_mask[1], state.fresh_mask[0]],
+            deck: state.deck,
+            turn: 0,
+        }
+    } else {
+        *state
+    };
+
+    let mut moves = norm.legal_moves(true);
+    order_moves(&norm, &mut moves);
+
+    let mut ctx = SearchCtx::new(cfg);
+    let empty = norm.empty_slots();
+    // Cap max depth sensibly to remaining plies (plus room for swaps/steals).
+    let target_max_depth = cfg.max_depth.max(1).min((empty as u8).saturating_add(3));
+
+    let mut best_ranked: Vec<EvaluatedMove> = Vec::new();
+    let mut depth_reached = 0u8;
+
+    for depth in 1..=target_max_depth {
+        let mut iter_ranked = Vec::with_capacity(moves.len());
+        let mut completed = true;
+
+        for &mv in &moves {
+            let val = eval_root_move(&norm, mv, depth, cfg, &mut ctx);
+            if ctx.aborted && depth > 1 {
+                completed = false;
+                break;
+            }
+            iter_ranked.push(EvaluatedMove {
+                mv,
+                immediate_pts: norm.immediate_points(mv),
+                expected_value: val,
+                win_prob: utility_to_win_prob(val),
+                is_joker_steal: norm.is_joker_steal(mv),
+            });
+        }
+
+        if completed || best_ranked.is_empty() {
+            iter_ranked.sort_by(|a, b| b.expected_value.total_cmp(&a.expected_value));
+            // Re-order root moves for next iterative deepening pass (PV first!).
+            moves = iter_ranked.iter().map(|e| e.mv).collect();
+            best_ranked = iter_ranked;
+            depth_reached = depth;
+        }
+        if ctx.aborted {
+            break;
+        }
+    }
+
+    SearchResult {
+        best_move: best_ranked.first().copied(),
+        ranked_moves: best_ranked,
+        depth_reached,
+        nodes_searched: ctx.nodes,
+        elapsed_ms: start.elapsed().as_millis() as u64,
+    }
+}
+
+/// Tracks unseen deck counts incrementally across consecutive vision snapshots of the same match.
+#[derive(Clone, Debug, Default)]
+pub struct PortauDeckTracker {
+    prev_board: Option<[SlotState; BOARD_SLOTS]>,
+    prev_hands: Option<[[Card; HAND_SIZE]; 2]>,
+    deck: [u8; DECK_BUCKETS],
+    swaps_left: [u8; 2],
+    fresh_mask: [u8; 2],
+}
+
+impl PortauDeckTracker {
+    pub fn reset(&mut self) {
+        self.prev_board = None;
+        self.prev_hands = None;
+        self.deck = [COPIES_PER_BUCKET; DECK_BUCKETS];
+        self.swaps_left = [MAX_SWAPS_PER_MATCH, MAX_SWAPS_PER_MATCH];
+        self.fresh_mask = [0, 0];
+    }
+
+    /// Reconciles a newly observed board/hands/scores/turn into a full `PortauState` with
+    /// exact card counting across turns (auto-resets when a brand-new match starts).
+    pub fn observe(
+        &mut self,
+        board: [SlotState; BOARD_SLOTS],
+        hands: [[Card; HAND_SIZE]; 2],
+        scores: [i16; 2],
+        turn: u8,
+    ) -> PortauState {
+        let occupied = board.iter().filter(|&&s| s != SlotState::Empty).count();
+        let prev_occupied = self
+            .prev_board
+            .map(|b| b.iter().filter(|&&s| s != SlotState::Empty).count())
+            .unwrap_or(0);
+
+        let is_new_match = self.prev_board.is_none() || occupied < prev_occupied;
+        if is_new_match {
+            self.deck = infer_remaining_deck(&board, &hands);
+            self.swaps_left = [MAX_SWAPS_PER_MATCH, MAX_SWAPS_PER_MATCH];
+            self.fresh_mask = [0, 0];
+        } else if let Some(prev_hands) = self.prev_hands {
+            // Decrement deck for any card that newly appeared in either hand (excluding stolen Jokers).
+            let prev_jokers_on_board = self
+                .prev_board
+                .map(|b| b.iter().filter(|&&s| s == SlotState::Joker).count())
+                .unwrap_or(0);
+            let cur_jokers_on_board = board.iter().filter(|&&s| s == SlotState::Joker).count();
+            let joker_stolen = cur_jokers_on_board < prev_jokers_on_board;
+
+            for p in 0..2 {
+                let mut prev_counts = [0u8; DECK_BUCKETS];
+                let mut cur_counts = [0u8; DECK_BUCKETS];
+                for &c in &prev_hands[p] {
+                    if let Some(b) = c.bucket() {
+                        prev_counts[b] += 1;
+                    }
+                }
+                for &c in &hands[p] {
+                    if let Some(b) = c.bucket() {
+                        cur_counts[b] += 1;
+                    }
+                }
+                for b in 0..DECK_BUCKETS {
+                    let mut added = cur_counts[b].saturating_sub(prev_counts[b]);
+                    if b == JOKER_BUCKET && joker_stolen && added > 0 {
+                        added -= 1;
+                    }
+                    self.deck[b] = self.deck[b].saturating_sub(added);
+                }
+            }
+            if occupied > prev_occupied {
+                self.fresh_mask = [0, 0];
+            }
+        }
+
+        self.prev_board = Some(board);
+        self.prev_hands = Some(hands);
+
+        PortauState {
+            board,
+            hands,
+            scores,
+            swaps_left: self.swaps_left,
+            fresh_mask: self.fresh_mask,
+            deck: self.deck,
+            turn: turn.min(1),
+        }
+    }
+
+    pub fn record_single_swap(&mut self, player: usize, hand_idx: u8) {
+        if player < 2 {
+            self.swaps_left[player] = self.swaps_left[player].saturating_sub(1);
+            self.fresh_mask[player] |= 1 << (hand_idx.min(3));
+        }
+    }
+
+    pub fn set_swaps_left(&mut self, player: usize, left: u8) {
+        if player < 2 {
+            self.swaps_left[player] = left.min(MAX_SWAPS_PER_MATCH);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn draw_random_card(deck: &mut [u8; DECK_BUCKETS], rng: &mut u64) -> Card {
+        let total: u16 = deck.iter().map(|&c| c as u16).sum();
+        if total == 0 {
+            return Card::Empty;
+        }
+        let mut pick = (xorshift64(rng) % total as u64) as u16;
+        for b in 0..DECK_BUCKETS {
+            let cnt = deck[b] as u16;
+            if pick < cnt {
+                deck[b] -= 1;
+                return Card::from_bucket(b);
+            }
+            pick -= cnt;
+        }
+        Card::Empty
+    }
+
+    fn deal_random_game(rng: &mut u64, starting_player: u8) -> PortauState {
+        let mut st = PortauState::default();
+        st.turn = starting_player;
+        // Seed 1 random normal card onto the board (matches real Portau start!).
+        let seed_rank = (xorshift64(rng) % NUM_RANKS as u64) as usize;
+        st.board[seed_rank] = SlotState::Normal;
+        st.deck[seed_rank] -= 1;
+        for p in 0..2 {
+            for h in 0..HAND_SIZE {
+                st.hands[p][h] = draw_random_card(&mut st.deck, rng);
+            }
+        }
+        st
+    }
+
+    /// Baseline 1: Greedy immediate-points bot (typical human/NPC heuristic: picks highest
+    /// immediate points, saves Joker on ties, steals Joker when no 7-pt play, swaps all if stuck).
+    fn greedy_bot_move(state: &PortauState) -> PortauMove {
+        let p = state.turn as usize;
+        let moves = state.legal_moves(false);
+        let mut best = PortauMove::SwapAll;
+        let mut best_score = i32::MIN;
+        for mv in moves {
+            let s = match mv {
+                PortauMove::Place { hand_idx, slot } => {
+                    let pts = state.immediate_points(mv) as i32;
+                    let is_steal = state.is_joker_steal(mv);
+                    let is_joker = state.hands[p][hand_idx as usize] == Card::Joker;
+                    if is_steal {
+                        52
+                    } else {
+                        pts * 10 + if is_joker { 0 } else { 3 } + (slot as i32 == 6) as i32
+                    }
+                }
+                PortauMove::SwapAll => -100,
+                PortauMove::SwapOne { .. } => -50,
+            };
+            if s > best_score {
+                best_score = s;
+                best = mv;
+            }
+        }
+        best
+    }
+
+    /// Baseline 2: Stronger 1-ply tactical bot (greedy + avoids gifting opponent an immediate 7-pt!).
+    fn tactical_1ply_bot_move(state: &PortauState) -> PortauMove {
+        let p = state.turn as usize;
+        let opp = 1 - p;
+        let moves = state.legal_moves(false);
+        let mut best = PortauMove::SwapAll;
+        let mut best_val = f32::NEG_INFINITY;
+        for mv in moves {
+            let v = match mv {
+                PortauMove::Place { hand_idx, slot } => {
+                    let mut next = state.apply_place(hand_idx, slot, None);
+                    next.turn = opp as u8;
+                    let my_pts = state.immediate_points(mv) as f32;
+                    let opp_best = next
+                        .legal_moves(false)
+                        .into_iter()
+                        .map(|m| next.immediate_points(m) as f32)
+                        .fold(0.0f32, f32::max);
+                    let joker_bonus = if state.is_joker_steal(mv) {
+                        3.5
+                    } else if state.hands[p][hand_idx as usize] == Card::Joker {
+                        -2.2
+                    } else {
+                        0.0
+                    };
+                    my_pts - 0.85 * opp_best + joker_bonus
+                }
+                PortauMove::SwapAll => -5.0,
+                PortauMove::SwapOne { .. } => -3.0,
+            };
+            if v > best_val {
+                best_val = v;
+                best = mv;
+            }
+        }
+        best
+    }
+
+    fn play_match<F0, F1>(rng: &mut u64, starting_player: u8, mut bot0: F0, mut bot1: F1) -> i16
+    where
+        F0: FnMut(&PortauState) -> PortauMove,
+        F1: FnMut(&PortauState) -> PortauMove,
+    {
+        let mut st = deal_random_game(rng, starting_player);
+        let mut safety_plies = 0u32;
+        while !st.is_terminal() && safety_plies < 120 {
+            safety_plies += 1;
+            let mv = if st.turn == 0 { bot0(&st) } else { bot1(&st) };
+            match mv {
+                PortauMove::Place { hand_idx, slot } => {
+                    if st.is_joker_steal(mv) {
+                        st = st.apply_place(hand_idx, slot, None);
+                    } else {
+                        let drawn = draw_random_card(&mut st.deck, rng);
+                        st = st.apply_place(hand_idx, slot, Some(drawn));
+                    }
+                }
+                PortauMove::SwapOne { hand_idx } => {
+                    let drawn = draw_random_card(&mut st.deck, rng);
+                    st = st.apply_swap_one(hand_idx, Some(drawn));
+                }
+                PortauMove::SwapAll => {
+                    let drawn = [
+                        draw_random_card(&mut st.deck, rng),
+                        draw_random_card(&mut st.deck, rng),
+                        draw_random_card(&mut st.deck, rng),
+                        draw_random_card(&mut st.deck, rng),
+                    ];
+                    st = st.apply_swap_all(drawn);
+                }
+            }
+            // Safety fallback if deck emptied after excessive swaps: replenish unseen pool.
+            if st.deck_total() == 0 && !st.is_terminal() {
+                st.deck = infer_remaining_deck(&st.board, &st.hands);
+            }
+        }
+        st.scores[0] - st.scores[1]
+    }
+
+    #[test]
+    fn scoring_2_4_7_matches_official_rules() {
+        let mut board = [SlotState::Empty; BOARD_SLOTS];
+        board[5] = SlotState::Normal; // 6
+        board[9] = SlotState::Normal; // 10
+
+        // Outside both cards -> 2 pts
+        assert_eq!(score_placement(&board, 0), 2);
+        assert_eq!(score_placement(&board, 4), 2);
+        assert_eq!(score_placement(&board, 12), 2);
+
+        // Between 6 (idx 5) and 10 (idx 9):
+        // idx 7 (card 8): dist left = 2, dist right = 2 -> 7 pts!
+        assert_eq!(score_placement(&board, 7), 7);
+        // idx 6 (card 7): dist left = 1, dist right = 3 -> 4 pts!
+        assert_eq!(score_placement(&board, 6), 4);
+        // idx 8 (card 9): dist left = 3, dist right = 1 -> 4 pts!
+        assert_eq!(score_placement(&board, 8), 4);
+
+        // Nearest neighbors only: adding card at idx 4 does NOT change idx 7's neighbors (5 & 9).
+        board[4] = SlotState::Normal;
+        assert_eq!(score_placement(&board, 7), 7);
+    }
+
+    #[test]
+    fn joker_steal_gives_zero_points_replaces_card_and_switches_turn() {
+        let mut st = PortauState::default();
+        st.board[5] = SlotState::Normal;
+        st.board[6] = SlotState::Joker;
+        st.board[7] = SlotState::Normal;
+        st.hands[0] = [Card::Rank(6), Card::Rank(0), Card::Rank(1), Card::Rank(2)];
+        st.deck = infer_remaining_deck(&st.board, &st.hands);
+        let deck_before = st.deck_total();
+
+        let mv = PortauMove::Place {
+            hand_idx: 0,
+            slot: 6,
+        };
+        assert!(st.is_joker_steal(mv));
+        assert_eq!(st.immediate_points(mv), 0);
+
+        let next = st.apply_place(0, 6, None);
+        assert_eq!(next.scores[0], 0);
+        assert_eq!(next.board[6], SlotState::Normal);
+        assert_eq!(next.hands[0][0], Card::Joker);
+        assert_eq!(next.deck_total(), deck_before);
+        assert_eq!(next.turn, 1);
+    }
+
+    #[test]
+    fn swap_one_requires_score_and_blocks_fresh_reswap() {
+        let mut st = PortauState::default();
+        st.board[0] = SlotState::Normal;
+        st.hands[0] = [Card::Rank(0), Card::Rank(1), Card::Rank(2), Card::Rank(3)];
+        st.scores = [0, 0];
+        st.deck = infer_remaining_deck(&st.board, &st.hands);
+
+        // Score == 0 -> SwapOne forbidden.
+        assert!(!st
+            .legal_moves(true)
+            .iter()
+            .any(|m| matches!(m, PortauMove::SwapOne { .. })));
+
+        // Score == 1 -> SwapOne allowed, keeps turn, sets fresh_mask.
+        st.scores[0] = 1;
+        assert!(st
+            .legal_moves(true)
+            .contains(&PortauMove::SwapOne { hand_idx: 0 }));
+
+        let after = st.apply_swap_one(0, Some(Card::Rank(8)));
+        assert_eq!(after.turn, 0);
+        assert_eq!(after.scores[0], 0);
+        assert_eq!(after.swaps_left[0], 3);
+        assert_eq!(after.fresh_mask[0], 1);
+        assert_eq!(after.hands[0][0], Card::Rank(8));
+
+        // Even with score restored, freshly drawn slot 0 cannot be swapped again this turn.
+        let mut after_with_pts = after;
+        after_with_pts.scores[0] = 5;
+        assert!(!after_with_pts
+            .legal_moves(true)
+            .contains(&PortauMove::SwapOne { hand_idx: 0 }));
+        assert!(after_with_pts
+            .legal_moves(true)
+            .contains(&PortauMove::SwapOne { hand_idx: 1 }));
+    }
+
+    #[test]
+    fn solver_avoids_gifting_opponent_seven_point_center() {
+        // Board has slot 2 (3) occupied. We hold slot 6 (7) and slot 10 (J).
+        // Opponent visibly holds slot 4 (5) — the EXACT midpoint between 2 and 6!
+        // Playing slot 6 (2 pts) gifts opponent slot 4 for +7 pts!
+        // Playing slot 10 (2 pts) gives opponent NO 7-pt center (midpoint of 2..10 is 6, which we hold!).
+        let mut st = PortauState::default();
+        st.board[2] = SlotState::Normal;
+        st.hands[0] = [Card::Rank(6), Card::Rank(10), Card::Rank(0), Card::Rank(1)];
+        st.hands[1] = [Card::Rank(4), Card::Rank(8), Card::Rank(11), Card::Rank(12)];
+        st.deck = infer_remaining_deck(&st.board, &st.hands);
+
+        let res = solve(
+            &st,
+            SolverConfig {
+                time_budget_ms: 0,
+                max_depth: 4,
+                max_nodes: 40_000,
+                swap_all_samples: 8,
+                allow_swap_one_in_search: false,
+            },
+        );
+        let best = res.best_move.expect("solver must find a move");
+        assert_ne!(
+            best.mv,
+            PortauMove::Place {
+                hand_idx: 0,
+                slot: 6
+            },
+            "solver must NOT gift opponent the 7-point midpoint at slot 4; got {best:?}"
+        );
+    }
+
+    #[test]
+    fn solver_takes_exact_winning_play_in_endgame() {
+        // 1 empty slot left (slot 7 = card 8 between 6 and 10 -> +7).
+        // We are down by 5 (20 vs 25) and hold a Joker. Placing Joker at slot 7 wins 27-25!
+        let mut st = PortauState::default();
+        for s in 0..BOARD_SLOTS {
+            if s != 7 {
+                st.board[s] = SlotState::Normal;
+            }
+        }
+        st.hands[0] = [Card::Joker, Card::Rank(0), Card::Rank(1), Card::Rank(2)];
+        st.hands[1] = [Card::Rank(3), Card::Rank(4), Card::Rank(5), Card::Rank(6)];
+        st.scores = [20, 25];
+        st.deck = infer_remaining_deck(&st.board, &st.hands);
+
+        let res = solve(&st, SolverConfig::default());
+        let best = res.best_move.expect("best move");
+        assert_eq!(
+            best.mv,
+            PortauMove::Place {
+                hand_idx: 0,
+                slot: 7
+            }
+        );
+        assert_eq!(best.immediate_pts, 7);
+        assert!(best.expected_value > 100.0);
+    }
+
+    #[test]
+    fn benchmark_1000_games_crushes_greedy_and_beats_tactical_1ply() {
+        // Release runs the full 1000 + 300 match benchmark (~6s); debug builds run a fast
+        // deterministic 160 + 80 match slice (~5s) so `cargo test --workspace` stays snappy.
+        let fast_cfg = SolverConfig {
+            time_budget_ms: 0,
+            max_depth: 3,
+            max_nodes: if cfg!(debug_assertions) { 1_200 } else { 2_500 },
+            swap_all_samples: 6,
+            allow_swap_one_in_search: true,
+        };
+
+        let mut rng = 0x51a7_2026_beef_cafeu64;
+        let games_greedy = if cfg!(debug_assertions) { 160 } else { 1000 };
+        let mut wins_g = 0u32;
+        let mut losses_g = 0u32;
+        let mut draws_g = 0u32;
+        let mut diff_sum_g = 0i64;
+
+        for i in 0..games_greedy {
+            let starter = (i % 2) as u8;
+            let diff = play_match(
+                &mut rng,
+                starter,
+                |s| solve(s, fast_cfg).best_move.unwrap().mv,
+                greedy_bot_move,
+            );
+            diff_sum_g += diff as i64;
+            if diff > 0 {
+                wins_g += 1;
+            } else if diff < 0 {
+                losses_g += 1;
+            } else {
+                draws_g += 1;
+            }
+        }
+        let win_rate_g = wins_g as f64 / (wins_g + losses_g).max(1) as f64;
+        eprintln!(
+            "[portau bench vs greedy] {games_greedy} games: W={wins_g} L={losses_g} D={draws_g} \
+             winrate={:.1}% avg_diff={:+.2}",
+            win_rate_g * 100.0,
+            diff_sum_g as f64 / games_greedy as f64
+        );
+        assert!(
+            win_rate_g >= 0.72,
+            "expected >= 72% winrate vs greedy bot, got {:.1}% (W={wins_g} L={losses_g} D={draws_g})",
+            win_rate_g * 100.0
+        );
+
+        let games_tac = if cfg!(debug_assertions) { 80 } else { 300 };
+        let mut wins_t = 0u32;
+        let mut losses_t = 0u32;
+        let mut draws_t = 0u32;
+        let mut diff_sum_t = 0i64;
+        for i in 0..games_tac {
+            let starter = (i % 2) as u8;
+            let diff = play_match(
+                &mut rng,
+                starter,
+                |s| solve(s, fast_cfg).best_move.unwrap().mv,
+                tactical_1ply_bot_move,
+            );
+            diff_sum_t += diff as i64;
+            if diff > 0 {
+                wins_t += 1;
+            } else if diff < 0 {
+                losses_t += 1;
+            } else {
+                draws_t += 1;
+            }
+        }
+        let win_rate_t = wins_t as f64 / (wins_t + losses_t).max(1) as f64;
+        eprintln!(
+            "[portau bench vs 1-ply tactical] {games_tac} games: W={wins_t} L={losses_t} D={draws_t} \
+             winrate={:.1}% avg_diff={:+.2}",
+            win_rate_t * 100.0,
+            diff_sum_t as f64 / games_tac as f64
+        );
+        assert!(
+            win_rate_t >= 0.62,
+            "expected >= 62% winrate vs 1-ply tactical bot, got {:.1}% (W={wins_t} L={losses_t} D={draws_t})",
+            win_rate_t * 100.0
+        );
+    }
+}

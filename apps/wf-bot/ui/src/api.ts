@@ -18,6 +18,11 @@ import {
   type HackMode,
   type ObjectsResponse,
   type OverlaySnapshot,
+  type PortauEspHint,
+  type PortauMode,
+  type PortauOverridePayload,
+  type PortauSlot,
+  type PortauState,
   type PresetsListResponse,
   type RouteResponse,
   type SlotRuntimeStatus,
@@ -33,6 +38,7 @@ import {
   defaultFrameAbilityToggles,
   defaultLocomotionPolicy,
   defaultOverlaySnapshot,
+  defaultPortauState,
   defaultRouteSummary,
   defaultTuneState,
   defaultWalkCounters,
@@ -552,6 +558,10 @@ export async function fetchEspFrame(
           ]
         : [0, 0, 0, 0],
     items: Array.isArray(payload.items) ? payload.items : [],
+    portau_hint:
+      payload.portau_hint && typeof payload.portau_hint === "object"
+        ? (payload.portau_hint as PortauEspHint)
+        : null,
   };
 }
 
@@ -672,4 +682,108 @@ export async function deleteAbilityProfile(
     ok: body.ok ?? true,
     config: normalizeAbilitySystemConfig(body.config),
   };
+}
+
+export function normalizePortauState(raw?: Partial<PortauState> | null): PortauState {
+  const defaults = defaultPortauState();
+  if (!raw || typeof raw !== "object") return defaults;
+  const mode: PortauMode =
+    raw.mode === "advisor" || raw.mode === "autoplay" || raw.mode === "off" ? raw.mode : "off";
+  const board: PortauSlot[] =
+    Array.isArray(raw.board) && raw.board.length === 13
+      ? raw.board.map((s) => (s === "normal" || s === "joker" ? s : "empty"))
+      : defaults.board;
+  const normHand = (h: unknown, fb: string[]) =>
+    Array.isArray(h) && h.length === 4
+      ? h.map((v) => (typeof v === "string" && v.length > 0 ? v : "—"))
+      : fb;
+  return {
+    mode,
+    detected: Boolean(raw.detected),
+    status: typeof raw.status === "string" ? raw.status : defaults.status,
+    board,
+    my_hand: normHand(raw.my_hand, defaults.my_hand),
+    opp_hand: normHand(raw.opp_hand, defaults.opp_hand),
+    my_score: finiteNumber(raw.my_score, 0),
+    opp_score: finiteNumber(raw.opp_score, 0),
+    my_turn: Boolean(raw.my_turn),
+    my_swaps_left: finiteNumber(raw.my_swaps_left, 4),
+    opp_swaps_left: finiteNumber(raw.opp_swaps_left, 4),
+    deck_remaining: finiteNumber(raw.deck_remaining, 56),
+    manual_override: Boolean(raw.manual_override),
+    depth_reached: finiteNumber(raw.depth_reached, 0),
+    nodes_searched: finiteNumber(raw.nodes_searched, 0),
+    solve_ms: finiteNumber(raw.solve_ms, 0),
+    best_move: raw.best_move ?? null,
+    ranked_moves: Array.isArray(raw.ranked_moves) ? raw.ranked_moves : [],
+    esp_hint: raw.esp_hint ?? null,
+    last_error: typeof raw.last_error === "string" ? raw.last_error : null,
+    last_debug_path: typeof raw.last_debug_path === "string" ? raw.last_debug_path : null,
+  };
+}
+
+export async function fetchPortauState(port: number, signal?: AbortSignal): Promise<PortauState> {
+  const response = await fetch(`${buildDaemonBaseUrl(port)}/portau`, {
+    method: "GET",
+    headers: { Accept: "application/json" },
+    signal,
+  });
+  if (!response.ok) {
+    throw new Error(`GET /portau failed with HTTP ${response.status}`);
+  }
+  return normalizePortauState((await response.json()) as Partial<PortauState>);
+}
+
+export async function postPortauMode(port: number, mode: PortauMode): Promise<PortauState> {
+  const response = await fetch(`${buildDaemonBaseUrl(port)}/portau/mode`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ mode }),
+  });
+  if (!response.ok) {
+    throw new Error(`POST /portau/mode failed with HTTP ${response.status}`);
+  }
+  return normalizePortauState((await response.json()) as Partial<PortauState>);
+}
+
+export async function postPortauRescan(port: number): Promise<PortauState> {
+  const response = await fetch(`${buildDaemonBaseUrl(port)}/portau/rescan`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({}),
+  });
+  if (!response.ok) {
+    throw new Error(`POST /portau/rescan failed with HTTP ${response.status}`);
+  }
+  return normalizePortauState((await response.json()) as Partial<PortauState>);
+}
+
+export async function postPortauOverride(
+  port: number,
+  payload: PortauOverridePayload,
+): Promise<PortauState> {
+  const response = await fetch(`${buildDaemonBaseUrl(port)}/portau/override`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+  if (!response.ok) {
+    throw new Error(`POST /portau/override failed with HTTP ${response.status}`);
+  }
+  return normalizePortauState((await response.json()) as Partial<PortauState>);
+}
+
+export async function postPortauDebugFrame(port: number): Promise<PortauState> {
+  const response = await fetch(`${buildDaemonBaseUrl(port)}/portau/debug_frame`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({}),
+  });
+  const payload = (await response.json().catch(() => ({}))) as Partial<PortauState> & {
+    error?: string;
+  };
+  if (!response.ok) {
+    throw new Error(payload.error || `POST /portau/debug_frame failed with HTTP ${response.status}`);
+  }
+  return normalizePortauState(payload);
 }

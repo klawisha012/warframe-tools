@@ -275,3 +275,36 @@ export const SparkIcon: Component<IconProps> = (props) => (
     <path d="M8 1.8 9.7 6.3 14.2 8 9.7 9.7 8 14.2 6.3 9.7 1.8 8 6.3 6.3Z" />
   </svg>
 );
+
+export const CardsIcon: Component<IconProps> = (props) => (
+  <svg
+    viewBox="0 0 16 16"
+    fill="none"
+    stroke="currentColor"
+    stroke-width="1.5"
+    stroke-linecap="round"
+    stroke-linejoin="round"
+    aria-hidden="true"
+    class={props.class ?? DEFAULT_ICON_CLASS}
+  >
+    <rect x="4.5" y="2.2" width="8.5" height="11.2" rx="1.6" />
+    <path d="M3 4.8v7.6A1.6 1.6 0 0 0 4.6 14h5.4" />
+    <path d="M8.75 6.2 10 7.8 8.75 9.4 7.5 7.8Z" fill="currentColor" stroke="none" />
+  </svg>
+);
+
+export const TerminalIcon: Component<IconProps> = (props) => (
+  <svg
+    viewBox="0 0 16 16"
+    fill="none"
+    stroke="currentColor"
+    stroke-width="1.5"
+    stroke-linecap="round"
+    stroke-linejoin="round"
+    aria-hidden="true"
+    class={props.class ?? DEFAULT_ICON_CLASS}
+  >
+    <rect x="2" y="2.5" width="12" height="11" rx="2" />
+    <path d="m4.8 6.3 2.2 1.8-2.2 1.8M8.4 9.9h2.8" />
+  </svg>
+);

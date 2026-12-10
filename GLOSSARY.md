@@ -101,13 +101,21 @@ _Avoid_: AirField, MacroCorridor
 Исключительное право отправки ввода в игру с жёсткой иерархией приоритетов между подсистемами и гарантированным сбросом всех зажатых клавиш при смене владельца.
 
 **Domain Worker**:
-Изолированный детерминированный модуль внутри чистого ядра без зависимостей от ОС и потоков (`Console Hacking Worker`, `UI Modal Worker`, `World Barrier Worker`).
+Изолированный детерминированный модуль внутри чистого ядра без зависимостей от ОС и потоков (**Console Hacking Worker**, **UI Modal Worker**, **World Barrier Worker**, **Portau Solver**).
 
 **Runtime Worker**:
-Отдельный асинхронный исполнитель уровня процесса в `wf-bot` только для I/O и фоновых вычислений (`NavMeshWorker`, `ModalVisionWorker`, `StarChartLauncherWorker`, `OcrWorker`, `AsyncReplayWriter`, парсер `eelog`).
+Отдельный асинхронный исполнитель уровня процесса в `wf-bot` только для I/O и фоновых вычислений (`NavMeshWorker`, `ModalVisionWorker`, `StarChartLauncherWorker`, `OcrWorker`, `PortauWorker`, `AsyncReplayWriter`, парсер `eelog`).
 
 **Console Hacking Worker**:
 Семейство **Domain Worker** для взлома консолей (`minigames.rs`), разделённое на решатели по фракциям (дешифратор, Гринир, Корпус, Нармер).
+
+**Portau**:
+Карточная мини-игра Warframe для двух игроков на 13 упорядоченных слотах (`A–K`) с открытыми руками по 4 карты, джокерами, захватом джокеров и обменами карт.
+_Avoid_: казино-игра, карточный стол
+
+**Portau Solver**:
+**Domain Worker** для оценки ходов и автоматической игры в **Portau** в режимах Советника и Автоигры с отображением в **WF Overlay** и безопасным вводом через **Input Lease** под **Focus Guard**.
+_Avoid_: бот Порто, авто-Порто
 
 **UI Modal Worker**:
 Семейство воркеров для взаимодействия с 2D-экранами и модалками игры (звёздная карта, выбор варианта миссии, голосование бесконечных миссий, доска заказов хаба, пропуск катсцен, оживление).
@@ -207,7 +215,7 @@ _Avoid_: автоскиллы, модуль скиллов
 Локальный программный интерфейс управления и телеметрии `wf-bot` (`:17845`) для CLI/отладчика `wf-debug` и встроенного **WF Overlay**.
 
 **WF Overlay**:
-Интерфейс оператора в двух режимах — компактный оверлей поверх окна игры (включая прозрачное click-through ESP-окно проекции объектов) и браузерная консоль для управления **Locomotion Policy**, **MissionDirector**, **Combat System**, 3D ESP, конфигурациями настроек (`config/presets/*.json`) и живой телеметрией через **Dev HTTP API**. В Linux/Wayland окно оверлея — **слой overlay**, клавиша `Insert` — через портал GlobalShortcuts (`ADR-0030`).
+Интерфейс оператора в двух режимах — компактный оверлей поверх окна игры (включая прозрачное click-through ESP-окно проекции объектов и подсказок **Portau Solver**) и браузерная консоль для управления **Locomotion Policy**, **MissionDirector**, **Combat System**, **Ability System**, разделом «Интерфейс» (мини-игры с **Portau Solver** и **Console Hacking Worker**), 3D ESP, конфигурациями настроек (`config/presets/*.json`) и живой телеметрией через **Dev HTTP API**. В Linux/Wayland окно оверлея — **слой overlay**, клавиша `Insert` — через портал GlobalShortcuts (`ADR-0030`).
 _Avoid_: Web Overlay
 
 **Слой overlay (Layer Shell)**:

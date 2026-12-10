@@ -17,6 +17,9 @@ import type {
   ObjectsResponse,
   OverlaySnapshot,
   OverlayTab,
+  PortauMode,
+  PortauOverridePayload,
+  PortauState,
   PresetsListResponse,
   RouteResponse,
   TunePatch,
@@ -24,6 +27,7 @@ import type {
 } from "../types";
 import { AbilitiesTab } from "./AbilitiesTab";
 import {
+  CardsIcon,
   CloseIcon,
   CompassIcon,
   CrosshairIcon,
@@ -37,8 +41,10 @@ import {
   ShieldIcon,
   SlidersIcon,
   SparkIcon,
+  TerminalIcon,
   ZapIcon,
 } from "./Icons";
+import { ConsoleHackTab, MinigamesTab } from "./InterfaceTabs";
 import {
   AutorunTab,
   CombatTab,
@@ -66,6 +72,8 @@ export interface ControlPanelProps {
   presetBusy: boolean;
   abilitiesConfig: AbilitySystemConfig;
   abilitiesBusy: boolean;
+  portauState: PortauState;
+  portauBusy: boolean;
   activeTab: OverlayTab;
   lastError: string | null;
   onSelectTab: (tab: OverlayTab) => void;
@@ -86,6 +94,10 @@ export interface ControlPanelProps {
   onDeletePreset: (name: string) => void;
   onUpdateAbilityProfile: (profileKey: string, profile: AbilityProfile) => void;
   onResetAbilityProfile: (profileKey: string) => void;
+  onPortauSetMode: (mode: PortauMode) => void;
+  onPortauRescan: () => void;
+  onPortauOverride: (payload: PortauOverridePayload) => void;
+  onPortauDebugFrame: () => void;
 }
 
 interface NavTabDef {
@@ -106,6 +118,13 @@ const NAV_GROUPS: readonly NavGroupDef[] = [
       { id: "autorun", label: "Автоход", icon: () => <CompassIcon /> },
       { id: "combat", label: "Бой", icon: () => <ShieldIcon /> },
       { id: "abilities", label: "Способности", icon: () => <SparkIcon /> },
+    ],
+  },
+  {
+    heading: "Интерфейс",
+    items: [
+      { id: "minigames", label: "Миниигры", icon: () => <CardsIcon /> },
+      { id: "hacking", label: "Взлом консолей", icon: () => <TerminalIcon /> },
     ],
   },
   {
@@ -157,6 +176,14 @@ export const ControlPanel: Component<ControlPanelProps> = (props) => {
     }
     if (id === "abilities" && props.snapshot.abilities.enabled) {
       return { text: "ON", tone: "ok" };
+    }
+    if (id === "minigames") {
+      if (props.portauState.mode === "autoplay") return { text: "AUTO", tone: "ok" };
+      if (props.portauState.mode === "advisor") return { text: "ADV", tone: "accent" };
+    }
+    if (id === "hacking") {
+      if (props.tune.hack_mode === "cipher") return { text: "ШИФР", tone: "accent" };
+      if (props.tune.hack_mode === "manual") return { text: "РУЧН", tone: "neutral" };
     }
     if (id === "tune" && props.snapshot.traceRecording) {
       return { text: "REC", tone: "err" };
@@ -287,6 +314,24 @@ export const ControlPanel: Component<ControlPanelProps> = (props) => {
           onToggleEnabled={(enabled) => props.onCtrl({ abilities: enabled })}
           onUpdateProfile={props.onUpdateAbilityProfile}
           onResetProfile={props.onResetAbilityProfile}
+        />
+      </Match>
+      <Match when={props.activeTab === "minigames"}>
+        <MinigamesTab
+          connected={props.connected}
+          portau={props.portauState}
+          busy={props.portauBusy}
+          onSetMode={props.onPortauSetMode}
+          onRescan={props.onPortauRescan}
+          onOverride={props.onPortauOverride}
+          onDebugFrame={props.onPortauDebugFrame}
+        />
+      </Match>
+      <Match when={props.activeTab === "hacking"}>
+        <ConsoleHackTab
+          connected={props.connected}
+          tune={props.tune}
+          onTune={props.onTune}
         />
       </Match>
       <Match when={props.activeTab === "objects"}>

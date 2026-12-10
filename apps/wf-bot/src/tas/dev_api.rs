@@ -94,6 +94,7 @@ pub fn configured_port() -> u16 {
 
 pub fn start(shared: Arc<RwLock<Shared>>) {
     cinematics::start(shared.clone());
+    crate::ui::portau_worker::PortauRuntime::global().start(shared.clone());
     std::thread::spawn(|| crate::ui::ocr_worker::PaddleOcrWorker::global().warmup());
     let port = configured_port();
     std::thread::spawn(move || {
@@ -305,6 +306,38 @@ fn route_request(method: &str, path: &str, query_str: &str, body: &str, shared: 
         }
         ("POST", "/abilities") => handle_post_abilities(body),
         ("DELETE", "/abilities/profile") => handle_delete_ability_profile(&q),
+        ("GET", "/portau") => {
+            let st = crate::ui::portau_worker::PortauRuntime::global().current_state();
+            (200, serde_json::to_string(&st).unwrap())
+        }
+        ("POST", "/portau/mode") => match serde_json::from_str::<PortauModeRequest>(body) {
+            Ok(req) => {
+                let st = crate::ui::portau_worker::PortauRuntime::global().set_mode(req.mode);
+                (200, serde_json::to_string(&st).unwrap())
+            }
+            Err(e) => (400, format!(r#"{{"error":"invalid portau mode json: {e}"}}"#)),
+        },
+        ("POST", "/portau/rescan") => {
+            let st = crate::ui::portau_worker::PortauRuntime::global().request_rescan();
+            (200, serde_json::to_string(&st).unwrap())
+        }
+        ("POST", "/portau/override") => {
+            match serde_json::from_str::<PortauOverrideRequest>(body) {
+                Ok(req) => {
+                    let st = crate::ui::portau_worker::PortauRuntime::global().apply_override(req);
+                    (200, serde_json::to_string(&st).unwrap())
+                }
+                Err(e) => (400, format!(r#"{{"error":"invalid portau override json: {e}"}}"#)),
+            }
+        }
+        ("POST", "/portau/debug_frame") => {
+            match crate::ui::portau_worker::PortauRuntime::global()
+                .save_debug_frame(shared, &ocr_log_dir())
+            {
+                Ok(st) => (200, serde_json::to_string(&st).unwrap()),
+                Err(e) => (500, format!(r#"{{"error":"{e}"}}"#)),
+            }
+        }
         ("POST", "/raycast") => match serde_json::from_str::<RaycastRequest>(body) {
             Ok(req) => (200, serde_json::to_string(&execute_raycast(&req)).unwrap()),
             Err(e) => (400, format!(r#"{{"error":"invalid raycast json: {e}"}}"#)),
@@ -360,6 +393,7 @@ fn route_request(method: &str, path: &str, query_str: &str, body: &str, shared: 
         ("POST", "/cancel") | ("POST", "/run/cancel") => {
             CANCEL_RUN.store(true, Ordering::Release);
             engine::set_enabled(false);
+            crate::ui::portau_worker::PortauRuntime::global().cancel_if_running();
             (200, r#"{"ok":true,"detail":"cancelled"}"#.to_owned())
         }
         ("POST", "/trace/start") => {
@@ -1761,69 +1795,80 @@ fn apply_esp_config_patch(body: &str) -> Result<EspConfigDto, String> {
 
 fn build_esp_frame(shared: &RwLock<Shared>) -> EspFrameResponse {
     let cfg = esp_config().read().unwrap().clone();
-    if !cfg.enabled || (cfg.categories.is_empty() && cfg.exact.is_empty()) {
+    let portau_hint = crate::ui::portau_worker::PortauRuntime::global().current_esp_hint();
+    let objects_esp_active = cfg.enabled && !(cfg.categories.is_empty() && cfg.exact.is_empty());
+    if !objects_esp_active && portau_hint.is_none() {
         return EspFrameResponse {
             enabled: cfg.enabled,
             hidden: true,
             rect: [0; 4],
             items: Vec::new(),
+            portau_hint: None,
         };
     }
     let s = shared.read().unwrap();
     let Some(ref snap) = s.snapshot else {
         return EspFrameResponse {
-            enabled: cfg.enabled,
+            enabled: objects_esp_active || portau_hint.is_some(),
             hidden: true,
             rect: [0; 4],
             items: Vec::new(),
+            portau_hint,
         };
     };
     if snap.hidden || snap.rect[2] <= 0 || snap.rect[3] <= 0 {
         return EspFrameResponse {
-            enabled: cfg.enabled,
+            enabled: objects_esp_active || portau_hint.is_some(),
             hidden: true,
             rect: snap.rect,
             items: Vec::new(),
+            portau_hint,
         };
     }
-    let matrix = LIVE.read().unwrap().unwrap_or(snap.matrix);
-    let player = LIVE_PLAYER.read().unwrap().unwrap_or(snap.player);
-    let exact_set: HashSet<&str> = cfg.exact.iter().map(String::as_str).collect();
-    let cat_set: HashSet<&str> = cfg.categories.iter().map(String::as_str).collect();
+    let items: Vec<EspItemDto> = if objects_esp_active {
+        let matrix = LIVE.read().unwrap().unwrap_or(snap.matrix);
+        let player = LIVE_PLAYER.read().unwrap().unwrap_or(snap.player);
+        let exact_set: HashSet<&str> = cfg.exact.iter().map(String::as_str).collect();
+        let cat_set: HashSet<&str> = cfg.categories.iter().map(String::as_str).collect();
 
-    let mut items: Vec<EspItemDto> = snap
-        .objects
-        .iter()
-        .filter(|o| {
-            exact_set.contains(o.kind.as_str())
-                || o.categories
-                    .iter()
-                    .any(|c| cat_set.contains(c.to_ascii_lowercase().as_str()))
-        })
-        .filter_map(|o| {
-            let dist = d3(player, o.pos);
-            if cfg.max_dist_m > 0.0 && dist > cfg.max_dist_m {
-                return None;
-            }
-            let [x, y] = project(&matrix, &o.pos)?;
-            Some(EspItemDto {
-                kind: o.kind.clone(),
-                label: label(&o.kind, &snap.names),
-                x,
-                y,
-                dist,
-                rarity: o.rarity.code().to_owned(),
-                categories: o.categories.clone(),
+        let mut list: Vec<EspItemDto> = snap
+            .objects
+            .iter()
+            .filter(|o| {
+                exact_set.contains(o.kind.as_str())
+                    || o.categories
+                        .iter()
+                        .any(|c| cat_set.contains(c.to_ascii_lowercase().as_str()))
             })
-        })
-        .collect();
-    items.sort_by(|a, b| a.dist.total_cmp(&b.dist));
-    items.truncate(ESP_MAX_ITEMS);
+            .filter_map(|o| {
+                let dist = d3(player, o.pos);
+                if cfg.max_dist_m > 0.0 && dist > cfg.max_dist_m {
+                    return None;
+                }
+                let [x, y] = project(&matrix, &o.pos)?;
+                Some(EspItemDto {
+                    kind: o.kind.clone(),
+                    label: label(&o.kind, &snap.names),
+                    x,
+                    y,
+                    dist,
+                    rarity: o.rarity.code().to_owned(),
+                    categories: o.categories.clone(),
+                })
+            })
+            .collect();
+        list.sort_by(|a, b| a.dist.total_cmp(&b.dist));
+        list.truncate(ESP_MAX_ITEMS);
+        list
+    } else {
+        Vec::new()
+    };
     EspFrameResponse {
         enabled: true,
         hidden: false,
         rect: snap.rect,
         items,
+        portau_hint,
     }
 }
 
@@ -3371,6 +3416,26 @@ pub(crate) mod tests {
             DEFAULT_TAS_PORT,
         );
         assert_eq!(st, 200);
+        assert!((current_esp_config().max_dist_m - 4500.0).abs() < 1e-3);
+        let (st, clamped_body) = route_request(
+            "POST",
+            "/esp/config",
+            "",
+            r#"{"max_dist_m":6200}"#,
+            &shared,
+            DEFAULT_TAS_PORT,
+        );
+        assert_eq!(st, 200);
+        assert!(clamped_body.contains("5000"));
+        let (st, _) = route_request(
+            "POST",
+            "/esp/config",
+            "",
+            r#"{"max_dist_m":140}"#,
+            &shared,
+            DEFAULT_TAS_PORT,
+        );
+        assert_eq!(st, 200);
 
         crate::tas::persist_all_settings();
 
@@ -3390,7 +3455,7 @@ pub(crate) mod tests {
         assert!(reloaded_esp.enabled);
         assert_eq!(reloaded_esp.categories, vec!["destructibles".to_owned()]);
         assert_eq!(reloaded_esp.exact, vec!["ArgonCrystal".to_owned()]);
-        assert!((reloaded_esp.max_dist_m - 4500.0).abs() < 1e-3);
+        assert!((reloaded_esp.max_dist_m - 140.0).abs() < 1e-3);
 
         engine::set_tas_toml_path_override(None);
         crate::tas::abilities_store::set_config_path_override(None);

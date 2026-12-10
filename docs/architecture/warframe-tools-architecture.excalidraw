@@ -4591,13 +4591,13 @@
       "updated": 1,
       "link": null,
       "locked": false,
-      "text": "GET /state, POST /ctrl, /tune & /abilities (CORS) ->\nconfig/{tas.toml, abilities.json} + 6-вкладочный UI",
+      "text": "GET /state, POST /ctrl, /tune, /abilities & /portau/* (CORS) ->\nconfig/{tas.toml, abilities.json} + 8-вкладочный UI (Интерфейс)",
       "fontSize": 13,
       "fontFamily": 1,
       "textAlign": "center",
       "verticalAlign": "top",
       "containerId": null,
-      "originalText": "GET /state, POST /ctrl, /tune & /abilities (CORS) ->\nconfig/{tas.toml, abilities.json} + 6-вкладочный UI",
+      "originalText": "GET /state, POST /ctrl, /tune, /abilities & /portau/* (CORS) ->\nconfig/{tas.toml, abilities.json} + 8-вкладочный UI (Интерфейс)",
       "lineHeight": 1.25
     },
     {
@@ -20042,13 +20042,13 @@
       "updated": 1,
       "link": null,
       "locked": false,
-      "text": "apps/wf-bot/\n├── Cargo.toml                 # wf_autopilot, wf_spatial, wf_mem,\n│                              # wf_replay, wf_proto, tauri v2 (+linux: zbus, ashpd, gtk)\n├── tauri.conf.json            # transparent always-on-top HUD + ESP\n├── scripts/ocr_worker.py      # [mod] Персистентный PaddleOCR PP-OCRv5 (GPU/CPU)\n├── ui/                        # SolidJS + Vite + Tailwind (6 вкладок + AbilitiesTab)\n└── src/\n    ├── main.rs                # Контуры + хоткеи + Tauri (--headless)\n    ├── overlay.rs             # Tauri v2 HUD/ESP команды (Insert)\n    ├── wayland.rs             # [linux] Слой overlay + GlobalShortcuts (ADR-0030)\n    ├── runtime/               # arc_slot, eelog, input_lease, uinput_linux, navmesh_worker\n    ├── ui/                    # capture (GDI / KWin ScreenShot2), modal/launcher/ocr_worker\n    ├── ui_vision.rs           # [mod] Homoglyph + голосование / мини-игры\n    └── tas/                   # config, abilities_store, engine, dev_api :17845",
+      "text": "apps/wf-bot/\n├── Cargo.toml                 # wf_autopilot, wf_spatial, wf_mem,\n│                              # wf_replay, wf_proto, tauri v2 (+linux: zbus, ashpd, gtk)\n├── tauri.conf.json            # transparent always-on-top HUD + ESP\n├── scripts/ocr_worker.py      # [mod] Персистентный PaddleOCR PP-OCRv5 (GPU/CPU)\n├── ui/                        # SolidJS + Vite + Tailwind (6 вкладок + AbilitiesTab, InterfaceTabs)\n└── src/\n    ├── main.rs                # Контуры + хоткеи + Tauri (--headless)\n    ├── overlay.rs             # Tauri v2 HUD/ESP команды (Insert)\n    ├── wayland.rs             # [linux] Слой overlay + GlobalShortcuts (ADR-0030)\n    ├── runtime/               # arc_slot, eelog, input_lease, uinput_linux, navmesh_worker\n    ├── ui/                    # capture (GDI / KWin ScreenShot2), modal/launcher/ocr_worker\n    ├── ui_vision.rs           # [mod] Homoglyph + голосование / мини-игры\n    └── tas/                   # config, abilities_store, engine, dev_api :17845",
       "fontSize": 13,
       "fontFamily": 3,
       "textAlign": "left",
       "verticalAlign": "top",
       "containerId": null,
-      "originalText": "apps/wf-bot/\n├── Cargo.toml                 # wf_autopilot, wf_spatial, wf_mem,\n│                              # wf_replay, wf_proto, tauri v2 (+linux: zbus, ashpd, gtk)\n├── tauri.conf.json            # transparent always-on-top HUD + ESP\n├── scripts/ocr_worker.py      # [mod] Персистентный PaddleOCR PP-OCRv5 (GPU/CPU)\n├── ui/                        # SolidJS + Vite + Tailwind (6 вкладок + AbilitiesTab)\n└── src/\n    ├── main.rs                # Контуры + хоткеи + Tauri (--headless)\n    ├── overlay.rs             # Tauri v2 HUD/ESP команды (Insert)\n    ├── wayland.rs             # [linux] Слой overlay + GlobalShortcuts (ADR-0030)\n    ├── runtime/               # arc_slot, eelog, input_lease, uinput_linux, navmesh_worker\n    ├── ui/                    # capture (GDI / KWin ScreenShot2), modal/launcher/ocr_worker\n    ├── ui_vision.rs           # [mod] Homoglyph + голосование / мини-игры\n    └── tas/                   # config, abilities_store, engine, dev_api :17845",
+      "originalText": "apps/wf-bot/\n├── Cargo.toml                 # wf_autopilot, wf_spatial, wf_mem,\n│                              # wf_replay, wf_proto, tauri v2 (+linux: zbus, ashpd, gtk)\n├── tauri.conf.json            # transparent always-on-top HUD + ESP\n├── scripts/ocr_worker.py      # [mod] Персистентный PaddleOCR PP-OCRv5 (GPU/CPU)\n├── ui/                        # SolidJS + Vite + Tailwind (6 вкладок + AbilitiesTab, InterfaceTabs)\n└── src/\n    ├── main.rs                # Контуры + хоткеи + Tauri (--headless)\n    ├── overlay.rs             # Tauri v2 HUD/ESP команды (Insert)\n    ├── wayland.rs             # [linux] Слой overlay + GlobalShortcuts (ADR-0030)\n    ├── runtime/               # arc_slot, eelog, input_lease, uinput_linux, navmesh_worker\n    ├── ui/                    # capture (GDI / KWin ScreenShot2), modal/launcher/ocr_worker\n    ├── ui_vision.rs           # [mod] Homoglyph + голосование / мини-игры\n    └── tas/                   # config, abilities_store, engine, dev_api :17845",
       "lineHeight": 1.35
     },
     {
@@ -20607,13 +20607,13 @@
       "updated": 1,
       "link": null,
       "locked": false,
-      "text": "Эволюция архитектуры (ADR-0017..ADR-0031, зелёный cargo test на каждом шаге)",
+      "text": "Эволюция архитектуры (ADR-0017..ADR-0032, зелёный cargo test на каждом шаге)",
       "fontSize": 15,
       "fontFamily": 1,
       "textAlign": "left",
       "verticalAlign": "top",
       "containerId": null,
-      "originalText": "Эволюция архитектуры (ADR-0017..ADR-0031, зелёный cargo test на каждом шаге)",
+      "originalText": "Эволюция архитектуры (ADR-0017..ADR-0032, зелёный cargo test на каждом шаге)",
       "lineHeight": 1.25
     },
     {
@@ -20642,13 +20642,13 @@
       "updated": 1,
       "link": null,
       "locked": false,
-      "text": "Фаза 1 — Workspace & Зачистка границ (ADR-0017):\n  • Единый Cargo.toml (5 крейтов + 2 apps: wf-bot, wf-debug), строгий DAG.\n\nФаза 2 — Lock-Free Контуры и S-Curve Арбитр (ADR-0018, ADR-0019, ADR-0020):\n  • ArcSlot, фоновый AsyncReplayWriter (WFR1/WFS3), MissionDirector, LocomotionPolicy и встроенный Tauri UI.\n\nФаза 3 — Indoor NavMesh & PaddleOCR PP-OCRv5 (ADR-0024, ADR-0026):\n  • Вендоренный Recast/Detour поверх Static World Collision + Parkour Off-Mesh Links + GPU/CPU OCR.\n\nФаза 4 — Clean-Slate 4-Layer Nav v2 (ADR-0028, ADR-0029):\n  • GoalRouter (3 триггера), HazardDetector, AheadWindow, TacticalSkillExecutor, VerticalRecovery,\n    PrecisionArrival, PolicyAdapter, PredictiveInputArbiter (FlatInputOwner); удалён ~15k LOC legacy.\n\nФаза 5 — Кросс-платформенность: Linux + Wayland + KDE (ADR-0030):\n  • Win32 только под #[cfg(windows)]; Linux-бэкенды: process_vm_readv, /dev/uinput,\n    KWin ScreenShot2, X11 под XWayland, слой overlay + GlobalShortcuts; релизы Linux + Windows в CI.\n\nФаза 6 — Автономная Ability System на чтении памяти (ADR-0031, Active: LotusHudRedux + PowerSuitAbility):\n  • Memory-first fail-closed по 4 Ability Slot (Warframe, Archwing, Necramech, Operator), pure-core\n    AbilityController в wf_autopilot, автопрофили config/abilities.json, Guard Orchestrator и AbilitiesTab.",
+      "text": "Фаза 1 — Workspace & Зачистка границ (ADR-0017):\n  • Единый Cargo.toml (5 крейтов + 2 apps: wf-bot, wf-debug), строгий DAG.\n\nФаза 2 — Lock-Free Контуры и S-Curve Арбитр (ADR-0018, ADR-0019, ADR-0020):\n  • ArcSlot, фоновый AsyncReplayWriter (WFR1/WFS3), MissionDirector, LocomotionPolicy и встроенный Tauri UI.\n\nФаза 3 — Indoor NavMesh & PaddleOCR PP-OCRv5 (ADR-0024, ADR-0026):\n  • Вендоренный Recast/Detour поверх Static World Collision + Parkour Off-Mesh Links + GPU/CPU OCR.\n\nФаза 4 — Clean-Slate 4-Layer Nav v2 (ADR-0028, ADR-0029):\n  • GoalRouter (3 триггера), HazardDetector, AheadWindow, TacticalSkillExecutor, VerticalRecovery,\n    PrecisionArrival, PolicyAdapter, PredictiveInputArbiter (FlatInputOwner); удалён ~15k LOC legacy.\n\nФаза 5 — Кросс-платформенность: Linux + Wayland + KDE (ADR-0030):\n  • Win32 только под #[cfg(windows)]; Linux-бэкенды: process_vm_readv, /dev/uinput,\n    KWin ScreenShot2, X11 под XWayland, слой overlay + GlobalShortcuts; релизы Linux + Windows в CI.\n\nФаза 6 — Автономная Ability System на чтении памяти (ADR-0031, Active: LotusHudRedux + PowerSuitAbility):\n  • Memory-first fail-closed по 4 Ability Slot (Warframe, Archwing, Necramech, Operator), pure-core\n    AbilityController в wf_autopilot, автопрофили config/abilities.json, Guard Orchestrator и AbilitiesTab.\n\nФаза 11 — Порто и раздел «Интерфейс» (ADR-0032):\n  • Pure-core Expectiminimax Portau Solver (wf_autopilot::portau), vh-CV + PortauWorker (Советник ESP + Автоигра под Focus Guard), секция «Интерфейс» (Миниигры + Взлом консолей).",
       "fontSize": 13,
       "fontFamily": 1,
       "textAlign": "left",
       "verticalAlign": "top",
       "containerId": null,
-      "originalText": "Фаза 1 — Workspace & Зачистка границ (ADR-0017):\n  • Единый Cargo.toml (5 крейтов + 2 apps: wf-bot, wf-debug), строгий DAG.\n\nФаза 2 — Lock-Free Контуры и S-Curve Арбитр (ADR-0018, ADR-0019, ADR-0020):\n  • ArcSlot, фоновый AsyncReplayWriter (WFR1/WFS3), MissionDirector, LocomotionPolicy и встроенный Tauri UI.\n\nФаза 3 — Indoor NavMesh & PaddleOCR PP-OCRv5 (ADR-0024, ADR-0026):\n  • Вендоренный Recast/Detour поверх Static World Collision + Parkour Off-Mesh Links + GPU/CPU OCR.\n\nФаза 4 — Clean-Slate 4-Layer Nav v2 (ADR-0028, ADR-0029):\n  • GoalRouter (3 триггера), HazardDetector, AheadWindow, TacticalSkillExecutor, VerticalRecovery,\n    PrecisionArrival, PolicyAdapter, PredictiveInputArbiter (FlatInputOwner); удалён ~15k LOC legacy.\n\nФаза 5 — Кросс-платформенность: Linux + Wayland + KDE (ADR-0030):\n  • Win32 только под #[cfg(windows)]; Linux-бэкенды: process_vm_readv, /dev/uinput,\n    KWin ScreenShot2, X11 под XWayland, слой overlay + GlobalShortcuts; релизы Linux + Windows в CI.\n\nФаза 6 — Автономная Ability System на чтении памяти (ADR-0031, Active: LotusHudRedux + PowerSuitAbility):\n  • Memory-first fail-closed по 4 Ability Slot (Warframe, Archwing, Necramech, Operator), pure-core\n    AbilityController в wf_autopilot, автопрофили config/abilities.json, Guard Orchestrator и AbilitiesTab.",
+      "originalText": "Фаза 1 — Workspace & Зачистка границ (ADR-0017):\n  • Единый Cargo.toml (5 крейтов + 2 apps: wf-bot, wf-debug), строгий DAG.\n\nФаза 2 — Lock-Free Контуры и S-Curve Арбитр (ADR-0018, ADR-0019, ADR-0020):\n  • ArcSlot, фоновый AsyncReplayWriter (WFR1/WFS3), MissionDirector, LocomotionPolicy и встроенный Tauri UI.\n\nФаза 3 — Indoor NavMesh & PaddleOCR PP-OCRv5 (ADR-0024, ADR-0026):\n  • Вендоренный Recast/Detour поверх Static World Collision + Parkour Off-Mesh Links + GPU/CPU OCR.\n\nФаза 4 — Clean-Slate 4-Layer Nav v2 (ADR-0028, ADR-0029):\n  • GoalRouter (3 триггера), HazardDetector, AheadWindow, TacticalSkillExecutor, VerticalRecovery,\n    PrecisionArrival, PolicyAdapter, PredictiveInputArbiter (FlatInputOwner); удалён ~15k LOC legacy.\n\nФаза 5 — Кросс-платформенность: Linux + Wayland + KDE (ADR-0030):\n  • Win32 только под #[cfg(windows)]; Linux-бэкенды: process_vm_readv, /dev/uinput,\n    KWin ScreenShot2, X11 под XWayland, слой overlay + GlobalShortcuts; релизы Linux + Windows в CI.\n\nФаза 6 — Автономная Ability System на чтении памяти (ADR-0031, Active: LotusHudRedux + PowerSuitAbility):\n  • Memory-first fail-closed по 4 Ability Slot (Warframe, Archwing, Necramech, Operator), pure-core\n    AbilityController в wf_autopilot, автопрофили config/abilities.json, Guard Orchestrator и AbilitiesTab.\n\nФаза 11 — Порто и раздел «Интерфейс» (ADR-0032):\n  • Pure-core Expectiminimax Portau Solver (wf_autopilot::portau), vh-CV + PortauWorker (Советник ESP + Автоигра под Focus Guard), секция «Интерфейс» (Миниигры + Взлом консолей).",
       "lineHeight": 1.25
     },
     {

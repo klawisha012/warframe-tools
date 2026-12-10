@@ -449,6 +449,8 @@ pub struct EspFrameResponse {
     pub hidden: bool,
     pub rect: [i32; 4],
     pub items: Vec<EspItemDto>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub portau_hint: Option<crate::portau::PortauEspHintDto>,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]

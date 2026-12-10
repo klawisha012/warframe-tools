@@ -24,6 +24,7 @@ pub mod guards;
 pub mod minigames;
 pub mod nav_v2;
 pub mod physics;
+pub mod portau;
 pub mod session_hazards;
 pub mod state;
 pub mod tas_arbiter;

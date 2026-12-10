@@ -14,6 +14,7 @@ import {
   deleteAbilityProfile,
   fetchEspConfig,
   fetchObjects,
+  fetchPortauState,
   fetchPresets,
   fetchRouteAudit,
   fetchState,
@@ -22,6 +23,10 @@ import {
   postCancel,
   postCtrl,
   postEspConfig,
+  postPortauDebugFrame,
+  postPortauMode,
+  postPortauOverride,
+  postPortauRescan,
   postPresetDelete,
   postPresetLoad,
   postPresetSave,
@@ -47,6 +52,9 @@ import {
   type ObjectsResponse,
   type OverlaySnapshot,
   type OverlayTab,
+  type PortauMode,
+  type PortauOverridePayload,
+  type PortauState,
   type PresetsListResponse,
   type RouteResponse,
   type TunePatch,
@@ -54,6 +62,7 @@ import {
   defaultAbilitySystemConfig,
   defaultEspConfig,
   defaultOverlaySnapshot,
+  defaultPortauState,
   defaultTuneState,
 } from "./types";
 
@@ -105,10 +114,13 @@ export const App: Component<AppProps> = (props) => {
     defaultAbilitySystemConfig(),
   );
   const [abilitiesBusy, setAbilitiesBusy] = createSignal<boolean>(false);
+  const [portauState, setPortauState] = createSignal<PortauState>(defaultPortauState());
+  const [portauBusy, setPortauBusy] = createSignal<boolean>(false);
 
   let objectsController: AbortController | null = null;
   let inspectorController: AbortController | null = null;
   let abilitiesController: AbortController | null = null;
+  let portauController: AbortController | null = null;
 
   const reportError = (err: unknown) => {
     setLastError(err instanceof Error ? err.message : String(err));
@@ -207,6 +219,7 @@ export const App: Component<AppProps> = (props) => {
 
   const handleCancel = () => {
     setSnapshot("walkOn", false);
+    setPortauState((prev) => ({ ...prev, mode: "off", esp_hint: null }));
     void postCancel(port()).catch(reportError);
   };
 
@@ -316,6 +329,65 @@ export const App: Component<AppProps> = (props) => {
       .finally(() => setAbilitiesBusy(false));
   };
 
+  const loadPortauState = async () => {
+    portauController?.abort();
+    const controller = new AbortController();
+    portauController = controller;
+    try {
+      const next = await fetchPortauState(port(), controller.signal);
+      if (portauController === controller) {
+        setPortauState(next);
+      }
+    } catch {
+      // Non-fatal: older daemons or offline state keep defaults.
+    }
+  };
+
+  const handlePortauSetMode = (mode: PortauMode) => {
+    setPortauState((prev) => ({ ...prev, mode }));
+    setPortauBusy(true);
+    void postPortauMode(port(), mode)
+      .then((next) => {
+        setPortauState(next);
+        setLastError(null);
+      })
+      .catch(reportError)
+      .finally(() => setPortauBusy(false));
+  };
+
+  const handlePortauRescan = () => {
+    setPortauBusy(true);
+    void postPortauRescan(port())
+      .then((next) => {
+        setPortauState(next);
+        setLastError(null);
+      })
+      .catch(reportError)
+      .finally(() => setPortauBusy(false));
+  };
+
+  const handlePortauOverride = (payload: PortauOverridePayload) => {
+    setPortauBusy(true);
+    void postPortauOverride(port(), payload)
+      .then((next) => {
+        setPortauState(next);
+        setLastError(null);
+      })
+      .catch(reportError)
+      .finally(() => setPortauBusy(false));
+  };
+
+  const handlePortauDebugFrame = () => {
+    setPortauBusy(true);
+    void postPortauDebugFrame(port())
+      .then((next) => {
+        setPortauState(next);
+        setLastError(null);
+      })
+      .catch(reportError)
+      .finally(() => setPortauBusy(false));
+  };
+
   const handlePortChange = (nextPort: number) => {
     setPort(nextPort);
     try {
@@ -392,6 +464,12 @@ export const App: Component<AppProps> = (props) => {
       if (err instanceof DOMException && err.name === "AbortError") return;
     }
   };
+
+  createEffect(() => {
+    if (connected() && expanded() && activeTab() === "minigames") {
+      void loadPortauState();
+    }
+  });
 
   createEffect(() => {
     const raw = objectFilter();
@@ -502,6 +580,11 @@ export const App: Component<AppProps> = (props) => {
           void syncTune(currentPort);
         }
         pollTick += 1;
+        if (expanded() && (activeTab() === "minigames" || portauState().mode !== "off")) {
+          if (pollTick % 2 === 0) {
+            void loadPortauState();
+          }
+        }
         if (pollTick % 4 === 0 && expanded()) {
           if (activeTab() === "objects") {
             void loadFilteredObjects();
@@ -553,6 +636,7 @@ export const App: Component<AppProps> = (props) => {
       objectsController?.abort();
       inspectorController?.abort();
       abilitiesController?.abort();
+      portauController?.abort();
       unlistenMode?.();
       window.removeEventListener("keydown", onBrowserKeyDown);
       delete document.body.dataset.runtime;
@@ -591,6 +675,8 @@ export const App: Component<AppProps> = (props) => {
         presetBusy={presetBusy()}
         abilitiesConfig={abilitiesConfig()}
         abilitiesBusy={abilitiesBusy()}
+        portauState={portauState()}
+        portauBusy={portauBusy()}
         activeTab={activeTab()}
         lastError={lastError()}
         onSelectTab={setActiveTab}
@@ -611,6 +697,10 @@ export const App: Component<AppProps> = (props) => {
         onDeletePreset={handleDeletePreset}
         onUpdateAbilityProfile={handleUpdateAbilityProfile}
         onResetAbilityProfile={handleResetAbilityProfile}
+        onPortauSetMode={handlePortauSetMode}
+        onPortauRescan={handlePortauRescan}
+        onPortauOverride={handlePortauOverride}
+        onPortauDebugFrame={handlePortauDebugFrame}
       />
     </Show>
   );

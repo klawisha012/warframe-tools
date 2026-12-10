@@ -1,0 +1,718 @@
+//! Background **Portau** ("Порто") CV + Expectiminimax solver + safe drag-and-drop worker
+//! (ADR-0032).
+//!
+//! Zero captures / zero CPU while `PortauMode::Off`. Autoplay always runs through
+//! `InputLeaseOwner::UiModalOrConsole` gated by **Focus Guard**.
+
+use std::path::Path;
+use std::sync::{Arc, Condvar, Mutex, OnceLock, RwLock};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use wf_autopilot::portau::{
+    infer_remaining_deck, solve, Card, EvaluatedMove, PortauDeckTracker, PortauMove, PortauState,
+    SlotState, SolverConfig, BOARD_SLOTS, HAND_SIZE, RANK_LABELS,
+};
+use wf_proto::{
+    PortauEspHintDto, PortauMode, PortauMoveDto, PortauMoveKindDto, PortauOverrideRequest,
+    PortauSlotDto, PortauStateDto,
+};
+
+use crate::aim;
+use crate::runtime::input_lease::{global_input_lease, InputLeaseOwner};
+use crate::ui::capture::{capture_client_roi, find_warframe_window, NormRect, RgbaFrame};
+use crate::ui::ocr_worker::{OcrWorkerRequest, PaddleOcrWorker};
+use crate::ui::portau_vision::{
+    annotate_debug_rois, detect_portau_visual, frame_fingerprint, parse_ocr_into_observation,
+    PortauLayout,
+};
+use crate::Shared;
+
+const POLL_INTERVAL: Duration = Duration::from_millis(260);
+const AUTOPLAY_COOLDOWN: Duration = Duration::from_millis(950);
+const DRAG_STEPS: usize = 12;
+
+struct PortauInner {
+    mode: PortauMode,
+    state_dto: PortauStateDto,
+    game: PortauState,
+    tracker: PortauDeckTracker,
+    manual_override: bool,
+    force_rescan: bool,
+    last_fingerprint: u64,
+    last_aspect: f32,
+    last_autoplay_at: Option<Instant>,
+    started: bool,
+}
+
+impl Default for PortauInner {
+    fn default() -> Self {
+        Self {
+            mode: PortauMode::Off,
+            state_dto: PortauStateDto::default(),
+            game: PortauState::default(),
+            tracker: PortauDeckTracker::default(),
+            manual_override: false,
+            force_rescan: false,
+            last_fingerprint: 0,
+            last_aspect: 16.0 / 9.0,
+            last_autoplay_at: None,
+            started: false,
+        }
+    }
+}
+
+pub struct PortauRuntime {
+    inner: Mutex<PortauInner>,
+    wake: Condvar,
+}
+
+impl PortauRuntime {
+    pub fn global() -> &'static Self {
+        static GLOBAL: OnceLock<PortauRuntime> = OnceLock::new();
+        GLOBAL.get_or_init(|| Self {
+            inner: Mutex::new(PortauInner::default()),
+            wake: Condvar::new(),
+        })
+    }
+
+    pub fn start(&'static self, shared: Arc<RwLock<Shared>>) {
+        let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        if g.started {
+            return;
+        }
+        g.started = true;
+        drop(g);
+
+        std::thread::Builder::new()
+            .name("portau-worker".into())
+            .spawn(move || self.run_loop(shared))
+            .expect("spawn portau-worker thread");
+    }
+
+    pub fn current_state(&self) -> PortauStateDto {
+        self.inner
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .state_dto
+            .clone()
+    }
+
+    pub fn current_esp_hint(&self) -> Option<PortauEspHintDto> {
+        let g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        if g.mode == PortauMode::Off {
+            return None;
+        }
+        g.state_dto.esp_hint.clone()
+    }
+
+    pub fn set_mode(&self, mode: PortauMode) -> PortauStateDto {
+        let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        g.mode = mode;
+        g.state_dto.mode = mode;
+        g.last_error_clear();
+        if mode == PortauMode::Off {
+            g.state_dto.status = "Выключено".to_owned();
+            g.state_dto.esp_hint = None;
+            g.force_rescan = false;
+        } else {
+            g.force_rescan = true;
+            if g.manual_override {
+                recompute_solution(&mut g);
+            } else {
+                g.state_dto.status = match mode {
+                    PortauMode::Advisor => "Советник: ожидание стола Порто...".to_owned(),
+                    PortauMode::Autoplay => "Автоигра: ожидание стола Порто...".to_owned(),
+                    PortauMode::Off => "Выключено".to_owned(),
+                };
+            }
+        }
+        let dto = g.state_dto.clone();
+        self.wake.notify_all();
+        dto
+    }
+
+    pub fn cancel_if_running(&self) {
+        let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        if g.mode != PortauMode::Off {
+            g.mode = PortauMode::Off;
+            g.state_dto.mode = PortauMode::Off;
+            g.state_dto.status = "Остановлено (/cancel)".to_owned();
+            g.state_dto.esp_hint = None;
+            self.wake.notify_all();
+        }
+    }
+
+    pub fn request_rescan(&self) -> PortauStateDto {
+        let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        g.manual_override = false;
+        g.state_dto.manual_override = false;
+        g.last_fingerprint = 0;
+        g.force_rescan = true;
+        if g.mode == PortauMode::Off {
+            g.mode = PortauMode::Advisor;
+            g.state_dto.mode = PortauMode::Advisor;
+        }
+        g.state_dto.status = "Пересканирование стола...".to_owned();
+        let dto = g.state_dto.clone();
+        self.wake.notify_all();
+        dto
+    }
+
+    pub fn apply_override(&self, req: PortauOverrideRequest) -> PortauStateDto {
+        let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        if req.clear {
+            g.manual_override = false;
+            g.state_dto.manual_override = false;
+            g.last_fingerprint = 0;
+            g.force_rescan = true;
+            g.state_dto.status = if g.mode == PortauMode::Off {
+                "Выключено".to_owned()
+            } else {
+                "Возврат к живому CV...".to_owned()
+            };
+            let dto = g.state_dto.clone();
+            self.wake.notify_all();
+            return dto;
+        }
+
+        if let Some(board) = req.board {
+            for i in 0..BOARD_SLOTS {
+                g.game.board[i] = dto_to_slot(board[i]);
+            }
+        }
+        if let Some(hand) = req.my_hand {
+            for i in 0..HAND_SIZE {
+                g.game.hands[0][i] = Card::parse(&hand[i]).unwrap_or(Card::Empty);
+            }
+        }
+        if let Some(hand) = req.opp_hand {
+            for i in 0..HAND_SIZE {
+                g.game.hands[1][i] = Card::parse(&hand[i]).unwrap_or(Card::Empty);
+            }
+        }
+        if let Some(s) = req.my_score {
+            g.game.scores[0] = s;
+        }
+        if let Some(s) = req.opp_score {
+            g.game.scores[1] = s;
+        }
+        if let Some(my_turn) = req.my_turn {
+            g.game.turn = if my_turn { 0 } else { 1 };
+        }
+        if let Some(sw) = req.my_swaps_left {
+            g.game.swaps_left[0] = sw.min(4);
+            g.tracker.set_swaps_left(0, sw);
+        }
+        if let Some(sw) = req.opp_swaps_left {
+            g.game.swaps_left[1] = sw.min(4);
+            g.tracker.set_swaps_left(1, sw);
+        }
+
+        g.game.deck = infer_remaining_deck(&g.game.board, &g.game.hands);
+        g.manual_override = true;
+        g.state_dto.manual_override = true;
+        g.state_dto.detected = true;
+        if g.mode == PortauMode::Off {
+            g.mode = PortauMode::Advisor;
+            g.state_dto.mode = PortauMode::Advisor;
+        }
+        recompute_solution(&mut g);
+        let dto = g.state_dto.clone();
+        self.wake.notify_all();
+        dto
+    }
+
+    pub fn save_debug_frame(&self, shared: &RwLock<Shared>, out_dir: &Path) -> Result<PortauStateDto, String> {
+        let frame = capture_live_frame(shared)?;
+        let annotated = annotate_debug_rois(&frame);
+        let rgb = annotated.to_rgb_image()?;
+        std::fs::create_dir_all(out_dir).map_err(|e| format!("create debug dir: {e}"))?;
+        let ts = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_millis();
+        let path = out_dir.join(format!("portau_debug_{ts}.png"));
+        rgb.save(&path).map_err(|e| format!("save portau debug png: {e}"))?;
+
+        let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        g.state_dto.last_debug_path = Some(path.to_string_lossy().into_owned());
+        g.state_dto.last_error = None;
+        Ok(g.state_dto.clone())
+    }
+
+    fn run_loop(&self, shared: Arc<RwLock<Shared>>) {
+        loop {
+            let (mode, manual_override, force_rescan, prev_fp) = {
+                let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+                while g.mode == PortauMode::Off {
+                    g = self.wake.wait(g).unwrap_or_else(|e| e.into_inner());
+                }
+                let force = g.force_rescan;
+                g.force_rescan = false;
+                (g.mode, g.manual_override, force, g.last_fingerprint)
+            };
+
+            if !manual_override {
+                self.poll_vision_once(&shared, mode, force_rescan, prev_fp);
+            }
+
+            if mode == PortauMode::Autoplay {
+                self.maybe_execute_autoplay(&shared);
+            }
+
+            let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            if g.mode != PortauMode::Off && !g.force_rescan {
+                let (next_g, _) = self
+                    .wake
+                    .wait_timeout(g, POLL_INTERVAL)
+                    .unwrap_or_else(|e| e.into_inner());
+                g = next_g;
+            }
+            drop(g);
+        }
+    }
+
+    fn poll_vision_once(
+        &self,
+        shared: &RwLock<Shared>,
+        mode: PortauMode,
+        force_rescan: bool,
+        prev_fp: u64,
+    ) {
+        let frame = match capture_live_frame(shared) {
+            Ok(f) => f,
+            Err(err) => {
+                let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+                if g.mode != PortauMode::Off && !g.manual_override {
+                    g.state_dto.detected = false;
+                    g.state_dto.esp_hint = None;
+                    g.state_dto.status = "Ожидание окна Warframe...".to_owned();
+                    g.state_dto.last_error = Some(err);
+                }
+                return;
+            }
+        };
+
+        let visual = detect_portau_visual(&frame);
+        if !visual.detected {
+            let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            if g.mode != PortauMode::Off && !g.manual_override {
+                g.state_dto.detected = false;
+                g.state_dto.esp_hint = None;
+                g.state_dto.best_move = None;
+                g.state_dto.ranked_moves.clear();
+                g.state_dto.status = match mode {
+                    PortauMode::Advisor => "Советник: ожидание стола Порто...".to_owned(),
+                    PortauMode::Autoplay => "Автоигра: ожидание стола Порто...".to_owned(),
+                    PortauMode::Off => "Выключено".to_owned(),
+                };
+                g.state_dto.last_error = None;
+            }
+            return;
+        }
+
+        let fp = frame_fingerprint(&frame);
+        if !force_rescan && fp == prev_fp {
+            return;
+        }
+
+        let boxes = match scan_frame_ocr(&frame) {
+            Ok(b) => b,
+            Err(err) => {
+                let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+                g.state_dto.last_error = Some(err);
+                Vec::new()
+            }
+        };
+        let aspect = frame.aspect_w_over_h();
+        let obs = parse_ocr_into_observation(&visual, aspect, &boxes);
+
+        let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        if g.mode == PortauMode::Off || g.manual_override {
+            return;
+        }
+        g.last_fingerprint = fp;
+        g.last_aspect = aspect;
+        g.state_dto.detected = obs.detected;
+        g.state_dto.last_error = None;
+
+        let my_score = obs.my_score.unwrap_or(g.game.scores[0]);
+        let opp_score = obs.opp_score.unwrap_or(g.game.scores[1]);
+        let turn = match obs.my_turn {
+            Some(true) => 0,
+            Some(false) => 1,
+            None => g.game.turn,
+        };
+        g.game = g
+            .tracker
+            .observe(obs.board, [obs.my_hand, obs.opp_hand], [my_score, opp_score], turn);
+        recompute_solution(&mut g);
+    }
+
+    fn maybe_execute_autoplay(&self, shared: &RwLock<Shared>) {
+        let (pid, rect, focused) = {
+            let s = shared.read().unwrap_or_else(|e| e.into_inner());
+            match s.snapshot.as_ref() {
+                Some(snap) => (
+                    snap.pid,
+                    snap.rect,
+                    !snap.hidden && aim::game_focused(snap.pid),
+                ),
+                None => return,
+            }
+        };
+
+        let plan = {
+            let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            if g.mode != PortauMode::Autoplay || g.manual_override || !g.state_dto.detected {
+                return;
+            }
+            if g.game.is_terminal() || g.game.turn != 0 {
+                return;
+            }
+            if !focused {
+                g.state_dto.status = "Автоигра: пауза (окно не в фокусе)".to_owned();
+                return;
+            }
+            if let Some(last) = g.last_autoplay_at {
+                if last.elapsed() < AUTOPLAY_COOLDOWN {
+                    return;
+                }
+            }
+            let Some(hint) = g.state_dto.esp_hint.clone() else {
+                return;
+            };
+            let Some(best) = g.state_dto.best_move.clone() else {
+                return;
+            };
+            g.state_dto.status = format!("Автоигра: {}", hint.label);
+            (best, hint)
+        };
+
+        if rect[2] <= 0 || rect[3] <= 0 {
+            return;
+        }
+        let (best, hint) = plan;
+        let to_screen = |nx: f32, ny: f32| -> (i32, i32) {
+            let x = rect[0] + (nx * rect[2] as f32).round() as i32;
+            let y = rect[1] + (ny * rect[3] as f32).round() as i32;
+            (x, y)
+        };
+
+        let executed = {
+            let lease_arc = global_input_lease();
+            let mut lease = lease_arc.lock().unwrap_or_else(|e| e.into_inner());
+            if !lease.acquire(InputLeaseOwner::UiModalOrConsole, Duration::from_secs(2)) {
+                false
+            } else {
+                let ok = match best.kind {
+                    PortauMoveKindDto::SwapAll => {
+                        let (tx, ty) = to_screen(hint.to_x, hint.to_y);
+                        let _ = lease.set_cursor_pos(InputLeaseOwner::UiModalOrConsole, tx, ty);
+                        std::thread::sleep(Duration::from_millis(45));
+                        if self.autoplay_still_allowed(pid) {
+                            let _ = lease.send_mouse_btn(
+                                InputLeaseOwner::UiModalOrConsole,
+                                true,
+                                true,
+                            );
+                            std::thread::sleep(Duration::from_millis(65));
+                            let _ = lease.send_mouse_btn(
+                                InputLeaseOwner::UiModalOrConsole,
+                                true,
+                                false,
+                            );
+                            true
+                        } else {
+                            false
+                        }
+                    }
+                    PortauMoveKindDto::Place
+                    | PortauMoveKindDto::StealJoker
+                    | PortauMoveKindDto::SwapOne => {
+                        let (fx, fy) = to_screen(hint.from_x, hint.from_y);
+                        let (tx, ty) = to_screen(hint.to_x, hint.to_y);
+                        let _ = lease.set_cursor_pos(InputLeaseOwner::UiModalOrConsole, fx, fy);
+                        std::thread::sleep(Duration::from_millis(45));
+                        if !self.autoplay_still_allowed(pid) {
+                            false
+                        } else {
+                            let _ = lease.send_mouse_btn(
+                                InputLeaseOwner::UiModalOrConsole,
+                                true,
+                                true,
+                            );
+                            std::thread::sleep(Duration::from_millis(40));
+                            let mut aborted = false;
+                            for step in 1..=DRAG_STEPS {
+                                if !self.autoplay_still_allowed(pid) {
+                                    aborted = true;
+                                    break;
+                                }
+                                let t = step as f32 / DRAG_STEPS as f32;
+                                // Smoothstep curve for natural cursor velocity.
+                                let s = t * t * (3.0 - 2.0 * t);
+                                let ix = fx + ((tx - fx) as f32 * s).round() as i32;
+                                let iy = fy + ((ty - fy) as f32 * s).round() as i32;
+                                let _ = lease.set_cursor_pos(
+                                    InputLeaseOwner::UiModalOrConsole,
+                                    ix,
+                                    iy,
+                                );
+                                std::thread::sleep(Duration::from_millis(12));
+                            }
+                            if !aborted {
+                                std::thread::sleep(Duration::from_millis(55));
+                            }
+                            // Always release LMB cleanly even if aborted mid-drag.
+                            let _ = lease.send_mouse_btn(
+                                InputLeaseOwner::UiModalOrConsole,
+                                true,
+                                false,
+                            );
+                            !aborted
+                        }
+                    }
+                };
+                lease.release(InputLeaseOwner::UiModalOrConsole);
+                ok
+            }
+        };
+
+        let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        g.last_autoplay_at = Some(Instant::now());
+        if executed {
+            if best.kind == PortauMoveKindDto::SwapOne {
+                if let Some(h) = best.hand_idx {
+                    g.tracker.record_single_swap(0, h);
+                }
+            }
+            g.last_fingerprint = 0;
+            g.force_rescan = true;
+        }
+    }
+
+    fn autoplay_still_allowed(&self, pid: u32) -> bool {
+        let mode = self
+            .inner
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .mode;
+        mode == PortauMode::Autoplay && aim::game_focused(pid)
+    }
+}
+
+impl PortauInner {
+    fn last_error_clear(&mut self) {
+        self.state_dto.last_error = None;
+    }
+}
+
+fn capture_live_frame(shared: &RwLock<Shared>) -> Result<RgbaFrame, String> {
+    let pid = shared
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .snapshot
+        .as_ref()
+        .map(|s| s.pid);
+    let win = find_warframe_window(pid)
+        .ok_or_else(|| "Окно Warframe не найдено для захвата Порто".to_owned())?;
+    capture_client_roi(win, NormRect::FULL).map_err(str::to_owned)
+}
+
+fn scan_frame_ocr(frame: &RgbaFrame) -> Result<Vec<crate::ui::ocr_worker::OcrWorkerBox>, String> {
+    let rgb = frame.to_rgb_image()?;
+    let tmp = std::env::temp_dir().join("wf_portau_scan.png");
+    rgb.save(&tmp)
+        .map_err(|e| format!("save temp portau png: {e}"))?;
+    let resp = PaddleOcrWorker::global().scan(&OcrWorkerRequest {
+        raw_path: &tmp,
+        prep_path: None,
+        boxes_path: None,
+    })?;
+    Ok(resp.boxes)
+}
+
+fn slot_to_dto(s: SlotState) -> PortauSlotDto {
+    match s {
+        SlotState::Empty => PortauSlotDto::Empty,
+        SlotState::Normal => PortauSlotDto::Normal,
+        SlotState::Joker => PortauSlotDto::Joker,
+    }
+}
+
+fn dto_to_slot(s: PortauSlotDto) -> SlotState {
+    match s {
+        PortauSlotDto::Empty => SlotState::Empty,
+        PortauSlotDto::Normal => SlotState::Normal,
+        PortauSlotDto::Joker => SlotState::Joker,
+    }
+}
+
+fn format_move_dto(game: &PortauState, ev: EvaluatedMove) -> PortauMoveDto {
+    match ev.mv {
+        PortauMove::Place { hand_idx, slot } => {
+            let card = game.hands[0][hand_idx as usize];
+            let slot_name = RANK_LABELS.get(slot as usize).copied().unwrap_or("?");
+            let kind = if ev.is_joker_steal {
+                PortauMoveKindDto::StealJoker
+            } else {
+                PortauMoveKindDto::Place
+            };
+            PortauMoveDto {
+                kind,
+                hand_idx: Some(hand_idx),
+                slot: Some(slot),
+                card_label: card.label().to_owned(),
+                slot_label: slot_name.to_owned(),
+                immediate_pts: ev.immediate_pts,
+                expected_value: ev.expected_value,
+                win_prob: ev.win_prob,
+            }
+        }
+        PortauMove::SwapOne { hand_idx } => {
+            let card = game.hands[0][hand_idx as usize];
+            PortauMoveDto {
+                kind: PortauMoveKindDto::SwapOne,
+                hand_idx: Some(hand_idx),
+                slot: None,
+                card_label: card.label().to_owned(),
+                slot_label: "Обмен (-1)".to_owned(),
+                immediate_pts: -1,
+                expected_value: ev.expected_value,
+                win_prob: ev.win_prob,
+            }
+        }
+        PortauMove::SwapAll => PortauMoveDto {
+            kind: PortauMoveKindDto::SwapAll,
+            hand_idx: None,
+            slot: None,
+            card_label: "Вся рука".to_owned(),
+            slot_label: "Обмен всех".to_owned(),
+            immediate_pts: 0,
+            expected_value: ev.expected_value,
+            win_prob: ev.win_prob,
+        },
+    }
+}
+
+fn build_esp_hint(layout: &PortauLayout, mv: &PortauMoveDto) -> PortauEspHintDto {
+    let pct = (mv.win_prob * 100.0).round() as i32;
+    let detail = format!("Шанс {pct}% · EV {:+.1}", mv.expected_value);
+    match mv.kind {
+        PortauMoveKindDto::Place => {
+            let h = mv.hand_idx.unwrap_or(0).min(3) as usize;
+            let s = mv.slot.unwrap_or(0).min(12) as usize;
+            PortauEspHintDto {
+                kind: mv.kind,
+                from_x: layout.my_hand[h][0],
+                from_y: layout.my_hand[h][1],
+                to_x: layout.board_slots[s][0],
+                to_y: layout.board_slots[s][1],
+                label: format!("{} → {} (+{})", mv.card_label, mv.slot_label, mv.immediate_pts),
+                detail,
+            }
+        }
+        PortauMoveKindDto::StealJoker => {
+            let h = mv.hand_idx.unwrap_or(0).min(3) as usize;
+            let s = mv.slot.unwrap_or(0).min(12) as usize;
+            PortauEspHintDto {
+                kind: mv.kind,
+                from_x: layout.my_hand[h][0],
+                from_y: layout.my_hand[h][1],
+                to_x: layout.board_slots[s][0],
+                to_y: layout.board_slots[s][1],
+                label: format!("Захват JOKER ({})", mv.slot_label),
+                detail,
+            }
+        }
+        PortauMoveKindDto::SwapOne => {
+            let h = mv.hand_idx.unwrap_or(0).min(3) as usize;
+            PortauEspHintDto {
+                kind: mv.kind,
+                from_x: layout.my_hand[h][0],
+                from_y: layout.my_hand[h][1],
+                to_x: layout.swap_one[0],
+                to_y: layout.swap_one[1],
+                label: format!("Обмен {} (-1)", mv.card_label),
+                detail,
+            }
+        }
+        PortauMoveKindDto::SwapAll => PortauEspHintDto {
+            kind: mv.kind,
+            from_x: layout.swap_all[0],
+            from_y: layout.swap_all[1],
+            to_x: layout.swap_all[0],
+            to_y: layout.swap_all[1],
+            label: "Обмен всех карт (0)".to_owned(),
+            detail,
+        },
+    }
+}
+
+fn recompute_solution(g: &mut PortauInner) {
+    let mut board_dto = [PortauSlotDto::Empty; BOARD_SLOTS];
+    for i in 0..BOARD_SLOTS {
+        board_dto[i] = slot_to_dto(g.game.board[i]);
+    }
+    let my_hand = std::array::from_fn(|i| g.game.hands[0][i].label().to_owned());
+    let opp_hand = std::array::from_fn(|i| g.game.hands[1][i].label().to_owned());
+
+    g.state_dto.mode = g.mode;
+    g.state_dto.board = board_dto;
+    g.state_dto.my_hand = my_hand;
+    g.state_dto.opp_hand = opp_hand;
+    g.state_dto.my_score = g.game.scores[0];
+    g.state_dto.opp_score = g.game.scores[1];
+    g.state_dto.my_turn = g.game.turn == 0;
+    g.state_dto.my_swaps_left = g.game.swaps_left[0];
+    g.state_dto.opp_swaps_left = g.game.swaps_left[1];
+    g.state_dto.deck_remaining = g.game.deck_total();
+
+    if g.game.is_terminal() {
+        g.state_dto.best_move = None;
+        g.state_dto.ranked_moves.clear();
+        g.state_dto.esp_hint = None;
+        g.state_dto.status = if g.game.scores[0] > g.game.scores[1] {
+            format!("Победа ({} : {})", g.game.scores[0], g.game.scores[1])
+        } else if g.game.scores[0] < g.game.scores[1] {
+            format!("Поражение ({} : {})", g.game.scores[0], g.game.scores[1])
+        } else {
+            format!("Ничья ({} : {})", g.game.scores[0], g.game.scores[1])
+        };
+        return;
+    }
+
+    if g.game.turn != 0 {
+        g.state_dto.best_move = None;
+        g.state_dto.ranked_moves.clear();
+        g.state_dto.esp_hint = None;
+        g.state_dto.status = "Ход соперника — ожидание...".to_owned();
+        return;
+    }
+
+    let search = solve(&g.game, SolverConfig::default());
+    let ranked: Vec<PortauMoveDto> = search
+        .ranked_moves
+        .iter()
+        .take(3)
+        .map(|&ev| format_move_dto(&g.game, ev))
+        .collect();
+    let best = ranked.first().cloned();
+    let layout = PortauLayout::for_aspect(g.last_aspect);
+    let hint = best.as_ref().map(|b| build_esp_hint(&layout, b));
+
+    g.state_dto.depth_reached = search.depth_reached;
+    g.state_dto.nodes_searched = search.nodes_searched;
+    g.state_dto.solve_ms = search.elapsed_ms;
+    g.state_dto.best_move = best.clone();
+    g.state_dto.ranked_moves = ranked;
+    g.state_dto.esp_hint = if g.mode == PortauMode::Off { None } else { hint };
+    g.state_dto.status = match best {
+        Some(ref b) => format!(
+            "Ваш ход: {} → {} ({:+})",
+            b.card_label, b.slot_label, b.immediate_pts
+        ),
+        None => "Нет доступных ходов".to_owned(),
+    };
+}
