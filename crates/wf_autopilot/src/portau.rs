@@ -289,6 +289,8 @@ impl PortauState {
             }
         }
 
+        let has_placement = !out.is_empty();
+
         let deck_has_cards = self.deck_total() > 0;
         if include_swaps && self.swaps_left[p] > 0 && self.scores[p] >= 1 && deck_has_cards {
             let mut seen_swap_bucket = [false; DECK_BUCKETS];
@@ -307,7 +309,8 @@ impl PortauState {
             }
         }
 
-        if include_swaps || out.is_empty() {
+        // In Warframe Portau, "ХОД: ОБМЕН ВСЕХ КАРТ" is only enabled when no legal placement exists.
+        if !has_placement {
             out.push(PortauMove::SwapAll);
         }
 
@@ -1660,6 +1663,16 @@ mod tests {
         assert!(after_with_pts
             .legal_moves(true)
             .contains(&PortauMove::SwapOne { hand_idx: 1 }));
+
+        // SwapAll is forbidden when at least one legal placement exists (e.g. turn 1).
+        assert!(!st.legal_moves(true).contains(&PortauMove::SwapAll));
+
+        // SwapAll becomes legal when all 4 cards in hand are blocked by already-occupied slots.
+        let mut stuck = PortauState::default();
+        stuck.board[0] = SlotState::Normal;
+        stuck.hands[0] = [Card::Rank(0), Card::Rank(0), Card::Rank(0), Card::Rank(0)];
+        stuck.deck = infer_remaining_deck(&stuck.board, &stuck.hands);
+        assert!(stuck.legal_moves(true).contains(&PortauMove::SwapAll));
     }
 
     #[test]

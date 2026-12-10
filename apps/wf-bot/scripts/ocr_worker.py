@@ -436,10 +436,25 @@ def _portau_parse_center(txt: str) -> str | None:
 
 def _portau_parse_court(txt: str) -> str | None:
     s = re.sub(r"[^A-Z0-9]", "", txt.strip().upper())
-    if "JOK" in s or "OKER" in s or s == "JK":
+    if any(k in s for k in ("JOK", "OKER", "OKE", "KER")) or s == "JK":
         return "JOKER"
     if s in ("J", "Q", "K"):
         return s
+    return None
+
+
+def _portau_parse_court_fuzzy(txt: str, score: float) -> str | None:
+    """Maps stylized Warframe court-card corner glyphs when `is_court_center` is already true."""
+    raw = txt.strip().upper()
+    s = re.sub(r"[^A-Z0-9!)\]]", "", raw)
+    if not s:
+        return None
+    if score >= 0.50 and s in ("1", "I", "L", "T", "!", "7", ")", "]", "J1", "IJ", "JI", "1J"):
+        return "J"
+    if score >= 0.55 and s in ("O", "0", "G", "C", "D", "QO", "OQ"):
+        return "Q"
+    if score >= 0.55 and s in ("R", "X", "H"):
+        return "K"
     return None
 
 
@@ -459,16 +474,31 @@ def _portau_classify_card(
         if r_ctr is not None and s_ctr >= 0.55:
             return (r_ctr, s_ctr)
 
-    candidates: list[tuple[str, float]] = []
+    # 1. Explicit vertical "JOKER" check first on left & mirrored right edges (handles high-res JOKER cleanly).
+    j_strip_l = card[int(ch * 0.02) : int(ch * 0.54), int(cw * 0.01) : max(6, int(cw * 0.20))]
+    j_strip_r = card[int(ch * 0.46) : int(ch * 0.98), min(cw - 6, int(cw * 0.80)) : int(cw * 0.99)]
+    for strip in (j_strip_l, j_strip_r):
+        for rot in (cv2.ROTATE_90_CLOCKWISE, cv2.ROTATE_90_COUNTERCLOCKWISE):
+            tj, sj = _portau_rec_en(ocr_en, cv2.rotate(strip, rot), 4.0)
+            if _portau_parse_court(tj) == "JOKER" and sj >= 0.45:
+                return ("JOKER", sj)
+
+    # 2. Exact & fuzzy court corner ranks (J / Q / K) on deskewed + raw card.
+    exact_cands: list[tuple[str, float]] = []
+    fuzzy_cands: list[tuple[str, float]] = []
     for variant in (card, raw_card):
         vh, vw = variant.shape[:2]
         tl_crop = variant[int(vh * 0.02) : int(vh * 0.22), int(vw * 0.02) : int(vw * 0.24)]
         t_tl, s_tl = _portau_rec_en(ocr_en, tl_crop, 4.0)
         r_tl = _portau_parse_court(t_tl)
         if r_tl is not None:
-            candidates.append((r_tl, s_tl))
+            exact_cands.append((r_tl, s_tl))
             if s_tl >= 0.72:
                 return (r_tl, s_tl)
+        elif court:
+            f_tl = _portau_parse_court_fuzzy(t_tl, s_tl)
+            if f_tl is not None:
+                fuzzy_cands.append((f_tl, s_tl))
 
         br_crop = cv2.rotate(
             variant[int(vh * 0.78) : int(vh * 0.98), int(vw * 0.76) : int(vw * 0.98)],
@@ -477,22 +507,22 @@ def _portau_classify_card(
         t_br, s_br = _portau_rec_en(ocr_en, br_crop, 4.0)
         r_br = _portau_parse_court(t_br)
         if r_br is not None:
-            candidates.append((r_br, s_br))
+            exact_cands.append((r_br, s_br))
             if s_br >= 0.72:
                 return (r_br, s_br)
+        elif court:
+            f_br = _portau_parse_court_fuzzy(t_br, s_br)
+            if f_br is not None:
+                fuzzy_cands.append((f_br, s_br))
 
-    if candidates:
-        candidates.sort(key=lambda p: p[1], reverse=True)
-        if candidates[0][1] >= 0.28:
-            return candidates[0]
+    if exact_cands:
+        exact_cands.sort(key=lambda p: p[1], reverse=True)
+        if exact_cands[0][1] >= 0.28:
+            return exact_cands[0]
 
-    j_strip = card[int(ch * 0.02) : int(ch * 0.50), int(cw * 0.01) : max(6, int(cw * 0.19))]
-    t_jcw, s_jcw = _portau_rec_en(ocr_en, cv2.rotate(j_strip, cv2.ROTATE_90_CLOCKWISE), 4.0)
-    t_jccw, s_jccw = _portau_rec_en(
-        ocr_en, cv2.rotate(j_strip, cv2.ROTATE_90_COUNTERCLOCKWISE), 4.0
-    )
-    if _portau_parse_court(t_jcw) == "JOKER" or _portau_parse_court(t_jccw) == "JOKER":
-        return ("JOKER", max(s_jcw, s_jccw))
+    if fuzzy_cands:
+        fuzzy_cands.sort(key=lambda p: p[1], reverse=True)
+        return fuzzy_cands[0]
 
     if not court:
         tl_crop = card[int(ch * 0.02) : int(ch * 0.24), int(cw * 0.02) : int(cw * 0.26)]
