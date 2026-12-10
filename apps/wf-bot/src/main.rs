@@ -161,11 +161,11 @@ extern "system" {
 
 /// Global key state: `GetAsyncKeyState` on Windows, evdev `EVIOCGKEY` on Linux.
 #[cfg(windows)]
-fn key_down(vk: i32) -> bool {
+pub(crate) fn key_down(vk: i32) -> bool {
     (unsafe { GetAsyncKeyState(vk) }) < 0
 }
 #[cfg(target_os = "linux")]
-fn key_down(vk: i32) -> bool {
+pub(crate) fn key_down(vk: i32) -> bool {
     wf_mem::keys::vk_down(vk as u32)
 }
 

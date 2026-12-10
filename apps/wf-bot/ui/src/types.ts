@@ -92,6 +92,26 @@ export interface PortauOverridePayload {
   opp_swaps_left?: number;
 }
 
+export interface MiningState {
+  enabled: boolean;
+  status: string;
+  releases: number;
+  last_target_kind: string | null;
+  last_diff: number | null;
+  last_error: string | null;
+}
+
+export function defaultMiningState(): MiningState {
+  return {
+    enabled: false,
+    status: "Выключено",
+    releases: 0,
+    last_target_kind: null,
+    last_diff: null,
+    last_error: null,
+  };
+}
+
 export function defaultPortauState(): PortauState {
   return {
     mode: "off",

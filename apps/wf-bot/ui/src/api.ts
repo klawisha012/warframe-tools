@@ -16,6 +16,7 @@ import {
   type EspConfigPatch,
   type EspFrameResponse,
   type HackMode,
+  type MiningState,
   type ObjectsResponse,
   type OverlaySnapshot,
   type PortauEspHint,
@@ -37,6 +38,7 @@ import {
   defaultEspConfig,
   defaultFrameAbilityToggles,
   defaultLocomotionPolicy,
+  defaultMiningState,
   defaultOverlaySnapshot,
   defaultPortauState,
   defaultRouteSummary,
@@ -787,4 +789,41 @@ export async function postPortauDebugFrame(port: number): Promise<PortauState> {
     throw new Error(payload.error || `POST /portau/debug_frame failed with HTTP ${response.status}`);
   }
   return normalizePortauState(payload);
+}
+
+function normalizeMiningState(raw: Partial<MiningState> | null | undefined): MiningState {
+  const base = defaultMiningState();
+  if (!raw || typeof raw !== "object") return base;
+  return {
+    enabled: Boolean(raw.enabled),
+    status: typeof raw.status === "string" && raw.status.length > 0 ? raw.status : base.status,
+    releases: typeof raw.releases === "number" && Number.isFinite(raw.releases) ? raw.releases : 0,
+    last_target_kind: typeof raw.last_target_kind === "string" ? raw.last_target_kind : null,
+    last_diff: typeof raw.last_diff === "number" && Number.isFinite(raw.last_diff) ? raw.last_diff : null,
+    last_error: typeof raw.last_error === "string" ? raw.last_error : null,
+  };
+}
+
+export async function fetchMiningState(port: number, signal?: AbortSignal): Promise<MiningState> {
+  const response = await fetch(`${buildDaemonBaseUrl(port)}/mining`, {
+    method: "GET",
+    headers: { Accept: "application/json" },
+    signal,
+  });
+  if (!response.ok) {
+    throw new Error(`GET /mining failed with HTTP ${response.status}`);
+  }
+  return normalizeMiningState((await response.json()) as Partial<MiningState>);
+}
+
+export async function postMiningEnabled(port: number, enabled: boolean): Promise<MiningState> {
+  const response = await fetch(`${buildDaemonBaseUrl(port)}/mining/enabled`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ enabled }),
+  });
+  if (!response.ok) {
+    throw new Error(`POST /mining/enabled failed with HTTP ${response.status}`);
+  }
+  return normalizeMiningState((await response.json()) as Partial<MiningState>);
 }

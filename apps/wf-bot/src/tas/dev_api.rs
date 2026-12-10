@@ -95,6 +95,7 @@ pub fn configured_port() -> u16 {
 pub fn start(shared: Arc<RwLock<Shared>>) {
     cinematics::start(shared.clone());
     crate::ui::portau_worker::PortauRuntime::global().start(shared.clone());
+    crate::ui::mining_worker::MiningRuntime::global().start(shared.clone());
     std::thread::spawn(|| crate::ui::ocr_worker::PaddleOcrWorker::global().warmup());
     let port = configured_port();
     std::thread::spawn(move || {
@@ -338,6 +339,17 @@ fn route_request(method: &str, path: &str, query_str: &str, body: &str, shared: 
                 Err(e) => (500, format!(r#"{{"error":"{e}"}}"#)),
             }
         }
+        ("GET", "/mining") => {
+            let st = crate::ui::mining_worker::MiningRuntime::global().current_state();
+            (200, serde_json::to_string(&st).unwrap())
+        }
+        ("POST", "/mining/enabled") => match serde_json::from_str::<MiningToggleRequest>(body) {
+            Ok(req) => {
+                let st = crate::ui::mining_worker::MiningRuntime::global().set_enabled(req.enabled);
+                (200, serde_json::to_string(&st).unwrap())
+            }
+            Err(e) => (400, format!(r#"{{"error":"invalid mining toggle json: {e}"}}"#)),
+        },
         ("POST", "/raycast") => match serde_json::from_str::<RaycastRequest>(body) {
             Ok(req) => (200, serde_json::to_string(&execute_raycast(&req)).unwrap()),
             Err(e) => (400, format!(r#"{{"error":"invalid raycast json: {e}"}}"#)),
@@ -394,6 +406,7 @@ fn route_request(method: &str, path: &str, query_str: &str, body: &str, shared: 
             CANCEL_RUN.store(true, Ordering::Release);
             engine::set_enabled(false);
             crate::ui::portau_worker::PortauRuntime::global().cancel_if_running();
+            crate::ui::mining_worker::MiningRuntime::global().cancel_if_running();
             (200, r#"{"ok":true,"detail":"cancelled"}"#.to_owned())
         }
         ("POST", "/trace/start") => {

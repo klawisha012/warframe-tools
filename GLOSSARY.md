@@ -104,7 +104,7 @@ _Avoid_: AirField, MacroCorridor
 Изолированный детерминированный модуль внутри чистого ядра без зависимостей от ОС и потоков (**Console Hacking Worker**, **UI Modal Worker**, **World Barrier Worker**, **Portau Solver**).
 
 **Runtime Worker**:
-Отдельный асинхронный исполнитель уровня процесса в `wf-bot` только для I/O и фоновых вычислений (`NavMeshWorker`, `ModalVisionWorker`, `StarChartLauncherWorker`, `OcrWorker`, `PortauWorker`, `AsyncReplayWriter`, парсер `eelog`).
+Отдельный асинхронный исполнитель уровня процесса в `wf-bot` только для I/O и фоновых вычислений (`NavMeshWorker`, `ModalVisionWorker`, `StarChartLauncherWorker`, `OcrWorker`, `MiningWorker`, `PortauWorker`, `AsyncReplayWriter`, парсер `eelog`).
 
 **Console Hacking Worker**:
 Семейство **Domain Worker** для взлома консолей (`minigames.rs`), разделённое на решатели по фракциям (дешифратор, Гринир, Корпус, Нармер).

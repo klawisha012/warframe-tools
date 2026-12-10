@@ -13,6 +13,7 @@ import {
   POLL_INTERVAL_MS,
   deleteAbilityProfile,
   fetchEspConfig,
+  fetchMiningState,
   fetchObjects,
   fetchPortauState,
   fetchPresets,
@@ -23,6 +24,7 @@ import {
   postCancel,
   postCtrl,
   postEspConfig,
+  postMiningEnabled,
   postPortauDebugFrame,
   postPortauMode,
   postPortauOverride,
@@ -49,6 +51,7 @@ import {
   type CtrlPayload,
   type EspConfig,
   type EspConfigPatch,
+  type MiningState,
   type ObjectsResponse,
   type OverlaySnapshot,
   type OverlayTab,
@@ -61,6 +64,7 @@ import {
   type TuneState,
   defaultAbilitySystemConfig,
   defaultEspConfig,
+  defaultMiningState,
   defaultOverlaySnapshot,
   defaultPortauState,
   defaultTuneState,
@@ -116,11 +120,14 @@ export const App: Component<AppProps> = (props) => {
   const [abilitiesBusy, setAbilitiesBusy] = createSignal<boolean>(false);
   const [portauState, setPortauState] = createSignal<PortauState>(defaultPortauState());
   const [portauBusy, setPortauBusy] = createSignal<boolean>(false);
+  const [miningState, setMiningState] = createSignal<MiningState>(defaultMiningState());
+  const [miningBusy, setMiningBusy] = createSignal<boolean>(false);
 
   let objectsController: AbortController | null = null;
   let inspectorController: AbortController | null = null;
   let abilitiesController: AbortController | null = null;
   let portauController: AbortController | null = null;
+  let miningController: AbortController | null = null;
 
   const reportError = (err: unknown) => {
     setLastError(err instanceof Error ? err.message : String(err));
@@ -343,6 +350,32 @@ export const App: Component<AppProps> = (props) => {
     }
   };
 
+  const loadMiningState = async () => {
+    miningController?.abort();
+    const controller = new AbortController();
+    miningController = controller;
+    try {
+      const next = await fetchMiningState(port(), controller.signal);
+      if (miningController === controller) {
+        setMiningState(next);
+      }
+    } catch {
+      // Non-fatal: older daemons or offline state keep defaults.
+    }
+  };
+
+  const handleMiningSetEnabled = (enabled: boolean) => {
+    setMiningState((prev) => ({ ...prev, enabled }));
+    setMiningBusy(true);
+    void postMiningEnabled(port(), enabled)
+      .then((next) => {
+        setMiningState(next);
+        setLastError(null);
+      })
+      .catch(reportError)
+      .finally(() => setMiningBusy(false));
+  };
+
   const handlePortauSetMode = (mode: PortauMode) => {
     setPortauState((prev) => ({ ...prev, mode }));
     setPortauBusy(true);
@@ -468,6 +501,7 @@ export const App: Component<AppProps> = (props) => {
   createEffect(() => {
     if (connected() && expanded() && activeTab() === "minigames") {
       void loadPortauState();
+      void loadMiningState();
     }
   });
 
@@ -585,6 +619,11 @@ export const App: Component<AppProps> = (props) => {
             void loadPortauState();
           }
         }
+        if (expanded() && (activeTab() === "minigames" || miningState().enabled)) {
+          if (pollTick % 2 === 0) {
+            void loadMiningState();
+          }
+        }
         if (pollTick % 4 === 0 && expanded()) {
           if (activeTab() === "objects") {
             void loadFilteredObjects();
@@ -635,6 +674,7 @@ export const App: Component<AppProps> = (props) => {
       inspectorController?.abort();
       abilitiesController?.abort();
       portauController?.abort();
+      miningController?.abort();
       unlistenMode?.();
       window.removeEventListener("keydown", onBrowserKeyDown);
       delete document.body.dataset.runtime;
@@ -677,6 +717,8 @@ export const App: Component<AppProps> = (props) => {
         abilitiesBusy={abilitiesBusy()}
         portauState={portauState()}
         portauBusy={portauBusy()}
+        miningState={miningState()}
+        miningBusy={miningBusy()}
         activeTab={activeTab()}
         lastError={lastError()}
         onSelectTab={setActiveTab}
@@ -701,6 +743,7 @@ export const App: Component<AppProps> = (props) => {
         onPortauRescan={handlePortauRescan}
         onPortauOverride={handlePortauOverride}
         onPortauDebugFrame={handlePortauDebugFrame}
+        onMiningSetEnabled={handleMiningSetEnabled}
       />
     </Show>
   );

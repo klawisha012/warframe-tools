@@ -882,6 +882,76 @@ describe("App overlay UI", () => {
     );
   });
 
+  it("switches Minigames tab to Mining Assistant and toggles /mining/enabled", async () => {
+    const calls: Array<{ url: string; method: string; body?: unknown }> = [];
+    let miningEnabled = false;
+
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const url = typeof input === "string" ? input : input.toString();
+      const method = init?.method ?? "GET";
+      const body = typeof init?.body === "string" ? JSON.parse(init.body) : undefined;
+      calls.push({ url, method, body });
+
+      if (url.endsWith("/mining")) {
+        return new Response(
+          JSON.stringify({
+            enabled: miningEnabled,
+            status: miningEnabled ? "Ожидание ЛКМ при добыче..." : "Выключено",
+            releases: 2,
+            last_target_kind: "crit",
+            last_diff: 4,
+            last_error: null,
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (url.endsWith("/mining/enabled")) {
+        miningEnabled = Boolean((body as { enabled?: boolean } | undefined)?.enabled);
+        return new Response(
+          JSON.stringify({
+            enabled: miningEnabled,
+            status: miningEnabled ? "Ожидание ЛКМ при добыче..." : "Выключено",
+            releases: 2,
+            last_target_kind: "crit",
+            last_diff: 4,
+            last_error: null,
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (url.endsWith("/portau")) {
+        return new Response(JSON.stringify({ mode: "off", status: "Выключено" }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      return new Response(JSON.stringify(makeLiveState()), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      });
+    });
+
+    const { getByTestId } = render(() => <App initialExpanded={true} />);
+    await waitFor(() => expect(getByTestId("tab-btn-minigames")).toBeTruthy());
+    fireEvent.click(getByTestId("tab-btn-minigames"));
+    await waitFor(() => expect(getByTestId("mining-game-pill")).toBeTruthy());
+    fireEvent.click(getByTestId("mining-game-pill"));
+    await waitFor(() => {
+      expect(getByTestId("mining-panel")).toBeTruthy();
+      expect((getByTestId("mining-mode-on") as HTMLButtonElement).disabled).toBe(false);
+    });
+    fireEvent.click(getByTestId("mining-mode-on"));
+
+    await waitFor(() => {
+      expect(getByTestId("mining-status").textContent).toContain("Ожидание ЛКМ");
+    });
+    expect(calls).toContainEqual({
+      url: "http://127.0.0.1:17845/mining/enabled",
+      method: "POST",
+      body: { enabled: true },
+    });
+  });
+
   it("hides completely when collapsed in Tauri and shows full web layout when expanded", async () => {
     vi.spyOn(globalThis, "fetch").mockResolvedValue(
       new Response(JSON.stringify(makeLiveState()), {

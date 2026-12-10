@@ -14,6 +14,7 @@ import type {
   CtrlPayload,
   EspConfig,
   EspConfigPatch,
+  MiningState,
   ObjectsResponse,
   OverlaySnapshot,
   OverlayTab,
@@ -74,6 +75,8 @@ export interface ControlPanelProps {
   abilitiesBusy: boolean;
   portauState: PortauState;
   portauBusy: boolean;
+  miningState: MiningState;
+  miningBusy: boolean;
   activeTab: OverlayTab;
   lastError: string | null;
   onSelectTab: (tab: OverlayTab) => void;
@@ -98,6 +101,7 @@ export interface ControlPanelProps {
   onPortauRescan: () => void;
   onPortauOverride: (payload: PortauOverridePayload) => void;
   onPortauDebugFrame: () => void;
+  onMiningSetEnabled: (enabled: boolean) => void;
 }
 
 interface NavTabDef {
@@ -180,6 +184,7 @@ export const ControlPanel: Component<ControlPanelProps> = (props) => {
     if (id === "minigames") {
       if (props.portauState.mode === "autoplay") return { text: "AUTO", tone: "ok" };
       if (props.portauState.mode === "advisor") return { text: "ADV", tone: "accent" };
+      if (props.miningState.enabled) return { text: "MINE", tone: "ok" };
     }
     if (id === "hacking") {
       if (props.tune.hack_mode === "cipher") return { text: "ШИФР", tone: "accent" };
@@ -321,10 +326,13 @@ export const ControlPanel: Component<ControlPanelProps> = (props) => {
           connected={props.connected}
           portau={props.portauState}
           busy={props.portauBusy}
+          mining={props.miningState}
+          miningBusy={props.miningBusy}
           onSetMode={props.onPortauSetMode}
           onRescan={props.onPortauRescan}
           onOverride={props.onPortauOverride}
           onDebugFrame={props.onPortauDebugFrame}
+          onMiningSetEnabled={props.onMiningSetEnabled}
         />
       </Match>
       <Match when={props.activeTab === "hacking"}>

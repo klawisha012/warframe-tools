@@ -1,6 +1,7 @@
 import { For, Show, createSignal, type Component } from "solid-js";
 import type {
   HackMode,
+  MiningState,
   PortauMode,
   PortauMove,
   PortauOverridePayload,
@@ -55,14 +56,17 @@ export interface MinigamesTabProps {
   connected: boolean;
   portau: PortauState;
   busy: boolean;
+  mining: MiningState;
+  miningBusy: boolean;
   onSetMode: (mode: PortauMode) => void;
   onRescan: () => void;
   onOverride: (payload: PortauOverridePayload) => void;
   onDebugFrame: () => void;
+  onMiningSetEnabled: (enabled: boolean) => void;
 }
 
 export const MinigamesTab: Component<MinigamesTabProps> = (props) => {
-  const [selectedGame] = createSignal<"portau">("portau");
+  const [selectedGame, setSelectedGame] = createSignal<"portau" | "mining">("portau");
 
   const toggleBoardSlot = (idx: number) => {
     const next = [...props.portau.board];
@@ -90,16 +94,107 @@ export const MinigamesTab: Component<MinigamesTabProps> = (props) => {
           <div>
             <h2 class="text-xs font-semibold text-[var(--wf-ink)]">Миниигры</h2>
             <p class="mt-0.5 text-[11px] text-[var(--wf-muted)]">
-              Выбор настольной мини-игры и режима работы алгоритма
+              {selectedGame() === "portau"
+                ? "Выбор настольной мини-игры и режима работы алгоритма"
+                : "Ассистент добычи руды: автоотпускание ЛКМ в крит- или целевой зоне"}
             </p>
           </div>
-          <span
-            data-testid="portau-game-pill"
-            class="rounded-md border border-[var(--wf-border-accent)] bg-[var(--wf-accent-soft)] px-2 py-0.5 text-[11px] font-medium text-[var(--wf-accent-text)]"
-          >
-            {selectedGame() === "portau" ? "Порто" : selectedGame()}
-          </span>
+          <div class="wf-well flex items-center gap-1 rounded-md p-0.5">
+            <button
+              type="button"
+              data-testid="portau-game-pill"
+              aria-pressed={selectedGame() === "portau"}
+              onClick={() => setSelectedGame("portau")}
+              class="wf-btn px-2 py-0.5 text-[11px] font-medium"
+              classList={{
+                "wf-btn-accent": selectedGame() === "portau",
+                "border-transparent bg-transparent": selectedGame() !== "portau",
+              }}
+            >
+              Порто
+            </button>
+            <button
+              type="button"
+              data-testid="mining-game-pill"
+              aria-pressed={selectedGame() === "mining"}
+              onClick={() => setSelectedGame("mining")}
+              class="wf-btn px-2 py-0.5 text-[11px] font-medium"
+              classList={{
+                "wf-btn-ok": selectedGame() === "mining" && props.mining.enabled,
+                "wf-btn-accent": selectedGame() === "mining" && !props.mining.enabled,
+                "border-transparent bg-transparent": selectedGame() !== "mining",
+              }}
+            >
+              Майнинг
+            </button>
+          </div>
         </div>
+
+        <Show
+          when={selectedGame() === "portau"}
+          fallback={
+            <div class="space-y-2.5" data-testid="mining-panel">
+              <div class="wf-well grid grid-cols-2 gap-1 rounded-lg p-1">
+                <button
+                  type="button"
+                  data-testid="mining-mode-off"
+                  disabled={!props.connected || props.miningBusy}
+                  aria-pressed={!props.mining.enabled}
+                  onClick={() => props.onMiningSetEnabled(false)}
+                  class="wf-btn py-1.5 text-xs font-medium"
+                  classList={{
+                    "wf-btn-accent": !props.mining.enabled,
+                    "border-transparent bg-transparent": props.mining.enabled,
+                  }}
+                >
+                  Выкл
+                </button>
+                <button
+                  type="button"
+                  data-testid="mining-mode-on"
+                  disabled={!props.connected || props.miningBusy}
+                  aria-pressed={props.mining.enabled}
+                  onClick={() => props.onMiningSetEnabled(true)}
+                  class="wf-btn py-1.5 text-xs font-medium"
+                  classList={{
+                    "wf-btn-ok": props.mining.enabled,
+                    "border-transparent bg-transparent": !props.mining.enabled,
+                  }}
+                >
+                  Вкл
+                </button>
+              </div>
+
+              <div class="wf-well rounded-md px-2.5 py-2">
+                <div
+                  data-testid="mining-status"
+                  class="truncate text-xs font-medium text-[var(--wf-ink)]"
+                >
+                  {props.mining.status}
+                </div>
+                <div class="wf-mono mt-0.5 text-[10px] text-[var(--wf-subtle)]">
+                  отпусканий {props.mining.releases}
+                  <Show when={props.mining.last_target_kind}>
+                    {(k) => ` · цель ${k() === "crit" ? "крит" : "зона"}`}
+                  </Show>
+                  <Show when={props.mining.last_diff !== null}>
+                    {` · diff ${props.mining.last_diff}`}
+                  </Show>
+                </div>
+                <Show when={props.mining.last_error}>
+                  {(err) => (
+                    <div class="mt-1 text-[10px] text-[var(--wf-err-text)]">{err()}</div>
+                  )}
+                </Show>
+              </div>
+
+              <p class="text-[11px] leading-relaxed text-[var(--wf-muted)]">
+                Зажмите ЛКМ на жиле с резаком — ассистент отслеживает шкалу вокруг прицела и
+                отпускает ЛКМ в крит-точке (или в центре скобок, если крит-зоны нет).
+              </p>
+            </div>
+          }
+        >
 
         {/* Mode Switcher */}
         <div class="wf-well grid grid-cols-3 gap-1 rounded-lg p-1">
@@ -184,8 +279,10 @@ export const MinigamesTab: Component<MinigamesTabProps> = (props) => {
             </div>
           )}
         </Show>
+        </Show>
       </section>
 
+      <Show when={selectedGame() === "portau"}>
       {/* Single Best Move + Multi-Move Forecast */}
       <section class="wf-surface-card rounded-lg p-3 space-y-2">
         <div class="flex items-center justify-between">
@@ -411,6 +508,7 @@ export const MinigamesTab: Component<MinigamesTabProps> = (props) => {
           </div>
         </div>
       </section>
+      </Show>
     </div>
   );
 };

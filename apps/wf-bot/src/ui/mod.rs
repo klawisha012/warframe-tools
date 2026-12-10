@@ -2,6 +2,7 @@
 
 pub mod capture;
 pub mod launcher_worker;
+pub mod mining_worker;
 pub mod modal_worker;
 pub mod ocr_worker;
 pub mod portau_vision;

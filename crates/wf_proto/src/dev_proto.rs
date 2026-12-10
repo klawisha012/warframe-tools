@@ -465,6 +465,37 @@ pub struct PresetNameRequest {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct MiningStateDto {
+    pub enabled: bool,
+    pub status: String,
+    pub releases: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_target_kind: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_diff: Option<i32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_error: Option<String>,
+}
+
+impl Default for MiningStateDto {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            status: "Выключено".to_owned(),
+            releases: 0,
+            last_target_kind: None,
+            last_diff: None,
+            last_error: None,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct MiningToggleRequest {
+    pub enabled: bool,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct RaycastRequest {
     pub from: [f32; 3],
     pub to: [f32; 3],
