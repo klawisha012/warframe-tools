@@ -264,6 +264,7 @@ pub struct VitalsOffsets {
     pub weapon_incarnon_unlocked_off: u64,
     pub weapon_cur_charges_off: u64,
     pub weapon_max_charges_off: u64,
+    pub decoration_hp_off: u64,
     pub cipher_i32: StatCipher32,
     pub cipher_f32: StatCipher32,
     pub cipher_u16: StatCipher16,
@@ -306,6 +307,7 @@ impl VitalsOffsets {
             && self.weapon_incarnon_unlocked_off != 0
             && self.weapon_cur_charges_off != 0
             && self.weapon_max_charges_off != 0
+            && self.decoration_hp_off != 0
             && self.cipher_i32.is_valid()
             && self.cipher_f32.is_valid()
             && self.cipher_u16.is_valid()
@@ -348,6 +350,7 @@ pub const DEFAULT_VITALS_OFFSETS: VitalsOffsets = VitalsOffsets {
     weapon_incarnon_unlocked_off: 0x1DDA,
     weapon_cur_charges_off: 0x31E8,
     weapon_max_charges_off: 0x31F0,
+    decoration_hp_off: 0x68C,
     cipher_i32: DEFAULT_CIPHER_I32,
     cipher_f32: DEFAULT_CIPHER_F32,
     cipher_u16: DEFAULT_CIPHER_U16,
@@ -1340,12 +1343,56 @@ pub fn resolve_vitals_offsets_from_pe_bytes(
         return None;
     }
 
-    // 6. Avatar -> DamageController & InventoryController handle offsets + DC::IsInvulnerable / IsInPreDeath
+    // 6. Avatar -> DamageController & InventoryController handle offsets + DC::IsInvulnerable / IsInPreDeath + Decoration::GetHealth
     let s_dc = find_unique_cstr_rva(rdata, rdata_va, b"DamageController")?;
     let s_lic = find_unique_cstr_rva(rdata, rdata_va, b"LotusInventoryController")?;
-    let cls_xrefs = collect_rip_lea_xrefs(text, text_va, &[s_dc, s_lic]);
+    let s_destr = find_unique_cstr_rva(rdata, rdata_va, b"DestructibleDecoration")?;
+    let cls_xrefs = collect_rip_lea_xrefs(text, text_va, &[s_dc, s_lic, s_destr]);
     let dc_reg = cls_xrefs.get(&s_dc).filter(|v| v.len() == 1)?[0];
     let lic_reg = cls_xrefs.get(&s_lic).filter(|v| v.len() == 1)?[0];
+    let destr_reg = cls_xrefs.get(&s_destr).filter(|v| v.len() == 1)?[0];
+    let destr_vt_rva =
+        resolve_class_vtable_from_registration(text, text_va, rdata_va, rdata.len(), destr_reg)?;
+    let destr_vt_off = usize::try_from(destr_vt_rva.checked_sub(rdata_va)?).ok()?;
+    let i32_key_b = i32_key.to_le_bytes();
+    let mut decoration_hp_off: Option<u64> = None;
+    for slot in 0..160usize {
+        let p = destr_vt_off + slot * 8;
+        if p + 8 > rdata.len() {
+            break;
+        }
+        let Some(fn_rva) = u64::from_le_bytes(rdata[p..p + 8].try_into().ok()?)
+            .checked_sub(PE_DEFAULT_IMAGE_BASE)
+        else {
+            break;
+        };
+        let Ok(fn_off) = usize::try_from(fn_rva.checked_sub(text_va).unwrap_or(usize::MAX as u64))
+        else {
+            break;
+        };
+        if fn_off + 20 > text.len() {
+            break;
+        }
+        let fn_win = &text[fn_off..(fn_off + 0x24).min(text.len())];
+        if !fn_win.contains(&0xC3)
+            || parse_sar_imm8(fn_win) != Some(i32_addr_shift)
+            || parse_rot32(fn_win) != Some(i32_rot_left)
+            || !fn_win.windows(4).any(|w| w == i32_key_b)
+        {
+            continue;
+        }
+        let disp = fn_win.windows(7).find_map(|w| {
+            let ok = (w[0] == 0x48 && w[1] == 0x81 && w[2] == 0xC1)
+                || (matches!(w[0], 0x48 | 0x4C) && w[1] == 0x8D && (w[2] & 0xC7) == 0x81);
+            ok.then(|| u32_le(w, 3) as u64)
+                .filter(|&d| (0x300..=0x1000).contains(&d))
+        });
+        if disp.is_some() {
+            decoration_hp_off = disp;
+            break;
+        }
+    }
+    let decoration_hp_off = decoration_hp_off?;
     let (dc_ti, _) = resolve_class_typeinfo_from_registration(text, text_va, dc_reg)?;
     let (_, lic_parent_ti) = resolve_class_typeinfo_from_registration(text, text_va, lic_reg)?;
     let lic_parent_ti = lic_parent_ti?;
@@ -1613,6 +1660,7 @@ pub fn resolve_vitals_offsets_from_pe_bytes(
         weapon_incarnon_unlocked_off,
         weapon_cur_charges_off,
         weapon_max_charges_off,
+        decoration_hp_off,
         cipher_i32,
         cipher_f32,
         cipher_u16,

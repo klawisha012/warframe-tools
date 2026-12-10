@@ -1301,6 +1301,43 @@ fn enemy_is_damageable(p: &Process, addr: u64, vitals: &crate::vitals::VitalsOff
     Some(is_target_damageable(dead[0], decoded_hp, dc_invuln, dc_dmg_mult, dc_predeath))
 }
 
+fn is_decoration_hp_damageable(decoded_hp: Option<i32>) -> bool {
+    !decoded_hp.is_some_and(|hp| hp <= 0)
+}
+
+/// Mirrors `Decoration::GetHealth()` (`+0x68C` encrypted with `cipher_i32`): intact destructibles
+/// hold `hp > 0`, whereas destroyed props drop to `<= 0` before their zone handle is freed.
+fn decoration_is_damageable(p: &Process, addr: u64, vitals: &crate::vitals::VitalsOffsets) -> Option<bool> {
+    if !vitals.is_verified() {
+        return Some(true);
+    }
+    let mut hp_buf = [0u8; 8];
+    p.read_into(addr + vitals.decoration_hp_off - 4, &mut hp_buf).ok()?;
+    let shadow = u32::from_le_bytes(hp_buf[0..4].try_into().unwrap());
+    let raw = u32::from_le_bytes(hp_buf[4..8].try_into().unwrap());
+    let decoded = crate::vitals::decode_enc_i32_with_cipher(
+        raw,
+        shadow,
+        addr + vitals.decoration_hp_off,
+        vitals.cipher_i32,
+    );
+    Some(is_decoration_hp_damageable(decoded))
+}
+
+fn read_entity_bounds(p: &Process, addr: u64, pos: [f32; 3]) -> Option<([f32; 3], [f32; 3])> {
+    let bmin = p.pos(addr + 0x100).ok()?;
+    let bmax = p.pos(addr + 0x110).ok()?;
+    crate::valid_entity_bounds(pos, bmin, bmax)
+}
+
+fn bounds_center_or_pos(pos: [f32; 3], bounds: Option<([f32; 3], [f32; 3])>) -> [f32; 3] {
+    bounds.map_or(pos, |(lo, hi)| [
+        0.5 * (lo[0] + hi[0]),
+        0.5 * (lo[1] + hi[1]),
+        0.5 * (lo[2] + hi[2]),
+    ])
+}
+
 #[derive(Default)]
 struct AvatarTracker {
     active_addr: u64,
@@ -1441,6 +1478,7 @@ fn tick(p: &Process, base: u64, rvas: &RuntimeRvas, hwnd: isize, pid: u32, regis
     let objects: Vec<Object> = frame.objects.par_iter().filter(|e| !e.info.categories.is_empty()).filter_map(|e| {
         if p.q(e.handle).ok()? != e.address { return None; }
         let enemy = e.info.categories.iter().any(|c| c == "enemies");
+        let destructible = e.info.categories.iter().any(|c| c == "destructibles");
         let need_active = enemy || e.info.categories.iter().any(|c| c == "objectives" || c == "extraction_unlocked");
         if need_active {
             let mut flags = [0u8; 4];
@@ -1453,26 +1491,20 @@ fn tick(p: &Process, base: u64, rvas: &RuntimeRvas, hwnd: isize, pid: u32, regis
         {
             return None;
         }
+        if destructible && !decoration_is_damageable(p, e.address, &rvas.vitals_offsets)? {
+            return None;
+        }
         let pos = p.pos(e.address + 0x70).ok()?;
         if !finite(&pos) { return None; }
-        let destructible = e.info.categories.iter().any(|c| c == "destructibles");
         let bounds = (enemy || destructible)
-            .then(|| {
-                let bmin = p.pos(e.address + 0x100).ok()?;
-                let bmax = p.pos(e.address + 0x110).ok()?;
-                crate::valid_entity_bounds(pos, bmin, bmax)
-            })
+            .then(|| read_entity_bounds(p, e.address, pos))
             .flatten();
         // Голова (+0x4B0) с учётом живого AABB (+0x100/+0x110): корректно отслеживает присед, прыжок, полёт и сбитие с ног.
         let head = if enemy {
             let raw_head = p.pos(e.address + HEAD_OFFSET).ok();
             crate::resolve_posture_head(&e.info.names[0], &e.info.names, pos, bounds, raw_head)
         } else if destructible {
-            Some(bounds.map_or(pos, |(lo, hi)| [
-                0.5 * (lo[0] + hi[0]),
-                0.5 * (lo[1] + hi[1]),
-                0.5 * (lo[2] + hi[2]),
-            ]))
+            Some(bounds_center_or_pos(pos, bounds))
         } else {
             None
         };
@@ -1764,54 +1796,98 @@ pub fn start(shared: Arc<RwLock<Shared>>, pid: Option<u32>) {
                             *crate::LIVE_INCARNON.write().unwrap() = inc;
                         }
                         fast_tick = fast_tick.wrapping_add(1);
-                        // 1 кГц чтение залоченной цели (поза + 3D скорость) для исключения бэктрека по бегущим/прыгающим NPC.
+                        // 1 кГц чтение залоченной цели (поза + статус активности/разрушения) для мгновенного сброса наводки.
                         let tgt_ref = *crate::LIVE_TARGET_REF.read().unwrap();
-                        if let Some((t_addr, t_handle)) = tgt_ref {
-                            if t_addr != 0 && process.q(t_handle).ok() == Some(t_addr) {
-                                let mut flags_b = [0u8; 4];
-                                let active = process.read_into(t_addr + 0x24, &mut flags_b).is_ok()
-                                    && (u32::from_le_bytes(flags_b) & ACTIVE_FLAG != 0);
-                                let player_faction =
-                                    read_avatar_faction(&process, avatar, &rvas.vitals_offsets);
-                                let intern_table = process.q(base + rvas.intern_table).ok();
-                                let alive = active
-                                    && !enemy_is_allied(
-                                        &process,
-                                        t_addr,
-                                        player_faction,
-                                        intern_table,
-                                        &rvas.vitals_offsets,
-                                    )
-                                    && enemy_is_damageable(&process, t_addr, &rvas.vitals_offsets)
-                                        .unwrap_or(false);
-                                if let Ok(t_pos) = process.pos(t_addr + 0x70) {
-                                    if finite(&t_pos) {
-                                        let bmin = process.pos(t_addr + 0x100).ok();
-                                        let bmax = process.pos(t_addr + 0x110).ok();
-                                        let bounds = bmin.zip(bmax).and_then(|(lo, hi)| {
-                                            crate::valid_entity_bounds(t_pos, lo, hi)
-                                        });
-                                        let raw_head = process.pos(t_addr + HEAD_OFFSET).ok();
-                                        let aim_pos = crate::resolve_posture_head(
-                                            "",
-                                            &[],
-                                            t_pos,
-                                            bounds,
-                                            raw_head,
+                        if let Some(tgt) = tgt_ref {
+                            let now_t = Instant::now();
+                            if tgt.addr != 0 && process.q(tgt.handle).ok() == Some(tgt.addr) {
+                                match tgt.kind {
+                                    crate::LiveTargetKind::Enemy => {
+                                        let mut flags_b = [0u8; 4];
+                                        let active = process.read_into(tgt.addr + 0x24, &mut flags_b).is_ok()
+                                            && (u32::from_le_bytes(flags_b) & ACTIVE_FLAG != 0);
+                                        let player_faction =
+                                            read_avatar_faction(&process, avatar, &rvas.vitals_offsets);
+                                        let intern_table = process.q(base + rvas.intern_table).ok();
+                                        let alive = active
+                                            && !enemy_is_allied(
+                                                &process,
+                                                tgt.addr,
+                                                player_faction,
+                                                intern_table,
+                                                &rvas.vitals_offsets,
+                                            )
+                                            && enemy_is_damageable(&process, tgt.addr, &rvas.vitals_offsets)
+                                                .unwrap_or(false);
+                                        if let Ok(t_pos) = process.pos(tgt.addr + 0x70) {
+                                            if finite(&t_pos) {
+                                                let bounds = read_entity_bounds(&process, tgt.addr, t_pos);
+                                                let raw_head = process.pos(tgt.addr + HEAD_OFFSET).ok();
+                                                let aim_pos = crate::resolve_posture_head(
+                                                    "",
+                                                    &[],
+                                                    t_pos,
+                                                    bounds,
+                                                    raw_head,
+                                                )
+                                                .unwrap_or([t_pos[0], t_pos[1] + 1.55, t_pos[2]]);
+                                                *crate::LIVE_TARGET_TRACK.write().unwrap() =
+                                                    Some(crate::LiveTargetTrack {
+                                                        addr: tgt.addr,
+                                                        pos: t_pos,
+                                                        aim_pos,
+                                                        vel: [0.0; 3],
+                                                        alive,
+                                                        updated: now_t,
+                                                    });
+                                            }
+                                        }
+                                    }
+                                    crate::LiveTargetKind::Destructible => {
+                                        let alive = decoration_is_damageable(
+                                            &process,
+                                            tgt.addr,
+                                            &rvas.vitals_offsets,
                                         )
-                                        .unwrap_or([t_pos[0], t_pos[1] + 1.55, t_pos[2]]);
-                                        let now_t = Instant::now();
-                                        *crate::LIVE_TARGET_TRACK.write().unwrap() =
-                                            Some(crate::LiveTargetTrack {
-                                                addr: t_addr,
-                                                pos: t_pos,
-                                                aim_pos,
-                                                vel: [0.0; 3],
-                                                alive,
-                                                updated: now_t,
-                                            });
+                                        .unwrap_or(false);
+                                        if !alive {
+                                            *crate::LIVE_TARGET_TRACK.write().unwrap() =
+                                                Some(crate::LiveTargetTrack {
+                                                    addr: tgt.addr,
+                                                    pos: [0.0; 3],
+                                                    aim_pos: [0.0; 3],
+                                                    vel: [0.0; 3],
+                                                    alive: false,
+                                                    updated: now_t,
+                                                });
+                                        } else if let Ok(t_pos) = process.pos(tgt.addr + 0x70) {
+                                            if finite(&t_pos) {
+                                                let bounds = read_entity_bounds(&process, tgt.addr, t_pos);
+                                                let aim_pos = bounds_center_or_pos(t_pos, bounds);
+                                                *crate::LIVE_TARGET_TRACK.write().unwrap() =
+                                                    Some(crate::LiveTargetTrack {
+                                                        addr: tgt.addr,
+                                                        pos: t_pos,
+                                                        aim_pos,
+                                                        vel: [0.0; 3],
+                                                        alive: true,
+                                                        updated: now_t,
+                                                    });
+                                            }
+                                        }
                                     }
                                 }
+                            } else if tgt.addr != 0 {
+                                // Handle already cleared/freed: publish `alive: false` immediately so aim stops on the next arbiter tick.
+                                *crate::LIVE_TARGET_TRACK.write().unwrap() =
+                                    Some(crate::LiveTargetTrack {
+                                        addr: tgt.addr,
+                                        pos: [0.0; 3],
+                                        aim_pos: [0.0; 3],
+                                        vel: [0.0; 3],
+                                        alive: false,
+                                        updated: now_t,
+                                    });
                             } else {
                                 *crate::LIVE_TARGET_TRACK.write().unwrap() = None;
                             }
@@ -2014,6 +2090,10 @@ mod tests {
         assert!(!is_target_damageable(0, Some(500), true, Some(1.0), false));
         assert!(!is_target_damageable(0, Some(500), false, Some(0.0), false));
         assert!(!is_target_damageable(0, Some(500), false, Some(1.0), true));
+        assert!(is_decoration_hp_damageable(Some(100)));
+        assert!(is_decoration_hp_damageable(None));
+        assert!(!is_decoration_hp_damageable(Some(0)));
+        assert!(!is_decoration_hp_damageable(Some(-1)));
     }
 
     #[test]

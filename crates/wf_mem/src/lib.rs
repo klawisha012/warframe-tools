@@ -182,8 +182,21 @@ pub struct Snapshot {
 pub static LIVE: RwLock<Option<[f32; 16]>> = RwLock::new(None);
 pub static LIVE_CAMERA_POS: RwLock<Option<[f32; 3]>> = RwLock::new(None);
 pub static LIVE_PLAYER: RwLock<Option<[f32; 3]>> = RwLock::new(None);
-/// Currently locked combat target `(entity_address, handle_cell)` polled at ~1 kHz for zero-lag velocity tracking.
-pub static LIVE_TARGET_REF: RwLock<Option<(u64, u64)>> = RwLock::new(None);
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LiveTargetKind {
+    Enemy,
+    Destructible,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LiveTargetRef {
+    pub addr: u64,
+    pub handle: u64,
+    pub kind: LiveTargetKind,
+}
+
+/// Currently locked combat target polled at ~1 kHz for zero-lag posture tracking and liveness.
+pub static LIVE_TARGET_REF: RwLock<Option<LiveTargetRef>> = RwLock::new(None);
 pub static LIVE_TARGET_TRACK: RwLock<Option<LiveTargetTrack>> = RwLock::new(None);
 pub static LIVE_VITALS: RwLock<vitals::PlayerVitals> = RwLock::new(vitals::PlayerVitals {
     hp: None,

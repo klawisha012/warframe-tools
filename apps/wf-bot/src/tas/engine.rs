@@ -1464,9 +1464,10 @@ fn step_no_locomotion_tick(
             policy_claimed_slots: policy_claimed,
         },
     );
-    let (mut dir, combat_snap) = build_no_locomotion_directive(
+    let (mut dir, combat_snap) = build_no_locomotion_directive_with(
         input.cfg,
         &input.snap.objects,
+        Some(input.snap.updated),
         input.player,
         input.vel,
         cam_origin,
@@ -1489,8 +1490,18 @@ fn step_no_locomotion_tick(
     (combat_snap, guard_str, eff)
 }
 
+/// Returns the target address if the 1 kHz memory tracker already observed it die/break after `snap_updated`.
+fn dead_tracked_addr(snap_updated: Option<Instant>) -> Option<u64> {
+    let snap_t = snap_updated?;
+    wf_mem::LIVE_TARGET_TRACK
+        .read()
+        .unwrap()
+        .filter(|t| !t.alive && t.updated >= snap_t)
+        .map(|t| t.addr)
+}
+
 /// Resolves live target metadata `(addr, aim_offset)` for a chosen `CombatAction`
-/// and updates `wf_mem::LIVE_TARGET_REF` so the 1 kHz fast thread tracks this enemy's posture.
+/// and updates `wf_mem::LIVE_TARGET_REF` so the 1 kHz fast thread tracks this target.
 fn sync_live_target_metadata(action: CombatAction, objects: &[Object]) -> (u64, [f32; 3]) {
     let (target_id, aim_point) = match action {
         CombatAction::Shoot { target_id, aim_point, .. }
@@ -1506,16 +1517,32 @@ fn sync_live_target_metadata(action: CombatAction, objects: &[Object]) -> (u64, 
         .find(|(idx, o)| (o.address != 0 && o.address == target_id) || (*idx as u64 == target_id))
         .map(|(_, o)| o);
     if let Some(o) = matched {
-        if o.categories.iter().any(|c| c == "enemies") && o.address != 0 && o.handle != 0 {
-            *wf_mem::LIVE_TARGET_REF.write().unwrap() = Some((o.address, o.handle));
-            let base_head = o.head.unwrap_or([o.pos[0], o.pos[1] + 1.55, o.pos[2]]);
+        let live_kind = if o.categories.iter().any(|c| c == "enemies") {
+            Some(wf_mem::LiveTargetKind::Enemy)
+        } else if o.categories.iter().any(|c| c == "destructibles") {
+            Some(wf_mem::LiveTargetKind::Destructible)
+        } else {
+            None
+        };
+        if let (Some(kind), true) = (live_kind, o.address != 0 && o.handle != 0) {
+            *wf_mem::LIVE_TARGET_REF.write().unwrap() = Some(wf_mem::LiveTargetRef {
+                addr: o.address,
+                handle: o.handle,
+                kind,
+            });
+            let base_anchor = match kind {
+                wf_mem::LiveTargetKind::Enemy => {
+                    o.head.unwrap_or([o.pos[0], o.pos[1] + 1.55, o.pos[2]])
+                }
+                wf_mem::LiveTargetKind::Destructible => o.head.unwrap_or(o.pos),
+            };
             let raw_off = [
-                aim_point[0] - base_head[0],
-                aim_point[1] - base_head[1],
-                aim_point[2] - base_head[2],
+                aim_point[0] - base_anchor[0],
+                aim_point[1] - base_anchor[1],
+                aim_point[2] - base_anchor[2],
             ];
             let off_len = (raw_off[0] * raw_off[0] + raw_off[1] * raw_off[1] + raw_off[2] * raw_off[2]).sqrt();
-            // Keep explicit boss-weakspot offset only when aiming at a distinct sub-proxy (> 0.35 m from head).
+            // Keep explicit sub-offset (boss weakspot or wide prop LOS corner) only when distinct (> 0.35 m).
             let aim_offset = if off_len > 0.35 && off_len < 4.0 { raw_off } else { [0.0; 3] };
             return (o.address, aim_offset);
         }
@@ -1722,9 +1749,37 @@ fn build_standalone_combat_directive(
     coll_geom: Option<&wf_mem::geometry::Geometry>,
     weapon: WeaponState,
 ) -> PlannerDirective {
+    build_standalone_combat_directive_with(
+        cfg,
+        objects,
+        None,
+        player,
+        vel,
+        cam_origin,
+        cam_matrix,
+        sight_geom,
+        coll_geom,
+        weapon,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_standalone_combat_directive_with(
+    cfg: &TasConfig,
+    objects: &[Object],
+    snap_updated: Option<Instant>,
+    player: [f32; 3],
+    vel: [f32; 3],
+    cam_origin: [f32; 3],
+    cam_matrix: &[f32; 16],
+    sight_geom: Option<&wf_mem::geometry::Geometry>,
+    coll_geom: Option<&wf_mem::geometry::Geometry>,
+    weapon: WeaponState,
+) -> PlannerDirective {
     let cam_basis = camera_basis_from_matrix(cam_matrix);
     let max_half_fov_rad = (cfg.aim_fov_deg.clamp(0.0, 360.0) * 0.5).to_radians();
     let full_360 = cfg.aim_fov_deg >= 359.5;
+    let dead_addr = dead_tracked_addr(snap_updated);
     let candidates: Vec<CombatCandidate> = collect_combat_candidates(
         objects,
         [0.0; 3],
@@ -1733,7 +1788,7 @@ fn build_standalone_combat_directive(
         InteractGate::None,
     )
     .into_iter()
-    .filter(|c| !matches!(c.kind, TargetKind::DestructibleGrate))
+    .filter(|c| !matches!(c.kind, TargetKind::DestructibleGrate) && Some(c.id) != dead_addr)
     .filter(|c| {
         if full_360 {
             return true;
@@ -1810,10 +1865,44 @@ fn build_no_locomotion_directive(
     hold_incarnon: bool,
     keep_active_for_abilities: bool,
 ) -> (PlannerDirective, Option<([f32; 3], [f32; 3])>) {
+    build_no_locomotion_directive_with(
+        cfg,
+        objects,
+        None,
+        player,
+        vel,
+        cam_origin,
+        cam_matrix,
+        sight_geom,
+        coll_geom,
+        weapon,
+        allow_auto_incarnon,
+        hold_incarnon,
+        keep_active_for_abilities,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_no_locomotion_directive_with(
+    cfg: &TasConfig,
+    objects: &[Object],
+    snap_updated: Option<Instant>,
+    player: [f32; 3],
+    vel: [f32; 3],
+    cam_origin: [f32; 3],
+    cam_matrix: &[f32; 16],
+    sight_geom: Option<&wf_mem::geometry::Geometry>,
+    coll_geom: Option<&wf_mem::geometry::Geometry>,
+    weapon: WeaponState,
+    allow_auto_incarnon: bool,
+    hold_incarnon: bool,
+    keep_active_for_abilities: bool,
+) -> (PlannerDirective, Option<([f32; 3], [f32; 3])>) {
     if cfg.auto_aim || cfg.autofire {
-        let mut dir = build_standalone_combat_directive(
+        let mut dir = build_standalone_combat_directive_with(
             cfg,
             objects,
+            snap_updated,
             player,
             vel,
             cam_origin,
@@ -3692,6 +3781,7 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
                 let cam_basis = camera_basis_from_matrix(&matrix);
                 let max_half_fov_rad = (cfg.aim_fov_deg.clamp(0.0, 360.0) * 0.5).to_radians();
                 let full_360 = cfg.aim_fov_deg >= 359.5;
+                let dead_addr = dead_tracked_addr(Some(snap.updated));
                 let candidates: Vec<CombatCandidate> = collect_combat_candidates(
                     &snap.objects,
                     cap_vel_ema,
@@ -3700,6 +3790,7 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
                     effective_interact_gate,
                 )
                 .into_iter()
+                .filter(|c| Some(c.id) != dead_addr)
                 .filter(|c| {
                     let is_priority = matches!(
                         c.kind,
@@ -4902,8 +4993,11 @@ mod tests {
         );
     }
 
+    static LIVE_TRACK_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
     #[test]
     fn live_aim_tracks_posture_without_velocity_lead_and_drops_dead() {
+        let _guard = LIVE_TRACK_TEST_LOCK.lock().unwrap();
         let t1 = Instant::now();
         let addr = 0x1122_3344_5566u64;
         *wf_mem::LIVE_TARGET_TRACK.write().unwrap() = Some(wf_mem::LiveTargetTrack {
@@ -4975,7 +5069,10 @@ mod tests {
     }
 
     #[test]
-    fn standalone_combat_targets_destructible_loot_without_setting_live_enemy_ref() {
+    fn standalone_combat_targets_destructible_loot_and_drops_immediately_when_broken() {
+        let _guard = LIVE_TRACK_TEST_LOCK.lock().unwrap();
+        *wf_mem::LIVE_TARGET_REF.write().unwrap() = None;
+        *wf_mem::LIVE_TARGET_TRACK.write().unwrap() = None;
         let objs = vec![Object {
             address: 0xDEAD_BEEF,
             handle: 0xCAFE_BABE,
@@ -5008,9 +5105,11 @@ mod tests {
             reserve_ammo: 100,
         };
         let cam_matrix = wf_autopilot::tas_arbiter::matrix_from_yaw_pitch(0.0, 0.0);
-        let dir = build_standalone_combat_directive(
+        let snap_t0 = Instant::now();
+        let dir = build_standalone_combat_directive_with(
             &cfg,
             &objs,
+            Some(snap_t0),
             [0.0; 3],
             [0.0; 3],
             [0.0, 1.5, 0.0],
@@ -5028,8 +5127,42 @@ mod tests {
                 ..
             } if (aim_point[1] - 0.3).abs() < 0.01
         ));
-        assert_eq!(dir.combat_target_addr, 0);
-        assert!(wf_mem::LIVE_TARGET_REF.read().unwrap().is_none());
+        assert_eq!(dir.combat_target_addr, 0xDEAD_BEEF);
+        assert_eq!(
+            *wf_mem::LIVE_TARGET_REF.read().unwrap(),
+            Some(wf_mem::LiveTargetRef {
+                addr: 0xDEAD_BEEF,
+                handle: 0xCAFE_BABE,
+                kind: wf_mem::LiveTargetKind::Destructible,
+            })
+        );
+
+        // Once 1 kHz tracker reports destructible destroyed, both live aim and stale-snapshot re-selection stop immediately.
+        let t_broken = snap_t0 + Duration::from_millis(1);
+        *wf_mem::LIVE_TARGET_TRACK.write().unwrap() = Some(wf_mem::LiveTargetTrack {
+            addr: 0xDEAD_BEEF,
+            pos: [0.0; 3],
+            aim_pos: [0.0; 3],
+            vel: [0.0; 3],
+            alive: false,
+            updated: t_broken,
+        });
+        assert!(resolve_live_combat_aim(&dir, [0.0, 0.3, 6.0], [0.0, 1.5, 0.0], t_broken).is_none());
+        let dir_after = build_standalone_combat_directive_with(
+            &cfg,
+            &objs,
+            Some(snap_t0),
+            [0.0; 3],
+            [0.0; 3],
+            [0.0, 1.5, 0.0],
+            &cam_matrix,
+            None,
+            None,
+            weapon,
+        );
+        assert!(matches!(dir_after.combat.action, CombatAction::None));
+        *wf_mem::LIVE_TARGET_REF.write().unwrap() = None;
+        *wf_mem::LIVE_TARGET_TRACK.write().unwrap() = None;
     }
 
     #[test]
