@@ -175,10 +175,10 @@ export const MinigamesTab: Component<MinigamesTabProps> = (props) => {
                 <div class="wf-mono mt-0.5 text-[10px] text-[var(--wf-subtle)]">
                   отпусканий {props.mining.releases}
                   <Show when={props.mining.last_target_kind}>
-                    {(k) => ` · цель ${k() === "crit" ? "крит" : "зона"}`}
+                    {(k) => ` · цель ${k()}`}
                   </Show>
                   <Show when={props.mining.last_diff !== null}>
-                    {` · diff ${props.mining.last_diff}`}
+                    {` · Δ ${props.mining.last_diff}‰`}
                   </Show>
                 </div>
                 <Show when={props.mining.last_error}>
@@ -189,8 +189,8 @@ export const MinigamesTab: Component<MinigamesTabProps> = (props) => {
               </div>
 
               <p class="text-[11px] leading-relaxed text-[var(--wf-muted)]">
-                Зажмите ЛКМ на жиле с резаком — ассистент отслеживает шкалу вокруг прицела и
-                отпускает ЛКМ в крит-точке (или в центре скобок, если крит-зоны нет).
+                Чтение памяти Lua VM (MiningLaserReticle): зажмите ЛКМ на жиле — ассистент всегда
+                остановит добычу в gemSpot (или в sweetSpot, если у жилы нет gemSpot).
               </p>
             </div>
           }

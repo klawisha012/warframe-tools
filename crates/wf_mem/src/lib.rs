@@ -3,6 +3,7 @@
 pub mod ability_reader;
 pub mod capability_reader;
 pub mod hud_waypoint;
+pub mod mining_reader;
 pub mod names;
 pub mod offsets;
 pub mod portau_reader;
