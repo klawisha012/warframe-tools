@@ -27,8 +27,8 @@ use crate::Shared;
 
 const POLL_INTERVAL: Duration = Duration::from_millis(260);
 const AUTOPLAY_COOLDOWN: Duration = Duration::from_millis(950);
-const REMATCH_INITIAL_DELAY: Duration = Duration::from_millis(2200);
-const REMATCH_RETRY_COOLDOWN: Duration = Duration::from_millis(2200);
+const REMATCH_INITIAL_DELAY: Duration = Duration::from_millis(2000);
+const REMATCH_RETRY_COOLDOWN: Duration = Duration::from_millis(1800);
 const DRAG_STEPS: usize = 20;
 
 struct PortauInner {
@@ -46,6 +46,7 @@ struct PortauInner {
     match_finished: bool,
     match_finished_at: Option<Instant>,
     last_rematch_click_at: Option<Instant>,
+    rematch_attempts: u8,
     /// Tracks consecutive identical PaddleOCR parses so transient animation frames never trigger moves.
     stable_scan_hash: u64,
     stable_scan_hits: u8,
@@ -68,6 +69,7 @@ impl Default for PortauInner {
             match_finished: false,
             match_finished_at: None,
             last_rematch_click_at: None,
+            rematch_attempts: 0,
             stable_scan_hash: 0,
             stable_scan_hits: 0,
             started: false,
@@ -574,7 +576,7 @@ impl PortauRuntime {
                 g.update_match_finished(true, now);
                 if g.rematch_click_ready(now) {
                     g.state_dto.status = "Автоигра: поиск новой партии...".to_owned();
-                    Some(g.last_layout.rematch_btn)
+                    Some(g.rematch_target())
                 } else {
                     return;
                 }
@@ -617,6 +619,7 @@ impl PortauRuntime {
             let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
             g.last_rematch_click_at = Some(Instant::now());
             if clicked {
+                g.rematch_attempts = g.rematch_attempts.saturating_add(1);
                 g.last_fingerprint = 0;
                 g.force_rescan = true;
             }
@@ -830,6 +833,19 @@ impl PortauInner {
             self.match_finished = false;
             self.match_finished_at = None;
             self.last_rematch_click_at = None;
+            self.rematch_attempts = 0;
+        }
+    }
+
+    /// Selects the rematch button Y for win (with reward row) vs draw/loss (shifted up),
+    /// alternating on retries so unexpected layouts still get clicked cleanly.
+    fn rematch_target(&self) -> [f32; 2] {
+        let prefer_win = self.game.scores[0] > self.game.scores[1];
+        let use_win = prefer_win ^ (self.rematch_attempts % 2 == 1);
+        if use_win {
+            self.last_layout.rematch_btn
+        } else {
+            self.last_layout.rematch_btn_no_reward
         }
     }
 
@@ -1142,8 +1158,17 @@ mod tests {
         // Transitioning to finished starts the initial delay timer; repeated calls do not reset it.
         inner.update_match_finished(true, t0);
         inner.update_match_finished(true, t0 + Duration::from_secs(1));
-        assert!(!inner.rematch_click_ready(t0 + Duration::from_millis(2000)));
+        assert!(!inner.rematch_click_ready(t0 + Duration::from_millis(1800)));
         assert!(inner.rematch_click_ready(t0 + REMATCH_INITIAL_DELAY));
+
+        // Win targets lower button (reward row present); draw/loss targets upper button;
+        // retries alternate between both Y positions.
+        inner.game.scores = [32, 17];
+        assert_eq!(inner.rematch_target(), inner.last_layout.rematch_btn);
+        inner.game.scores = [25, 25];
+        assert_eq!(inner.rematch_target(), inner.last_layout.rematch_btn_no_reward);
+        inner.rematch_attempts = 1;
+        assert_eq!(inner.rematch_target(), inner.last_layout.rematch_btn);
 
         // After clicking, enforce retry cooldown until next match starts.
         let t_click = t0 + REMATCH_INITIAL_DELAY;
@@ -1153,6 +1178,7 @@ mod tests {
 
         // Starting a fresh match clears all rematch state.
         inner.update_match_finished(false, t_click + Duration::from_secs(5));
+        assert_eq!(inner.rematch_attempts, 0);
         assert!(!inner.rematch_click_ready(t_click + Duration::from_secs(10)));
     }
 }
