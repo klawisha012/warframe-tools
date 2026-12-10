@@ -25,10 +25,10 @@ use wf_proto::{AbilitySlotTelemetry, AvatarForm};
 
 /// SHA-256 of the verified `Warframe.x64.exe` build matching [`DEFAULT_OFFSETS`].
 pub const EXPECTED_ABILITY_EXE_SHA256: &str =
-    "ddfde1fcc67a8896b81703939438ac2d621e074ecd974b1aed6163a21eebb3fd";
+    "62ee408fbf604e06d331e0bc54384b89a7c2dc41a047608c48dcf302c69a88eb";
 
 /// Static `internTable` RVA matching [`EXPECTED_ABILITY_EXE_SHA256`].
-const STATIC_INTERN_TABLE_RVA: u64 = 0x28A_F250;
+const STATIC_INTERN_TABLE_RVA: u64 = 0x28A_E250;
 
 /// Upper sanity bound (in seconds) for decoded ability remaining duration and cooldown.
 pub const MAX_SANE_ABILITY_TIME_S: f32 = 3600.0;

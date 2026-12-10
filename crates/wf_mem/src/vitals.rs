@@ -24,10 +24,10 @@ use sha2::{Digest, Sha256};
 
 /// SHA-256 of the verified `Warframe.x64.exe` build matching [`DEFAULT_VITALS_OFFSETS`].
 pub const EXPECTED_VITALS_EXE_SHA256: &str =
-    "ddfde1fcc67a8896b81703939438ac2d621e074ecd974b1aed6163a21eebb3fd";
+    "62ee408fbf604e06d331e0bc54384b89a7c2dc41a047608c48dcf302c69a88eb";
 
 /// Static `internTable` RVA matching [`EXPECTED_VITALS_EXE_SHA256`].
-const STATIC_INTERN_TABLE_RVA: u64 = 0x28A_F250;
+const STATIC_INTERN_TABLE_RVA: u64 = 0x28A_E250;
 
 /// PE image base used for `.rdata` vtable function pointer decoding during static PE resolution.
 const PE_DEFAULT_IMAGE_BASE: u64 = 0x1_4000_0000;
@@ -44,6 +44,10 @@ pub enum CipherOp {
     Xor,
     /// `rol(raw, r) + (key - (addr >> s))`
     Add,
+    /// `(rol(raw, r) - (addr >> s)) ^ key`
+    SubXor,
+    /// `(rol(raw, r) ^ (addr >> s)) - key`
+    XorSub,
 }
 
 /// Shadow-word integrity check between `raw` and `shadow` (`[field - sizeof(T)]`).
@@ -54,6 +58,8 @@ pub enum ShadowOp {
     Xor,
     /// `shadow == raw.wrapping_add(mask)`
     Add,
+    /// `shadow == raw.rotate_right(8)` (mask unused / 0)
+    Ror8,
 }
 
 /// Dynamic 32-bit obfuscated-stat cipher parameters (extracted from `.text` on new builds).
@@ -69,13 +75,18 @@ pub struct StatCipher32 {
 
 impl StatCipher32 {
     pub const fn is_valid(&self) -> bool {
-        self.addr_shift > 0 && self.addr_shift <= 16 && self.rot_left < 32 && self.key != 0 && self.shadow_mask != 0
+        self.addr_shift > 0
+            && self.addr_shift <= 16
+            && self.rot_left < 32
+            && self.key != 0
+            && (self.shadow_mask != 0 || matches!(self.shadow_op, ShadowOp::Ror8))
     }
 
     pub const fn shadow_matches(&self, raw: u32, shadow: u32) -> bool {
         match self.shadow_op {
             ShadowOp::Xor => (raw ^ shadow) == self.shadow_mask,
             ShadowOp::Add => raw.wrapping_add(self.shadow_mask) == shadow,
+            ShadowOp::Ror8 => raw.rotate_right(8) == shadow,
         }
     }
 
@@ -88,6 +99,8 @@ impl StatCipher32 {
         let bits = match self.value_op {
             CipherOp::Xor => rot ^ addr_part ^ self.key,
             CipherOp::Add => rot.wrapping_add(self.key.wrapping_sub(addr_part)),
+            CipherOp::SubXor => rot.wrapping_sub(addr_part) ^ self.key,
+            CipherOp::XorSub => (rot ^ addr_part).wrapping_sub(self.key),
         };
         Some(bits)
     }
@@ -111,11 +124,14 @@ impl StatCipher32 {
         let pre = match self.value_op {
             CipherOp::Xor => plain ^ addr_part ^ self.key,
             CipherOp::Add => plain.wrapping_sub(self.key.wrapping_sub(addr_part)),
+            CipherOp::SubXor => (plain ^ self.key).wrapping_add(addr_part),
+            CipherOp::XorSub => plain.wrapping_add(self.key) ^ addr_part,
         };
         let raw = pre.rotate_right(self.rot_left as u32);
         let shadow = match self.shadow_op {
             ShadowOp::Xor => raw ^ self.shadow_mask,
             ShadowOp::Add => raw.wrapping_add(self.shadow_mask),
+            ShadowOp::Ror8 => raw.rotate_right(8),
         };
         (raw, shadow)
     }
@@ -134,13 +150,18 @@ pub struct StatCipher16 {
 
 impl StatCipher16 {
     pub const fn is_valid(&self) -> bool {
-        self.addr_shift > 0 && self.addr_shift <= 16 && self.rot_left < 16 && self.key != 0 && self.shadow_mask != 0
+        self.addr_shift > 0
+            && self.addr_shift <= 16
+            && self.rot_left < 16
+            && self.key != 0
+            && (self.shadow_mask != 0 || matches!(self.shadow_op, ShadowOp::Ror8))
     }
 
     pub const fn shadow_matches(&self, raw: u16, shadow: u16) -> bool {
         match self.shadow_op {
             ShadowOp::Xor => (raw ^ shadow) == self.shadow_mask,
             ShadowOp::Add => raw.wrapping_add(self.shadow_mask) == shadow,
+            ShadowOp::Ror8 => raw.rotate_right(8) == shadow,
         }
     }
 
@@ -153,6 +174,8 @@ impl StatCipher16 {
         let val = match self.value_op {
             CipherOp::Xor => rot ^ addr_part ^ self.key,
             CipherOp::Add => rot.wrapping_add(self.key.wrapping_sub(addr_part)),
+            CipherOp::SubXor => rot.wrapping_sub(addr_part) ^ self.key,
+            CipherOp::XorSub => (rot ^ addr_part).wrapping_sub(self.key),
         };
         Some(val)
     }
@@ -163,11 +186,14 @@ impl StatCipher16 {
         let pre = match self.value_op {
             CipherOp::Xor => plain ^ addr_part ^ self.key,
             CipherOp::Add => plain.wrapping_sub(self.key.wrapping_sub(addr_part)),
+            CipherOp::SubXor => (plain ^ self.key).wrapping_add(addr_part),
+            CipherOp::XorSub => plain.wrapping_add(self.key) ^ addr_part,
         };
         let raw = pre.rotate_right(self.rot_left as u32);
         let shadow = match self.shadow_op {
             ShadowOp::Xor => raw ^ self.shadow_mask,
             ShadowOp::Add => raw.wrapping_add(self.shadow_mask),
+            ShadowOp::Ror8 => raw.rotate_right(8),
         };
         (raw, shadow)
     }
@@ -175,28 +201,28 @@ impl StatCipher16 {
 
 /// Verified build ciphers for [`EXPECTED_VITALS_EXE_SHA256`].
 pub const DEFAULT_CIPHER_I32: StatCipher32 = StatCipher32 {
-    addr_shift: 4,
-    rot_left: 15, // ror 17
-    value_op: CipherOp::Add,
-    key: 0xD87E_C5E0,
+    addr_shift: 3,
+    rot_left: 3, // ror 29
+    value_op: CipherOp::SubXor,
+    key: 0x84BA_E772,
     shadow_op: ShadowOp::Add,
-    shadow_mask: 0xAED9_EA40,
+    shadow_mask: 0xCF9F_1732,
 };
 pub const DEFAULT_CIPHER_F32: StatCipher32 = StatCipher32 {
-    addr_shift: 3,
-    rot_left: 8, // ror 24
-    value_op: CipherOp::Xor,
-    key: 0x8B5D_1835,
-    shadow_op: ShadowOp::Add,
-    shadow_mask: 0x1197_D07D,
+    addr_shift: 5,
+    rot_left: 1, // ror 31
+    value_op: CipherOp::Add,
+    key: 0x8298_A220,
+    shadow_op: ShadowOp::Xor,
+    shadow_mask: 0x7B4D_E047,
 };
 pub const DEFAULT_CIPHER_U16: StatCipher16 = StatCipher16 {
     addr_shift: 4,
-    rot_left: 6, // ror 10
-    value_op: CipherOp::Add,
-    key: 0xF6BB,
-    shadow_op: ShadowOp::Xor,
-    shadow_mask: 0x243A,
+    rot_left: 12, // ror 4
+    value_op: CipherOp::XorSub,
+    key: 0x6F0B,
+    shadow_op: ShadowOp::Ror8,
+    shadow_mask: 0,
 };
 
 /// Verified memory layout offsets for `TennoAvatar`, `DamageController`, `LotusInventoryController`,
@@ -843,6 +869,14 @@ fn parse_rot32(win: &[u8]) -> Option<u8> {
             return Some(if w[1] < 0xC8 { w[2] } else { (32 - w[2]) & 31 });
         }
     }
+    // 2-byte rotate by 1 (`rol r32, 1` = `D1 C0..C7`, `ror r32, 1` = `D1 C8..CF`),
+    // avoiding `imm32` payloads inside an initial 7-byte `lea`/`add`.
+    let body = win.get(7..).unwrap_or(win);
+    for w in body.windows(2) {
+        if w[0] == 0xD1 && (0xC0..=0xCF).contains(&w[1]) {
+            return Some(if w[1] < 0xC8 { 1 } else { 31 });
+        }
+    }
     None
 }
 
@@ -904,21 +938,33 @@ fn find_shadow_op32(text: &[u8], key: u32, decode_rot_left: u8) -> Option<(Shado
         };
         let idx = pos + rel;
         let tail = &text[idx..(idx + 0x58).min(text.len())];
-        // Find inverse rotate instruction (`C1 C0..C7 enc_rol` or `C1 C8..CF decode_rot_left`)
+        // Find inverse rotate instruction (`C1 C0..C7 enc_rol` / `C1 C8..CF decode_rot_left`,
+        // or 2-byte `D1` shift-by-1).
         for k in 0..tail.len().saturating_sub(14) {
-            let is_inv_rot = tail[k] == 0xC1
+            let rot_len = if tail[k] == 0xC1
                 && ((matches!(tail[k + 1], 0xC0..=0xC7) && tail[k + 2] == enc_rol)
-                    || (matches!(tail[k + 1], 0xC8..=0xCF) && tail[k + 2] == decode_rot_left));
-            if !is_inv_rot {
+                    || (matches!(tail[k + 1], 0xC8..=0xCF) && tail[k + 2] == decode_rot_left))
+            {
+                3
+            } else if tail[k] == 0xD1
+                && ((matches!(tail[k + 1], 0xC0..=0xC7) && enc_rol == 1)
+                    || (matches!(tail[k + 1], 0xC8..=0xCF) && decode_rot_left == 1))
+            {
+                2
+            } else {
                 continue;
-            }
-            let after = &tail[k + 3..(k + 24).min(tail.len())];
+            };
+            let after = &tail[k + rot_len..(k + rot_len + 28).min(tail.len())];
             // Step past the raw `89` store instruction so ModR/M `0x05` (`[rip+disp32]`) is never mistaken for `add eax, imm32`.
             let Some(store_end) = x64_store32_len(after) else {
                 continue;
             };
             let rest = &after[store_end..];
             for m in 0..rest.len().saturating_sub(5) {
+                let rex_w = m > 0 && (rest[m - 1] & 0xF8) == 0x48;
+                if rex_w {
+                    continue;
+                }
                 // `05 imm32` (add eax, imm32)
                 if rest[m] == 0x05 && m + 6 <= rest.len() && rest[m + 5..].contains(&0x89) {
                     let mask = u32_le(rest, m + 1);
@@ -926,9 +972,9 @@ fn find_shadow_op32(text: &[u8], key: u32, decode_rot_left: u8) -> Option<(Shado
                         return Some((ShadowOp::Add, mask));
                     }
                 }
-                // `8D 8x imm32` (lea reg, [reg + imm32])
-                if rest[m] == 0x8D
-                    && (rest[m + 1] & 0xC0) == 0x80
+                // `81 C0..C7 imm32` (add r32, imm32) or `8D 8x imm32` (lea reg, [reg + imm32])
+                if ((rest[m] == 0x81 && (0xC0..=0xC7).contains(&rest[m + 1]))
+                    || (rest[m] == 0x8D && (rest[m + 1] & 0xC0) == 0x80))
                     && m + 7 <= rest.len()
                     && rest[m + 6..].contains(&0x89)
                 {
@@ -961,8 +1007,37 @@ fn find_shadow_op32(text: &[u8], key: u32, decode_rot_left: u8) -> Option<(Shado
     None
 }
 
-/// Scans `.text` for a 16-bit encoder (`66 C1 C0..C7 enc_rol` or `66 D1 C8..CF` near `key`)
-/// to extract `(ShadowOp, shadow_mask)`.
+fn match_rot16_prefix(code: &[u8], enc_rol: u8, decode_rot_left: u8) -> Option<usize> {
+    if code.len() < 3 || code[0] != 0x66 {
+        return None;
+    }
+    let rex = usize::from((0x40..=0x47).contains(&code[1]));
+    let op = *code.get(1 + rex)?;
+    let modrm = *code.get(2 + rex)?;
+    if op == 0xC1 && code.len() >= 4 + rex {
+        let imm = code[3 + rex];
+        if (matches!(modrm, 0xC0..=0xC7) && imm == enc_rol)
+            || (matches!(modrm, 0xC8..=0xCF) && imm == decode_rot_left)
+        {
+            return Some(4 + rex);
+        }
+    } else if op == 0xD1
+        && ((matches!(modrm, 0xC0..=0xC7) && enc_rol == 1)
+            || (matches!(modrm, 0xC8..=0xCF) && decode_rot_left == 1))
+    {
+        return Some(3 + rex);
+    }
+    None
+}
+
+fn has_16bit_store(slice: &[u8]) -> bool {
+    slice.windows(2).any(|w| w == [0x66, 0x89])
+        || slice
+            .windows(3)
+            .any(|w| w[0] == 0x66 && (0x40..=0x4F).contains(&w[1]) && w[2] == 0x89)
+}
+
+/// Scans `.text` for a 16-bit encoder (`66 [REX] C1/D1` near `key`) to extract `(ShadowOp, shadow_mask)`.
 fn find_shadow_op16(text: &[u8], key: u16, decode_rot_left: u8) -> Option<(ShadowOp, u16)> {
     let enc_rol = (16 - decode_rot_left) & 15;
     let key_b = key.to_le_bytes();
@@ -975,40 +1050,120 @@ fn find_shadow_op16(text: &[u8], key: u16, decode_rot_left: u8) -> Option<(Shado
         let win_lo = idx.saturating_sub(0x30);
         let win = &text[win_lo..(idx + 0x78).min(text.len())];
         for k in 0..win.len().saturating_sub(14) {
-            let is_inv_rot = win[k] == 0x66
-                && ((win[k + 1] == 0xC1
-                    && ((matches!(win[k + 2], 0xC0..=0xC7) && win[k + 3] == enc_rol)
-                        || (matches!(win[k + 2], 0xC8..=0xCF) && win[k + 3] == decode_rot_left)))
-                    || (win[k + 1] == 0xD1
-                        && ((matches!(win[k + 2], 0xC0..=0xC7) && enc_rol == 1)
-                            || (matches!(win[k + 2], 0xC8..=0xCF) && decode_rot_left == 1))));
-            if !is_inv_rot {
+            let Some(rot_len) = match_rot16_prefix(&win[k..], enc_rol, decode_rot_left) else {
                 continue;
-            }
+            };
             let pre = &win[k.saturating_sub(18)..k];
-            let after = &win[k..(k + 24).min(win.len())];
-            // Pattern: `mov r32, imm16` (`B8..BF xx xx 00 00` or `41 B8..BF xx xx 00 00`) in `pre`,
+            let after = &win[k + rot_len..(k + rot_len + 28).min(win.len())];
+            // Pattern A: `mov r32, imm16` (`B8..BF xx xx 00 00`) in `pre`,
             // followed by `66 89` (store raw) + `66 [41] 33` (xor) or `66 [41] 03` (add) + `66 89` (store shadow).
             let has_xor = after.windows(2).any(|w| w == [0x66, 0x33])
                 || after.windows(3).any(|w| w == [0x66, 0x41, 0x33]);
             let has_add = after.windows(2).any(|w| w == [0x66, 0x03])
                 || after.windows(3).any(|w| w == [0x66, 0x41, 0x03]);
-            if !has_xor && !has_add {
-                continue;
-            }
-            for m in (0..pre.len().saturating_sub(4)).rev() {
-                if (0xB8..=0xBF).contains(&pre[m]) && pre[m + 3] == 0 && pre[m + 4] == 0 {
-                    let mask = u16::from_le_bytes([pre[m + 1], pre[m + 2]]);
-                    if mask != 0 && mask != key {
-                        let op = if has_xor { ShadowOp::Xor } else { ShadowOp::Add };
-                        return Some((op, mask));
+            if has_xor || has_add {
+                for m in (0..pre.len().saturating_sub(4)).rev() {
+                    if (0xB8..=0xBF).contains(&pre[m]) && pre[m + 3] == 0 && pre[m + 4] == 0 {
+                        let mask = u16::from_le_bytes([pre[m + 1], pre[m + 2]]);
+                        if mask != 0 && mask != key {
+                            let op = if has_xor { ShadowOp::Xor } else { ShadowOp::Add };
+                            return Some((op, mask));
+                        }
                     }
+                }
+            }
+            // Pattern B: `66 [REX] 89` (store raw) + `66 [40..47] C1 C0..CF 08` (ror r16, 8) + `66 [REX] 89` (store shadow).
+            for p in 2..after.len().saturating_sub(5) {
+                let Some(ror8_len) = match_rot16_prefix(&after[p..], 8, 8) else {
+                    continue;
+                };
+                if has_16bit_store(&after[..p]) && has_16bit_store(&after[p + ror8_len..]) {
+                    return Some((ShadowOp::Ror8, 0));
                 }
             }
         }
         pos = idx + 1;
     }
     None
+}
+
+/// Checks for a 32-bit reg-to-reg ALU instruction (`op1`/`op2` with `ModRM >= 0xC0`), ignoring
+/// REX.W (`0x48`) pointer math and the `imm8` operands of `sar`/`rol`/`ror` (`C1 xx imm8`).
+fn has_reg_alu32(slice: &[u8], op1: u8, op2: u8) -> bool {
+    let mut i = 0usize;
+    while i + 1 < slice.len() {
+        if slice[i] == 0xC1 && (0xC0..=0xFF).contains(&slice[i + 1]) && i + 2 < slice.len() {
+            i += 3;
+            continue;
+        }
+        let b = slice[i];
+        let rex_w = i > 0 && slice[i - 1] == 0x48;
+        if !rex_w && (b == op1 || b == op2) && slice[i + 1] >= 0xC0 {
+            return true;
+        }
+        i += 1;
+    }
+    false
+}
+
+/// Extracts `(CipherOp, key)` from a 32-bit obfuscated-stat decoder body (after its field `lea`/`add`).
+fn parse_cipher32_value_op(body: &[u8], allow_small_mov_key: bool) -> Option<(CipherOp, u32)> {
+    // 1. Immediate `xor reg, key` (`[41] 81 F0..F7 imm32`) -> Xor or SubXor (preceded by reg-reg `sub`).
+    if let Some((pos, key)) = body.windows(6).enumerate().find_map(|(i, w)| {
+        let rex_w = i > 0 && body[i - 1] == 0x48;
+        (!rex_w && w[0] == 0x81 && (0xF0..=0xF7).contains(&w[1])).then(|| (i, u32_le(w, 2)))
+    }) {
+        let op = if has_reg_alu32(&body[..pos], 0x29, 0x2B) {
+            CipherOp::SubXor
+        } else {
+            CipherOp::Xor
+        };
+        return Some((op, key));
+    }
+    // 2. Immediate `sub reg, key` (`[41] 81 E8..EF imm32`) -> XorSub.
+    if let Some((_, key)) = body.windows(6).enumerate().find_map(|(i, w)| {
+        let rex_w = i > 0 && body[i - 1] == 0x48;
+        (!rex_w && w[0] == 0x81 && (0xE8..=0xEF).contains(&w[1])).then(|| (i, u32_le(w, 2)))
+    }) {
+        return Some((CipherOp::XorSub, key));
+    }
+    // 3. `mov r32, key` (`[41] B8..BF imm32`) + reg-reg `add` -> Add, or `xor` + `sub` -> XorSub.
+    body.windows(5).enumerate().find_map(|(i, w)| {
+        let rex_w = i > 0 && body[i - 1] == 0x48;
+        if rex_w || !(0xB8..=0xBF).contains(&w[0]) {
+            return None;
+        }
+        let k = u32_le(w, 1);
+        if k == 0 || (!allow_small_mov_key && k <= 0xFFFF) {
+            return None;
+        }
+        let tail = &body[i + 5..];
+        let head = &body[..i];
+        if has_reg_alu32(tail, 0x01, 0x03) || has_reg_alu32(head, 0x01, 0x03) {
+            Some((CipherOp::Add, k))
+        } else if (has_reg_alu32(tail, 0x31, 0x33) || has_reg_alu32(head, 0x31, 0x33))
+            && (has_reg_alu32(tail, 0x29, 0x2B) || has_reg_alu32(head, 0x29, 0x2B))
+        {
+            Some((CipherOp::XorSub, k))
+        } else {
+            None
+        }
+    })
+}
+
+/// Checks if `.text` contains `lea r64, [rcx + disp]` (`48/4C 8D modrm disp32`) near `key`.
+fn has_lea_rcx_with_key(text: &[u8], disp: u64, key: u32) -> bool {
+    let disp_b = (disp as u32).to_le_bytes();
+    let key_b = key.to_le_bytes();
+    text.windows(7).enumerate().any(|(i, w)| {
+        matches!(w[0], 0x48 | 0x4C)
+            && w[1] == 0x8D
+            && (w[2] & 0xC7) == 0x81
+            && w[3..7] == disp_b
+            && text[i..(i + 0x28).min(text.len())]
+                .windows(4)
+                .any(|k| k == key_b)
+    })
 }
 
 fn resolve_avatar_handle_via_typeinfo(text: &[u8], text_va: u64, ti_rva: u64) -> Option<u64> {
@@ -1070,30 +1225,16 @@ pub fn resolve_vitals_offsets_from_pe_bytes(
     let suit_delegation_handle_off = u32_le(text, h_energy + 3) as u64;
     let suit_delegation_flag_off = u32_le(text, h_energy + 17) as u64;
     let e_tail = &text[h_energy + 37..(h_energy + 96).min(text.len())];
-    if e_tail.len() < 28 || &e_tail[0..3] != [0x48, 0x8D, 0x81] {
+    let e_lea_ok = e_tail.len() >= 28
+        && ((matches!(e_tail[0], 0x48 | 0x4C) && e_tail[1] == 0x8D && (e_tail[2] & 0xC7) == 0x81)
+            || e_tail[0..3] == [0x48, 0x81, 0xC1]);
+    if !e_lea_ok {
         return None;
     }
     let suit_energy_off = u32_le(e_tail, 3) as u64;
     let f32_addr_shift = parse_sar_imm8(e_tail)?;
     let f32_rot_left = parse_rot32(e_tail)?;
-    let (f32_value_op, f32_key) = e_tail
-        .windows(6)
-        .find_map(|w| {
-            if w[0] == 0x81 && (0xF0..=0xF7).contains(&w[1]) {
-                Some((CipherOp::Xor, u32_le(w, 2)))
-            } else {
-                None
-            }
-        })
-        .or_else(|| {
-            e_tail.windows(5).find_map(|w| {
-                if (0xB8..=0xBF).contains(&w[0]) && e_tail.contains(&0x03) {
-                    Some((CipherOp::Add, u32_le(w, 1)))
-                } else {
-                    None
-                }
-            })
-        })?;
+    let (f32_value_op, f32_key) = parse_cipher32_value_op(&e_tail[7..], true)?;
     let (f32_shadow_op, f32_shadow_mask) = find_shadow_op32(text, f32_key, f32_rot_left)?;
     let cipher_f32 = StatCipher32 {
         addr_shift: f32_addr_shift,
@@ -1107,40 +1248,24 @@ pub fn resolve_vitals_offsets_from_pe_bytes(
     // 2. Avatar::SetHealth -> avatar_hp_off, avatar_dead_off, cipher_i32
     let h_hp_anchor = scan_pattern(
         text,
-        "0F 8F ? ? 00 00 85 D2 0F 8E ? ? 00 00 4C 89 64 24",
+        "0F 8F ? ? 00 00 85 D2 0F 8E ? ? 00 00 4C 89 ? 24",
     )?;
     let hp_pre = &text[h_hp_anchor.saturating_sub(0x48)..h_hp_anchor];
-    let avatar_hp_off = hp_pre
+    let (hp_lea_idx, avatar_hp_off) = hp_pre
         .windows(7)
-        .find_map(|w| {
-            if w[0] == 0x48 && w[1] == 0x8D && matches!(w[2], 0x81 | 0xB9) {
+        .enumerate()
+        .find_map(|(i, w)| {
+            if matches!(w[0], 0x48 | 0x4C) && w[1] == 0x8D && (w[2] & 0xC7) == 0x81 {
                 let d = u32_le(w, 3) as u64;
-                (0x300..=0x900).contains(&d).then_some(d)
+                (0x300..=0x900).contains(&d).then_some((i, d))
             } else {
                 None
             }
         })?;
-    let i32_addr_shift = parse_sar_imm8(hp_pre)?;
-    let i32_rot_left = parse_rot32(hp_pre)?;
-    let (i32_value_op, i32_key) = hp_pre
-        .windows(6)
-        .find_map(|w| {
-            if w[0] == 0x81 && (0xF0..=0xF7).contains(&w[1]) {
-                Some((CipherOp::Xor, u32_le(w, 2)))
-            } else {
-                None
-            }
-        })
-        .or_else(|| {
-            hp_pre.windows(5).find_map(|w| {
-                if (0xB8..=0xBF).contains(&w[0]) && hp_pre.contains(&0x03) {
-                    let k = u32_le(w, 1);
-                    (k > 0xFFFF).then_some((CipherOp::Add, k))
-                } else {
-                    None
-                }
-            })
-        })?;
+    let hp_body = &hp_pre[hp_lea_idx + 7..];
+    let i32_addr_shift = parse_sar_imm8(hp_body)?;
+    let i32_rot_left = parse_rot32(hp_body)?;
+    let (i32_value_op, i32_key) = parse_cipher32_value_op(hp_body, false)?;
     let (i32_shadow_op, i32_shadow_mask) = find_shadow_op32(text, i32_key, i32_rot_left)?;
     let cipher_i32 = StatCipher32 {
         addr_shift: i32_addr_shift,
@@ -1164,17 +1289,7 @@ pub fn resolve_vitals_offsets_from_pe_bytes(
 
     // 3. Avatar::GetBaseMaxHealth (verified getter at avatar_hp_off - 0x38 with cipher_i32.key)
     let cand_max_hp = avatar_hp_off.checked_sub(0x38)?;
-    let max_hp_lea = [0x48, 0x8D, 0x91]
-        .into_iter()
-        .chain((cand_max_hp as u32).to_le_bytes())
-        .collect::<Vec<u8>>();
-    let max_hp_ok = text.windows(max_hp_lea.len()).enumerate().any(|(i, w)| {
-        w == max_hp_lea.as_slice()
-            && text[i..(i + 0x28).min(text.len())]
-                .windows(4)
-                .any(|k| k == i32_key.to_le_bytes())
-    });
-    if !max_hp_ok {
+    if !has_lea_rcx_with_key(text, cand_max_hp, i32_key) {
         return None;
     }
     let avatar_base_max_hp_off = cand_max_hp;
@@ -1205,16 +1320,7 @@ pub fn resolve_vitals_offsets_from_pe_bytes(
             }) {
                 let shield_cand = m_max_shield.checked_sub(0x18)?;
                 // Verify shield_cand actually appears in a `GetShield` getter with cipher_i32.key!
-                let shield_lea = [0x48, 0x8D, 0x91]
-                    .into_iter()
-                    .chain((shield_cand as u32).to_le_bytes())
-                    .collect::<Vec<u8>>();
-                if text.windows(shield_lea.len()).enumerate().any(|(i, w)| {
-                    w == shield_lea.as_slice()
-                        && text[i..(i + 0x28).min(text.len())]
-                            .windows(4)
-                            .any(|k| k == i32_key.to_le_bytes())
-                }) {
+                if has_lea_rcx_with_key(text, shield_cand, i32_key) {
                     dc_shield_off = Some(shield_cand);
                     break;
                 }
@@ -1376,15 +1482,35 @@ pub fn resolve_vitals_offsets_from_pe_bytes(
     let weapon_ammo_in_clip_enc_off = u32_le(clip_tail, 3) as u64;
     let u16_addr_shift = parse_sar_imm8(clip_tail)?;
     let u16_rot_left = parse_rot16(clip_tail)?;
-    let u16_key = clip_tail.windows(5).find_map(|w| {
-        (w[0] == 0xB8 && w[3] == 0 && w[4] == 0).then(|| u16::from_le_bytes([w[1], w[2]]))
+    let u16_key = clip_tail[7..].windows(5).find_map(|w| {
+        ((0xB8..=0xBF).contains(&w[0]) && w[3] == 0 && w[4] == 0)
+            .then(|| u16::from_le_bytes([w[1], w[2]]))
     })?;
-    let u16_value_op = if clip_tail.windows(3).any(|w| w[0] == 0x66 && w[1] == 0x03) {
+    let clip_ops = &clip_tail[7..];
+    let pos_op16 = |op1: u8, op2: u8| {
+        clip_ops
+            .windows(2)
+            .position(|w| w[0] == 0x66 && (w[1] == op1 || w[1] == op2))
+            .or_else(|| {
+                clip_ops
+                    .windows(3)
+                    .position(|w| w[0] == 0x66 && (0x40..=0x4F).contains(&w[1]) && (w[2] == op1 || w[2] == op2))
+            })
+    };
+    let u16_value_op = if pos_op16(0x01, 0x03).is_some() {
         CipherOp::Add
-    } else if clip_tail.windows(3).any(|w| w[0] == 0x66 && w[1] == 0x33) {
-        CipherOp::Xor
     } else {
-        return None;
+        match (pos_op16(0x31, 0x33), pos_op16(0x29, 0x2B)) {
+            (Some(px), Some(ps)) => {
+                if px < ps {
+                    CipherOp::XorSub
+                } else {
+                    CipherOp::SubXor
+                }
+            }
+            (Some(_), None) => CipherOp::Xor,
+            _ => return None,
+        }
     };
     let (u16_shadow_op, u16_shadow_mask) = find_shadow_op16(text, u16_key, u16_rot_left)?;
     let cipher_u16 = StatCipher16 {
@@ -1641,7 +1767,7 @@ mod tests {
         // Regression: `mov [rip+disp32], eax` (`89 05 ...`) must not fool `find_shadow_op32` into reading disp32 as `05 imm32`.
         let mut encoder = Vec::new();
         encoder.extend_from_slice(&DEFAULT_CIPHER_I32.key.wrapping_neg().to_le_bytes());
-        encoder.extend_from_slice(&[0xC1, 0xC0, 17]); // rol eax, 17
+        encoder.extend_from_slice(&[0xC1, 0xC8, DEFAULT_CIPHER_I32.rot_left]); // ror eax, rot_left
         encoder.extend_from_slice(&[0x89, 0x05, 0x63, 0x8A, 0x8E, 0x02]); // mov [rip+0x028E8A63], eax
         encoder.push(0x05);
         encoder.extend_from_slice(&DEFAULT_CIPHER_I32.shadow_mask.to_le_bytes()); // add eax, shadow_mask
@@ -1650,6 +1776,69 @@ mod tests {
             find_shadow_op32(&encoder, DEFAULT_CIPHER_I32.key, DEFAULT_CIPHER_I32.rot_left),
             Some((ShadowOp::Add, DEFAULT_CIPHER_I32.shadow_mask))
         );
+
+        // Cover SubXor, XorSub, and Ror8 roundtrips + x64 instruction patterns (D1, 81 C0..C7, 41 81 F1, 66 C1 C8 08).
+        let sub_xor = StatCipher32 {
+            addr_shift: 3,
+            rot_left: 3,
+            value_op: CipherOp::SubXor,
+            key: 0x84BA_E772,
+            shadow_op: ShadowOp::Add,
+            shadow_mask: 0xCF9F_1732,
+        };
+        let (raw_sx, sh_sx) = sub_xor.encode_u32(420, hp_addr);
+        assert_eq!(sub_xor.decode_i32(raw_sx, sh_sx, hp_addr), Some(420));
+        assert_eq!(sub_xor.decode_i32(raw_sx, sh_sx ^ 1, hp_addr), None);
+
+        let xor_sub16 = StatCipher16 {
+            addr_shift: 4,
+            rot_left: 12,
+            value_op: CipherOp::XorSub,
+            key: 0x6F0B,
+            shadow_op: ShadowOp::Ror8,
+            shadow_mask: 0,
+        };
+        let (raw_xs, sh_xs) = xor_sub16.encode_u16(90, field);
+        assert!(xor_sub16.is_valid());
+        assert_eq!(xor_sub16.decode_u16(raw_xs, sh_xs, field), Some(90));
+        assert_eq!(xor_sub16.decode_u16(raw_xs, sh_xs ^ 1, field), None);
+
+        // `SubXor` decoder: `sar rdi, 3; rol r9d, 3; sub r9d, edi; xor r9d, 0x84BAE772`
+        let sub_xor_dec = [
+            0x48, 0xC1, 0xFF, 0x03, 0x41, 0xC1, 0xC1, 0x03, 0x44, 0x2B, 0xCF, 0x41, 0x81, 0xF1,
+            0x72, 0xE7, 0xBA, 0x84,
+        ];
+        assert_eq!(parse_rot32(&sub_xor_dec), Some(3));
+        assert_eq!(
+            parse_cipher32_value_op(&sub_xor_dec, false),
+            Some((CipherOp::SubXor, 0x84BA_E772))
+        );
+
+        // `D1 C2` (`rol edx, 1`) + `D1 C9` (`ror ecx, 1`) + `35` shadow xor
+        let rol1_dec = [
+            0x48, 0x81, 0xC1, 0xC8, 0x39, 0x00, 0x00, 0xB8, 0x20, 0xA2, 0x98, 0x82, 0x8B, 0x11,
+            0x48, 0xC1, 0xF9, 0x05, 0x2B, 0xC1, 0xD1, 0xC2, 0x03, 0xD0,
+        ];
+        assert_eq!(parse_rot32(&rol1_dec), Some(1));
+        assert_eq!(
+            parse_cipher32_value_op(&rol1_dec[7..], true),
+            Some((CipherOp::Add, 0x8298_A220))
+        );
+        let enc_ror1 = [
+            0x20, 0xA2, 0x98, 0x82, 0x2B, 0xC8, 0xD1, 0xC9, 0x89, 0x0B, 0x35, 0x47, 0xE0, 0x4D,
+            0x7B, 0x89, 0x43, 0xFC, 0xC3, 0x90, 0x90, 0x90,
+        ];
+        assert_eq!(
+            find_shadow_op32(&enc_ror1, 0x8298_A220, 1),
+            Some((ShadowOp::Xor, 0x7B4D_E047))
+        );
+
+        // `ShadowOp::Ror8` 16-bit encoder: `mov eax, 0x6F0B ... ror ax, 12; mov [rsi], ax; ror ax, 8; mov [rsi-2], ax`
+        let enc_ror8_16 = [
+            0x0B, 0x6F, 0x66, 0xC1, 0xC8, 0x0C, 0x66, 0x89, 0x06, 0x66, 0xC1, 0xC8, 0x08, 0x66,
+            0x89, 0x46, 0xFE,
+        ];
+        assert_eq!(find_shadow_op16(&enc_ror8_16, 0x6F0B, 12), Some((ShadowOp::Ror8, 0)));
     }
 
     fn build_full_fixture() -> (FakeMem, u64, u64) {

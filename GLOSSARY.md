@@ -237,7 +237,7 @@ _Avoid_: always-on-top окно (о Wayland-окне оверлея), layer wind
 Временный разрыв чтения процесса игры во время записи **Run Replay**, восстанавливаемый в рамках того же забега.
 
 **Strict SHA-256 Gate & TypeInfo Validation**:
-Трёхуровневая схема защиты read-only адаптера `wf_mem` от патчей (`type_info.rs`, `RuntimeRvas`, `VitalsOffsets`, `AbilityOffsets`): статические смещения и параметры обфускации статов (`StatCipher32`/`StatCipher16`: `Xor`/`Add`, сдвиг адреса, поворот и маска теневого слова) доверяются только при точном совпадении `SHA-256` `Warframe.x64.exe`, иначе извлекаются из PE `.text`/`.rdata` с fail-closed инвалидацией в нули; типы игровых объектов проверяются по `TypeInfo` (`obj + 0x08 -> internTable`), без хрупких vtable RVA.
+Трёхуровневая схема защиты read-only адаптера `wf_mem` от патчей (`type_info.rs`, `RuntimeRvas`, `VitalsOffsets`, `AbilityOffsets`): статические смещения и параметры обфускации статов (`StatCipher32`/`StatCipher16`: операции `Xor`/`Add`/`SubXor`/`XorSub`, сдвиг адреса, поворот и теневое слово `Xor`/`Add`/`Ror8`) доверяются только при точном совпадении `SHA-256` `Warframe.x64.exe`, иначе извлекаются из PE `.text`/`.rdata` с fail-closed инвалидацией в нули; типы игровых объектов проверяются по `TypeInfo` (`obj + 0x08 -> internTable`), без хрупких vtable RVA.
 _Avoid_: vtable RVA check, static fallback on patch
 
 ## 7. Платформа

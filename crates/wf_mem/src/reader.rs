@@ -16,17 +16,17 @@ use crate::sys_proc_linux::Proc;
 
 type R<T> = Result<T, String>;
 
-const EXPECTED_SHA256: &str = "ddfde1fcc67a8896b81703939438ac2d621e074ecd974b1aed6163a21eebb3fd";
-const CONTEXT_HANDLE_RVA: u64 = 0x27B8010;
-/// Fallback global `CompactArray<Pair<u64, Handle>>` (`ptr` at `+0x272E278`, `byte_len: u32` at `+0x272E280`)
+const EXPECTED_SHA256: &str = "62ee408fbf604e06d331e0bc54384b89a7c2dc41a047608c48dcf302c69a88eb";
+const CONTEXT_HANDLE_RVA: u64 = 0x27B7010;
+/// Fallback global `CompactArray<Pair<u64, Handle>>` (`ptr` at `+0x272D278`, `byte_len: u32` at `+0x272D280`)
 /// holding live subsystem singletons sorted by pointer key (including `RegionMgrImpl`), which stays
 /// populated when `CONTEXT_HANDLE_RVA` points to the static null handle (Sanctuary Onslaught / client squad).
 /// Because the array is key-sorted, `RegionMgrImpl`'s slot index shifts across sessions and multiplayer squads.
-const CLIENT_REGION_ARRAY_RVA: u64 = 0x272E278;
+const CLIENT_REGION_ARRAY_RVA: u64 = 0x272D278;
 const CLIENT_REGION_ENTRY_BYTES: usize = 16;
 const CLIENT_REGION_MAX_ENTRIES: usize = 256;
-const INTERN_TABLE_RVA: u64 = 0x28AF250;
-const ENTITY_TYPE_RVA: u64 = 0x28E0960;
+const INTERN_TABLE_RVA: u64 = 0x28AE250;
+const ENTITY_TYPE_RVA: u64 = 0x28DF960;
 const MAX_BYTES: u32 = 64 * 1024 * 1024;
 const TICK: Duration = Duration::from_millis(50);
 
