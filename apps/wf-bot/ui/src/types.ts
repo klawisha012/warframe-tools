@@ -36,6 +36,15 @@ export interface PortauMove {
   win_prob: number;
 }
 
+export interface PortauForecastStep {
+  my_turn: boolean;
+  kind: PortauMoveKind;
+  card_label: string;
+  slot_label: string;
+  immediate_pts: number;
+  score_after: [number, number];
+}
+
 export interface PortauEspHint {
   kind: PortauMoveKind;
   from_x: number;
@@ -65,6 +74,7 @@ export interface PortauState {
   solve_ms: number;
   best_move: PortauMove | null;
   ranked_moves: PortauMove[];
+  forecast: PortauForecastStep[];
   esp_hint: PortauEspHint | null;
   last_error: string | null;
   last_debug_path: string | null;
@@ -102,6 +112,7 @@ export function defaultPortauState(): PortauState {
     solve_ms: 0,
     best_move: null,
     ranked_moves: [],
+    forecast: [],
     esp_hint: null,
     last_error: null,
     last_debug_path: null,

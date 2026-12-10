@@ -9,12 +9,12 @@ use std::sync::{Arc, Condvar, Mutex, OnceLock, RwLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use wf_autopilot::portau::{
-    infer_remaining_deck, solve, Card, EvaluatedMove, PortauDeckTracker, PortauMove, PortauState,
-    SlotState, SolverConfig, BOARD_SLOTS, HAND_SIZE, RANK_LABELS,
+    infer_remaining_deck, solve, Card, EvaluatedMove, ForecastStep, PortauDeckTracker, PortauMove,
+    PortauState, SlotState, SolverConfig, BOARD_SLOTS, HAND_SIZE, RANK_LABELS,
 };
 use wf_proto::{
-    PortauEspHintDto, PortauMode, PortauMoveDto, PortauMoveKindDto, PortauOverrideRequest,
-    PortauSlotDto, PortauStateDto,
+    PortauEspHintDto, PortauForecastStepDto, PortauMode, PortauMoveDto, PortauMoveKindDto,
+    PortauOverrideRequest, PortauSlotDto, PortauStateDto,
 };
 
 use crate::aim;
@@ -317,6 +317,7 @@ impl PortauRuntime {
             g.state_dto.esp_hint = None;
             g.state_dto.best_move = None;
             g.state_dto.ranked_moves.clear();
+            g.state_dto.forecast.clear();
             g.state_dto.status = match mode {
                 PortauMode::Advisor => "Советник: ожидание стола Порто...".to_owned(),
                 PortauMode::Autoplay => "Автоигра: ожидание стола Порто...".to_owned(),
@@ -719,6 +720,38 @@ fn build_esp_hint(layout: &PortauLayout, mv: &PortauMoveDto) -> PortauEspHintDto
     }
 }
 
+fn format_forecast_step_dto(step: ForecastStep) -> PortauForecastStepDto {
+    let (kind, card_label, slot_label) = match step.mv {
+        PortauMove::Place { slot, .. } => {
+            let slot_name = RANK_LABELS.get(slot as usize).copied().unwrap_or("?");
+            let kind = if step.is_joker_steal {
+                PortauMoveKindDto::StealJoker
+            } else {
+                PortauMoveKindDto::Place
+            };
+            (kind, step.card.label().to_owned(), slot_name.to_owned())
+        }
+        PortauMove::SwapOne { .. } => (
+            PortauMoveKindDto::SwapOne,
+            step.card.label().to_owned(),
+            "Обмен (-1)".to_owned(),
+        ),
+        PortauMove::SwapAll => (
+            PortauMoveKindDto::SwapAll,
+            "Вся рука".to_owned(),
+            "Обмен всех".to_owned(),
+        ),
+    };
+    PortauForecastStepDto {
+        my_turn: step.actor == 0,
+        kind,
+        card_label,
+        slot_label,
+        immediate_pts: step.immediate_pts,
+        score_after: step.score_after,
+    }
+}
+
 fn recompute_solution(g: &mut PortauInner) {
     let mut board_dto = [PortauSlotDto::Empty; BOARD_SLOTS];
     for i in 0..BOARD_SLOTS {
@@ -741,6 +774,7 @@ fn recompute_solution(g: &mut PortauInner) {
     if g.game.is_terminal() {
         g.state_dto.best_move = None;
         g.state_dto.ranked_moves.clear();
+        g.state_dto.forecast.clear();
         g.state_dto.esp_hint = None;
         g.state_dto.status = if g.game.scores[0] > g.game.scores[1] {
             format!("Победа ({} : {})", g.game.scores[0], g.game.scores[1])
@@ -755,6 +789,7 @@ fn recompute_solution(g: &mut PortauInner) {
     if g.game.turn != 0 {
         g.state_dto.best_move = None;
         g.state_dto.ranked_moves.clear();
+        g.state_dto.forecast.clear();
         g.state_dto.esp_hint = None;
         g.state_dto.status = "Ход соперника — ожидание...".to_owned();
         return;
@@ -764,8 +799,13 @@ fn recompute_solution(g: &mut PortauInner) {
     let ranked: Vec<PortauMoveDto> = search
         .ranked_moves
         .iter()
-        .take(3)
+        .take(1)
         .map(|&ev| format_move_dto(&g.game, ev))
+        .collect();
+    let forecast: Vec<PortauForecastStepDto> = search
+        .forecast
+        .into_iter()
+        .map(format_forecast_step_dto)
         .collect();
     let best = ranked.first().cloned();
     let hint = best.as_ref().map(|b| build_esp_hint(&g.last_layout, b));
@@ -775,6 +815,7 @@ fn recompute_solution(g: &mut PortauInner) {
     g.state_dto.solve_ms = search.elapsed_ms;
     g.state_dto.best_move = best.clone();
     g.state_dto.ranked_moves = ranked;
+    g.state_dto.forecast = forecast;
     g.state_dto.esp_hint = if g.mode == PortauMode::Off { None } else { hint };
     g.state_dto.status = match best {
         Some(ref b) => format!(

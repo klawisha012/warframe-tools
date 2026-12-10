@@ -42,6 +42,16 @@ pub struct PortauMoveDto {
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct PortauForecastStepDto {
+    pub my_turn: bool,
+    pub kind: PortauMoveKindDto,
+    pub card_label: String,
+    pub slot_label: String,
+    pub immediate_pts: i16,
+    pub score_after: [i16; 2],
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct PortauEspHintDto {
     pub kind: PortauMoveKindDto,
     pub from_x: f32,
@@ -73,6 +83,7 @@ pub struct PortauStateDto {
     pub solve_ms: u64,
     pub best_move: Option<PortauMoveDto>,
     pub ranked_moves: Vec<PortauMoveDto>,
+    pub forecast: Vec<PortauForecastStepDto>,
     pub esp_hint: Option<PortauEspHintDto>,
     pub last_error: Option<String>,
     pub last_debug_path: Option<String>,
@@ -109,6 +120,7 @@ impl Default for PortauStateDto {
             solve_ms: 0,
             best_move: None,
             ranked_moves: Vec::new(),
+            forecast: Vec::new(),
             esp_hint: None,
             last_error: None,
             last_debug_path: None,

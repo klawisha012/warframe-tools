@@ -445,11 +445,25 @@ pub struct EvaluatedMove {
     pub is_joker_steal: bool,
 }
 
+/// Predicted step in the solver's Principal Variation (multi-move lookahead).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ForecastStep {
+    /// Player making this move (`0` = us, `1` = opponent).
+    pub actor: u8,
+    pub mv: PortauMove,
+    pub card: Card,
+    pub immediate_pts: i16,
+    pub is_joker_steal: bool,
+    pub score_after: [i16; 2],
+}
+
 #[derive(Clone, Debug)]
 pub struct SearchResult {
     pub best_move: Option<EvaluatedMove>,
     /// Ranked candidate moves (highest `expected_value` first, up to top-N).
     pub ranked_moves: Vec<EvaluatedMove>,
+    /// Predicted optimal line for the next several plies over visible hands.
+    pub forecast: Vec<ForecastStep>,
     pub depth_reached: u8,
     pub nodes_searched: u64,
     pub elapsed_ms: u64,
@@ -472,9 +486,9 @@ pub struct SolverConfig {
 impl Default for SolverConfig {
     fn default() -> Self {
         Self {
-            time_budget_ms: 350,
-            max_depth: 6,
-            max_nodes: 250_000,
+            time_budget_ms: 300,
+            max_depth: 8,
+            max_nodes: 600_000,
             swap_all_samples: 32,
             allow_swap_one_in_search: true,
         }
@@ -591,7 +605,14 @@ pub fn evaluate_state(state: &PortauState) -> f32 {
     let mut has_rank = [[false; NUM_RANKS]; 2];
     let mut hand_val = [0.0f32; 2];
     let empty_f = empty as f32;
-    let joker_scale = (empty_f.min(5.0) / 5.0) * 3.1 + 1.1;
+    // Jokers are high-leverage +7 finishers: preserve them for +7 (or +4 only when forced).
+    let joker_scale = if empty >= 3 {
+        5.3
+    } else if empty == 2 {
+        4.6
+    } else {
+        (best_empty_pts as f32).max(2.0)
+    };
 
     for p in 0..2 {
         let mut playable_count = 0u8;
@@ -651,9 +672,9 @@ pub fn evaluate_state(state: &PortauState) -> f32 {
                             if !dup {
                                 // Stealing a Joker yields 0 pts and flips parity: strong early/mid, weak late.
                                 let steal_v = if empty >= 5 {
-                                    1.45
+                                    2.35
                                 } else if empty >= 3 {
-                                    0.65
+                                    1.25
                                 } else {
                                     -0.25
                                 };
@@ -798,7 +819,7 @@ fn expected_unknown_draw_bonus(state: &PortauState, for_player: usize) -> f32 {
         sum += cnt * v;
     }
     if state.deck[JOKER_BUCKET] > 0 {
-        let jv = (empty.min(5) as f32 / 5.0) * 3.1 + 1.1;
+        let jv = if empty >= 3 { 5.3 } else if empty == 2 { 4.6 } else { 3.5 };
         sum += state.deck[JOKER_BUCKET] as f32 * jv;
     }
     let avg_pts = sum / (total as f32);
@@ -821,12 +842,18 @@ fn order_moves(state: &PortauState, moves: &mut [PortauMove]) {
                     && state.board[s] == SlotState::Joker
                 {
                     // Joker steal priority: high in early/midgame, lower in late endgame.
-                    if empty >= 5 { 65 } else { 25 }
+                    if empty >= 5 { 75 } else { 25 }
                 } else {
                     let pts = score_placement(&state.board, s) as i32;
-                    // Prefer natural card over Joker at equal immediate score to save Joker!
-                    let save_joker = if card == Card::Joker { 0 } else { 8 };
-                    pts * 15 + save_joker
+                    if card == Card::Joker {
+                        match pts {
+                            7 => 105,
+                            4 => 30,
+                            _ => -5,
+                        }
+                    } else {
+                        pts * 15 + 8
+                    }
                 }
             }
             PortauMove::SwapOne { hand_idx } => {
@@ -1216,19 +1243,19 @@ fn eval_root_move(
             if total_w <= 0.0 {
                 return evaluate_state(state);
             }
-            // Note: SwapOne keeps our turn, so search depth stays `depth` (capped at 4 to keep it crisp).
-            let sub_depth = depth.min(4);
+            // SwapOne keeps our turn (0 placements), so match Place's exact total placement
+            // horizon (`depth`) to eliminate odd-even leaf turn bias.
             let mut exp = 0.0f32;
             for (card, w) in buckets {
                 let child = state.apply_swap_one(hand_idx, Some(card));
                 let v = alphabeta(
                     &child,
-                    sub_depth,
+                    depth,
                     -200.0,
                     200.0,
                     1,
                     0,
-                    cfg.allow_swap_one_in_search,
+                    false,
                     ctx,
                 );
                 exp += (w as f32 / total_w) * v;
@@ -1248,6 +1275,100 @@ fn eval_root_move(
     }
 }
 
+/// Extracts a concrete multi-move Principal Variation over the visible hands starting from `first_mv`.
+fn extract_forecast(
+    norm: &PortauState,
+    first_mv: PortauMove,
+    max_plies: usize,
+    flipped: bool,
+) -> Vec<ForecastStep> {
+    let mut out = Vec::with_capacity(max_plies);
+    let mut cur = *norm;
+    let mut mv = first_mv;
+
+    for step in 0..max_plies {
+        let p = cur.turn as usize;
+        let card = match mv {
+            PortauMove::Place { hand_idx, .. } | PortauMove::SwapOne { hand_idx } => {
+                cur.hands[p][hand_idx as usize]
+            }
+            PortauMove::SwapAll => Card::Empty,
+        };
+        let immediate_pts = cur.immediate_points(mv);
+        let is_joker_steal = cur.is_joker_steal(mv);
+
+        let next = match mv {
+            PortauMove::Place { hand_idx, slot } => cur.apply_place(hand_idx, slot, None),
+            PortauMove::SwapOne { hand_idx } => cur.apply_swap_one(hand_idx, None),
+            PortauMove::SwapAll => cur.apply_swap_all([Card::Empty; HAND_SIZE]),
+        };
+
+        let score_after = if flipped {
+            [next.scores[1], next.scores[0]]
+        } else {
+            next.scores
+        };
+        let actor = if flipped { 1 - cur.turn } else { cur.turn };
+
+        out.push(ForecastStep {
+            actor,
+            mv,
+            card,
+            immediate_pts,
+            is_joker_steal,
+            score_after,
+        });
+
+        // Stop forecast after random-draw swaps or terminal board (we don't invent unknown draws).
+        if !matches!(mv, PortauMove::Place { .. }) || next.is_terminal() || step + 1 >= max_plies {
+            break;
+        }
+        cur = next;
+
+        let mut moves = cur.legal_moves(false);
+        if moves.is_empty() {
+            break;
+        }
+        order_moves(&cur, &mut moves);
+
+        let rem_depth = ((max_plies - step - 1) as u8).clamp(1, 4);
+        let mut pv_ctx = SearchCtx::new(SolverConfig {
+            time_budget_ms: 0,
+            max_depth: rem_depth,
+            max_nodes: 12_000,
+            swap_all_samples: 3,
+            allow_swap_one_in_search: false,
+        });
+        let maximizing = cur.turn == 0;
+        let mut best_mv = moves[0];
+        let mut best_val = if maximizing {
+            f32::NEG_INFINITY
+        } else {
+            f32::INFINITY
+        };
+        for cand in moves {
+            let v = eval_move_in_tree(
+                &cur,
+                cand,
+                rem_depth,
+                -200.0,
+                200.0,
+                0,
+                0,
+                false,
+                &mut pv_ctx,
+            );
+            if (maximizing && v > best_val) || (!maximizing && v < best_val) {
+                best_val = v;
+                best_mv = cand;
+            }
+        }
+        mv = best_mv;
+    }
+
+    out
+}
+
 /// Computes the strongest move for the active player using iterative-deepening Expectiminimax.
 ///
 /// Always evaluates from player `state.turn`'s perspective (returning `expected_value` as
@@ -1258,6 +1379,7 @@ pub fn solve(state: &PortauState, cfg: SolverConfig) -> SearchResult {
         return SearchResult {
             best_move: None,
             ranked_moves: Vec::new(),
+            forecast: Vec::new(),
             depth_reached: 0,
             nodes_searched: 0,
             elapsed_ms: 0,
@@ -1281,6 +1403,8 @@ pub fn solve(state: &PortauState, cfg: SolverConfig) -> SearchResult {
     };
 
     let mut moves = norm.legal_moves(true);
+    // Never waste a swap (-1 pt) discarding a Joker.
+    moves.retain(|&m| !matches!(m, PortauMove::SwapOne { hand_idx } if norm.hands[0][hand_idx as usize] == Card::Joker));
     order_moves(&norm, &mut moves);
 
     let mut ctx = SearchCtx::new(cfg);
@@ -1322,9 +1446,15 @@ pub fn solve(state: &PortauState, cfg: SolverConfig) -> SearchResult {
         }
     }
 
+    let best_move = best_ranked.first().copied();
+    let forecast = best_move
+        .map(|b| extract_forecast(&norm, b.mv, empty.clamp(1, 5), flipped))
+        .unwrap_or_default();
+
     SearchResult {
-        best_move: best_ranked.first().copied(),
+        best_move,
         ranked_moves: best_ranked,
+        forecast,
         depth_reached,
         nodes_searched: ctx.nodes,
         elapsed_ms: start.elapsed().as_millis() as u64,
@@ -1734,6 +1864,99 @@ mod tests {
         );
         assert_eq!(best.immediate_pts, 7);
         assert!(best.expected_value > 100.0);
+        assert_eq!(res.forecast.len(), 1);
+        assert_eq!(res.forecast[0].mv, best.mv);
+    }
+
+    #[test]
+    fn solver_preserves_joker_for_seven_and_prefers_seven_over_swap_one() {
+        // Board has slots 3 (4) and 9 (10) occupied -> slot 6 (7) is +7, slots 4/5/7/8 are +4.
+        // We hold 7 (natural +7), Q (playable +2), K (playable +2), and Joker.
+        // Solver must take natural 7 -> 7 (+7) instead of swapping Q (-1) or spending Joker!
+        let mut st = PortauState::default();
+        st.board[3] = SlotState::Normal;
+        st.board[9] = SlotState::Normal;
+        st.hands[0] = [Card::Rank(6), Card::Rank(11), Card::Rank(12), Card::Joker];
+        st.hands[1] = [Card::Rank(0), Card::Rank(1), Card::Rank(2), Card::Rank(10)];
+        st.scores = [4, 4];
+        st.deck = infer_remaining_deck(&st.board, &st.hands);
+
+        let res = solve(
+            &st,
+            SolverConfig {
+                time_budget_ms: 0,
+                max_depth: 5,
+                max_nodes: 80_000,
+                swap_all_samples: 8,
+                allow_swap_one_in_search: true,
+            },
+        );
+        let best = res.best_move.expect("best move");
+        assert_eq!(
+            best.mv,
+            PortauMove::Place {
+                hand_idx: 0,
+                slot: 6
+            },
+            "expected natural 7->7 (+7), got {best:?}"
+        );
+        assert!(
+            res.forecast.len() >= 3,
+            "expected multi-move forecast, got {:?}",
+            res.forecast
+        );
+
+        // Now remove natural 7 and keep only a +2 natural card + Joker, with NO +7 slot available
+        // (slots 2 and 7 occupied -> slots 3..6 are +4, no equidistant midpoint).
+        // With no swaps left, solver must preserve Joker by playing natural K (+2) instead of burning Joker on +4/+2!
+        let mut save_st = PortauState::default();
+        save_st.board[2] = SlotState::Normal;
+        save_st.board[7] = SlotState::Normal;
+        save_st.hands[0] = [Card::Joker, Card::Rank(12), Card::Rank(2), Card::Rank(7)];
+        save_st.hands[1] = [Card::Rank(0), Card::Rank(1), Card::Rank(9), Card::Rank(10)];
+        save_st.scores = [4, 4];
+        save_st.swaps_left = [0, 0];
+        save_st.deck = infer_remaining_deck(&save_st.board, &save_st.hands);
+
+        let save_res = solve(
+            &save_st,
+            SolverConfig {
+                time_budget_ms: 0,
+                max_depth: 4,
+                max_nodes: 50_000,
+                swap_all_samples: 8,
+                allow_swap_one_in_search: false,
+            },
+        );
+        let save_best = save_res.best_move.expect("best move");
+        assert_eq!(
+            save_best.mv,
+            PortauMove::Place {
+                hand_idx: 1,
+                slot: 12
+            },
+            "expected preserving Joker by playing natural K (+2) instead of burning Joker on +4/+2, got {save_best:?}"
+        );
+
+        // Extreme case: only Joker is playable (3 dead cards, no swaps, no +7 slot) -> use Joker on +4, not +2.
+        let mut forced_st = save_st;
+        forced_st.hands[0] = [Card::Joker, Card::Rank(2), Card::Rank(7), Card::Rank(2)];
+        forced_st.deck = infer_remaining_deck(&forced_st.board, &forced_st.hands);
+        let forced_res = solve(
+            &forced_st,
+            SolverConfig {
+                time_budget_ms: 0,
+                max_depth: 4,
+                max_nodes: 50_000,
+                swap_all_samples: 8,
+                allow_swap_one_in_search: false,
+            },
+        );
+        let forced_best = forced_res.best_move.expect("best move");
+        assert_eq!(
+            forced_best.immediate_pts, 4,
+            "when forced to spend Joker with no +7 slot, must take +4 (not +2), got {forced_best:?}"
+        );
     }
 
     #[test]

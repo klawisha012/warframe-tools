@@ -186,60 +186,89 @@ export const MinigamesTab: Component<MinigamesTabProps> = (props) => {
         </Show>
       </section>
 
-      {/* Top-3 Recommended Moves */}
+      {/* Single Best Move + Multi-Move Forecast */}
       <section class="wf-surface-card rounded-lg p-3 space-y-2">
         <div class="flex items-center justify-between">
-          <h3 class="text-xs font-semibold text-[var(--wf-ink)]">Лучшие ходы (Expectiminimax)</h3>
+          <h3 class="text-xs font-semibold text-[var(--wf-ink)]">Лучший ход (Expectiminimax)</h3>
           <span class="wf-mono text-[11px] text-[var(--wf-subtle)]">
             {props.portau.my_turn ? "Ваш ход" : "Соперник"}
           </span>
         </div>
 
         <Show
-          when={props.portau.ranked_moves.length > 0}
+          when={props.portau.best_move ?? props.portau.ranked_moves[0]}
           fallback={
             <div class="wf-well rounded-md px-2.5 py-2 text-[11px] text-[var(--wf-muted)]">
               Включите «Советник» или «Автоигру» на столе Порто (или задайте карты ниже вручную).
             </div>
           }
         >
-          <div class="flex flex-col gap-1.5" data-testid="portau-ranked-moves">
-            <For each={props.portau.ranked_moves}>
-              {(mv, idx) => (
-                <div
-                  class="flex items-center justify-between rounded-md border px-2.5 py-1.5"
+          {(best) => (
+            <div class="flex flex-col gap-2" data-testid="portau-ranked-moves">
+              <div class="flex items-center justify-between rounded-md border border-[var(--wf-border-accent)] bg-[var(--wf-accent-soft)] px-2.5 py-1.5">
+                <div class="min-w-0">
+                  <div class="flex items-center gap-1.5 text-xs font-semibold text-[var(--wf-ink)]">
+                    <span>
+                      {best().card_label} → {best().slot_label}
+                    </span>
+                  </div>
+                  <div class="wf-mono text-[10px] text-[var(--wf-muted)]">
+                    Шанс {Math.round(best().win_prob * 100)}% · EV{" "}
+                    {best().expected_value >= 0 ? "+" : ""}
+                    {best().expected_value.toFixed(1)}
+                  </div>
+                </div>
+                <span
+                  class="wf-mono shrink-0 rounded px-1.5 py-0.5 text-[11px] font-semibold"
                   classList={{
-                    "border-[var(--wf-border-accent)] bg-[var(--wf-accent-soft)]": idx() === 0,
-                    "border-[var(--wf-border)] bg-[var(--wf-workspace)]": idx() > 0,
+                    "bg-[var(--wf-ok-soft)] text-[var(--wf-ok)]": best().immediate_pts >= 7,
+                    "bg-white/[0.08] text-[var(--wf-ink)]":
+                      best().immediate_pts > 0 && best().immediate_pts < 7,
+                    "bg-[var(--wf-warn)]/20 text-[#fcd34d]": best().immediate_pts <= 0,
                   }}
                 >
-                  <div class="min-w-0">
-                    <div class="flex items-center gap-1.5 text-xs font-semibold text-[var(--wf-ink)]">
-                      <span class="wf-mono text-[10px] text-[var(--wf-subtle)]">#{idx() + 1}</span>
-                      <span>
-                        {mv.card_label} → {mv.slot_label}
-                      </span>
-                    </div>
-                    <div class="wf-mono text-[10px] text-[var(--wf-muted)]">
-                      Шанс {Math.round(mv.win_prob * 100)}% · EV {mv.expected_value >= 0 ? "+" : ""}
-                      {mv.expected_value.toFixed(1)}
-                    </div>
+                  {formatMoveBadge(best())}
+                </span>
+              </div>
+
+              <Show when={props.portau.forecast.length > 1}>
+                <div
+                  class="rounded-md border border-[var(--wf-border)] bg-[var(--wf-workspace)] px-2 py-1.5 space-y-1"
+                  data-testid="portau-forecast"
+                >
+                  <div class="flex items-center justify-between text-[10px] text-[var(--wf-subtle)]">
+                    <span>Прогноз ({props.portau.forecast.length} ходов)</span>
+                    <span class="wf-mono">Счёт</span>
                   </div>
-                  <span
-                    class="wf-mono shrink-0 rounded px-1.5 py-0.5 text-[11px] font-semibold"
-                    classList={{
-                      "bg-[var(--wf-ok-soft)] text-[var(--wf-ok)]": mv.immediate_pts >= 7,
-                      "bg-white/[0.08] text-[var(--wf-ink)]":
-                        mv.immediate_pts > 0 && mv.immediate_pts < 7,
-                      "bg-[var(--wf-warn)]/20 text-[#fcd34d]": mv.immediate_pts <= 0,
-                    }}
-                  >
-                    {formatMoveBadge(mv)}
-                  </span>
+                  <For each={props.portau.forecast}>
+                    {(step, idx) => (
+                      <div class="wf-mono flex items-center justify-between gap-2 text-[10px]">
+                        <div class="flex items-center gap-1.5 min-w-0 truncate">
+                          <span class="text-[var(--wf-subtle)]">{idx() + 1}.</span>
+                          <span
+                            class={
+                              step.my_turn ? "text-[var(--wf-ok)]" : "text-[#fca5a5]"
+                            }
+                          >
+                            {step.my_turn ? "Вы" : "Соп"}
+                          </span>
+                          <span class="text-[var(--wf-ink)] truncate">
+                            {step.card_label} → {step.slot_label}
+                          </span>
+                          <span class="text-[var(--wf-subtle)]">
+                            ({step.immediate_pts >= 0 ? `+${step.immediate_pts}` : step.immediate_pts})
+                          </span>
+                        </div>
+                        <span class="shrink-0 text-[var(--wf-muted)]">
+                          {step.score_after[0]}:{step.score_after[1]}
+                        </span>
+                      </div>
+                    )}
+                  </For>
                 </div>
-              )}
-            </For>
-          </div>
+              </Show>
+            </div>
+          )}
         </Show>
       </section>
 

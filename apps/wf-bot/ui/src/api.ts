@@ -716,6 +716,7 @@ export function normalizePortauState(raw?: Partial<PortauState> | null): PortauS
     solve_ms: finiteNumber(raw.solve_ms, 0),
     best_move: raw.best_move ?? null,
     ranked_moves: Array.isArray(raw.ranked_moves) ? raw.ranked_moves : [],
+    forecast: Array.isArray(raw.forecast) ? raw.forecast : [],
     esp_hint: raw.esp_hint ?? null,
     last_error: typeof raw.last_error === "string" ? raw.last_error : null,
     last_debug_path: typeof raw.last_debug_path === "string" ? raw.last_debug_path : null,
