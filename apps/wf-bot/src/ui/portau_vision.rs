@@ -16,6 +16,8 @@ pub struct PortauLayout {
     pub opp_hand: [[f32; 2]; HAND_SIZE],
     pub swap_one: [f32; 2],
     pub swap_all: [f32; 2],
+    /// Centered "НАЙТИ ДРУГУЮ ПАРТИЮ" / "FIND ANOTHER MATCH" button on the end-of-match screen.
+    pub rematch_btn: [f32; 2],
     pub slot_half_w: f32,
     pub slot_half_h: f32,
     pub hand_half_w: f32,
@@ -58,6 +60,7 @@ impl PortauLayout {
             opp_hand,
             swap_one,
             swap_all,
+            rematch_btn: [0.50, 0.777],
             slot_half_w: (0.046 * swap_u_scale) / a,
             slot_half_h: 0.088,
             hand_half_w: 0.068 / a,

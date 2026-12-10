@@ -27,6 +27,8 @@ use crate::Shared;
 
 const POLL_INTERVAL: Duration = Duration::from_millis(260);
 const AUTOPLAY_COOLDOWN: Duration = Duration::from_millis(950);
+const REMATCH_INITIAL_DELAY: Duration = Duration::from_millis(2200);
+const REMATCH_RETRY_COOLDOWN: Duration = Duration::from_millis(2200);
 const DRAG_STEPS: usize = 20;
 
 struct PortauInner {
@@ -40,6 +42,10 @@ struct PortauInner {
     last_fingerprint: u64,
     last_layout: PortauLayout,
     last_autoplay_at: Option<Instant>,
+    /// True while the current match is finished (`state >= 4` or all 13 slots filled).
+    match_finished: bool,
+    match_finished_at: Option<Instant>,
+    last_rematch_click_at: Option<Instant>,
     /// Tracks consecutive identical PaddleOCR parses so transient animation frames never trigger moves.
     stable_scan_hash: u64,
     stable_scan_hits: u8,
@@ -59,6 +65,9 @@ impl Default for PortauInner {
             last_fingerprint: 0,
             last_layout: PortauLayout::for_aspect(16.0 / 9.0),
             last_autoplay_at: None,
+            match_finished: false,
+            match_finished_at: None,
+            last_rematch_click_at: None,
             stable_scan_hash: 0,
             stable_scan_hits: 0,
             started: false,
@@ -116,6 +125,7 @@ impl PortauRuntime {
         g.state_dto.mode = mode;
         g.last_error_clear();
         if mode == PortauMode::Off {
+            g.update_match_finished(false, Instant::now());
             g.state_dto.status = "Выключено".to_owned();
             g.state_dto.esp_hint = None;
             g.force_rescan = false;
@@ -139,6 +149,7 @@ impl PortauRuntime {
     pub fn cancel_if_running(&self) {
         let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         if g.mode != PortauMode::Off {
+            g.update_match_finished(false, Instant::now());
             g.mode = PortauMode::Off;
             g.state_dto.mode = PortauMode::Off;
             g.state_dto.status = "Остановлено (/cancel)".to_owned();
@@ -317,7 +328,8 @@ impl PortauRuntime {
                         mem_snap.opp_score,
                         turn,
                     ) ^ ((mem_snap.fresh_mask as u64) << 40)
-                        ^ ((mem_snap.deck_order.len() as u64) << 48);
+                        ^ ((mem_snap.deck_order.len() as u64) << 48)
+                        ^ (((mem_snap.state as u8) as u64) << 56);
 
                     {
                         let g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
@@ -365,6 +377,8 @@ impl PortauRuntime {
                         [mem_snap.my_score, mem_snap.opp_score],
                         turn,
                     );
+                    let finished = !mem_snap.active || g.game.is_terminal();
+                    g.update_match_finished(finished, Instant::now());
                     g.game.swaps_left[0] = mem_snap.my_swaps_left.min(4);
                     g.game.swaps_left[1] = mem_snap.opp_swaps_left.min(4);
                     g.game.fresh_mask[0] = mem_snap.fresh_mask;
@@ -391,6 +405,7 @@ impl PortauRuntime {
                 Ok(None) => {
                     let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
                     if g.mode != PortauMode::Off && !g.manual_override {
+                        g.update_match_finished(false, Instant::now());
                         g.state_dto.detected = false;
                         g.state_dto.esp_hint = None;
                         g.state_dto.best_move = None;
@@ -518,6 +533,8 @@ impl PortauRuntime {
         g.game = g
             .tracker
             .observe(board, [my_hand, opp_hand], [my_score, opp_score], turn);
+        let finished = g.game.is_terminal();
+        g.update_match_finished(finished, Instant::now());
         recompute_solution(&mut g);
     }
 
@@ -533,6 +550,78 @@ impl PortauRuntime {
                 None => return,
             }
         };
+
+        if rect[2] <= 0 || rect[3] <= 0 {
+            return;
+        }
+        let to_screen = |nx: f32, ny: f32| -> (i32, i32) {
+            let x = rect[0] + (nx * rect[2] as f32).round() as i32;
+            let y = rect[1] + (ny * rect[3] as f32).round() as i32;
+            (x, y)
+        };
+
+        let rematch_xy = {
+            let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            if g.mode != PortauMode::Autoplay || g.manual_override || !g.state_dto.detected {
+                return;
+            }
+            if g.match_finished || g.game.is_terminal() {
+                if !focused {
+                    g.state_dto.status = "Автоигра: пауза (окно не в фокусе)".to_owned();
+                    return;
+                }
+                let now = Instant::now();
+                g.update_match_finished(true, now);
+                if g.rematch_click_ready(now) {
+                    g.state_dto.status = "Автоигра: поиск новой партии...".to_owned();
+                    Some(g.last_layout.rematch_btn)
+                } else {
+                    return;
+                }
+            } else {
+                None
+            }
+        };
+
+        if let Some([rx, ry]) = rematch_xy {
+            let (tx, ty) = to_screen(rx, ry);
+            let clicked = {
+                let lease_arc = global_input_lease();
+                let mut lease = lease_arc.lock().unwrap_or_else(|e| e.into_inner());
+                if !lease.acquire(InputLeaseOwner::UiModalOrConsole, Duration::from_secs(2)) {
+                    false
+                } else {
+                    let _ = lease.set_cursor_pos(InputLeaseOwner::UiModalOrConsole, tx, ty);
+                    std::thread::sleep(Duration::from_millis(70));
+                    let ok = if self.autoplay_still_allowed(pid) {
+                        let _ = lease.send_mouse_btn(
+                            InputLeaseOwner::UiModalOrConsole,
+                            true,
+                            true,
+                        );
+                        std::thread::sleep(Duration::from_millis(70));
+                        let _ = lease.send_mouse_btn(
+                            InputLeaseOwner::UiModalOrConsole,
+                            true,
+                            false,
+                        );
+                        std::thread::sleep(Duration::from_millis(120));
+                        true
+                    } else {
+                        false
+                    };
+                    lease.release(InputLeaseOwner::UiModalOrConsole);
+                    ok
+                }
+            };
+            let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            g.last_rematch_click_at = Some(Instant::now());
+            if clicked {
+                g.last_fingerprint = 0;
+                g.force_rescan = true;
+            }
+            return;
+        }
 
         let plan = {
             let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
@@ -561,15 +650,7 @@ impl PortauRuntime {
             (best, hint)
         };
 
-        if rect[2] <= 0 || rect[3] <= 0 {
-            return;
-        }
         let (best, hint) = plan;
-        let to_screen = |nx: f32, ny: f32| -> (i32, i32) {
-            let x = rect[0] + (nx * rect[2] as f32).round() as i32;
-            let y = rect[1] + (ny * rect[3] as f32).round() as i32;
-            (x, y)
-        };
 
         let executed = {
             let lease_arc = global_input_lease();
@@ -737,6 +818,35 @@ impl PortauRuntime {
 impl PortauInner {
     fn last_error_clear(&mut self) {
         self.state_dto.last_error = None;
+    }
+
+    fn update_match_finished(&mut self, finished: bool, now: Instant) {
+        if finished {
+            if !self.match_finished {
+                self.match_finished = true;
+                self.match_finished_at = Some(now);
+            }
+        } else {
+            self.match_finished = false;
+            self.match_finished_at = None;
+            self.last_rematch_click_at = None;
+        }
+    }
+
+    fn rematch_click_ready(&self, now: Instant) -> bool {
+        if !self.match_finished {
+            return false;
+        }
+        let Some(finished_at) = self.match_finished_at else {
+            return false;
+        };
+        if now.saturating_duration_since(finished_at) < REMATCH_INITIAL_DELAY {
+            return false;
+        }
+        match self.last_rematch_click_at {
+            Some(last) => now.saturating_duration_since(last) >= REMATCH_RETRY_COOLDOWN,
+            None => true,
+        }
     }
 }
 
@@ -1017,4 +1127,32 @@ fn recompute_solution(g: &mut PortauInner) {
         ),
         None => "Нет доступных ходов".to_owned(),
     };
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rematch_click_respects_initial_delay_cooldown_and_reset() {
+        let mut inner = PortauInner::default();
+        let t0 = Instant::now();
+        assert!(!inner.rematch_click_ready(t0));
+
+        // Transitioning to finished starts the initial delay timer; repeated calls do not reset it.
+        inner.update_match_finished(true, t0);
+        inner.update_match_finished(true, t0 + Duration::from_secs(1));
+        assert!(!inner.rematch_click_ready(t0 + Duration::from_millis(2000)));
+        assert!(inner.rematch_click_ready(t0 + REMATCH_INITIAL_DELAY));
+
+        // After clicking, enforce retry cooldown until next match starts.
+        let t_click = t0 + REMATCH_INITIAL_DELAY;
+        inner.last_rematch_click_at = Some(t_click);
+        assert!(!inner.rematch_click_ready(t_click + Duration::from_millis(1000)));
+        assert!(inner.rematch_click_ready(t_click + REMATCH_RETRY_COOLDOWN));
+
+        // Starting a fresh match clears all rematch state.
+        inner.update_match_finished(false, t_click + Duration::from_secs(5));
+        assert!(!inner.rematch_click_ready(t_click + Duration::from_secs(10)));
+    }
 }
