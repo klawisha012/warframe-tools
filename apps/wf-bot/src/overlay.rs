@@ -16,8 +16,26 @@ pub const MODE_CHANGED_EVENT: &str = "overlay://mode-changed";
 pub const MAIN_WINDOW_LABEL: &str = "main";
 pub const ESP_WINDOW_LABEL: &str = "esp";
 
-const HUD_SIZE: (f64, f64) = (320.0, 56.0);
-const PANEL_SIZE: (f64, f64) = (420.0, 620.0);
+const PANEL_SIZE: (f64, f64) = (1240.0, 800.0);
+const MONITOR_MARGIN: f64 = 48.0;
+
+fn clamp_panel_size(monitor_logical: Option<(f64, f64)>) -> (f64, f64) {
+    match monitor_logical {
+        Some((mw, mh)) if mw > MONITOR_MARGIN && mh > MONITOR_MARGIN => (
+            PANEL_SIZE.0.min((mw - MONITOR_MARGIN).max(320.0)),
+            PANEL_SIZE.1.min((mh - MONITOR_MARGIN).max(240.0)),
+        ),
+        _ => PANEL_SIZE,
+    }
+}
+
+fn target_panel_size(window: &WebviewWindow) -> (f64, f64) {
+    let monitor_logical = window.current_monitor().ok().flatten().map(|m| {
+        let scale = m.scale_factor().max(0.5);
+        (m.size().width as f64 / scale, m.size().height as f64 / scale)
+    });
+    clamp_panel_size(monitor_logical)
+}
 
 struct OverlayState {
     expanded: AtomicBool,
@@ -42,15 +60,21 @@ fn get_daemon_port(state: State<'_, OverlayState>) -> u16 {
 }
 
 fn apply_overlay_mode(window: &WebviewWindow, expanded: bool) -> Result<(), String> {
-    window
-        .set_ignore_cursor_events(!expanded)
-        .map_err(|err| format!("failed to update cursor passthrough: {err}"))?;
-
-    let (width, height) = if expanded { PANEL_SIZE } else { HUD_SIZE };
-    set_window_size(window, width, height)?;
-
     if expanded {
+        let (width, height) = target_panel_size(window);
+        set_window_size(window, width, height)?;
+        window
+            .show()
+            .map_err(|err| format!("failed to show overlay window: {err}"))?;
+        // Apply after show so GTK/Wayland does not fail on unrealized window (tao #1409).
+        window
+            .set_ignore_cursor_events(false)
+            .map_err(|err| format!("failed to update cursor passthrough: {err}"))?;
         let _ = window.set_focus();
+    } else {
+        window
+            .hide()
+            .map_err(|err| format!("failed to hide overlay window: {err}"))?;
     }
 
     window
@@ -181,12 +205,14 @@ pub fn run(port: u16, on_exit: impl FnOnce() + Send + 'static) {
         .setup(move |app| {
             if let Some(window) = app.get_webview_window(MAIN_WINDOW_LABEL) {
                 // Окно создаётся скрытым (`visible: false` в `tauri.conf.json`): слой Wayland
-                // инициализируется до показа, а `set_ignore_cursor_events` внутри `apply_overlay_mode` —
-                // только после (D9, tao #1409).
+                // инициализируется до показа, окно остаётся полностью скрытым до нажатия Insert.
                 #[cfg(target_os = "linux")]
                 crate::wayland::init_layer_surface(&window)?;
-                window.show()?;
-                let _ = apply_overlay_mode(&window, false);
+                let (width, height) = target_panel_size(&window);
+                let _ = set_window_size(&window, width, height);
+                #[cfg(not(target_os = "linux"))]
+                let _ = window.center();
+                let _ = window.hide();
             }
             if let Some(esp_window) = app.get_webview_window(ESP_WINDOW_LABEL) {
                 exclude_window_from_capture(&esp_window);
@@ -239,5 +265,12 @@ mod tests {
         assert_eq!(parse_daemon_port(Some("not-a-port")), DEFAULT_DAEMON_PORT);
         assert_eq!(parse_daemon_port(Some("18000")), 18000);
         assert_eq!(parse_daemon_port(Some(" 17846 ")), 17846);
+    }
+
+    #[test]
+    fn panel_size_clamps_to_monitor_with_margin() {
+        assert_eq!(clamp_panel_size(None), PANEL_SIZE);
+        assert_eq!(clamp_panel_size(Some((1920.0, 1080.0))), PANEL_SIZE);
+        assert_eq!(clamp_panel_size(Some((1280.0, 720.0))), (1232.0, 672.0));
     }
 }

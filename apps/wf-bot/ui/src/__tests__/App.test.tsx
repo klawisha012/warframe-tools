@@ -881,4 +881,48 @@ describe("App overlay UI", () => {
       true,
     );
   });
+
+  it("hides completely when collapsed in Tauri and shows full web layout when expanded", async () => {
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(
+      new Response(JSON.stringify(makeLiveState()), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      }),
+    );
+
+    const win = window as unknown as {
+      __TAURI_INTERNALS__?: {
+        invoke: (cmd: string) => Promise<unknown>;
+        transformCallback: () => number;
+      };
+      __TAURI_EVENT_PLUGIN_INTERNALS__?: {
+        unregisterListener: () => void;
+      };
+    };
+    win.__TAURI_INTERNALS__ = {
+      invoke: async (cmd: string) => (cmd === "get_daemon_port" ? 17845 : null),
+      transformCallback: () => 1,
+    };
+    win.__TAURI_EVENT_PLUGIN_INTERNALS__ = {
+      unregisterListener: () => {},
+    };
+
+    try {
+      const collapsed = render(() => <App initialExpanded={false} pollIntervalMs={60_000} />);
+      expect(collapsed.queryByTestId("hud-badge")).toBeNull();
+      expect(collapsed.queryByTestId("control-panel")).toBeNull();
+      collapsed.unmount();
+
+      const expanded = render(() => <App initialExpanded={true} pollIntervalMs={60_000} />);
+      expect(expanded.getByTestId("control-panel")).toBeTruthy();
+      expect(expanded.getByTestId("sidebar-toggle-btn").getAttribute("aria-expanded")).toBe("true");
+      expect(expanded.getByTestId("web-trace-btn")).toBeTruthy();
+      expect(expanded.getByTestId("active-breadcrumb").textContent).toContain("WF Overlay");
+      expanded.unmount();
+      await new Promise((r) => setTimeout(r, 0));
+    } finally {
+      delete win.__TAURI_INTERNALS__;
+      delete win.__TAURI_EVENT_PLUGIN_INTERNALS__;
+    }
+  });
 });

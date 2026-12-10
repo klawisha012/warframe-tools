@@ -497,10 +497,10 @@ export const App: Component<AppProps> = (props) => {
     onCleanup(() => objectsController?.abort());
   });
 
-  // Keep Web Console's right-hand LiveInspector decoupled from ObjectsTab search filters.
+  // Keep right-hand LiveInspector decoupled from ObjectsTab search filters.
   createEffect(() => {
     const isConnected = connected();
-    const showInspector = !tauri && expanded();
+    const showInspector = expanded();
     const _port = port();
     void _port;
     if (!isConnected || !showInspector) return;
@@ -589,9 +589,7 @@ export const App: Component<AppProps> = (props) => {
           if (activeTab() === "objects") {
             void loadFilteredObjects();
           }
-          if (!tauri) {
-            void loadInspectorObjects();
-          }
+          void loadInspectorObjects();
         }
       } catch (err: unknown) {
         if (disposed) return;
@@ -647,14 +645,16 @@ export const App: Component<AppProps> = (props) => {
     <Show
       when={expanded()}
       fallback={
-        <div classList={{ "mx-auto max-w-sm p-6": !tauri, "w-full": tauri }}>
-          <HudBadge
-            connected={connected()}
-            snapshot={snapshot}
-            interactive={!tauri}
-            onExpand={handleExpand}
-          />
-        </div>
+        <Show when={!tauri}>
+          <div class="mx-auto max-w-sm p-6">
+            <HudBadge
+              connected={connected()}
+              snapshot={snapshot}
+              interactive={true}
+              onExpand={handleExpand}
+            />
+          </div>
+        </Show>
       }
     >
       <ControlPanel
