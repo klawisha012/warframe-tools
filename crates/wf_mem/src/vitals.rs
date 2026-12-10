@@ -265,6 +265,7 @@ pub struct VitalsOffsets {
     pub weapon_cur_charges_off: u64,
     pub weapon_max_charges_off: u64,
     pub decoration_hp_off: u64,
+    pub decoration_invuln_off: u64,
     pub cipher_i32: StatCipher32,
     pub cipher_f32: StatCipher32,
     pub cipher_u16: StatCipher16,
@@ -308,6 +309,7 @@ impl VitalsOffsets {
             && self.weapon_cur_charges_off != 0
             && self.weapon_max_charges_off != 0
             && self.decoration_hp_off != 0
+            && self.decoration_invuln_off != 0
             && self.cipher_i32.is_valid()
             && self.cipher_f32.is_valid()
             && self.cipher_u16.is_valid()
@@ -351,6 +353,7 @@ pub const DEFAULT_VITALS_OFFSETS: VitalsOffsets = VitalsOffsets {
     weapon_cur_charges_off: 0x31E8,
     weapon_max_charges_off: 0x31F0,
     decoration_hp_off: 0x68C,
+    decoration_invuln_off: 0x699,
     cipher_i32: DEFAULT_CIPHER_I32,
     cipher_f32: DEFAULT_CIPHER_F32,
     cipher_u16: DEFAULT_CIPHER_U16,
@@ -1354,20 +1357,20 @@ pub fn resolve_vitals_offsets_from_pe_bytes(
     let destr_vt_rva =
         resolve_class_vtable_from_registration(text, text_va, rdata_va, rdata.len(), destr_reg)?;
     let destr_vt_off = usize::try_from(destr_vt_rva.checked_sub(rdata_va)?).ok()?;
+    let read_vtable_fn_off = |slot: usize| -> Option<usize> {
+        let p = destr_vt_off.checked_add(slot * 8)?;
+        if p + 8 > rdata.len() {
+            return None;
+        }
+        let fn_rva = u64::from_le_bytes(rdata[p..p + 8].try_into().ok()?)
+            .checked_sub(PE_DEFAULT_IMAGE_BASE)?;
+        let fn_off = usize::try_from(fn_rva.checked_sub(text_va)?).ok()?;
+        (fn_off < text.len()).then_some(fn_off)
+    };
     let i32_key_b = i32_key.to_le_bytes();
     let mut decoration_hp_off: Option<u64> = None;
     for slot in 0..160usize {
-        let p = destr_vt_off + slot * 8;
-        if p + 8 > rdata.len() {
-            break;
-        }
-        let Some(fn_rva) = u64::from_le_bytes(rdata[p..p + 8].try_into().ok()?)
-            .checked_sub(PE_DEFAULT_IMAGE_BASE)
-        else {
-            break;
-        };
-        let Ok(fn_off) = usize::try_from(fn_rva.checked_sub(text_va).unwrap_or(usize::MAX as u64))
-        else {
+        let Some(fn_off) = read_vtable_fn_off(slot) else {
             break;
         };
         if fn_off + 20 > text.len() {
@@ -1393,6 +1396,31 @@ pub fn resolve_vitals_offsets_from_pe_bytes(
         }
     }
     let decoration_hp_off = decoration_hp_off?;
+    let mut decoration_invuln_off: Option<u64> = None;
+    for slot in 140..220usize {
+        let Some(fn_off) = read_vtable_fn_off(slot) else {
+            break;
+        };
+        let fn_win = &text[fn_off..(fn_off + 0x60).min(text.len())];
+        if !fn_win
+            .windows(8)
+            .any(|w| w == [0x48, 0x83, 0xB9, 0xE0, 0x01, 0x00, 0x00, 0x00])
+        {
+            continue;
+        }
+        decoration_invuln_off = fn_win.windows(7).find_map(|w| {
+            if w[0] == 0x80 && (0xB8..=0xBF).contains(&w[1]) && w[6] == 0x00 {
+                let d = u32_le(w, 2) as u64;
+                (d > decoration_hp_off && d <= decoration_hp_off + 0x20).then_some(d)
+            } else {
+                None
+            }
+        });
+        if decoration_invuln_off.is_some() {
+            break;
+        }
+    }
+    let decoration_invuln_off = decoration_invuln_off?;
     let (dc_ti, _) = resolve_class_typeinfo_from_registration(text, text_va, dc_reg)?;
     let (_, lic_parent_ti) = resolve_class_typeinfo_from_registration(text, text_va, lic_reg)?;
     let lic_parent_ti = lic_parent_ti?;
@@ -1661,6 +1689,7 @@ pub fn resolve_vitals_offsets_from_pe_bytes(
         weapon_cur_charges_off,
         weapon_max_charges_off,
         decoration_hp_off,
+        decoration_invuln_off,
         cipher_i32,
         cipher_f32,
         cipher_u16,

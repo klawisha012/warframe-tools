@@ -1301,15 +1301,22 @@ fn enemy_is_damageable(p: &Process, addr: u64, vitals: &crate::vitals::VitalsOff
     Some(is_target_damageable(dead[0], decoded_hp, dc_invuln, dc_dmg_mult, dc_predeath))
 }
 
-fn is_decoration_hp_damageable(decoded_hp: Option<i32>) -> bool {
-    !decoded_hp.is_some_and(|hp| hp <= 0)
+fn is_decoration_damageable(decoded_hp: Option<i32>, invulnerable: u8) -> bool {
+    invulnerable == 0 && decoded_hp.is_some_and(|hp| hp > 0)
 }
 
-/// Mirrors `Decoration::GetHealth()` (`+0x68C` encrypted with `cipher_i32`): intact destructibles
-/// hold `hp > 0`, whereas destroyed props drop to `<= 0` before their zone handle is freed.
+/// Mirrors `Decoration::CanTakeDamage()` (`mInvulnerable == 0`) and `Decoration::GetHealth()`
+/// (`+0x68C` encrypted `i32` > 0): rejects static non-breakable props without valid encrypted
+/// health (`None`), indestructible props (`hp == 0`), invulnerable boss-phase props (`+0x699 != 0`),
+/// and already-destroyed objects before their handle is freed.
 fn decoration_is_damageable(p: &Process, addr: u64, vitals: &crate::vitals::VitalsOffsets) -> Option<bool> {
     if !vitals.is_verified() {
         return Some(true);
+    }
+    let mut invuln = [0u8; 1];
+    p.read_into(addr + vitals.decoration_invuln_off, &mut invuln).ok()?;
+    if invuln[0] != 0 {
+        return Some(false);
     }
     let mut hp_buf = [0u8; 8];
     p.read_into(addr + vitals.decoration_hp_off - 4, &mut hp_buf).ok()?;
@@ -1321,7 +1328,7 @@ fn decoration_is_damageable(p: &Process, addr: u64, vitals: &crate::vitals::Vita
         addr + vitals.decoration_hp_off,
         vitals.cipher_i32,
     );
-    Some(is_decoration_hp_damageable(decoded))
+    Some(is_decoration_damageable(decoded, invuln[0]))
 }
 
 fn read_entity_bounds(p: &Process, addr: u64, pos: [f32; 3]) -> Option<([f32; 3], [f32; 3])> {
@@ -2090,10 +2097,11 @@ mod tests {
         assert!(!is_target_damageable(0, Some(500), true, Some(1.0), false));
         assert!(!is_target_damageable(0, Some(500), false, Some(0.0), false));
         assert!(!is_target_damageable(0, Some(500), false, Some(1.0), true));
-        assert!(is_decoration_hp_damageable(Some(100)));
-        assert!(is_decoration_hp_damageable(None));
-        assert!(!is_decoration_hp_damageable(Some(0)));
-        assert!(!is_decoration_hp_damageable(Some(-1)));
+        assert!(is_decoration_damageable(Some(100), 0));
+        assert!(!is_decoration_damageable(None, 0));
+        assert!(!is_decoration_damageable(Some(0), 0));
+        assert!(!is_decoration_damageable(Some(-1), 0));
+        assert!(!is_decoration_damageable(Some(100), 1));
     }
 
     #[test]
