@@ -374,8 +374,9 @@ impl PortauState {
         next
     }
 
-    /// Compact canonical hash for transposition table (hand order normalized).
-    fn hash_key(&self, depth: u8, swap_chain: u8, deck_pos: usize) -> u64 {
+    /// Compact canonical hash for transposition table (hand order and dead cards normalized;
+    /// `depth` is stored in `TtEntry` so iterative deepening reuses TT move ordering and deeper bounds).
+    fn hash_key(&self, swap_chain: u8, deck_pos: usize) -> u64 {
         let mut h: u64 = 0xcbf2_9ce4_8422_2325;
         let mix = |h: &mut u64, v: u64| {
             *h ^= v;
@@ -395,28 +396,32 @@ impl PortauState {
         for p in 0..2 {
             let mut hand = [0u8; HAND_SIZE];
             for i in 0..HAND_SIZE {
-                hand[i] = match self.hands[p][i] {
+                let fresh_bit = if (self.fresh_mask[p] & (1 << i)) != 0 { 0x80u8 } else { 0 };
+                let tag = match self.hands[p][i] {
                     Card::Empty => 0,
+                    // All dead ranks (`board[r] == Normal`) are strategically identical.
+                    Card::Rank(r) if (r as usize) < NUM_RANKS && self.board[r as usize] == SlotState::Normal => 15,
                     Card::Rank(r) => r + 1,
                     Card::Joker => 14,
                 };
+                hand[i] = tag | fresh_bit;
             }
             hand.sort_unstable();
             let packed = u32::from_le_bytes(hand) as u64;
             mix(&mut h, packed);
         }
-        let meta = ((self.scores[0] as u16 as u64) << 48)
-            | ((self.scores[1] as u16 as u64) << 32)
-            | ((self.swaps_left[0] as u64) << 24)
-            | ((self.swaps_left[1] as u64) << 16)
-            | ((self.turn as u64) << 12)
-            | ((depth as u64) << 4)
+        let diff = (self.scores[0] - self.scores[1]) as u16 as u64;
+        let cap0 = self.scores[0].clamp(0, self.swaps_left[0] as i16) as u64;
+        let cap1 = self.scores[1].clamp(0, self.swaps_left[1] as i16) as u64;
+        let meta = (diff << 40)
+            | ((self.swaps_left[0] as u64) << 32)
+            | ((self.swaps_left[1] as u64) << 24)
+            | (cap0 << 18)
+            | (cap1 << 12)
+            | ((self.turn as u64) << 8)
             | (swap_chain as u64 & 0x0f);
         mix(&mut h, meta);
-        let extra = ((deck_pos as u64) << 16)
-            | ((self.fresh_mask[0] as u64) << 8)
-            | (self.fresh_mask[1] as u64);
-        mix(&mut h, extra);
+        mix(&mut h, deck_pos as u64);
         h
     }
 }
@@ -507,6 +512,7 @@ struct TtEntry {
     key: u64,
     value: f32,
     best_move: Option<PortauMove>,
+    depth: u8,
     bound: u8, // 0 = empty, 1 = exact, 2 = lower, 3 = upper
 }
 
@@ -836,10 +842,59 @@ fn expected_unknown_draw_bonus(state: &PortauState, for_player: usize) -> f32 {
     sign * avg_pts * (0.5 + 32.0 / scale)
 }
 
+/// Prunes dominated `SwapOne` moves when the deck order is known:
+/// - Never discard a Joker.
+/// - All dead cards (`board[r] == Normal`) are strategically identical: keep at most one dead-card swap.
+/// - When a non-fresh dead card is available to discard, never discard a live card instead.
+fn prune_known_swaps(state: &PortauState, moves: &mut Vec<PortauMove>) {
+    let p = state.turn as usize;
+    let is_dead = |c: Card| matches!(c, Card::Rank(r) if (r as usize) < NUM_RANKS && state.board[r as usize] == SlotState::Normal);
+    let mut first_dead_swap: Option<u8> = None;
+    for &m in moves.iter() {
+        if let PortauMove::SwapOne { hand_idx } = m {
+            if is_dead(state.hands[p][hand_idx as usize]) {
+                first_dead_swap = Some(hand_idx);
+                break;
+            }
+        }
+    }
+    moves.retain(|&m| match m {
+        PortauMove::SwapOne { hand_idx } => {
+            let c = state.hands[p][hand_idx as usize];
+            if c == Card::Joker {
+                return false;
+            }
+            if let Some(dead_h) = first_dead_swap {
+                hand_idx == dead_h
+            } else {
+                true
+            }
+        }
+        _ => true,
+    });
+}
+
 /// Orders moves for maximal Alpha-Beta cutoffs.
 fn order_moves(state: &PortauState, moves: &mut [PortauMove]) {
+    order_moves_with_top(state, moves, None);
+}
+
+fn order_moves_with_top(state: &PortauState, moves: &mut [PortauMove], next_draw: Option<Card>) {
     let p = state.turn as usize;
     let empty = state.empty_slots();
+    let top_draw_bonus: i32 = match next_draw {
+        Some(Card::Joker) => 60,
+        Some(Card::Rank(r)) if (r as usize) < NUM_RANKS => match state.board[r as usize] {
+            SlotState::Empty => match score_placement(&state.board, r as usize) {
+                7 => 55,
+                4 => 15,
+                _ => 0,
+            },
+            SlotState::Joker if empty >= 5 => 30,
+            _ => -20,
+        },
+        _ => 0,
+    };
     moves.sort_by_key(|&mv| {
         let prio: i32 = match mv {
             PortauMove::Place { hand_idx, slot } => {
@@ -864,11 +919,11 @@ fn order_moves(state: &PortauState, moves: &mut [PortauMove]) {
                 }
             }
             PortauMove::SwapOne { hand_idx } => {
-                // Prioritize swapping dead cards first.
+                // Prioritize swapping dead cards first, boosted when the known top draw is strong.
                 match state.hands[p][hand_idx as usize] {
-                    Card::Rank(r) if state.board[r as usize] == SlotState::Normal => 45,
+                    Card::Rank(r) if state.board[r as usize] == SlotState::Normal => 45 + top_draw_bonus,
                     Card::Joker => -20,
-                    _ => 10,
+                    _ => 10 + top_draw_bonus,
                 }
             }
             PortauMove::SwapAll => -10,
@@ -940,17 +995,19 @@ fn alphabeta(
         return evaluate_leaf(state, deck_pos, ctx.known_deck);
     }
 
-    let key = state.hash_key(depth, swap_chain, deck_pos);
+    let key = state.hash_key(swap_chain, deck_pos);
     let idx = (key as usize) & TT_MASK;
     let entry = ctx.tt[idx];
     let mut tt_move = None;
     if entry.bound != 0 && entry.key == key {
         tt_move = entry.best_move;
-        match entry.bound {
-            1 => return entry.value,
-            2 if entry.value >= beta => return entry.value,
-            3 if entry.value <= alpha => return entry.value,
-            _ => {}
+        if entry.depth >= depth {
+            match entry.bound {
+                1 => return entry.value,
+                2 if entry.value >= beta => return entry.value,
+                3 if entry.value <= alpha => return entry.value,
+                _ => {}
+            }
         }
     }
 
@@ -961,14 +1018,15 @@ fn alphabeta(
     let max_swap_chain = if known { 2 } else { 1 };
     let include_swaps = allow_swap_one && swap_chain < max_swap_chain && depth >= if known { 1 } else { 2 };
     let mut moves = state.legal_moves(include_swaps);
+    let next_draw = if known {
+        ctx.known_deck.get(deck_pos).copied()
+    } else {
+        None
+    };
     if known {
-        // Never waste -1 pt discarding a Joker; fresh_mask already blocks re-swapping a card.
-        let p = state.turn as usize;
-        moves.retain(|&m| {
-            !matches!(m, PortauMove::SwapOne { hand_idx } if state.hands[p][hand_idx as usize] == Card::Joker)
-        });
+        prune_known_swaps(state, &mut moves);
     }
-    order_moves(state, &mut moves);
+    order_moves_with_top(state, &mut moves, next_draw);
     if let Some(tm) = tt_move {
         if let Some(pos) = moves.iter().position(|&m| m == tm) {
             moves.swap(0, pos);
@@ -1087,12 +1145,16 @@ fn alphabeta(
         } else {
             1
         };
-        ctx.tt[idx] = TtEntry {
-            key,
-            value: best,
-            best_move: best_mv,
-            bound,
-        };
+        let prev = ctx.tt[idx];
+        if prev.bound == 0 || prev.key != key || depth >= prev.depth {
+            ctx.tt[idx] = TtEntry {
+                key,
+                value: best,
+                best_move: best_mv,
+                depth,
+                bound,
+            };
+        }
     }
     best
 }
@@ -1330,7 +1392,7 @@ fn eval_swap_all_sampled(
         return alphabeta(&pass, depth, -200.0, 200.0, 0, 0, allow_swap_one, deck_pos, ctx);
     }
     let n = samples.max(1);
-    let mut rng = state.hash_key(depth, 7, deck_pos) ^ 0x9e37_79b9_7f4a_7c15;
+    let mut rng = state.hash_key(7, deck_pos) ^ ((depth as u64) << 56) ^ 0x9e37_79b9_7f4a_7c15;
     if rng == 0 {
         rng = 0xdead_beef_cafe_babe;
     }
@@ -1588,9 +1650,9 @@ fn extract_forecast(
 
         // Prefer the exact Principal Variation move stored in the main search TT.
         if known && rem_search_depth >= 1 {
-            let key = cur.hash_key(rem_search_depth, swap_chain, deck_pos);
+            let key = cur.hash_key(swap_chain, deck_pos);
             let entry = tt[(key as usize) & (TT_SIZE - 1)];
-            if entry.key == key {
+            if entry.key == key && entry.depth >= rem_search_depth {
                 if let Some(tm) = entry.best_move {
                     if moves.contains(&tm) {
                         mv = tm;
@@ -1687,12 +1749,16 @@ pub fn solve_with_known_deck(
         *state
     };
 
-    let mut moves = norm.legal_moves(true);
-    // Never waste a swap (-1 pt) discarding a Joker.
-    moves.retain(|&m| !matches!(m, PortauMove::SwapOne { hand_idx } if norm.hands[0][hand_idx as usize] == Card::Joker));
-    order_moves(&norm, &mut moves);
-
     let known = !known_deck.is_empty();
+    let mut moves = norm.legal_moves(true);
+    if known {
+        prune_known_swaps(&norm, &mut moves);
+    } else {
+        // Never waste a swap (-1 pt) discarding a Joker.
+        moves.retain(|&m| !matches!(m, PortauMove::SwapOne { hand_idx } if norm.hands[0][hand_idx as usize] == Card::Joker));
+    }
+    order_moves_with_top(&norm, &mut moves, known_deck.first().copied());
+
     let mut effective_cfg = cfg;
     if known && effective_cfg.time_budget_ms > 0 {
         // Pure deterministic Alpha-Beta + PVS explores orders of magnitude faster than
@@ -1715,12 +1781,48 @@ pub fn solve_with_known_deck(
     for depth in 1..=target_max_depth {
         let mut iter_ranked = Vec::with_capacity(moves.len());
         let mut completed = true;
+        let mut root_alpha = -200.0f32;
 
-        for &mv in &moves {
-            let val = eval_root_move(&norm, mv, depth, effective_cfg, &mut ctx);
+        for (m_idx, &mv) in moves.iter().enumerate() {
+            let val = if known && m_idx > 0 && depth >= 2 {
+                // Root PVS: zero-window probe against best move so far; re-search only if it improves.
+                let probe = eval_move_in_tree(
+                    &norm,
+                    mv,
+                    depth,
+                    root_alpha,
+                    root_alpha + 0.01,
+                    0,
+                    0,
+                    effective_cfg.allow_swap_one_in_search,
+                    0,
+                    &mut ctx,
+                );
+                if !ctx.aborted && probe > root_alpha {
+                    eval_move_in_tree(
+                        &norm,
+                        mv,
+                        depth,
+                        root_alpha,
+                        200.0,
+                        0,
+                        0,
+                        effective_cfg.allow_swap_one_in_search,
+                        0,
+                        &mut ctx,
+                    )
+                } else {
+                    probe
+                }
+            } else {
+                eval_root_move(&norm, mv, depth, effective_cfg, &mut ctx)
+            };
             if ctx.aborted && depth > 1 {
                 completed = false;
                 break;
+            }
+            if val > root_alpha {
+                root_alpha = val;
             }
             iter_ranked.push(EvaluatedMove {
                 mv,

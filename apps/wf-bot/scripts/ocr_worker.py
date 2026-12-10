@@ -774,10 +774,11 @@ def _handle_portau_request(
         for i, box in enumerate(my_boxes[:4]):
             rank, _ = _portau_classify_card(ocr_en, raw_bgr, box)
             my_hand[i] = rank
-            my_hand_xy[i] = [
-                round((box[0] + box[2] * 0.5) / w, 5),
-                round((box[1] + box[3] * 0.5) / h, 5),
-            ]
+            if len(my_boxes) == 4:
+                my_hand_xy[i] = [
+                    round((box[0] + box[2] * 0.5) / w, 5),
+                    round((box[1] + box[3] * 0.5) / h, 5),
+                ]
 
     if swap_one_xy is None:
         swap_one_xy = [0.855, round(min(0.84, y_board + 0.30), 5)]

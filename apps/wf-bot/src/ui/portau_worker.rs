@@ -27,7 +27,7 @@ use crate::Shared;
 
 const POLL_INTERVAL: Duration = Duration::from_millis(260);
 const AUTOPLAY_COOLDOWN: Duration = Duration::from_millis(950);
-const DRAG_STEPS: usize = 12;
+const DRAG_STEPS: usize = 20;
 
 struct PortauInner {
     mode: PortauMode,
@@ -605,7 +605,8 @@ impl PortauRuntime {
                         let (fx, fy) = to_screen(hint.from_x, hint.from_y);
                         let (tx, ty) = to_screen(hint.to_x, hint.to_y);
                         let _ = lease.set_cursor_pos(InputLeaseOwner::UiModalOrConsole, fx, fy);
-                        std::thread::sleep(Duration::from_millis(45));
+                        let _ = lease.send_mouse_move_rel(InputLeaseOwner::UiModalOrConsole, 0, 0);
+                        std::thread::sleep(Duration::from_millis(60));
                         if !self.autoplay_still_allowed(pid) {
                             false
                         } else {
@@ -614,7 +615,7 @@ impl PortauRuntime {
                                 true,
                                 true,
                             );
-                            std::thread::sleep(Duration::from_millis(40));
+                            std::thread::sleep(Duration::from_millis(75));
                             let mut aborted = false;
                             for step in 1..=DRAG_STEPS {
                                 if !self.autoplay_still_allowed(pid) {
@@ -631,10 +632,33 @@ impl PortauRuntime {
                                     ix,
                                     iy,
                                 );
-                                std::thread::sleep(Duration::from_millis(12));
+                                let _ = lease.send_mouse_move_rel(
+                                    InputLeaseOwner::UiModalOrConsole,
+                                    0,
+                                    0,
+                                );
+                                std::thread::sleep(Duration::from_millis(14));
                             }
                             if !aborted {
-                                std::thread::sleep(Duration::from_millis(55));
+                                // Emit a real hardware micro-move over the drop slot and wait so
+                                // Scaleform's card lerp & drop-target highlight settle before LMB up.
+                                std::thread::sleep(Duration::from_millis(70));
+                                let _ = lease.set_cursor_pos(
+                                    InputLeaseOwner::UiModalOrConsole,
+                                    tx + 2,
+                                    ty,
+                                );
+                                let _ = lease.send_mouse_move_rel(
+                                    InputLeaseOwner::UiModalOrConsole,
+                                    -2,
+                                    0,
+                                );
+                                let _ = lease.set_cursor_pos(
+                                    InputLeaseOwner::UiModalOrConsole,
+                                    tx,
+                                    ty,
+                                );
+                                std::thread::sleep(Duration::from_millis(110));
                             }
                             // Always release LMB cleanly even if aborted mid-drag.
                             let _ = lease.send_mouse_btn(
@@ -642,6 +666,7 @@ impl PortauRuntime {
                                 true,
                                 false,
                             );
+                            std::thread::sleep(Duration::from_millis(45));
                             !aborted
                         }
                     }
