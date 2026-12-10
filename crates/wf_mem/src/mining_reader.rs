@@ -278,11 +278,9 @@ fn collect_nodes_from_table(
 
     if let Some((nv, nm)) = table_get_field(mem, table_addr, "nodes") {
         if tv_type_low(nm) == LUA_TTABLE && is_heap_ptr(nv) {
-            for (el_v, el_m) in read_array_tvalues(mem, nv, 16) {
-                if tv_type_low(el_m) == LUA_TTABLE && is_heap_ptr(el_v) {
-                    if let Some(node) = parse_node_table(mem, el_v) {
-                        out.push(node);
-                    }
+            for child in read_child_tables(mem, nv) {
+                if let Some(node) = parse_node_table(mem, child) {
+                    out.push(node);
                 }
             }
             return;

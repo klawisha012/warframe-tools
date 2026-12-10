@@ -343,6 +343,10 @@ fn route_request(method: &str, path: &str, query_str: &str, body: &str, shared: 
             let st = crate::ui::mining_worker::MiningRuntime::global().current_state();
             (200, serde_json::to_string(&st).unwrap())
         }
+        ("GET", "/mining/debug") => {
+            let lines = crate::ui::mining_worker::MiningRuntime::global().debug_log();
+            (200, serde_json::to_string(&lines).unwrap())
+        }
         ("POST", "/mining/enabled") => match serde_json::from_str::<MiningToggleRequest>(body) {
             Ok(req) => {
                 let st = crate::ui::mining_worker::MiningRuntime::global().set_enabled(req.enabled);

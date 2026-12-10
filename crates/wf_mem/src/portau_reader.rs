@@ -58,12 +58,6 @@ fn is_heap_ptr(p: u64) -> bool {
 }
 
 #[inline]
-fn read_u64(mem: &dyn Memory, addr: u64) -> Option<u64> {
-    let mut b = [0u8; 8];
-    mem.read(addr, &mut b).then(|| u64::from_le_bytes(b))
-}
-
-#[inline]
 fn tv_type(meta: u64) -> u8 {
     ((meta >> 32) & 0x0F) as u8
 }
@@ -229,8 +223,58 @@ fn read_array_tvalues(mem: &dyn Memory, table_addr: u64, limit: usize) -> Option
     Some(out)
 }
 
+/// Locate `l_registry` inside `global_State` (`g_ptr`).
+///
+/// In Warframe's Evolution Lua VM, `g + 0x610` holds `TValue l_gt` (`_G`, matching `L + 0x58`)
+/// immediately followed by `TValue l_registry` at `g + 0x620`. Avoid relying on `g + 0x30`,
+/// which is a volatile GC list pointer that fluctuates across GC cycles.
+fn read_registry_from_global_state(mem: &dyn Memory, g_ptr: u64, gt_ptr: u64) -> Option<u64> {
+    let valid_reg = |reg_ptr: u64| -> Option<u64> {
+        let rth = read_table_header(mem, reg_ptr)?;
+        (rth.sizearray >= 256 && rth.lsizenode >= 8).then_some(reg_ptr)
+    };
+
+    // Fast path: fixed pair `(l_gt, l_registry)` at `g + 0x610 / + 0x620`.
+    let mut pair = [0u8; 32];
+    if mem.read(g_ptr + 0x610, &mut pair) {
+        let gt_val = u64::from_le_bytes(pair[0..8].try_into().ok()?);
+        let gt_meta = u64::from_le_bytes(pair[8..16].try_into().ok()?);
+        let reg_val = u64::from_le_bytes(pair[16..24].try_into().ok()?);
+        let reg_meta = u64::from_le_bytes(pair[24..32].try_into().ok()?);
+        if gt_val == gt_ptr && tv_type(gt_meta) == LUA_TTABLE && tv_type(reg_meta) == LUA_TTABLE {
+            if let Some(reg) = valid_reg(reg_val) {
+                return Some(reg);
+            }
+        }
+    }
+
+    // Layout-resilient scan: locate `TValue(gt_ptr, LUA_TTABLE)` inside `global_State` and read the adjacent `l_registry`.
+    let mut gbuf = [0u8; 0x800];
+    if mem.read(g_ptr, &mut gbuf) {
+        for off in (0..gbuf.len() - 32).step_by(8) {
+            let v = u64::from_le_bytes(gbuf[off..off + 8].try_into().ok()?);
+            if v != gt_ptr {
+                continue;
+            }
+            let m = u64::from_le_bytes(gbuf[off + 8..off + 16].try_into().ok()?);
+            if tv_type(m) != LUA_TTABLE {
+                continue;
+            }
+            let reg_val = u64::from_le_bytes(gbuf[off + 16..off + 24].try_into().ok()?);
+            let reg_meta = u64::from_le_bytes(gbuf[off + 24..off + 32].try_into().ok()?);
+            if tv_type(reg_meta) == LUA_TTABLE {
+                if let Some(reg) = valid_reg(reg_val) {
+                    return Some(reg);
+                }
+            }
+        }
+    }
+
+    None
+}
+
 /// Auto-discovers Lua's `l_registry` table by scanning writable PE sections of `Warframe.x64.exe`
-/// for the main `lua_State*` (`tt == 10`, `G = *(L + 0x18)`, `reg = *(G + 0x30)`, `_G = *(L + 0x58)`).
+/// for the main `lua_State*` (`tt == 10`, `G = *(L + 0x18)`, `_G = *(L + 0x58)`).
 pub fn discover_lua_registry(mem: &dyn Memory, mod_base: u64) -> Option<u64> {
     let mut pe = [0u8; 0x1000];
     if !mem.read(mod_base, &mut pe) || &pe[0..2] != b"MZ" {
@@ -277,16 +321,14 @@ pub fn discover_lua_registry(mem: &dyn Memory, mod_base: u64) -> Option<u64> {
                     if !is_heap_ptr(g_ptr) || !is_heap_ptr(gt_ptr) {
                         continue;
                     }
-                    let Some(reg_ptr) = read_u64(mem, g_ptr + 0x30) else {
+                    let Some(gth) = read_table_header(mem, gt_ptr) else {
                         continue;
                     };
-                    if let (Some(rth), Some(gth)) = (
-                        read_table_header(mem, reg_ptr),
-                        read_table_header(mem, gt_ptr),
-                    ) {
-                        if rth.sizearray >= 256 && rth.lsizenode >= 8 && gth.lsizenode >= 9 {
-                            return Some(reg_ptr);
-                        }
+                    if gth.lsizenode < 9 {
+                        continue;
+                    }
+                    if let Some(reg_ptr) = read_registry_from_global_state(mem, g_ptr, gt_ptr) {
+                        return Some(reg_ptr);
                     }
                 }
             }
@@ -819,5 +861,25 @@ mod tests {
         assert_eq!(snap.opp_swaps_left, 2);
         assert_eq!(snap.fresh_mask, 1 << 2);
         assert_eq!(snap.deck_order, vec![13, 14, 2]);
+    }
+
+    #[test]
+    fn locates_registry_from_global_state_adjacent_to_l_gt_when_gc_slot_is_null() {
+        let mut mem = FakeMem::new();
+        let base = 0x0000_0159_2000_0000u64;
+        let g_ptr = base + 0x1000;
+        let gt_ptr = base + 0x2000;
+        let reg_ptr = base + 0x2040;
+
+        mem.write_table(gt_ptr, 0, 0, 11, base + 0x3000);
+        mem.write_table(reg_ptr, 4096, base + 0x4000, 11, base + 0x5000);
+
+        // global_State with g+0x30 = 0 (volatile GC slot empty), l_gt at +0x610, l_registry at +0x620.
+        let mut gbuf = vec![0u8; 0x800];
+        gbuf[0x610..0x620].copy_from_slice(&tv(gt_ptr, LUA_TTABLE));
+        gbuf[0x620..0x630].copy_from_slice(&tv(reg_ptr, LUA_TTABLE));
+        mem.write(g_ptr, &gbuf);
+
+        assert_eq!(read_registry_from_global_state(&mem, g_ptr, gt_ptr), Some(reg_ptr));
     }
 }

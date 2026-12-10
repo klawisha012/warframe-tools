@@ -6,6 +6,7 @@
 //! and releases LMB via `InputLeaseOwner::UiModalOrConsole` — always stopping on
 //! `gemSpot` whenever present (falling back to `sweetSpot` only on veins without `gemSpot`).
 
+use std::collections::VecDeque;
 use std::sync::{Arc, Condvar, Mutex, OnceLock, RwLock};
 use std::time::{Duration, Instant};
 
@@ -73,12 +74,49 @@ pub fn evaluate_node(node: &MiningNodeMem, velocity_per_sec: f32) -> Option<Mini
     })
 }
 
+/// Estimates fill velocity (`Δprogression / Δt`) across 200 Hz polls without spiking when
+/// Warframe's game loop updates `progression` at a lower frame rate (e.g. 60 Hz).
+fn update_velocity(
+    prev: &mut Option<(f32, Instant, f32)>,
+    progression: f32,
+    now: Instant,
+) -> f32 {
+    if let Some((prev_p, prev_t, prev_vel)) = *prev {
+        let dt = now.duration_since(prev_t).as_secs_f32();
+        if dt >= 0.25 || progression < prev_p {
+            *prev = Some((progression, now, 0.0));
+            return 0.0;
+        }
+        if progression > prev_p + 1e-6 && dt > 1e-4 {
+            let vel = ((progression - prev_p) / dt).min(3.0);
+            *prev = Some((progression, now, vel));
+            return vel;
+        }
+        return prev_vel;
+    }
+    *prev = Some((progression, now, 0.0));
+    0.0
+}
+
 struct MiningInner {
     enabled: bool,
     state_dto: MiningStateDto,
     last_release_at: Option<Instant>,
-    prev_sample: Option<(f32, Instant)>,
+    prev_sample: Option<(f32, Instant, f32)>,
+    debug_log: VecDeque<String>,
     started: bool,
+}
+
+impl MiningInner {
+    fn push_debug(&mut self, line: String) {
+        if self.debug_log.back().is_some_and(|last| last == &line) {
+            return;
+        }
+        if self.debug_log.len() >= 40 {
+            self.debug_log.pop_front();
+        }
+        self.debug_log.push_back(line);
+    }
 }
 
 impl Default for MiningInner {
@@ -88,6 +126,7 @@ impl Default for MiningInner {
             state_dto: MiningStateDto::default(),
             last_release_at: None,
             prev_sample: None,
+            debug_log: VecDeque::with_capacity(48),
             started: false,
         }
     }
@@ -127,6 +166,16 @@ impl MiningRuntime {
             .unwrap_or_else(|e| e.into_inner())
             .state_dto
             .clone()
+    }
+
+    pub fn debug_log(&self) -> Vec<String> {
+        self.inner
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .debug_log
+            .iter()
+            .cloned()
+            .collect()
     }
 
     pub fn set_enabled(&self, enabled: bool) -> MiningStateDto {
@@ -223,11 +272,13 @@ impl MiningRuntime {
                 g.prev_sample = None;
                 g.state_dto.last_error = None;
                 g.state_dto.status = "Резак не экипирован (Lua)".to_owned();
+                g.push_debug("unequipped".to_owned());
                 return IDLE_POLL_INTERVAL;
             }
             Err(e) => {
                 let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
                 g.prev_sample = None;
+                g.push_debug(format!("err: {e}"));
                 g.state_dto.last_error = Some(e);
                 return IDLE_POLL_INTERVAL;
             }
@@ -238,30 +289,32 @@ impl MiningRuntime {
             g.prev_sample = None;
             g.state_dto.last_error = None;
             g.state_dto.status = format!("Резак активен (точек: {})", snap.total_nodes);
+            g.push_debug(format!("no_active total_nodes={}", snap.total_nodes));
             return POLL_INTERVAL;
         };
 
         let now = Instant::now();
         let velocity = {
             let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-            let vel = g
-                .prev_sample
-                .and_then(|(prev_p, prev_t)| {
-                    let dt = now.duration_since(prev_t).as_secs_f32();
-                    if dt > 1e-4 && dt < 0.25 && node.progression >= prev_p {
-                        Some((node.progression - prev_p) / dt)
-                    } else {
-                        None
-                    }
-                })
-                .unwrap_or(0.0);
-            g.prev_sample = Some((node.progression, now));
-            vel
+            update_velocity(&mut g.prev_sample, node.progression, now)
         };
 
         let Some(dec) = evaluate_node(&node, velocity) else {
             return POLL_INTERVAL;
         };
+
+        {
+            let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            g.push_debug(format!(
+                "p={:.4} v={:.3} sweet={:?} gem={:?} target={} rel={}",
+                node.progression,
+                velocity,
+                node.sweet_spot.map(|s| (s.start, s.end)),
+                node.gem_spot.map(|s| (s.start, s.end)),
+                dec.kind.as_str(),
+                dec.should_release,
+            ));
+        }
 
         let diff_permille = ((dec.spot.center() - dec.progression) * 1000.0).round() as i32;
 
@@ -377,5 +430,21 @@ mod tests {
         // At 1.5 progress/sec, 12ms lead predicts 0.725 + 0.018 = 0.743 >= 0.74
         let dec = evaluate_node(&node, 1.5).unwrap();
         assert!(dec.should_release);
+    }
+
+    #[test]
+    fn velocity_does_not_spike_across_repeated_game_frame_polls() {
+        let t0 = Instant::now();
+        let mut prev = None;
+        assert_eq!(update_velocity(&mut prev, 0.50, t0), 0.0);
+        // Same progression on two 5ms polls before next 16ms game frame.
+        assert_eq!(update_velocity(&mut prev, 0.50, t0 + Duration::from_millis(5)), 0.0);
+        assert_eq!(update_velocity(&mut prev, 0.50, t0 + Duration::from_millis(10)), 0.0);
+        // Next frame at +16ms advances by 0.008 -> true velocity = 0.5/s (not 0.008/0.005 = 1.6/s).
+        let v = update_velocity(&mut prev, 0.508, t0 + Duration::from_millis(16));
+        assert!((v - 0.5).abs() < 0.02, "expected ~0.5/s, got {v}");
+        // Subsequent unchanged poll retains last known velocity.
+        let v_hold = update_velocity(&mut prev, 0.508, t0 + Duration::from_millis(21));
+        assert!((v_hold - v).abs() < 1e-6);
     }
 }
