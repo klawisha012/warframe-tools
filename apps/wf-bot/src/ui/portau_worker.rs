@@ -9,8 +9,9 @@ use std::sync::{Arc, Condvar, Mutex, OnceLock, RwLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use wf_autopilot::portau::{
-    infer_remaining_deck, solve, Card, EvaluatedMove, ForecastStep, PortauDeckTracker, PortauMove,
-    PortauState, SlotState, SolverConfig, BOARD_SLOTS, HAND_SIZE, RANK_LABELS,
+    infer_remaining_deck, solve_with_known_deck, Card, EvaluatedMove, ForecastStep,
+    PortauDeckTracker, PortauMove, PortauState, SlotState, SolverConfig, BOARD_SLOTS,
+    DECK_BUCKETS, HAND_SIZE, RANK_LABELS,
 };
 use wf_proto::{
     PortauEspHintDto, PortauForecastStepDto, PortauMode, PortauMoveDto, PortauMoveKindDto,
@@ -32,6 +33,7 @@ struct PortauInner {
     mode: PortauMode,
     state_dto: PortauStateDto,
     game: PortauState,
+    known_deck: Vec<Card>,
     tracker: PortauDeckTracker,
     manual_override: bool,
     force_rescan: bool,
@@ -50,6 +52,7 @@ impl Default for PortauInner {
             mode: PortauMode::Off,
             state_dto: PortauStateDto::default(),
             game: PortauState::default(),
+            known_deck: Vec::new(),
             tracker: PortauDeckTracker::default(),
             manual_override: false,
             force_rescan: false,
@@ -211,6 +214,7 @@ impl PortauRuntime {
         }
 
         g.game.deck = infer_remaining_deck(&g.game.board, &g.game.hands);
+        g.known_deck.clear();
         g.manual_override = true;
         g.state_dto.manual_override = true;
         g.state_dto.detected = true;
@@ -312,7 +316,8 @@ impl PortauRuntime {
                         mem_snap.my_score,
                         mem_snap.opp_score,
                         turn,
-                    );
+                    ) ^ ((mem_snap.fresh_mask as u64) << 40)
+                        ^ ((mem_snap.deck_order.len() as u64) << 48);
 
                     {
                         let g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
@@ -362,8 +367,24 @@ impl PortauRuntime {
                     );
                     g.game.swaps_left[0] = mem_snap.my_swaps_left.min(4);
                     g.game.swaps_left[1] = mem_snap.opp_swaps_left.min(4);
+                    g.game.fresh_mask[0] = mem_snap.fresh_mask;
                     g.tracker.set_swaps_left(0, mem_snap.my_swaps_left);
                     g.tracker.set_swaps_left(1, mem_snap.opp_swaps_left);
+                    g.known_deck = mem_snap
+                        .deck_order
+                        .iter()
+                        .map(|&c| decode_card(c))
+                        .filter(|&c| c != Card::Empty)
+                        .collect();
+                    if !g.known_deck.is_empty() {
+                        let mut exact_deck = [0u8; DECK_BUCKETS];
+                        for &c in &g.known_deck {
+                            if let Some(b) = c.bucket() {
+                                exact_deck[b] = exact_deck[b].saturating_add(1);
+                            }
+                        }
+                        g.game.deck = exact_deck;
+                    }
                     recompute_solution(&mut g);
                     return;
                 }
@@ -493,6 +514,7 @@ impl PortauRuntime {
             return;
         }
 
+        g.known_deck.clear();
         g.game = g
             .tracker
             .observe(board, [my_hand, opp_hand], [my_score, opp_score], turn);
@@ -906,7 +928,7 @@ fn recompute_solution(g: &mut PortauInner) {
         return;
     }
 
-    let search = solve(&g.game, SolverConfig::default());
+    let search = solve_with_known_deck(&g.game, SolverConfig::default(), &g.known_deck);
     let ranked: Vec<PortauMoveDto> = search
         .ranked_moves
         .iter()

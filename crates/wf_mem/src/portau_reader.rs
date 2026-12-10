@@ -35,6 +35,12 @@ pub struct PortauMemSnapshot {
     pub my_turn: bool,
     pub my_swaps_left: u8,
     pub opp_swaps_left: u8,
+    /// Bitmask of `my_hand[0..4]` slots already drawn/swapped this turn (`drawnThisTurn`),
+    /// which cannot be swapped again on the same turn.
+    pub fresh_mask: u8,
+    /// Remaining deck cards in exact draw order (`index 0` = next card popped by `TakeTopCard`):
+    /// `1..=13 = A..K`, `14 = joker`.
+    pub deck_order: Vec<u8>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -162,6 +168,46 @@ fn table_get_field(mem: &dyn Memory, table_addr: u64, key: &str) -> Option<(u64,
         }
     }
     None
+}
+
+fn table_has_truthy_num_key(mem: &dyn Memory, table_addr: u64, key_id: i32) -> bool {
+    if key_id <= 0 {
+        return false;
+    }
+    let Some(hdr) = read_table_header(mem, table_addr) else {
+        return false;
+    };
+    if hdr.lsizenode > 10 || !is_heap_ptr(hdr.node_ptr) {
+        return false;
+    }
+    let n = 1usize << hdr.lsizenode;
+    let mut nbuf = vec![0u8; n * 32];
+    if !mem.read(hdr.node_ptr, &mut nbuf) {
+        return false;
+    }
+    for i in 0..n {
+        let off = i * 32;
+        let km = u64::from_le_bytes(nbuf[off + 24..off + 32].try_into().unwrap());
+        if tv_type(km) != LUA_TNUMBER {
+            continue;
+        }
+        let kq = u64::from_le_bytes(nbuf[off + 16..off + 24].try_into().unwrap());
+        let kf = f32::from_bits(kq as u32);
+        if kf.round() as i32 != key_id {
+            continue;
+        }
+        let vm = u64::from_le_bytes(nbuf[off + 8..off + 16].try_into().unwrap());
+        let vtt = tv_type(vm);
+        if vtt == 0 {
+            return false;
+        }
+        if vtt == LUA_TBOOL {
+            let vq = u64::from_le_bytes(nbuf[off..off + 8].try_into().unwrap());
+            return (vq & 1) != 0;
+        }
+        return true;
+    }
+    false
 }
 
 fn read_array_tvalues(mem: &dyn Memory, table_addr: u64, limit: usize) -> Option<Vec<(u64, u64)>> {
@@ -313,6 +359,7 @@ fn read_core_snapshot(mem: &dyn Memory, core_table: u64) -> Option<PortauMemSnap
         return None;
     }
     let mut hands = [[0u8; 4]; 2];
+    let mut my_raw_ids = [0i32; 4];
     for p in 0..2 {
         if tv_type(hs_arr[p].1) != LUA_TTABLE {
             return None;
@@ -320,7 +367,39 @@ fn read_core_snapshot(mem: &dyn Memory, core_table: u64) -> Option<PortauMemSnap
         let h_arr = read_array_tvalues(mem, hs_arr[p].0, 4)?;
         for (c_idx, &(v, m)) in h_arr.iter().enumerate().take(4) {
             if let Some(f) = tv_num(v, m) {
-                hands[p][c_idx] = decode_card_id(f.round() as i32);
+                let raw_id = f.round() as i32;
+                if p == 0 {
+                    my_raw_ids[c_idx] = raw_id;
+                }
+                hands[p][c_idx] = decode_card_id(raw_id);
+            }
+        }
+    }
+
+    let mut fresh_mask = 0u8;
+    if let Some((dtt_ptr, dtt_m)) = table_get_field(mem, lv_ptr, "drawnThisTurn") {
+        if tv_type(dtt_m) == LUA_TTABLE {
+            for (c_idx, &raw_id) in my_raw_ids.iter().enumerate() {
+                if table_has_truthy_num_key(mem, dtt_ptr, raw_id) {
+                    fresh_mask |= 1 << c_idx;
+                }
+            }
+        }
+    }
+
+    // `TakeTopCard` pops from the end of `lastView.deck` (LIFO), so reverse to put next draw at index 0.
+    let mut deck_order = Vec::new();
+    if let Some((dk_ptr, dk_m)) = table_get_field(mem, lv_ptr, "deck") {
+        if tv_type(dk_m) == LUA_TTABLE {
+            if let Some(dk_arr) = read_array_tvalues(mem, dk_ptr, 56) {
+                for &(v, m) in dk_arr.iter().rev() {
+                    if let Some(f) = tv_num(v, m) {
+                        let c = decode_card_id(f.round() as i32);
+                        if c != 0 {
+                            deck_order.push(c);
+                        }
+                    }
+                }
             }
         }
     }
@@ -372,6 +451,8 @@ fn read_core_snapshot(mem: &dyn Memory, core_table: u64) -> Option<PortauMemSnap
         my_turn,
         my_swaps_left,
         opp_swaps_left,
+        fresh_mask,
+        deck_order,
     })
 }
 
@@ -571,6 +652,8 @@ mod tests {
         let s_scores = base + 0x300;
         let s_myturn = base + 0x340;
         let s_cards_drawn = base + 0x380;
+        let s_drawn_this_turn = base + 0x3C0;
+        let s_deck = base + 0x400;
         mem.alloc_tstring(s_discard, "DiscardHand");
         mem.alloc_tstring(s_update, "Update");
         mem.alloc_tstring(s_board, "board");
@@ -582,6 +665,8 @@ mod tests {
         mem.alloc_tstring(s_scores, "scores");
         mem.alloc_tstring(s_myturn, "myTurn");
         mem.alloc_tstring(s_cards_drawn, "cardsDrawn");
+        mem.alloc_tstring(s_drawn_this_turn, "drawnThisTurn");
+        mem.alloc_tstring(s_deck, "deck");
 
         // Board array: slot 5 (6) normal (19), slot 6 (7) joker (54)
         let bd_arr = base + 0x1000;
@@ -636,6 +721,26 @@ mod tests {
         let sc_tbl = base + 0x1680;
         mem.write_table(sc_tbl, 2, sc_arr, 0, 0);
 
+        // drawnThisTurn: { [37.0] = true } -> marks my_hand[2] (id 37 = J) as fresh!
+        let dtt_nodes = base + 0x1700;
+        let mut dtt_node = [0u8; 32];
+        dtt_node[0..16].copy_from_slice(&tv(1, LUA_TBOOL));
+        dtt_node[16..32].copy_from_slice(&tv_f32(37.0));
+        mem.write(dtt_nodes, &dtt_node);
+        let dtt_tbl = base + 0x1780;
+        mem.write_table(dtt_tbl, 0, 0, 0, dtt_nodes);
+
+        // deck: [2 (2), 55 (JK), 13 (K), nil] -> LIFO pop order = [K(13), JK(14), 2(2)]
+        let dk_arr = base + 0x1800;
+        let mut bdk = Vec::new();
+        bdk.extend_from_slice(&tv_f32(2.0));
+        bdk.extend_from_slice(&tv_f32(55.0));
+        bdk.extend_from_slice(&tv_f32(13.0));
+        bdk.extend_from_slice(&tv(0, 0));
+        mem.write(dk_arr, &bdk);
+        let dk_tbl = base + 0x1880;
+        mem.write_table(dk_tbl, 4, dk_arr, 0, 0);
+
         // lastView table (lsn = 3 -> 8 nodes)
         let lv_nodes = base + 0x2000;
         let mut blv = vec![0u8; 8 * 32];
@@ -644,6 +749,8 @@ mod tests {
         blv[64..96].copy_from_slice(&node(s_scores, tv(sc_tbl, LUA_TTABLE)));
         blv[96..128].copy_from_slice(&node(s_myturn, tv(1, LUA_TBOOL)));
         blv[128..160].copy_from_slice(&node(s_cards_drawn, tv_f32(1.0)));
+        blv[160..192].copy_from_slice(&node(s_drawn_this_turn, tv(dtt_tbl, LUA_TTABLE)));
+        blv[192..224].copy_from_slice(&node(s_deck, tv(dk_tbl, LUA_TTABLE)));
         mem.write(lv_nodes, &blv);
         let lv_tbl = base + 0x2200;
         mem.write_table(lv_tbl, 0, 0, 3, lv_nodes);
@@ -710,5 +817,7 @@ mod tests {
         assert!(snap.my_turn);
         assert_eq!(snap.my_swaps_left, 3);
         assert_eq!(snap.opp_swaps_left, 2);
+        assert_eq!(snap.fresh_mask, 1 << 2);
+        assert_eq!(snap.deck_order, vec![13, 14, 2]);
     }
 }
