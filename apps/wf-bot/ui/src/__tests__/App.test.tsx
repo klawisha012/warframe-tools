@@ -409,11 +409,20 @@ describe("App overlay UI", () => {
     fireEvent.click(getByTestId("esp-cat-containers"));
     fireEvent.click(getByTestId("esp-cat-reputation"));
     fireEvent.click(getByTestId("objects-cat-reputation"));
+    const distInput = getByTestId("esp-max-dist-input") as HTMLInputElement;
+    fireEvent.change(distInput, { target: { value: "5000" } });
+    fireEvent.change(distInput, { target: { value: "6000" } });
+    expect(distInput.value).toBe("5000");
 
     expect(calls).toContainEqual({
       url: "http://127.0.0.1:17845/esp/config",
       method: "POST",
       body: { enabled: true },
+    });
+    expect(calls).toContainEqual({
+      url: "http://127.0.0.1:17845/esp/config",
+      method: "POST",
+      body: { max_dist_m: 5000 },
     });
     expect(calls).toContainEqual({
       url: "http://127.0.0.1:17845/esp/config",

@@ -1753,7 +1753,7 @@ fn apply_esp_config_patch(body: &str) -> Result<EspConfigDto, String> {
     }
     if let Some(max_dist) = patch.max_dist_m {
         if max_dist.is_finite() {
-            cfg.max_dist_m = max_dist.clamp(0.0, 2000.0);
+            cfg.max_dist_m = max_dist.clamp(0.0, 5000.0);
         }
     }
     Ok(cfg.clone())
@@ -3366,7 +3366,7 @@ pub(crate) mod tests {
             "POST",
             "/esp/config",
             "",
-            r#"{"enabled":true,"categories":["destructibles"],"exact":["ArgonCrystal"],"max_dist_m":140}"#,
+            r#"{"enabled":true,"categories":["destructibles"],"exact":["ArgonCrystal"],"max_dist_m":4500}"#,
             &shared,
             DEFAULT_TAS_PORT,
         );
@@ -3390,7 +3390,7 @@ pub(crate) mod tests {
         assert!(reloaded_esp.enabled);
         assert_eq!(reloaded_esp.categories, vec!["destructibles".to_owned()]);
         assert_eq!(reloaded_esp.exact, vec!["ArgonCrystal".to_owned()]);
-        assert!((reloaded_esp.max_dist_m - 140.0).abs() < 1e-3);
+        assert!((reloaded_esp.max_dist_m - 4500.0).abs() < 1e-3);
 
         engine::set_tas_toml_path_override(None);
         crate::tas::abilities_store::set_config_path_override(None);

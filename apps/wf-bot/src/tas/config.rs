@@ -535,7 +535,7 @@ pub fn parse_esp_toml_str(text: &str, esp: &mut wf_proto::EspConfigDto) {
             }
             "esp_max_dist_m" => {
                 if let Some(d) = ConfigVal::Toml(val).as_f32() {
-                    esp.max_dist_m = d.clamp(0.0, 2000.0);
+                    esp.max_dist_m = d.clamp(0.0, 5000.0);
                 }
             }
             "esp_categories" => {
@@ -931,7 +931,7 @@ mod tests {
             enabled: true,
             categories: vec!["containers".into(), "destructibles".into()],
             exact: vec!["ArgonCrystal".into()],
-            max_dist_m: 180.0,
+            max_dist_m: 4500.0,
         };
 
         cfg.save_all_atomic(&path, Some(&esp)).expect("save_all_atomic succeeds");

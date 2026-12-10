@@ -878,7 +878,7 @@ export const ObjectsTab: Component<ObjectsTabProps> = (props) => {
       input.value = String(props.espConfig.max_dist_m);
       return;
     }
-    const clamped = Math.max(0, Math.min(2000, Math.round(parsed)));
+    const clamped = Math.max(0, Math.min(5000, Math.round(parsed)));
     input.value = String(clamped);
     props.onEspPatch({ max_dist_m: clamped });
   };
@@ -913,7 +913,7 @@ export const ObjectsTab: Component<ObjectsTabProps> = (props) => {
               <input
                 type="number"
                 min={0}
-                max={2000}
+                max={5000}
                 step={25}
                 disabled={!props.connected}
                 data-testid="esp-max-dist-input"
