@@ -329,7 +329,7 @@ pub const DEFAULT_VITALS_OFFSETS: VitalsOffsets = VitalsOffsets {
     dc_shield_off: 0x1F94,
     dc_dmg_mult_off: 0xBE8,
     dc_invulnerable_off: 0xC59,
-    dc_is_predeath_off: 0x1679,
+    dc_is_predeath_off: 0x1669,
     ic_channel_slot_off: 0x5CB,
     ic_weapons_array_off: 0x8D8,
     ic_ammo_entries_off: 0xC30,
@@ -1428,13 +1428,16 @@ pub fn resolve_vitals_offsets_from_pe_bytes(
     let avatar_inventory_ctrl_handle_off =
         resolve_avatar_handle_via_typeinfo(text, text_va, lic_parent_ti)?;
 
+    // `DamageController::IsInvulnerable`: checks `mInvulnerable`, `mDamageMultiplier == 0`,
+    // then `vslot1` (`HasPreDeath`, static flag true on live Ambulas/Bursas) and `vslot2`
+    // (`IsInPreDeath`, runtime downed/hackable flag). Follow `vslot2` so live Ambulas/Bursas stay targetable.
     let h_invuln = scan_pattern(
         text,
-        "40 53 48 83 EC 20 80 B9 ? ? 00 00 00 48 8B D9 75 ? 0F 57 C0 0F 2E 81 ? ? 00 00 74 ? 48 8B 01 FF 90 ? ? 00 00 84 C0 74 ?",
+        "40 53 48 83 EC 20 80 B9 ? ? 00 00 00 48 8B D9 75 ? 0F 57 C0 0F 2E 81 ? ? 00 00 74 ? 48 8B 01 FF 90 ? ? 00 00 84 C0 74 ? 48 8B 03 48 8B CB FF 90 ? ? 00 00 84 C0 74 ?",
     )?;
     let dc_invulnerable_off = u32_le(text, h_invuln + 8) as u64;
     let dc_dmg_mult_off = u32_le(text, h_invuln + 24) as u64;
-    let dc_predeath_vslot = u32_le(text, h_invuln + 35) as usize;
+    let dc_predeath_vslot = u32_le(text, h_invuln + 51) as usize;
     let dc_vt_rva =
         resolve_class_vtable_from_registration(text, text_va, rdata_va, rdata.len(), dc_reg)?;
     let dc_vt_off = usize::try_from(dc_vt_rva.checked_sub(rdata_va)?).ok()?;
