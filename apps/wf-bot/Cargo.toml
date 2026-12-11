@@ -20,6 +20,7 @@ wf_replay = { path = "../../crates/wf_replay" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 reqwest = { version = "0.13", default-features = false, features = ["blocking", "json", "rustls"] }
+tungstenite = { version = "0.26", default-features = false, features = ["handshake", "rustls-tls-webpki-roots"] }
 image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
 tauri = { version = "2", features = [] }
 tauri-plugin-global-shortcut = "2"

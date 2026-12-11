@@ -8,9 +8,12 @@
 //!   and cancelable Bulk Price Repricing (`WFMarketBulkPrices` model)
 //! - Automatic `EE.log` trade detection (`StatsHandler` model) + Trading Analytics (`ProAnalytics` model)
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::io::ErrorKind;
+use std::net::TcpStream;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex, OnceLock, RwLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -18,16 +21,23 @@ use reqwest::blocking::Client;
 use reqwest::header::{HeaderMap, HeaderValue, ACCEPT, AUTHORIZATION, CONTENT_TYPE, USER_AGENT};
 use reqwest::{Method, StatusCode};
 use serde::{Deserialize, Serialize};
+use tungstenite::client::IntoClientRequest;
+use tungstenite::stream::MaybeTlsStream;
+use tungstenite::Message;
 use wf_proto::{
     ManualTradeRequest, MarketAccountDto, MarketAnalyticsResponse, MarketBulkRepriceStateDto,
     MarketCreateOrderRequest, MarketItemDetailResponse, MarketItemPriceDto, MarketItemsResponse,
-    MarketLoginRequest, MarketMyOrderDto, MarketMyOrdersResponse, MarketOrderDto,
-    MarketScanRequest, MarketScanStateDto, MarketUpdateOrderRequest, TradeCategoryStatDto,
-    TradePartnerStatDto, TradeRankedItemDto, TradeRecordDto, TradeRecordItemDto,
+    MarketLiveEventDto, MarketLiveFeedResponse, MarketLoginRequest, MarketMyOrderDto,
+    MarketMyOrdersResponse, MarketOrderDto, MarketScanRequest, MarketScanStateDto,
+    MarketUpdateOrderRequest, MarketWsStateDto, TradeCategoryStatDto, TradePartnerStatDto,
+    TradeRankedItemDto, TradeRecordDto, TradeRecordItemDto,
 };
 
 const WFM_API_V2: &str = "https://api.warframe.market/v2";
 const WFM_API_V1: &str = "https://api.warframe.market/v1";
+const WFM_WS_URL: &str = "wss://ws.warframe.market/socket";
+const MAX_LIVE_FEED_EVENTS: usize = 35;
+const WS_CACHE_FLUSH_EVERY_N: u64 = 50;
 /// Warframe Market recommends <= 3 req/s; 340 ms spacing (~2.94 req/s) avoids Cloudflare throttling.
 const MIN_REQUEST_INTERVAL: Duration = Duration::from_millis(340);
 const HTTP_TIMEOUT: Duration = Duration::from_secs(15);
@@ -899,6 +909,8 @@ struct MarketStore {
     bulk_reprice: MarketBulkRepriceStateDto,
     trades: TradeHistoryDisk,
     pending_ee_trade: Option<PendingEeTrade>,
+    live_events: VecDeque<MarketLiveEventDto>,
+    desired_ws_status: String,
 }
 
 impl MarketStore {
@@ -915,6 +927,8 @@ impl MarketStore {
                 trades: Vec::new(),
             },
             pending_ee_trade: None,
+            live_events: VecDeque::with_capacity(MAX_LIVE_FEED_EVENTS),
+            desired_ws_status: "ingame".to_owned(),
         }
     }
 
@@ -1007,11 +1021,20 @@ impl MarketStore {
     }
 }
 
+enum WsCmd {
+    SetStatus(String),
+    AuthChanged,
+    Resubscribe,
+    Reconnect,
+}
+
 pub struct MarketRuntime {
     store: RwLock<MarketStore>,
     rate_gate: Mutex<Option<Instant>>,
     stop_flag: Arc<AtomicBool>,
     reprice_stop_flag: Arc<AtomicBool>,
+    ws_started: AtomicBool,
+    ws_tx: Mutex<Option<Sender<WsCmd>>>,
     client: OnceLock<Client>,
 }
 
@@ -1023,8 +1046,16 @@ impl MarketRuntime {
             rate_gate: Mutex::new(None),
             stop_flag: Arc::new(AtomicBool::new(false)),
             reprice_stop_flag: Arc::new(AtomicBool::new(false)),
+            ws_started: AtomicBool::new(false),
+            ws_tx: Mutex::new(None),
             client: OnceLock::new(),
         })
+    }
+
+    fn send_ws_cmd(&self, cmd: WsCmd) {
+        if let Some(tx) = self.ws_tx.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
+            let _ = tx.send(cmd);
+        }
     }
 
     fn http_client(&self) -> &Client {
@@ -1372,17 +1403,25 @@ impl MarketRuntime {
     }
 
     fn apply_platform_settings(&self, req: &MarketScanRequest) {
-        let mut st = self.store.write().unwrap_or_else(|e| e.into_inner());
-        let next_platform = req
-            .platform
-            .as_deref()
-            .map(normalize_platform)
-            .unwrap_or_else(|| st.state.platform.clone());
-        let next_crossplay = req.crossplay.unwrap_or(st.state.crossplay);
-        if next_platform != st.state.platform || next_crossplay != st.state.crossplay {
-            st.state.platform = next_platform;
-            st.state.crossplay = next_crossplay;
-            st.clear_prices_for_platform_change();
+        let changed = {
+            let mut st = self.store.write().unwrap_or_else(|e| e.into_inner());
+            let next_platform = req
+                .platform
+                .as_deref()
+                .map(normalize_platform)
+                .unwrap_or_else(|| st.state.platform.clone());
+            let next_crossplay = req.crossplay.unwrap_or(st.state.crossplay);
+            if next_platform != st.state.platform || next_crossplay != st.state.crossplay {
+                st.state.platform = next_platform;
+                st.state.crossplay = next_crossplay;
+                st.clear_prices_for_platform_change();
+                true
+            } else {
+                false
+            }
+        };
+        if changed {
+            self.send_ws_cmd(WsCmd::Resubscribe);
         }
     }
 
@@ -1599,17 +1638,27 @@ impl MarketRuntime {
             platform: normalize_platform(&me_env.data.platform),
         };
         let _ = write_json_atomic(&session_file_path(), &sess);
-        let mut st = self.store.write().unwrap_or_else(|e| e.into_inner());
-        st.session = Some(sess);
-        Ok(st.account_dto())
+        let acc = {
+            let mut st = self.store.write().unwrap_or_else(|e| e.into_inner());
+            st.session = Some(sess);
+            st.account_dto()
+        };
+        self.send_ws_cmd(WsCmd::AuthChanged);
+        Ok(acc)
     }
 
     pub fn logout(&self) -> MarketAccountDto {
         self.reprice_stop_flag.store(true, Ordering::Release);
         let _ = std::fs::remove_file(session_file_path());
-        let mut st = self.store.write().unwrap_or_else(|e| e.into_inner());
-        st.session = None;
-        st.account_dto()
+        let acc = {
+            let mut st = self.store.write().unwrap_or_else(|e| e.into_inner());
+            st.session = None;
+            st.state.ws.authenticated = false;
+            st.state.ws.user_status = "offline".to_owned();
+            st.account_dto()
+        };
+        self.send_ws_cmd(WsCmd::Reconnect);
+        acc
     }
 
     fn require_auth(&self) -> Result<(String, String, bool, String), String> {
@@ -2135,6 +2184,432 @@ impl MarketRuntime {
         self.save_trades_to_disk();
         self.get_analytics()
     }
+
+    // ── Warframe Market v2 Real-Time WebSocket (wss://ws.warframe.market/socket) ────────────
+
+    pub fn start_ws(&self) {
+        if self.ws_started.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        let (tx, rx) = mpsc::channel();
+        *self.ws_tx.lock().unwrap_or_else(|e| e.into_inner()) = Some(tx);
+        std::thread::Builder::new()
+            .name("wf-market-ws".to_owned())
+            .spawn(move || {
+                MarketRuntime::global().run_ws_loop(rx);
+            })
+            .ok();
+    }
+
+    pub fn live_feed(&self) -> MarketLiveFeedResponse {
+        let st = self.store.read().unwrap_or_else(|e| e.into_inner());
+        MarketLiveFeedResponse {
+            ws: st.state.ws.clone(),
+            events: st.live_events.iter().cloned().collect(),
+        }
+    }
+
+    pub fn set_ws_status(&self, status: &str) -> Result<MarketWsStateDto, String> {
+        let norm = match status.trim().to_ascii_lowercase().as_str() {
+            "ingame" | "in_game" => "ingame",
+            "online" => "online",
+            "invisible" | "offline" => "invisible",
+            _ => return Err("Статус должен быть ingame, online или invisible".to_owned()),
+        };
+        {
+            let mut st = self.store.write().unwrap_or_else(|e| e.into_inner());
+            st.desired_ws_status = norm.to_owned();
+        }
+        self.send_ws_cmd(WsCmd::SetStatus(norm.to_owned()));
+        Ok(self
+            .store
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .state
+            .ws
+            .clone())
+    }
+
+    pub fn reconnect_ws(&self) -> MarketWsStateDto {
+        self.start_ws();
+        self.send_ws_cmd(WsCmd::Reconnect);
+        self.store
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .state
+            .ws
+            .clone()
+    }
+
+    fn run_ws_loop(&self, rx: Receiver<WsCmd>) {
+        // Ensure catalog is loaded once so incoming WS `itemId`s resolve to RU/EN names immediately.
+        let _ = self.ensure_catalog(false, None);
+
+        let mut backoff_secs = 1u64;
+        let mut live_updates_since_flush = 0u64;
+
+        loop {
+            {
+                let mut st = self.store.write().unwrap_or_else(|e| e.into_inner());
+                st.state.ws.connected = false;
+                st.state.ws.authenticated = false;
+                st.state.ws.subscribed_orders = false;
+                st.state.ws.status = "Подключение к WebSocket...".to_owned();
+            }
+
+            let req = match build_ws_request() {
+                Ok(r) => r,
+                Err(e) => {
+                    let mut st = self.store.write().unwrap_or_else(|e| e.into_inner());
+                    st.state.ws.last_error = Some(e);
+                    std::thread::sleep(Duration::from_secs(5));
+                    continue;
+                }
+            };
+
+            let mut ws = match tungstenite::connect(req) {
+                Ok((sock, _resp)) => {
+                    backoff_secs = 1;
+                    sock
+                }
+                Err(e) => {
+                    {
+                        let mut st = self.store.write().unwrap_or_else(|e| e.into_inner());
+                        st.state.ws.last_error = Some(format!("WS connect: {e}"));
+                        st.state.ws.status = format!("Повтор через {backoff_secs}с...");
+                    }
+                    // Sleep with early wake-up on manual Reconnect command.
+                    let deadline = Instant::now() + Duration::from_secs(backoff_secs);
+                    while Instant::now() < deadline {
+                        if let Ok(WsCmd::Reconnect) = rx.recv_timeout(Duration::from_millis(200)) {
+                            break;
+                        }
+                    }
+                    backoff_secs = (backoff_secs * 2).min(30);
+                    continue;
+                }
+            };
+
+            set_ws_read_timeout(ws.get_ref(), Some(Duration::from_millis(250)));
+
+            {
+                let mut st = self.store.write().unwrap_or_else(|e| e.into_inner());
+                st.state.ws.connected = true;
+                st.state.ws.last_error = None;
+                st.state.ws.status = "WS подключён".to_owned();
+            }
+
+            // Subscribe to live newOrders stream + authenticate if JWT session exists.
+            let (platform, crossplay, token) = {
+                let st = self.store.read().unwrap_or_else(|e| e.into_inner());
+                (
+                    st.state.platform.clone(),
+                    st.state.crossplay,
+                    st.session.as_ref().map(|s| s.token.clone()),
+                )
+            };
+            let sub_cmd = serde_json::json!({
+                "route": "@wfm|cmd/subscribe/newOrders",
+                "payload": { "platform": platform, "crossplay": crossplay },
+                "id": "sub_orders"
+            })
+            .to_string();
+            let _ = ws.send(Message::Text(sub_cmd.into()));
+
+            if let Some(tok) = token.filter(|t| !t.is_empty()) {
+                let auth_cmd = serde_json::json!({
+                    "route": "@wfm|cmd/auth/signIn",
+                    "payload": { "token": tok },
+                    "id": "auth"
+                })
+                .to_string();
+                let _ = ws.send(Message::Text(auth_cmd.into()));
+            }
+
+            let mut last_ping = Instant::now();
+
+            loop {
+                // Drain pending commands from HTTP API / UI.
+                let mut force_reconnect = false;
+                while let Ok(cmd) = rx.try_recv() {
+                    match cmd {
+                        WsCmd::SetStatus(status) => {
+                            let msg = serde_json::json!({
+                                "route": "@wfm|cmd/status/set",
+                                "payload": { "status": status },
+                                "id": "status_set"
+                            })
+                            .to_string();
+                            let _ = ws.send(Message::Text(msg.into()));
+                        }
+                        WsCmd::AuthChanged => {
+                            let tok = self
+                                .store
+                                .read()
+                                .unwrap_or_else(|e| e.into_inner())
+                                .session
+                                .as_ref()
+                                .map(|s| s.token.clone());
+                            if let Some(t) = tok.filter(|v| !v.is_empty()) {
+                                let msg = serde_json::json!({
+                                    "route": "@wfm|cmd/auth/signIn",
+                                    "payload": { "token": t },
+                                    "id": "auth"
+                                })
+                                .to_string();
+                                let _ = ws.send(Message::Text(msg.into()));
+                            }
+                        }
+                        WsCmd::Resubscribe | WsCmd::Reconnect => {
+                            force_reconnect = true;
+                        }
+                    }
+                }
+                if force_reconnect {
+                    let _ = ws.close(None);
+                    break;
+                }
+
+                if last_ping.elapsed() >= Duration::from_secs(25) {
+                    last_ping = Instant::now();
+                    if ws.send(Message::Ping(Vec::new().into())).is_err() {
+                        break;
+                    }
+                }
+
+                match ws.read() {
+                    Ok(Message::Text(txt)) => {
+                        let ts = now_unix();
+                        let mut send_status_after_auth: Option<String> = None;
+                        let bumped_price;
+                        {
+                            let mut st = self.store.write().unwrap_or_else(|e| e.into_inner());
+                            let outcome = apply_ws_frame(&mut st, txt.as_str(), ts);
+                            if outcome.just_authenticated {
+                                send_status_after_auth = Some(st.desired_ws_status.clone());
+                            }
+                            bumped_price = outcome.price_updated;
+                        }
+                        if let Some(status) = send_status_after_auth {
+                            let msg = serde_json::json!({
+                                "route": "@wfm|cmd/status/set",
+                                "payload": { "status": status },
+                                "id": "status_auto"
+                            })
+                            .to_string();
+                            let _ = ws.send(Message::Text(msg.into()));
+                        }
+                        if bumped_price {
+                            live_updates_since_flush += 1;
+                            if live_updates_since_flush >= WS_CACHE_FLUSH_EVERY_N {
+                                live_updates_since_flush = 0;
+                                self.save_cache_to_disk();
+                            }
+                        }
+                    }
+                    Ok(Message::Ping(payload)) => {
+                        let _ = ws.send(Message::Pong(payload));
+                    }
+                    Ok(Message::Pong(_)) | Ok(Message::Binary(_)) | Ok(Message::Frame(_)) => {}
+                    Ok(Message::Close(_)) => break,
+                    Err(tungstenite::Error::Io(ref e))
+                        if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) =>
+                    {
+                        continue;
+                    }
+                    Err(e) => {
+                        let mut st = self.store.write().unwrap_or_else(|e| e.into_inner());
+                        st.state.ws.last_error = Some(format!("WS read: {e}"));
+                        break;
+                    }
+                }
+            }
+
+            if live_updates_since_flush > 0 {
+                live_updates_since_flush = 0;
+                self.save_cache_to_disk();
+            }
+            std::thread::sleep(Duration::from_secs(backoff_secs));
+            backoff_secs = (backoff_secs * 2).min(30);
+        }
+    }
+}
+
+fn build_ws_request() -> Result<tungstenite::http::Request<()>, String> {
+    let mut req = WFM_WS_URL
+        .into_client_request()
+        .map_err(|e| format!("build ws request: {e}"))?;
+    let h = req.headers_mut();
+    h.insert(
+        "Sec-WebSocket-Protocol",
+        tungstenite::http::HeaderValue::from_static("wfm"),
+    );
+    h.insert(
+        "Origin",
+        tungstenite::http::HeaderValue::from_static("https://warframe.market"),
+    );
+    h.insert(
+        "User-Agent",
+        tungstenite::http::HeaderValue::from_static("wf-bot/0.2"),
+    );
+    Ok(req)
+}
+
+fn set_ws_read_timeout(stream: &MaybeTlsStream<TcpStream>, timeout: Option<Duration>) {
+    match stream {
+        MaybeTlsStream::Plain(s) => {
+            let _ = s.set_read_timeout(timeout);
+        }
+        MaybeTlsStream::Rustls(tls) => {
+            let _ = tls.get_ref().set_read_timeout(timeout);
+        }
+        _ => {}
+    }
+}
+
+#[derive(Default)]
+struct WsFrameOutcome {
+    just_authenticated: bool,
+    price_updated: bool,
+}
+
+#[derive(Deserialize)]
+struct WfmWsEnvelope {
+    route: String,
+    #[serde(default)]
+    payload: serde_json::Value,
+}
+
+fn apply_ws_frame(st: &mut MarketStore, raw: &str, ts_unix: u64) -> WsFrameOutcome {
+    let mut out = WsFrameOutcome::default();
+    let Ok(env) = serde_json::from_str::<WfmWsEnvelope>(raw) else {
+        return out;
+    };
+
+    match env.route.as_str() {
+        "@wfm|event/reports/online" => {
+            if let Some(c) = env.payload.get("connections").and_then(|v| v.as_u64()) {
+                st.state.ws.online_connections = c;
+            }
+            if let Some(a) = env.payload.get("authorizedUsers").and_then(|v| v.as_u64()) {
+                st.state.ws.authorized_users = a;
+            }
+        }
+        "@wfm|cmd/subscribe/newOrders:ok" => {
+            st.state.ws.subscribed_orders = true;
+            st.state.ws.last_error = None;
+            st.state.ws.status = "WS LIVE · поток ордеров".to_owned();
+        }
+        "@wfm|cmd/auth/signIn:ok" => {
+            st.state.ws.authenticated = true;
+            st.state.ws.last_error = None;
+            out.just_authenticated = true;
+        }
+        "@wfm|cmd/auth/signIn:error" => {
+            st.state.ws.authenticated = false;
+            st.state.ws.last_error = Some("WS auth отклонён (проверьте вход)".to_owned());
+        }
+        "@wfm|cmd/status/set:ok" | "@wfm|event/status/set" => {
+            if let Some(s) = env
+                .payload
+                .get("status")
+                .and_then(|v| v.as_str())
+                .or_else(|| env.payload.as_str())
+            {
+                st.state.ws.user_status = s.to_owned();
+            }
+        }
+        "@wfm|event/subscriptions/newOrder" => {
+            let Ok(order_raw) = serde_json::from_value::<WfmOrderRaw>(env.payload) else {
+                return out;
+            };
+            if !order_raw.visible || order_raw.platinum == 0 || order_raw.item_id.is_empty() {
+                return out;
+            }
+            let is_sell = order_raw.order_type == "sell";
+            let is_buy = order_raw.order_type == "buy";
+            if !is_sell && !is_buy {
+                return out;
+            }
+            let item_id = order_raw.item_id.clone();
+            let order_type = order_raw.order_type.clone();
+            let own_name = st.session.as_ref().map(|s| s.ingame_name.as_str());
+            let dto = to_order_dto(order_raw, own_name);
+
+            st.state.ws.events_received += 1;
+            st.state.ws.last_event_at_unix = ts_unix;
+
+            let (slug, name_ru, name_en) = if let Some(&idx) = st.id_index.get(&item_id) {
+                let item = &mut st.items[idx];
+                if dto.status == "ingame" || dto.status == "online" {
+                    if is_sell {
+                        item.top_sell.retain(|o| o.id != dto.id);
+                        item.top_sell.push(dto.clone());
+                        sort_sell_orders(&mut item.top_sell);
+                        item.top_sell.truncate(MAX_QUOTE_ORDERS_PER_SIDE);
+                        item.sell_count = item.sell_count.max(item.top_sell.len() as u32);
+                        item.sell_min = item
+                            .top_sell
+                            .iter()
+                            .filter(|o| o.status == "ingame")
+                            .map(|o| o.platinum)
+                            .min()
+                            .or_else(|| item.top_sell.first().map(|o| o.platinum));
+                    } else {
+                        item.top_buy.retain(|o| o.id != dto.id);
+                        item.top_buy.push(dto.clone());
+                        sort_buy_orders(&mut item.top_buy);
+                        item.top_buy.truncate(MAX_QUOTE_ORDERS_PER_SIDE);
+                        item.buy_count = item.buy_count.max(item.top_buy.len() as u32);
+                        item.buy_max = item
+                            .top_buy
+                            .iter()
+                            .filter(|o| o.status == "ingame")
+                            .map(|o| o.platinum)
+                            .max()
+                            .or_else(|| item.top_buy.first().map(|o| o.platinum));
+                    }
+                    item.spread = match (item.sell_min, item.buy_max) {
+                        (Some(s), Some(b)) => Some(s as i32 - b as i32),
+                        _ => None,
+                    };
+                    item.updated_at_unix = ts_unix;
+                    out.price_updated = true;
+                }
+                (item.slug.clone(), item.name_ru.clone(), item.name_en.clone())
+            } else {
+                (item_id.clone(), item_id.clone(), item_id.clone())
+            };
+
+            if out.price_updated {
+                st.recount_priced();
+            }
+
+            st.live_events.push_front(MarketLiveEventDto {
+                id: dto.id,
+                item_id,
+                slug,
+                name_ru,
+                name_en,
+                order_type,
+                platinum: dto.platinum,
+                quantity: dto.quantity,
+                per_trade: dto.per_trade,
+                rank: dto.rank,
+                subtype: dto.subtype,
+                ingame_name: dto.ingame_name,
+                user_status: dto.status,
+                platform: dto.platform,
+                locale: dto.locale,
+                received_at_unix: ts_unix,
+            });
+            while st.live_events.len() > MAX_LIVE_FEED_EVENTS {
+                st.live_events.pop_back();
+            }
+        }
+        _ => {}
+    }
+    out
 }
 
 fn write_json_atomic<T: Serialize>(path: &Path, val: &T) -> Result<(), String> {
@@ -2316,6 +2791,48 @@ mod tests {
         assert_eq!(stats.net_plat, 45);
         assert_eq!(stats.top_sales[0].name, "Frost Prime Set");
         assert_eq!(stats.top_partners[0].partner, "TennoTrader");
+    }
+
+    #[test]
+    fn handles_wfm_v2_websocket_frames_live_orders_and_presence() {
+        let mut st = MarketStore::new();
+        let items = parse_catalog_json(SAMPLE_ITEMS_JSON).unwrap();
+        st.merge_catalog(items, 1_700_000_000);
+
+        apply_ws_frame(
+            &mut st,
+            r#"{"route":"@wfm|event/reports/online","payload":{"connections":53115,"authorizedUsers":29001}}"#,
+            1_700_000_001,
+        );
+        assert_eq!(st.state.ws.online_connections, 53115);
+        assert_eq!(st.state.ws.authorized_users, 29001);
+
+        apply_ws_frame(&mut st, r#"{"route":"@wfm|cmd/subscribe/newOrders:ok","id":"sub"}"#, 1_700_000_002);
+        assert!(st.state.ws.subscribed_orders);
+
+        let auth_out = apply_ws_frame(&mut st, r#"{"route":"@wfm|cmd/auth/signIn:ok","id":"auth"}"#, 1_700_000_003);
+        assert!(auth_out.just_authenticated);
+        assert!(st.state.ws.authenticated);
+
+        apply_ws_frame(
+            &mut st,
+            r#"{"route":"@wfm|event/status/set","payload":{"status":"ingame"}}"#,
+            1_700_000_004,
+        );
+        assert_eq!(st.state.ws.user_status, "ingame");
+
+        let order_out = apply_ws_frame(
+            &mut st,
+            r#"{"route":"@wfm|event/subscriptions/newOrder","payload":{"id":"ws1","type":"sell","platinum":11,"quantity":2,"perTrade":1,"rank":0,"visible":true,"updatedAt":"2026-12-11T19:49:11Z","itemId":"54ca39abe7798915c1c11e10","user":{"ingameName":"LiveSeller","status":"ingame","platform":"pc","locale":"ru","reputation":5}}}"#,
+            1_700_000_005,
+        );
+        assert!(order_out.price_updated);
+        assert_eq!(st.items[0].sell_min, Some(11));
+        assert_eq!(st.state.priced_items, 1);
+        assert_eq!(st.state.ws.events_received, 1);
+        assert_eq!(st.live_events.len(), 1);
+        assert_eq!(st.live_events[0].slug, "creeping_bullseye");
+        assert_eq!(st.live_events[0].name_ru, "Мерзкое Прицеливание");
     }
 
     #[test]

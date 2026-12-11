@@ -96,7 +96,11 @@ pub fn start(shared: Arc<RwLock<Shared>>) {
     cinematics::start(shared.clone());
     crate::ui::portau_worker::PortauRuntime::global().start(shared.clone());
     crate::ui::mining_worker::MiningRuntime::global().start(shared.clone());
-    std::thread::spawn(|| crate::ui::market_worker::MarketRuntime::global().load_cache_from_disk());
+    std::thread::spawn(|| {
+        let m = crate::ui::market_worker::MarketRuntime::global();
+        m.load_cache_from_disk();
+        m.start_ws();
+    });
     std::thread::spawn(|| crate::ui::ocr_worker::PaddleOcrWorker::global().warmup());
     let port = configured_port();
     std::thread::spawn(move || {
@@ -531,6 +535,23 @@ fn route_request(method: &str, path: &str, query_str: &str, body: &str, shared: 
             let id = q.get("id").and_then(|v| v.parse::<u64>().ok()).unwrap_or(0);
             let resp = crate::ui::market_worker::MarketRuntime::global().delete_trade(id);
             (200, serde_json::to_string(&resp).unwrap())
+        }
+        ("GET", "/market/ws/feed") => {
+            let resp = crate::ui::market_worker::MarketRuntime::global().live_feed();
+            (200, serde_json::to_string(&resp).unwrap())
+        }
+        ("POST", "/market/ws/status") => match serde_json::from_str::<MarketWsStatusRequest>(body) {
+            Ok(req) => match crate::ui::market_worker::MarketRuntime::global()
+                .set_ws_status(&req.status)
+            {
+                Ok(ws) => (200, serde_json::to_string(&ws).unwrap()),
+                Err(e) => (400, serde_json::json!({ "error": e }).to_string()),
+            },
+            Err(e) => (400, serde_json::json!({ "error": format!("invalid ws status json: {e}") }).to_string()),
+        },
+        ("POST", "/market/ws/reconnect") => {
+            let ws = crate::ui::market_worker::MarketRuntime::global().reconnect_ws();
+            (200, serde_json::to_string(&ws).unwrap())
         }
         ("POST", "/raycast") => match serde_json::from_str::<RaycastRequest>(body) {
             Ok(req) => (200, serde_json::to_string(&execute_raycast(&req)).unwrap()),

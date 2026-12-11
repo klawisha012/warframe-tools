@@ -15,6 +15,7 @@ import {
   fetchMarketAnalytics,
   fetchMarketItemDetail,
   fetchMarketItems,
+  fetchMarketLiveFeed,
   fetchMarketMyOrders,
   postMarketBulkRepriceStart,
   postMarketBulkRepriceStop,
@@ -29,20 +30,25 @@ import {
   postMarketSync,
   postMarketUpdateOrder,
   postMarketVisibilityAll,
+  postMarketWsReconnect,
+  postMarketWsStatus,
 } from "../api";
 import {
   type MarketAccount,
   type MarketAnalyticsResponse,
   type MarketItemPrice,
+  type MarketLiveEvent,
   type MarketMyOrder,
   type MarketMyOrdersResponse,
   type MarketOrder,
   type MarketPlatform,
   type MarketScanState,
   type MarketSort,
+  type MarketWsState,
   defaultMarketAccount,
   defaultMarketAnalyticsResponse,
   defaultMarketMyOrdersResponse,
+  defaultMarketWsState,
 } from "../types";
 import { RefreshIcon, SearchIcon } from "./Icons";
 
@@ -181,6 +187,14 @@ export const MarketTab: Component<MarketTabProps> = (props) => {
   const [loginPass, setLoginPass] = createSignal<string>("");
   const [loginBusy, setLoginBusy] = createSignal<boolean>(false);
 
+  // ── WebSocket Live Feed & Presence state ────────────────────────────────────────────────
+  const [wsState, setWsState] = createSignal<MarketWsState>(
+    props.scanState.ws ?? defaultMarketWsState(),
+  );
+  const [liveEvents, setLiveEvents] = createSignal<MarketLiveEvent[]>([]);
+  const [showLiveFeed, setShowLiveFeed] = createSignal<boolean>(true);
+  const [wsBusy, setWsBusy] = createSignal<boolean>(false);
+
   // ── Analytics & EE.log Trade History state (AlecaFrame proAnalytics.html) ────────────────
   const [analytics, setAnalytics] = createSignal<MarketAnalyticsResponse>(
     defaultMarketAnalyticsResponse(),
@@ -275,11 +289,27 @@ export const MarketTab: Component<MarketTabProps> = (props) => {
     }
   };
 
+  const loadLiveFeed = async () => {
+    if (!props.connected) return;
+    try {
+      const feed = await fetchMarketLiveFeed(props.port);
+      setWsState(feed.ws);
+      setLiveEvents(feed.events);
+    } catch {
+      // Non-fatal
+    }
+  };
+
   createEffect(() => {
     if (!props.connected) return;
     const _port = props.port;
     void _port;
     void loadAccount();
+    void loadLiveFeed();
+    const id = window.setInterval(() => {
+      void loadLiveFeed();
+    }, 1500);
+    onCleanup(() => window.clearInterval(id));
   });
 
   createEffect(() => {
@@ -669,12 +699,79 @@ export const MarketTab: Component<MarketTabProps> = (props) => {
           </button>
         </div>
 
-        <Show when={account().logged_in}>
-          <div class="flex items-center gap-1.5 text-[11px] text-[var(--wf-muted)]">
-            <span class="h-1.5 w-1.5 rounded-full bg-[var(--wf-ok)]" />
-            <span class="font-medium text-[var(--wf-ink)]">{account().ingame_name}</span>
+        <div class="flex flex-wrap items-center gap-2">
+          <div
+            data-testid="market-ws-badge"
+            title={wsState().last_error || wsState().status}
+            class="flex items-center gap-1.5 rounded-md border border-[var(--wf-border)] bg-[var(--wf-workspace)] px-2 py-1 text-[11px]"
+          >
+            <span
+              class="h-1.5 w-1.5 rounded-full"
+              classList={{
+                "bg-[var(--wf-ok)] wf-status-pulse": wsState().subscribed_orders,
+                "bg-[var(--wf-info)]": wsState().connected && !wsState().subscribed_orders,
+                "bg-[var(--wf-warn)]": !wsState().connected,
+              }}
+            />
+            <span class="wf-mono font-medium text-[var(--wf-ink)]">
+              {wsState().subscribed_orders ? "WS LIVE" : wsState().connected ? "WS" : "WS OFF"}
+            </span>
+            <Show when={wsState().online_connections > 0}>
+              <span class="wf-mono text-[10px] text-[var(--wf-subtle)]">
+                {Math.round(wsState().online_connections / 1000)}k
+              </span>
+            </Show>
+            <Show when={wsState().events_received > 0}>
+              <span class="wf-mono text-[10px] text-[var(--wf-ok)]">
+                +{wsState().events_received}
+              </span>
+            </Show>
+            <button
+              type="button"
+              disabled={!props.connected || wsBusy()}
+              onClick={() => {
+                setWsBusy(true);
+                void postMarketWsReconnect(props.port)
+                  .then((next) => setWsState(next))
+                  .finally(() => setWsBusy(false));
+              }}
+              class="ml-0.5 text-[10px] text-[var(--wf-subtle)] hover:text-[var(--wf-ink)]"
+              title="Переподключить WebSocket"
+            >
+              ↻
+            </button>
           </div>
-        </Show>
+
+          <Show when={account().logged_in}>
+            <select
+              aria-label="Статус в Warframe Market (WebSocket)"
+              data-testid="market-ws-presence-select"
+              disabled={!props.connected || wsBusy()}
+              value={wsState().user_status === "offline" ? "invisible" : wsState().user_status}
+              onChange={(e) => {
+                const next = e.currentTarget.value as "ingame" | "online" | "invisible";
+                setWsBusy(true);
+                void postMarketWsStatus(props.port, next)
+                  .then((st) => {
+                    setWsState(st);
+                    flashNotice(`Статус WFM (WS): ${next}`);
+                  })
+                  .catch((err: unknown) =>
+                    setLocalError(err instanceof Error ? err.message : String(err)),
+                  )
+                  .finally(() => setWsBusy(false));
+              }}
+              class="wf-input px-2 py-1 text-[11px]"
+            >
+              <option value="ingame">В игре (WS)</option>
+              <option value="online">Онлайн (WS)</option>
+              <option value="invisible">Невидимый</option>
+            </select>
+            <span class="text-[11px] font-medium text-[var(--wf-ink)]">
+              {account().ingame_name}
+            </span>
+          </Show>
+        </div>
       </section>
 
       <Show when={notice()}>
@@ -822,6 +919,108 @@ export const MarketTab: Component<MarketTabProps> = (props) => {
                 />
               </div>
             </div>
+          </section>
+
+          {/* Live WebSocket Order Stream (wss://ws.warframe.market/socket) */}
+          <section
+            data-testid="market-ws-feed-panel"
+            class="wf-surface-card rounded-lg p-3 space-y-2"
+          >
+            <div class="flex items-center justify-between gap-2">
+              <div class="flex items-center gap-2">
+                <span class="text-xs font-semibold text-[var(--wf-ink)]">
+                  Поток ордеров · WebSocket
+                </span>
+                <span class="wf-mono text-[10px] text-[var(--wf-subtle)]">
+                  {wsState().status}
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowLiveFeed((v) => !v)}
+                class="wf-btn px-2 py-0.5 text-[10px]"
+              >
+                {showLiveFeed() ? "Свернуть" : `Показать (${liveEvents().length})`}
+              </button>
+            </div>
+
+            <Show when={showLiveFeed()}>
+              <Show
+                when={liveEvents().length > 0}
+                fallback={
+                  <div class="py-2 text-[11px] text-[var(--wf-subtle)]">
+                    Ожидание живых ордеров с wss://ws.warframe.market/socket...
+                  </div>
+                }
+              >
+                <div class="wf-well max-h-36 space-y-1 overflow-y-auto rounded-md p-1.5">
+                  <For each={liveEvents().slice(0, 15)}>
+                    {(ev) => {
+                      const wKey = () => `ws-${ev.id}`;
+                      const whisper = () => {
+                        const r = ev.rank !== null ? ` (rank ${ev.rank})` : "";
+                        const verb = ev.order_type === "sell" ? "buy" : "sell";
+                        return `/w ${ev.ingame_name} Hi! I want to ${verb}: "${ev.name_en}${r}" for ${ev.platinum} platinum. (warframe.market)`;
+                      };
+                      return (
+                        <div class="flex items-center justify-between gap-2 rounded bg-white/[0.03] px-2 py-1 text-[11px] hover:bg-white/[0.06]">
+                          <button
+                            type="button"
+                            onClick={() => handleInspectItem(ev.slug, true)}
+                            class="flex min-w-0 flex-1 items-center gap-1.5 text-left"
+                          >
+                            <span
+                              class="shrink-0 rounded px-1 py-0.5 text-[9px] font-semibold uppercase"
+                              classList={{
+                                "bg-[var(--wf-ok-soft)] text-[var(--wf-ok)]":
+                                  ev.order_type === "sell",
+                                "bg-[var(--wf-accent-soft)] text-[var(--wf-accent-text)]":
+                                  ev.order_type === "buy",
+                              }}
+                            >
+                              {ev.order_type === "sell" ? "WTS" : "WTB"}
+                            </span>
+                            <span class="truncate font-medium text-[var(--wf-ink)]">
+                              {ev.name_ru}
+                            </span>
+                            <Show when={ev.rank !== null}>
+                              <span class="wf-mono text-[10px] text-[var(--wf-subtle)]">
+                                R{ev.rank}
+                              </span>
+                            </Show>
+                            <span class="truncate text-[10px] text-[var(--wf-subtle)]">
+                              · {ev.ingame_name}
+                            </span>
+                          </button>
+                          <div class="flex shrink-0 items-center gap-1.5">
+                            <span
+                              class="wf-mono font-semibold"
+                              classList={{
+                                "text-[var(--wf-ok)]": ev.order_type === "sell",
+                                "text-[var(--wf-accent-text)]": ev.order_type === "buy",
+                              }}
+                            >
+                              {ev.platinum}p
+                            </span>
+                            <span class="wf-mono text-[10px] text-[var(--wf-subtle)]">
+                              ×{ev.quantity}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => handleCopyWhisper(wKey(), whisper())}
+                              class="wf-btn px-1.5 py-0.5 text-[10px]"
+                              title="Скопировать /w шёпот"
+                            >
+                              {copiedKey() === wKey() ? "OK" : "/w"}
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    }}
+                  </For>
+                </div>
+              </Show>
+            </Show>
           </section>
 
           {/* Search, Tags & Sort */}

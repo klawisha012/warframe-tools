@@ -146,6 +146,58 @@ export interface MarketItemPrice {
   top_buy: MarketOrder[];
 }
 
+export interface MarketWsState {
+  connected: boolean;
+  authenticated: boolean;
+  subscribed_orders: boolean;
+  user_status: "ingame" | "online" | "invisible" | "offline";
+  online_connections: number;
+  authorized_users: number;
+  events_received: number;
+  last_event_at_unix: number;
+  status: string;
+  last_error: string | null;
+}
+
+export interface MarketLiveEvent {
+  id: string;
+  item_id: string;
+  slug: string;
+  name_ru: string;
+  name_en: string;
+  order_type: "sell" | "buy";
+  platinum: number;
+  quantity: number;
+  per_trade: number;
+  rank: number | null;
+  subtype: string | null;
+  ingame_name: string;
+  user_status: string;
+  platform: string;
+  locale: string;
+  received_at_unix: number;
+}
+
+export interface MarketLiveFeedResponse {
+  ws: MarketWsState;
+  events: MarketLiveEvent[];
+}
+
+export function defaultMarketWsState(): MarketWsState {
+  return {
+    connected: false,
+    authenticated: false,
+    subscribed_orders: false,
+    user_status: "invisible",
+    online_connections: 0,
+    authorized_users: 0,
+    events_received: 0,
+    last_event_at_unix: 0,
+    status: "Отключено",
+    last_error: null,
+  };
+}
+
 export interface MarketScanState {
   running: boolean;
   catalog_loaded: boolean;
@@ -161,6 +213,7 @@ export interface MarketScanState {
   status: string;
   last_error: string | null;
   catalog_updated_at_unix: number;
+  ws: MarketWsState;
 }
 
 export interface MarketItemsResponse {
@@ -196,6 +249,7 @@ export function defaultMarketScanState(): MarketScanState {
     status: "Ожидание",
     last_error: null,
     catalog_updated_at_unix: 0,
+    ws: defaultMarketWsState(),
   };
 }
 

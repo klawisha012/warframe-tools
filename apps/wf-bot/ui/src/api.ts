@@ -24,6 +24,8 @@ import {
   type MarketItemDetailResponse,
   type MarketItemPrice,
   type MarketItemsResponse,
+  type MarketLiveEvent,
+  type MarketLiveFeedResponse,
   type MarketMyOrder,
   type MarketMyOrdersResponse,
   type MarketOrder,
@@ -31,6 +33,7 @@ import {
   type MarketScanRequest,
   type MarketScanState,
   type MarketSort,
+  type MarketWsState,
   type MiningState,
   type ObjectsResponse,
   type OverlaySnapshot,
@@ -59,6 +62,7 @@ import {
   defaultMarketItemsResponse,
   defaultMarketMyOrdersResponse,
   defaultMarketScanState,
+  defaultMarketWsState,
   defaultMiningState,
   defaultOverlaySnapshot,
   defaultPortauState,
@@ -914,6 +918,32 @@ function normalizeMarketItem(raw: Partial<MarketItemPrice> | null | undefined): 
   };
 }
 
+export function normalizeMarketWsState(
+  raw: Partial<MarketWsState> | null | undefined,
+): MarketWsState {
+  const base = defaultMarketWsState();
+  if (!raw || typeof raw !== "object") return base;
+  const st =
+    raw.user_status === "ingame" ||
+    raw.user_status === "online" ||
+    raw.user_status === "invisible" ||
+    raw.user_status === "offline"
+      ? raw.user_status
+      : base.user_status;
+  return {
+    connected: Boolean(raw.connected),
+    authenticated: Boolean(raw.authenticated),
+    subscribed_orders: Boolean(raw.subscribed_orders),
+    user_status: st,
+    online_connections: finiteNumber(raw.online_connections, 0),
+    authorized_users: finiteNumber(raw.authorized_users, 0),
+    events_received: finiteNumber(raw.events_received, 0),
+    last_event_at_unix: finiteNumber(raw.last_event_at_unix, 0),
+    status: typeof raw.status === "string" && raw.status.length > 0 ? raw.status : base.status,
+    last_error: typeof raw.last_error === "string" ? raw.last_error : null,
+  };
+}
+
 export function normalizeMarketScanState(
   raw: Partial<MarketScanState> | null | undefined,
 ): MarketScanState {
@@ -934,6 +964,7 @@ export function normalizeMarketScanState(
     status: typeof raw.status === "string" && raw.status.length > 0 ? raw.status : base.status,
     last_error: typeof raw.last_error === "string" ? raw.last_error : null,
     catalog_updated_at_unix: finiteNumber(raw.catalog_updated_at_unix, 0),
+    ws: normalizeMarketWsState(raw.ws),
   };
 }
 
@@ -1294,4 +1325,36 @@ export async function deleteMarketTrade(
     throw new Error(`DELETE /market/trades failed with HTTP ${response.status}`);
   }
   return (await response.json()) as MarketAnalyticsResponse;
+}
+
+export async function fetchMarketLiveFeed(
+  port: number,
+  signal?: AbortSignal,
+): Promise<MarketLiveFeedResponse> {
+  const response = await fetch(`${buildDaemonBaseUrl(port)}/market/ws/feed`, {
+    method: "GET",
+    headers: { Accept: "application/json" },
+    signal,
+  });
+  if (!response.ok) {
+    return { ws: defaultMarketWsState(), events: [] };
+  }
+  const raw = (await response.json()) as Partial<MarketLiveFeedResponse> | null;
+  return {
+    ws: normalizeMarketWsState(raw?.ws),
+    events: Array.isArray(raw?.events) ? (raw.events as MarketLiveEvent[]) : [],
+  };
+}
+
+export async function postMarketWsStatus(
+  port: number,
+  status: "ingame" | "online" | "invisible",
+): Promise<MarketWsState> {
+  const raw = await postMarketJson<Partial<MarketWsState>>(port, "/market/ws/status", { status });
+  return normalizeMarketWsState(raw);
+}
+
+export async function postMarketWsReconnect(port: number): Promise<MarketWsState> {
+  const raw = await postMarketJson<Partial<MarketWsState>>(port, "/market/ws/reconnect", {});
+  return normalizeMarketWsState(raw);
 }

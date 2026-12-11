@@ -56,6 +56,71 @@ pub struct MarketItemPriceDto {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MarketWsStateDto {
+    pub connected: bool,
+    pub authenticated: bool,
+    pub subscribed_orders: bool,
+    pub user_status: String,
+    pub online_connections: u64,
+    pub authorized_users: u64,
+    pub events_received: u64,
+    pub last_event_at_unix: u64,
+    pub status: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_error: Option<String>,
+}
+
+impl Default for MarketWsStateDto {
+    fn default() -> Self {
+        Self {
+            connected: false,
+            authenticated: false,
+            subscribed_orders: false,
+            user_status: "invisible".to_owned(),
+            online_connections: 0,
+            authorized_users: 0,
+            events_received: 0,
+            last_event_at_unix: 0,
+            status: "Отключено".to_owned(),
+            last_error: None,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MarketLiveEventDto {
+    pub id: String,
+    pub item_id: String,
+    pub slug: String,
+    pub name_ru: String,
+    pub name_en: String,
+    pub order_type: String,
+    pub platinum: u32,
+    pub quantity: u32,
+    pub per_trade: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rank: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subtype: Option<String>,
+    pub ingame_name: String,
+    pub user_status: String,
+    pub platform: String,
+    pub locale: String,
+    pub received_at_unix: u64,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MarketLiveFeedResponse {
+    pub ws: MarketWsStateDto,
+    pub events: Vec<MarketLiveEventDto>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MarketWsStatusRequest {
+    pub status: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MarketScanStateDto {
     pub running: bool,
     pub catalog_loaded: bool,
@@ -73,6 +138,8 @@ pub struct MarketScanStateDto {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_error: Option<String>,
     pub catalog_updated_at_unix: u64,
+    #[serde(default)]
+    pub ws: MarketWsStateDto,
 }
 
 impl Default for MarketScanStateDto {
@@ -92,6 +159,7 @@ impl Default for MarketScanStateDto {
             status: "Ожидание".to_owned(),
             last_error: None,
             catalog_updated_at_unix: 0,
+            ws: MarketWsStateDto::default(),
         }
     }
 }

@@ -201,6 +201,7 @@ export const ControlPanel: Component<ControlPanelProps> = (props) => {
     }
     if (id === "market") {
       if (props.marketState.running) return { text: "SCAN", tone: "ok" };
+      if (props.marketState.ws.subscribed_orders) return { text: "WS", tone: "ok" };
       if (props.marketState.priced_items > 0) {
         return { text: String(props.marketState.priced_items), tone: "neutral" };
       }

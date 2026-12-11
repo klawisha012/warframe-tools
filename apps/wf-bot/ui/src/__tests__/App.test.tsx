@@ -1068,6 +1068,45 @@ describe("App overlay UI", () => {
           { status: 200, headers: { "Content-Type": "application/json" } },
         );
       }
+      if (url.endsWith("/market/ws/feed")) {
+        return new Response(
+          JSON.stringify({
+            ws: {
+              connected: true,
+              authenticated: false,
+              subscribed_orders: true,
+              user_status: "invisible",
+              online_connections: 53115,
+              authorized_users: 29001,
+              events_received: 7,
+              last_event_at_unix: 1_700_000_000,
+              status: "WS LIVE · поток ордеров",
+              last_error: null,
+            },
+            events: [
+              {
+                id: "ws_1",
+                item_id: "54ca39abe7798915c1c11e10",
+                slug: "creeping_bullseye",
+                name_ru: "Мерзкое Прицеливание",
+                name_en: "Creeping Bullseye",
+                order_type: "sell",
+                platinum: 9,
+                quantity: 1,
+                per_trade: 1,
+                rank: 0,
+                subtype: null,
+                ingame_name: "WsSeller",
+                user_status: "ingame",
+                platform: "pc",
+                locale: "ru",
+                received_at_unix: 1_700_000_000,
+              },
+            ],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
       if (url.endsWith("/market/analytics")) {
         return new Response(
           JSON.stringify({
@@ -1093,6 +1132,8 @@ describe("App overlay UI", () => {
 
     await waitFor(() => {
       expect(getByTestId("tab-panel-market")).toBeTruthy();
+      expect(getByTestId("market-ws-badge").textContent).toContain("WS LIVE");
+      expect(getByTestId("market-ws-feed-panel").textContent).toContain("WsSeller");
       expect(getByTestId("market-row-creeping_bullseye").textContent).toContain("Мерзкое Прицеливание");
       expect(getByTestId("market-row-creeping_bullseye").textContent).toContain("8p");
     });
