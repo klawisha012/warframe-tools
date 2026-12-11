@@ -16,6 +16,14 @@ import {
   type EspConfigPatch,
   type EspFrameResponse,
   type HackMode,
+  type MarketItemDetailResponse,
+  type MarketItemPrice,
+  type MarketItemsResponse,
+  type MarketOrder,
+  type MarketPlatform,
+  type MarketScanRequest,
+  type MarketScanState,
+  type MarketSort,
   type MiningState,
   type ObjectsResponse,
   type OverlaySnapshot,
@@ -38,6 +46,8 @@ import {
   defaultEspConfig,
   defaultFrameAbilityToggles,
   defaultLocomotionPolicy,
+  defaultMarketItemsResponse,
+  defaultMarketScanState,
   defaultMiningState,
   defaultOverlaySnapshot,
   defaultPortauState,
@@ -826,4 +836,206 @@ export async function postMiningEnabled(port: number, enabled: boolean): Promise
     throw new Error(`POST /mining/enabled failed with HTTP ${response.status}`);
   }
   return normalizeMiningState((await response.json()) as Partial<MiningState>);
+}
+
+const VALID_MARKET_PLATFORMS: ReadonlySet<MarketPlatform> = new Set([
+  "pc",
+  "ps4",
+  "xbox",
+  "switch",
+  "mobile",
+]);
+
+function parseMarketPlatform(value: unknown): MarketPlatform {
+  if (typeof value === "string" && VALID_MARKET_PLATFORMS.has(value as MarketPlatform)) {
+    return value as MarketPlatform;
+  }
+  return "pc";
+}
+
+function normalizeMarketOrder(raw: Partial<MarketOrder> | null | undefined): MarketOrder {
+  return {
+    platinum: finiteNumber(raw?.platinum, 0),
+    quantity: finiteNumber(raw?.quantity, 1),
+    per_trade: Math.max(1, finiteNumber(raw?.per_trade, 1)),
+    rank: typeof raw?.rank === "number" && Number.isFinite(raw.rank) ? raw.rank : null,
+    ingame_name: typeof raw?.ingame_name === "string" ? raw.ingame_name : "",
+    status: typeof raw?.status === "string" ? raw.status : "offline",
+    reputation: finiteNumber(raw?.reputation, 0),
+    updated_at: typeof raw?.updated_at === "string" ? raw.updated_at : "",
+  };
+}
+
+function normalizeMarketItem(raw: Partial<MarketItemPrice> | null | undefined): MarketItemPrice {
+  return {
+    id: typeof raw?.id === "string" ? raw.id : "",
+    slug: typeof raw?.slug === "string" ? raw.slug : "",
+    name_ru: typeof raw?.name_ru === "string" ? raw.name_ru : "",
+    name_en: typeof raw?.name_en === "string" ? raw.name_en : "",
+    tags: Array.isArray(raw?.tags)
+      ? raw.tags.filter((t): t is string => typeof t === "string")
+      : [],
+    max_rank:
+      typeof raw?.max_rank === "number" && Number.isFinite(raw.max_rank) ? raw.max_rank : null,
+    sell_min:
+      typeof raw?.sell_min === "number" && Number.isFinite(raw.sell_min) ? raw.sell_min : null,
+    buy_max:
+      typeof raw?.buy_max === "number" && Number.isFinite(raw.buy_max) ? raw.buy_max : null,
+    spread: typeof raw?.spread === "number" && Number.isFinite(raw.spread) ? raw.spread : null,
+    sell_count: finiteNumber(raw?.sell_count, 0),
+    buy_count: finiteNumber(raw?.buy_count, 0),
+    updated_at_unix: finiteNumber(raw?.updated_at_unix, 0),
+    top_sell: Array.isArray(raw?.top_sell) ? raw.top_sell.map(normalizeMarketOrder) : [],
+    top_buy: Array.isArray(raw?.top_buy) ? raw.top_buy.map(normalizeMarketOrder) : [],
+  };
+}
+
+export function normalizeMarketScanState(
+  raw: Partial<MarketScanState> | null | undefined,
+): MarketScanState {
+  const base = defaultMarketScanState();
+  if (!raw || typeof raw !== "object") return base;
+  return {
+    running: Boolean(raw.running),
+    catalog_loaded: Boolean(raw.catalog_loaded),
+    platform: parseMarketPlatform(raw.platform),
+    crossplay: raw.crossplay === undefined ? true : Boolean(raw.crossplay),
+    total_items: finiteNumber(raw.total_items, 0),
+    priced_items: finiteNumber(raw.priced_items, 0),
+    scanned_this_run: finiteNumber(raw.scanned_this_run, 0),
+    requests_ok: finiteNumber(raw.requests_ok, 0),
+    requests_err: finiteNumber(raw.requests_err, 0),
+    rate_limited: finiteNumber(raw.rate_limited, 0),
+    current_slug: typeof raw.current_slug === "string" ? raw.current_slug : null,
+    status: typeof raw.status === "string" && raw.status.length > 0 ? raw.status : base.status,
+    last_error: typeof raw.last_error === "string" ? raw.last_error : null,
+    catalog_updated_at_unix: finiteNumber(raw.catalog_updated_at_unix, 0),
+  };
+}
+
+export interface MarketItemsQueryParams {
+  q?: string;
+  tag?: string;
+  sort?: MarketSort;
+  pricedOnly?: boolean;
+  limit?: number;
+  offset?: number;
+}
+
+export async function fetchMarketStatus(
+  port: number,
+  signal?: AbortSignal,
+): Promise<MarketScanState> {
+  const response = await fetch(`${buildDaemonBaseUrl(port)}/market/status`, {
+    method: "GET",
+    headers: { Accept: "application/json" },
+    signal,
+  });
+  if (!response.ok) {
+    throw new Error(`GET /market/status failed with HTTP ${response.status}`);
+  }
+  return normalizeMarketScanState((await response.json()) as Partial<MarketScanState>);
+}
+
+export async function fetchMarketItems(
+  port: number,
+  params: MarketItemsQueryParams = {},
+  signal?: AbortSignal,
+): Promise<MarketItemsResponse> {
+  const qs = new URLSearchParams();
+  if (params.q && params.q.trim().length > 0) qs.set("q", params.q.trim());
+  if (params.tag && params.tag !== "all") qs.set("tag", params.tag);
+  if (params.sort) qs.set("sort", params.sort);
+  if (params.pricedOnly) qs.set("priced_only", "1");
+  if (params.limit !== undefined) qs.set("limit", String(params.limit));
+  if (params.offset !== undefined && params.offset > 0) qs.set("offset", String(params.offset));
+  const suffix = qs.toString();
+  const url = `${buildDaemonBaseUrl(port)}/market/items${suffix ? `?${suffix}` : ""}`;
+  const response = await fetch(url, {
+    method: "GET",
+    headers: { Accept: "application/json" },
+    signal,
+  });
+  if (!response.ok) {
+    throw new Error(`GET /market/items failed with HTTP ${response.status}`);
+  }
+  const raw = (await response.json()) as Partial<MarketItemsResponse> | null;
+  if (!raw || typeof raw !== "object") return defaultMarketItemsResponse();
+  return {
+    state: normalizeMarketScanState(raw.state),
+    total_matched: finiteNumber(raw.total_matched, 0),
+    items: Array.isArray(raw.items) ? raw.items.map(normalizeMarketItem) : [],
+  };
+}
+
+export async function fetchMarketItemDetail(
+  port: number,
+  slug: string,
+  live = true,
+  signal?: AbortSignal,
+): Promise<MarketItemDetailResponse> {
+  const qs = new URLSearchParams({ slug, live: live ? "1" : "0" });
+  const response = await fetch(`${buildDaemonBaseUrl(port)}/market/item?${qs.toString()}`, {
+    method: "GET",
+    headers: { Accept: "application/json" },
+    signal,
+  });
+  const payload = (await response.json().catch(() => ({}))) as Partial<MarketItemDetailResponse> & {
+    error?: string;
+  };
+  if (!response.ok) {
+    throw new Error(payload.error || `GET /market/item failed with HTTP ${response.status}`);
+  }
+  return {
+    item: normalizeMarketItem(payload.item),
+    fetched_live: Boolean(payload.fetched_live),
+  };
+}
+
+export async function postMarketSync(
+  port: number,
+  req: MarketScanRequest = {},
+): Promise<MarketScanState> {
+  const response = await fetch(`${buildDaemonBaseUrl(port)}/market/sync`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(req),
+  });
+  const payload = (await response.json().catch(() => ({}))) as Partial<MarketScanState> & {
+    error?: string;
+  };
+  if (!response.ok) {
+    throw new Error(payload.error || `POST /market/sync failed with HTTP ${response.status}`);
+  }
+  return normalizeMarketScanState(payload);
+}
+
+export async function postMarketScanStart(
+  port: number,
+  req: MarketScanRequest = {},
+): Promise<MarketScanState> {
+  const response = await fetch(`${buildDaemonBaseUrl(port)}/market/scan/start`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(req),
+  });
+  const payload = (await response.json().catch(() => ({}))) as Partial<MarketScanState> & {
+    error?: string;
+  };
+  if (!response.ok) {
+    throw new Error(payload.error || `POST /market/scan/start failed with HTTP ${response.status}`);
+  }
+  return normalizeMarketScanState(payload);
+}
+
+export async function postMarketScanStop(port: number): Promise<MarketScanState> {
+  const response = await fetch(`${buildDaemonBaseUrl(port)}/market/scan/stop`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({}),
+  });
+  if (!response.ok) {
+    throw new Error(`POST /market/scan/stop failed with HTTP ${response.status}`);
+  }
+  return normalizeMarketScanState((await response.json()) as Partial<MarketScanState>);
 }

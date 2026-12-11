@@ -218,8 +218,12 @@ _Avoid_: автоскиллы, модуль скиллов
 Локальный программный интерфейс управления и телеметрии `wf-bot` (`:17845`) для CLI/отладчика `wf-debug` и встроенного **WF Overlay**.
 
 **WF Overlay**:
-Интерфейс оператора в двух режимах — оверлей поверх окна игры (полностью скрыт в свёрнутом состоянии и открывает полную версию интерфейса по `Insert`, плюс прозрачное click-through ESP-окно проекции объектов и подсказок **Portau Solver**) и браузерная консоль для управления **Locomotion Policy**, **MissionDirector**, **Combat System**, **Ability System**, разделом «Интерфейс» (мини-игры с **Portau Solver** и **Console Hacking Worker**), 3D ESP, конфигурациями настроек (`config/presets/*.json`) и живой телеметрией через **Dev HTTP API**. В Linux/Wayland окно оверлея — **слой overlay**, клавиша `Insert` — через портал GlobalShortcuts (`ADR-0030`).
+Интерфейс оператора в двух режимах — оверлей поверх окна игры (полностью скрыт в свёрнутом состоянии и открывает полную версию интерфейса по `Insert`, плюс прозрачное click-through ESP-окно проекции объектов и подсказок **Portau Solver**) и браузерная консоль для управления **Locomotion Policy**, **MissionDirector**, **Combat System**, **Ability System**, разделом «Интерфейс» (мини-игры с **Portau Solver** и **Console Hacking Worker**), разделом «Торговля» (**MarketWorker** / Warframe Market v2), 3D ESP, конфигурациями настроек (`config/presets/*.json`) и живой телеметрией через **Dev HTTP API**. В Linux/Wayland окно оверлея — **слой overlay**, клавиша `Insert` — через портал GlobalShortcuts (`ADR-0030`).
 _Avoid_: Web Overlay
+
+**MarketWorker**:
+Фоновый парсер и кэш цен Warframe Market внутри `wf-bot` (`apps/wf-bot/src/ui/market_worker.rs`) на официальном REST API v2 (`GET /v2/items`, `GET /v2/orders/recent`, `GET /v2/orders/item/{slug}/top`): поддерживает двуязычный каталог RU/EN (~3990 предметов), общий лимитер `<= 3 req/s` с backoff по `429`, приоритетный живой запрос топ-ордеров выбранного предмета и атомарный дисковый кэш `market_cache.json`.
+_Avoid_: HTML-скрейпер маркета, WFM v1 парсер
 
 **Слой overlay (Layer Shell)**:
 Wayland-поверхность `zwlr_layer_shell_v1` в слое `overlay`: рисуется поверх обычных окон и панелей, не попадает в панель задач и в переключатель окон. В Wayland-сессии так оформлено окно **WF Overlay**; `always-on-top` для обычного окна KWin игнорирует.

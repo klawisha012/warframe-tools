@@ -14,6 +14,7 @@ import type {
   CtrlPayload,
   EspConfig,
   EspConfigPatch,
+  MarketScanState,
   MiningState,
   ObjectsResponse,
   OverlaySnapshot,
@@ -33,6 +34,7 @@ import {
   CompassIcon,
   CrosshairIcon,
   FlameIcon,
+  MarketIcon,
   PanelLeftCloseIcon,
   PanelLeftOpenIcon,
   PauseIcon,
@@ -46,6 +48,7 @@ import {
   ZapIcon,
 } from "./Icons";
 import { ConsoleHackTab, MinigamesTab } from "./InterfaceTabs";
+import { MarketTab } from "./MarketTab";
 import {
   AutorunTab,
   CombatTab,
@@ -77,6 +80,7 @@ export interface ControlPanelProps {
   portauBusy: boolean;
   miningState: MiningState;
   miningBusy: boolean;
+  marketState: MarketScanState;
   activeTab: OverlayTab;
   lastError: string | null;
   onSelectTab: (tab: OverlayTab) => void;
@@ -102,6 +106,7 @@ export interface ControlPanelProps {
   onPortauOverride: (payload: PortauOverridePayload) => void;
   onPortauDebugFrame: () => void;
   onMiningSetEnabled: (enabled: boolean) => void;
+  onMarketStateChange: (next: MarketScanState) => void;
 }
 
 interface NavTabDef {
@@ -130,6 +135,10 @@ const NAV_GROUPS: readonly NavGroupDef[] = [
       { id: "minigames", label: "Миниигры", icon: () => <CardsIcon /> },
       { id: "hacking", label: "Взлом консолей", icon: () => <TerminalIcon /> },
     ],
+  },
+  {
+    heading: "Торговля",
+    items: [{ id: "market", label: "Warframe Market", icon: () => <MarketIcon /> }],
   },
   {
     heading: "Мониторинг",
@@ -189,6 +198,12 @@ export const ControlPanel: Component<ControlPanelProps> = (props) => {
     if (id === "hacking") {
       if (props.tune.hack_mode === "cipher") return { text: "ШИФР", tone: "accent" };
       if (props.tune.hack_mode === "manual") return { text: "РУЧН", tone: "neutral" };
+    }
+    if (id === "market") {
+      if (props.marketState.running) return { text: "SCAN", tone: "ok" };
+      if (props.marketState.priced_items > 0) {
+        return { text: String(props.marketState.priced_items), tone: "neutral" };
+      }
     }
     if (id === "tune" && props.snapshot.traceRecording) {
       return { text: "REC", tone: "err" };
@@ -340,6 +355,14 @@ export const ControlPanel: Component<ControlPanelProps> = (props) => {
           connected={props.connected}
           tune={props.tune}
           onTune={props.onTune}
+        />
+      </Match>
+      <Match when={props.activeTab === "market"}>
+        <MarketTab
+          connected={props.connected}
+          port={props.port}
+          scanState={props.marketState}
+          onStateChange={props.onMarketStateChange}
         />
       </Match>
       <Match when={props.activeTab === "objects"}>

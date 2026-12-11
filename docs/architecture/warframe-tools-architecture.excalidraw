@@ -4591,13 +4591,13 @@
       "updated": 1,
       "link": null,
       "locked": false,
-      "text": "GET /state, POST /ctrl, /tune, /abilities & /portau/* (CORS) ->\nconfig/{tas.toml, abilities.json} + 8-вкладочный UI (Интерфейс)",
+      "text": "GET /state, POST /ctrl, /tune, /abilities, /portau/* & /market/* (CORS) ->\nconfig/{tas.toml, abilities.json} + market_cache.json + 9-вкладочный UI",
       "fontSize": 13,
       "fontFamily": 1,
       "textAlign": "center",
       "verticalAlign": "top",
       "containerId": null,
-      "originalText": "GET /state, POST /ctrl, /tune, /abilities & /portau/* (CORS) ->\nconfig/{tas.toml, abilities.json} + 8-вкладочный UI (Интерфейс)",
+      "originalText": "GET /state, POST /ctrl, /tune, /abilities, /portau/* & /market/* (CORS) ->\nconfig/{tas.toml, abilities.json} + market_cache.json + 9-вкладочный UI",
       "lineHeight": 1.25
     },
     {
@@ -19098,13 +19098,13 @@
       "updated": 1,
       "link": null,
       "locked": false,
-      "text": "crates/wf_proto/\n├── Cargo.toml                 # deps: serde, serde_json\n└── src/\n    ├── lib.rs\n    ├── abilities.rs           # AbilitySystemConfig, AbilitySlotRule, DTO\n    ├── contracts.rs           # WorldTopology, CapabilitySnapshot, LocomotionPolicy\n    └── dev_proto.rs           # Чистые 3D DTO + Locomotion/Abilities (:17845)",
+      "text": "crates/wf_proto/\n├── Cargo.toml                 # deps: serde, serde_json\n└── src/\n    ├── lib.rs\n    ├── abilities.rs           # AbilitySystemConfig, AbilitySlotRule, DTO\n    ├── contracts.rs           # WorldTopology, CapabilitySnapshot, LocomotionPolicy\n    ├── market.rs              # Warframe Market v2 price/order/scan DTO\n    └── dev_proto.rs           # Чистые 3D DTO + Locomotion/Abilities/Market (:17845)",
       "fontSize": 13,
       "fontFamily": 3,
       "textAlign": "left",
       "verticalAlign": "top",
       "containerId": null,
-      "originalText": "crates/wf_proto/\n├── Cargo.toml                 # deps: serde, serde_json\n└── src/\n    ├── lib.rs\n    ├── abilities.rs           # AbilitySystemConfig, AbilitySlotRule, DTO\n    ├── contracts.rs           # WorldTopology, CapabilitySnapshot, LocomotionPolicy\n    └── dev_proto.rs           # Чистые 3D DTO + Locomotion/Abilities (:17845)",
+      "originalText": "crates/wf_proto/\n├── Cargo.toml                 # deps: serde, serde_json\n└── src/\n    ├── lib.rs\n    ├── abilities.rs           # AbilitySystemConfig, AbilitySlotRule, DTO\n    ├── contracts.rs           # WorldTopology, CapabilitySnapshot, LocomotionPolicy\n    ├── market.rs              # Warframe Market v2 price/order/scan DTO\n    └── dev_proto.rs           # Чистые 3D DTO + Locomotion/Abilities/Market (:17845)",
       "lineHeight": 1.35
     },
     {
@@ -20042,13 +20042,13 @@
       "updated": 1,
       "link": null,
       "locked": false,
-      "text": "apps/wf-bot/\n├── Cargo.toml                 # wf_autopilot, wf_spatial, wf_mem,\n│                              # wf_replay, wf_proto, tauri v2 (+linux: zbus, ashpd, gtk)\n├── tauri.conf.json            # transparent always-on-top HUD + ESP\n├── scripts/ocr_worker.py      # [mod] Персистентный PaddleOCR PP-OCRv5 (GPU/CPU)\n├── ui/                        # SolidJS + Vite + Tailwind (6 вкладок + AbilitiesTab, InterfaceTabs)\n└── src/\n    ├── main.rs                # Контуры + хоткеи + Tauri (--headless)\n    ├── overlay.rs             # Tauri v2 HUD/ESP команды (Insert)\n    ├── wayland.rs             # [linux] Слой overlay + GlobalShortcuts (ADR-0030)\n    ├── runtime/               # arc_slot, eelog, input_lease, uinput_linux, navmesh_worker\n    ├── ui/                    # capture (GDI / KWin ScreenShot2), modal/launcher/ocr_worker\n    ├── ui_vision.rs           # [mod] Homoglyph + голосование / мини-игры\n    └── tas/                   # config, abilities_store, engine, dev_api :17845",
+      "text": "apps/wf-bot/\n├── Cargo.toml                 # wf_autopilot, wf_spatial, wf_mem, wf_replay,\n│                              # wf_proto, reqwest, tauri v2 (+linux: zbus, ashpd, gtk)\n├── tauri.conf.json            # transparent always-on-top HUD + ESP\n├── scripts/ocr_worker.py      # [mod] Персистентный PaddleOCR PP-OCRv5 (GPU/CPU)\n├── ui/                        # SolidJS + Vite + Tailwind (9 вкладок: +Abilities, Interface, Market)\n└── src/\n    ├── main.rs                # Контуры + хоткеи + Tauri (--headless)\n    ├── overlay.rs             # Tauri v2 HUD/ESP команды (Insert)\n    ├── wayland.rs             # [linux] Слой overlay + GlobalShortcuts (ADR-0030)\n    ├── runtime/               # arc_slot, eelog, input_lease, uinput_linux, navmesh_worker\n    ├── ui/                    # capture, modal/launcher/ocr/mining/portau/market_worker\n    ├── ui_vision.rs           # [mod] Homoglyph + голосование / мини-игры\n    └── tas/                   # config, abilities_store, engine, dev_api :17845",
       "fontSize": 13,
       "fontFamily": 3,
       "textAlign": "left",
       "verticalAlign": "top",
       "containerId": null,
-      "originalText": "apps/wf-bot/\n├── Cargo.toml                 # wf_autopilot, wf_spatial, wf_mem,\n│                              # wf_replay, wf_proto, tauri v2 (+linux: zbus, ashpd, gtk)\n├── tauri.conf.json            # transparent always-on-top HUD + ESP\n├── scripts/ocr_worker.py      # [mod] Персистентный PaddleOCR PP-OCRv5 (GPU/CPU)\n├── ui/                        # SolidJS + Vite + Tailwind (6 вкладок + AbilitiesTab, InterfaceTabs)\n└── src/\n    ├── main.rs                # Контуры + хоткеи + Tauri (--headless)\n    ├── overlay.rs             # Tauri v2 HUD/ESP команды (Insert)\n    ├── wayland.rs             # [linux] Слой overlay + GlobalShortcuts (ADR-0030)\n    ├── runtime/               # arc_slot, eelog, input_lease, uinput_linux, navmesh_worker\n    ├── ui/                    # capture (GDI / KWin ScreenShot2), modal/launcher/ocr_worker\n    ├── ui_vision.rs           # [mod] Homoglyph + голосование / мини-игры\n    └── tas/                   # config, abilities_store, engine, dev_api :17845",
+      "originalText": "apps/wf-bot/\n├── Cargo.toml                 # wf_autopilot, wf_spatial, wf_mem, wf_replay,\n│                              # wf_proto, reqwest, tauri v2 (+linux: zbus, ashpd, gtk)\n├── tauri.conf.json            # transparent always-on-top HUD + ESP\n├── scripts/ocr_worker.py      # [mod] Персистентный PaddleOCR PP-OCRv5 (GPU/CPU)\n├── ui/                        # SolidJS + Vite + Tailwind (9 вкладок: +Abilities, Interface, Market)\n└── src/\n    ├── main.rs                # Контуры + хоткеи + Tauri (--headless)\n    ├── overlay.rs             # Tauri v2 HUD/ESP команды (Insert)\n    ├── wayland.rs             # [linux] Слой overlay + GlobalShortcuts (ADR-0030)\n    ├── runtime/               # arc_slot, eelog, input_lease, uinput_linux, navmesh_worker\n    ├── ui/                    # capture, modal/launcher/ocr/mining/portau/market_worker\n    ├── ui_vision.rs           # [mod] Homoglyph + голосование / мини-игры\n    └── tas/                   # config, abilities_store, engine, dev_api :17845",
       "lineHeight": 1.35
     },
     {

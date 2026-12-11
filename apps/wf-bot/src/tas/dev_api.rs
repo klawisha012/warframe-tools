@@ -96,6 +96,7 @@ pub fn start(shared: Arc<RwLock<Shared>>) {
     cinematics::start(shared.clone());
     crate::ui::portau_worker::PortauRuntime::global().start(shared.clone());
     crate::ui::mining_worker::MiningRuntime::global().start(shared.clone());
+    std::thread::spawn(|| crate::ui::market_worker::MarketRuntime::global().load_cache_from_disk());
     std::thread::spawn(|| crate::ui::ocr_worker::PaddleOcrWorker::global().warmup());
     let port = configured_port();
     std::thread::spawn(move || {
@@ -354,6 +355,85 @@ fn route_request(method: &str, path: &str, query_str: &str, body: &str, shared: 
             }
             Err(e) => (400, format!(r#"{{"error":"invalid mining toggle json: {e}"}}"#)),
         },
+        ("GET", "/market/status") => {
+            let st = crate::ui::market_worker::MarketRuntime::global().current_state();
+            (200, serde_json::to_string(&st).unwrap())
+        }
+        ("GET", "/market/items") => {
+            let query = crate::ui::market_worker::MarketQuery {
+                q: q.get("q").cloned().unwrap_or_default(),
+                tag: q.get("tag").cloned().unwrap_or_else(|| "all".to_owned()),
+                sort: q
+                    .get("sort")
+                    .cloned()
+                    .unwrap_or_else(|| "sell_desc".to_owned()),
+                priced_only: q
+                    .get("priced_only")
+                    .is_some_and(|v| v == "1" || v.eq_ignore_ascii_case("true")),
+                limit: q
+                    .get("limit")
+                    .and_then(|v| v.parse::<usize>().ok())
+                    .unwrap_or(50),
+                offset: q
+                    .get("offset")
+                    .and_then(|v| v.parse::<usize>().ok())
+                    .unwrap_or(0),
+            };
+            let resp = crate::ui::market_worker::MarketRuntime::global().query_items(&query);
+            (200, serde_json::to_string(&resp).unwrap())
+        }
+        ("GET", "/market/item") => {
+            let slug = q.get("slug").map(String::as_str).unwrap_or("");
+            let live = q
+                .get("live")
+                .is_none_or(|v| v != "0" && !v.eq_ignore_ascii_case("false"));
+            match crate::ui::market_worker::MarketRuntime::global().lookup_item(slug, live) {
+                Ok(resp) => (200, serde_json::to_string(&resp).unwrap()),
+                Err(e) => (400, serde_json::json!({ "error": e }).to_string()),
+            }
+        }
+        ("POST", "/market/sync") => {
+            let req = if body.trim().is_empty() {
+                MarketScanRequest::default()
+            } else {
+                match serde_json::from_str::<MarketScanRequest>(body) {
+                    Ok(r) => r,
+                    Err(e) => {
+                        return (
+                            400,
+                            serde_json::json!({ "error": format!("invalid market sync json: {e}") })
+                                .to_string(),
+                        );
+                    }
+                }
+            };
+            match crate::ui::market_worker::MarketRuntime::global().sync_catalog_and_recent(req) {
+                Ok(st) => (200, serde_json::to_string(&st).unwrap()),
+                Err(e) => (502, serde_json::json!({ "error": e }).to_string()),
+            }
+        }
+        ("POST", "/market/scan/start") => {
+            let req = if body.trim().is_empty() {
+                MarketScanRequest::default()
+            } else {
+                match serde_json::from_str::<MarketScanRequest>(body) {
+                    Ok(r) => r,
+                    Err(e) => {
+                        return (
+                            400,
+                            serde_json::json!({ "error": format!("invalid market scan json: {e}") })
+                                .to_string(),
+                        );
+                    }
+                }
+            };
+            let st = crate::ui::market_worker::MarketRuntime::global().start_full_scan(req);
+            (200, serde_json::to_string(&st).unwrap())
+        }
+        ("POST", "/market/scan/stop") => {
+            let st = crate::ui::market_worker::MarketRuntime::global().stop_scan();
+            (200, serde_json::to_string(&st).unwrap())
+        }
         ("POST", "/raycast") => match serde_json::from_str::<RaycastRequest>(body) {
             Ok(req) => (200, serde_json::to_string(&execute_raycast(&req)).unwrap()),
             Err(e) => (400, format!(r#"{{"error":"invalid raycast json: {e}"}}"#)),

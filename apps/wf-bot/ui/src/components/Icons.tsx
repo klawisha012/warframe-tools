@@ -308,3 +308,20 @@ export const TerminalIcon: Component<IconProps> = (props) => (
     <path d="m4.8 6.3 2.2 1.8-2.2 1.8M8.4 9.9h2.8" />
   </svg>
 );
+
+export const MarketIcon: Component<IconProps> = (props) => (
+  <svg
+    viewBox="0 0 16 16"
+    fill="none"
+    stroke="currentColor"
+    stroke-width="1.5"
+    stroke-linecap="round"
+    stroke-linejoin="round"
+    aria-hidden="true"
+    class={props.class ?? DEFAULT_ICON_CLASS}
+  >
+    <path d="M2.2 12.5h11.6" />
+    <path d="M3.2 10.2 6.2 7l2.5 2 4.1-4.8" />
+    <path d="M10.2 4.2h2.6v2.6" />
+  </svg>
+);

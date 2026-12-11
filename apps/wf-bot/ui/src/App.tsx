@@ -13,6 +13,7 @@ import {
   POLL_INTERVAL_MS,
   deleteAbilityProfile,
   fetchEspConfig,
+  fetchMarketStatus,
   fetchMiningState,
   fetchObjects,
   fetchPortauState,
@@ -51,6 +52,7 @@ import {
   type CtrlPayload,
   type EspConfig,
   type EspConfigPatch,
+  type MarketScanState,
   type MiningState,
   type ObjectsResponse,
   type OverlaySnapshot,
@@ -64,6 +66,7 @@ import {
   type TuneState,
   defaultAbilitySystemConfig,
   defaultEspConfig,
+  defaultMarketScanState,
   defaultMiningState,
   defaultOverlaySnapshot,
   defaultPortauState,
@@ -122,6 +125,7 @@ export const App: Component<AppProps> = (props) => {
   const [portauBusy, setPortauBusy] = createSignal<boolean>(false);
   const [miningState, setMiningState] = createSignal<MiningState>(defaultMiningState());
   const [miningBusy, setMiningBusy] = createSignal<boolean>(false);
+  const [marketState, setMarketState] = createSignal<MarketScanState>(defaultMarketScanState());
 
   let objectsController: AbortController | null = null;
   let inspectorController: AbortController | null = null;
@@ -568,11 +572,12 @@ export const App: Component<AppProps> = (props) => {
 
     const syncTune = async (targetPort: number) => {
       try {
-        const [nextTune, nextEsp, nextPresets, nextAbilities] = await Promise.all([
+        const [nextTune, nextEsp, nextPresets, nextAbilities, nextMarket] = await Promise.all([
           fetchTune(targetPort),
           fetchEspConfig(targetPort).catch(() => null),
           fetchPresets(targetPort).catch(() => null),
           getAbilities(targetPort).catch(() => null),
+          fetchMarketStatus(targetPort).catch(() => null),
         ]);
         if (!disposed) {
           batch(() => {
@@ -580,6 +585,7 @@ export const App: Component<AppProps> = (props) => {
             if (nextEsp) setEspConfig(nextEsp);
             if (nextPresets) setPresets(nextPresets);
             if (nextAbilities) setAbilitiesConfig(nextAbilities.config);
+            if (nextMarket) setMarketState(nextMarket);
           });
           tuneLoadedForPort = targetPort;
         }
@@ -627,6 +633,13 @@ export const App: Component<AppProps> = (props) => {
         if (pollTick % 4 === 0 && expanded()) {
           if (activeTab() === "objects") {
             void loadFilteredObjects();
+          }
+          if (activeTab() !== "market" && marketState().running) {
+            void fetchMarketStatus(currentPort)
+              .then((st) => {
+                if (!disposed) setMarketState(st);
+              })
+              .catch(() => {});
           }
           void loadInspectorObjects();
         }
@@ -719,6 +732,7 @@ export const App: Component<AppProps> = (props) => {
         portauBusy={portauBusy()}
         miningState={miningState()}
         miningBusy={miningBusy()}
+        marketState={marketState()}
         activeTab={activeTab()}
         lastError={lastError()}
         onSelectTab={setActiveTab}
@@ -744,6 +758,7 @@ export const App: Component<AppProps> = (props) => {
         onPortauOverride={handlePortauOverride}
         onPortauDebugFrame={handlePortauDebugFrame}
         onMiningSetEnabled={handleMiningSetEnabled}
+        onMarketStateChange={setMarketState}
       />
     </Show>
   );

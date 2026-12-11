@@ -18,6 +18,7 @@ export type OverlayTab =
   | "abilities"
   | "minigames"
   | "hacking"
+  | "market"
   | "objects"
   | "tune";
 
@@ -99,6 +100,104 @@ export interface MiningState {
   last_target_kind: string | null;
   last_diff: number | null;
   last_error: string | null;
+}
+
+export type MarketPlatform = "pc" | "ps4" | "xbox" | "switch" | "mobile";
+export type MarketSort =
+  | "sell_desc"
+  | "sell_asc"
+  | "buy_desc"
+  | "spread_desc"
+  | "updated_desc"
+  | "name_asc";
+
+export interface MarketOrder {
+  platinum: number;
+  quantity: number;
+  per_trade: number;
+  rank: number | null;
+  ingame_name: string;
+  status: string;
+  reputation: number;
+  updated_at: string;
+}
+
+export interface MarketItemPrice {
+  id: string;
+  slug: string;
+  name_ru: string;
+  name_en: string;
+  tags: string[];
+  max_rank: number | null;
+  sell_min: number | null;
+  buy_max: number | null;
+  spread: number | null;
+  sell_count: number;
+  buy_count: number;
+  updated_at_unix: number;
+  top_sell: MarketOrder[];
+  top_buy: MarketOrder[];
+}
+
+export interface MarketScanState {
+  running: boolean;
+  catalog_loaded: boolean;
+  platform: MarketPlatform;
+  crossplay: boolean;
+  total_items: number;
+  priced_items: number;
+  scanned_this_run: number;
+  requests_ok: number;
+  requests_err: number;
+  rate_limited: number;
+  current_slug: string | null;
+  status: string;
+  last_error: string | null;
+  catalog_updated_at_unix: number;
+}
+
+export interface MarketItemsResponse {
+  state: MarketScanState;
+  total_matched: number;
+  items: MarketItemPrice[];
+}
+
+export interface MarketItemDetailResponse {
+  item: MarketItemPrice;
+  fetched_live: boolean;
+}
+
+export interface MarketScanRequest {
+  platform?: MarketPlatform;
+  crossplay?: boolean;
+  force_rescan?: boolean;
+}
+
+export function defaultMarketScanState(): MarketScanState {
+  return {
+    running: false,
+    catalog_loaded: false,
+    platform: "pc",
+    crossplay: true,
+    total_items: 0,
+    priced_items: 0,
+    scanned_this_run: 0,
+    requests_ok: 0,
+    requests_err: 0,
+    rate_limited: 0,
+    current_slug: null,
+    status: "Ожидание",
+    last_error: null,
+    catalog_updated_at_unix: 0,
+  };
+}
+
+export function defaultMarketItemsResponse(): MarketItemsResponse {
+  return {
+    state: defaultMarketScanState(),
+    total_matched: 0,
+    items: [],
+  };
 }
 
 export function defaultMiningState(): MiningState {

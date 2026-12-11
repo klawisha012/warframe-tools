@@ -952,6 +952,119 @@ describe("App overlay UI", () => {
     });
   });
 
+  it("opens Торговля (Warframe Market) tab, renders parsed prices, triggers scan and live item lookup", async () => {
+    const calls: { url: string; method: string }[] = [];
+    const sampleState = {
+      running: false,
+      catalog_loaded: true,
+      platform: "pc",
+      crossplay: true,
+      total_items: 3990,
+      priced_items: 120,
+      scanned_this_run: 0,
+      requests_ok: 121,
+      requests_err: 0,
+      rate_limited: 0,
+      current_slug: null,
+      status: "Обновлено 120 свежих ордеров (120/3990 с ценой)",
+      last_error: null,
+      catalog_updated_at_unix: 1_700_000_000,
+    };
+    const sampleItem = {
+      id: "54ca39abe7798915c1c11e10",
+      slug: "creeping_bullseye",
+      name_ru: "Мерзкое Прицеливание",
+      name_en: "Creeping Bullseye",
+      tags: ["mod", "rare"],
+      max_rank: 5,
+      sell_min: 8,
+      buy_max: 5,
+      spread: 3,
+      sell_count: 5,
+      buy_count: 3,
+      updated_at_unix: 1_700_000_000,
+      top_sell: [],
+      top_buy: [],
+    };
+
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const url = String(input);
+      const method = init?.method ?? "GET";
+      calls.push({ url, method });
+      if (url.endsWith("/state")) {
+        return new Response(JSON.stringify(makeLiveState()), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      if (url.includes("/market/items")) {
+        return new Response(
+          JSON.stringify({ state: sampleState, total_matched: 1, items: [sampleItem] }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (url.includes("/market/item?")) {
+        return new Response(
+          JSON.stringify({
+            fetched_live: true,
+            item: {
+              ...sampleItem,
+              top_sell: [
+                {
+                  platinum: 8,
+                  quantity: 2,
+                  per_trade: 1,
+                  rank: 0,
+                  ingame_name: "SellerA",
+                  status: "ingame",
+                  reputation: 12,
+                  updated_at: "2026-12-11T15:30:00Z",
+                },
+              ],
+              top_buy: [],
+            },
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (url.endsWith("/market/scan/start")) {
+        return new Response(JSON.stringify({ ...sampleState, running: true }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      if (url.endsWith("/market/status")) {
+        return new Response(JSON.stringify(sampleState), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      return new Response("{}", { status: 200, headers: { "Content-Type": "application/json" } });
+    });
+
+    const { getByTestId } = render(() => <App initialExpanded={true} pollIntervalMs={60_000} />);
+    await waitFor(() => expect(getByTestId("tab-btn-market")).toBeTruthy());
+    fireEvent.click(getByTestId("tab-btn-market"));
+
+    await waitFor(() => {
+      expect(getByTestId("tab-panel-market")).toBeTruthy();
+      expect(getByTestId("market-row-creeping_bullseye").textContent).toContain("Мерзкое Прицеливание");
+      expect(getByTestId("market-row-creeping_bullseye").textContent).toContain("8p");
+    });
+
+    fireEvent.click(getByTestId("market-row-creeping_bullseye"));
+    await waitFor(() => {
+      expect(getByTestId("market-detail-panel").textContent).toContain("SellerA");
+    });
+
+    fireEvent.click(getByTestId("market-scan-start-btn"));
+    await waitFor(() => {
+      expect(calls.some((c) => c.url.endsWith("/market/scan/start") && c.method === "POST")).toBe(
+        true,
+      );
+    });
+  });
+
   it("hides completely when collapsed in Tauri and shows full web layout when expanded", async () => {
     vi.spyOn(globalThis, "fetch").mockResolvedValue(
       new Response(JSON.stringify(makeLiveState()), {
