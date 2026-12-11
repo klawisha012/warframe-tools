@@ -434,6 +434,104 @@ fn route_request(method: &str, path: &str, query_str: &str, body: &str, shared: 
             let st = crate::ui::market_worker::MarketRuntime::global().stop_scan();
             (200, serde_json::to_string(&st).unwrap())
         }
+        ("GET", "/market/account") => {
+            let acc = crate::ui::market_worker::MarketRuntime::global().current_account();
+            (200, serde_json::to_string(&acc).unwrap())
+        }
+        ("POST", "/market/auth/login") => match serde_json::from_str::<MarketLoginRequest>(body) {
+            Ok(req) => match crate::ui::market_worker::MarketRuntime::global().login(req) {
+                Ok(acc) => (200, serde_json::to_string(&acc).unwrap()),
+                Err(e) => (401, serde_json::json!({ "error": e }).to_string()),
+            },
+            Err(e) => (400, serde_json::json!({ "error": format!("invalid login json: {e}") }).to_string()),
+        },
+        ("POST", "/market/auth/logout") => {
+            let acc = crate::ui::market_worker::MarketRuntime::global().logout();
+            (200, serde_json::to_string(&acc).unwrap())
+        }
+        ("GET", "/market/orders") => {
+            match crate::ui::market_worker::MarketRuntime::global().fetch_my_orders() {
+                Ok(resp) => (200, serde_json::to_string(&resp).unwrap()),
+                Err(e) => (502, serde_json::json!({ "error": e }).to_string()),
+            }
+        }
+        ("POST", "/market/orders") => match serde_json::from_str::<MarketCreateOrderRequest>(body) {
+            Ok(req) => match crate::ui::market_worker::MarketRuntime::global().create_order(req) {
+                Ok(()) => (200, r#"{"ok":true}"#.to_owned()),
+                Err(e) => (400, serde_json::json!({ "error": e }).to_string()),
+            },
+            Err(e) => (400, serde_json::json!({ "error": format!("invalid order json: {e}") }).to_string()),
+        },
+        ("POST", "/market/orders/update") => {
+            match serde_json::from_str::<MarketUpdateOrderRequest>(body) {
+                Ok(req) => match crate::ui::market_worker::MarketRuntime::global().update_order(req)
+                {
+                    Ok(()) => (200, r#"{"ok":true}"#.to_owned()),
+                    Err(e) => (400, serde_json::json!({ "error": e }).to_string()),
+                },
+                Err(e) => (400, serde_json::json!({ "error": format!("invalid update json: {e}") }).to_string()),
+            }
+        }
+        ("POST", "/market/orders/close") => {
+            match serde_json::from_str::<MarketCloseOrderRequest>(body) {
+                Ok(req) => match crate::ui::market_worker::MarketRuntime::global()
+                    .close_order(&req.id, req.quantity)
+                {
+                    Ok(()) => (200, r#"{"ok":true}"#.to_owned()),
+                    Err(e) => (400, serde_json::json!({ "error": e }).to_string()),
+                },
+                Err(e) => (400, serde_json::json!({ "error": format!("invalid close json: {e}") }).to_string()),
+            }
+        }
+        ("POST", "/market/orders/delete") => {
+            match serde_json::from_str::<MarketDeleteOrderRequest>(body) {
+                Ok(req) => match crate::ui::market_worker::MarketRuntime::global()
+                    .delete_order(&req.id)
+                {
+                    Ok(()) => (200, r#"{"ok":true}"#.to_owned()),
+                    Err(e) => (400, serde_json::json!({ "error": e }).to_string()),
+                },
+                Err(e) => (400, serde_json::json!({ "error": format!("invalid delete json: {e}") }).to_string()),
+            }
+        }
+        ("POST", "/market/orders/visibility_all") => {
+            match serde_json::from_str::<MarketBulkVisibilityRequest>(body) {
+                Ok(req) => match crate::ui::market_worker::MarketRuntime::global()
+                    .set_all_orders_visibility(req.visible)
+                {
+                    Ok(changed) => (200, serde_json::json!({ "ok": true, "changed": changed }).to_string()),
+                    Err(e) => (400, serde_json::json!({ "error": e }).to_string()),
+                },
+                Err(e) => (400, serde_json::json!({ "error": format!("invalid visibility json: {e}") }).to_string()),
+            }
+        }
+        ("POST", "/market/orders/reprice/start") => {
+            match crate::ui::market_worker::MarketRuntime::global().start_bulk_reprice() {
+                Ok(st) => (200, serde_json::to_string(&st).unwrap()),
+                Err(e) => (400, serde_json::json!({ "error": e }).to_string()),
+            }
+        }
+        ("POST", "/market/orders/reprice/stop") => {
+            let st = crate::ui::market_worker::MarketRuntime::global().stop_bulk_reprice();
+            (200, serde_json::to_string(&st).unwrap())
+        }
+        ("GET", "/market/analytics") => {
+            let resp = crate::ui::market_worker::MarketRuntime::global().get_analytics();
+            (200, serde_json::to_string(&resp).unwrap())
+        }
+        ("POST", "/market/trades") => match serde_json::from_str::<ManualTradeRequest>(body) {
+            Ok(req) => match crate::ui::market_worker::MarketRuntime::global().add_manual_trade(req)
+            {
+                Ok(resp) => (200, serde_json::to_string(&resp).unwrap()),
+                Err(e) => (400, serde_json::json!({ "error": e }).to_string()),
+            },
+            Err(e) => (400, serde_json::json!({ "error": format!("invalid trade json: {e}") }).to_string()),
+        },
+        ("DELETE", "/market/trades") => {
+            let id = q.get("id").and_then(|v| v.parse::<u64>().ok()).unwrap_or(0);
+            let resp = crate::ui::market_worker::MarketRuntime::global().delete_trade(id);
+            (200, serde_json::to_string(&resp).unwrap())
+        }
         ("POST", "/raycast") => match serde_json::from_str::<RaycastRequest>(body) {
             Ok(req) => (200, serde_json::to_string(&execute_raycast(&req)).unwrap()),
             Err(e) => (400, format!(r#"{{"error":"invalid raycast json: {e}"}}"#)),

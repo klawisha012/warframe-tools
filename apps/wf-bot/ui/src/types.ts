@@ -112,14 +112,21 @@ export type MarketSort =
   | "name_asc";
 
 export interface MarketOrder {
+  id: string;
   platinum: number;
   quantity: number;
   per_trade: number;
   rank: number | null;
+  subtype: string | null;
+  cyan_stars: number | null;
+  amber_stars: number | null;
   ingame_name: string;
   status: string;
+  platform: string;
+  locale: string;
   reputation: number;
   updated_at: string;
+  is_own: boolean;
 }
 
 export interface MarketItemPrice {
@@ -197,6 +204,175 @@ export function defaultMarketItemsResponse(): MarketItemsResponse {
     state: defaultMarketScanState(),
     total_matched: 0,
     items: [],
+  };
+}
+
+export interface MarketAccount {
+  logged_in: boolean;
+  ingame_name: string | null;
+  slug: string | null;
+  platform: MarketPlatform;
+}
+
+export interface MarketMyOrder {
+  id: string;
+  item_id: string;
+  slug: string;
+  name_ru: string;
+  name_en: string;
+  tags: string[];
+  order_type: "sell" | "buy";
+  platinum: number;
+  quantity: number;
+  per_trade: number;
+  visible: boolean;
+  rank: number | null;
+  subtype: string | null;
+  cyan_stars: number | null;
+  amber_stars: number | null;
+  lowest_sell: number | null;
+  highest_buy: number | null;
+  updated_at: string;
+}
+
+export interface MarketBulkRepriceState {
+  running: boolean;
+  total: number;
+  processed: number;
+  updated: number;
+  unchanged: number;
+  skipped: number;
+  failed: number;
+  status: string;
+  last_error: string | null;
+}
+
+export interface MarketMyOrdersResponse {
+  account: MarketAccount;
+  total_sell_plat: number;
+  total_buy_plat: number;
+  visible_count: number;
+  orders: MarketMyOrder[];
+  bulk_reprice: MarketBulkRepriceState;
+}
+
+export interface MarketCreateOrderRequest {
+  slug: string;
+  order_type: "sell" | "buy";
+  platinum: number;
+  quantity: number;
+  per_trade?: number;
+  visible?: boolean;
+  rank?: number | null;
+  subtype?: string | null;
+  cyan_stars?: number | null;
+  amber_stars?: number | null;
+}
+
+export interface TradeRecordItem {
+  name: string;
+  quantity: number;
+  category: string;
+}
+
+export interface TradeRecord {
+  id: number;
+  timestamp_unix: number;
+  partner: string;
+  classification: string;
+  plat_received: number;
+  plat_spent: number;
+  offered: TradeRecordItem[];
+  received: TradeRecordItem[];
+  source: string;
+}
+
+export interface TradeCategoryStat {
+  category: string;
+  received: number;
+  spent: number;
+  net: number;
+  trades: number;
+}
+
+export interface TradeRankedItem {
+  name: string;
+  quantity: number;
+  total_plat: number;
+  trades: number;
+}
+
+export interface TradePartnerStat {
+  partner: string;
+  sale_plat: number;
+  sale_count: number;
+  purchase_plat: number;
+  purchase_count: number;
+  total_plat: number;
+  total_count: number;
+}
+
+export interface MarketAnalyticsResponse {
+  total_trades: number;
+  plat_received: number;
+  plat_spent: number;
+  net_plat: number;
+  categories: TradeCategoryStat[];
+  top_sales: TradeRankedItem[];
+  top_purchases: TradeRankedItem[];
+  top_partners: TradePartnerStat[];
+  recent_trades: TradeRecord[];
+}
+
+export interface ManualTradeRequest {
+  partner: string;
+  classification: "sale" | "purchase";
+  item_name: string;
+  quantity: number;
+  platinum: number;
+  category?: string;
+}
+
+export function defaultMarketAccount(): MarketAccount {
+  return { logged_in: false, ingame_name: null, slug: null, platform: "pc" };
+}
+
+export function defaultMarketBulkRepriceState(): MarketBulkRepriceState {
+  return {
+    running: false,
+    total: 0,
+    processed: 0,
+    updated: 0,
+    unchanged: 0,
+    skipped: 0,
+    failed: 0,
+    status: "Ожидание",
+    last_error: null,
+  };
+}
+
+export function defaultMarketMyOrdersResponse(): MarketMyOrdersResponse {
+  return {
+    account: defaultMarketAccount(),
+    total_sell_plat: 0,
+    total_buy_plat: 0,
+    visible_count: 0,
+    orders: [],
+    bulk_reprice: defaultMarketBulkRepriceState(),
+  };
+}
+
+export function defaultMarketAnalyticsResponse(): MarketAnalyticsResponse {
+  return {
+    total_trades: 0,
+    plat_received: 0,
+    plat_spent: 0,
+    net_plat: 0,
+    categories: [],
+    top_sales: [],
+    top_purchases: [],
+    top_partners: [],
+    recent_trades: [],
   };
 }
 

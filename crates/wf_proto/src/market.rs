@@ -2,15 +2,29 @@ use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MarketOrderDto {
+    #[serde(default)]
+    pub id: String,
     pub platinum: u32,
     pub quantity: u32,
     pub per_trade: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rank: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subtype: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cyan_stars: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub amber_stars: Option<u32>,
     pub ingame_name: String,
     pub status: String,
+    #[serde(default)]
+    pub platform: String,
+    #[serde(default)]
+    pub locale: String,
     pub reputation: i32,
     pub updated_at: String,
+    #[serde(default)]
+    pub is_own: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -103,4 +117,232 @@ pub struct MarketScanRequest {
     pub crossplay: Option<bool>,
     #[serde(default)]
     pub force_rescan: Option<bool>,
+}
+
+// ── AlecaFrame-based WFM Account, My Orders & Bulk Repricing ────────────────────────────────
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MarketAccountDto {
+    pub logged_in: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ingame_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub slug: Option<String>,
+    pub platform: String,
+}
+
+impl Default for MarketAccountDto {
+    fn default() -> Self {
+        Self {
+            logged_in: false,
+            ingame_name: None,
+            slug: None,
+            platform: "pc".to_owned(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MarketLoginRequest {
+    pub email: String,
+    pub password: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MarketMyOrderDto {
+    pub id: String,
+    pub item_id: String,
+    pub slug: String,
+    pub name_ru: String,
+    pub name_en: String,
+    #[serde(default)]
+    pub tags: Vec<String>,
+    pub order_type: String,
+    pub platinum: u32,
+    pub quantity: u32,
+    pub per_trade: u32,
+    pub visible: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rank: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subtype: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cyan_stars: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub amber_stars: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lowest_sell: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub highest_buy: Option<u32>,
+    pub updated_at: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MarketBulkRepriceStateDto {
+    pub running: bool,
+    pub total: usize,
+    pub processed: usize,
+    pub updated: usize,
+    pub unchanged: usize,
+    pub skipped: usize,
+    pub failed: usize,
+    pub status: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_error: Option<String>,
+}
+
+impl Default for MarketBulkRepriceStateDto {
+    fn default() -> Self {
+        Self {
+            running: false,
+            total: 0,
+            processed: 0,
+            updated: 0,
+            unchanged: 0,
+            skipped: 0,
+            failed: 0,
+            status: "Ожидание".to_owned(),
+            last_error: None,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MarketMyOrdersResponse {
+    pub account: MarketAccountDto,
+    pub total_sell_plat: u64,
+    pub total_buy_plat: u64,
+    pub visible_count: usize,
+    pub orders: Vec<MarketMyOrderDto>,
+    pub bulk_reprice: MarketBulkRepriceStateDto,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MarketCreateOrderRequest {
+    pub slug: String,
+    pub order_type: String,
+    pub platinum: u32,
+    pub quantity: u32,
+    #[serde(default)]
+    pub per_trade: Option<u32>,
+    #[serde(default = "default_order_visible")]
+    pub visible: bool,
+    #[serde(default)]
+    pub rank: Option<u32>,
+    #[serde(default)]
+    pub subtype: Option<String>,
+    #[serde(default)]
+    pub cyan_stars: Option<u32>,
+    #[serde(default)]
+    pub amber_stars: Option<u32>,
+}
+
+fn default_order_visible() -> bool {
+    true
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MarketUpdateOrderRequest {
+    pub id: String,
+    pub platinum: u32,
+    pub quantity: u32,
+    pub visible: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MarketCloseOrderRequest {
+    pub id: String,
+    #[serde(default = "default_close_qty")]
+    pub quantity: u32,
+}
+
+fn default_close_qty() -> u32 {
+    1
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MarketDeleteOrderRequest {
+    pub id: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MarketBulkVisibilityRequest {
+    pub visible: bool,
+}
+
+// ── AlecaFrame-based EE.log Auto Trade History & Pro Analytics ──────────────────────────────
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TradeRecordItemDto {
+    pub name: String,
+    pub quantity: u32,
+    pub category: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TradeRecordDto {
+    pub id: u64,
+    pub timestamp_unix: u64,
+    pub partner: String,
+    pub classification: String,
+    pub plat_received: u32,
+    pub plat_spent: u32,
+    #[serde(default)]
+    pub offered: Vec<TradeRecordItemDto>,
+    #[serde(default)]
+    pub received: Vec<TradeRecordItemDto>,
+    pub source: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TradeCategoryStatDto {
+    pub category: String,
+    pub received: u64,
+    pub spent: u64,
+    pub net: i64,
+    pub trades: u32,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TradeRankedItemDto {
+    pub name: String,
+    pub quantity: u64,
+    pub total_plat: u64,
+    pub trades: u32,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TradePartnerStatDto {
+    pub partner: String,
+    pub sale_plat: u64,
+    pub sale_count: u32,
+    pub purchase_plat: u64,
+    pub purchase_count: u32,
+    pub total_plat: u64,
+    pub total_count: u32,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MarketAnalyticsResponse {
+    pub total_trades: usize,
+    pub plat_received: u64,
+    pub plat_spent: u64,
+    pub net_plat: i64,
+    pub categories: Vec<TradeCategoryStatDto>,
+    pub top_sales: Vec<TradeRankedItemDto>,
+    pub top_purchases: Vec<TradeRankedItemDto>,
+    pub top_partners: Vec<TradePartnerStatDto>,
+    pub recent_trades: Vec<TradeRecordDto>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ManualTradeRequest {
+    pub partner: String,
+    pub classification: String,
+    pub item_name: String,
+    #[serde(default = "default_close_qty")]
+    pub quantity: u32,
+    pub platinum: u32,
+    #[serde(default)]
+    pub category: String,
 }

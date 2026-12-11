@@ -1039,6 +1039,51 @@ describe("App overlay UI", () => {
           headers: { "Content-Type": "application/json" },
         });
       }
+      if (url.endsWith("/market/account")) {
+        return new Response(
+          JSON.stringify({ logged_in: false, ingame_name: null, slug: null, platform: "pc" }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (url.endsWith("/market/orders")) {
+        return new Response(
+          JSON.stringify({
+            account: { logged_in: false, ingame_name: null, slug: null, platform: "pc" },
+            total_sell_plat: 0,
+            total_buy_plat: 0,
+            visible_count: 0,
+            orders: [],
+            bulk_reprice: {
+              running: false,
+              total: 0,
+              processed: 0,
+              updated: 0,
+              unchanged: 0,
+              skipped: 0,
+              failed: 0,
+              status: "Ожидание",
+              last_error: null,
+            },
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (url.endsWith("/market/analytics")) {
+        return new Response(
+          JSON.stringify({
+            total_trades: 2,
+            plat_received: 75,
+            plat_spent: 30,
+            net_plat: 45,
+            categories: [{ category: "set", received: 75, spent: 0, net: 75, trades: 1 }],
+            top_sales: [{ name: "Frost Prime Set", quantity: 1, total_plat: 75, trades: 1 }],
+            top_purchases: [],
+            top_partners: [],
+            recent_trades: [],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
       return new Response("{}", { status: 200, headers: { "Content-Type": "application/json" } });
     });
 
@@ -1062,6 +1107,20 @@ describe("App overlay UI", () => {
       expect(calls.some((c) => c.url.endsWith("/market/scan/start") && c.method === "POST")).toBe(
         true,
       );
+    });
+
+    // Switch to My Orders sub-tab (shows WFM login panel when logged out)
+    fireEvent.click(getByTestId("market-subtab-orders"));
+    await waitFor(() => {
+      expect(getByTestId("market-login-panel")).toBeTruthy();
+    });
+
+    // Switch to Analytics sub-tab (shows ProAnalytics KPI summary)
+    fireEvent.click(getByTestId("market-subtab-analytics"));
+    await waitFor(() => {
+      expect(getByTestId("analytics-received").textContent).toBe("+75p");
+      expect(getByTestId("analytics-spent").textContent).toBe("-30p");
+      expect(getByTestId("analytics-net").textContent).toBe("+45p");
     });
   });
 

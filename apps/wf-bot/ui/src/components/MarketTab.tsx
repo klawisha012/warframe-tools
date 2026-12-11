@@ -1,6 +1,8 @@
 import {
   For,
+  Match,
   Show,
+  Switch,
   createEffect,
   createMemo,
   createSignal,
@@ -8,18 +10,39 @@ import {
   type Component,
 } from "solid-js";
 import {
+  deleteMarketTrade,
+  fetchMarketAccount,
+  fetchMarketAnalytics,
   fetchMarketItemDetail,
   fetchMarketItems,
+  fetchMarketMyOrders,
+  postMarketBulkRepriceStart,
+  postMarketBulkRepriceStop,
+  postMarketCloseOrder,
+  postMarketCreateOrder,
+  postMarketDeleteOrder,
+  postMarketLogin,
+  postMarketLogout,
+  postMarketManualTrade,
   postMarketScanStart,
   postMarketScanStop,
   postMarketSync,
+  postMarketUpdateOrder,
+  postMarketVisibilityAll,
 } from "../api";
-import type {
-  MarketItemPrice,
-  MarketOrder,
-  MarketPlatform,
-  MarketScanState,
-  MarketSort,
+import {
+  type MarketAccount,
+  type MarketAnalyticsResponse,
+  type MarketItemPrice,
+  type MarketMyOrder,
+  type MarketMyOrdersResponse,
+  type MarketOrder,
+  type MarketPlatform,
+  type MarketScanState,
+  type MarketSort,
+  defaultMarketAccount,
+  defaultMarketAnalyticsResponse,
+  defaultMarketMyOrdersResponse,
 } from "../types";
 import { RefreshIcon, SearchIcon } from "./Icons";
 
@@ -29,6 +52,9 @@ export interface MarketTabProps {
   scanState: MarketScanState;
   onStateChange: (next: MarketScanState) => void;
 }
+
+type MarketSubView = "quotes" | "orders" | "analytics";
+type AnalyticsDetailTab = "history" | "sales" | "purchases" | "partners";
 
 const PLATFORMS: readonly { id: MarketPlatform; label: string }[] = [
   { id: "pc", label: "PC" },
@@ -58,6 +84,16 @@ const SORT_OPTIONS: readonly { id: MarketSort; label: string }[] = [
   { id: "name_asc", label: "По имени" },
 ];
 
+const CATEGORY_LABELS: Record<string, string> = {
+  set: "Сеты",
+  prime: "Прайм",
+  mod: "Моды",
+  arcane: "Мистики",
+  relic: "Реликвии",
+  riven: "Разломы",
+  other: "Прочее",
+};
+
 const PAGE_SIZE = 40;
 
 function formatAge(unixSec: number): string {
@@ -69,13 +105,33 @@ function formatAge(unixSec: number): string {
   return `${Math.floor(diff / 86400)}д`;
 }
 
+function orderVariantKey(o: MarketOrder): string {
+  if (o.rank !== null) return `r:${o.rank}`;
+  if (o.subtype) return `s:${o.subtype}`;
+  return "";
+}
+
+function orderVariantLabel(key: string): string {
+  if (key.startsWith("r:")) return `Ранг ${key.slice(2)}`;
+  if (key.startsWith("s:")) return key.slice(2);
+  return key;
+}
+
 function buildWhisper(item: MarketItemPrice, order: MarketOrder, side: "buy" | "sell"): string {
   const rankPart = order.rank !== null ? ` (rank ${order.rank})` : "";
+  const subPart = order.subtype ? ` (${order.subtype})` : "";
   const verb = side === "buy" ? "buy" : "sell";
-  return `/w ${order.ingame_name} Hi! I want to ${verb}: "${item.name_en}${rankPart}" for ${order.platinum} platinum. (warframe.market)`;
+  return `/w ${order.ingame_name} Hi! I want to ${verb}: "${item.name_en}${rankPart}${subPart}" for ${order.platinum} platinum. (warframe.market)`;
+}
+
+function unitPrice(o: MarketOrder): number {
+  return o.platinum / Math.max(1, o.per_trade);
 }
 
 export const MarketTab: Component<MarketTabProps> = (props) => {
+  const [subView, setSubView] = createSignal<MarketSubView>("quotes");
+
+  // ── Quotes & Catalog state ───────────────────────────────────────────────────────────────
   const [query, setQuery] = createSignal<string>("");
   const [debouncedQuery, setDebouncedQuery] = createSignal<string>("");
   const [tag, setTag] = createSignal<string>("all");
@@ -91,14 +147,60 @@ export const MarketTab: Component<MarketTabProps> = (props) => {
   const [loading, setLoading] = createSignal<boolean>(false);
   const [actionBusy, setActionBusy] = createSignal<boolean>(false);
   const [localError, setLocalError] = createSignal<string | null>(null);
+  const [notice, setNotice] = createSignal<string | null>(null);
 
+  // AlecaFrame Buy/Sell Quotes drawer state
   const [selectedSlug, setSelectedSlug] = createSignal<string | null>(null);
   const [detail, setDetail] = createSignal<MarketItemPrice | null>(null);
   const [detailLoading, setDetailLoading] = createSignal<boolean>(false);
+  const [quoteMode, setQuoteMode] = createSignal<"sell" | "buy">("sell");
+  const [inGameOnly, setInGameOnly] = createSignal<boolean>(true);
+  const [variantFilter, setVariantFilter] = createSignal<string>("");
   const [copiedKey, setCopiedKey] = createSignal<string | null>(null);
+
+  // Inline Order Composer (AlecaFrame marketQuotes)
+  const [composerOpen, setComposerOpen] = createSignal<boolean>(false);
+  const [compPrice, setCompPrice] = createSignal<string>("");
+  const [compQty, setCompQty] = createSignal<string>("1");
+  const [compRank, setCompRank] = createSignal<string>("0");
+  const [compSubtype, setCompSubtype] = createSignal<string>("");
+  const [compBusy, setCompBusy] = createSignal<boolean>(false);
+
+  // ── My Orders & Account state (AlecaFrame warframeMarket.html) ───────────────────────────
+  const [account, setAccount] = createSignal<MarketAccount>(defaultMarketAccount());
+  const [myOrders, setMyOrders] = createSignal<MarketMyOrdersResponse>(
+    defaultMarketMyOrdersResponse(),
+  );
+  const [ordersLoading, setOrdersLoading] = createSignal<boolean>(false);
+  const [ordersSearch, setOrdersSearch] = createSignal<string>("");
+  const [ordersTypeFilter, setOrdersTypeFilter] = createSignal<"all" | "sell" | "buy">("all");
+  const [editingId, setEditingId] = createSignal<string | null>(null);
+  const [editPrice, setEditPrice] = createSignal<string>("");
+  const [editQty, setEditQty] = createSignal<string>("");
+  const [loginEmail, setLoginEmail] = createSignal<string>("");
+  const [loginPass, setLoginPass] = createSignal<string>("");
+  const [loginBusy, setLoginBusy] = createSignal<boolean>(false);
+
+  // ── Analytics & EE.log Trade History state (AlecaFrame proAnalytics.html) ────────────────
+  const [analytics, setAnalytics] = createSignal<MarketAnalyticsResponse>(
+    defaultMarketAnalyticsResponse(),
+  );
+  const [analyticsTab, setAnalyticsTab] = createSignal<AnalyticsDetailTab>("history");
+  const [tradePartner, setTradePartner] = createSignal<string>("");
+  const [tradeItem, setTradeItem] = createSignal<string>("");
+  const [tradePlat, setTradePlat] = createSignal<string>("");
+  const [tradeQty, setTradeQty] = createSignal<string>("1");
+  const [tradeSide, setTradeSide] = createSignal<"sale" | "purchase">("sale");
 
   let listController: AbortController | null = null;
   let detailController: AbortController | null = null;
+
+  const flashNotice = (msg: string) => {
+    setNotice(msg);
+    window.setTimeout(() => {
+      if (notice() === msg) setNotice(null);
+    }, 3500);
+  };
 
   createEffect(() => {
     const raw = query();
@@ -136,11 +238,49 @@ export const MarketTab: Component<MarketTabProps> = (props) => {
       if (err instanceof DOMException && err.name === "AbortError") return;
       setLocalError(err instanceof Error ? err.message : String(err));
     } finally {
-      if (listController === controller) {
-        setLoading(false);
-      }
+      if (listController === controller) setLoading(false);
     }
   };
+
+  const loadAccount = async () => {
+    if (!props.connected) return;
+    try {
+      setAccount(await fetchMarketAccount(props.port));
+    } catch {
+      // Non-fatal
+    }
+  };
+
+  const loadMyOrders = async () => {
+    if (!props.connected) return;
+    setOrdersLoading(true);
+    try {
+      const res = await fetchMarketMyOrders(props.port);
+      setMyOrders(res);
+      setAccount(res.account);
+      setLocalError(null);
+    } catch (err: unknown) {
+      setLocalError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setOrdersLoading(false);
+    }
+  };
+
+  const loadAnalytics = async () => {
+    if (!props.connected) return;
+    try {
+      setAnalytics(await fetchMarketAnalytics(props.port));
+    } catch (err: unknown) {
+      setLocalError(err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  createEffect(() => {
+    if (!props.connected) return;
+    const _port = props.port;
+    void _port;
+    void loadAccount();
+  });
 
   createEffect(() => {
     const _connected = props.connected;
@@ -151,17 +291,32 @@ export const MarketTab: Component<MarketTabProps> = (props) => {
     const _priced = pricedOnly();
     const _offset = offset();
     void [_port, _q, _tag, _sort, _priced, _offset];
-    if (!_connected) return;
+    if (!_connected || subView() !== "quotes") return;
     void loadList();
     onCleanup(() => listController?.abort());
   });
 
-  // Refresh price table every 2 s while a full-catalog background scan is running.
+  createEffect(() => {
+    if (!props.connected) return;
+    const view = subView();
+    if (view === "orders") void loadMyOrders();
+    if (view === "analytics") void loadAnalytics();
+  });
+
   createEffect(() => {
     if (!props.connected || !props.scanState.running) return;
     const id = window.setInterval(() => {
-      void loadList();
+      if (subView() === "quotes") void loadList();
     }, 2000);
+    onCleanup(() => window.clearInterval(id));
+  });
+
+  // Poll bulk reprice progress while running
+  createEffect(() => {
+    if (!props.connected || !myOrders().bulk_reprice.running) return;
+    const id = window.setInterval(() => {
+      void loadMyOrders();
+    }, 1500);
     onCleanup(() => window.clearInterval(id));
   });
 
@@ -171,20 +326,80 @@ export const MarketTab: Component<MarketTabProps> = (props) => {
     return Math.min(100, Math.round((props.scanState.priced_items / total) * 100));
   });
 
+  const availableVariants = createMemo(() => {
+    const d = detail();
+    if (!d) return [];
+    const set = new Set<string>();
+    for (const o of [...d.top_sell, ...d.top_buy]) {
+      const k = orderVariantKey(o);
+      if (k) set.add(k);
+    }
+    return Array.from(set).sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
+  });
+
+  const filteredQuotes = createMemo(() => {
+    const d = detail();
+    if (!d) return [];
+    const list = quoteMode() === "sell" ? d.top_sell : d.top_buy;
+    const vf = variantFilter();
+    const ig = inGameOnly();
+    return list.filter((o) => {
+      if (ig && !o.is_own && o.status !== "ingame") return false;
+      if (vf && orderVariantKey(o) !== vf) return false;
+      return true;
+    });
+  });
+
+  const quoteBestSell = createMemo(() => {
+    const d = detail();
+    if (!d) return null;
+    const vf = variantFilter();
+    const ig = inGameOnly();
+    const prices = d.top_sell
+      .filter((o) => (!ig || o.status === "ingame") && (!vf || orderVariantKey(o) === vf))
+      .map(unitPrice);
+    return prices.length ? Math.min(...prices) : null;
+  });
+
+  const quoteBestBuy = createMemo(() => {
+    const d = detail();
+    if (!d) return null;
+    const vf = variantFilter();
+    const ig = inGameOnly();
+    const prices = d.top_buy
+      .filter((o) => (!ig || o.status === "ingame") && (!vf || orderVariantKey(o) === vf))
+      .map(unitPrice);
+    return prices.length ? Math.max(...prices) : null;
+  });
+
+  const filteredMyOrders = createMemo(() => {
+    const q = ordersSearch().trim().toLowerCase();
+    const tf = ordersTypeFilter();
+    return myOrders().orders.filter((o) => {
+      if (tf !== "all" && o.order_type !== tf) return false;
+      if (
+        q &&
+        !o.name_ru.toLowerCase().includes(q) &&
+        !o.name_en.toLowerCase().includes(q) &&
+        !o.slug.toLowerCase().includes(q)
+      ) {
+        return false;
+      }
+      return true;
+    });
+  });
+
+  // ── Action handlers ──────────────────────────────────────────────────────────────────────
+
   const handleSync = () => {
     setActionBusy(true);
     setLocalError(null);
-    void postMarketSync(props.port, {
-      platform: platform(),
-      crossplay: crossplay(),
-    })
+    void postMarketSync(props.port, { platform: platform(), crossplay: crossplay() })
       .then((next) => {
         props.onStateChange(next);
         return loadList();
       })
-      .catch((err: unknown) => {
-        setLocalError(err instanceof Error ? err.message : String(err));
-      })
+      .catch((err: unknown) => setLocalError(err instanceof Error ? err.message : String(err)))
       .finally(() => setActionBusy(false));
   };
 
@@ -200,26 +415,22 @@ export const MarketTab: Component<MarketTabProps> = (props) => {
         props.onStateChange(next);
         return loadList();
       })
-      .catch((err: unknown) => {
-        setLocalError(err instanceof Error ? err.message : String(err));
-      })
+      .catch((err: unknown) => setLocalError(err instanceof Error ? err.message : String(err)))
       .finally(() => setActionBusy(false));
   };
 
   const handleStopScan = () => {
     setActionBusy(true);
     void postMarketScanStop(props.port)
-      .then((next) => {
-        props.onStateChange(next);
-      })
-      .catch((err: unknown) => {
-        setLocalError(err instanceof Error ? err.message : String(err));
-      })
+      .then((next) => props.onStateChange(next))
+      .catch((err: unknown) => setLocalError(err instanceof Error ? err.message : String(err)))
       .finally(() => setActionBusy(false));
   };
 
   const handleInspectItem = (slug: string, live = true) => {
     setSelectedSlug(slug);
+    setVariantFilter("");
+    setComposerOpen(false);
     detailController?.abort();
     const controller = new AbortController();
     detailController = controller;
@@ -228,6 +439,11 @@ export const MarketTab: Component<MarketTabProps> = (props) => {
     void fetchMarketItemDetail(props.port, slug, live, controller.signal)
       .then((res) => {
         setDetail(res.item);
+        const suggested = quoteMode() === "sell" ? res.item.sell_min : res.item.buy_max;
+        setCompPrice(suggested !== null ? String(suggested) : "");
+        setCompQty("1");
+        setCompRank("0");
+        setCompSubtype(res.item.tags.includes("relic") ? "intact" : "");
         setItems((prev) =>
           prev.map((row) =>
             row.slug === res.item.slug
@@ -249,9 +465,7 @@ export const MarketTab: Component<MarketTabProps> = (props) => {
         setLocalError(err instanceof Error ? err.message : String(err));
       })
       .finally(() => {
-        if (detailController === controller) {
-          setDetailLoading(false);
-        }
+        if (detailController === controller) setDetailLoading(false);
       });
   };
 
@@ -265,8 +479,133 @@ export const MarketTab: Component<MarketTabProps> = (props) => {
     }, 1500);
   };
 
+  const handlePostOrder = (e: Event) => {
+    e.preventDefault();
+    const d = detail();
+    if (!d) return;
+    if (!account().logged_in) {
+      setSubView("orders");
+      return;
+    }
+    const price = Number.parseInt(compPrice(), 10);
+    const qty = Number.parseInt(compQty(), 10);
+    if (!Number.isInteger(price) || price < 1 || !Number.isInteger(qty) || qty < 1) {
+      setLocalError("Укажите корректную цену и количество");
+      return;
+    }
+    setCompBusy(true);
+    setLocalError(null);
+    const isRelic = d.tags.includes("relic");
+    const rankNum = d.max_rank !== null ? Number.parseInt(compRank(), 10) : null;
+    void postMarketCreateOrder(props.port, {
+      slug: d.slug,
+      order_type: quoteMode(),
+      platinum: price,
+      quantity: qty,
+      visible: true,
+      rank: rankNum !== null && Number.isInteger(rankNum) && rankNum >= 0 ? rankNum : null,
+      subtype: isRelic && compSubtype() ? compSubtype() : null,
+    })
+      .then(() => {
+        flashNotice(`Ордер выставлен: ${qty} × ${d.name_ru} за ${price}p`);
+        setComposerOpen(false);
+        handleInspectItem(d.slug, true);
+      })
+      .catch((err: unknown) => setLocalError(err instanceof Error ? err.message : String(err)))
+      .finally(() => setCompBusy(false));
+  };
+
+  const handleLogin = (e: Event) => {
+    e.preventDefault();
+    setLoginBusy(true);
+    setLocalError(null);
+    void postMarketLogin(props.port, loginEmail(), loginPass())
+      .then((acc) => {
+        setAccount(acc);
+        setLoginPass("");
+        flashNotice(`Вход выполнен: ${acc.ingame_name ?? ""}`);
+        return loadMyOrders();
+      })
+      .catch((err: unknown) => setLocalError(err instanceof Error ? err.message : String(err)))
+      .finally(() => setLoginBusy(false));
+  };
+
+  const handleLogout = () => {
+    void postMarketLogout(props.port).then((acc) => {
+      setAccount(acc);
+      setMyOrders(defaultMarketMyOrdersResponse());
+      flashNotice("Выход из аккаунта выполнен");
+    });
+  };
+
+  const handleOrderMutation = (fn: () => Promise<void>, okMsg: string) => {
+    setOrdersLoading(true);
+    setLocalError(null);
+    void fn()
+      .then(() => {
+        flashNotice(okMsg);
+        return loadMyOrders();
+      })
+      .catch((err: unknown) => {
+        setLocalError(err instanceof Error ? err.message : String(err));
+        setOrdersLoading(false);
+      });
+  };
+
+  const handleMatchLowest = (o: MarketMyOrder) => {
+    const target = o.order_type === "sell" ? o.lowest_sell : o.highest_buy;
+    if (!target || target === o.platinum) return;
+    handleOrderMutation(
+      () => postMarketUpdateOrder(props.port, o.id, target, o.quantity, o.visible),
+      `Цена ${o.name_ru} обновлена до ${target}p`,
+    );
+  };
+
+  const handleSaveEditOrder = (o: MarketMyOrder, e: Event) => {
+    e.preventDefault();
+    const p = Number.parseInt(editPrice(), 10);
+    const q = Number.parseInt(editQty(), 10);
+    if (!Number.isInteger(p) || p < 1 || !Number.isInteger(q) || q < 1) {
+      setLocalError("Некорректная цена или количество");
+      return;
+    }
+    setEditingId(null);
+    handleOrderMutation(
+      () => postMarketUpdateOrder(props.port, o.id, p, q, o.visible),
+      "Ордер обновлён",
+    );
+  };
+
+  const handleAddManualTrade = (e: Event) => {
+    e.preventDefault();
+    const plat = Number.parseInt(tradePlat(), 10);
+    const qty = Number.parseInt(tradeQty(), 10);
+    if (!tradeItem().trim() || !Number.isInteger(plat) || plat < 0) {
+      setLocalError("Укажите предмет и цену сделки");
+      return;
+    }
+    void postMarketManualTrade(props.port, {
+      partner: tradePartner().trim() || "Игрок",
+      classification: tradeSide(),
+      item_name: tradeItem().trim(),
+      quantity: Number.isInteger(qty) && qty > 0 ? qty : 1,
+      platinum: plat,
+    })
+      .then((next) => {
+        setAnalytics(next);
+        setTradeItem("");
+        setTradePlat("");
+        setTradeQty("1");
+        flashNotice("Сделка добавлена в аналитику");
+      })
+      .catch((err: unknown) => setLocalError(err instanceof Error ? err.message : String(err)));
+  };
+
   const pageFrom = createMemo(() => (totalMatched() === 0 ? 0 : offset() + 1));
   const pageTo = createMemo(() => Math.min(totalMatched(), offset() + items().length));
+  const maxCatVal = createMemo(() =>
+    Math.max(1, ...analytics().categories.flatMap((c) => [c.received, c.spent])),
+  );
 
   return (
     <div
@@ -276,490 +615,1415 @@ export const MarketTab: Component<MarketTabProps> = (props) => {
       class="flex flex-col gap-3"
       data-testid="tab-panel-market"
     >
-      {/* Parser Controls & Progress */}
-      <section class="wf-surface-card rounded-lg p-3 space-y-2.5">
-        <div class="flex flex-wrap items-start justify-between gap-2">
-          <div class="min-w-0">
-            <h2 class="text-xs font-semibold text-[var(--wf-ink)]">
-              Warframe Market · API v2
-            </h2>
-            <p
-              data-testid="market-status-text"
-              class="mt-0.5 truncate text-[11px] text-[var(--wf-muted)]"
-            >
-              {props.scanState.status}
-            </p>
-          </div>
-
-          <div class="flex flex-wrap items-center gap-1.5">
-            <select
-              aria-label="Платформа Warframe Market"
-              data-testid="market-platform-select"
-              disabled={!props.connected || props.scanState.running}
-              value={platform()}
-              onChange={(e) => setPlatform(e.currentTarget.value as MarketPlatform)}
-              class="wf-input px-2 py-1 text-[11px]"
-            >
-              <For each={PLATFORMS}>
-                {(p) => <option value={p.id}>{p.label}</option>}
-              </For>
-            </select>
-
-            <label class="flex items-center gap-1 rounded-md border border-[var(--wf-border)] bg-[var(--wf-workspace)] px-2 py-1 text-[11px] text-[var(--wf-muted)]">
-              <input
-                type="checkbox"
-                data-testid="market-crossplay-checkbox"
-                disabled={!props.connected || props.scanState.running}
-                checked={crossplay()}
-                onChange={(e) => setCrossplay(e.currentTarget.checked)}
-              />
-              <span>Crossplay</span>
-            </label>
-          </div>
-        </div>
-
-        {/* Action Row */}
-        <div class="flex flex-wrap items-center gap-2">
+      {/* AlecaFrame-style Trading Sub-Navigation */}
+      <section class="wf-surface-card flex flex-wrap items-center justify-between gap-2 rounded-lg p-2.5">
+        <div class="wf-well flex items-center gap-1 rounded-md p-0.5">
           <button
             type="button"
-            data-testid="market-sync-btn"
-            disabled={!props.connected || actionBusy()}
-            onClick={handleSync}
-            class="wf-btn px-2.5 py-1.5 text-xs font-medium"
+            data-testid="market-subtab-quotes"
+            aria-pressed={subView() === "quotes"}
+            onClick={() => setSubView("quotes")}
+            class="wf-btn px-2.5 py-1 text-xs font-medium"
+            classList={{
+              "wf-btn-accent": subView() === "quotes",
+              "border-transparent bg-transparent": subView() !== "quotes",
+            }}
           >
-            <RefreshIcon
-              class={actionBusy() ? "h-3.5 w-3.5 motion-safe:animate-spin" : "h-3.5 w-3.5"}
-            />
-            Каталог + Свежие
+            Котировки и Цены
           </button>
-
-          <Show
-            when={props.scanState.running}
-            fallback={
-              <button
-                type="button"
-                data-testid="market-scan-start-btn"
-                disabled={!props.connected || actionBusy()}
-                onClick={() => handleStartScan(false)}
-                class="wf-btn wf-btn-ok px-2.5 py-1.5 text-xs font-semibold"
-              >
-                Парсить все цены
-              </button>
-            }
+          <button
+            type="button"
+            data-testid="market-subtab-orders"
+            aria-pressed={subView() === "orders"}
+            onClick={() => setSubView("orders")}
+            class="wf-btn px-2.5 py-1 text-xs font-medium"
+            classList={{
+              "wf-btn-accent": subView() === "orders",
+              "border-transparent bg-transparent": subView() !== "orders",
+            }}
           >
-            <button
-              type="button"
-              data-testid="market-scan-stop-btn"
-              disabled={!props.connected || actionBusy()}
-              onClick={handleStopScan}
-              class="wf-btn wf-btn-err px-2.5 py-1.5 text-xs font-semibold"
-            >
-              Стоп парсинг
-            </button>
-          </Show>
-
-          <Show when={!props.scanState.running && props.scanState.priced_items > 0}>
-            <button
-              type="button"
-              data-testid="market-rescan-btn"
-              disabled={!props.connected || actionBusy()}
-              onClick={() => handleStartScan(true)}
-              class="wf-btn px-2 py-1.5 text-[11px] text-[var(--wf-muted)]"
-              title="Пересканировать все цены с нуля"
-            >
-              Обновить всё
-            </button>
-          </Show>
+            Мои ордера
+            <Show when={account().logged_in && myOrders().orders.length > 0}>
+              <span class="wf-mono ml-1 text-[10px] opacity-80">
+                ({myOrders().orders.length})
+              </span>
+            </Show>
+          </button>
+          <button
+            type="button"
+            data-testid="market-subtab-analytics"
+            aria-pressed={subView() === "analytics"}
+            onClick={() => setSubView("analytics")}
+            class="wf-btn px-2.5 py-1 text-xs font-medium"
+            classList={{
+              "wf-btn-accent": subView() === "analytics",
+              "border-transparent bg-transparent": subView() !== "analytics",
+            }}
+          >
+            Аналитика
+            <Show when={analytics().total_trades > 0}>
+              <span class="wf-mono ml-1 text-[10px] opacity-80">
+                ({analytics().total_trades})
+              </span>
+            </Show>
+          </button>
         </div>
 
-        {/* Progress Bar + Counters */}
-        <div class="space-y-1">
-          <div class="flex items-center justify-between text-[11px] text-[var(--wf-subtle)]">
-            <span class="wf-mono">
-              С ценой: {props.scanState.priced_items} / {props.scanState.total_items} (
-              {progressPct()}%)
-            </span>
-            <span class="wf-mono">
-              OK {props.scanState.requests_ok}
-              <Show when={props.scanState.rate_limited > 0}>
-                {` · 429:${props.scanState.rate_limited}`}
-              </Show>
-              <Show when={props.scanState.requests_err > 0}>
-                {` · ERR:${props.scanState.requests_err}`}
-              </Show>
-            </span>
-          </div>
-          <div class="h-1.5 w-full overflow-hidden rounded-full bg-white/[0.06]">
-            <div
-              class="h-full rounded-full bg-[var(--wf-ok)] transition-[width] duration-300"
-              style={{ width: `${progressPct()}%` }}
-            />
-          </div>
-        </div>
-
-        <Show when={localError() || props.scanState.last_error}>
-          <div
-            role="alert"
-            data-testid="market-error-banner"
-            class="rounded-md border border-[var(--wf-err-border)] bg-[var(--wf-err-soft)] px-2.5 py-1.5 text-[11px] text-[#fda4af]"
-          >
-            {localError() || props.scanState.last_error}
+        <Show when={account().logged_in}>
+          <div class="flex items-center gap-1.5 text-[11px] text-[var(--wf-muted)]">
+            <span class="h-1.5 w-1.5 rounded-full bg-[var(--wf-ok)]" />
+            <span class="font-medium text-[var(--wf-ink)]">{account().ingame_name}</span>
           </div>
         </Show>
       </section>
 
-      {/* Search, Tags & Sort */}
-      <section class="wf-surface-card rounded-lg p-3 space-y-2.5">
-        <div class="flex flex-wrap items-center gap-2">
-          <div class="relative min-w-[180px] flex-1">
-            <SearchIcon class="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-[var(--wf-subtle)]" />
-            <input
-              type="search"
-              data-testid="market-search-input"
-              aria-label="Поиск предметов Warframe Market"
-              placeholder="Поиск (RU / EN / slug)..."
-              value={query()}
-              onInput={(e) => setQuery(e.currentTarget.value)}
-              class="wf-input w-full py-1.5 pr-2.5 pl-8 text-xs"
-            />
-          </div>
-
-          <select
-            aria-label="Сортировка цен"
-            data-testid="market-sort-select"
-            value={sort()}
-            onChange={(e) => {
-              setSort(e.currentTarget.value as MarketSort);
-              setOffset(0);
-            }}
-            class="wf-input px-2 py-1.5 text-xs"
-          >
-            <For each={SORT_OPTIONS}>
-              {(opt) => <option value={opt.id}>{opt.label}</option>}
-            </For>
-          </select>
-
-          <label class="flex items-center gap-1.5 text-[11px] text-[var(--wf-muted)]">
-            <input
-              type="checkbox"
-              data-testid="market-priced-only-checkbox"
-              checked={pricedOnly()}
-              onChange={(e) => {
-                setPricedOnly(e.currentTarget.checked);
-                setOffset(0);
-              }}
-            />
-            <span>Только с ценой</span>
-          </label>
+      <Show when={notice()}>
+        <div class="rounded-md border border-[var(--wf-ok)]/30 bg-[var(--wf-ok-soft)] px-2.5 py-1.5 text-[11px] text-[var(--wf-ok)]">
+          {notice()}
         </div>
-
-        <div class="flex flex-wrap gap-1">
-          <For each={TAG_FILTERS}>
-            {(f) => {
-              const active = () => tag() === f.id;
-              return (
-                <button
-                  type="button"
-                  data-testid={`market-tag-${f.id}`}
-                  aria-pressed={active()}
-                  onClick={() => {
-                    setTag(f.id);
-                    setOffset(0);
-                  }}
-                  class="wf-btn px-2 py-1 text-[11px] font-medium"
-                  classList={{ "wf-btn-accent": active() }}
-                >
-                  {f.label}
-                </button>
-              );
-            }}
-          </For>
-        </div>
-      </section>
-
-      {/* Live Item Detail Panel */}
-      <Show when={selectedSlug()}>
-        <section
-          data-testid="market-detail-panel"
-          class="wf-surface-card rounded-lg p-3 space-y-2.5"
-        >
-          <Show
-            when={detail()}
-            fallback={
-              <div class="text-[11px] text-[var(--wf-muted)]">
-                Загрузка живых ордеров ({selectedSlug()})...
-              </div>
-            }
-          >
-            {(item) => (
-              <>
-                <div class="flex flex-wrap items-center justify-between gap-2">
-                  <div class="min-w-0">
-                    <div class="truncate text-xs font-semibold text-[var(--wf-ink)]">
-                      {item().name_ru}
-                      <Show when={item().max_rank !== null}>
-                        <span class="wf-mono ml-1.5 rounded bg-white/[0.08] px-1 py-0.5 text-[10px] text-[var(--wf-muted)]">
-                          R{item().max_rank}
-                        </span>
-                      </Show>
-                    </div>
-                    <div class="truncate text-[11px] text-[var(--wf-subtle)]">
-                      {item().name_en} · <span class="wf-mono">{item().slug}</span>
-                    </div>
-                  </div>
-                  <div class="flex items-center gap-1.5">
-                    <button
-                      type="button"
-                      data-testid="market-detail-refresh-btn"
-                      disabled={detailLoading()}
-                      onClick={() => handleInspectItem(item().slug, true)}
-                      class="wf-btn px-2 py-1 text-[11px]"
-                    >
-                      <RefreshIcon
-                        class={
-                          detailLoading()
-                            ? "h-3 w-3 motion-safe:animate-spin"
-                            : "h-3 w-3"
-                        }
-                      />
-                      Живые цены
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setSelectedSlug(null);
-                        setDetail(null);
-                      }}
-                      class="wf-btn px-2 py-1 text-[11px] text-[var(--wf-muted)]"
-                    >
-                      Закрыть
-                    </button>
-                  </div>
-                </div>
-
-                <div class="grid grid-cols-1 gap-2 sm:grid-cols-2">
-                  {/* Top Sell Orders */}
-                  <div class="wf-well rounded-md p-2 space-y-1">
-                    <div class="text-[10px] font-semibold uppercase tracking-wider text-[var(--wf-ok)]">
-                      Продажа (Купить у игрока)
-                    </div>
-                    <Show
-                      when={item().top_sell.length > 0}
-                      fallback={
-                        <div class="text-[11px] text-[var(--wf-subtle)]">Нет онлайн-продавцов</div>
-                      }
-                    >
-                      <For each={item().top_sell}>
-                        {(o, idx) => {
-                          const key = () => `sell-${o.ingame_name}-${idx()}`;
-                          return (
-                            <div class="flex items-center justify-between gap-1.5 rounded bg-white/[0.03] px-1.5 py-1 text-[11px]">
-                              <div class="flex min-w-0 items-center gap-1.5">
-                                <span
-                                  class="h-1.5 w-1.5 shrink-0 rounded-full"
-                                  classList={{
-                                    "bg-[var(--wf-ok)]": o.status === "ingame",
-                                    "bg-[var(--wf-info)]": o.status !== "ingame",
-                                  }}
-                                />
-                                <span class="truncate text-[var(--wf-ink)]">{o.ingame_name}</span>
-                                <Show when={o.rank !== null}>
-                                  <span class="wf-mono text-[10px] text-[var(--wf-subtle)]">
-                                    R{o.rank}
-                                  </span>
-                                </Show>
-                              </div>
-                              <div class="flex shrink-0 items-center gap-1.5">
-                                <span class="wf-mono font-semibold text-[var(--wf-ok)]">
-                                  {o.platinum}p
-                                </span>
-                                <span class="wf-mono text-[10px] text-[var(--wf-subtle)]">
-                                  ×{o.quantity}
-                                </span>
-                                <button
-                                  type="button"
-                                  onClick={() =>
-                                    handleCopyWhisper(key(), buildWhisper(item(), o, "buy"))
-                                  }
-                                  class="wf-btn px-1.5 py-0.5 text-[10px]"
-                                  title="Скопировать /w шёпот для игры"
-                                >
-                                  {copiedKey() === key() ? "OK" : "/w"}
-                                </button>
-                              </div>
-                            </div>
-                          );
-                        }}
-                      </For>
-                    </Show>
-                  </div>
-
-                  {/* Top Buy Orders */}
-                  <div class="wf-well rounded-md p-2 space-y-1">
-                    <div class="text-[10px] font-semibold uppercase tracking-wider text-[var(--wf-accent-text)]">
-                      Скупка (Продать игроку)
-                    </div>
-                    <Show
-                      when={item().top_buy.length > 0}
-                      fallback={
-                        <div class="text-[11px] text-[var(--wf-subtle)]">
-                          Нет онлайн-покупателей
-                        </div>
-                      }
-                    >
-                      <For each={item().top_buy}>
-                        {(o, idx) => {
-                          const key = () => `buy-${o.ingame_name}-${idx()}`;
-                          return (
-                            <div class="flex items-center justify-between gap-1.5 rounded bg-white/[0.03] px-1.5 py-1 text-[11px]">
-                              <div class="flex min-w-0 items-center gap-1.5">
-                                <span
-                                  class="h-1.5 w-1.5 shrink-0 rounded-full"
-                                  classList={{
-                                    "bg-[var(--wf-ok)]": o.status === "ingame",
-                                    "bg-[var(--wf-info)]": o.status !== "ingame",
-                                  }}
-                                />
-                                <span class="truncate text-[var(--wf-ink)]">{o.ingame_name}</span>
-                                <Show when={o.rank !== null}>
-                                  <span class="wf-mono text-[10px] text-[var(--wf-subtle)]">
-                                    R{o.rank}
-                                  </span>
-                                </Show>
-                              </div>
-                              <div class="flex shrink-0 items-center gap-1.5">
-                                <span class="wf-mono font-semibold text-[var(--wf-accent-text)]">
-                                  {o.platinum}p
-                                </span>
-                                <span class="wf-mono text-[10px] text-[var(--wf-subtle)]">
-                                  ×{o.quantity}
-                                </span>
-                                <button
-                                  type="button"
-                                  onClick={() =>
-                                    handleCopyWhisper(key(), buildWhisper(item(), o, "sell"))
-                                  }
-                                  class="wf-btn px-1.5 py-0.5 text-[10px]"
-                                  title="Скопировать /w шёпот для игры"
-                                >
-                                  {copiedKey() === key() ? "OK" : "/w"}
-                                </button>
-                              </div>
-                            </div>
-                          );
-                        }}
-                      </For>
-                    </Show>
-                  </div>
-                </div>
-              </>
-            )}
-          </Show>
-        </section>
       </Show>
 
-      {/* Price Table */}
-      <section class="wf-surface-card rounded-lg p-3 space-y-2">
-        <Show
-          when={items().length > 0}
-          fallback={
-            <div class="py-6 text-center text-xs text-[var(--wf-subtle)]">
+      <Show when={localError() || props.scanState.last_error}>
+        <div
+          role="alert"
+          data-testid="market-error-banner"
+          class="flex items-center justify-between gap-2 rounded-md border border-[var(--wf-err-border)] bg-[var(--wf-err-soft)] px-2.5 py-1.5 text-[11px] text-[#fda4af]"
+        >
+          <span>{localError() || props.scanState.last_error}</span>
+          <Show when={localError()}>
+            <button
+              type="button"
+              onClick={() => setLocalError(null)}
+              class="text-[10px] underline opacity-80 hover:opacity-100"
+            >
+              Скрыть
+            </button>
+          </Show>
+        </div>
+      </Show>
+
+      <Switch>
+        {/* ═══════════════ VIEW 1: QUOTES & FULL CATALOG SCANNER ═══════════════ */}
+        <Match when={subView() === "quotes"}>
+          <section class="wf-surface-card rounded-lg p-3 space-y-2.5">
+            <div class="flex flex-wrap items-start justify-between gap-2">
+              <div class="min-w-0">
+                <h2 class="text-xs font-semibold text-[var(--wf-ink)]">
+                  Warframe Market · API v2
+                </h2>
+                <p
+                  data-testid="market-status-text"
+                  class="mt-0.5 truncate text-[11px] text-[var(--wf-muted)]"
+                >
+                  {props.scanState.status}
+                </p>
+              </div>
+
+              <div class="flex flex-wrap items-center gap-1.5">
+                <select
+                  aria-label="Платформа Warframe Market"
+                  data-testid="market-platform-select"
+                  disabled={!props.connected || props.scanState.running}
+                  value={platform()}
+                  onChange={(e) => setPlatform(e.currentTarget.value as MarketPlatform)}
+                  class="wf-input px-2 py-1 text-[11px]"
+                >
+                  <For each={PLATFORMS}>
+                    {(p) => <option value={p.id}>{p.label}</option>}
+                  </For>
+                </select>
+
+                <label class="flex items-center gap-1 rounded-md border border-[var(--wf-border)] bg-[var(--wf-workspace)] px-2 py-1 text-[11px] text-[var(--wf-muted)]">
+                  <input
+                    type="checkbox"
+                    data-testid="market-crossplay-checkbox"
+                    disabled={!props.connected || props.scanState.running}
+                    checked={crossplay()}
+                    onChange={(e) => setCrossplay(e.currentTarget.checked)}
+                  />
+                  <span>Crossplay</span>
+                </label>
+              </div>
+            </div>
+
+            <div class="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                data-testid="market-sync-btn"
+                disabled={!props.connected || actionBusy()}
+                onClick={handleSync}
+                class="wf-btn px-2.5 py-1.5 text-xs font-medium"
+              >
+                <RefreshIcon
+                  class={actionBusy() ? "h-3.5 w-3.5 motion-safe:animate-spin" : "h-3.5 w-3.5"}
+                />
+                Каталог + Свежие
+              </button>
+
               <Show
-                when={props.scanState.catalog_loaded}
+                when={props.scanState.running}
                 fallback={
-                  <span>
-                    Нажмите «Каталог + Свежие» или «Парсить все цены» для загрузки цен с Warframe
-                    Market.
-                  </span>
+                  <button
+                    type="button"
+                    data-testid="market-scan-start-btn"
+                    disabled={!props.connected || actionBusy()}
+                    onClick={() => handleStartScan(false)}
+                    class="wf-btn wf-btn-ok px-2.5 py-1.5 text-xs font-semibold"
+                  >
+                    Парсить все цены
+                  </button>
                 }
               >
-                <span>Ничего не найдено по текущему фильтру.</span>
+                <button
+                  type="button"
+                  data-testid="market-scan-stop-btn"
+                  disabled={!props.connected || actionBusy()}
+                  onClick={handleStopScan}
+                  class="wf-btn wf-btn-err px-2.5 py-1.5 text-xs font-semibold"
+                >
+                  Стоп парсинг
+                </button>
+              </Show>
+
+              <Show when={!props.scanState.running && props.scanState.priced_items > 0}>
+                <button
+                  type="button"
+                  data-testid="market-rescan-btn"
+                  disabled={!props.connected || actionBusy()}
+                  onClick={() => handleStartScan(true)}
+                  class="wf-btn px-2 py-1.5 text-[11px] text-[var(--wf-muted)]"
+                  title="Пересканировать все цены с нуля"
+                >
+                  Обновить всё
+                </button>
               </Show>
             </div>
-          }
-        >
-          <div class="overflow-x-auto">
-            <table class="w-full border-collapse text-left text-xs">
-              <thead>
-                <tr class="border-b border-[var(--wf-border)] text-[10px] uppercase tracking-wider text-[var(--wf-subtle)]">
-                  <th class="py-1.5 pr-2 font-medium">Предмет</th>
-                  <th class="px-2 py-1.5 text-right font-medium">Продажа</th>
-                  <th class="px-2 py-1.5 text-right font-medium">Скупка</th>
-                  <th class="px-2 py-1.5 text-right font-medium">Спред</th>
-                  <th class="py-1.5 pl-2 text-right font-medium">Обн.</th>
-                </tr>
-              </thead>
-              <tbody class="divide-y divide-white/[0.04]">
-                <For each={items()}>
-                  {(row) => (
-                    <tr
-                      data-testid={`market-row-${row.slug}`}
-                      onClick={() => handleInspectItem(row.slug, true)}
-                      class="cursor-pointer transition-colors hover:bg-white/[0.04]"
-                      classList={{
-                        "bg-white/[0.06]": selectedSlug() === row.slug,
+
+            <div class="space-y-1">
+              <div class="flex items-center justify-between text-[11px] text-[var(--wf-subtle)]">
+                <span class="wf-mono">
+                  С ценой: {props.scanState.priced_items} / {props.scanState.total_items} (
+                  {progressPct()}%)
+                </span>
+                <span class="wf-mono">
+                  OK {props.scanState.requests_ok}
+                  <Show when={props.scanState.rate_limited > 0}>
+                    {` · 429:${props.scanState.rate_limited}`}
+                  </Show>
+                  <Show when={props.scanState.requests_err > 0}>
+                    {` · ERR:${props.scanState.requests_err}`}
+                  </Show>
+                </span>
+              </div>
+              <div class="h-1.5 w-full overflow-hidden rounded-full bg-white/[0.06]">
+                <div
+                  class="h-full rounded-full bg-[var(--wf-ok)] transition-[width] duration-300"
+                  style={{ width: `${progressPct()}%` }}
+                />
+              </div>
+            </div>
+          </section>
+
+          {/* Search, Tags & Sort */}
+          <section class="wf-surface-card rounded-lg p-3 space-y-2.5">
+            <div class="flex flex-wrap items-center gap-2">
+              <div class="relative min-w-[180px] flex-1">
+                <SearchIcon class="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-[var(--wf-subtle)]" />
+                <input
+                  type="search"
+                  data-testid="market-search-input"
+                  aria-label="Поиск предметов Warframe Market"
+                  placeholder="Поиск (RU / EN / slug)..."
+                  value={query()}
+                  onInput={(e) => setQuery(e.currentTarget.value)}
+                  class="wf-input w-full py-1.5 pr-2.5 pl-8 text-xs"
+                />
+              </div>
+
+              <select
+                aria-label="Сортировка цен"
+                data-testid="market-sort-select"
+                value={sort()}
+                onChange={(e) => {
+                  setSort(e.currentTarget.value as MarketSort);
+                  setOffset(0);
+                }}
+                class="wf-input px-2 py-1.5 text-xs"
+              >
+                <For each={SORT_OPTIONS}>
+                  {(opt) => <option value={opt.id}>{opt.label}</option>}
+                </For>
+              </select>
+
+              <label class="flex items-center gap-1.5 text-[11px] text-[var(--wf-muted)]">
+                <input
+                  type="checkbox"
+                  data-testid="market-priced-only-checkbox"
+                  checked={pricedOnly()}
+                  onChange={(e) => {
+                    setPricedOnly(e.currentTarget.checked);
+                    setOffset(0);
+                  }}
+                />
+                <span>Только с ценой</span>
+              </label>
+            </div>
+
+            <div class="flex flex-wrap gap-1">
+              <For each={TAG_FILTERS}>
+                {(f) => {
+                  const active = () => tag() === f.id;
+                  return (
+                    <button
+                      type="button"
+                      data-testid={`market-tag-${f.id}`}
+                      aria-pressed={active()}
+                      onClick={() => {
+                        setTag(f.id);
+                        setOffset(0);
                       }}
+                      class="wf-btn px-2 py-1 text-[11px] font-medium"
+                      classList={{ "wf-btn-accent": active() }}
                     >
-                      <td class="max-w-[240px] py-1.5 pr-2">
-                        <div class="truncate font-medium text-[var(--wf-ink)]">
-                          {row.name_ru}
-                          <Show when={row.max_rank !== null}>
-                            <span class="wf-mono ml-1 text-[10px] text-[var(--wf-subtle)]">
-                              R{row.max_rank}
+                      {f.label}
+                    </button>
+                  );
+                }}
+              </For>
+            </div>
+          </section>
+
+          {/* AlecaFrame-style Live Buy/Sell Quotes Drawer */}
+          <Show when={selectedSlug()}>
+            <section
+              data-testid="market-detail-panel"
+              class="wf-surface-card rounded-lg p-3 space-y-2.5"
+            >
+              <Show
+                when={detail()}
+                fallback={
+                  <div class="text-[11px] text-[var(--wf-muted)]">
+                    Загрузка живых котировок ({selectedSlug()})...
+                  </div>
+                }
+              >
+                {(item) => (
+                  <>
+                    <div class="flex flex-wrap items-center justify-between gap-2">
+                      <div class="min-w-0">
+                        <div class="truncate text-xs font-semibold text-[var(--wf-ink)]">
+                          {item().name_ru}
+                          <Show when={item().max_rank !== null}>
+                            <span class="wf-mono ml-1.5 rounded bg-white/[0.08] px-1 py-0.5 text-[10px] text-[var(--wf-muted)]">
+                              R{item().max_rank}
                             </span>
                           </Show>
                         </div>
-                        <Show when={row.name_en !== row.name_ru}>
-                          <div class="truncate text-[10px] text-[var(--wf-subtle)]">
-                            {row.name_en}
-                          </div>
-                        </Show>
-                      </td>
-                      <td class="wf-mono px-2 py-1.5 text-right font-semibold text-[var(--wf-ok)]">
-                        {row.sell_min !== null ? `${row.sell_min}p` : "—"}
-                      </td>
-                      <td class="wf-mono px-2 py-1.5 text-right text-[var(--wf-accent-text)]">
-                        {row.buy_max !== null ? `${row.buy_max}p` : "—"}
-                      </td>
-                      <td class="wf-mono px-2 py-1.5 text-right text-[var(--wf-muted)]">
-                        {row.spread !== null ? `${row.spread > 0 ? "+" : ""}${row.spread}` : "—"}
-                      </td>
-                      <td class="wf-mono py-1.5 pl-2 text-right text-[10px] text-[var(--wf-subtle)]">
-                        {formatAge(row.updated_at_unix)}
-                      </td>
-                    </tr>
-                  )}
-                </For>
-              </tbody>
-            </table>
-          </div>
+                        <div class="truncate text-[11px] text-[var(--wf-subtle)]">
+                          {item().name_en} · <span class="wf-mono">{item().slug}</span>
+                        </div>
+                      </div>
+                      <div class="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          data-testid="market-detail-refresh-btn"
+                          disabled={detailLoading()}
+                          onClick={() => handleInspectItem(item().slug, true)}
+                          class="wf-btn px-2 py-1 text-[11px]"
+                        >
+                          <RefreshIcon
+                            class={
+                              detailLoading() ? "h-3 w-3 motion-safe:animate-spin" : "h-3 w-3"
+                            }
+                          />
+                          Обновить
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setSelectedSlug(null);
+                            setDetail(null);
+                          }}
+                          class="wf-btn px-2 py-1 text-[11px] text-[var(--wf-muted)]"
+                        >
+                          Закрыть
+                        </button>
+                      </div>
+                    </div>
 
-          <div class="flex items-center justify-between pt-1 text-[11px] text-[var(--wf-subtle)]">
-            <span class="wf-mono">
-              {pageFrom()}–{pageTo()} из {totalMatched()}
-              {loading() ? " · ..." : ""}
-            </span>
-            <div class="flex items-center gap-1.5">
-              <button
-                type="button"
-                disabled={offset() <= 0}
-                onClick={() => setOffset((o) => Math.max(0, o - PAGE_SIZE))}
-                class="wf-btn px-2 py-1 text-[11px]"
+                    {/* Segmented Sell / Buy Summary (AlecaFrame marketQuotes) */}
+                    <div class="wf-well grid grid-cols-2 gap-1 rounded-lg p-1">
+                      <button
+                        type="button"
+                        data-testid="market-quote-mode-sell"
+                        aria-pressed={quoteMode() === "sell"}
+                        onClick={() => {
+                          setQuoteMode("sell");
+                          const p = quoteBestSell();
+                          if (p !== null) setCompPrice(String(Math.ceil(p)));
+                        }}
+                        class="wf-btn flex items-center justify-between px-2.5 py-1.5 text-xs"
+                        classList={{
+                          "wf-btn-ok": quoteMode() === "sell",
+                          "border-transparent bg-transparent": quoteMode() !== "sell",
+                        }}
+                      >
+                        <span>Продажа (WTS)</span>
+                        <span class="wf-mono font-semibold">
+                          {quoteBestSell() !== null ? `${Math.round(quoteBestSell()!)}p` : "—"}
+                        </span>
+                      </button>
+                      <button
+                        type="button"
+                        data-testid="market-quote-mode-buy"
+                        aria-pressed={quoteMode() === "buy"}
+                        onClick={() => {
+                          setQuoteMode("buy");
+                          const p = quoteBestBuy();
+                          if (p !== null) setCompPrice(String(Math.ceil(p)));
+                        }}
+                        class="wf-btn flex items-center justify-between px-2.5 py-1.5 text-xs"
+                        classList={{
+                          "wf-btn-accent": quoteMode() === "buy",
+                          "border-transparent bg-transparent": quoteMode() !== "buy",
+                        }}
+                      >
+                        <span>Скупка (WTB)</span>
+                        <span class="wf-mono font-semibold">
+                          {quoteBestBuy() !== null ? `${Math.round(quoteBestBuy()!)}p` : "—"}
+                        </span>
+                      </button>
+                    </div>
+
+                    {/* Variant Filter + In-Game-Only + Post Order Button */}
+                    <div class="flex flex-wrap items-center justify-between gap-2">
+                      <div class="flex flex-wrap items-center gap-2">
+                        <label class="flex items-center gap-1 text-[11px] text-[var(--wf-muted)]">
+                          <input
+                            type="checkbox"
+                            data-testid="market-ingame-only-checkbox"
+                            checked={inGameOnly()}
+                            onChange={(e) => setInGameOnly(e.currentTarget.checked)}
+                          />
+                          <span>Только в игре</span>
+                        </label>
+
+                        <Show when={availableVariants().length > 0}>
+                          <select
+                            aria-label="Фильтр по рангу или варианту"
+                            data-testid="market-variant-select"
+                            value={variantFilter()}
+                            onChange={(e) => setVariantFilter(e.currentTarget.value)}
+                            class="wf-input px-2 py-0.5 text-[11px]"
+                          >
+                            <option value="">Любой ранг/вариант</option>
+                            <For each={availableVariants()}>
+                              {(v) => <option value={v}>{orderVariantLabel(v)}</option>}
+                            </For>
+                          </select>
+                        </Show>
+                      </div>
+
+                      <button
+                        type="button"
+                        data-testid="market-open-composer-btn"
+                        onClick={() => {
+                          if (!account().logged_in) {
+                            setSubView("orders");
+                            return;
+                          }
+                          setComposerOpen((prev) => !prev);
+                        }}
+                        class="wf-btn wf-btn-accent px-2.5 py-1 text-[11px] font-medium"
+                      >
+                        {account().logged_in
+                          ? composerOpen()
+                            ? "Скрыть форму"
+                            : `+ Создать ${quoteMode() === "sell" ? "продажу" : "скупку"}`
+                          : "Войти для ордера"}
+                      </button>
+                    </div>
+
+                    {/* Inline Order Composer */}
+                    <Show when={composerOpen()}>
+                      <form
+                        onSubmit={handlePostOrder}
+                        class="wf-well flex flex-wrap items-end gap-2 rounded-md p-2.5"
+                      >
+                        <label class="flex flex-col gap-0.5 text-[10px] text-[var(--wf-subtle)]">
+                          <span>Цена (p)</span>
+                          <input
+                            type="number"
+                            min={1}
+                            max={800000}
+                            value={compPrice()}
+                            onInput={(e) => setCompPrice(e.currentTarget.value)}
+                            class="wf-input wf-mono w-20 px-2 py-1 text-xs"
+                          />
+                        </label>
+                        <label class="flex flex-col gap-0.5 text-[10px] text-[var(--wf-subtle)]">
+                          <span>Кол-во</span>
+                          <input
+                            type="number"
+                            min={1}
+                            max={9998}
+                            value={compQty()}
+                            onInput={(e) => setCompQty(e.currentTarget.value)}
+                            class="wf-input wf-mono w-16 px-2 py-1 text-xs"
+                          />
+                        </label>
+                        <Show when={item().max_rank !== null}>
+                          <label class="flex flex-col gap-0.5 text-[10px] text-[var(--wf-subtle)]">
+                            <span>Ранг</span>
+                            <input
+                              type="number"
+                              min={0}
+                              max={item().max_rank ?? 10}
+                              value={compRank()}
+                              onInput={(e) => setCompRank(e.currentTarget.value)}
+                              class="wf-input wf-mono w-14 px-2 py-1 text-xs"
+                            />
+                          </label>
+                        </Show>
+                        <Show when={item().tags.includes("relic")}>
+                          <label class="flex flex-col gap-0.5 text-[10px] text-[var(--wf-subtle)]">
+                            <span>Улучшение</span>
+                            <select
+                              value={compSubtype()}
+                              onChange={(e) => setCompSubtype(e.currentTarget.value)}
+                              class="wf-input px-2 py-1 text-xs"
+                            >
+                              <option value="intact">Intact</option>
+                              <option value="exceptional">Exceptional</option>
+                              <option value="flawless">Flawless</option>
+                              <option value="radiant">Radiant</option>
+                            </select>
+                          </label>
+                        </Show>
+                        <button
+                          type="submit"
+                          disabled={compBusy()}
+                          class="wf-btn wf-btn-ok px-3 py-1 text-xs font-semibold"
+                        >
+                          {compBusy() ? "..." : "Опубликовать"}
+                        </button>
+                      </form>
+                    </Show>
+
+                    {/* Live Quotes List */}
+                    <div class="wf-well max-h-56 space-y-1 overflow-y-auto rounded-md p-2">
+                      <Show
+                        when={filteredQuotes().length > 0}
+                        fallback={
+                          <div class="py-3 text-center text-[11px] text-[var(--wf-subtle)]">
+                            Нет подходящих ордеров
+                          </div>
+                        }
+                      >
+                        <For each={filteredQuotes()}>
+                          {(o, idx) => {
+                            const key = () => `${quoteMode()}-${o.ingame_name}-${idx()}`;
+                            return (
+                              <div
+                                class="flex items-center justify-between gap-2 rounded bg-white/[0.03] px-2 py-1 text-[11px]"
+                                classList={{ "ring-1 ring-[var(--wf-accent-text)]/40": o.is_own }}
+                              >
+                                <div class="flex min-w-0 items-center gap-1.5">
+                                  <span
+                                    title={o.status}
+                                    class="h-1.5 w-1.5 shrink-0 rounded-full"
+                                    classList={{
+                                      "bg-[var(--wf-ok)]": o.status === "ingame",
+                                      "bg-[var(--wf-info)]": o.status === "online",
+                                      "bg-[var(--wf-subtle)]":
+                                        o.status !== "ingame" && o.status !== "online",
+                                    }}
+                                  />
+                                  <span class="truncate font-medium text-[var(--wf-ink)]">
+                                    {o.ingame_name}
+                                  </span>
+                                  <Show when={o.is_own}>
+                                    <span class="rounded bg-[var(--wf-accent-soft)] px-1 text-[9px] text-[var(--wf-accent-text)]">
+                                      Ваш
+                                    </span>
+                                  </Show>
+                                  <Show when={o.platform}>
+                                    <span class="wf-mono text-[9px] uppercase text-[var(--wf-subtle)]">
+                                      {o.platform}
+                                    </span>
+                                  </Show>
+                                  <Show when={o.locale}>
+                                    <span class="wf-mono text-[9px] uppercase text-[var(--wf-subtle)]">
+                                      {o.locale}
+                                    </span>
+                                  </Show>
+                                  <Show when={o.rank !== null}>
+                                    <span class="wf-mono rounded bg-white/[0.06] px-1 text-[10px] text-[var(--wf-muted)]">
+                                      R{o.rank}
+                                    </span>
+                                  </Show>
+                                  <Show when={o.subtype}>
+                                    <span class="rounded bg-white/[0.06] px-1 text-[10px] text-[var(--wf-muted)]">
+                                      {o.subtype}
+                                    </span>
+                                  </Show>
+                                </div>
+                                <div class="flex shrink-0 items-center gap-2">
+                                  <span
+                                    class="wf-mono font-semibold"
+                                    classList={{
+                                      "text-[var(--wf-ok)]": quoteMode() === "sell",
+                                      "text-[var(--wf-accent-text)]": quoteMode() === "buy",
+                                    }}
+                                  >
+                                    {o.platinum}p
+                                    <Show when={o.per_trade > 1}>
+                                      <span class="ml-0.5 text-[10px] font-normal text-[var(--wf-subtle)]">
+                                        /{o.per_trade}шт
+                                      </span>
+                                    </Show>
+                                  </span>
+                                  <span class="wf-mono text-[10px] text-[var(--wf-subtle)]">
+                                    ×{o.quantity}
+                                  </span>
+                                  <Show when={!o.is_own}>
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        handleCopyWhisper(
+                                          key(),
+                                          buildWhisper(
+                                            item(),
+                                            o,
+                                            quoteMode() === "sell" ? "buy" : "sell",
+                                          ),
+                                        )
+                                      }
+                                      class="wf-btn px-1.5 py-0.5 text-[10px]"
+                                      title="Скопировать /w шёпот для игры"
+                                    >
+                                      {copiedKey() === key() ? "OK" : "/w"}
+                                    </button>
+                                  </Show>
+                                </div>
+                              </div>
+                            );
+                          }}
+                        </For>
+                      </Show>
+                    </div>
+                  </>
+                )}
+              </Show>
+            </section>
+          </Show>
+
+          {/* Price Table */}
+          <section class="wf-surface-card rounded-lg p-3 space-y-2">
+            <Show
+              when={items().length > 0}
+              fallback={
+                <div class="py-6 text-center text-xs text-[var(--wf-subtle)]">
+                  <Show
+                    when={props.scanState.catalog_loaded}
+                    fallback={
+                      <span>
+                        Нажмите «Каталог + Свежие» или «Парсить все цены» для загрузки цен с
+                        Warframe Market.
+                      </span>
+                    }
+                  >
+                    <span>Ничего не найдено по текущему фильтру.</span>
+                  </Show>
+                </div>
+              }
+            >
+              <div class="overflow-x-auto">
+                <table class="w-full border-collapse text-left text-xs">
+                  <thead>
+                    <tr class="border-b border-[var(--wf-border)] text-[10px] uppercase tracking-wider text-[var(--wf-subtle)]">
+                      <th class="py-1.5 pr-2 font-medium">Предмет</th>
+                      <th class="px-2 py-1.5 text-right font-medium">Продажа</th>
+                      <th class="px-2 py-1.5 text-right font-medium">Скупка</th>
+                      <th class="px-2 py-1.5 text-right font-medium">Спред</th>
+                      <th class="py-1.5 pl-2 text-right font-medium">Обн.</th>
+                    </tr>
+                  </thead>
+                  <tbody class="divide-y divide-white/[0.04]">
+                    <For each={items()}>
+                      {(row) => (
+                        <tr
+                          data-testid={`market-row-${row.slug}`}
+                          onClick={() => handleInspectItem(row.slug, true)}
+                          class="cursor-pointer transition-colors hover:bg-white/[0.04]"
+                          classList={{ "bg-white/[0.06]": selectedSlug() === row.slug }}
+                        >
+                          <td class="max-w-[240px] py-1.5 pr-2">
+                            <div class="truncate font-medium text-[var(--wf-ink)]">
+                              {row.name_ru}
+                              <Show when={row.max_rank !== null}>
+                                <span class="wf-mono ml-1 text-[10px] text-[var(--wf-subtle)]">
+                                  R{row.max_rank}
+                                </span>
+                              </Show>
+                            </div>
+                            <Show when={row.name_en !== row.name_ru}>
+                              <div class="truncate text-[10px] text-[var(--wf-subtle)]">
+                                {row.name_en}
+                              </div>
+                            </Show>
+                          </td>
+                          <td class="wf-mono px-2 py-1.5 text-right font-semibold text-[var(--wf-ok)]">
+                            {row.sell_min !== null ? `${row.sell_min}p` : "—"}
+                          </td>
+                          <td class="wf-mono px-2 py-1.5 text-right text-[var(--wf-accent-text)]">
+                            {row.buy_max !== null ? `${row.buy_max}p` : "—"}
+                          </td>
+                          <td class="wf-mono px-2 py-1.5 text-right text-[var(--wf-muted)]">
+                            {row.spread !== null
+                              ? `${row.spread > 0 ? "+" : ""}${row.spread}`
+                              : "—"}
+                          </td>
+                          <td class="wf-mono py-1.5 pl-2 text-right text-[10px] text-[var(--wf-subtle)]">
+                            {formatAge(row.updated_at_unix)}
+                          </td>
+                        </tr>
+                      )}
+                    </For>
+                  </tbody>
+                </table>
+              </div>
+
+              <div class="flex items-center justify-between pt-1 text-[11px] text-[var(--wf-subtle)]">
+                <span class="wf-mono">
+                  {pageFrom()}–{pageTo()} из {totalMatched()}
+                  {loading() ? " · ..." : ""}
+                </span>
+                <div class="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    disabled={offset() <= 0}
+                    onClick={() => setOffset((o) => Math.max(0, o - PAGE_SIZE))}
+                    class="wf-btn px-2 py-1 text-[11px]"
+                  >
+                    Назад
+                  </button>
+                  <button
+                    type="button"
+                    disabled={offset() + PAGE_SIZE >= totalMatched()}
+                    onClick={() => setOffset((o) => o + PAGE_SIZE)}
+                    class="wf-btn px-2 py-1 text-[11px]"
+                  >
+                    Вперёд
+                  </button>
+                </div>
+              </div>
+            </Show>
+          </section>
+        </Match>
+
+        {/* ═══════════════ VIEW 2: MY ORDERS (ALECAFRAME WFM MANAGER) ═══════════════ */}
+        <Match when={subView() === "orders"}>
+          <Show
+            when={account().logged_in}
+            fallback={
+              <section
+                data-testid="market-login-panel"
+                class="wf-surface-card rounded-lg p-4 space-y-3"
               >
-                Назад
-              </button>
-              <button
-                type="button"
-                disabled={offset() + PAGE_SIZE >= totalMatched()}
-                onClick={() => setOffset((o) => o + PAGE_SIZE)}
-                class="wf-btn px-2 py-1 text-[11px]"
+                <div>
+                  <h2 class="text-xs font-semibold text-[var(--wf-ink)]">
+                    Вход в Warframe Market
+                  </h2>
+                  <p class="mt-0.5 text-[11px] text-[var(--wf-muted)]">
+                    Управляйте ордерами, массово подгоняйте цены под рынок и отмечайте продажи в
+                    один клик (как в AlecaFrame).
+                  </p>
+                </div>
+                <form onSubmit={handleLogin} class="space-y-2.5">
+                  <label class="block space-y-1 text-[11px] text-[var(--wf-muted)]">
+                    <span>Email</span>
+                    <input
+                      type="email"
+                      required
+                      data-testid="market-login-email"
+                      value={loginEmail()}
+                      onInput={(e) => setLoginEmail(e.currentTarget.value)}
+                      class="wf-input w-full px-2.5 py-1.5 text-xs"
+                    />
+                  </label>
+                  <label class="block space-y-1 text-[11px] text-[var(--wf-muted)]">
+                    <span>Пароль</span>
+                    <input
+                      type="password"
+                      required
+                      data-testid="market-login-password"
+                      value={loginPass()}
+                      onInput={(e) => setLoginPass(e.currentTarget.value)}
+                      class="wf-input w-full px-2.5 py-1.5 text-xs"
+                    />
+                  </label>
+                  <button
+                    type="submit"
+                    data-testid="market-login-submit"
+                    disabled={!props.connected || loginBusy()}
+                    class="wf-btn wf-btn-ok px-3 py-1.5 text-xs font-semibold"
+                  >
+                    {loginBusy() ? "Вход..." : "Войти"}
+                  </button>
+                </form>
+                <p class="text-[10px] text-[var(--wf-subtle)]">
+                  Обычно входите через Steam? Задайте email и пароль в настройках аккаунта на
+                  warframe.market/settings/account. Токен хранится только локально.
+                </p>
+              </section>
+            }
+          >
+            {/* My Orders Summary & Bulk Actions */}
+            <section
+              data-testid="market-my-orders-panel"
+              class="wf-surface-card rounded-lg p-3 space-y-2.5"
+            >
+              <div class="flex flex-wrap items-center justify-between gap-2">
+                <div class="flex flex-wrap items-center gap-3 text-xs">
+                  <div>
+                    <span class="text-[10px] text-[var(--wf-subtle)]">Продажи: </span>
+                    <span class="wf-mono font-semibold text-[var(--wf-ok)]">
+                      {myOrders().total_sell_plat}p
+                    </span>
+                  </div>
+                  <div>
+                    <span class="text-[10px] text-[var(--wf-subtle)]">Скупка: </span>
+                    <span class="wf-mono font-semibold text-[var(--wf-accent-text)]">
+                      {myOrders().total_buy_plat}p
+                    </span>
+                  </div>
+                  <div class="text-[11px] text-[var(--wf-muted)]">
+                    Видимых: <span class="wf-mono">{myOrders().visible_count}</span>/
+                    <span class="wf-mono">{myOrders().orders.length}</span>
+                  </div>
+                </div>
+
+                <div class="flex flex-wrap items-center gap-1.5">
+                  <button
+                    type="button"
+                    disabled={ordersLoading()}
+                    onClick={() => void loadMyOrders()}
+                    class="wf-btn px-2 py-1 text-[11px]"
+                  >
+                    <RefreshIcon
+                      class={ordersLoading() ? "h-3 w-3 motion-safe:animate-spin" : "h-3 w-3"}
+                    />
+                  </button>
+                  <Show
+                    when={myOrders().bulk_reprice.running}
+                    fallback={
+                      <button
+                        type="button"
+                        data-testid="market-bulk-reprice-btn"
+                        disabled={ordersLoading()}
+                        onClick={() =>
+                          void postMarketBulkRepriceStart(props.port)
+                            .then(() => loadMyOrders())
+                            .catch((err: unknown) =>
+                              setLocalError(err instanceof Error ? err.message : String(err)),
+                            )
+                        }
+                        class="wf-btn wf-btn-ok px-2 py-1 text-[11px] font-medium"
+                        title="Подогнать все ордера под минимальную цену продажи / максимальную цену скупки онлайн-игроков"
+                      >
+                        Авто-цены всех
+                      </button>
+                    }
+                  >
+                    <button
+                      type="button"
+                      onClick={() =>
+                        void postMarketBulkRepriceStop(props.port).then(() => loadMyOrders())
+                      }
+                      class="wf-btn wf-btn-err px-2 py-1 text-[11px]"
+                    >
+                      Стоп ({myOrders().bulk_reprice.processed}/{myOrders().bulk_reprice.total})
+                    </button>
+                  </Show>
+                  <button
+                    type="button"
+                    disabled={ordersLoading()}
+                    onClick={() =>
+                      handleOrderMutation(
+                        () => postMarketVisibilityAll(props.port, true),
+                        "Все ордера показаны",
+                      )
+                    }
+                    class="wf-btn px-2 py-1 text-[11px]"
+                  >
+                    Показать все
+                  </button>
+                  <button
+                    type="button"
+                    disabled={ordersLoading()}
+                    onClick={() =>
+                      handleOrderMutation(
+                        () => postMarketVisibilityAll(props.port, false),
+                        "Все ордера скрыты",
+                      )
+                    }
+                    class="wf-btn px-2 py-1 text-[11px]"
+                  >
+                    Скрыть все
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleLogout}
+                    class="wf-btn px-2 py-1 text-[11px] text-[var(--wf-muted)]"
+                  >
+                    Выйти
+                  </button>
+                </div>
+              </div>
+
+              <Show
+                when={
+                  myOrders().bulk_reprice.running ||
+                  myOrders().bulk_reprice.processed > 0
+                }
               >
-                Вперёд
-              </button>
+                <div class="wf-well rounded-md px-2.5 py-1.5 text-[11px] text-[var(--wf-muted)]">
+                  {myOrders().bulk_reprice.status}
+                </div>
+              </Show>
+
+              <div class="flex flex-wrap items-center gap-2">
+                <input
+                  type="search"
+                  placeholder="Фильтр ваших ордеров..."
+                  value={ordersSearch()}
+                  onInput={(e) => setOrdersSearch(e.currentTarget.value)}
+                  class="wf-input flex-1 px-2.5 py-1 text-xs"
+                />
+                <div class="wf-well flex items-center gap-0.5 rounded-md p-0.5">
+                  {(["all", "sell", "buy"] as const).map((t) => (
+                    <button
+                      type="button"
+                      onClick={() => setOrdersTypeFilter(t)}
+                      class="wf-btn px-2 py-0.5 text-[11px]"
+                      classList={{
+                        "wf-btn-accent": ordersTypeFilter() === t,
+                        "border-transparent bg-transparent": ordersTypeFilter() !== t,
+                      }}
+                    >
+                      {t === "all" ? "Все" : t === "sell" ? "Продажа" : "Скупка"}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div class="space-y-1.5">
+                <Show
+                  when={filteredMyOrders().length > 0}
+                  fallback={
+                    <div class="py-5 text-center text-xs text-[var(--wf-subtle)]">
+                      {ordersLoading() ? "Загрузка ордеров..." : "Активных ордеров нет."}
+                    </div>
+                  }
+                >
+                  <For each={filteredMyOrders()}>
+                    {(o) => {
+                      const refPrice = () =>
+                        o.order_type === "sell" ? o.lowest_sell : o.highest_buy;
+                      return (
+                        <div
+                          class="wf-well rounded-md p-2 space-y-1.5"
+                          classList={{ "opacity-60": !o.visible }}
+                        >
+                          <div class="flex flex-wrap items-center justify-between gap-2">
+                            <div class="min-w-0 flex-1">
+                              <div class="flex items-center gap-1.5">
+                                <span
+                                  class="rounded px-1 py-0.5 text-[9px] font-semibold uppercase"
+                                  classList={{
+                                    "bg-[var(--wf-ok-soft)] text-[var(--wf-ok)]":
+                                      o.order_type === "sell",
+                                    "bg-[var(--wf-accent-soft)] text-[var(--wf-accent-text)]":
+                                      o.order_type === "buy",
+                                  }}
+                                >
+                                  {o.order_type === "sell" ? "WTS" : "WTB"}
+                                </span>
+                                <span class="truncate text-xs font-medium text-[var(--wf-ink)]">
+                                  {o.name_ru}
+                                </span>
+                                <Show when={o.rank !== null}>
+                                  <span class="wf-mono text-[10px] text-[var(--wf-subtle)]">
+                                    R{o.rank}
+                                  </span>
+                                </Show>
+                                <Show when={o.subtype}>
+                                  <span class="text-[10px] text-[var(--wf-subtle)]">
+                                    {o.subtype}
+                                  </span>
+                                </Show>
+                              </div>
+                            </div>
+
+                            <div class="flex flex-wrap items-center gap-1.5">
+                              <span class="wf-mono text-xs font-semibold text-[var(--wf-ink)]">
+                                {o.platinum}p ×{o.quantity}
+                              </span>
+                              <Show when={refPrice() !== null}>
+                                <button
+                                  type="button"
+                                  disabled={ordersLoading() || refPrice() === o.platinum}
+                                  onClick={() => handleMatchLowest(o)}
+                                  class="wf-btn px-1.5 py-0.5 text-[10px]"
+                                  title="Поставить лучшую рыночную цену"
+                                >
+                                  ← {refPrice()}p
+                                </button>
+                              </Show>
+                              <button
+                                type="button"
+                                disabled={ordersLoading()}
+                                onClick={() =>
+                                  handleOrderMutation(
+                                    () => postMarketCloseOrder(props.port, o.id, 1),
+                                    o.order_type === "sell"
+                                      ? "Отмечена продажа 1 шт."
+                                      : "Отмечена покупка 1 шт.",
+                                  )
+                                }
+                                class="wf-btn wf-btn-ok px-1.5 py-0.5 text-[10px]"
+                              >
+                                {o.order_type === "sell" ? "Продано 1" : "Куплено 1"}
+                              </button>
+                              <button
+                                type="button"
+                                disabled={ordersLoading()}
+                                onClick={() =>
+                                  handleOrderMutation(
+                                    () =>
+                                      postMarketUpdateOrder(
+                                        props.port,
+                                        o.id,
+                                        o.platinum,
+                                        o.quantity + 1,
+                                        o.visible,
+                                      ),
+                                    "Количество +1",
+                                  )
+                                }
+                                class="wf-btn px-1.5 py-0.5 text-[10px]"
+                              >
+                                +1
+                              </button>
+                              <button
+                                type="button"
+                                disabled={ordersLoading()}
+                                onClick={() =>
+                                  handleOrderMutation(
+                                    () =>
+                                      postMarketUpdateOrder(
+                                        props.port,
+                                        o.id,
+                                        o.platinum,
+                                        o.quantity,
+                                        !o.visible,
+                                      ),
+                                    o.visible ? "Ордер скрыт" : "Ордер показан",
+                                  )
+                                }
+                                class="wf-btn px-1.5 py-0.5 text-[10px]"
+                              >
+                                {o.visible ? "Скрыть" : "Показать"}
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  if (editingId() === o.id) {
+                                    setEditingId(null);
+                                  } else {
+                                    setEditingId(o.id);
+                                    setEditPrice(String(o.platinum));
+                                    setEditQty(String(o.quantity));
+                                  }
+                                }}
+                                class="wf-btn px-1.5 py-0.5 text-[10px]"
+                              >
+                                Ред.
+                              </button>
+                              <button
+                                type="button"
+                                disabled={ordersLoading()}
+                                onClick={() =>
+                                  handleOrderMutation(
+                                    () => postMarketDeleteOrder(props.port, o.id),
+                                    "Ордер удалён",
+                                  )
+                                }
+                                class="wf-btn wf-btn-err px-1.5 py-0.5 text-[10px]"
+                              >
+                                ×
+                              </button>
+                            </div>
+                          </div>
+
+                          <Show when={editingId() === o.id}>
+                            <form
+                              onSubmit={(e) => handleSaveEditOrder(o, e)}
+                              class="flex flex-wrap items-center gap-2 pt-1"
+                            >
+                              <label class="flex items-center gap-1 text-[10px] text-[var(--wf-subtle)]">
+                                <span>Цена</span>
+                                <input
+                                  type="number"
+                                  min={1}
+                                  max={800000}
+                                  value={editPrice()}
+                                  onInput={(e) => setEditPrice(e.currentTarget.value)}
+                                  class="wf-input wf-mono w-20 px-1.5 py-0.5 text-xs"
+                                />
+                              </label>
+                              <label class="flex items-center gap-1 text-[10px] text-[var(--wf-subtle)]">
+                                <span>Кол-во</span>
+                                <input
+                                  type="number"
+                                  min={1}
+                                  max={9998}
+                                  value={editQty()}
+                                  onInput={(e) => setEditQty(e.currentTarget.value)}
+                                  class="wf-input wf-mono w-16 px-1.5 py-0.5 text-xs"
+                                />
+                              </label>
+                              <button
+                                type="submit"
+                                class="wf-btn wf-btn-ok px-2 py-0.5 text-[10px] font-semibold"
+                              >
+                                Сохранить
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setEditingId(null)}
+                                class="wf-btn px-2 py-0.5 text-[10px]"
+                              >
+                                Отмена
+                              </button>
+                            </form>
+                          </Show>
+                        </div>
+                      );
+                    }}
+                  </For>
+                </Show>
+              </div>
+            </section>
+          </Show>
+        </Match>
+
+        {/* ═══════════════ VIEW 3: PRO ANALYTICS & EE.LOG TRADE TRACKER ═══════════════ */}
+        <Match when={subView() === "analytics"}>
+          <section
+            data-testid="market-analytics-panel"
+            class="space-y-3"
+          >
+            {/* 3 KPI Cards (AlecaFrame ProAnalytics) */}
+            <div class="grid grid-cols-3 gap-2">
+              <div class="wf-surface-card rounded-lg p-2.5">
+                <div class="text-[10px] text-[var(--wf-subtle)]">Получено</div>
+                <div
+                  data-testid="analytics-received"
+                  class="wf-mono mt-1 text-sm font-semibold text-[var(--wf-ok)]"
+                >
+                  +{analytics().plat_received}p
+                </div>
+              </div>
+              <div class="wf-surface-card rounded-lg p-2.5">
+                <div class="text-[10px] text-[var(--wf-subtle)]">Потрачено</div>
+                <div
+                  data-testid="analytics-spent"
+                  class="wf-mono mt-1 text-sm font-semibold text-[#fda4af]"
+                >
+                  -{analytics().plat_spent}p
+                </div>
+              </div>
+              <div class="wf-surface-card rounded-lg p-2.5">
+                <div class="text-[10px] text-[var(--wf-subtle)]">
+                  Баланс ({analytics().total_trades} сд.)
+                </div>
+                <div
+                  data-testid="analytics-net"
+                  class="wf-mono mt-1 text-sm font-semibold"
+                  classList={{
+                    "text-[var(--wf-ok)]": analytics().net_plat > 0,
+                    "text-[#fda4af]": analytics().net_plat < 0,
+                    "text-[var(--wf-ink)]": analytics().net_plat === 0,
+                  }}
+                >
+                  {analytics().net_plat > 0 ? "+" : ""}
+                  {analytics().net_plat}p
+                </div>
+              </div>
             </div>
-          </div>
-        </Show>
-      </section>
+
+            {/* Category Breakdown */}
+            <Show when={analytics().categories.length > 0}>
+              <div class="wf-surface-card rounded-lg p-3 space-y-2">
+                <div class="text-[11px] font-semibold text-[var(--wf-ink)]">
+                  Торговля по категориям
+                </div>
+                <div class="space-y-1.5">
+                  <For each={analytics().categories}>
+                    {(c) => (
+                      <div class="space-y-0.5 text-[11px]">
+                        <div class="flex items-center justify-between">
+                          <span class="text-[var(--wf-ink)]">
+                            {CATEGORY_LABELS[c.category] ?? c.category} ({c.trades})
+                          </span>
+                          <span class="wf-mono text-[var(--wf-muted)]">
+                            +{c.received}p / -{c.spent}p (
+                            <span
+                              classList={{
+                                "text-[var(--wf-ok)]": c.net > 0,
+                                "text-[#fda4af]": c.net < 0,
+                              }}
+                            >
+                              {c.net > 0 ? "+" : ""}
+                              {c.net}p
+                            </span>
+                            )
+                          </span>
+                        </div>
+                        <div class="flex gap-1">
+                          <div class="h-1 flex-1 overflow-hidden rounded bg-white/[0.06]">
+                            <div
+                              class="h-full bg-[var(--wf-ok)]"
+                              style={{
+                                width: `${Math.round((c.received / maxCatVal()) * 100)}%`,
+                              }}
+                            />
+                          </div>
+                          <div class="h-1 flex-1 overflow-hidden rounded bg-white/[0.06]">
+                            <div
+                              class="h-full bg-[#fb7185]"
+                              style={{
+                                width: `${Math.round((c.spent / maxCatVal()) * 100)}%`,
+                              }}
+                            />
+                          </div>
+                        </div>
+                      </div>
+                    )}
+                  </For>
+                </div>
+              </div>
+            </Show>
+
+            {/* Detail Rankings & Trade Journal */}
+            <div class="wf-surface-card rounded-lg p-3 space-y-2.5">
+              <div class="flex flex-wrap items-center justify-between gap-2">
+                <div class="wf-well flex items-center gap-0.5 rounded-md p-0.5">
+                  {(
+                    [
+                      ["history", "Сделки (EE.log)"],
+                      ["sales", "Топ продаж"],
+                      ["purchases", "Топ покупок"],
+                      ["partners", "Партнёры"],
+                    ] as const
+                  ).map(([id, label]) => (
+                    <button
+                      type="button"
+                      onClick={() => setAnalyticsTab(id)}
+                      class="wf-btn px-2 py-0.5 text-[11px]"
+                      classList={{
+                        "wf-btn-accent": analyticsTab() === id,
+                        "border-transparent bg-transparent": analyticsTab() !== id,
+                      }}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+                <button
+                  type="button"
+                  onClick={() => void loadAnalytics()}
+                  class="wf-btn px-2 py-1 text-[11px]"
+                >
+                  <RefreshIcon class="h-3 w-3" />
+                </button>
+              </div>
+
+              <Switch>
+                <Match when={analyticsTab() === "history"}>
+                  <p class="text-[10px] text-[var(--wf-subtle)]">
+                    Сделки в игре записываются автоматически из Warframe EE.log (EN/RU), также
+                    можно добавить запись вручную:
+                  </p>
+                  <form
+                    onSubmit={handleAddManualTrade}
+                    class="wf-well flex flex-wrap items-end gap-1.5 rounded-md p-2"
+                  >
+                    <select
+                      value={tradeSide()}
+                      onChange={(e) => setTradeSide(e.currentTarget.value as "sale" | "purchase")}
+                      class="wf-input px-1.5 py-1 text-[11px]"
+                    >
+                      <option value="sale">Продажа</option>
+                      <option value="purchase">Покупка</option>
+                    </select>
+                    <input
+                      type="text"
+                      placeholder="Предмет..."
+                      value={tradeItem()}
+                      onInput={(e) => setTradeItem(e.currentTarget.value)}
+                      class="wf-input min-w-[120px] flex-1 px-2 py-1 text-xs"
+                    />
+                    <input
+                      type="text"
+                      placeholder="Ник"
+                      value={tradePartner()}
+                      onInput={(e) => setTradePartner(e.currentTarget.value)}
+                      class="wf-input w-24 px-2 py-1 text-xs"
+                    />
+                    <input
+                      type="number"
+                      min={1}
+                      placeholder="Кол-во"
+                      value={tradeQty()}
+                      onInput={(e) => setTradeQty(e.currentTarget.value)}
+                      class="wf-input wf-mono w-14 px-1.5 py-1 text-xs"
+                    />
+                    <input
+                      type="number"
+                      min={0}
+                      placeholder="Плат."
+                      value={tradePlat()}
+                      onInput={(e) => setTradePlat(e.currentTarget.value)}
+                      class="wf-input wf-mono w-16 px-1.5 py-1 text-xs"
+                    />
+                    <button
+                      type="submit"
+                      class="wf-btn wf-btn-ok px-2.5 py-1 text-[11px] font-medium"
+                    >
+                      + Записать
+                    </button>
+                  </form>
+
+                  <Show
+                    when={analytics().recent_trades.length > 0}
+                    fallback={
+                      <div class="py-4 text-center text-xs text-[var(--wf-subtle)]">
+                        Сделок пока нет. Проведите обмен в Warframe или добавьте вручную.
+                      </div>
+                    }
+                  >
+                    <div class="space-y-1">
+                      <For each={analytics().recent_trades}>
+                        {(t) => (
+                          <div class="wf-well flex items-center justify-between gap-2 rounded px-2 py-1 text-[11px]">
+                            <div class="min-w-0 flex-1">
+                              <span class="font-medium text-[var(--wf-ink)]">
+                                {t.offered.map((i) => `${i.name} ×${i.quantity}`).join(", ") ||
+                                  t.received.map((i) => `${i.name} ×${i.quantity}`).join(", ") ||
+                                  "Обмен"}
+                              </span>
+                              <span class="ml-1.5 text-[10px] text-[var(--wf-subtle)]">
+                                · {t.partner} · {t.source === "eelog" ? "EE.log" : "вручную"}
+                              </span>
+                            </div>
+                            <div class="flex shrink-0 items-center gap-2">
+                              <Show when={t.plat_received > 0}>
+                                <span class="wf-mono font-semibold text-[var(--wf-ok)]">
+                                  +{t.plat_received}p
+                                </span>
+                              </Show>
+                              <Show when={t.plat_spent > 0}>
+                                <span class="wf-mono font-semibold text-[#fda4af]">
+                                  -{t.plat_spent}p
+                                </span>
+                              </Show>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  void deleteMarketTrade(props.port, t.id).then(setAnalytics)
+                                }
+                                class="text-[10px] text-[var(--wf-subtle)] hover:text-[#fda4af]"
+                                title="Удалить запись"
+                              >
+                                ×
+                              </button>
+                            </div>
+                          </div>
+                        )}
+                      </For>
+                    </div>
+                  </Show>
+                </Match>
+
+                <Match when={analyticsTab() === "sales" || analyticsTab() === "purchases"}>
+                  <Show
+                    when={
+                      (analyticsTab() === "sales"
+                        ? analytics().top_sales
+                        : analytics().top_purchases
+                      ).length > 0
+                    }
+                    fallback={
+                      <div class="py-4 text-center text-xs text-[var(--wf-subtle)]">
+                        Нет данных
+                      </div>
+                    }
+                  >
+                    <div class="space-y-1">
+                      <For
+                        each={
+                          analyticsTab() === "sales"
+                            ? analytics().top_sales
+                            : analytics().top_purchases
+                        }
+                      >
+                        {(row) => (
+                          <div class="wf-well flex items-center justify-between rounded px-2 py-1 text-[11px]">
+                            <span class="truncate text-[var(--wf-ink)]">{row.name}</span>
+                            <span class="wf-mono text-[var(--wf-muted)]">
+                              ×{row.quantity} ·{" "}
+                              <strong class="text-[var(--wf-ink)]">{row.total_plat}p</strong>
+                            </span>
+                          </div>
+                        )}
+                      </For>
+                    </div>
+                  </Show>
+                </Match>
+
+                <Match when={analyticsTab() === "partners"}>
+                  <Show
+                    when={analytics().top_partners.length > 0}
+                    fallback={
+                      <div class="py-4 text-center text-xs text-[var(--wf-subtle)]">
+                        Нет данных
+                      </div>
+                    }
+                  >
+                    <div class="space-y-1">
+                      <For each={analytics().top_partners}>
+                        {(p) => (
+                          <div class="wf-well flex items-center justify-between rounded px-2 py-1 text-[11px]">
+                            <span class="truncate font-medium text-[var(--wf-ink)]">
+                              {p.partner}
+                            </span>
+                            <span class="wf-mono text-[var(--wf-muted)]">
+                              +{p.sale_plat}p / -{p.purchase_plat}p ({p.total_count} сд.)
+                            </span>
+                          </div>
+                        )}
+                      </For>
+                    </div>
+                  </Show>
+                </Match>
+              </Switch>
+            </div>
+          </section>
+        </Match>
+      </Switch>
     </div>
   );
 };

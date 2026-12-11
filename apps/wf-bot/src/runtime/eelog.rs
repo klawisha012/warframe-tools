@@ -699,6 +699,9 @@ pub fn start(shared: Arc<RwLock<Shared>>) {
 
                 // Step on every iteration (not only at EOF), so heavy mission-load logging bursts
                 // never starve `esc` / `space` during ShipApproach.
+                if let Some(ref l) = line {
+                    crate::ui::market_worker::MarketRuntime::global().observe_eelog_line(l);
+                }
                 let now = Instant::now();
                 let walk_active = crate::walk::active();
                 let current_pid = shared.read().unwrap().snapshot.as_ref().map(|s| s.pid);

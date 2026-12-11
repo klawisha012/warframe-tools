@@ -222,7 +222,7 @@ _Avoid_: автоскиллы, модуль скиллов
 _Avoid_: Web Overlay
 
 **MarketWorker**:
-Фоновый парсер и кэш цен Warframe Market внутри `wf-bot` (`apps/wf-bot/src/ui/market_worker.rs`) на официальном REST API v2 (`GET /v2/items`, `GET /v2/orders/recent`, `GET /v2/orders/item/{slug}/top`): поддерживает двуязычный каталог RU/EN (~3990 предметов), общий лимитер `<= 3 req/s` с backoff по `429`, приоритетный живой запрос топ-ордеров выбранного предмета и атомарный дисковый кэш `market_cache.json`.
+Фоновая торговая подсистема `wf-bot` (`apps/wf-bot/src/ui/market_worker.rs`) по архитектуре AlecaFrame поверх официального Warframe Market REST API v2: двуязычный каталог RU/EN (~3990 предметов), общий лимитер `<= 3 req/s` с backoff по `429`, полные живые котировки с фильтром «в игре» и рангов/реликвий, вход в аккаунт WFM + управление ордерами + массовый авто-репрайс (`BulkReprice`), автоматический учёт сделок из `EE.log` (`Dialog::CreateOkCancel` + `The trade was successful!`) и аналитика P&L (`market_cache.json`, `wfm_session.json`, `trade_history.json`).
 _Avoid_: HTML-скрейпер маркета, WFM v1 парсер
 
 **Слой overlay (Layer Shell)**:

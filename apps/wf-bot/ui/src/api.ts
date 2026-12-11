@@ -16,9 +16,16 @@ import {
   type EspConfigPatch,
   type EspFrameResponse,
   type HackMode,
+  type ManualTradeRequest,
+  type MarketAccount,
+  type MarketAnalyticsResponse,
+  type MarketBulkRepriceState,
+  type MarketCreateOrderRequest,
   type MarketItemDetailResponse,
   type MarketItemPrice,
   type MarketItemsResponse,
+  type MarketMyOrder,
+  type MarketMyOrdersResponse,
   type MarketOrder,
   type MarketPlatform,
   type MarketScanRequest,
@@ -46,7 +53,11 @@ import {
   defaultEspConfig,
   defaultFrameAbilityToggles,
   defaultLocomotionPolicy,
+  defaultMarketAccount,
+  defaultMarketAnalyticsResponse,
+  defaultMarketBulkRepriceState,
   defaultMarketItemsResponse,
+  defaultMarketMyOrdersResponse,
   defaultMarketScanState,
   defaultMiningState,
   defaultOverlaySnapshot,
@@ -855,14 +866,27 @@ function parseMarketPlatform(value: unknown): MarketPlatform {
 
 function normalizeMarketOrder(raw: Partial<MarketOrder> | null | undefined): MarketOrder {
   return {
+    id: typeof raw?.id === "string" ? raw.id : "",
     platinum: finiteNumber(raw?.platinum, 0),
     quantity: finiteNumber(raw?.quantity, 1),
     per_trade: Math.max(1, finiteNumber(raw?.per_trade, 1)),
     rank: typeof raw?.rank === "number" && Number.isFinite(raw.rank) ? raw.rank : null,
+    subtype: typeof raw?.subtype === "string" ? raw.subtype : null,
+    cyan_stars:
+      typeof raw?.cyan_stars === "number" && Number.isFinite(raw.cyan_stars)
+        ? raw.cyan_stars
+        : null,
+    amber_stars:
+      typeof raw?.amber_stars === "number" && Number.isFinite(raw.amber_stars)
+        ? raw.amber_stars
+        : null,
     ingame_name: typeof raw?.ingame_name === "string" ? raw.ingame_name : "",
     status: typeof raw?.status === "string" ? raw.status : "offline",
+    platform: typeof raw?.platform === "string" ? raw.platform : "",
+    locale: typeof raw?.locale === "string" ? raw.locale : "",
     reputation: finiteNumber(raw?.reputation, 0),
     updated_at: typeof raw?.updated_at === "string" ? raw.updated_at : "",
+    is_own: Boolean(raw?.is_own),
   };
 }
 
@@ -1038,4 +1062,236 @@ export async function postMarketScanStop(port: number): Promise<MarketScanState>
     throw new Error(`POST /market/scan/stop failed with HTTP ${response.status}`);
   }
   return normalizeMarketScanState((await response.json()) as Partial<MarketScanState>);
+}
+
+function normalizeMarketAccount(raw: Partial<MarketAccount> | null | undefined): MarketAccount {
+  const base = defaultMarketAccount();
+  if (!raw || typeof raw !== "object") return base;
+  return {
+    logged_in: Boolean(raw.logged_in),
+    ingame_name: typeof raw.ingame_name === "string" ? raw.ingame_name : null,
+    slug: typeof raw.slug === "string" ? raw.slug : null,
+    platform: parseMarketPlatform(raw.platform),
+  };
+}
+
+function normalizeBulkReprice(
+  raw: Partial<MarketBulkRepriceState> | null | undefined,
+): MarketBulkRepriceState {
+  const base = defaultMarketBulkRepriceState();
+  if (!raw || typeof raw !== "object") return base;
+  return {
+    running: Boolean(raw.running),
+    total: finiteNumber(raw.total, 0),
+    processed: finiteNumber(raw.processed, 0),
+    updated: finiteNumber(raw.updated, 0),
+    unchanged: finiteNumber(raw.unchanged, 0),
+    skipped: finiteNumber(raw.skipped, 0),
+    failed: finiteNumber(raw.failed, 0),
+    status: typeof raw.status === "string" && raw.status.length > 0 ? raw.status : base.status,
+    last_error: typeof raw.last_error === "string" ? raw.last_error : null,
+  };
+}
+
+function normalizeMyOrder(raw: Partial<MarketMyOrder> | null | undefined): MarketMyOrder {
+  return {
+    id: typeof raw?.id === "string" ? raw.id : "",
+    item_id: typeof raw?.item_id === "string" ? raw.item_id : "",
+    slug: typeof raw?.slug === "string" ? raw.slug : "",
+    name_ru: typeof raw?.name_ru === "string" ? raw.name_ru : "",
+    name_en: typeof raw?.name_en === "string" ? raw.name_en : "",
+    tags: Array.isArray(raw?.tags)
+      ? raw.tags.filter((t): t is string => typeof t === "string")
+      : [],
+    order_type: raw?.order_type === "buy" ? "buy" : "sell",
+    platinum: finiteNumber(raw?.platinum, 0),
+    quantity: finiteNumber(raw?.quantity, 1),
+    per_trade: Math.max(1, finiteNumber(raw?.per_trade, 1)),
+    visible: raw?.visible !== false,
+    rank: typeof raw?.rank === "number" && Number.isFinite(raw.rank) ? raw.rank : null,
+    subtype: typeof raw?.subtype === "string" ? raw.subtype : null,
+    cyan_stars:
+      typeof raw?.cyan_stars === "number" && Number.isFinite(raw.cyan_stars)
+        ? raw.cyan_stars
+        : null,
+    amber_stars:
+      typeof raw?.amber_stars === "number" && Number.isFinite(raw.amber_stars)
+        ? raw.amber_stars
+        : null,
+    lowest_sell:
+      typeof raw?.lowest_sell === "number" && Number.isFinite(raw.lowest_sell)
+        ? raw.lowest_sell
+        : null,
+    highest_buy:
+      typeof raw?.highest_buy === "number" && Number.isFinite(raw.highest_buy)
+        ? raw.highest_buy
+        : null,
+    updated_at: typeof raw?.updated_at === "string" ? raw.updated_at : "",
+  };
+}
+
+async function postMarketJson<T>(port: number, path: string, body: unknown): Promise<T> {
+  const response = await fetch(`${buildDaemonBaseUrl(port)}${path}`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  const payload = (await response.json().catch(() => ({}))) as T & { error?: string };
+  if (!response.ok) {
+    throw new Error(payload.error || `POST ${path} failed with HTTP ${response.status}`);
+  }
+  return payload;
+}
+
+export async function fetchMarketAccount(
+  port: number,
+  signal?: AbortSignal,
+): Promise<MarketAccount> {
+  const response = await fetch(`${buildDaemonBaseUrl(port)}/market/account`, {
+    method: "GET",
+    headers: { Accept: "application/json" },
+    signal,
+  });
+  if (!response.ok) return defaultMarketAccount();
+  return normalizeMarketAccount((await response.json()) as Partial<MarketAccount>);
+}
+
+export async function postMarketLogin(
+  port: number,
+  email: string,
+  password: string,
+): Promise<MarketAccount> {
+  const raw = await postMarketJson<Partial<MarketAccount>>(port, "/market/auth/login", {
+    email,
+    password,
+  });
+  return normalizeMarketAccount(raw);
+}
+
+export async function postMarketLogout(port: number): Promise<MarketAccount> {
+  const raw = await postMarketJson<Partial<MarketAccount>>(port, "/market/auth/logout", {});
+  return normalizeMarketAccount(raw);
+}
+
+export async function fetchMarketMyOrders(
+  port: number,
+  signal?: AbortSignal,
+): Promise<MarketMyOrdersResponse> {
+  const response = await fetch(`${buildDaemonBaseUrl(port)}/market/orders`, {
+    method: "GET",
+    headers: { Accept: "application/json" },
+    signal,
+  });
+  const payload = (await response.json().catch(() => ({}))) as Partial<MarketMyOrdersResponse> & {
+    error?: string;
+  };
+  if (!response.ok) {
+    throw new Error(payload.error || `GET /market/orders failed with HTTP ${response.status}`);
+  }
+  if (!payload || typeof payload !== "object") return defaultMarketMyOrdersResponse();
+  return {
+    account: normalizeMarketAccount(payload.account),
+    total_sell_plat: finiteNumber(payload.total_sell_plat, 0),
+    total_buy_plat: finiteNumber(payload.total_buy_plat, 0),
+    visible_count: finiteNumber(payload.visible_count, 0),
+    orders: Array.isArray(payload.orders) ? payload.orders.map(normalizeMyOrder) : [],
+    bulk_reprice: normalizeBulkReprice(payload.bulk_reprice),
+  };
+}
+
+export async function postMarketCreateOrder(
+  port: number,
+  req: MarketCreateOrderRequest,
+): Promise<void> {
+  await postMarketJson(port, "/market/orders", req);
+}
+
+export async function postMarketUpdateOrder(
+  port: number,
+  id: string,
+  platinum: number,
+  quantity: number,
+  visible: boolean,
+): Promise<void> {
+  await postMarketJson(port, "/market/orders/update", { id, platinum, quantity, visible });
+}
+
+export async function postMarketCloseOrder(
+  port: number,
+  id: string,
+  quantity = 1,
+): Promise<void> {
+  await postMarketJson(port, "/market/orders/close", { id, quantity });
+}
+
+export async function postMarketDeleteOrder(port: number, id: string): Promise<void> {
+  await postMarketJson(port, "/market/orders/delete", { id });
+}
+
+export async function postMarketVisibilityAll(port: number, visible: boolean): Promise<void> {
+  await postMarketJson(port, "/market/orders/visibility_all", { visible });
+}
+
+export async function postMarketBulkRepriceStart(port: number): Promise<MarketBulkRepriceState> {
+  const raw = await postMarketJson<Partial<MarketBulkRepriceState>>(
+    port,
+    "/market/orders/reprice/start",
+    {},
+  );
+  return normalizeBulkReprice(raw);
+}
+
+export async function postMarketBulkRepriceStop(port: number): Promise<MarketBulkRepriceState> {
+  const raw = await postMarketJson<Partial<MarketBulkRepriceState>>(
+    port,
+    "/market/orders/reprice/stop",
+    {},
+  );
+  return normalizeBulkReprice(raw);
+}
+
+export async function fetchMarketAnalytics(
+  port: number,
+  signal?: AbortSignal,
+): Promise<MarketAnalyticsResponse> {
+  const response = await fetch(`${buildDaemonBaseUrl(port)}/market/analytics`, {
+    method: "GET",
+    headers: { Accept: "application/json" },
+    signal,
+  });
+  if (!response.ok) return defaultMarketAnalyticsResponse();
+  const raw = (await response.json()) as Partial<MarketAnalyticsResponse> | null;
+  if (!raw || typeof raw !== "object") return defaultMarketAnalyticsResponse();
+  return {
+    total_trades: finiteNumber(raw.total_trades, 0),
+    plat_received: finiteNumber(raw.plat_received, 0),
+    plat_spent: finiteNumber(raw.plat_spent, 0),
+    net_plat: finiteNumber(raw.net_plat, 0),
+    categories: Array.isArray(raw.categories) ? raw.categories : [],
+    top_sales: Array.isArray(raw.top_sales) ? raw.top_sales : [],
+    top_purchases: Array.isArray(raw.top_purchases) ? raw.top_purchases : [],
+    top_partners: Array.isArray(raw.top_partners) ? raw.top_partners : [],
+    recent_trades: Array.isArray(raw.recent_trades) ? raw.recent_trades : [],
+  };
+}
+
+export async function postMarketManualTrade(
+  port: number,
+  req: ManualTradeRequest,
+): Promise<MarketAnalyticsResponse> {
+  return postMarketJson<MarketAnalyticsResponse>(port, "/market/trades", req);
+}
+
+export async function deleteMarketTrade(
+  port: number,
+  id: number,
+): Promise<MarketAnalyticsResponse> {
+  const response = await fetch(`${buildDaemonBaseUrl(port)}/market/trades?id=${id}`, {
+    method: "DELETE",
+    headers: { Accept: "application/json" },
+  });
+  if (!response.ok) {
+    throw new Error(`DELETE /market/trades failed with HTTP ${response.status}`);
+  }
+  return (await response.json()) as MarketAnalyticsResponse;
 }

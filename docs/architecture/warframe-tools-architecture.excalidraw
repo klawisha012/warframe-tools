@@ -4591,13 +4591,13 @@
       "updated": 1,
       "link": null,
       "locked": false,
-      "text": "GET /state, POST /ctrl, /tune, /abilities, /portau/* & /market/* (CORS) ->\nconfig/{tas.toml, abilities.json} + market_cache.json + 9-вкладочный UI",
+      "text": "GET /state, POST /ctrl, /tune, /abilities, /portau/* & /market/* (CORS) ->\nconfig/{tas.toml, abilities.json} + market_{cache,session,trades} + 9-вкладочный UI",
       "fontSize": 13,
       "fontFamily": 1,
       "textAlign": "center",
       "verticalAlign": "top",
       "containerId": null,
-      "originalText": "GET /state, POST /ctrl, /tune, /abilities, /portau/* & /market/* (CORS) ->\nconfig/{tas.toml, abilities.json} + market_cache.json + 9-вкладочный UI",
+      "originalText": "GET /state, POST /ctrl, /tune, /abilities, /portau/* & /market/* (CORS) ->\nconfig/{tas.toml, abilities.json} + market_{cache,session,trades} + 9-вкладочный UI",
       "lineHeight": 1.25
     },
     {
