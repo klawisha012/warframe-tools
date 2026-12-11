@@ -83,37 +83,50 @@ jobs:
       - name: Run Rust workspace tests
         run: cargo test --workspace --locked --release
 
-      - name: Build release binaries (wf-bot, wf-debug)
-        run: cargo build --release --locked --bin wf-bot --bin wf-debug
+      - name: Build release binaries (wf-bot, wf-dev)
+        run: cargo build --release --locked --bin wf-bot --bin wf-dev
 
-      - name: Package Linux archive
+      - name: Package Linux archives
         if: runner.os == 'Linux'
         shell: bash
         run: |
           set -euo pipefail
           STAGE="dist/warframe-tools-${{ matrix.os_label }}"
           mkdir -p "$STAGE/config"
-          cp target/release/wf-bot target/release/wf-debug "$STAGE/"
+          cp target/release/wf-bot target/release/wf-dev "$STAGE/"
           cp config/keybinds.toml "$STAGE/config/"
-          chmod +x "$STAGE/wf-bot" "$STAGE/wf-debug"
+          chmod +x "$STAGE/wf-bot" "$STAGE/wf-dev"
           tar -C dist -czf "dist/warframe-tools-${{ matrix.os_label }}.tar.gz" "warframe-tools-${{ matrix.os_label }}"
 
-      - name: Package Windows archive
+          DEV_STAGE="dist/wf-dev-${{ matrix.os_label }}"
+          mkdir -p "$DEV_STAGE"
+          cp target/release/wf-dev "$DEV_STAGE/"
+          chmod +x "$DEV_STAGE/wf-dev"
+          tar -C dist -czf "dist/wf-dev-${{ matrix.os_label }}.tar.gz" "wf-dev-${{ matrix.os_label }}"
+
+      - name: Package Windows archives
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
           $stage = "dist/warframe-tools-${{ matrix.os_label }}"
           New-Item -ItemType Directory -Force -Path "$stage/config" | Out-Null
-          Copy-Item target/release/wf-bot.exe, target/release/wf-debug.exe $stage
+          Copy-Item target/release/wf-bot.exe, target/release/wf-dev.exe $stage
           Copy-Item config/keybinds.toml "$stage/config/"
           Compress-Archive -Path $stage -DestinationPath "dist/warframe-tools-${{ matrix.os_label }}.zip" -Force
 
-      - name: Upload build artifact
+          $devStage = "dist/wf-dev-${{ matrix.os_label }}"
+          New-Item -ItemType Directory -Force -Path $devStage | Out-Null
+          Copy-Item target/release/wf-dev.exe $devStage
+          Compress-Archive -Path $devStage -DestinationPath "dist/wf-dev-${{ matrix.os_label }}.zip" -Force
+
+      - name: Upload build artifacts
         uses: actions/upload-artifact@v4
         with:
           name: warframe-tools-${{ matrix.os_label }}
-          path: dist/warframe-tools-${{ matrix.os_label }}.${{ matrix.archive_ext }}
+          path: |
+            dist/warframe-tools-${{ matrix.os_label }}.${{ matrix.archive_ext }}
+            dist/wf-dev-${{ matrix.os_label }}.${{ matrix.archive_ext }}
           if-no-files-found: error
 
   publish:
@@ -136,7 +149,7 @@ jobs:
 
       - name: Generate SHA256SUMS
         working-directory: release-assets
-        run: sha256sum warframe-tools-* > SHA256SUMS.txt
+        run: sha256sum warframe-tools-* wf-dev-* > SHA256SUMS.txt
 
       - name: Publish release
         env:

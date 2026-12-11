@@ -1,5 +1,5 @@
 //! Unified `wf-bot.exe`: 3D TAS autopilot daemon + embedded Tauri v2 click-through HUD/ESP overlay.
-//! Controlled via the built-in overlay (`Insert`), `wf-debug` CLI (HTTP `127.0.0.1:17845`), global
+//! Controlled via the built-in overlay (`Insert`), `wf-dev` CLI (HTTP `127.0.0.1:17845`), global
 //! hotkeys (`F8` walk, `F7` combat, `End` clean shutdown), and TOML config (`config/keybinds.toml`,
 //! `config/tas.toml`). Pass `--headless` to run without the overlay UI.
 

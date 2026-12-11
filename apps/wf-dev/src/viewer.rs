@@ -1,4 +1,4 @@
-//! Native **Run Replay** 3D viewer embedded in `wf-debug` (`wf-debug view` / `wf-debug replay open`).
+//! Native **Run Replay** 3D viewer embedded in `wf-dev` (`wf-dev view` / `wf-dev replay open`).
 
 use crate::replay::{
     self, InspectedShape, LayerVisibility, ReplayEntry, ReplaySession, ReplayStore, SharedLayers,
@@ -115,7 +115,7 @@ impl ReplayApp {
     fn draw_toolbar(&mut self, ctx: &egui::Context) {
         egui::TopBottomPanel::top("toolbar").show(ctx, |ui| {
             ui.horizontal_wrapped(|ui| {
-                ui.strong("wf-debug");
+                ui.strong("wf-dev");
                 ui.separator();
                 let current_label = self
                     .session
@@ -335,13 +335,13 @@ impl eframe::App for ReplayApp {
 pub fn run_viewer(target: Option<String>) -> Result<(), String> {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_title("wf-debug — Просмотрщик прогонов Warframe")
+            .with_title("wf-dev — Просмотрщик прогонов Warframe")
             .with_inner_size([1560.0, 940.0]),
         depth_buffer: 24,
         ..Default::default()
     };
     eframe::run_native(
-        "wf-debug",
+        "wf-dev",
         options,
         Box::new(move |cc| {
             apply_theme(&cc.egui_ctx);

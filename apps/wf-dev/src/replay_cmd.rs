@@ -411,7 +411,7 @@ fn run_replay_cmd_with_writer(
         }
         "slice" => {
             if args.iter().any(|a| a == "--map") {
-                return Err("флаг --map удалён (2D-карты не поддерживаются; используй 3D-просмотрщик `wf-debug view`)".into());
+                return Err("флаг --map удалён (2D-карты не поддерживаются; используй 3D-просмотрщик `wf-dev view`)".into());
             }
             let (target_arg, flag_start) = match args.get(1).map(String::as_str) {
                 Some(s) if s.starts_with("--") => (None, 1),
@@ -815,7 +815,7 @@ fn run_replay_cmd_with_writer(
             }
         }
         "pin" | "unpin" => {
-            let id = args.get(1).ok_or("usage: wf-debug replay pin|unpin <run_id>")?;
+            let id = args.get(1).ok_or("usage: wf-dev replay pin|unpin <run_id>")?;
             let pin = sub == "pin";
             store.set_pinned(id, pin)?;
             if json_mode {

@@ -18,9 +18,9 @@
     "semantic_hash": ""
   },
   "GLOSSARY.md": {
-    "mtime": 1797021091.459646,
-    "seen": 1797021165.280662,
-    "ast_hash": "ee749eb66bea6895aef9b42509d3b2ee",
+    "mtime": 1797023401.4419565,
+    "seen": 1797023452.2849548,
+    "ast_hash": "324ff664a68fe9590cf54e51ec37ba8a",
     "semantic_hash": ""
   },
   "config/overlay.lua": {
@@ -318,9 +318,9 @@
     "semantic_hash": ""
   },
   "ARCHITECTURE.md": {
-    "mtime": 1797021091.1218832,
-    "seen": 1797021165.280662,
-    "ast_hash": "bd5c7240d62d61ce34a1a6d101268c22",
+    "mtime": 1797023401.1857252,
+    "seen": 1797023452.2849548,
+    "ast_hash": "04963b42df4a2fdd2a67769ee5751be2",
     "semantic_hash": ""
   },
   "crates/wf_replay/src/geometry_audit.rs": {
@@ -702,9 +702,9 @@
     "semantic_hash": ""
   },
   "apps/wf-bot/src/main.rs": {
-    "mtime": 1796924099.1217587,
-    "seen": 1796924260.557294,
-    "ast_hash": "6574da0270e51b3a89810eaee9b03a15",
+    "mtime": 1797023360.3108902,
+    "seen": 1797023452.2849548,
+    "ast_hash": "e29a50fef1f3bc26851a1070453a3f4b",
     "semantic_hash": ""
   },
   "apps/wf-bot/src/overlay.rs": {
@@ -917,60 +917,6 @@
     "ast_hash": "8a2b97da00a541ee465014c1ece4ffd6",
     "semantic_hash": ""
   },
-  "apps/wf-debug/src/compare.rs": {
-    "mtime": 1796739237.8421924,
-    "seen": 1796740651.4557953,
-    "ast_hash": "675b806bc251047d6e0b13cf7d6f7ed6",
-    "semantic_hash": ""
-  },
-  "apps/wf-debug/src/live.rs": {
-    "mtime": 1796739454.4060192,
-    "seen": 1796740651.4557953,
-    "ast_hash": "0e7581606b1e20d7688a18f0daf406d4",
-    "semantic_hash": ""
-  },
-  "apps/wf-debug/src/main.rs": {
-    "mtime": 1796768394.3554232,
-    "seen": 1796768402.7215884,
-    "ast_hash": "8841b25b39914be0436a0f96fc31de11",
-    "semantic_hash": ""
-  },
-  "apps/wf-debug/src/navmesh_overlay.rs": {
-    "mtime": 1796651483.3016102,
-    "seen": 1796740651.4557953,
-    "ast_hash": "9122761103839270e80722a70a2ae006",
-    "semantic_hash": ""
-  },
-  "apps/wf-debug/src/replay_3d.rs": {
-    "mtime": 1796651483.3026197,
-    "seen": 1796740651.4557953,
-    "ast_hash": "4d27c1309df33689b8d376db67bd7a5f",
-    "semantic_hash": ""
-  },
-  "apps/wf-debug/src/replay_cmd.rs": {
-    "mtime": 1796701685.7069252,
-    "seen": 1796740651.4557953,
-    "ast_hash": "4706ad1ca670fdb444acf7cc61a10d8b",
-    "semantic_hash": ""
-  },
-  "apps/wf-debug/src/replay_geo.rs": {
-    "mtime": 1796701791.0054762,
-    "seen": 1796740651.4557953,
-    "ast_hash": "8163aa7c19bdcfa1e1dcfe8e622122aa",
-    "semantic_hash": ""
-  },
-  "apps/wf-debug/src/replay_inspector.rs": {
-    "mtime": 1796330223.1690443,
-    "seen": 1796740651.4557953,
-    "ast_hash": "02bf6cf0a6cdaff77293daf763932f83",
-    "semantic_hash": ""
-  },
-  "apps/wf-debug/src/viewer.rs": {
-    "mtime": 1796702413.1144564,
-    "seen": 1796740651.4557953,
-    "ast_hash": "ed8c4af98a669f35a79b519c4a700e48",
-    "semantic_hash": ""
-  },
   "crates/wf_autopilot/src/nav_v2/ballistics.rs": {
     "mtime": 1796666073.5719502,
     "seen": 1796740651.4557953,
@@ -1062,9 +1008,9 @@
     "semantic_hash": ""
   },
   ".github/workflows/release.yml": {
-    "mtime": 1796745032.038969,
-    "seen": 1796745039.128675,
-    "ast_hash": "ce3c9b3e5b6a73a20e292aa2bdb94c76",
+    "mtime": 1797023386.7995005,
+    "seen": 1797023452.2849548,
+    "ast_hash": "c449b8327cee0527ea11df1c5f435362",
     "semantic_hash": ""
   },
   "docs/adr/0031-memory-driven-ability-system.md": {
@@ -1251,6 +1197,60 @@
     "mtime": 1797020835.9116535,
     "seen": 1797021165.280662,
     "ast_hash": "e4cfc7436e864f0e89e45c836ef89d0f",
+    "semantic_hash": ""
+  },
+  "apps/wf-dev/src/compare.rs": {
+    "mtime": 1796739237.8421924,
+    "seen": 1797023352.1692772,
+    "ast_hash": "675b806bc251047d6e0b13cf7d6f7ed6",
+    "semantic_hash": ""
+  },
+  "apps/wf-dev/src/live.rs": {
+    "mtime": 1797023367.9664576,
+    "seen": 1797023452.2849548,
+    "ast_hash": "68e0d5d0cff17992654d2a885fe392a0",
+    "semantic_hash": ""
+  },
+  "apps/wf-dev/src/main.rs": {
+    "mtime": 1797023367.7099936,
+    "seen": 1797023452.2849548,
+    "ast_hash": "a98746e90c7bf35972532f2c53b1f77a",
+    "semantic_hash": ""
+  },
+  "apps/wf-dev/src/navmesh_overlay.rs": {
+    "mtime": 1796651483.3016102,
+    "seen": 1797023352.1692772,
+    "ast_hash": "9122761103839270e80722a70a2ae006",
+    "semantic_hash": ""
+  },
+  "apps/wf-dev/src/replay_3d.rs": {
+    "mtime": 1796651483.3026197,
+    "seen": 1797023352.1692772,
+    "ast_hash": "4d27c1309df33689b8d376db67bd7a5f",
+    "semantic_hash": ""
+  },
+  "apps/wf-dev/src/replay_cmd.rs": {
+    "mtime": 1797023368.2199893,
+    "seen": 1797023452.2849548,
+    "ast_hash": "ccd3cf9cb2a7adae9fb35586faf72e23",
+    "semantic_hash": ""
+  },
+  "apps/wf-dev/src/replay_geo.rs": {
+    "mtime": 1797023368.4708297,
+    "seen": 1797023452.2849548,
+    "ast_hash": "18f1b4f40de3eb13e09013b8157d1217",
+    "semantic_hash": ""
+  },
+  "apps/wf-dev/src/replay_inspector.rs": {
+    "mtime": 1796330223.1690443,
+    "seen": 1797023352.1692772,
+    "ast_hash": "02bf6cf0a6cdaff77293daf763932f83",
+    "semantic_hash": ""
+  },
+  "apps/wf-dev/src/viewer.rs": {
+    "mtime": 1797023368.727424,
+    "seen": 1797023452.2849548,
+    "ast_hash": "5b3ce6309f5c3c7ca2a0010cb508390c",
     "semantic_hash": ""
   }
 }

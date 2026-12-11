@@ -115,7 +115,7 @@ pub fn handle_replay_raycast(
     args: &[String],
     json_mode: bool,
 ) -> Result<(), String> {
-    let usage = "usage: wf-debug replay raycast <ID|last> x0 y0 z0 x1 y1 z1 [--layer collision|view] [--world N]";
+    let usage = "usage: wf-dev replay raycast <ID|last> x0 y0 z0 x1 y1 z1 [--layer collision|view] [--world N]";
     let mut layer = "collision".to_owned();
     let mut world_version = 0u32;
     let mut positional: Vec<&str> = Vec::new();
@@ -194,7 +194,7 @@ pub fn handle_replay_plan(
     args: &[String],
     json_mode: bool,
 ) -> Result<(), String> {
-    let usage = "usage: wf-debug replay plan <ID|last> x0 y0 z0 x1 y1 z1 [--world N] [--max-up M] [--expansions N]";
+    let usage = "usage: wf-dev replay plan <ID|last> x0 y0 z0 x1 y1 z1 [--world N] [--max-up M] [--expansions N]";
     let mut world_version = 0u32;
     let mut max_up_m: Option<f32> = None;
     let mut max_expansions: Option<usize> = None;

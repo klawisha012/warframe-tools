@@ -440,7 +440,7 @@ pub fn handle_live_cmd(port: u16, json_mode: bool, args: &[String]) -> Result<()
             println!("{}", format_objects(&o));
         }
         "raycast" => {
-            if args.len() < 7 { return Err("usage: wf-debug raycast x0 y0 z0 x1 y1 z1 [--layer collision|view]".into()); }
+            if args.len() < 7 { return Err("usage: wf-dev raycast x0 y0 z0 x1 y1 z1 [--layer collision|view]".into()); }
             let n = |idx: usize| args[idx].parse::<f32>().map_err(|_| format!("число в позиции {idx}"));
             let mut layer = "collision".to_owned();
             let mut i = 7;
@@ -589,7 +589,7 @@ pub fn handle_live_cmd(port: u16, json_mode: bool, args: &[String]) -> Result<()
                     for k in map.keys() { println!("  {k}"); }
                 }
                 "save" => {
-                    let name = args.get(2).ok_or("usage: wf-debug tune save <name>")?.to_ascii_lowercase();
+                    let name = args.get(2).ok_or("usage: wf-dev tune save <name>")?.to_ascii_lowercase();
                     let cur = check(http_call(port, "GET", "/tune", None, 5))?;
                     let tp: serde_json::Value = serde_json::from_str(&cur).map_err(|e| e.to_string())?;
                     let path = tune_presets_file();
@@ -599,7 +599,7 @@ pub fn handle_live_cmd(port: u16, json_mode: bool, args: &[String]) -> Result<()
                     println!("Пресет tune '{name}' сохранён в {}", path.display());
                 }
                 "load" => {
-                    let name = args.get(2).ok_or("usage: wf-debug tune load <name>")?.to_ascii_lowercase();
+                    let name = args.get(2).ok_or("usage: wf-dev tune load <name>")?.to_ascii_lowercase();
                     let map = load_tune_presets_dyn(&tune_presets_file());
                     let tp = map.get(&name).ok_or_else(|| format!("пресет tune '{name}' не найден"))?;
                     let payload = serde_json::to_string(tp).unwrap();
@@ -680,7 +680,7 @@ pub fn handle_live_cmd(port: u16, json_mode: bool, args: &[String]) -> Result<()
             println!("{body}");
         }
         "input" => {
-            let sub = args.get(1).map(String::as_str).ok_or("usage: wf-debug input key|click|move|moverel|type ...")?;
+            let sub = args.get(1).map(String::as_str).ok_or("usage: wf-dev input key|click|move|moverel|type ...")?;
             let req = match sub {
                 "key" => {
                     let key = args.get(2).ok_or("укажи клавишу")?.clone();
@@ -737,7 +737,7 @@ pub fn handle_live_cmd(port: u16, json_mode: bool, args: &[String]) -> Result<()
                     for (k, steps) in map { println!("  {k}: {}", steps.join(" -> ")); }
                 }
                 "save" => {
-                    let name = args.get(2).ok_or("usage: wf-debug mission save <name> <step...>")?.to_ascii_lowercase();
+                    let name = args.get(2).ok_or("usage: wf-dev mission save <name> <step...>")?.to_ascii_lowercase();
                     if args.len() < 4 { return Err("укажи шаги, например: key:esc wait:600 click:0.15,0.22".into()); }
                     let steps: Vec<String> = args[3..].to_vec();
                     let mut map = load_missions(&path);
@@ -767,7 +767,7 @@ pub fn handle_live_cmd(port: u16, json_mode: bool, args: &[String]) -> Result<()
                 }
                 "launch" => {
                     let (dir_flags, rest) = extract_director_flags(&args[2..])?;
-                    let name = rest.first().ok_or("usage: wf-debug mission launch <name> [--wait SEC] [--rotations N] [--hack-mode auto|cipher|manual] [--bounty-tier 1..5]")?.to_ascii_lowercase();
+                    let name = rest.first().ok_or("usage: wf-dev mission launch <name> [--wait SEC] [--rotations N] [--hack-mode auto|cipher|manual] [--bounty-tier 1..5]")?.to_ascii_lowercase();
                     let mut wait_s = 60u64;
                     let mut i = 1;
                     while i < rest.len() {
@@ -805,7 +805,7 @@ pub fn handle_live_cmd(port: u16, json_mode: bool, args: &[String]) -> Result<()
                 }
                 "restart" => {
                     let (dir_flags, rest) = extract_director_flags(&args[2..])?;
-                    let name = rest.first().ok_or("usage: wf-debug mission restart <name> [--wait SEC] [--rotations N] [--hack-mode auto|cipher|manual] [--bounty-tier 1..5]")?.to_ascii_lowercase();
+                    let name = rest.first().ok_or("usage: wf-dev mission restart <name> [--wait SEC] [--rotations N] [--hack-mode auto|cipher|manual] [--bounty-tier 1..5]")?.to_ascii_lowercase();
                     let mut wait_s = 60u64;
                     let mut i = 1;
                     while i < rest.len() {
@@ -882,7 +882,7 @@ pub fn handle_live_cmd(port: u16, json_mode: bool, args: &[String]) -> Result<()
         }
         "bench" => {
             let (dir_flags, rest) = extract_director_flags(&args[1..])?;
-            let name = rest.first().ok_or("usage: wf-debug bench <mission> [--runs N] [--duration SEC] ...")?.to_ascii_lowercase();
+            let name = rest.first().ok_or("usage: wf-dev bench <mission> [--runs N] [--duration SEC] ...")?.to_ascii_lowercase();
             let mut runs = 2usize;
             let mut req = RunRequest {
                 duration_s: 300.0,
@@ -1011,7 +1011,7 @@ pub fn handle_live_cmd(port: u16, json_mode: bool, args: &[String]) -> Result<()
                 prev_best
             );
         }
-        other => return Err(format!("неизвестная команда: {other}. Запусти `wf-debug --help`.")),
+        other => return Err(format!("неизвестная команда: {other}. Запусти `wf-dev --help`.")),
     }
     Ok(())
 }

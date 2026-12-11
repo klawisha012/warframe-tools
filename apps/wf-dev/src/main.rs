@@ -1,4 +1,4 @@
-//! Unified debug CLI and 3D `Run Replay` viewer (`wf-debug`) for live `wf-bot` control,
+//! Unified debug CLI and 3D `Run Replay` viewer (`wf-dev`) for live `wf-bot` control,
 //! benchmarking, offline `WFR1`/`WFS3` analysis, and interactive 3D replay inspection.
 
 mod compare;
@@ -25,7 +25,7 @@ use std::time::Duration;
 
 pub(crate) fn usage_text() -> String {
     format!(
-        "wf-debug — CLI и 3D-просмотрщик для анализа и тюнинга wf-bot (127.0.0.1:{DEFAULT_TAS_PORT})\n\
+        "wf-dev — CLI и 3D-просмотрщик для анализа и тюнинга wf-bot (127.0.0.1:{DEFAULT_TAS_PORT})\n\
          \n\
          Глобальные флаги: [--port N] [--json]\n\
          \n\
@@ -130,8 +130,8 @@ fn main() {
         usage();
         return;
     }
-    let mut explicit_port: Option<u16> = std::env::var("WF_DEBUG_PORT")
-        .or_else(|_| std::env::var("WF_DEV_PORT"))
+    let mut explicit_port: Option<u16> = std::env::var("WF_DEV_PORT")
+        .or_else(|_| std::env::var("WF_DEBUG_PORT"))
         .ok()
         .and_then(|s| s.parse().ok());
     let mut json_mode = false;
