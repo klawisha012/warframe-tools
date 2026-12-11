@@ -66,7 +66,7 @@ describe("App overlay UI", () => {
     expect(await findByText(/Ожидание wf-bot/i)).toBeTruthy();
   });
 
-  it("renders live telemetry and sends POST /ctrl for Start/Pause, Combat, and Autofire", async () => {
+  it("omits shared telemetry cards and LiveInspector, and sends POST /ctrl for Start/Pause, Combat, and Autofire", async () => {
     const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
       const url = String(input);
       if (url.endsWith("/state")) {
@@ -78,16 +78,19 @@ describe("App overlay UI", () => {
       return new Response("{}", { status: 200 });
     });
 
-    const { getByTestId } = render(() => (
+    const { getByTestId, queryByTestId } = render(() => (
       <App initialExpanded={true} pollIntervalMs={60_000} />
     ));
 
     await waitFor(() => {
-      expect(getByTestId("telemetry-phase").textContent).toBe("Objective");
-      expect(getByTestId("telemetry-speed").textContent).toBe("18.4 m/s");
-      expect(getByTestId("telemetry-frame").textContent).toBe("Titania");
-      expect(getByTestId("telemetry-vehicle").textContent).toBe("None");
+      expect((getByTestId("ctrl-walk-btn") as HTMLButtonElement).disabled).toBe(false);
     });
+    expect(queryByTestId("waiting-indicator")).toBeNull();
+    expect(queryByTestId("telemetry-phase")).toBeNull();
+    expect(queryByTestId("telemetry-speed")).toBeNull();
+    expect(queryByTestId("telemetry-frame")).toBeNull();
+    expect(queryByTestId("telemetry-vehicle")).toBeNull();
+    expect(queryByTestId("live-inspector")).toBeNull();
 
     fireEvent.click(getByTestId("ctrl-walk-btn"));
     fireEvent.click(getByTestId("ctrl-aim-btn"));
@@ -117,7 +120,7 @@ describe("App overlay UI", () => {
     ));
 
     await waitFor(() => {
-      expect(getByTestId("telemetry-phase").textContent).toBe("Objective");
+      expect((getByTestId("ctrl-walk-btn") as HTMLButtonElement).disabled).toBe(false);
     });
 
     const parkour = getByTestId("toggle-warframe-parkour") as HTMLInputElement;
@@ -244,7 +247,7 @@ describe("App overlay UI", () => {
     ));
 
     await waitFor(() => {
-      expect(getByTestId("telemetry-phase").textContent).toBe("Objective");
+      expect((getByTestId("ctrl-walk-btn") as HTMLButtonElement).disabled).toBe(false);
     });
 
     // Autorun tab: MissionDirector toggle, route audit, emergency cancel
@@ -404,7 +407,7 @@ describe("App overlay UI", () => {
     ));
 
     await waitFor(() => {
-      expect(getByTestId("telemetry-phase").textContent).toBe("Objective");
+      expect((getByTestId("ctrl-walk-btn") as HTMLButtonElement).disabled).toBe(false);
     });
 
     fireEvent.click(getByTestId("tab-btn-objects"));
@@ -582,7 +585,7 @@ describe("App overlay UI", () => {
     ));
 
     await waitFor(() => {
-      expect(getByTestId("telemetry-phase").textContent).toBe("Objective");
+      expect((getByTestId("ctrl-walk-btn") as HTMLButtonElement).disabled).toBe(false);
     });
 
     // Quick master toggle in top primary actions bar
@@ -712,7 +715,7 @@ describe("App overlay UI", () => {
     ));
 
     await waitFor(() => {
-      expect(getByTestId("telemetry-phase").textContent).toBe("Objective");
+      expect((getByTestId("ctrl-walk-btn") as HTMLButtonElement).disabled).toBe(false);
     });
 
     fireEvent.click(getByTestId("tab-btn-abilities"));
@@ -839,7 +842,7 @@ describe("App overlay UI", () => {
     ));
 
     await waitFor(() => {
-      expect(getByTestId("telemetry-phase").textContent).toBe("Objective");
+      expect((getByTestId("ctrl-walk-btn") as HTMLButtonElement).disabled).toBe(false);
     });
 
     fireEvent.click(getByTestId("tab-btn-minigames"));

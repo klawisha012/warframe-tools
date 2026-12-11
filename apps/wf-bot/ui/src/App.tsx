@@ -104,10 +104,6 @@ export const App: Component<AppProps> = (props) => {
   const [snapshot, setSnapshot] = createStore<OverlaySnapshot>(defaultOverlaySnapshot());
   const [tune, setTune] = createStore<TuneState>(defaultTuneState());
   const [objects, setObjects] = createSignal<ObjectsResponse>({ total_matched: 0, items: [] });
-  const [inspectorObjects, setInspectorObjects] = createSignal<ObjectsResponse>({
-    total_matched: 0,
-    items: [],
-  });
   const [objectFilter, setObjectFilter] = createSignal<string>("");
   const [debouncedFilter, setDebouncedFilter] = createSignal<string>("");
   const [objectCategory, setObjectCategory] = createSignal<string>("all");
@@ -128,7 +124,6 @@ export const App: Component<AppProps> = (props) => {
   const [marketState, setMarketState] = createSignal<MarketScanState>(defaultMarketScanState());
 
   let objectsController: AbortController | null = null;
-  let inspectorController: AbortController | null = null;
   let abilitiesController: AbortController | null = null;
   let portauController: AbortController | null = null;
   let miningController: AbortController | null = null;
@@ -471,20 +466,6 @@ export const App: Component<AppProps> = (props) => {
     }
   };
 
-  const loadInspectorObjects = async () => {
-    inspectorController?.abort();
-    const controller = new AbortController();
-    inspectorController = controller;
-    try {
-      const res = await fetchObjects(port(), { limit: 8 }, controller.signal);
-      if (!controller.signal.aborted) {
-        setInspectorObjects(res);
-      }
-    } catch {
-      // Non-fatal background sidebar refresh.
-    }
-  };
-
   const loadAbilities = async () => {
     abilitiesController?.abort();
     const controller = new AbortController();
@@ -533,18 +514,6 @@ export const App: Component<AppProps> = (props) => {
 
     void loadFilteredObjects();
     onCleanup(() => objectsController?.abort());
-  });
-
-  // Keep right-hand LiveInspector decoupled from ObjectsTab search filters.
-  createEffect(() => {
-    const isConnected = connected();
-    const showInspector = expanded();
-    const _port = port();
-    void _port;
-    if (!isConnected || !showInspector) return;
-
-    void loadInspectorObjects();
-    onCleanup(() => inspectorController?.abort());
   });
 
   // Refresh /abilities config and state when the Abilities tab opens.
@@ -641,7 +610,6 @@ export const App: Component<AppProps> = (props) => {
               })
               .catch(() => {});
           }
-          void loadInspectorObjects();
         }
       } catch (err: unknown) {
         if (disposed) return;
@@ -684,7 +652,6 @@ export const App: Component<AppProps> = (props) => {
       if (pollTimerId !== null) window.clearTimeout(pollTimerId);
       stateController?.abort();
       objectsController?.abort();
-      inspectorController?.abort();
       abilitiesController?.abort();
       portauController?.abort();
       miningController?.abort();
@@ -717,7 +684,6 @@ export const App: Component<AppProps> = (props) => {
         snapshot={snapshot}
         tune={tune}
         objects={objects()}
-        inspectorObjects={inspectorObjects()}
         objectFilter={objectFilter()}
         objectCategory={objectCategory()}
         objectsLoading={objectsLoading()}

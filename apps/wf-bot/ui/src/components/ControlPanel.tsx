@@ -52,7 +52,6 @@ import { MarketTab } from "./MarketTab";
 import {
   AutorunTab,
   CombatTab,
-  LiveInspector,
   LocomotionTab,
   ObjectsTab,
   TuneTab,
@@ -65,7 +64,6 @@ export interface ControlPanelProps {
   snapshot: OverlaySnapshot;
   tune: TuneState;
   objects: ObjectsResponse;
-  inspectorObjects: ObjectsResponse;
   objectFilter: string;
   objectCategory: string;
   objectsLoading: boolean;
@@ -660,75 +658,24 @@ export const ControlPanel: Component<ControlPanelProps> = (props) => {
               </div>
             </Show>
 
-            {/* Telemetry Summary Cards */}
-            <Show
-              when={props.connected}
-              fallback={
-                <section
-                  role="status"
-                  data-testid="waiting-indicator"
-                  class="wf-surface-card flex flex-wrap items-center justify-between gap-2 rounded-xl px-3.5 py-2.5 text-[#fcd34d]"
-                >
-                  <span>
-                    Ожидание подключения к wf-bot на 127.0.0.1:{props.port}...
-                  </span>
-                  <span class="wf-mono text-[11px] text-[var(--wf-subtle)]">опрос 250 ms</span>
-                </section>
-              }
-            >
-              <section class="grid grid-cols-2 gap-2.5 md:grid-cols-4">
-                <div class="wf-surface-card rounded-xl px-3 py-2.5">
-                  <div class="text-[11px] text-[var(--wf-subtle)]">Фаза</div>
-                  <div
-                    data-testid="telemetry-phase"
-                    class="mt-1 truncate text-sm font-semibold text-[var(--wf-ink)]"
-                  >
-                    {props.snapshot.phase}
-                  </div>
-                </div>
-                <div class="wf-surface-card rounded-xl px-3 py-2.5">
-                  <div class="text-[11px] text-[var(--wf-subtle)]">Скорость</div>
-                  <div
-                    data-testid="telemetry-speed"
-                    class="wf-mono mt-1 text-sm font-semibold text-[var(--wf-accent-text)]"
-                  >
-                    {props.snapshot.speed.toFixed(1)} m/s
-                  </div>
-                </div>
-                <div class="wf-surface-card rounded-xl px-3 py-2.5">
-                  <div class="text-[11px] text-[var(--wf-subtle)]">Фрейм</div>
-                  <div
-                    data-testid="telemetry-frame"
-                    class="mt-1 truncate text-sm font-semibold text-[var(--wf-ink)]"
-                  >
-                    {props.snapshot.locomotion.detected_frame}
-                  </div>
-                </div>
-                <div class="wf-surface-card rounded-xl px-3 py-2.5">
-                  <div class="text-[11px] text-[var(--wf-subtle)]">Транспорт</div>
-                  <div
-                    data-testid="telemetry-vehicle"
-                    class="mt-1 truncate text-sm font-semibold text-[var(--wf-ink)]"
-                  >
-                    {props.snapshot.locomotion.active_vehicle}
-                  </div>
-                </div>
+            {/* Offline Waiting Indicator */}
+            <Show when={!props.connected}>
+              <section
+                role="status"
+                data-testid="waiting-indicator"
+                class="wf-surface-card flex flex-wrap items-center justify-between gap-2 rounded-xl px-3.5 py-2.5 text-[#fcd34d]"
+              >
+                <span>
+                  Ожидание подключения к wf-bot на 127.0.0.1:{props.port}...
+                </span>
+                <span class="wf-mono text-[11px] text-[var(--wf-subtle)]">опрос 250 ms</span>
               </section>
             </Show>
 
-            {/* Primary Actions + Active View + LiveInspector */}
-            <div class="grid grid-cols-1 items-start gap-4 lg:grid-cols-12">
-              <div class="flex flex-col gap-3 lg:col-span-7">
-                {renderPrimaryActions()}
-                {renderActiveTab()}
-              </div>
-              <div class="lg:col-span-5">
-                <LiveInspector
-                  connected={props.connected}
-                  snapshot={props.snapshot}
-                  objects={props.inspectorObjects}
-                />
-              </div>
+            {/* Primary Actions + Active View */}
+            <div class="flex flex-col gap-3">
+              {renderPrimaryActions()}
+              {renderActiveTab()}
             </div>
           </div>
         </div>
