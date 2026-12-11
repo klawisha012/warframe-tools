@@ -42,6 +42,7 @@ pub struct RuntimeRvas {
     pub entity_type: u64,
     pub ability_offsets: crate::ability_reader::AbilityOffsets,
     pub vitals_offsets: crate::vitals::VitalsOffsets,
+    pub cipher_u32: crate::vitals::StatCipher32,
     pub skeleton_offsets: crate::SkeletonOffsets,
 }
 
@@ -54,6 +55,14 @@ impl RuntimeRvas {
             entity_type: ENTITY_TYPE_RVA,
             ability_offsets: crate::ability_reader::DEFAULT_OFFSETS,
             vitals_offsets: crate::vitals::DEFAULT_VITALS_OFFSETS,
+            cipher_u32: crate::vitals::StatCipher32 {
+                addr_shift: 0,
+                rot_left: 0,
+                value_op: crate::vitals::CipherOp::Xor,
+                key: 0,
+                shadow_op: crate::vitals::ShadowOp::Xor,
+                shadow_mask: 0,
+            },
             skeleton_offsets: crate::SkeletonOffsets::static_known(),
         }
     }
@@ -291,6 +300,7 @@ pub fn resolve_rvas_from_pe_bytes(pe_bytes: &[u8]) -> (RuntimeRvas, usize) {
             crate::vitals::resolve_vitals_offsets_from_pe_bytes(pe_bytes, rvas.intern_table)
                 .unwrap_or_default();
     }
+    rvas.cipher_u32 = crate::vitals::resolve_u32_cipher_from_pe_bytes(pe_bytes).unwrap_or_default();
     rvas.skeleton_offsets = resolve_skeleton_offsets_from_pe_bytes(pe_bytes).unwrap_or_default();
     (rvas, matched)
 }
@@ -1999,6 +2009,54 @@ fn tick(p: &Process, base: u64, rvas: &RuntimeRvas, hwnd: isize, pid: u32, regis
         .collect();
     let live_hud_wp = crate::hud_waypoint::extract_hud_waypoint_with_mem(p, &marker_cands, player, Instant::now());
     crate::hud_waypoint::publish_live_hud_waypoint(live_hud_wp);
+    let has_fornax_spy = frame.objects.iter().any(|e| {
+        e.info
+            .names
+            .first()
+            .is_some_and(|n| n.starts_with("FornaxSpyHackNode"))
+    });
+    if has_fornax_spy {
+        let spy_ents: Vec<crate::spy_reader::RawSpyEntity<'_>> = frame
+            .objects
+            .iter()
+            .filter(|e| {
+                e.info.names.first().is_some_and(|n| {
+                    n.starts_with("FornaxSpyHackNode")
+                        || matches!(
+                            n.as_str(),
+                            "FornaxNodeHack"
+                                | "ObjectiveAMarkerInfo"
+                                | "ObjectiveBMarkerInfo"
+                                | "ObjectiveCMarkerInfo"
+                                | "PortCounter"
+                        )
+                })
+            })
+            .filter_map(|e| {
+                if p.q(e.handle).ok()? != e.address {
+                    return None;
+                }
+                let pos = p.pos(e.address + 0x70).ok().filter(|v| finite(v))?;
+                Some(crate::spy_reader::RawSpyEntity {
+                    address: e.address,
+                    hierarchy: &e.info.names,
+                    pos,
+                })
+            })
+            .collect();
+        let spy_markers = crate::spy_reader::extract_spy_consoles_with_mem(
+            p,
+            base,
+            rvas.client_region_array,
+            rvas.intern_table,
+            rvas.cipher_u32,
+            rvas.vitals_offsets.cipher_u16,
+            &spy_ents,
+        );
+        crate::spy_reader::publish_live_spy_consoles(spy_markers);
+    } else {
+        crate::spy_reader::publish_live_spy_consoles(Vec::new());
+    }
     Ok(Snapshot { pid, rect, objects: Arc::new(objects),
                   catalog: frame.catalog.clone(), names: frame.names.clone(), partial: frame.partial || watch_error.is_some(),
                   hidden: window_minimized(hwnd)?, updated: Instant::now(),
@@ -2090,6 +2148,7 @@ fn publish(shared: &RwLock<Shared>, result: R<Snapshot>) {
                 crate::ability_reader::AbilityBarSnapshot::empty(),
             );
             crate::hud_waypoint::publish_live_hud_waypoint(None);
+            crate::spy_reader::publish_live_spy_consoles(Vec::new());
             s.snapshot = None;
             s.error = e;
         }

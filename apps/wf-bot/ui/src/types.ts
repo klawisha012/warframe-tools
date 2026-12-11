@@ -796,12 +796,23 @@ export interface EspItem {
   categories: string[];
 }
 
+export interface SpyConsoleEsp {
+  vault: string;
+  label: string;
+  step: number;
+  is_next: boolean;
+  x: number;
+  y: number;
+  dist: number;
+}
+
 export interface EspFrameResponse {
   enabled: boolean;
   hidden: boolean;
   rect: [number, number, number, number];
   items: EspItem[];
   portau_hint?: PortauEspHint | null;
+  spy_consoles?: SpyConsoleEsp[];
 }
 
 export interface PresetsListResponse {

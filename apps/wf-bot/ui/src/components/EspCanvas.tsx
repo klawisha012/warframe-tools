@@ -1,7 +1,7 @@
 import { onCleanup, onMount, type Component } from "solid-js";
 import { DEFAULT_DAEMON_PORT, fetchEspFrame } from "../api";
 import { getDaemonPort, syncEspWindow } from "../tauriBridge";
-import type { EspItem, PortauEspHint } from "../types";
+import type { EspItem, PortauEspHint, SpyConsoleEsp } from "../types";
 
 const ACTIVE_POLL_MS = 33;
 const IDLE_POLL_MS = 350;
@@ -131,10 +131,90 @@ function drawPortauHint(
   ctx.restore();
 }
 
+function drawSpyConsoles(
+  ctx: CanvasRenderingContext2D,
+  cssW: number,
+  cssH: number,
+  consoles: SpyConsoleEsp[],
+) {
+  if (consoles.length === 0) return;
+
+  ctx.save();
+  // Group by vault to draw subtle connecting dashed lines in step order (1 -> 2 -> 3).
+  const byVault = new Map<string, SpyConsoleEsp[]>();
+  for (const c of consoles) {
+    const list = byVault.get(c.vault) ?? [];
+    list.push(c);
+    byVault.set(c.vault, list);
+  }
+  for (const list of byVault.values()) {
+    if (list.length < 2) continue;
+    list.sort((a, b) => a.step - b.step);
+    ctx.setLineDash([6, 5]);
+    ctx.lineWidth = 2;
+    ctx.strokeStyle = "rgba(251, 191, 36, 0.55)";
+    ctx.beginPath();
+    for (let i = 0; i < list.length; i += 1) {
+      const px = list[i].x * cssW;
+      const py = list[i].y * cssH;
+      if (i === 0) ctx.moveTo(px, py);
+      else ctx.lineTo(px, py);
+    }
+    ctx.stroke();
+    ctx.setLineDash([]);
+  }
+
+  for (const c of consoles) {
+    const x = c.x * cssW;
+    const y = c.y * cssH;
+    const color = c.is_next ? "#22C55E" : "#FBBF24";
+    const font = c.is_next
+      ? '800 18px "Segoe UI", system-ui, sans-serif'
+      : '700 15px "Segoe UI", system-ui, sans-serif';
+    ctx.font = font;
+    const textW = ctx.measureText(c.label).width;
+    const pillH = c.is_next ? 30 : 25;
+    const pillW = Math.max(pillH, textW + (c.is_next ? 18 : 14));
+    const px = x - pillW / 2;
+    const py = y - pillH / 2;
+
+    if (c.is_next) {
+      ctx.beginPath();
+      ctx.roundRect(px - 4, py - 4, pillW + 8, pillH + 8, pillH / 2 + 4);
+      ctx.fillStyle = "rgba(34, 197, 94, 0.22)";
+      ctx.fill();
+    }
+
+    ctx.beginPath();
+    ctx.roundRect(px, py, pillW, pillH, pillH / 2);
+    ctx.fillStyle = "rgba(9, 11, 16, 0.90)";
+    ctx.fill();
+    ctx.lineWidth = c.is_next ? 2.5 : 2;
+    ctx.strokeStyle = color;
+    ctx.stroke();
+
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillStyle = color;
+    ctx.fillText(c.label, x, y + 0.5);
+
+    const distText = `${Math.round(c.dist)}м`;
+    ctx.font = '600 11px "Segoe UI", system-ui, sans-serif';
+    ctx.textBaseline = "top";
+    ctx.lineWidth = 3;
+    ctx.strokeStyle = "rgba(0, 0, 0, 0.85)";
+    ctx.strokeText(distText, x, py + pillH + 3);
+    ctx.fillStyle = "#E4E4E7";
+    ctx.fillText(distText, x, py + pillH + 3);
+  }
+  ctx.restore();
+}
+
 function drawEspFrame(
   canvas: HTMLCanvasElement,
   items: EspItem[],
   portauHint: PortauEspHint | null = null,
+  spyConsoles: SpyConsoleEsp[] = [],
 ) {
   const dpr = window.devicePixelRatio || 1;
   const cssW = window.innerWidth;
@@ -150,7 +230,7 @@ function drawEspFrame(
 
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   ctx.clearRect(0, 0, cssW, cssH);
-  if (items.length === 0 && !portauHint) return;
+  if (items.length === 0 && !portauHint && spyConsoles.length === 0) return;
 
   ctx.font = '600 12px "Segoe UI", system-ui, sans-serif';
   ctx.textAlign = "center";
@@ -183,6 +263,10 @@ function drawEspFrame(
     ctx.strokeText(text, x, textY);
     ctx.fillStyle = color;
     ctx.fillText(text, x, textY);
+  }
+
+  if (spyConsoles.length > 0) {
+    drawSpyConsoles(ctx, cssW, cssH, spyConsoles);
   }
 
   if (portauHint) {
@@ -225,6 +309,7 @@ export const EspCanvas: Component = () => {
             canvasRef,
             visible ? frame.items : [],
             visible ? (frame.portau_hint ?? null) : null,
+            visible ? (frame.spy_consoles ?? []) : [],
           );
         }
       } catch {

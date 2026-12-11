@@ -8,6 +8,7 @@ pub mod names;
 pub mod offsets;
 pub mod portau_reader;
 pub mod reader;
+pub mod spy_reader;
 pub mod type_info;
 #[cfg(target_os = "linux")]
 mod sys_input_linux;

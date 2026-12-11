@@ -1734,6 +1734,63 @@ pub fn resolve_vitals_offsets_for_build(
     }
 }
 
+/// Resolves the build-randomized `Obfuscated<u32>` cipher (used by `GameRules::mMissionVars`)
+/// directly from PE `.rdata`/`.text` anchored on `", but uploaded XP is "`.
+pub fn resolve_u32_cipher_from_pe_bytes(pe: &[u8]) -> Option<StatCipher32> {
+    let (text_va, text) = find_pe_section_slice(pe, b".text")?;
+    let (rdata_va, rdata) = find_pe_section_slice(pe, b".rdata")?;
+    let anchor = find_unique_cstr_rva(rdata, rdata_va, b", but uploaded XP is \0")?;
+    let xrefs = collect_rip_lea_xrefs(text, text_va, &[anchor]);
+    let &x = xrefs.get(&anchor)?.first()?;
+
+    let addr_shift = parse_sar_imm8(&text[x.saturating_sub(0x180)..x])?;
+    let dec_win = text.get(x..(x + 0x120).min(text.len()))?;
+    // Locate the first 32-bit rotate in the decode block following the log string.
+    let (rot_pos, rot_left) = (0..dec_win.len().saturating_sub(12)).find_map(|i| {
+        let w = &dec_win[i..];
+        if w[0] == 0xC1 && (0xC0..=0xCF).contains(&w[1]) && w[2] > 0 && w[2] < 32 {
+            let r = if w[1] < 0xC8 { w[2] } else { (32 - w[2]) & 31 };
+            Some((i, r))
+        } else if w[0] == 0xD1 && (0xC0..=0xCF).contains(&w[1]) {
+            Some((i, if w[1] < 0xC8 { 1 } else { 31 }))
+        } else {
+            None
+        }
+    })?;
+    let body = &dec_win[rot_pos..(rot_pos + 24).min(dec_win.len())];
+    let (value_op, key) = parse_cipher32_value_op(body, false).or_else(|| {
+        // Handle short `eax` immediate encodings (`35 imm32` = xor eax, `2D imm32` = sub eax).
+        for (i, w) in body.windows(5).enumerate() {
+            let rex_w = i > 0 && body[i - 1] == 0x48;
+            if rex_w {
+                continue;
+            }
+            if w[0] == 0x35 {
+                let op = if has_reg_alu32(&body[..i], 0x29, 0x2B) {
+                    CipherOp::SubXor
+                } else {
+                    CipherOp::Xor
+                };
+                return Some((op, u32_le(w, 1)));
+            }
+            if w[0] == 0x2D {
+                return Some((CipherOp::XorSub, u32_le(w, 1)));
+            }
+        }
+        None
+    })?;
+    let (shadow_op, shadow_mask) = find_shadow_op32(text, key, rot_left)?;
+    let cipher = StatCipher32 {
+        addr_shift,
+        rot_left,
+        value_op,
+        key,
+        shadow_op,
+        shadow_mask,
+    };
+    cipher.is_valid().then_some(cipher)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

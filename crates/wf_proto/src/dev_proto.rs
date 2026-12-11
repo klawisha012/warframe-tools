@@ -443,6 +443,17 @@ pub struct EspItemDto {
     pub categories: Vec<String>,
 }
 
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct SpyConsoleEspDto {
+    pub vault: String,
+    pub label: String,
+    pub step: u8,
+    pub is_next: bool,
+    pub x: f32,
+    pub y: f32,
+    pub dist: f32,
+}
+
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct EspFrameResponse {
     pub enabled: bool,
@@ -451,6 +462,8 @@ pub struct EspFrameResponse {
     pub items: Vec<EspItemDto>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub portau_hint: Option<crate::portau::PortauEspHintDto>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub spy_consoles: Vec<SpyConsoleEspDto>,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]

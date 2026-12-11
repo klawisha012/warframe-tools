@@ -2009,41 +2009,48 @@ fn apply_esp_config_patch(body: &str) -> Result<EspConfigDto, String> {
     Ok(cfg.clone())
 }
 
+const SPY_ESP_MAX_DIST_M: f32 = 120.0;
+
 fn build_esp_frame(shared: &RwLock<Shared>) -> EspFrameResponse {
     let cfg = esp_config().read().unwrap().clone();
     let portau_hint = crate::ui::portau_worker::PortauRuntime::global().current_esp_hint();
+    let raw_spy = wf_mem::spy_reader::latest_spy_consoles();
     let objects_esp_active = cfg.enabled && !(cfg.categories.is_empty() && cfg.exact.is_empty());
-    if !objects_esp_active && portau_hint.is_none() {
+    let has_any_source = objects_esp_active || portau_hint.is_some() || !raw_spy.is_empty();
+    if !has_any_source {
         return EspFrameResponse {
             enabled: cfg.enabled,
             hidden: true,
             rect: [0; 4],
             items: Vec::new(),
             portau_hint: None,
+            spy_consoles: Vec::new(),
         };
     }
     let s = shared.read().unwrap();
     let Some(ref snap) = s.snapshot else {
         return EspFrameResponse {
-            enabled: objects_esp_active || portau_hint.is_some(),
+            enabled: has_any_source,
             hidden: true,
             rect: [0; 4],
             items: Vec::new(),
             portau_hint,
+            spy_consoles: Vec::new(),
         };
     };
     if snap.hidden || snap.rect[2] <= 0 || snap.rect[3] <= 0 {
         return EspFrameResponse {
-            enabled: objects_esp_active || portau_hint.is_some(),
+            enabled: has_any_source,
             hidden: true,
             rect: snap.rect,
             items: Vec::new(),
             portau_hint,
+            spy_consoles: Vec::new(),
         };
     }
+    let matrix = LIVE.read().unwrap().unwrap_or(snap.matrix);
+    let player = LIVE_PLAYER.read().unwrap().unwrap_or(snap.player);
     let items: Vec<EspItemDto> = if objects_esp_active {
-        let matrix = LIVE.read().unwrap().unwrap_or(snap.matrix);
-        let player = LIVE_PLAYER.read().unwrap().unwrap_or(snap.player);
         let exact_set: HashSet<&str> = cfg.exact.iter().map(String::as_str).collect();
         let cat_set: HashSet<&str> = cfg.categories.iter().map(String::as_str).collect();
 
@@ -2079,12 +2086,48 @@ fn build_esp_frame(shared: &RwLock<Shared>) -> EspFrameResponse {
     } else {
         Vec::new()
     };
+    let spy_consoles: Vec<SpyConsoleEspDto> = raw_spy
+        .into_iter()
+        .filter_map(|m| {
+            let dist = d3(player, m.pos);
+            if dist > SPY_ESP_MAX_DIST_M {
+                return None;
+            }
+            let [x, y] = project(&matrix, &m.pos)?;
+            let label = m
+                .steps
+                .iter()
+                .map(|s| s.to_string())
+                .collect::<Vec<_>>()
+                .join(", ");
+            Some(SpyConsoleEspDto {
+                vault: m.vault,
+                label,
+                step: *m.steps.first()?,
+                is_next: m.is_next,
+                x,
+                y,
+                dist,
+            })
+        })
+        .collect();
+    if !objects_esp_active && portau_hint.is_none() && spy_consoles.is_empty() {
+        return EspFrameResponse {
+            enabled: false,
+            hidden: true,
+            rect: snap.rect,
+            items: Vec::new(),
+            portau_hint: None,
+            spy_consoles: Vec::new(),
+        };
+    }
     EspFrameResponse {
         enabled: true,
         hidden: false,
         rect: snap.rect,
         items,
         portau_hint,
+        spy_consoles,
     }
 }
 

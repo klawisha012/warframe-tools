@@ -589,6 +589,7 @@ export async function fetchEspFrame(
       payload.portau_hint && typeof payload.portau_hint === "object"
         ? (payload.portau_hint as PortauEspHint)
         : null,
+    spy_consoles: Array.isArray(payload.spy_consoles) ? payload.spy_consoles : [],
   };
 }
 

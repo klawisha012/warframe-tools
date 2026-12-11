@@ -120,6 +120,9 @@ _Avoid_: бот Порто, авто-Порто
 **MiningWorker**:
 **Process Worker** для полуавтоматической добычи руды: читает `MiningLaserReticle.lua` напрямую из Lua VM (`wf_mem::mining_reader`) и отпускает ЛКМ через **Input Lease** под **Focus Guard** в `gemSpot` (или `sweetSpot`, если `gemSpot` отсутствует).
 
+**Fornax Spy Console ESP**:
+Автоматическая ESP-разметка порядка взлома консолей хранилищ шпионажа Fornax (`wf_mem::spy_reader` + `EspCanvas`): декодирует `VaultCodeOne`/`VaultCodeTwo`/`VaultCodeThree` из `GameRules::mMissionVars` (`Obfuscated<u32>`), сопоставляет их с `FornaxSpyHackNodeA..E` / `FornaxNodeHack` и живым прогрессом `PortCounter(HackTotal)` и подсвечивает нужную последовательность шагов (`1`, `2`, `3`) прямо поверх консолей.
+
 **UI Modal Worker**:
 Семейство воркеров для взаимодействия с 2D-экранами и модалками игры (звёздная карта, выбор варианта миссии, голосование бесконечных миссий, доска заказов хаба, пропуск катсцен, оживление).
 
