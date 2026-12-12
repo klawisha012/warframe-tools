@@ -2897,6 +2897,9 @@ pub(crate) mod tests {
 
     #[test]
     fn http_route_ping_and_tune_default_cipher_work_headless() {
+        let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let saved_cfg = engine::CONFIG.lock().unwrap().clone();
+        *engine::CONFIG.lock().unwrap() = engine::TasConfig::default();
         let shared = RwLock::new(Shared {
             snapshot: None,
             error: String::new(),
@@ -2927,19 +2930,13 @@ pub(crate) mod tests {
         assert_eq!(updated["target_rotations"], 3);
 
         // Restore defaults for other tests sharing global CONFIG.
-        let (st, _) = route_request(
-            "POST",
-            "/tune",
-            "",
-            r#"{"hack_mode":"cipher","target_rotations":1}"#,
-            &shared,
-            DEFAULT_TAS_PORT,
-        );
-        assert_eq!(st, 200);
+        *engine::CONFIG.lock().unwrap() = saved_cfg;
     }
 
     #[test]
     fn http_route_ctrl_updates_profile_and_disables_walk_headless() {
+        let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let saved_cfg = engine::CONFIG.lock().unwrap().clone();
         let shared = RwLock::new(Shared {
             snapshot: None,
             error: String::new(),
@@ -2955,6 +2952,7 @@ pub(crate) mod tests {
         assert_eq!(st, 200);
         let state: StateResponse = serde_json::from_str(&body).expect("valid state json");
         assert!(!state.walk.on);
+        *engine::CONFIG.lock().unwrap() = saved_cfg;
     }
 
     #[test]

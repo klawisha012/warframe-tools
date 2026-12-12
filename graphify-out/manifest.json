@@ -756,9 +756,9 @@
     "semantic_hash": ""
   },
   "apps/wf-bot/src/tas/dev_api.rs": {
-    "mtime": 1797020916.7839463,
-    "seen": 1797021165.280662,
-    "ast_hash": "14a9e24476747186db83ec72fdef0e3b",
+    "mtime": 1797073684.0169792,
+    "seen": 1797073703.3112466,
+    "ast_hash": "359e7714ab22aec99125944979058b13",
     "semantic_hash": ""
   },
   "apps/wf-bot/src/tas/engine.rs": {
@@ -1110,8 +1110,8 @@
     "semantic_hash": ""
   },
   "apps/wf-bot/config/abilities.json": {
-    "mtime": 1796910732.6317196,
-    "seen": 1796910776.513207,
+    "mtime": 1797073727.2002165,
+    "seen": 1797073736.8238838,
     "ast_hash": "2636008e02c1881e66bf0cd9d8ba302f",
     "semantic_hash": ""
   },
