@@ -233,7 +233,7 @@ _Avoid_: Web Overlay
 _Avoid_: HTML-скрейпер маркета, WFM v1 парсер
 
 **InventoryWorker**:
-Модуль инвентаря `wf-bot` (`apps/wf-bot/src/ui/inventory_worker.rs`) по архитектуре AlecaFrame: расшифровывает локальный снимок Warframe `%LOCALAPPDATA%\AlecaFrame\lastData.dat` (AES-128-CBC / PKCS#7), сопоставляет предметы с метаданными `%LOCALAPPDATA%\AlecaFrame\cachedData\json\*.json` по 6 категориям (`parts`, `relics`, `mods`, `arcanes`, `sets`, `misc`), рассчитывает дукаты, дуканатор и сборку прайм-сетов, обогащает ценами и ордерами из **MarketWorker** и подставляет `amount_owned` в «Мои ордера».
+Модуль инвентаря и компаньона `wf-bot` (`apps/wf-bot/src/ui/inventory_worker.rs`) по архитектуре AlecaFrame: расшифровывает локальный снимок Warframe `%LOCALAPPDATA%\AlecaFrame\lastData.dat` (AES-128-CBC / PKCS#7), сопоставляет предметы с метаданными `%LOCALAPPDATA%\AlecaFrame\cachedData\json\*.json` и обслуживает **Инвентарь** (6 категорий, дукаты, дуканатор, прайм-сеты, сверка `amount_owned` в «Мои ордера»), **Relic Planner** (соло и 4x Radshare EV), **Foundry** (готово к крафту / в кузнице / недостающие части), **Riven Explorer** (открытые и закрытые разломы), **Mastery Helper** (прогресс MR и неизученные предметы) и **World Timers / Stats** (`api.warframestat.us/pc` + сводка аккаунта).
 _Avoid_: Memory Inventory Reader
 
 **Слой overlay (Layer Shell)**:

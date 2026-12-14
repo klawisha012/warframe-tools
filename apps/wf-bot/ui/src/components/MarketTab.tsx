@@ -51,6 +51,13 @@ import {
   defaultMarketMyOrdersResponse,
   defaultMarketWsState,
 } from "../types";
+import {
+  FoundryView,
+  MasteryHelperView,
+  RelicPlannerView,
+  RivenExplorerView,
+  WorldTimersView,
+} from "./AlecaCompanionViews";
 import { RefreshIcon, SearchIcon } from "./Icons";
 import { InventoryView } from "./InventoryView";
 
@@ -61,7 +68,17 @@ export interface MarketTabProps {
   onStateChange: (next: MarketScanState) => void;
 }
 
-type MarketSubView = "quotes" | "orders" | "inventory" | "analytics" | "live";
+type MarketSubView =
+  | "quotes"
+  | "orders"
+  | "inventory"
+  | "relics"
+  | "foundry"
+  | "rivens"
+  | "mastery"
+  | "world"
+  | "analytics"
+  | "live";
 type AnalyticsDetailTab = "history" | "sales" | "purchases" | "partners";
 type OrderCategory = "all" | "parts" | "relics" | "mods" | "arcanes" | "sets" | "misc";
 type OrderSortKey = "name" | "platinum" | "quantity";
@@ -749,9 +766,9 @@ export const MarketTab: Component<MarketTabProps> = (props) => {
       class="flex flex-col gap-3"
       data-testid="tab-panel-market"
     >
-      {/* AlecaFrame-style Trading Sub-Navigation */}
+      {/* AlecaFrame-style Trading & Companion Sub-Navigation */}
       <section class="wf-surface-card flex flex-wrap items-center justify-between gap-2 rounded-lg p-2.5">
-        <div class="wf-well flex items-center gap-1 rounded-md p-0.5">
+        <div class="wf-well flex flex-wrap items-center gap-1 rounded-md p-0.5">
           <button
             type="button"
             data-testid="market-subtab-quotes"
@@ -796,6 +813,29 @@ export const MarketTab: Component<MarketTabProps> = (props) => {
           >
             Инвентарь
           </button>
+          {(
+            [
+              ["relics", "Реликвии"],
+              ["foundry", "Кузница"],
+              ["rivens", "Разломы"],
+              ["mastery", "Мастерство"],
+              ["world", "Мир и Стат."],
+            ] as const
+          ).map(([id, label]) => (
+            <button
+              type="button"
+              data-testid={`market-subtab-${id}`}
+              aria-pressed={subView() === id}
+              onClick={() => setSubView(id)}
+              class="wf-btn px-2.5 py-1 text-xs font-medium"
+              classList={{
+                "wf-btn-accent": subView() === id,
+                "border-transparent bg-transparent": subView() !== id,
+              }}
+            >
+              {label}
+            </button>
+          ))}
           <button
             type="button"
             data-testid="market-subtab-analytics"
@@ -2254,6 +2294,59 @@ export const MarketTab: Component<MarketTabProps> = (props) => {
               handleInspectItem(slug, true);
             }}
           />
+        </Match>
+
+        {/* ═══════════════ VIEWS 4-8: RELICS, FOUNDRY, RIVENS, MASTERY, WORLD ═══════════════ */}
+        <Match when={subView() === "relics"}>
+          <RelicPlannerView
+            connected={props.connected}
+            port={props.port}
+            onOpenQuotes={(slug, mode, qty) => {
+              setQuoteMode(mode);
+              if (qty && qty > 0) setCompQty(String(qty));
+              setSubView("quotes");
+              handleInspectItem(slug, true);
+            }}
+          />
+        </Match>
+        <Match when={subView() === "foundry"}>
+          <FoundryView
+            connected={props.connected}
+            port={props.port}
+            onOpenQuotes={(slug, mode, qty) => {
+              setQuoteMode(mode);
+              if (qty && qty > 0) setCompQty(String(qty));
+              setSubView("quotes");
+              handleInspectItem(slug, true);
+            }}
+          />
+        </Match>
+        <Match when={subView() === "rivens"}>
+          <RivenExplorerView
+            connected={props.connected}
+            port={props.port}
+            onOpenQuotes={(slug, mode, qty) => {
+              setQuoteMode(mode);
+              if (qty && qty > 0) setCompQty(String(qty));
+              setSubView("quotes");
+              handleInspectItem(slug, true);
+            }}
+          />
+        </Match>
+        <Match when={subView() === "mastery"}>
+          <MasteryHelperView
+            connected={props.connected}
+            port={props.port}
+            onOpenQuotes={(slug, mode, qty) => {
+              setQuoteMode(mode);
+              if (qty && qty > 0) setCompQty(String(qty));
+              setSubView("quotes");
+              handleInspectItem(slug, true);
+            }}
+          />
+        </Match>
+        <Match when={subView() === "world"}>
+          <WorldTimersView connected={props.connected} port={props.port} />
         </Match>
 
         {/* ═══════════════ VIEW 4: PRO ANALYTICS & EE.LOG TRADE TRACKER ═══════════════ */}

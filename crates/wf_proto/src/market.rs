@@ -474,3 +474,224 @@ pub struct InventoryResponse {
     pub filtered_ducats: u64,
     pub items: Vec<InventoryItemDto>,
 }
+
+// ── AlecaFrame Relic Planner ────────────────────────────────────────────────────────────────
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct RelicRewardDto {
+    pub name_en: String,
+    pub name_ru: String,
+    pub slug: String,
+    pub rarity: String,
+    pub chance: f32,
+    pub ducats: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sell_price: Option<u32>,
+    pub owned_qty: u32,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct RelicPlannerItemDto {
+    pub unique_name: String,
+    pub slug: String,
+    pub name: String,
+    /// "lith" | "meso" | "neo" | "axi" | "requiem"
+    pub tier: String,
+    pub refinement: String,
+    pub quantity: u32,
+    pub vaulted: bool,
+    pub ev_plat_solo: f32,
+    pub ev_plat_squad4: f32,
+    pub ev_ducats_solo: f32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub relic_price: Option<u32>,
+    pub rewards: Vec<RelicRewardDto>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct RelicPlannerResponse {
+    pub available: bool,
+    pub total_matched: usize,
+    pub total_owned_relics: u32,
+    pub items: Vec<RelicPlannerItemDto>,
+}
+
+// ── AlecaFrame Foundry ──────────────────────────────────────────────────────────────────────
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FoundryComponentDto {
+    pub unique_name: String,
+    pub name_en: String,
+    pub name_ru: String,
+    pub slug: String,
+    pub needed: u32,
+    pub owned: u32,
+    pub tradable: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sell_price: Option<u32>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FoundryItemDto {
+    pub unique_name: String,
+    pub name: String,
+    pub slug: String,
+    /// "warframes" | "primary" | "secondary" | "melee" | "archwing" | "companions"
+    pub category: String,
+    pub is_prime: bool,
+    pub vaulted: bool,
+    pub mastery_req: u32,
+    pub owned: bool,
+    pub mastered: bool,
+    pub crafting: bool,
+    pub ready_to_build: bool,
+    pub owned_parts: u32,
+    pub total_parts: u32,
+    pub components: Vec<FoundryComponentDto>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FoundryResponse {
+    pub available: bool,
+    pub total_matched: usize,
+    pub ready_count: usize,
+    pub crafting_count: usize,
+    pub owned_count: usize,
+    pub mastered_count: usize,
+    pub items: Vec<FoundryItemDto>,
+}
+
+// ── AlecaFrame Riven Explorer ───────────────────────────────────────────────────────────────
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct RivenStatDto {
+    pub tag: String,
+    pub label: String,
+    pub value: f32,
+    pub is_curse: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct RivenItemDto {
+    pub id: String,
+    pub riven_type: String,
+    pub weapon_name: String,
+    pub veiled: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub challenge: Option<String>,
+    pub polarity: String,
+    pub rank: u32,
+    pub rerolls: u32,
+    pub mastery_req: u32,
+    pub stats: Vec<RivenStatDto>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct RivenExplorerResponse {
+    pub available: bool,
+    pub total_rivens: usize,
+    pub veiled_count: usize,
+    pub unveiled_count: usize,
+    pub items: Vec<RivenItemDto>,
+}
+
+// ── AlecaFrame Mastery Helper ───────────────────────────────────────────────────────────────
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MasteryCategoryStatDto {
+    pub category: String,
+    pub mastered: usize,
+    pub total: usize,
+    pub earned_xp: u64,
+    pub max_xp: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MasteryItemDto {
+    pub unique_name: String,
+    pub name: String,
+    pub slug: String,
+    pub category: String,
+    pub is_prime: bool,
+    pub vaulted: bool,
+    pub mastery_req: u32,
+    pub owned: bool,
+    pub ready_to_build: bool,
+    pub current_xp: u64,
+    pub potential_mastery_xp: u32,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MasteryHelperResponse {
+    pub available: bool,
+    pub player_level: u32,
+    pub total_mastery_xp: u64,
+    pub current_rank_xp: u64,
+    pub next_rank_xp: u64,
+    pub mastered_items: usize,
+    pub total_masterable: usize,
+    pub categories: Vec<MasteryCategoryStatDto>,
+    pub unmastered: Vec<MasteryItemDto>,
+}
+
+// ── AlecaFrame World Timers & Account Stats ─────────────────────────────────────────────────
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorldCycleDto {
+    pub id: String,
+    pub name: String,
+    pub state: String,
+    pub time_left: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VoidFissureDto {
+    pub id: String,
+    pub node: String,
+    pub mission_type: String,
+    pub enemy: String,
+    pub tier: String,
+    pub eta: String,
+    pub is_hard: bool,
+    pub is_storm: bool,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BaroStateDto {
+    pub active: bool,
+    pub location: String,
+    pub time_left: String,
+    pub inventory_count: usize,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SortieMissionDto {
+    pub mission_type: String,
+    pub modifier: String,
+    pub node: String,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SortieDto {
+    pub boss: String,
+    pub faction: String,
+    pub eta: String,
+    pub missions: Vec<SortieMissionDto>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorldTimersResponse {
+    pub fetched_at_unix: u64,
+    pub cycles: Vec<WorldCycleDto>,
+    pub baro: BaroStateDto,
+    pub sortie: SortieDto,
+    pub archon_hunt: SortieDto,
+    pub fissures: Vec<VoidFissureDto>,
+    pub summary: InventorySummaryDto,
+    pub owned_warframes: usize,
+    pub owned_weapons: usize,
+    pub owned_companions: usize,
+    pub owned_rivens: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_error: Option<String>,
+}

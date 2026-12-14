@@ -1229,6 +1229,20 @@ describe("App overlay UI", () => {
       expect(getByTestId("inventory-card-creeping_bullseye").textContent).toContain("Vaulted");
     });
 
+    // Switch through all 5 AlecaFrame companion tabs (Relics, Foundry, Rivens, Mastery, World)
+    for (const [tabId, panelId] of [
+      ["market-subtab-relics", "market-relics-panel"],
+      ["market-subtab-foundry", "market-foundry-panel"],
+      ["market-subtab-rivens", "market-rivens-panel"],
+      ["market-subtab-mastery", "market-mastery-panel"],
+      ["market-subtab-world", "market-world-panel"],
+    ] as const) {
+      fireEvent.click(getByTestId(tabId));
+      await waitFor(() => {
+        expect(getByTestId(panelId)).toBeTruthy();
+      });
+    }
+
     // Switch to dedicated Live WS Feed sub-tab
     fireEvent.click(getByTestId("market-subtab-live"));
     await waitFor(() => {

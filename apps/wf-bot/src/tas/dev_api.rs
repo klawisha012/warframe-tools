@@ -598,6 +598,60 @@ fn route_request(method: &str, path: &str, query_str: &str, body: &str, shared: 
             });
             (200, serde_json::to_string(&resp).unwrap())
         }
+        ("GET", "/market/relics") => {
+            let tier = q.get("tier").map(String::as_str).unwrap_or("all");
+            let search = q.get("q").map(String::as_str).unwrap_or("");
+            let sort = q.get("sort").map(String::as_str).unwrap_or("plat");
+            let desc = q.get("desc").map(String::as_str) != Some("0");
+            let owned_only = q.get("owned").map(String::as_str) != Some("0");
+            let vaulted = q.get("vaulted").map(String::as_str).unwrap_or("all");
+            let limit = q
+                .get("limit")
+                .and_then(|v| v.parse::<usize>().ok())
+                .unwrap_or(80);
+            let resp = crate::ui::inventory_worker::InventoryRuntime::global().query_relics(
+                tier, search, sort, desc, owned_only, vaulted, limit,
+            );
+            (200, serde_json::to_string(&resp).unwrap())
+        }
+        ("GET", "/market/foundry") => {
+            let category = q.get("category").map(String::as_str).unwrap_or("all");
+            let status = q.get("status").map(String::as_str).unwrap_or("all");
+            let search = q.get("q").map(String::as_str).unwrap_or("");
+            let limit = q
+                .get("limit")
+                .and_then(|v| v.parse::<usize>().ok())
+                .unwrap_or(100);
+            let resp = crate::ui::inventory_worker::InventoryRuntime::global()
+                .query_foundry(category, status, search, limit);
+            (200, serde_json::to_string(&resp).unwrap())
+        }
+        ("GET", "/market/rivens") => {
+            let filter = q.get("filter").map(String::as_str).unwrap_or("all");
+            let search = q.get("q").map(String::as_str).unwrap_or("");
+            let resp = crate::ui::inventory_worker::InventoryRuntime::global()
+                .query_rivens(filter, search);
+            (200, serde_json::to_string(&resp).unwrap())
+        }
+        ("GET", "/market/mastery") => {
+            let category = q.get("category").map(String::as_str).unwrap_or("all");
+            let search = q.get("q").map(String::as_str).unwrap_or("");
+            let limit = q
+                .get("limit")
+                .and_then(|v| v.parse::<usize>().ok())
+                .unwrap_or(100);
+            let resp = crate::ui::inventory_worker::InventoryRuntime::global()
+                .query_mastery(category, search, limit);
+            (200, serde_json::to_string(&resp).unwrap())
+        }
+        ("GET", "/market/world") => {
+            let force = q
+                .get("force")
+                .is_some_and(|v| v == "1" || v.eq_ignore_ascii_case("true"));
+            let resp = crate::ui::inventory_worker::InventoryRuntime::global()
+                .query_world_timers(force);
+            (200, serde_json::to_string(&resp).unwrap())
+        }
         ("POST", "/raycast") => match serde_json::from_str::<RaycastRequest>(body) {
             Ok(req) => (200, serde_json::to_string(&execute_raycast(&req)).unwrap()),
             Err(e) => (400, format!(r#"{{"error":"invalid raycast json: {e}"}}"#)),

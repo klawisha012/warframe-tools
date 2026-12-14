@@ -500,6 +500,192 @@ export function defaultInventoryResponse(): InventoryResponse {
   };
 }
 
+export interface RelicReward {
+  name_en: string;
+  name_ru: string;
+  slug: string;
+  rarity: string;
+  chance: number;
+  ducats: number;
+  sell_price: number | null;
+  owned_qty: number;
+}
+
+export interface RelicPlannerItem {
+  unique_name: string;
+  slug: string;
+  name: string;
+  tier: string;
+  refinement: string;
+  quantity: number;
+  vaulted: boolean;
+  ev_plat_solo: number;
+  ev_plat_squad4: number;
+  ev_ducats_solo: number;
+  relic_price: number | null;
+  rewards: RelicReward[];
+}
+
+export interface RelicPlannerResponse {
+  available: boolean;
+  total_matched: number;
+  total_owned_relics: number;
+  items: RelicPlannerItem[];
+}
+
+export interface FoundryComponent {
+  unique_name: string;
+  name_en: string;
+  name_ru: string;
+  slug: string;
+  needed: number;
+  owned: number;
+  tradable: boolean;
+  sell_price: number | null;
+}
+
+export interface FoundryItem {
+  unique_name: string;
+  name: string;
+  slug: string;
+  category: string;
+  is_prime: boolean;
+  vaulted: boolean;
+  mastery_req: number;
+  owned: boolean;
+  mastered: boolean;
+  crafting: boolean;
+  ready_to_build: boolean;
+  owned_parts: number;
+  total_parts: number;
+  components: FoundryComponent[];
+}
+
+export interface FoundryResponse {
+  available: boolean;
+  total_matched: number;
+  ready_count: number;
+  crafting_count: number;
+  owned_count: number;
+  mastered_count: number;
+  items: FoundryItem[];
+}
+
+export interface RivenStat {
+  tag: string;
+  label: string;
+  value: number;
+  is_curse: boolean;
+}
+
+export interface RivenItem {
+  id: string;
+  riven_type: string;
+  weapon_name: string;
+  veiled: boolean;
+  challenge: string | null;
+  polarity: string;
+  rank: number;
+  rerolls: number;
+  mastery_req: number;
+  stats: RivenStat[];
+}
+
+export interface RivenExplorerResponse {
+  available: boolean;
+  total_rivens: number;
+  veiled_count: number;
+  unveiled_count: number;
+  items: RivenItem[];
+}
+
+export interface MasteryCategoryStat {
+  category: string;
+  mastered: number;
+  total: number;
+  earned_xp: number;
+  max_xp: number;
+}
+
+export interface MasteryItem {
+  unique_name: string;
+  name: string;
+  slug: string;
+  category: string;
+  is_prime: boolean;
+  vaulted: boolean;
+  mastery_req: number;
+  owned: boolean;
+  ready_to_build: boolean;
+  current_xp: number;
+  potential_mastery_xp: number;
+}
+
+export interface MasteryHelperResponse {
+  available: boolean;
+  player_level: number;
+  total_mastery_xp: number;
+  current_rank_xp: number;
+  next_rank_xp: number;
+  mastered_items: number;
+  total_masterable: number;
+  categories: MasteryCategoryStat[];
+  unmastered: MasteryItem[];
+}
+
+export interface WorldCycle {
+  id: string;
+  name: string;
+  state: string;
+  time_left: string;
+}
+
+export interface VoidFissure {
+  id: string;
+  node: string;
+  mission_type: string;
+  enemy: string;
+  tier: string;
+  eta: string;
+  is_hard: boolean;
+  is_storm: boolean;
+}
+
+export interface BaroState {
+  active: boolean;
+  location: string;
+  time_left: string;
+  inventory_count: number;
+}
+
+export interface SortieMission {
+  mission_type: string;
+  modifier: string;
+  node: string;
+}
+
+export interface SortieData {
+  boss: string;
+  faction: string;
+  eta: string;
+  missions: SortieMission[];
+}
+
+export interface WorldTimersResponse {
+  fetched_at_unix: number;
+  cycles: WorldCycle[];
+  baro: BaroState;
+  sortie: SortieData;
+  archon_hunt: SortieData;
+  fissures: VoidFissure[];
+  summary: InventorySummary;
+  owned_warframes: number;
+  owned_weapons: number;
+  owned_companions: number;
+  owned_rivens: number;
+  last_error: string | null;
+}
+
 export function defaultMiningState(): MiningState {
   return {
     enabled: false,

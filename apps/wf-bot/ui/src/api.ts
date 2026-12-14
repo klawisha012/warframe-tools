@@ -16,11 +16,16 @@ import {
   type EspConfig,
   type EspConfigPatch,
   type EspFrameResponse,
+  type FoundryResponse,
   type HackMode,
   type InventoryCategory,
   type InventoryResponse,
   type InventorySort,
   type ManualTradeRequest,
+  type MasteryHelperResponse,
+  type RelicPlannerResponse,
+  type RivenExplorerResponse,
+  type WorldTimersResponse,
   type MarketAccount,
   type MarketAnalyticsResponse,
   type MarketBulkRepriceState,
@@ -1432,4 +1437,144 @@ export async function fetchMarketInventory(
 
 export async function postMarketInventoryReload(port: number): Promise<InventoryResponse> {
   return postMarketJson<InventoryResponse>(port, "/market/inventory/reload", {});
+}
+
+export async function fetchMarketRelics(
+  port: number,
+  params: {
+    tier?: string;
+    q?: string;
+    sort?: string;
+    desc?: boolean;
+    ownedOnly?: boolean;
+    vaulted?: string;
+    limit?: number;
+  } = {},
+  signal?: AbortSignal,
+): Promise<RelicPlannerResponse> {
+  const sp = new URLSearchParams();
+  if (params.tier) sp.set("tier", params.tier);
+  if (params.q) sp.set("q", params.q);
+  if (params.sort) sp.set("sort", params.sort);
+  if (params.desc === false) sp.set("desc", "0");
+  if (params.ownedOnly === false) sp.set("owned", "0");
+  if (params.vaulted && params.vaulted !== "all") sp.set("vaulted", params.vaulted);
+  if (params.limit) sp.set("limit", String(params.limit));
+  const res = await fetch(`${buildDaemonBaseUrl(port)}/market/relics?${sp.toString()}`, {
+    method: "GET",
+    headers: { Accept: "application/json" },
+    signal,
+  });
+  if (!res.ok) return { available: false, total_matched: 0, total_owned_relics: 0, items: [] };
+  return (await res.json()) as RelicPlannerResponse;
+}
+
+export async function fetchMarketFoundry(
+  port: number,
+  params: { category?: string; status?: string; q?: string; limit?: number } = {},
+  signal?: AbortSignal,
+): Promise<FoundryResponse> {
+  const sp = new URLSearchParams();
+  if (params.category) sp.set("category", params.category);
+  if (params.status) sp.set("status", params.status);
+  if (params.q) sp.set("q", params.q);
+  if (params.limit) sp.set("limit", String(params.limit));
+  const res = await fetch(`${buildDaemonBaseUrl(port)}/market/foundry?${sp.toString()}`, {
+    method: "GET",
+    headers: { Accept: "application/json" },
+    signal,
+  });
+  if (!res.ok) {
+    return {
+      available: false,
+      total_matched: 0,
+      ready_count: 0,
+      crafting_count: 0,
+      owned_count: 0,
+      mastered_count: 0,
+      items: [],
+    };
+  }
+  return (await res.json()) as FoundryResponse;
+}
+
+export async function fetchMarketRivens(
+  port: number,
+  params: { filter?: string; q?: string } = {},
+  signal?: AbortSignal,
+): Promise<RivenExplorerResponse> {
+  const sp = new URLSearchParams();
+  if (params.filter) sp.set("filter", params.filter);
+  if (params.q) sp.set("q", params.q);
+  const res = await fetch(`${buildDaemonBaseUrl(port)}/market/rivens?${sp.toString()}`, {
+    method: "GET",
+    headers: { Accept: "application/json" },
+    signal,
+  });
+  if (!res.ok) {
+    return { available: false, total_rivens: 0, veiled_count: 0, unveiled_count: 0, items: [] };
+  }
+  return (await res.json()) as RivenExplorerResponse;
+}
+
+export async function fetchMarketMastery(
+  port: number,
+  params: { category?: string; q?: string; limit?: number } = {},
+  signal?: AbortSignal,
+): Promise<MasteryHelperResponse> {
+  const sp = new URLSearchParams();
+  if (params.category) sp.set("category", params.category);
+  if (params.q) sp.set("q", params.q);
+  if (params.limit) sp.set("limit", String(params.limit));
+  const res = await fetch(`${buildDaemonBaseUrl(port)}/market/mastery?${sp.toString()}`, {
+    method: "GET",
+    headers: { Accept: "application/json" },
+    signal,
+  });
+  if (!res.ok) {
+    return {
+      available: false,
+      player_level: 0,
+      total_mastery_xp: 0,
+      current_rank_xp: 0,
+      next_rank_xp: 1,
+      mastered_items: 0,
+      total_masterable: 0,
+      categories: [],
+      unmastered: [],
+    };
+  }
+  return (await res.json()) as MasteryHelperResponse;
+}
+
+export async function fetchMarketWorldTimers(
+  port: number,
+  force = false,
+  signal?: AbortSignal,
+): Promise<WorldTimersResponse> {
+  const res = await fetch(
+    `${buildDaemonBaseUrl(port)}/market/world${force ? "?force=1" : ""}`,
+    {
+      method: "GET",
+      headers: { Accept: "application/json" },
+      signal,
+    },
+  );
+  if (!res.ok) {
+    return {
+      fetched_at_unix: 0,
+      cycles: [],
+      baro: { active: false, location: "", time_left: "—", inventory_count: 0 },
+      sortie: { boss: "", faction: "", eta: "—", missions: [] },
+      archon_hunt: { boss: "", faction: "", eta: "—", missions: [] },
+      fissures: [],
+      summary: defaultInventoryResponse().summary,
+      owned_warframes: 0,
+      owned_weapons: 0,
+      owned_companions: 0,
+      owned_rivens: 0,
+      last_error: `HTTP ${res.status}`,
+    };
+  }
+  return (await res.json()) as WorldTimersResponse;
 }
