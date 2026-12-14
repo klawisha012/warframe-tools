@@ -1264,6 +1264,10 @@ export async function postMarketVisibilityAll(port: number, visible: boolean): P
   await postMarketJson(port, "/market/orders/visibility_all", { visible });
 }
 
+export async function postMarketDeleteAllOrders(port: number): Promise<void> {
+  await postMarketJson(port, "/market/orders/delete_all", {});
+}
+
 export async function postMarketBulkRepriceStart(port: number): Promise<MarketBulkRepriceState> {
   const raw = await postMarketJson<Partial<MarketBulkRepriceState>>(
     port,

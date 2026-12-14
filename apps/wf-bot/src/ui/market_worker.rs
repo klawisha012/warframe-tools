@@ -1898,6 +1898,16 @@ impl MarketRuntime {
         Ok(changed)
     }
 
+    pub fn delete_all_orders(&self) -> Result<usize, String> {
+        let resp = self.fetch_my_orders()?;
+        let mut deleted = 0usize;
+        for o in resp.orders {
+            self.delete_order(&o.id)?;
+            deleted += 1;
+        }
+        Ok(deleted)
+    }
+
     /// AlecaFrame `WFMarketBulkPrices`: matches every user order to lowest competing ingame sell / highest buy.
     pub fn start_bulk_reprice(&self) -> Result<MarketBulkRepriceStateDto, String> {
         let _ = self.require_auth()?;

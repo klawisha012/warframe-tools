@@ -64,6 +64,7 @@ import {
   type RouteResponse,
   type TunePatch,
   type TuneState,
+  type WorkspaceSection,
   defaultAbilitySystemConfig,
   defaultEspConfig,
   defaultMarketScanState,
@@ -98,6 +99,7 @@ export const App: Component<AppProps> = (props) => {
     (!tauri ? readStoredPort() : null) ?? DEFAULT_DAEMON_PORT,
   );
   const [expanded, setExpanded] = createSignal<boolean>(props.initialExpanded ?? !tauri);
+  const [activeSection, setActiveSection] = createSignal<WorkspaceSection>("bot");
   const [activeTab, setActiveTab] = createSignal<OverlayTab>("locomotion");
   const [connected, setConnected] = createSignal<boolean>(false);
   const [lastError, setLastError] = createSignal<string | null>(null);
@@ -603,7 +605,7 @@ export const App: Component<AppProps> = (props) => {
           if (activeTab() === "objects") {
             void loadFilteredObjects();
           }
-          if (activeTab() !== "market" && marketState().running) {
+          if (activeSection() !== "trade" && marketState().running) {
             void fetchMarketStatus(currentPort)
               .then((st) => {
                 if (!disposed) setMarketState(st);
@@ -699,8 +701,10 @@ export const App: Component<AppProps> = (props) => {
         miningState={miningState()}
         miningBusy={miningBusy()}
         marketState={marketState()}
+        activeSection={activeSection()}
         activeTab={activeTab()}
         lastError={lastError()}
+        onSelectSection={setActiveSection}
         onSelectTab={setActiveTab}
         onPortChange={handlePortChange}
         onCollapse={handleCollapse}

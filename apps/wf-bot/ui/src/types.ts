@@ -11,6 +11,7 @@ export type SupportedFrame = (typeof SUPPORTED_FRAMES)[number];
 export type FrameKind = "Generic" | SupportedFrame;
 export type VehicleKind = "None" | "Operator" | "Archwing" | "KDrive" | "Necramech";
 export type HackMode = "auto" | "cipher" | "manual";
+export type WorkspaceSection = "bot" | "trade";
 export type OverlayTab =
   | "autorun"
   | "locomotion"
@@ -18,7 +19,6 @@ export type OverlayTab =
   | "abilities"
   | "minigames"
   | "hacking"
-  | "market"
   | "objects"
   | "tune";
 

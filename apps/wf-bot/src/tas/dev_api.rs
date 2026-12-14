@@ -509,6 +509,12 @@ fn route_request(method: &str, path: &str, query_str: &str, body: &str, shared: 
                 Err(e) => (400, serde_json::json!({ "error": format!("invalid visibility json: {e}") }).to_string()),
             }
         }
+        ("POST", "/market/orders/delete_all") => {
+            match crate::ui::market_worker::MarketRuntime::global().delete_all_orders() {
+                Ok(deleted) => (200, serde_json::json!({ "ok": true, "deleted": deleted }).to_string()),
+                Err(e) => (400, serde_json::json!({ "error": e }).to_string()),
+            }
+        }
         ("POST", "/market/orders/reprice/start") => {
             match crate::ui::market_worker::MarketRuntime::global().start_bulk_reprice() {
                 Ok(st) => (200, serde_json::to_string(&st).unwrap()),

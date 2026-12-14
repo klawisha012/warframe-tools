@@ -21,6 +21,7 @@ import {
   postMarketBulkRepriceStop,
   postMarketCloseOrder,
   postMarketCreateOrder,
+  postMarketDeleteAllOrders,
   postMarketDeleteOrder,
   postMarketLogin,
   postMarketLogout,
@@ -59,8 +60,42 @@ export interface MarketTabProps {
   onStateChange: (next: MarketScanState) => void;
 }
 
-type MarketSubView = "quotes" | "orders" | "analytics";
+type MarketSubView = "quotes" | "orders" | "analytics" | "live";
 type AnalyticsDetailTab = "history" | "sales" | "purchases" | "partners";
+type OrderCategory = "all" | "parts" | "relics" | "mods" | "arcanes" | "sets" | "misc";
+type OrderSortKey = "name" | "platinum" | "quantity";
+type CategorySortKey = "net" | "received" | "spent";
+
+const ORDER_CATEGORIES: readonly { id: OrderCategory; label: string }[] = [
+  { id: "all", label: "Все" },
+  { id: "parts", label: "Части" },
+  { id: "relics", label: "Реликвии" },
+  { id: "mods", label: "Моды" },
+  { id: "arcanes", label: "Мистики" },
+  { id: "sets", label: "Сеты" },
+  { id: "misc", label: "Прочее" },
+];
+
+function orderMatchesCategory(o: MarketMyOrder, cat: OrderCategory): boolean {
+  if (cat === "all") return true;
+  const tags = o.tags;
+  const isSet = tags.includes("set");
+  const isRelic = tags.includes("relic");
+  const isMod = tags.includes("mod");
+  const isArcane = tags.includes("arcane_enhancement");
+  const isPart = !isSet && (tags.includes("prime") || tags.includes("component") || tags.includes("blueprint"));
+  if (cat === "sets") return isSet;
+  if (cat === "relics") return isRelic;
+  if (cat === "mods") return isMod;
+  if (cat === "arcanes") return isArcane;
+  if (cat === "parts") return isPart;
+  return !isSet && !isRelic && !isMod && !isArcane && !isPart;
+}
+
+function isSignificantPriceDiff(current: number, ref: number | null): boolean {
+  if (ref === null || ref <= 0 || ref === current) return false;
+  return Math.abs(ref - current) >= Math.max(5, current * 0.2);
+}
 
 const PLATFORMS: readonly { id: MarketPlatform; label: string }[] = [
   { id: "pc", label: "PC" },
@@ -179,7 +214,13 @@ export const MarketTab: Component<MarketTabProps> = (props) => {
   );
   const [ordersLoading, setOrdersLoading] = createSignal<boolean>(false);
   const [ordersSearch, setOrdersSearch] = createSignal<string>("");
+  const [ordersCategory, setOrdersCategory] = createSignal<OrderCategory>("all");
   const [ordersTypeFilter, setOrdersTypeFilter] = createSignal<"all" | "sell" | "buy">("all");
+  const [ordersVisFilter, setOrdersVisFilter] = createSignal<"all" | "visible" | "hidden">("all");
+  const [ordersSort, setOrdersSort] = createSignal<OrderSortKey>("name");
+  const [ordersSortDesc, setOrdersSortDesc] = createSignal<boolean>(false);
+  const [confirmDeleteId, setConfirmDeleteId] = createSignal<string | null>(null);
+  const [confirmDeleteAll, setConfirmDeleteAll] = createSignal<boolean>(false);
   const [editingId, setEditingId] = createSignal<string | null>(null);
   const [editPrice, setEditPrice] = createSignal<string>("");
   const [editQty, setEditQty] = createSignal<string>("");
@@ -193,6 +234,8 @@ export const MarketTab: Component<MarketTabProps> = (props) => {
   );
   const [liveEvents, setLiveEvents] = createSignal<MarketLiveEvent[]>([]);
   const [showLiveFeed, setShowLiveFeed] = createSignal<boolean>(true);
+  const [liveFilterType, setLiveFilterType] = createSignal<"all" | "sell" | "buy">("all");
+  const [liveSearch, setLiveSearch] = createSignal<string>("");
   const [wsBusy, setWsBusy] = createSignal<boolean>(false);
 
   // ── Analytics & EE.log Trade History state (AlecaFrame proAnalytics.html) ────────────────
@@ -200,6 +243,9 @@ export const MarketTab: Component<MarketTabProps> = (props) => {
     defaultMarketAnalyticsResponse(),
   );
   const [analyticsTab, setAnalyticsTab] = createSignal<AnalyticsDetailTab>("history");
+  const [analyticsCatSort, setAnalyticsCatSort] = createSignal<CategorySortKey>("net");
+  const [analyticsRankSearch, setAnalyticsRankSearch] = createSignal<string>("");
+  const [analyticsPage, setAnalyticsPage] = createSignal<number>(1);
   const [tradePartner, setTradePartner] = createSignal<string>("");
   const [tradeItem, setTradeItem] = createSignal<string>("");
   const [tradePlat, setTradePlat] = createSignal<string>("");
@@ -404,9 +450,16 @@ export const MarketTab: Component<MarketTabProps> = (props) => {
 
   const filteredMyOrders = createMemo(() => {
     const q = ordersSearch().trim().toLowerCase();
+    const cat = ordersCategory();
     const tf = ordersTypeFilter();
-    return myOrders().orders.filter((o) => {
+    const vf = ordersVisFilter();
+    const sortKey = ordersSort();
+    const desc = ordersSortDesc();
+    const rows = myOrders().orders.filter((o) => {
+      if (!orderMatchesCategory(o, cat)) return false;
       if (tf !== "all" && o.order_type !== tf) return false;
+      if (vf === "visible" && !o.visible) return false;
+      if (vf === "hidden" && o.visible) return false;
       if (
         q &&
         !o.name_ru.toLowerCase().includes(q) &&
@@ -417,6 +470,56 @@ export const MarketTab: Component<MarketTabProps> = (props) => {
       }
       return true;
     });
+    const dir = desc ? -1 : 1;
+    return [...rows].sort((a, b) => {
+      if (sortKey === "platinum") return (a.platinum - b.platinum) * dir;
+      if (sortKey === "quantity") return (a.quantity - b.quantity) * dir;
+      return a.name_ru.localeCompare(b.name_ru) * dir;
+    });
+  });
+
+  const filteredLiveEvents = createMemo(() => {
+    const ft = liveFilterType();
+    const q = liveSearch().trim().toLowerCase();
+    return liveEvents().filter((ev) => {
+      if (ft !== "all" && ev.order_type !== ft) return false;
+      if (
+        q &&
+        !ev.name_ru.toLowerCase().includes(q) &&
+        !ev.name_en.toLowerCase().includes(q) &&
+        !ev.ingame_name.toLowerCase().includes(q)
+      ) {
+        return false;
+      }
+      return true;
+    });
+  });
+
+  const sortedCategories = createMemo(() => {
+    const key = analyticsCatSort();
+    return [...analytics().categories].sort((a, b) => b[key] - a[key]);
+  });
+
+  const largestSale = createMemo(() => {
+    let best: { name: string; plat: number } | null = null;
+    for (const t of analytics().recent_trades) {
+      if (t.plat_received > (best?.plat ?? 0)) {
+        const name = t.offered.map((i) => i.name).join(", ") || t.partner;
+        best = { name, plat: t.plat_received };
+      }
+    }
+    return best;
+  });
+
+  const largestPurchase = createMemo(() => {
+    let best: { name: string; plat: number } | null = null;
+    for (const t of analytics().recent_trades) {
+      if (t.plat_spent > (best?.plat ?? 0)) {
+        const name = t.received.map((i) => i.name).join(", ") || t.partner;
+        best = { name, plat: t.plat_spent };
+      }
+    }
+    return best;
   });
 
   // ── Action handlers ──────────────────────────────────────────────────────────────────────
@@ -695,6 +798,22 @@ export const MarketTab: Component<MarketTabProps> = (props) => {
               <span class="wf-mono ml-1 text-[10px] opacity-80">
                 ({analytics().total_trades})
               </span>
+            </Show>
+          </button>
+          <button
+            type="button"
+            data-testid="market-subtab-live"
+            aria-pressed={subView() === "live"}
+            onClick={() => setSubView("live")}
+            class="wf-btn px-2.5 py-1 text-xs font-medium"
+            classList={{
+              "wf-btn-accent": subView() === "live",
+              "border-transparent bg-transparent": subView() !== "live",
+            }}
+          >
+            Лента WS
+            <Show when={liveEvents().length > 0}>
+              <span class="wf-mono ml-1 text-[10px] opacity-80">({liveEvents().length})</span>
             </Show>
           </button>
         </div>
@@ -1673,6 +1792,15 @@ export const MarketTab: Component<MarketTabProps> = (props) => {
                   </button>
                   <button
                     type="button"
+                    disabled={ordersLoading() || myOrders().orders.length === 0}
+                    onClick={() => setConfirmDeleteAll((v) => !v)}
+                    class="wf-btn wf-btn-err px-2 py-1 text-[11px]"
+                    title="Удалить все ордера с warframe.market"
+                  >
+                    Удалить все
+                  </button>
+                  <button
+                    type="button"
                     onClick={handleLogout}
                     class="wf-btn px-2 py-1 text-[11px] text-[var(--wf-muted)]"
                   >
@@ -1681,16 +1809,94 @@ export const MarketTab: Component<MarketTabProps> = (props) => {
                 </div>
               </div>
 
+              <Show when={confirmDeleteAll()}>
+                <div class="flex flex-wrap items-center justify-between gap-2 rounded-md border border-[var(--wf-err-border)] bg-[var(--wf-err-soft)] px-2.5 py-1.5 text-[11px] text-[#fda4af]">
+                  <span>Удалить все {myOrders().orders.length} ордеров на warframe.market?</span>
+                  <div class="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => setConfirmDeleteAll(false)}
+                      class="wf-btn px-2 py-0.5 text-[10px]"
+                    >
+                      Отмена
+                    </button>
+                    <button
+                      type="button"
+                      disabled={ordersLoading()}
+                      onClick={() => {
+                        setConfirmDeleteAll(false);
+                        handleOrderMutation(
+                          () => postMarketDeleteAllOrders(props.port),
+                          "Все ордера удалены",
+                        );
+                      }}
+                      class="wf-btn wf-btn-err px-2 py-0.5 text-[10px] font-semibold"
+                    >
+                      Подтвердить удаление
+                    </button>
+                  </div>
+                </div>
+              </Show>
+
               <Show
                 when={
                   myOrders().bulk_reprice.running ||
                   myOrders().bulk_reprice.processed > 0
                 }
               >
-                <div class="wf-well rounded-md px-2.5 py-1.5 text-[11px] text-[var(--wf-muted)]">
-                  {myOrders().bulk_reprice.status}
-                </div>
+                {(() => {
+                  const br = () => myOrders().bulk_reprice;
+                  const pct = () =>
+                    br().total > 0
+                      ? Math.min(100, Math.round((br().processed / br().total) * 100))
+                      : 0;
+                  return (
+                    <div
+                      data-testid="market-bulk-reprice-progress"
+                      class="wf-well space-y-1.5 rounded-md px-2.5 py-2 text-[11px] text-[var(--wf-muted)]"
+                    >
+                      <div class="flex items-center justify-between gap-2">
+                        <span class="truncate text-[var(--wf-ink)]">{br().status}</span>
+                        <span class="wf-mono shrink-0 text-[10px]">
+                          {br().processed}/{br().total} ({pct()}%)
+                        </span>
+                      </div>
+                      <div class="h-1.5 w-full overflow-hidden rounded-full bg-white/[0.06]">
+                        <div
+                          class="h-full bg-[var(--wf-ok)] transition-[width] duration-150"
+                          style={{ width: `${pct()}%` }}
+                        />
+                      </div>
+                      <div class="wf-mono flex flex-wrap gap-3 text-[10px] text-[var(--wf-subtle)]">
+                        <span>обновлено: {br().updated}</span>
+                        <span>без изм.: {br().unchanged}</span>
+                        <span>пропущено: {br().skipped}</span>
+                        <Show when={br().failed > 0}>
+                          <span class="text-[#fda4af]">ошибок: {br().failed}</span>
+                        </Show>
+                      </div>
+                    </div>
+                  );
+                })()}
               </Show>
+
+              {/* AlecaFrame Order Categories */}
+              <div class="flex flex-wrap items-center gap-1">
+                <For each={ORDER_CATEGORIES}>
+                  {(cat) => (
+                    <button
+                      type="button"
+                      onClick={() => setOrdersCategory(cat.id)}
+                      class="wf-btn px-2 py-0.5 text-[11px]"
+                      classList={{
+                        "wf-btn-accent": ordersCategory() === cat.id,
+                      }}
+                    >
+                      {cat.label}
+                    </button>
+                  )}
+                </For>
+              </div>
 
               <div class="flex flex-wrap items-center gap-2">
                 <input
@@ -1698,7 +1904,7 @@ export const MarketTab: Component<MarketTabProps> = (props) => {
                   placeholder="Фильтр ваших ордеров..."
                   value={ordersSearch()}
                   onInput={(e) => setOrdersSearch(e.currentTarget.value)}
-                  class="wf-input flex-1 px-2.5 py-1 text-xs"
+                  class="wf-input min-w-[160px] flex-1 px-2.5 py-1 text-xs"
                 />
                 <div class="wf-well flex items-center gap-0.5 rounded-md p-0.5">
                   {(["all", "sell", "buy"] as const).map((t) => (
@@ -1714,6 +1920,41 @@ export const MarketTab: Component<MarketTabProps> = (props) => {
                       {t === "all" ? "Все" : t === "sell" ? "Продажа" : "Скупка"}
                     </button>
                   ))}
+                </div>
+                <div class="wf-well flex items-center gap-0.5 rounded-md p-0.5">
+                  {(["all", "visible", "hidden"] as const).map((v) => (
+                    <button
+                      type="button"
+                      onClick={() => setOrdersVisFilter(v)}
+                      class="wf-btn px-2 py-0.5 text-[11px]"
+                      classList={{
+                        "wf-btn-accent": ordersVisFilter() === v,
+                        "border-transparent bg-transparent": ordersVisFilter() !== v,
+                      }}
+                    >
+                      {v === "all" ? "Все" : v === "visible" ? "Видимые" : "Скрытые"}
+                    </button>
+                  ))}
+                </div>
+                <div class="flex items-center gap-1">
+                  <select
+                    aria-label="Сортировка ордеров"
+                    value={ordersSort()}
+                    onChange={(e) => setOrdersSort(e.currentTarget.value as OrderSortKey)}
+                    class="wf-input px-2 py-1 text-[11px]"
+                  >
+                    <option value="name">Имя</option>
+                    <option value="platinum">Платина</option>
+                    <option value="quantity">Кол-во</option>
+                  </select>
+                  <button
+                    type="button"
+                    onClick={() => setOrdersSortDesc((d) => !d)}
+                    class="wf-btn px-2 py-1 text-[11px]"
+                    title="Изменить направление сортировки"
+                  >
+                    {ordersSortDesc() ? "↓" : "↑"}
+                  </button>
                 </div>
               </div>
 
@@ -1775,11 +2016,26 @@ export const MarketTab: Component<MarketTabProps> = (props) => {
                                   disabled={ordersLoading() || refPrice() === o.platinum}
                                   onClick={() => handleMatchLowest(o)}
                                   class="wf-btn px-1.5 py-0.5 text-[10px]"
+                                  classList={{
+                                    "wf-btn-warn": isSignificantPriceDiff(o.platinum, refPrice()),
+                                  }}
                                   title="Поставить лучшую рыночную цену"
                                 >
                                   ← {refPrice()}p
                                 </button>
                               </Show>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setQuoteMode(o.order_type === "buy" ? "buy" : "sell");
+                                  setSubView("quotes");
+                                  handleInspectItem(o.slug, true);
+                                }}
+                                class="wf-btn px-1.5 py-0.5 text-[10px]"
+                                title="Открыть живые котировки предмета"
+                              >
+                                Сравнить
+                              </button>
                               <button
                                 type="button"
                                 disabled={ordersLoading()}
@@ -1838,6 +2094,7 @@ export const MarketTab: Component<MarketTabProps> = (props) => {
                               <button
                                 type="button"
                                 onClick={() => {
+                                  setConfirmDeleteId(null);
                                   if (editingId() === o.id) {
                                     setEditingId(null);
                                   } else {
@@ -1854,21 +2111,51 @@ export const MarketTab: Component<MarketTabProps> = (props) => {
                                 type="button"
                                 disabled={ordersLoading()}
                                 onClick={() =>
-                                  handleOrderMutation(
-                                    () => postMarketDeleteOrder(props.port, o.id),
-                                    "Ордер удалён",
-                                  )
+                                  setConfirmDeleteId((cur) => (cur === o.id ? null : o.id))
                                 }
                                 class="wf-btn wf-btn-err px-1.5 py-0.5 text-[10px]"
+                                title="Удалить ордер"
                               >
                                 ×
                               </button>
                             </div>
                           </div>
 
+                          <Show when={confirmDeleteId() === o.id}>
+                            <div class="flex flex-wrap items-center justify-between gap-2 rounded border border-[var(--wf-err-border)] bg-[var(--wf-err-soft)] px-2 py-1 text-[10px] text-[#fda4af]">
+                              <span>Удалить ордер «{o.name_ru}» с warframe.market?</span>
+                              <div class="flex items-center gap-1.5">
+                                <button
+                                  type="button"
+                                  onClick={() => setConfirmDeleteId(null)}
+                                  class="wf-btn px-2 py-0.5 text-[10px]"
+                                >
+                                  Отмена
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={ordersLoading()}
+                                  onClick={() => {
+                                    setConfirmDeleteId(null);
+                                    handleOrderMutation(
+                                      () => postMarketDeleteOrder(props.port, o.id),
+                                      "Ордер удалён",
+                                    );
+                                  }}
+                                  class="wf-btn wf-btn-err px-2 py-0.5 text-[10px] font-semibold"
+                                >
+                                  Удалить
+                                </button>
+                              </div>
+                            </div>
+                          </Show>
+
                           <Show when={editingId() === o.id}>
                             <form
                               onSubmit={(e) => handleSaveEditOrder(o, e)}
+                              onKeyDown={(e) => {
+                                if (e.key === "Escape") setEditingId(null);
+                              }}
                               class="flex flex-wrap items-center gap-2 pt-1"
                             >
                               <label class="flex items-center gap-1 text-[10px] text-[var(--wf-subtle)]">
@@ -1893,6 +2180,15 @@ export const MarketTab: Component<MarketTabProps> = (props) => {
                                   class="wf-input wf-mono w-16 px-1.5 py-0.5 text-xs"
                                 />
                               </label>
+                              <span class="wf-mono text-[10px] text-[var(--wf-muted)]">
+                                Итого:{" "}
+                                {Math.max(
+                                  0,
+                                  (Number.parseInt(editPrice(), 10) || 0) *
+                                    (Number.parseInt(editQty(), 10) || 0),
+                                )}
+                                p
+                              </span>
                               <button
                                 type="submit"
                                 class="wf-btn wf-btn-ok px-2 py-0.5 text-[10px] font-semibold"
@@ -1963,14 +2259,54 @@ export const MarketTab: Component<MarketTabProps> = (props) => {
               </div>
             </div>
 
+            {/* Highlights: Largest Sale & Largest Purchase (AlecaFrame proAnalytics.html) */}
+            <Show when={largestSale() || largestPurchase()}>
+              <div class="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                <div class="wf-surface-card flex items-center justify-between gap-2 rounded-lg px-3 py-2">
+                  <div class="min-w-0">
+                    <div class="text-[10px] text-[var(--wf-subtle)]">Крупнейшая продажа</div>
+                    <div class="truncate text-xs font-medium text-[var(--wf-ink)]">
+                      {largestSale()?.name ?? "Нет данных"}
+                    </div>
+                  </div>
+                  <span class="wf-mono shrink-0 text-xs font-semibold text-[var(--wf-ok)]">
+                    {largestSale() ? `+${largestSale()!.plat}p` : "—"}
+                  </span>
+                </div>
+                <div class="wf-surface-card flex items-center justify-between gap-2 rounded-lg px-3 py-2">
+                  <div class="min-w-0">
+                    <div class="text-[10px] text-[var(--wf-subtle)]">Крупнейшая покупка</div>
+                    <div class="truncate text-xs font-medium text-[var(--wf-ink)]">
+                      {largestPurchase()?.name ?? "Нет данных"}
+                    </div>
+                  </div>
+                  <span class="wf-mono shrink-0 text-xs font-semibold text-[#fda4af]">
+                    {largestPurchase() ? `-${largestPurchase()!.plat}p` : "—"}
+                  </span>
+                </div>
+              </div>
+            </Show>
+
             {/* Category Breakdown */}
             <Show when={analytics().categories.length > 0}>
               <div class="wf-surface-card rounded-lg p-3 space-y-2">
-                <div class="text-[11px] font-semibold text-[var(--wf-ink)]">
-                  Торговля по категориям
+                <div class="flex flex-wrap items-center justify-between gap-2">
+                  <div class="text-[11px] font-semibold text-[var(--wf-ink)]">
+                    Торговля по категориям
+                  </div>
+                  <select
+                    aria-label="Сортировка категорий"
+                    value={analyticsCatSort()}
+                    onChange={(e) => setAnalyticsCatSort(e.currentTarget.value as CategorySortKey)}
+                    class="wf-input px-2 py-0.5 text-[11px]"
+                  >
+                    <option value="net">По балансу</option>
+                    <option value="received">По полученному</option>
+                    <option value="spent">По потраченному</option>
+                  </select>
                 </div>
                 <div class="space-y-1.5">
-                  <For each={analytics().categories}>
+                  <For each={sortedCategories()}>
                     {(c) => (
                       <div class="space-y-0.5 text-[11px]">
                         <div class="flex items-center justify-between">
@@ -2158,39 +2494,87 @@ export const MarketTab: Component<MarketTabProps> = (props) => {
                 </Match>
 
                 <Match when={analyticsTab() === "sales" || analyticsTab() === "purchases"}>
-                  <Show
-                    when={
-                      (analyticsTab() === "sales"
+                  {(() => {
+                    const source = () =>
+                      analyticsTab() === "sales"
                         ? analytics().top_sales
-                        : analytics().top_purchases
-                      ).length > 0
-                    }
-                    fallback={
-                      <div class="py-4 text-center text-xs text-[var(--wf-subtle)]">
-                        Нет данных
-                      </div>
-                    }
-                  >
-                    <div class="space-y-1">
-                      <For
-                        each={
-                          analyticsTab() === "sales"
-                            ? analytics().top_sales
-                            : analytics().top_purchases
-                        }
-                      >
-                        {(row) => (
-                          <div class="wf-well flex items-center justify-between rounded px-2 py-1 text-[11px]">
-                            <span class="truncate text-[var(--wf-ink)]">{row.name}</span>
-                            <span class="wf-mono text-[var(--wf-muted)]">
-                              ×{row.quantity} ·{" "}
-                              <strong class="text-[var(--wf-ink)]">{row.total_plat}p</strong>
-                            </span>
+                        : analytics().top_purchases;
+                    const filtered = () => {
+                      const q = analyticsRankSearch().trim().toLowerCase();
+                      return q ? source().filter((r) => r.name.toLowerCase().includes(q)) : source();
+                    };
+                    const totalPages = () => Math.max(1, Math.ceil(filtered().length / 10));
+                    const curPage = () => Math.min(analyticsPage(), totalPages());
+                    const pageRows = () => filtered().slice((curPage() - 1) * 10, curPage() * 10);
+                    return (
+                      <div class="space-y-2">
+                        <input
+                          type="search"
+                          placeholder="Поиск в рейтинге..."
+                          value={analyticsRankSearch()}
+                          onInput={(e) => {
+                            setAnalyticsRankSearch(e.currentTarget.value);
+                            setAnalyticsPage(1);
+                          }}
+                          class="wf-input w-full px-2 py-1 text-xs"
+                        />
+                        <Show
+                          when={pageRows().length > 0}
+                          fallback={
+                            <div class="py-4 text-center text-xs text-[var(--wf-subtle)]">
+                              Нет данных
+                            </div>
+                          }
+                        >
+                          <div class="space-y-1">
+                            <For each={pageRows()}>
+                              {(row, idx) => (
+                                <div class="wf-well flex items-center justify-between rounded px-2 py-1 text-[11px]">
+                                  <span class="truncate text-[var(--wf-ink)]">
+                                    <span class="wf-mono mr-1.5 text-[10px] text-[var(--wf-subtle)]">
+                                      {(curPage() - 1) * 10 + idx() + 1}.
+                                    </span>
+                                    {row.name}
+                                  </span>
+                                  <span class="wf-mono text-[var(--wf-muted)]">
+                                    ×{row.quantity} ·{" "}
+                                    <strong class="text-[var(--wf-ink)]">{row.total_plat}p</strong>
+                                  </span>
+                                </div>
+                              )}
+                            </For>
                           </div>
-                        )}
-                      </For>
-                    </div>
-                  </Show>
+                          <Show when={totalPages() > 1}>
+                            <div class="flex items-center justify-between text-[10px] text-[var(--wf-subtle)]">
+                              <span>
+                                Стр. {curPage()} / {totalPages()} ({filtered().length})
+                              </span>
+                              <div class="flex items-center gap-1">
+                                <button
+                                  type="button"
+                                  disabled={curPage() <= 1}
+                                  onClick={() => setAnalyticsPage(Math.max(1, curPage() - 1))}
+                                  class="wf-btn px-2 py-0.5 text-[10px]"
+                                >
+                                  ←
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={curPage() >= totalPages()}
+                                  onClick={() =>
+                                    setAnalyticsPage(Math.min(totalPages(), curPage() + 1))
+                                  }
+                                  class="wf-btn px-2 py-0.5 text-[10px]"
+                                >
+                                  →
+                                </button>
+                              </div>
+                            </div>
+                          </Show>
+                        </Show>
+                      </div>
+                    );
+                  })()}
                 </Match>
 
                 <Match when={analyticsTab() === "partners"}>
@@ -2220,6 +2604,113 @@ export const MarketTab: Component<MarketTabProps> = (props) => {
                 </Match>
               </Switch>
             </div>
+          </section>
+        </Match>
+
+        {/* ═══════════════ VIEW 4: DEDICATED LIVE WEBSOCKET FEED ═══════════════ */}
+        <Match when={subView() === "live"}>
+          <section
+            data-testid="market-live-tab-panel"
+            class="wf-surface-card space-y-2.5 rounded-lg p-3"
+          >
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <div class="flex flex-wrap items-center gap-2">
+                <input
+                  type="search"
+                  placeholder="Поиск по предмету или игроку..."
+                  value={liveSearch()}
+                  onInput={(e) => setLiveSearch(e.currentTarget.value)}
+                  class="wf-input min-w-[180px] px-2.5 py-1 text-xs"
+                />
+                <div class="wf-well flex items-center gap-0.5 rounded-md p-0.5">
+                  {(["all", "sell", "buy"] as const).map((t) => (
+                    <button
+                      type="button"
+                      onClick={() => setLiveFilterType(t)}
+                      class="wf-btn px-2 py-0.5 text-[11px]"
+                      classList={{
+                        "wf-btn-accent": liveFilterType() === t,
+                        "border-transparent bg-transparent": liveFilterType() !== t,
+                      }}
+                    >
+                      {t === "all" ? "Все" : t === "sell" ? "WTS" : "WTB"}
+                    </button>
+                  ))}
+                </div>
+              </div>
+              <span class="wf-mono text-[10px] text-[var(--wf-subtle)]">
+                {filteredLiveEvents().length} событий · {wsState().status}
+              </span>
+            </div>
+
+            <Show
+              when={filteredLiveEvents().length > 0}
+              fallback={
+                <div class="py-8 text-center text-xs text-[var(--wf-subtle)]">
+                  Ожидание новых ордеров из Warframe Market WebSocket...
+                </div>
+              }
+            >
+              <div class="space-y-1">
+                <For each={filteredLiveEvents()}>
+                  {(ev) => (
+                    <div class="wf-well flex flex-wrap items-center justify-between gap-2 rounded-md px-2.5 py-1.5 text-xs">
+                      <div class="flex min-w-0 flex-1 items-center gap-2">
+                        <span
+                          class="rounded px-1.5 py-0.5 text-[9px] font-semibold uppercase"
+                          classList={{
+                            "bg-[var(--wf-ok-soft)] text-[var(--wf-ok)]": ev.order_type === "sell",
+                            "bg-[var(--wf-accent-soft)] text-[var(--wf-accent-text)]":
+                              ev.order_type === "buy",
+                          }}
+                        >
+                          {ev.order_type === "sell" ? "WTS" : "WTB"}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setQuoteMode(ev.order_type === "buy" ? "buy" : "sell");
+                            setSubView("quotes");
+                            handleInspectItem(ev.slug, true);
+                          }}
+                          class="truncate text-left font-medium text-[var(--wf-ink)] hover:underline"
+                        >
+                          {ev.name_ru}
+                        </button>
+                        <Show when={ev.rank !== null}>
+                          <span class="wf-mono text-[10px] text-[var(--wf-subtle)]">
+                            R{ev.rank}
+                          </span>
+                        </Show>
+                        <span class="truncate text-[11px] text-[var(--wf-muted)]">
+                          {ev.ingame_name}
+                        </span>
+                      </div>
+                      <div class="flex shrink-0 items-center gap-2">
+                        <span class="wf-mono font-semibold text-[var(--wf-ink)]">
+                          {ev.platinum}p ×{ev.quantity}
+                        </span>
+                        <span class="wf-mono text-[10px] text-[var(--wf-subtle)]">
+                          {formatAge(ev.received_at_unix)}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            handleCopyWhisper(
+                              `live-${ev.id}`,
+                              `/w ${ev.ingame_name} Hi! I want to ${ev.order_type === "sell" ? "buy" : "sell"}: "${ev.name_en}" for ${ev.platinum} platinum. (warframe.market)`,
+                            )
+                          }
+                          class="wf-btn px-1.5 py-0.5 text-[10px]"
+                        >
+                          {copiedKey() === `live-${ev.id}` ? "Скопировано" : "Шёпот"}
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                </For>
+              </div>
+            </Show>
           </section>
         </Match>
       </Switch>

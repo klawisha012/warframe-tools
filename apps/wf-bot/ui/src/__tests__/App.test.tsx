@@ -1129,11 +1129,20 @@ describe("App overlay UI", () => {
       return new Response("{}", { status: 200, headers: { "Content-Type": "application/json" } });
     });
 
-    const { getByTestId } = render(() => <App initialExpanded={true} pollIntervalMs={60_000} />);
-    await waitFor(() => expect(getByTestId("tab-btn-market")).toBeTruthy());
-    fireEvent.click(getByTestId("tab-btn-market"));
+    const { getByTestId, queryByTestId } = render(() => (
+      <App initialExpanded={true} pollIntervalMs={60_000} />
+    ));
+    await waitFor(() => expect(getByTestId("section-btn-trade")).toBeTruthy());
+    // Trade is a dedicated top-level section, not a bot sidebar item
+    expect(queryByTestId("tab-btn-market")).toBeNull();
+    expect(getByTestId("dashboard-sidebar")).toBeTruthy();
+
+    fireEvent.click(getByTestId("section-btn-trade"));
 
     await waitFor(() => {
+      expect(queryByTestId("dashboard-sidebar")).toBeNull();
+      expect(queryByTestId("ctrl-walk-btn")).toBeNull();
+      expect(getByTestId("trade-workspace-section")).toBeTruthy();
       expect(getByTestId("tab-panel-market")).toBeTruthy();
       expect(getByTestId("market-ws-badge").textContent).toContain("WS LIVE");
       expect(getByTestId("market-ws-feed-panel").textContent).toContain("WsSeller");
@@ -1165,6 +1174,19 @@ describe("App overlay UI", () => {
       expect(getByTestId("analytics-received").textContent).toBe("+75p");
       expect(getByTestId("analytics-spent").textContent).toBe("-30p");
       expect(getByTestId("analytics-net").textContent).toBe("+45p");
+    });
+
+    // Switch to dedicated Live WS Feed sub-tab
+    fireEvent.click(getByTestId("market-subtab-live"));
+    await waitFor(() => {
+      expect(getByTestId("market-live-tab-panel").textContent).toContain("WsSeller");
+    });
+
+    // Switch back to Bot workspace section
+    fireEvent.click(getByTestId("section-btn-bot"));
+    await waitFor(() => {
+      expect(getByTestId("dashboard-sidebar")).toBeTruthy();
+      expect(getByTestId("ctrl-walk-btn")).toBeTruthy();
     });
   });
 

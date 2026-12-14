@@ -26,6 +26,7 @@ import type {
   RouteResponse,
   TunePatch,
   TuneState,
+  WorkspaceSection,
 } from "../types";
 import { AbilitiesTab } from "./AbilitiesTab";
 import {
@@ -79,8 +80,10 @@ export interface ControlPanelProps {
   miningState: MiningState;
   miningBusy: boolean;
   marketState: MarketScanState;
+  activeSection: WorkspaceSection;
   activeTab: OverlayTab;
   lastError: string | null;
+  onSelectSection: (section: WorkspaceSection) => void;
   onSelectTab: (tab: OverlayTab) => void;
   onPortChange: (port: number) => void;
   onCollapse: () => void;
@@ -133,10 +136,6 @@ const NAV_GROUPS: readonly NavGroupDef[] = [
       { id: "minigames", label: "Миниигры", icon: () => <CardsIcon /> },
       { id: "hacking", label: "Взлом консолей", icon: () => <TerminalIcon /> },
     ],
-  },
-  {
-    heading: "Торговля",
-    items: [{ id: "market", label: "Warframe Market", icon: () => <MarketIcon /> }],
   },
   {
     heading: "Мониторинг",
@@ -197,18 +196,21 @@ export const ControlPanel: Component<ControlPanelProps> = (props) => {
       if (props.tune.hack_mode === "cipher") return { text: "ШИФР", tone: "accent" };
       if (props.tune.hack_mode === "manual") return { text: "РУЧН", tone: "neutral" };
     }
-    if (id === "market") {
-      if (props.marketState.running) return { text: "SCAN", tone: "ok" };
-      if (props.marketState.ws.subscribed_orders) return { text: "WS", tone: "ok" };
-      if (props.marketState.priced_items > 0) {
-        return { text: String(props.marketState.priced_items), tone: "neutral" };
-      }
-    }
     if (id === "tune" && props.snapshot.traceRecording) {
       return { text: "REC", tone: "err" };
     }
     return null;
   };
+
+  const tradeBadge = createMemo((): { text: string; tone: "neutral" | "ok" | "accent" } | null => {
+    if (!props.connected) return null;
+    if (props.marketState.running) return { text: "SCAN", tone: "ok" };
+    if (props.marketState.ws.subscribed_orders) return { text: "WS", tone: "ok" };
+    if (props.marketState.priced_items > 0) {
+      return { text: String(props.marketState.priced_items), tone: "neutral" };
+    }
+    return null;
+  });
 
   const handleTabKeyDown = (tabId: OverlayTab, event: KeyboardEvent) => {
     const index = FLAT_TABS.findIndex((t) => t.id === tabId);
@@ -356,14 +358,6 @@ export const ControlPanel: Component<ControlPanelProps> = (props) => {
           onTune={props.onTune}
         />
       </Match>
-      <Match when={props.activeTab === "market"}>
-        <MarketTab
-          connected={props.connected}
-          port={props.port}
-          scanState={props.marketState}
-          onStateChange={props.onMarketStateChange}
-        />
-      </Match>
       <Match when={props.activeTab === "objects"}>
         <ObjectsTab
           connected={props.connected}
@@ -413,15 +407,16 @@ export const ControlPanel: Component<ControlPanelProps> = (props) => {
           "min-h-[calc(100vh-2.5rem)]": isWeb(),
         }}
       >
-        {/* Collapsible Charcoal Ink Sidebar */}
-        <aside
-          data-testid="dashboard-sidebar"
-          class="flex shrink-0 flex-col overflow-hidden bg-[var(--wf-sidebar)] transition-[width,opacity] duration-200 ease-out"
-          classList={{
-            "w-[232px] border-r border-[var(--wf-border)] opacity-100": sidebarOpen(),
-            "w-0 border-r-0 opacity-0 pointer-events-none": !sidebarOpen(),
-          }}
-        >
+        {/* Collapsible Charcoal Ink Sidebar (Bot workspace only) */}
+        <Show when={props.activeSection === "bot"}>
+          <aside
+            data-testid="dashboard-sidebar"
+            class="flex shrink-0 flex-col overflow-hidden bg-[var(--wf-sidebar)] transition-[width,opacity] duration-200 ease-out"
+            classList={{
+              "w-[232px] border-r border-[var(--wf-border)] opacity-100": sidebarOpen(),
+              "w-0 border-r-0 opacity-0 pointer-events-none": !sidebarOpen(),
+            }}
+          >
           <div class="flex h-full w-[232px] flex-col p-3">
             {/* Workspace Identity Block */}
             <div
@@ -560,10 +555,11 @@ export const ControlPanel: Component<ControlPanelProps> = (props) => {
             </div>
           </div>
         </aside>
+        </Show>
 
         {/* Right Workspace Column */}
         <div class="flex min-w-0 flex-1 flex-col bg-[var(--wf-workspace)]">
-          {/* Top Breadcrumb Bar */}
+          {/* Top Breadcrumb & Workspace Section Switcher Bar */}
           <header
             data-tauri-drag-region={!isWeb() ? "" : undefined}
             class="flex h-12 shrink-0 items-center justify-between gap-2 border-b border-[var(--wf-border)] bg-[var(--wf-panel)] px-4"
@@ -571,30 +567,89 @@ export const ControlPanel: Component<ControlPanelProps> = (props) => {
           >
             <div
               data-tauri-drag-region={!isWeb() ? "" : undefined}
-              class="flex min-w-0 items-center gap-2"
+              class="flex min-w-0 items-center gap-2.5"
             >
-              <button
-                type="button"
-                data-testid="sidebar-toggle-btn"
-                aria-expanded={sidebarOpen()}
-                aria-label={sidebarOpen() ? "Скрыть боковую панель" : "Показать боковую панель"}
-                title={sidebarOpen() ? "Скрыть боковую панель" : "Показать боковую панель"}
-                onClick={() => setSidebarOpen((prev) => !prev)}
-                class="flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-[var(--wf-muted)] transition-colors hover:bg-white/[0.06] hover:text-[var(--wf-ink)]"
+              <Show when={props.activeSection === "bot"}>
+                <button
+                  type="button"
+                  data-testid="sidebar-toggle-btn"
+                  aria-expanded={sidebarOpen()}
+                  aria-label={sidebarOpen() ? "Скрыть боковую панель" : "Показать боковую панель"}
+                  title={sidebarOpen() ? "Скрыть боковую панель" : "Показать боковую панель"}
+                  onClick={() => setSidebarOpen((prev) => !prev)}
+                  class="flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-[var(--wf-muted)] transition-colors hover:bg-white/[0.06] hover:text-[var(--wf-ink)]"
+                >
+                  <Show when={sidebarOpen()} fallback={<PanelLeftOpenIcon class="h-4 w-4" />}>
+                    <PanelLeftCloseIcon class="h-4 w-4" />
+                  </Show>
+                </button>
+              </Show>
+
+              {/* Top-Level Workspace Switcher: Bot vs Trade (AlecaFrame) */}
+              <div
+                role="tablist"
+                aria-label="Разделы приложения"
+                class="wf-well flex shrink-0 items-center gap-0.5 rounded-lg p-0.5"
               >
-                <Show when={sidebarOpen()} fallback={<PanelLeftOpenIcon class="h-4 w-4" />}>
-                  <PanelLeftCloseIcon class="h-4 w-4" />
-                </Show>
-              </button>
+                <button
+                  type="button"
+                  role="tab"
+                  data-testid="section-btn-bot"
+                  aria-selected={props.activeSection === "bot"}
+                  onClick={() => props.onSelectSection("bot")}
+                  class="wf-btn px-2.5 py-1 text-[11px] font-medium"
+                  classList={{
+                    "wf-btn-accent": props.activeSection === "bot",
+                    "border-transparent bg-transparent text-[var(--wf-muted)]":
+                      props.activeSection !== "bot",
+                  }}
+                >
+                  <ZapIcon />
+                  <span>Бот</span>
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  data-testid="section-btn-trade"
+                  aria-selected={props.activeSection === "trade"}
+                  onClick={() => props.onSelectSection("trade")}
+                  class="wf-btn px-2.5 py-1 text-[11px] font-medium"
+                  classList={{
+                    "wf-btn-accent": props.activeSection === "trade",
+                    "border-transparent bg-transparent text-[var(--wf-muted)]":
+                      props.activeSection !== "trade",
+                  }}
+                >
+                  <MarketIcon />
+                  <span>Торговля</span>
+                  <Show when={tradeBadge()}>
+                    {(b) => (
+                      <span
+                        class="wf-mono ml-0.5 inline-flex h-[16px] min-w-[16px] items-center justify-center rounded-full px-1 text-[9px] font-semibold"
+                        classList={{
+                          "bg-white/[0.08] text-[var(--wf-muted)]": b().tone === "neutral",
+                          "bg-[var(--wf-ok-soft)] text-[var(--wf-ok)]": b().tone === "ok",
+                          "bg-[var(--wf-accent-soft)] text-[var(--wf-accent-text)]":
+                            b().tone === "accent",
+                        }}
+                      >
+                        {b().text}
+                      </span>
+                    )}
+                  </Show>
+                </button>
+              </div>
 
               <div
                 data-testid="active-breadcrumb"
                 data-tauri-drag-region={!isWeb() ? "" : undefined}
-                class="flex min-w-0 items-center gap-1.5 text-[13px]"
+                class="hidden min-w-0 items-center gap-1.5 text-[13px] sm:flex"
               >
                 <span class="truncate text-[var(--wf-subtle)]">WF Overlay</span>
                 <span class="text-[var(--wf-subtle)]/60">/</span>
-                <span class="truncate font-medium text-[var(--wf-ink)]">{activeTabLabel()}</span>
+                <span class="truncate font-medium text-[var(--wf-ink)]">
+                  {props.activeSection === "trade" ? "Торговля" : activeTabLabel()}
+                </span>
               </div>
               <span class="sr-only">{statusLabel()}</span>
             </div>
@@ -672,11 +727,25 @@ export const ControlPanel: Component<ControlPanelProps> = (props) => {
               </section>
             </Show>
 
-            {/* Primary Actions + Active View */}
-            <div class="flex flex-col gap-3">
-              {renderPrimaryActions()}
-              {renderActiveTab()}
-            </div>
+            {/* Primary Actions + Active View (Bot) OR Dedicated Full-Width Trade Section */}
+            <Show
+              when={props.activeSection === "bot"}
+              fallback={
+                <div data-testid="trade-workspace-section" class="flex min-h-0 flex-1 flex-col">
+                  <MarketTab
+                    connected={props.connected}
+                    port={props.port}
+                    scanState={props.marketState}
+                    onStateChange={props.onMarketStateChange}
+                  />
+                </div>
+              }
+            >
+              <div class="flex flex-col gap-3">
+                {renderPrimaryActions()}
+                {renderActiveTab()}
+              </div>
+            </Show>
           </div>
         </div>
       </div>
