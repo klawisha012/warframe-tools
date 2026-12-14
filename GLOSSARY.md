@@ -221,7 +221,7 @@ _Avoid_: автоскиллы, модуль скиллов
 Локальный программный интерфейс управления и телеметрии `wf-bot` (`:17845`) для CLI/отладчика `wf-dev` и встроенного **WF Overlay**.
 
 **WF Overlay**:
-Интерфейс оператора в двух режимах — оверлей поверх окна игры (полностью скрыт в свёрнутом состоянии и открывает полную версию интерфейса по `Insert`, плюс прозрачное click-through ESP-окно проекции объектов и подсказок **Portau Solver**) и браузерная консоль для управления **Locomotion Policy**, **MissionDirector**, **Combat System**, **Ability System**, разделом «Интерфейс» (мини-игры с **Portau Solver** и **Console Hacking Worker**), разделом «Торговля» (**MarketWorker** / Warframe Market v2), 3D ESP, конфигурациями настроек (`config/presets/*.json`) и живой телеметрией через **Dev HTTP API**. В Linux/Wayland окно оверлея — **слой overlay**, клавиша `Insert` — через портал GlobalShortcuts (`ADR-0030`).
+Интерфейс оператора в двух режимах — оверлей поверх окна игры (полностью скрыт в свёрнутом состоянии и открывает полную версию интерфейса по `Insert`, плюс прозрачное click-through ESP-окно проекции объектов и подсказок **Portau Solver**) и браузерная консоль с верхнеуровневым переключением разделов **`Бот`** (управление **Locomotion Policy**, **MissionDirector**, **Combat System**, **Ability System**, «Интерфейс» с **Portau Solver** и **Console Hacking Worker**, 3D ESP, `config/presets/*.json` и телеметрия) и **`Торговля`** (полноразмерное рабочее пространство **MarketWorker** / Warframe Market v2 по архитектуре AlecaFrame) через **Dev HTTP API**. В Linux/Wayland окно оверлея — **слой overlay**, клавиша `Insert` — через портал GlobalShortcuts (`ADR-0030`).
 _Avoid_: Web Overlay
 
 **MarketWorker**:
