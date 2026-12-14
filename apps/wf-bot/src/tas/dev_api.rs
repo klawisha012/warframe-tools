@@ -559,6 +559,45 @@ fn route_request(method: &str, path: &str, query_str: &str, body: &str, shared: 
             let ws = crate::ui::market_worker::MarketRuntime::global().reconnect_ws();
             (200, serde_json::to_string(&ws).unwrap())
         }
+        ("GET", "/market/inventory") => {
+            let inv_q = crate::ui::inventory_worker::InventoryQuery {
+                category: q.get("category").cloned().unwrap_or_else(|| "parts".to_owned()),
+                q: q.get("q").cloned().unwrap_or_default(),
+                sort: q.get("sort").cloned().unwrap_or_else(|| "plat".to_owned()),
+                desc: q.get("desc").map(String::as_str) != Some("0"),
+                vaulted: q.get("vaulted").cloned().unwrap_or_else(|| "all".to_owned()),
+                listed: q.get("listed").cloned().unwrap_or_else(|| "all".to_owned()),
+                min_plat: q
+                    .get("min_plat")
+                    .and_then(|v| v.parse::<u32>().ok())
+                    .unwrap_or(0),
+                complete_only: q
+                    .get("complete_only")
+                    .is_some_and(|v| v == "1" || v.eq_ignore_ascii_case("true")),
+                limit: q
+                    .get("limit")
+                    .and_then(|v| v.parse::<usize>().ok())
+                    .unwrap_or(100),
+                offset: q
+                    .get("offset")
+                    .and_then(|v| v.parse::<usize>().ok())
+                    .unwrap_or(0),
+            };
+            let resp = crate::ui::inventory_worker::InventoryRuntime::global().query_inventory(&inv_q);
+            (200, serde_json::to_string(&resp).unwrap())
+        }
+        ("POST", "/market/inventory/reload") => {
+            let rt = crate::ui::inventory_worker::InventoryRuntime::global();
+            rt.reload_if_needed(true);
+            let resp = rt.query_inventory(&crate::ui::inventory_worker::InventoryQuery {
+                category: "parts".to_owned(),
+                sort: "plat".to_owned(),
+                desc: true,
+                limit: 100,
+                ..Default::default()
+            });
+            (200, serde_json::to_string(&resp).unwrap())
+        }
         ("POST", "/raycast") => match serde_json::from_str::<RaycastRequest>(body) {
             Ok(req) => (200, serde_json::to_string(&execute_raycast(&req)).unwrap()),
             Err(e) => (400, format!(r#"{{"error":"invalid raycast json: {e}"}}"#)),
@@ -969,6 +1008,8 @@ fn build_state(shared: &RwLock<Shared>) -> StateResponse {
         guard_verdict: tel.guard_verdict.clone(),
         transition_state: tel.transition_state,
         abilities: crate::tas::abilities_store::latest_state(),
+        completed_waves: crate::runtime::eelog::latest_state().completed_waves,
+        endless_prompt_open: crate::runtime::eelog::latest_state().endless_prompt_open,
     }
 }
 

@@ -286,6 +286,7 @@ export interface MarketMyOrder {
   amber_stars: number | null;
   lowest_sell: number | null;
   highest_buy: number | null;
+  amount_owned?: number | null;
   updated_at: string;
 }
 
@@ -427,6 +428,75 @@ export function defaultMarketAnalyticsResponse(): MarketAnalyticsResponse {
     top_purchases: [],
     top_partners: [],
     recent_trades: [],
+  };
+}
+
+export type InventoryCategory = "parts" | "relics" | "mods" | "arcanes" | "misc" | "sets";
+export type InventorySort = "plat" | "amount" | "ducats" | "ducanator" | "name" | "complete";
+
+export interface InventoryItem {
+  unique_name: string;
+  slug: string;
+  name_en: string;
+  name_ru: string;
+  category: InventoryCategory;
+  quantity: number;
+  ducats: number;
+  sell_price: number | null;
+  buy_price: number | null;
+  vaulted: boolean;
+  is_prime: boolean;
+  rank: number | null;
+  max_rank: number | null;
+  subtype: string | null;
+  listed_for_sale: number;
+  set_owned_parts: number;
+  set_total_parts: number;
+}
+
+export interface InventorySummary {
+  available: boolean;
+  source_path: string | null;
+  updated_at_unix: number;
+  player_level: number;
+  credits: number;
+  platinum: number;
+  endo: number;
+  trades_remaining: number;
+  total_items: number;
+  total_sell_plat: number;
+  total_ducats: number;
+  last_error: string | null;
+}
+
+export interface InventoryResponse {
+  summary: InventorySummary;
+  total_matched: number;
+  filtered_sell_plat: number;
+  filtered_ducats: number;
+  items: InventoryItem[];
+}
+
+export function defaultInventoryResponse(): InventoryResponse {
+  return {
+    summary: {
+      available: false,
+      source_path: null,
+      updated_at_unix: 0,
+      player_level: 0,
+      credits: 0,
+      platinum: 0,
+      endo: 0,
+      trades_remaining: 0,
+      total_items: 0,
+      total_sell_plat: 0,
+      total_ducats: 0,
+      last_error: null,
+    },
+    total_matched: 0,
+    filtered_sell_plat: 0,
+    filtered_ducats: 0,
+    items: [],
   };
 }
 
@@ -706,6 +776,8 @@ export interface StateResponse {
   transition_state?: string;
   locomotion?: LocomotionStateDto;
   abilities?: AbilitySystemStateDto;
+  completed_waves?: number;
+  endless_prompt_open?: boolean;
 }
 
 export interface CtrlPayload {
@@ -726,6 +798,8 @@ export interface CtrlPayload {
   allow_melee?: boolean;
   scenario?: string;
 }
+
+export type EndlessVoteMode = "off" | "continue" | "extract";
 
 export interface TuneState {
   depth: number;
@@ -758,6 +832,8 @@ export interface TuneState {
   bounty_tier: number;
   auto_accept_hub_bounty: boolean;
   bounty_repeat: boolean;
+  endless_vote_mode: EndlessVoteMode;
+  endless_min_waves: number;
   auto_capabilities: boolean;
 }
 
@@ -901,6 +977,8 @@ export interface OverlaySnapshot {
   transitionState: string;
   locomotion: LocomotionStateDto;
   abilities: AbilitySystemStateDto;
+  completedWaves: number;
+  endlessPromptOpen: boolean;
 }
 
 export function defaultAbilitySlotRule(): AbilitySlotRule {
@@ -1056,6 +1134,8 @@ export function defaultTuneState(): TuneState {
     bounty_tier: 1,
     auto_accept_hub_bounty: false,
     bounty_repeat: false,
+    endless_vote_mode: "off",
+    endless_min_waves: 5,
     auto_capabilities: true,
   };
 }
@@ -1114,6 +1194,8 @@ export function defaultOverlaySnapshot(): OverlaySnapshot {
       active_family: "UniversalParkour",
     },
     abilities: defaultAbilitySystemState(),
+    completedWaves: 0,
+    endlessPromptOpen: false,
   };
 }
 

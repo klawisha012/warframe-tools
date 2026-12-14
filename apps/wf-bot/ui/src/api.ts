@@ -12,10 +12,14 @@ import {
   type AvatarForm,
   type CastGesture,
   type CtrlPayload,
+  type EndlessVoteMode,
   type EspConfig,
   type EspConfigPatch,
   type EspFrameResponse,
   type HackMode,
+  type InventoryCategory,
+  type InventoryResponse,
+  type InventorySort,
   type ManualTradeRequest,
   type MarketAccount,
   type MarketAnalyticsResponse,
@@ -52,6 +56,7 @@ import {
   defaultAbilitySlotRule,
   defaultAbilitySlotState,
   defaultAbilitySystemConfig,
+  defaultInventoryResponse,
   defaultAbilitySystemState,
   defaultEspConfig,
   defaultFrameAbilityToggles,
@@ -349,7 +354,14 @@ export function normalizeStateResponse(raw: Partial<StateResponse>): OverlaySnap
       active_family: rawLoc?.active_family || defaults.locomotion.active_family,
     },
     abilities: normalizeAbilitySystemState(raw.abilities),
+    completedWaves: Math.max(0, Math.round(finiteNumber(raw.completed_waves, 0))),
+    endlessPromptOpen: Boolean(raw.endless_prompt_open),
   };
+}
+
+function parseEndlessVoteMode(raw: unknown): EndlessVoteMode {
+  if (raw === "continue" || raw === "extract" || raw === "off") return raw;
+  return "off";
 }
 
 export function normalizeTuneResponse(raw: Partial<TuneState>): TuneState {
@@ -377,6 +389,11 @@ export function normalizeTuneResponse(raw: Partial<TuneState>): TuneState {
     target_rotations: finiteNumber(raw.target_rotations, defaults.target_rotations),
     hack_mode: parseHackMode(raw.hack_mode),
     bounty_tier: finiteNumber(raw.bounty_tier, defaults.bounty_tier),
+    endless_vote_mode: parseEndlessVoteMode(raw.endless_vote_mode),
+    endless_min_waves: Math.max(
+      1,
+      Math.min(200, Math.round(finiteNumber(raw.endless_min_waves, defaults.endless_min_waves))),
+    ),
   };
 }
 
@@ -1362,4 +1379,57 @@ export async function postMarketWsStatus(
 export async function postMarketWsReconnect(port: number): Promise<MarketWsState> {
   const raw = await postMarketJson<Partial<MarketWsState>>(port, "/market/ws/reconnect", {});
   return normalizeMarketWsState(raw);
+}
+
+export interface InventoryQueryParams {
+  category?: InventoryCategory;
+  q?: string;
+  sort?: InventorySort;
+  desc?: boolean;
+  vaulted?: "all" | "yes" | "no";
+  listed?: "all" | "yes" | "no";
+  minPlat?: number;
+  completeOnly?: boolean;
+  limit?: number;
+  offset?: number;
+}
+
+export async function fetchMarketInventory(
+  port: number,
+  params: InventoryQueryParams = {},
+  signal?: AbortSignal,
+): Promise<InventoryResponse> {
+  const sp = new URLSearchParams();
+  if (params.category) sp.set("category", params.category);
+  if (params.q) sp.set("q", params.q);
+  if (params.sort) sp.set("sort", params.sort);
+  if (params.desc === false) sp.set("desc", "0");
+  if (params.vaulted && params.vaulted !== "all") sp.set("vaulted", params.vaulted);
+  if (params.listed && params.listed !== "all") sp.set("listed", params.listed);
+  if (params.minPlat && params.minPlat > 0) sp.set("min_plat", String(params.minPlat));
+  if (params.completeOnly) sp.set("complete_only", "1");
+  if (params.limit) sp.set("limit", String(params.limit));
+  if (params.offset) sp.set("offset", String(params.offset));
+  const response = await fetch(`${buildDaemonBaseUrl(port)}/market/inventory?${sp.toString()}`, {
+    method: "GET",
+    headers: { Accept: "application/json" },
+    signal,
+  });
+  if (!response.ok) {
+    return defaultInventoryResponse();
+  }
+  const raw = (await response.json()) as Partial<InventoryResponse> | null;
+  if (!raw || typeof raw !== "object") return defaultInventoryResponse();
+  const base = defaultInventoryResponse();
+  return {
+    summary: { ...base.summary, ...(raw.summary ?? {}) },
+    total_matched: typeof raw.total_matched === "number" ? raw.total_matched : 0,
+    filtered_sell_plat: typeof raw.filtered_sell_plat === "number" ? raw.filtered_sell_plat : 0,
+    filtered_ducats: typeof raw.filtered_ducats === "number" ? raw.filtered_ducats : 0,
+    items: Array.isArray(raw.items) ? raw.items : [],
+  };
+}
+
+export async function postMarketInventoryReload(port: number): Promise<InventoryResponse> {
+  return postMarketJson<InventoryResponse>(port, "/market/inventory/reload", {});
 }

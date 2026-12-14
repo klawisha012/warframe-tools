@@ -194,6 +194,10 @@ _Avoid_: TasInputArbiter
 Универсальный 8-атомный автомат высокоуровневых целей миссии поверх **NavV2Pipeline** (модалки, экстренная разблокировка, перенос предметов, взаимодействие, преследование цели, удержание зоны, заказы открытого мира, эвакуация); отключаем независимо от движения, переводя автоход в чистое следование за **HUD Waypoint Pipeline**.
 _Avoid_: scenario, сценарий
 
+**Endless Vote Policy** (`endless_vote_mode`, `endless_min_waves`):
+Политика автовыбора на экране голосования бесконечных миссий (`DefenseReward.swf` — «Эвакуироваться / Битва»): `off` (отключено), `continue` (всегда «Битва») или `extract` («Битва», пока `completed_waves < endless_min_waves`, затем «Эвакуироваться»); работает и с автоходом, и в ручном режиме по событиям `EE.log` и **ModalVisionWorker**.
+_Avoid_: автовыход (смешивается с физической зоной эвакуации)
+
 **Combat System**:
 Боевая подсистема (`TasCombat`), управляющая выбором ближайших целей (врагов, разрушаемых объектов с добычей `DestructibleLoot` и блокирующих решёток), наведением (`auto_aim`), прицеливанием ПКМ (`auto_ads`), углом обзора наведения (`aim_fov_deg`, `0–360°`), дальностью боя (`combat_range_m`, `0–500 м`), 1 кГц отслеживанием живой анимированной позы (кости скелета `*(Avatar+0x130)` — `mHeadBone` и `GAME_C1_HEAD1`/торс из `Skeleton` с фолбэком на `Avatar.headPosition` и AABB) и живучести врагов/разрушаемых декораций (`LIVE_TARGET_REF`/`LIVE_TARGET_TRACK`, с проверкой шифрованного здоровья `decoration_hp_off > 0` и флага неуязвимости `decoration_invuln_off == 0`), автопереходом в форму Инкарнон (`auto_incarnon` по 250 Гц чтению памяти `LotusWeapon` через `LIVE_INCARNON` с полной паузой всех действий на время трансформации), стрельбой (`autofire`), плавностью наводки (`aim_smoothness`), фильтром видимости (`visible_only`), слотами оружия и разрушением решёток (**Interactive Barrier**); автонаведение, автострельба и авто-Инкарнон переключаются независимо и работают как с автопередвижением, так и отдельно от него.
 _Avoid_: Автобой (устаревший главный переключатель)
@@ -227,6 +231,10 @@ _Avoid_: Web Overlay
 **MarketWorker**:
 Фоновая торговая подсистема `wf-bot` (`apps/wf-bot/src/ui/market_worker.rs`) по архитектуре AlecaFrame поверх официального Warframe Market REST API v2 и WebSocket (`wss://ws.warframe.market/socket`, субпротокол `wfm`): живой поток новых ордеров (`@wfm|cmd/subscribe/newOrders`) с автообновлением цен и лентой ордеров, управление статусом присутствия (`ingame`/`online`/`invisible`), двуязычный каталог RU/EN (~3990 предметов), общий лимитер `<= 3 req/s` с backoff по `429`, полные живые котировки с фильтром «в игре» и рангов/реликвий, вход в аккаунт WFM + управление ордерами + массовый авто-репрайс (`BulkReprice`), автоматический учёт сделок из `EE.log` (`Dialog::CreateOkCancel` + `The trade was successful!`) и аналитика P&L (`market_cache.json`, `wfm_session.json`, `trade_history.json`).
 _Avoid_: HTML-скрейпер маркета, WFM v1 парсер
+
+**InventoryWorker**:
+Модуль инвентаря `wf-bot` (`apps/wf-bot/src/ui/inventory_worker.rs`) по архитектуре AlecaFrame: расшифровывает локальный снимок Warframe `%LOCALAPPDATA%\AlecaFrame\lastData.dat` (AES-128-CBC / PKCS#7), сопоставляет предметы с метаданными `%LOCALAPPDATA%\AlecaFrame\cachedData\json\*.json` по 6 категориям (`parts`, `relics`, `mods`, `arcanes`, `sets`, `misc`), рассчитывает дукаты, дуканатор и сборку прайм-сетов, обогащает ценами и ордерами из **MarketWorker** и подставляет `amount_owned` в «Мои ордера».
+_Avoid_: Memory Inventory Reader
 
 **Слой overlay (Layer Shell)**:
 Wayland-поверхность `zwlr_layer_shell_v1` в слое `overlay`: рисуется поверх обычных окон и панелей, не попадает в панель задач и в переключатель окон. В Wayland-сессии так оформлено окно **WF Overlay**; `always-on-top` для обычного окна KWin игнорирует.

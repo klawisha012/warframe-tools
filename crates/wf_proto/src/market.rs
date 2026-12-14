@@ -242,6 +242,8 @@ pub struct MarketMyOrderDto {
     pub lowest_sell: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub highest_buy: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub amount_owned: Option<u32>,
     pub updated_at: String,
 }
 
@@ -413,4 +415,62 @@ pub struct ManualTradeRequest {
     pub platinum: u32,
     #[serde(default)]
     pub category: String,
+}
+
+// ── AlecaFrame-based Inventory (lastData.dat + cachedData/json) ─────────────────────────────
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InventoryItemDto {
+    pub unique_name: String,
+    pub slug: String,
+    pub name_en: String,
+    pub name_ru: String,
+    /// One of: "parts", "relics", "mods", "arcanes", "misc", "sets".
+    pub category: String,
+    pub quantity: u32,
+    pub ducats: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sell_price: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub buy_price: Option<u32>,
+    pub vaulted: bool,
+    pub is_prime: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rank: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_rank: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subtype: Option<String>,
+    pub listed_for_sale: u32,
+    #[serde(default)]
+    pub set_owned_parts: u32,
+    #[serde(default)]
+    pub set_total_parts: u32,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InventorySummaryDto {
+    pub available: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_path: Option<String>,
+    pub updated_at_unix: u64,
+    pub player_level: u32,
+    pub credits: u64,
+    pub platinum: u32,
+    pub endo: u64,
+    pub trades_remaining: u32,
+    pub total_items: usize,
+    pub total_sell_plat: u64,
+    pub total_ducats: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_error: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InventoryResponse {
+    pub summary: InventorySummaryDto,
+    pub total_matched: usize,
+    pub filtered_sell_plat: u64,
+    pub filtered_ducats: u64,
+    pub items: Vec<InventoryItemDto>,
 }

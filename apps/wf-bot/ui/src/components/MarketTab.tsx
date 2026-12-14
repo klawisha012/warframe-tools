@@ -52,6 +52,7 @@ import {
   defaultMarketWsState,
 } from "../types";
 import { RefreshIcon, SearchIcon } from "./Icons";
+import { InventoryView } from "./InventoryView";
 
 export interface MarketTabProps {
   connected: boolean;
@@ -60,7 +61,7 @@ export interface MarketTabProps {
   onStateChange: (next: MarketScanState) => void;
 }
 
-type MarketSubView = "quotes" | "orders" | "analytics" | "live";
+type MarketSubView = "quotes" | "orders" | "inventory" | "analytics" | "live";
 type AnalyticsDetailTab = "history" | "sales" | "purchases" | "partners";
 type OrderCategory = "all" | "parts" | "relics" | "mods" | "arcanes" | "sets" | "misc";
 type OrderSortKey = "name" | "platinum" | "quantity";
@@ -781,6 +782,19 @@ export const MarketTab: Component<MarketTabProps> = (props) => {
                 ({myOrders().orders.length})
               </span>
             </Show>
+          </button>
+          <button
+            type="button"
+            data-testid="market-subtab-inventory"
+            aria-pressed={subView() === "inventory"}
+            onClick={() => setSubView("inventory")}
+            class="wf-btn px-2.5 py-1 text-xs font-medium"
+            classList={{
+              "wf-btn-accent": subView() === "inventory",
+              "border-transparent bg-transparent": subView() !== "inventory",
+            }}
+          >
+            Инвентарь
           </button>
           <button
             type="button"
@@ -2010,6 +2024,20 @@ export const MarketTab: Component<MarketTabProps> = (props) => {
                               <span class="wf-mono text-xs font-semibold text-[var(--wf-ink)]">
                                 {o.platinum}p ×{o.quantity}
                               </span>
+                              <Show when={o.amount_owned !== null && o.amount_owned !== undefined}>
+                                <span
+                                  class="wf-mono rounded px-1.5 py-0.5 text-[10px]"
+                                  classList={{
+                                    "bg-amber-500/15 text-[#fcd34d]":
+                                      o.order_type === "sell" && o.quantity > (o.amount_owned ?? 0),
+                                    "bg-white/[0.05] text-[var(--wf-subtle)]":
+                                      o.order_type !== "sell" || o.quantity <= (o.amount_owned ?? 0),
+                                  }}
+                                  title="Количество копий в вашем инвентаре (lastData.dat)"
+                                >
+                                  {o.amount_owned} в инв.
+                                </span>
+                              </Show>
                               <Show when={refPrice() !== null}>
                                 <button
                                   type="button"
@@ -2214,7 +2242,21 @@ export const MarketTab: Component<MarketTabProps> = (props) => {
           </Show>
         </Match>
 
-        {/* ═══════════════ VIEW 3: PRO ANALYTICS & EE.LOG TRADE TRACKER ═══════════════ */}
+        {/* ═══════════════ VIEW 3: ALECAFRAME INVENTORY ═══════════════ */}
+        <Match when={subView() === "inventory"}>
+          <InventoryView
+            connected={props.connected}
+            port={props.port}
+            onOpenQuotes={(slug, mode, qty) => {
+              setQuoteMode(mode);
+              if (qty && qty > 0) setCompQty(String(qty));
+              setSubView("quotes");
+              handleInspectItem(slug, true);
+            }}
+          />
+        </Match>
+
+        {/* ═══════════════ VIEW 4: PRO ANALYTICS & EE.LOG TRADE TRACKER ═══════════════ */}
         <Match when={subView() === "analytics"}>
           <section
             data-testid="market-analytics-panel"

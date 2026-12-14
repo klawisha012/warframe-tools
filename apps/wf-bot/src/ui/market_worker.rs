@@ -911,6 +911,7 @@ struct MarketStore {
     pending_ee_trade: Option<PendingEeTrade>,
     live_events: VecDeque<MarketLiveEventDto>,
     desired_ws_status: String,
+    listed_sell_qty: HashMap<String, u32>,
 }
 
 impl MarketStore {
@@ -929,6 +930,7 @@ impl MarketStore {
             pending_ee_trade: None,
             live_events: VecDeque::with_capacity(MAX_LIVE_FEED_EVENTS),
             desired_ws_status: "ingame".to_owned(),
+            listed_sell_qty: HashMap::new(),
         }
     }
 
@@ -1137,6 +1139,22 @@ impl MarketRuntime {
             .read()
             .unwrap_or_else(|e| e.into_inner())
             .account_dto()
+    }
+
+    pub fn price_lookup_map(&self) -> HashMap<String, (String, Option<u32>, Option<u32>)> {
+        let st = self.store.read().unwrap_or_else(|e| e.into_inner());
+        st.items
+            .iter()
+            .map(|it| (it.slug.clone(), (it.name_ru.clone(), it.sell_min, it.buy_max)))
+            .collect()
+    }
+
+    pub fn listed_sell_qty_map(&self) -> HashMap<String, u32> {
+        self.store
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .listed_sell_qty
+            .clone()
     }
 
     pub fn query_items(&self, query: &MarketQuery) -> MarketItemsResponse {
@@ -1695,63 +1713,73 @@ impl MarketRuntime {
         let env: WfmEnvelope<Vec<WfmOrderRaw>> =
             serde_json::from_str(&body).map_err(|e| format!("parse /v2/orders/my: {e}"))?;
 
-        let st = self.store.read().unwrap_or_else(|e| e.into_inner());
         let mut orders = Vec::with_capacity(env.data.len());
         let mut total_sell_plat = 0u64;
         let mut total_buy_plat = 0u64;
         let mut visible_count = 0usize;
+        let mut listed_sell_qty: HashMap<String, u32> = HashMap::new();
+        let inv = crate::ui::inventory_worker::InventoryRuntime::global();
 
-        for o in env.data {
-            let meta = st.id_index.get(&o.item_id).and_then(|&idx| st.items.get(idx));
-            let (slug, name_ru, name_en, tags, lowest_sell, highest_buy) = match meta {
-                Some(m) => (
-                    m.slug.clone(),
-                    m.name_ru.clone(),
-                    m.name_en.clone(),
-                    m.tags.clone(),
-                    m.sell_min,
-                    m.buy_max,
-                ),
-                None => (
-                    o.item_id.clone(),
-                    o.item_id.clone(),
-                    o.item_id.clone(),
-                    Vec::new(),
-                    None,
-                    None,
-                ),
-            };
-            let line_val = o.platinum as u64 * o.quantity as u64;
-            if o.order_type == "sell" {
-                total_sell_plat += line_val;
-            } else {
-                total_buy_plat += line_val;
+        {
+            let st = self.store.read().unwrap_or_else(|e| e.into_inner());
+            for o in env.data {
+                let meta = st.id_index.get(&o.item_id).and_then(|&idx| st.items.get(idx));
+                let (slug, name_ru, name_en, tags, lowest_sell, highest_buy) = match meta {
+                    Some(m) => (
+                        m.slug.clone(),
+                        m.name_ru.clone(),
+                        m.name_en.clone(),
+                        m.tags.clone(),
+                        m.sell_min,
+                        m.buy_max,
+                    ),
+                    None => (
+                        o.item_id.clone(),
+                        o.item_id.clone(),
+                        o.item_id.clone(),
+                        Vec::new(),
+                        None,
+                        None,
+                    ),
+                };
+                let line_val = o.platinum as u64 * o.quantity as u64;
+                if o.order_type == "sell" {
+                    total_sell_plat += line_val;
+                    *listed_sell_qty.entry(slug.clone()).or_insert(0) += o.quantity;
+                } else {
+                    total_buy_plat += line_val;
+                }
+                if o.visible {
+                    visible_count += 1;
+                }
+                let amount_owned = inv.owned_count_by_slug(&slug, o.rank, o.subtype.as_deref());
+                orders.push(MarketMyOrderDto {
+                    id: o.id,
+                    item_id: o.item_id,
+                    slug,
+                    name_ru,
+                    name_en,
+                    tags,
+                    order_type: o.order_type,
+                    platinum: o.platinum,
+                    quantity: o.quantity,
+                    per_trade: o.per_trade.max(1),
+                    visible: o.visible,
+                    rank: o.rank,
+                    subtype: o.subtype,
+                    cyan_stars: o.cyan_stars,
+                    amber_stars: o.amber_stars,
+                    lowest_sell,
+                    highest_buy,
+                    amount_owned,
+                    updated_at: o.updated_at,
+                });
             }
-            if o.visible {
-                visible_count += 1;
-            }
-            orders.push(MarketMyOrderDto {
-                id: o.id,
-                item_id: o.item_id,
-                slug,
-                name_ru,
-                name_en,
-                tags,
-                order_type: o.order_type,
-                platinum: o.platinum,
-                quantity: o.quantity,
-                per_trade: o.per_trade.max(1),
-                visible: o.visible,
-                rank: o.rank,
-                subtype: o.subtype,
-                cyan_stars: o.cyan_stars,
-                amber_stars: o.amber_stars,
-                lowest_sell,
-                highest_buy,
-                updated_at: o.updated_at,
-            });
         }
         orders.sort_by(|a, b| a.name_ru.cmp(&b.name_ru));
+
+        let mut st = self.store.write().unwrap_or_else(|e| e.into_inner());
+        st.listed_sell_qty = listed_sell_qty;
 
         Ok(MarketMyOrdersResponse {
             account: st.account_dto(),
@@ -2749,6 +2777,7 @@ mod tests {
             amber_stars: None,
             lowest_sell: None,
             highest_buy: None,
+            amount_owned: None,
             updated_at: String::new(),
         };
         assert_eq!(compute_matching_reprice(&my_r5, &items[0].top_sell), Some(20));

@@ -1126,6 +1126,51 @@ describe("App overlay UI", () => {
           { status: 200, headers: { "Content-Type": "application/json" } },
         );
       }
+      if (url.includes("/market/inventory")) {
+        return new Response(
+          JSON.stringify({
+            summary: {
+              available: true,
+              source_path: "C:\\AlecaFrame\\lastData.dat",
+              updated_at_unix: 1_700_000_000,
+              player_level: 16,
+              credits: 250000,
+              platinum: 420,
+              endo: 12000,
+              trades_remaining: 14,
+              total_items: 1,
+              total_sell_plat: 60,
+              total_ducats: 90,
+              last_error: null,
+            },
+            total_matched: 1,
+            filtered_sell_plat: 60,
+            filtered_ducats: 90,
+            items: [
+              {
+                unique_name: "/Lotus/Types/Recipes/WarframeRecipes/MesaPrimeChassisBlueprint",
+                slug: "creeping_bullseye",
+                name_en: "Creeping Bullseye",
+                name_ru: "Мерзкое Прицеливание",
+                category: "parts",
+                quantity: 2,
+                ducats: 45,
+                sell_price: 30,
+                buy_price: 20,
+                vaulted: true,
+                is_prime: true,
+                rank: null,
+                max_rank: null,
+                subtype: null,
+                listed_for_sale: 1,
+                set_owned_parts: 0,
+                set_total_parts: 0,
+              },
+            ],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
       return new Response("{}", { status: 200, headers: { "Content-Type": "application/json" } });
     });
 
@@ -1174,6 +1219,14 @@ describe("App overlay UI", () => {
       expect(getByTestId("analytics-received").textContent).toBe("+75p");
       expect(getByTestId("analytics-spent").textContent).toBe("-30p");
       expect(getByTestId("analytics-net").textContent).toBe("+45p");
+    });
+
+    // Switch to Inventory sub-tab (shows AlecaFrame inventory items & totals)
+    fireEvent.click(getByTestId("market-subtab-inventory"));
+    await waitFor(() => {
+      expect(getByTestId("market-inventory-panel")).toBeTruthy();
+      expect(getByTestId("inventory-total-plat").textContent).toContain("60");
+      expect(getByTestId("inventory-card-creeping_bullseye").textContent).toContain("Vaulted");
     });
 
     // Switch to dedicated Live WS Feed sub-tab

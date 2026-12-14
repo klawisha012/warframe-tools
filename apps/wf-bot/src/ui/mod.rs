@@ -1,6 +1,7 @@
 //! Runtime UI vision & automation workers (`ADR-0022`, `ADR-0032`).
 
 pub mod capture;
+pub mod inventory_worker;
 pub mod launcher_worker;
 pub mod market_worker;
 pub mod mining_worker;
