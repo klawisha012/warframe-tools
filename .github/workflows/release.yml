@@ -2,6 +2,8 @@ name: Release
 
 on:
   push:
+    branches:
+      - main
     tags:
       - "v*"
   workflow_dispatch:
@@ -10,6 +12,10 @@ on:
         description: "Release tag (defaults to v<version> from apps/wf-bot/Cargo.toml)"
         required: false
         default: ""
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref_type == 'branch' }}
 
 permissions:
   contents: write
@@ -155,27 +161,59 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           INPUT_TAG: ${{ inputs.tag }}
-          EVENT_NAME: ${{ github.event_name }}
+          REF_TYPE: ${{ github.ref_type }}
           REF_NAME: ${{ github.ref_name }}
         run: |
           set -euo pipefail
-          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
-            if [ -n "$INPUT_TAG" ]; then
-              TAG="$INPUT_TAG"
-            else
-              VER=$(sed -n 's/^version = "\([^"]*\)"/\1/p' apps/wf-bot/Cargo.toml | head -n1)
-              TAG="v${VER}"
-            fi
-          else
+          if [ "$REF_TYPE" = "tag" ]; then
             TAG="$REF_NAME"
+          elif [ -n "$INPUT_TAG" ]; then
+            TAG="$INPUT_TAG"
+          else
+            VER=$(sed -n 's/^version = "\([^"]*\)"/\1/p' apps/wf-bot/Cargo.toml | head -n1 | tr -d '\r')
+            TAG="v${VER}"
           fi
-          echo "Publishing release $TAG"
+          echo "Publishing release $TAG at $GITHUB_SHA"
+
+          # Keep the release tag pointing at the built commit so GitHub's auto-generated
+          # Source code (zip / tar.gz) archives always match this build.
+          if [ "$REF_TYPE" != "tag" ]; then
+            if gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$TAG" >/dev/null 2>&1; then
+              gh api -X PATCH "repos/$GITHUB_REPOSITORY/git/refs/tags/$TAG" \
+                -f sha="$GITHUB_SHA" \
+                -F force=true >/dev/null
+            else
+              gh api -X POST "repos/$GITHUB_REPOSITORY/git/refs" \
+                -f ref="refs/tags/$TAG" \
+                -f sha="$GITHUB_SHA" >/dev/null
+            fi
+          fi
+
           if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             gh release upload "$TAG" release-assets/* --clobber --repo "$GITHUB_REPOSITORY"
+
+            while IFS= read -r asset; do
+              if [ -n "$asset" ] && [ ! -f "release-assets/$asset" ]; then
+                echo "Removing stale release asset: $asset"
+                gh release delete-asset "$TAG" "$asset" --yes --repo "$GITHUB_REPOSITORY"
+              fi
+            done < <(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name')
+
+            NOTES=$(gh api "repos/$GITHUB_REPOSITORY/releases/generate-notes" \
+              -f tag_name="$TAG" \
+              -f target_commitish="$GITHUB_SHA" \
+              --jq '.body')
+            gh release edit "$TAG" \
+              --repo "$GITHUB_REPOSITORY" \
+              --target "$GITHUB_SHA" \
+              --title "$TAG" \
+              --notes "$NOTES" \
+              --latest
           else
             gh release create "$TAG" release-assets/* \
               --repo "$GITHUB_REPOSITORY" \
               --target "$GITHUB_SHA" \
               --title "$TAG" \
-              --generate-notes
+              --generate-notes \
+              --latest
           fi
