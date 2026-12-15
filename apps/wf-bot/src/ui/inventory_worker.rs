@@ -207,6 +207,8 @@ struct RawComponentMeta {
     unique_name: String,
     #[serde(default)]
     name: String,
+    #[serde(rename = "imageName", default)]
+    image_name: String,
     #[serde(default)]
     ducats: u32,
     #[serde(rename = "itemCount", default)]
@@ -221,6 +223,8 @@ struct RawBigItemMeta {
     unique_name: String,
     #[serde(default)]
     name: String,
+    #[serde(rename = "imageName", default)]
+    image_name: String,
     #[serde(default)]
     vaulted: bool,
     #[serde(rename = "isPrime", default)]
@@ -265,6 +269,8 @@ struct RawRelicMeta {
     unique_name: String,
     #[serde(default)]
     name: String,
+    #[serde(rename = "imageName", default)]
+    image_name: String,
     #[serde(default)]
     vaulted: bool,
     #[serde(default)]
@@ -277,6 +283,8 @@ struct RawModMeta {
     unique_name: String,
     #[serde(default)]
     name: String,
+    #[serde(rename = "imageName", default)]
+    image_name: String,
     #[serde(rename = "fusionLimit", default)]
     fusion_limit: Option<u32>,
     #[serde(default)]
@@ -289,6 +297,8 @@ struct RawArcaneMeta {
     unique_name: String,
     #[serde(default)]
     name: String,
+    #[serde(rename = "imageName", default)]
+    image_name: String,
     #[serde(rename = "levelStats", default)]
     level_stats: Vec<serde_json::Value>,
     #[serde(default)]
@@ -301,6 +311,8 @@ struct RawMiscMeta {
     unique_name: String,
     #[serde(default)]
     name: String,
+    #[serde(rename = "imageName", default)]
+    image_name: String,
     #[serde(default)]
     tradable: bool,
 }
@@ -308,6 +320,7 @@ struct RawMiscMeta {
 #[derive(Clone)]
 struct PartMeta {
     name_en: String,
+    image_url: String,
     slug: String,
     ducats: u32,
     vaulted: bool,
@@ -325,6 +338,7 @@ struct SetComponentMeta {
 struct SetMeta {
     unique_name: String,
     name_en: String,
+    image_url: String,
     slug: String,
     vaulted: bool,
     is_prime: bool,
@@ -335,6 +349,7 @@ struct SetMeta {
 struct RelicRewardMeta {
     unique_name: String,
     name_en: String,
+    image_url: String,
     slug: String,
     rarity: String,
     chance: f32,
@@ -344,6 +359,7 @@ struct RelicRewardMeta {
 #[derive(Clone)]
 struct RelicMeta {
     name_en: String,
+    image_url: String,
     slug: String,
     tier: String,
     subtype: String,
@@ -364,6 +380,7 @@ struct FoundryCompMeta {
 struct FoundryMeta {
     unique_name: String,
     name: String,
+    image_url: String,
     slug: String,
     category: String,
     is_prime: bool,
@@ -378,6 +395,7 @@ struct FoundryMeta {
 #[derive(Clone)]
 struct ModMeta {
     name_en: String,
+    image_url: String,
     slug: String,
     max_rank: Option<u32>,
     tradable: bool,
@@ -386,6 +404,7 @@ struct ModMeta {
 #[derive(Clone)]
 struct ArcaneMeta {
     name_en: String,
+    image_url: String,
     slug: String,
     max_rank: u32,
     tradable: bool,
@@ -394,6 +413,7 @@ struct ArcaneMeta {
 #[derive(Clone)]
 struct MiscMeta {
     name_en: String,
+    image_url: String,
     slug: String,
     tradable: bool,
 }
@@ -500,6 +520,30 @@ struct UpgradeFingerprintLvl {
 }
 
 // ── AlecaFrame Slug & Name Normalization ────────────────────────────────────────────────────
+
+/// Exact image URL resolver from AlecaFrameClientLib.Utils.Misc.GetFullImagePath.
+pub fn aleca_image_url(image_name: &str) -> String {
+    let s = image_name.trim();
+    if s.is_empty() {
+        return String::new();
+    }
+    if let Some(rest) = s.strip_prefix("afRemoteImg://") {
+        return format!("https://cdn.alecaframe.com/warframeData/custom/img/{rest}");
+    }
+    if s.starts_with("https://") || s.starts_with("http://") {
+        if s.starts_with("https://static.wikia.") {
+            return s.replace("static.wikia.nocookie.net", "modimg.alecaframe.com");
+        }
+        return s.to_owned();
+    }
+    if s == "stock.png" {
+        return "https://cdn.alecaframe.com/warframeData/custom/imgRemote/Stock.png".to_owned();
+    }
+    if s == "blueprint.png" {
+        return "https://cdn.alecaframe.com/warframeData/custom/imgRemote/Blueprint.png".to_owned();
+    }
+    format!("https://cdn.alecaframe.com/warframeData/img/{s}")
+}
 
 pub fn wfm_slug_from_name(human_name: &str) -> String {
     let mut s = human_name.to_lowercase();
@@ -640,8 +684,14 @@ fn load_static_catalog(json_dir: &Path) -> StaticCatalog {
                 };
                 let comp_slug = wfm_slug_from_name(&slug_base);
                 let tradable = comp.tradable || comp.ducats > 0 || is_prime;
+                let comp_img = if !comp.image_name.is_empty() {
+                    aleca_image_url(&comp.image_name)
+                } else {
+                    aleca_image_url(&item.image_name)
+                };
                 cat.parts.entry(comp.unique_name.clone()).or_insert(PartMeta {
                     name_en: full_name.clone(),
+                    image_url: comp_img,
                     slug: comp_slug.clone(),
                     ducats: comp.ducats,
                     vaulted: item.vaulted,
@@ -662,6 +712,7 @@ fn load_static_catalog(json_dir: &Path) -> StaticCatalog {
                     });
                 }
             }
+            let item_img = aleca_image_url(&item.image_name);
             let item_slug = if is_prime {
                 wfm_slug_from_name(&format!("{} Set", item.name))
             } else {
@@ -670,6 +721,7 @@ fn load_static_catalog(json_dir: &Path) -> StaticCatalog {
             cat.foundry.push(FoundryMeta {
                 unique_name: item.unique_name.clone(),
                 name: item.name.clone(),
+                image_url: item_img.clone(),
                 slug: item_slug,
                 category: fcat.to_owned(),
                 is_prime,
@@ -686,6 +738,7 @@ fn load_static_catalog(json_dir: &Path) -> StaticCatalog {
                     unique_name: item.unique_name,
                     slug: wfm_slug_from_name(&set_name),
                     name_en: set_name,
+                    image_url: item_img,
                     vaulted: item.vaulted,
                     is_prime,
                     components: set_parts,
@@ -716,14 +769,15 @@ fn load_static_catalog(json_dir: &Path) -> StaticCatalog {
                         .map(|w| w.url_name.clone())
                         .filter(|s| !s.is_empty())
                         .unwrap_or_else(|| wfm_slug_from_name(&ri.name));
-                    let ducats = cat
-                        .parts
-                        .get(&ri.unique_name)
+                    let part_meta = cat.parts.get(&ri.unique_name);
+                    let ducats = part_meta
                         .map(|p| p.ducats)
                         .unwrap_or_else(|| default_ducats_for_rarity(&rw.rarity, &ri.name));
+                    let rw_img = part_meta.map(|p| p.image_url.clone()).unwrap_or_default();
                     rewards.push(RelicRewardMeta {
                         unique_name: ri.unique_name,
                         name_en: ri.name,
+                        image_url: rw_img,
                         slug: r_slug,
                         rarity: rw.rarity,
                         chance: rw.chance,
@@ -734,6 +788,7 @@ fn load_static_catalog(json_dir: &Path) -> StaticCatalog {
                     r.unique_name,
                     RelicMeta {
                         name_en: base_name,
+                        image_url: aleca_image_url(&r.image_name),
                         slug,
                         tier,
                         subtype: sub.to_owned(),
@@ -756,6 +811,7 @@ fn load_static_catalog(json_dir: &Path) -> StaticCatalog {
                     ModMeta {
                         slug: wfm_slug_from_name(&m.name),
                         name_en: m.name,
+                        image_url: aleca_image_url(&m.image_name),
                         max_rank: m.fusion_limit,
                         tradable: m.tradable,
                     },
@@ -776,6 +832,7 @@ fn load_static_catalog(json_dir: &Path) -> StaticCatalog {
                     ArcaneMeta {
                         slug: wfm_slug_from_name(&a.name),
                         name_en: a.name,
+                        image_url: aleca_image_url(&a.image_name),
                         max_rank,
                         tradable: a.tradable,
                     },
@@ -795,6 +852,7 @@ fn load_static_catalog(json_dir: &Path) -> StaticCatalog {
                     MiscMeta {
                         slug: wfm_slug_from_name(&m.name),
                         name_en: m.name,
+                        image_url: aleca_image_url(&m.image_name),
                         tradable: m.tradable,
                     },
                 );
@@ -1207,6 +1265,7 @@ impl InventoryRuntime {
                 rewards.push(RelicRewardDto {
                     name_en: rw.name_en.clone(),
                     name_ru,
+                    image_url: rw.image_url.clone(),
                     slug: rw.slug.clone(),
                     rarity: rw.rarity.clone(),
                     chance: rw.chance,
@@ -1357,6 +1416,7 @@ impl InventoryRuntime {
             items.push(FoundryItemDto {
                 unique_name: f.unique_name.clone(),
                 name: f.name.clone(),
+                image_url: f.image_url.clone(),
                 slug: f.slug.clone(),
                 category: f.category.clone(),
                 is_prime: f.is_prime,
@@ -1488,6 +1548,7 @@ impl InventoryRuntime {
             unmastered.push(MasteryItemDto {
                 unique_name: f.unique_name.clone(),
                 name: f.name.clone(),
+                image_url: f.image_url.clone(),
                 slug: f.slug.clone(),
                 category: f.category.clone(),
                 is_prime: f.is_prime,
@@ -2022,6 +2083,7 @@ fn parse_inventory_items(
                 slug: r.slug.clone(),
                 name_en: r.name_en.clone(),
                 name_ru: r.name_en.clone(),
+                image_url: r.image_url.clone(),
                 category: "relics".to_owned(),
                 quantity: qty,
                 ducats: 0,
@@ -2046,6 +2108,7 @@ fn parse_inventory_items(
                     slug: p.slug.clone(),
                     name_en: p.name_en.clone(),
                     name_ru: p.name_en.clone(),
+                    image_url: p.image_url.clone(),
                     category: "parts".to_owned(),
                     quantity: qty,
                     ducats: p.ducats,
@@ -2071,6 +2134,7 @@ fn parse_inventory_items(
                     slug: m.slug.clone(),
                     name_en: m.name_en.clone(),
                     name_ru: m.name_en.clone(),
+                    image_url: m.image_url.clone(),
                     category: "misc".to_owned(),
                     quantity: qty,
                     ducats: 0,
@@ -2119,6 +2183,7 @@ fn parse_inventory_items(
                     slug: a.slug.clone(),
                     name_en: a.name_en.clone(),
                     name_ru: a.name_en.clone(),
+                    image_url: a.image_url.clone(),
                     category: "arcanes".to_owned(),
                     quantity: qty,
                     ducats: 0,
@@ -2144,6 +2209,7 @@ fn parse_inventory_items(
                     slug: m.slug.clone(),
                     name_en: m.name_en.clone(),
                     name_ru: m.name_en.clone(),
+                    image_url: m.image_url.clone(),
                     category: "mods".to_owned(),
                     quantity: qty,
                     ducats: 0,
@@ -2189,6 +2255,7 @@ fn parse_inventory_items(
             slug: set.slug.clone(),
             name_en: set.name_en.clone(),
             name_ru: set.name_en.clone(),
+            image_url: set.image_url.clone(),
             category: "sets".to_owned(),
             quantity: qty,
             ducats: 0,
@@ -2242,6 +2309,14 @@ mod tests {
         );
         assert_eq!(wfm_slug_from_name("Lith G12 Radiant"), "lith_g12_relic");
         assert_eq!(wfm_slug_from_name("Dark Split-Sword"), "dark_split_sword_(dual_swords)");
+        assert_eq!(
+            aleca_image_url("mesa-prime.png"),
+            "https://cdn.alecaframe.com/warframeData/img/mesa-prime.png"
+        );
+        assert_eq!(
+            aleca_image_url("blueprint.png"),
+            "https://cdn.alecaframe.com/warframeData/custom/imgRemote/Blueprint.png"
+        );
     }
 
     #[test]
@@ -2251,6 +2326,7 @@ mod tests {
             "/Lotus/Types/Recipes/WarframeRecipes/MesaPrimeChassisBlueprint".to_owned(),
             PartMeta {
                 name_en: "Mesa Prime Chassis Blueprint".to_owned(),
+                image_url: String::new(),
                 slug: "mesa_prime_chassis_blueprint".to_owned(),
                 ducats: 45,
                 vaulted: true,
@@ -2262,6 +2338,7 @@ mod tests {
             "/Lotus/Types/Game/Projections/T1VoidProjectionG12Radiant".to_owned(),
             RelicMeta {
                 name_en: "Lith G12".to_owned(),
+                image_url: String::new(),
                 slug: "lith_g12_relic".to_owned(),
                 tier: "lith".to_owned(),
                 subtype: "radiant".to_owned(),
@@ -2273,6 +2350,7 @@ mod tests {
             "/Lotus/Upgrades/CosmeticEnhancers/Utility/GolemArcaneEnergize".to_owned(),
             ArcaneMeta {
                 name_en: "Arcane Energize".to_owned(),
+                image_url: String::new(),
                 slug: "arcane_energize".to_owned(),
                 max_rank: 5,
                 tradable: true,
@@ -2281,6 +2359,7 @@ mod tests {
         cat.sets.push(SetMeta {
             unique_name: "/Lotus/Powersuits/Cowgirl/MesaPrime".to_owned(),
             name_en: "Mesa Prime Set".to_owned(),
+            image_url: String::new(),
             slug: "mesa_prime_set".to_owned(),
             vaulted: true,
             is_prime: true,
@@ -2326,6 +2405,7 @@ mod tests {
             RelicRewardDto {
                 name_en: "Common".to_owned(),
                 name_ru: "Common".to_owned(),
+                image_url: String::new(),
                 slug: "c".to_owned(),
                 rarity: "Common".to_owned(),
                 chance: 90.0,
@@ -2336,6 +2416,7 @@ mod tests {
             RelicRewardDto {
                 name_en: "Rare".to_owned(),
                 name_ru: "Rare".to_owned(),
+                image_url: String::new(),
                 slug: "r".to_owned(),
                 rarity: "Rare".to_owned(),
                 chance: 10.0,

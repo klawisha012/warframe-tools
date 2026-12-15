@@ -373,118 +373,134 @@ export const InventoryView: Component<InventoryViewProps> = (props) => {
         <div class="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3">
           <For each={data().items}>
             {(item) => {
-              const ducanator = () =>
-                item.ducats > 0 && item.sell_price && item.sell_price > 0
-                  ? (item.ducats / item.sell_price).toFixed(1)
-                  : null;
               const setPct = () =>
                 item.set_total_parts > 0
                   ? Math.min(100, Math.round((item.set_owned_parts / item.set_total_parts) * 100))
                   : 0;
+              const overlisted = () => item.listed_for_sale > item.quantity;
+              const toList = () => Math.max(0, item.quantity - item.listed_for_sale);
+              const readyToList = () => !overlisted() && toList() > 0 && item.quantity > 1;
+              const fallbackIcon = () =>
+                INV_CATEGORIES.find((c) => c.id === item.category)?.icon ?? "/aleca/prime.png";
               return (
                 <article
                   data-testid={`inventory-card-${item.slug}`}
-                  class="wf-surface-card flex flex-col justify-between gap-2 rounded-lg p-2.5"
+                  class="flex items-stretch gap-2.5 rounded-lg border px-2.5 py-2 transition-colors"
+                  classList={{
+                    "border-[#844257] bg-[#452737] hover:bg-[#522e41]": overlisted(),
+                    "border-[#2f6f66] bg-[#214543] hover:bg-[#27514f]": readyToList(),
+                    "border-white/[0.08] bg-[#20283e] hover:bg-[#272f47]":
+                      !overlisted() && !readyToList(),
+                  }}
                 >
-                  <div class="space-y-1">
+                  {/* Left Artwork Square with ×N badge and Vaulted icon (exact AlecaFrame layout) */}
+                  <div class="relative flex h-12 w-12 shrink-0 items-center justify-center rounded-md bg-[#101623]/75 p-1">
+                    <img
+                      src={item.image_url || fallbackIcon()}
+                      alt=""
+                      loading="lazy"
+                      onError={(e) => {
+                        e.currentTarget.src = fallbackIcon();
+                      }}
+                      class="h-10 w-10 object-contain"
+                    />
+                    <Show when={item.vaulted}>
+                      <img
+                        src="/aleca/vaulted.png"
+                        alt="Vaulted"
+                        title="Vaulted"
+                        class="absolute top-0.5 right-0.5 h-3.5 w-3.5 object-contain"
+                      />
+                    </Show>
+                    <span class="wf-mono absolute right-0.5 bottom-0.5 rounded bg-[#101623]/90 px-1 text-[10px] font-bold leading-tight text-white">
+                      ×{item.quantity}
+                    </span>
+                  </div>
+
+                  {/* Right Content: Top (Name + Plat + Ducats) / Bottom (Status + Trade button) */}
+                  <div class="flex min-w-0 flex-1 flex-col justify-between gap-1">
                     <div class="flex items-start justify-between gap-2">
                       <div class="min-w-0">
-                        <div class="truncate text-xs font-medium text-[var(--wf-ink)]" title={item.name_ru}>
+                        <div
+                          class="truncate text-[12px] font-semibold leading-snug text-white"
+                          title={item.name_ru}
+                        >
                           {item.name_ru}
                         </div>
-                        <Show when={item.name_ru !== item.name_en}>
-                          <div class="truncate text-[10px] text-[var(--wf-subtle)]">
-                            {item.name_en}
-                          </div>
+                        <div class="flex flex-wrap items-center gap-1 text-[10px] text-[#8a8c95]">
+                          <Show when={item.vaulted}>
+                            <span class="sr-only">Vaulted</span>
+                          </Show>
+                          <Show when={item.subtype}>
+                            <span class="capitalize">{item.subtype}</span>
+                          </Show>
+                          <Show when={item.rank !== null}>
+                            <span class="wf-mono">
+                              R{item.rank}
+                              {item.max_rank !== null ? `/${item.max_rank}` : ""}
+                            </span>
+                          </Show>
+                        </div>
+                      </div>
+
+                      <div class="wf-mono flex shrink-0 items-center gap-2 text-[12px] font-semibold">
+                        <span
+                          class="inline-flex items-center gap-1 text-white"
+                          title="Минимальная продажа WFM"
+                        >
+                          {item.sell_price !== null ? item.sell_price : "—"}
+                          <img src="/aleca/platinum.png" alt="p" class="af-icon-xs" />
+                        </span>
+                        <Show when={item.ducats > 0}>
+                          <span class="inline-flex items-center gap-0.5 text-[#e6c16c]">
+                            {item.ducats}
+                            <img src="/aleca/ducats.png" alt="d" class="af-icon-xs" />
+                          </span>
                         </Show>
                       </div>
-                      <span class="wf-mono shrink-0 rounded bg-white/[0.06] px-1.5 py-0.5 text-[11px] font-semibold text-[var(--wf-ink)]">
-                        ×{item.quantity}
-                      </span>
-                    </div>
-
-                    <div class="flex flex-wrap items-center gap-1 text-[10px]">
-                      <Show when={item.vaulted}>
-                        <span class="inline-flex items-center gap-1 rounded bg-amber-500/15 px-1.5 py-0.5 font-medium text-[#fcd34d]">
-                          <img src="/aleca/vaulted.png" alt="" class="h-3 w-3 object-contain" />
-                          Vaulted
-                        </span>
-                      </Show>
-                      <Show when={item.subtype}>
-                        <span class="rounded bg-white/[0.06] px-1.5 py-0.5 text-[var(--wf-muted)] capitalize">
-                          {item.subtype}
-                        </span>
-                      </Show>
-                      <Show when={item.rank !== null}>
-                        <span class="wf-mono rounded bg-white/[0.06] px-1.5 py-0.5 text-[var(--wf-muted)]">
-                          R{item.rank}
-                          {item.max_rank !== null ? `/${item.max_rank}` : ""}
-                        </span>
-                      </Show>
-                      <Show when={item.listed_for_sale > 0}>
-                        <span class="rounded bg-[var(--wf-ok-soft)] px-1.5 py-0.5 font-medium text-[var(--wf-ok)]">
-                          в ордерах: {item.listed_for_sale}
-                        </span>
-                      </Show>
                     </div>
 
                     <Show when={item.category === "sets" && item.set_total_parts > 0}>
-                      <div class="space-y-0.5 pt-0.5">
-                        <div class="flex items-center justify-between text-[10px] text-[var(--wf-subtle)]">
-                          <span>Части сета</span>
-                          <span class="wf-mono">
-                            {item.set_owned_parts}/{item.set_total_parts}
-                          </span>
-                        </div>
-                        <div class="h-1 w-full overflow-hidden rounded-full bg-white/[0.06]">
-                          <div
-                            class="h-full transition-[width]"
-                            classList={{
-                              "bg-[var(--wf-ok)]": item.set_owned_parts >= item.set_total_parts,
-                              "bg-[var(--wf-accent-text)]":
-                                item.set_owned_parts < item.set_total_parts,
-                            }}
-                            style={{ width: `${setPct()}%` }}
-                          />
-                        </div>
+                      <div class="h-1 w-full overflow-hidden rounded-full bg-black/30">
+                        <div
+                          class="h-full transition-[width]"
+                          classList={{
+                            "bg-[#2dd48f]": item.set_owned_parts >= item.set_total_parts,
+                            "bg-[#b59dff]": item.set_owned_parts < item.set_total_parts,
+                          }}
+                          style={{ width: `${setPct()}%` }}
+                        />
                       </div>
                     </Show>
-                  </div>
 
-                  <div class="flex items-center justify-between gap-2 border-t border-[var(--wf-border)] pt-2">
-                    <div class="wf-mono flex flex-wrap items-center gap-2 text-[11px]">
-                      <span class="font-semibold text-[var(--wf-ok)]" title="Минимальная продажа WFM">
-                        {item.sell_price !== null ? `${item.sell_price}p` : "—"}
+                    <div class="flex items-center justify-between gap-2">
+                      <span
+                        class="truncate text-[11px] font-medium"
+                        classList={{
+                          "text-[#f2b866]": overlisted(),
+                          "text-[#5ce0a8]": readyToList(),
+                          "text-[#8a8c95]": !overlisted() && !readyToList(),
+                        }}
+                      >
+                        {overlisted()
+                          ? `${item.listed_for_sale - item.quantity} лишних в ордерах`
+                          : item.category === "sets"
+                            ? `${item.set_owned_parts}/${item.set_total_parts} частей`
+                            : `${toList()} к продаже`}
                       </span>
-                      <Show when={item.buy_price !== null}>
-                        <span class="text-[10px] text-[var(--wf-subtle)]" title="Макс. скупка WFM">
-                          ({item.buy_price}p)
-                        </span>
-                      </Show>
-                      <Show when={item.ducats > 0}>
-                        <span class="text-[10px] text-[#fcd34d]">
-                          {item.ducats}d
-                          {ducanator() ? ` · ${ducanator()} d/p` : ""}
-                        </span>
-                      </Show>
-                    </div>
 
-                    <div class="flex shrink-0 items-center gap-1">
-                      <button
-                        type="button"
-                        data-testid={`inventory-sell-${item.slug}`}
-                        onClick={() => props.onOpenQuotes(item.slug, "sell", Math.max(1, item.quantity))}
-                        class="wf-btn wf-btn-ok px-2 py-0.5 text-[10px] font-medium"
-                      >
-                        Продать
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => props.onOpenQuotes(item.slug, "buy", 1)}
-                        class="wf-btn px-2 py-0.5 text-[10px]"
-                      >
-                        Купить
-                      </button>
+                      <div class="flex shrink-0 items-center gap-1">
+                        <button
+                          type="button"
+                          data-testid={`inventory-sell-${item.slug}`}
+                          onClick={() =>
+                            props.onOpenQuotes(item.slug, "sell", Math.max(1, toList() || item.quantity))
+                          }
+                          class="rounded-md border border-white/10 bg-[#101623]/75 px-2.5 py-0.5 text-[11px] font-medium text-white transition-colors hover:border-[#b59dff]/50 hover:bg-[#5923cb]"
+                        >
+                          Trade →
+                        </button>
+                      </div>
                     </div>
                   </div>
                 </article>

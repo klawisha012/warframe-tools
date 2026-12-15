@@ -491,6 +491,7 @@ export interface InventoryItem {
   slug: string;
   name_en: string;
   name_ru: string;
+  image_url?: string;
   category: InventoryCategory;
   quantity: number;
   ducats: number;
@@ -555,6 +556,7 @@ export function defaultInventoryResponse(): InventoryResponse {
 export interface RelicReward {
   name_en: string;
   name_ru: string;
+  image_url?: string;
   slug: string;
   rarity: string;
   chance: number;
@@ -599,6 +601,7 @@ export interface FoundryComponent {
 export interface FoundryItem {
   unique_name: string;
   name: string;
+  image_url?: string;
   slug: string;
   category: string;
   is_prime: boolean;
@@ -662,6 +665,7 @@ export interface MasteryCategoryStat {
 export interface MasteryItem {
   unique_name: string;
   name: string;
+  image_url?: string;
   slug: string;
   category: string;
   is_prime: boolean;

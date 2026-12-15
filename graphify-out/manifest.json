@@ -900,9 +900,9 @@
     "semantic_hash": ""
   },
   "apps/wf-bot/ui/src/types.ts": {
-    "mtime": 1797333919.595872,
-    "seen": 1797334157.7055542,
-    "ast_hash": "c54382487e830eea5440de586f51ba3e",
+    "mtime": 1797337782.8132057,
+    "seen": 1797337924.166736,
+    "ast_hash": "04ae37b506c7568bea2d8ba6e19478d2",
     "semantic_hash": ""
   },
   "apps/wf-bot/ui/tsconfig.json": {
@@ -1176,9 +1176,9 @@
     "semantic_hash": ""
   },
   "crates/wf_proto/src/market.rs": {
-    "mtime": 1797283779.307833,
-    "seen": 1797283893.2979991,
-    "ast_hash": "ce3598ac855a1a9164456df26a2776f2",
+    "mtime": 1797337565.643039,
+    "seen": 1797337676.632746,
+    "ast_hash": "062fb16fed7ba496dacdc15d89e85b9e",
     "semantic_hash": ""
   },
   "apps/wf-bot/src/ui/market_worker.rs": {
@@ -1254,21 +1254,21 @@
     "semantic_hash": ""
   },
   "apps/wf-bot/src/ui/inventory_worker.rs": {
-    "mtime": 1797283979.1433659,
-    "seen": 1797284101.7998743,
-    "ast_hash": "e9a6bb9948e3cebec498d685b8ee115b",
+    "mtime": 1797337769.61594,
+    "seen": 1797337924.166736,
+    "ast_hash": "1b1abf753864afdaba5b5d87bf34114e",
     "semantic_hash": ""
   },
   "apps/wf-bot/ui/src/components/InventoryView.tsx": {
-    "mtime": 1797337217.6011858,
-    "seen": 1797337290.8470385,
-    "ast_hash": "0be53644ae8a4cf35b8ae6a155683cc6",
+    "mtime": 1797337816.8405209,
+    "seen": 1797337924.166736,
+    "ast_hash": "a2867f5deb4f5d3a47b5fb9de2a60562",
     "semantic_hash": ""
   },
   "apps/wf-bot/ui/src/components/AlecaCompanionViews.tsx": {
-    "mtime": 1797337248.8824122,
-    "seen": 1797337290.8470385,
-    "ast_hash": "8b07c982c358318feb110c6f891c1e44",
+    "mtime": 1797337841.757503,
+    "seen": 1797337924.166736,
+    "ast_hash": "b97ffbf0d3a9b82390dd02110489b0c5",
     "semantic_hash": ""
   },
   "crates/wf_autopilot/build.rs": {
@@ -1611,6 +1611,12 @@
     "mtime": 1693820070.0,
     "seen": 1797337129.8870423,
     "ast_hash": "632828ed30ebbf83b68437774e3c50bd",
+    "semantic_hash": ""
+  },
+  ".impeccable/config.json": {
+    "mtime": 1797337399.2244356,
+    "seen": 1797337564.2747774,
+    "ast_hash": "fc2fb70d60f592c207c954c8fac74d11",
     "semantic_hash": ""
   }
 }

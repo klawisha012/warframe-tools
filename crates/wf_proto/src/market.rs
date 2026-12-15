@@ -425,6 +425,8 @@ pub struct InventoryItemDto {
     pub slug: String,
     pub name_en: String,
     pub name_ru: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub image_url: String,
     /// One of: "parts", "relics", "mods", "arcanes", "misc", "sets".
     pub category: String,
     pub quantity: u32,
@@ -481,6 +483,8 @@ pub struct InventoryResponse {
 pub struct RelicRewardDto {
     pub name_en: String,
     pub name_ru: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub image_url: String,
     pub slug: String,
     pub rarity: String,
     pub chance: f32,
@@ -535,6 +539,8 @@ pub struct FoundryComponentDto {
 pub struct FoundryItemDto {
     pub unique_name: String,
     pub name: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub image_url: String,
     pub slug: String,
     /// "warframes" | "primary" | "secondary" | "melee" | "archwing" | "companions"
     pub category: String,
@@ -610,6 +616,8 @@ pub struct MasteryCategoryStatDto {
 pub struct MasteryItemDto {
     pub unique_name: String,
     pub name: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub image_url: String,
     pub slug: String,
     pub category: String,
     pub is_prime: bool,
