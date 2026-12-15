@@ -445,6 +445,7 @@ struct PlannerDirective {
     auto_ads: bool,
     weakpoint_only: bool,
     aim_smoothness: f32,
+    abcurves: wf_autopilot::AbCurvesConfig,
     aim_fov_deg: f32,
     /// Stable entity address of the locked combat target (for 1 kHz live posture tracking).
     combat_target_addr: u64,
@@ -1852,6 +1853,7 @@ fn build_standalone_combat_directive_with(
         auto_ads: cfg.auto_ads,
         weakpoint_only: cfg.weakpoint_only,
         aim_smoothness: cfg.aim_smoothness,
+        abcurves: cfg.abcurves,
         aim_fov_deg: cfg.aim_fov_deg,
         combat_target_addr,
         combat_aim_offset,
@@ -2210,6 +2212,7 @@ fn start_arbiter_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
             let in_operator = snap.in_operator && allow_operator;
             arbiter.set_allow_operator(allow_operator);
             arbiter.set_combat_aim_smoothness(dir.aim_smoothness);
+            arbiter.set_abcurves_config(dir.abcurves);
 
             if dir.tap_id != 0 && dir.tap_id != last_tap_id {
                 last_tap_id = dir.tap_id;
@@ -3459,6 +3462,7 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
                     auto_ads: false,
                     weakpoint_only: false,
                     aim_smoothness: cfg.aim_smoothness,
+                    abcurves: cfg.abcurves,
                     aim_fov_deg: cfg.aim_fov_deg,
                     combat_target_addr: 0,
                     combat_aim_offset: [0.0; 3],
@@ -4335,6 +4339,7 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
                 auto_ads: cfg.auto_ads,
                 weakpoint_only: cfg.weakpoint_only,
                 aim_smoothness: cfg.aim_smoothness,
+                abcurves: cfg.abcurves,
                 aim_fov_deg: cfg.aim_fov_deg,
                 combat_target_addr,
                 combat_aim_offset,

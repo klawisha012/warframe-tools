@@ -925,6 +925,30 @@ export interface WorldCounts {
   view_shapes: number;
 }
 
+export interface AbCurvesConfigDto {
+  enabled: boolean;
+  renderer: boolean;
+  human_start: boolean;
+  time_scale: number;
+  rad_per_count: number;
+  seed: number;
+  renderer_seed: number;
+  reanchor_ms: number;
+}
+
+export function defaultAbCurvesConfig(): AbCurvesConfigDto {
+  return {
+    enabled: false,
+    renderer: true,
+    human_start: true,
+    time_scale: 1.0,
+    rad_per_count: 0.0,
+    seed: 2026,
+    renderer_seed: 101,
+    reanchor_ms: 250,
+  };
+}
+
 export interface StateResponse {
   attached: boolean;
   error: string;
@@ -945,6 +969,7 @@ export interface StateResponse {
   auto_ads?: boolean;
   autofire_on: boolean;
   loadout?: LoadoutPolicyDto;
+  abcurves?: Partial<AbCurvesConfigDto>;
   scenario: ScenarioInfo;
   walk: WalkInfo;
   route?: Partial<RouteSummary>;
@@ -982,6 +1007,14 @@ export interface CtrlPayload {
   allow_primary?: boolean;
   allow_secondary?: boolean;
   allow_melee?: boolean;
+  abcurves_aim?: boolean;
+  abcurves_renderer?: boolean;
+  abcurves_human_start?: boolean;
+  abcurves_time_scale?: number;
+  abcurves_rad_per_count?: number;
+  abcurves_seed?: number;
+  abcurves_renderer_seed?: number;
+  abcurves_reanchor_ms?: number;
   scenario?: string;
 }
 
@@ -1138,6 +1171,7 @@ export interface OverlaySnapshot {
   autofireOn: boolean;
   directorEnabled: boolean;
   loadout: LoadoutPolicyDto;
+  abcurves: AbCurvesConfigDto;
   phase: string;
   scenarioMode: string;
   walkStatus: string;
@@ -1349,6 +1383,7 @@ export function defaultOverlaySnapshot(): OverlaySnapshot {
     autofireOn: false,
     directorEnabled: true,
     loadout: { primary: true, secondary: true, melee: true },
+    abcurves: defaultAbCurvesConfig(),
     phase: "Idle",
     scenarioMode: "MissionDirector",
     walkStatus: "",

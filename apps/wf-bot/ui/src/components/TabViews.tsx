@@ -519,6 +519,28 @@ export const CombatTab: Component<CombatTabProps> = (props) => {
     Math.round(Math.min(1, Math.max(0, props.snapshot.aimSmoothness)) * 100);
   const fovDeg = () => Math.round(Math.min(360, Math.max(0, props.snapshot.aimFovDeg)));
   const combatRangeM = () => Math.round(Math.min(500, Math.max(0, props.snapshot.combatRangeM)));
+  const abcurves = () => props.snapshot.abcurves;
+  const abTimeScale = () => Math.min(3, Math.max(0.25, abcurves().time_scale));
+  const abReanchorMs = () => Math.round(Math.min(2000, Math.max(50, abcurves().reanchor_ms)));
+
+  const commitAbSeed = (field: "abcurves_seed" | "abcurves_renderer_seed", raw: string, fallback: number) => {
+    const parsed = Number.parseInt(raw, 10);
+    if (!Number.isFinite(parsed) || parsed < 0) return;
+    const clamped = Math.min(Number.MAX_SAFE_INTEGER, Math.max(0, parsed));
+    if (clamped !== fallback) {
+      props.onCtrl({ [field]: clamped });
+    }
+  };
+
+  const commitAbRadPerCount = (raw: string) => {
+    const parsed = Number.parseFloat(raw);
+    if (!Number.isFinite(parsed) || parsed <= 0) {
+      props.onCtrl({ abcurves_rad_per_count: 0 });
+      return;
+    }
+    const clamped = Math.min(0.02, Math.max(0.00005, parsed));
+    props.onCtrl({ abcurves_rad_per_count: Number(clamped.toFixed(6)) });
+  };
 
   return (
     <div
@@ -568,11 +590,16 @@ export const CombatTab: Component<CombatTabProps> = (props) => {
           </button>
         </div>
 
-        <div class="rounded-md px-2 py-1.5 space-y-1">
+        <div
+          class="rounded-md px-2 py-1.5 space-y-1"
+          classList={{ "opacity-50": abcurves().enabled }}
+        >
           <div class="flex items-center justify-between text-[11px]">
             <span>Плавность наводки</span>
             <span class="wf-mono text-[var(--wf-accent)]" data-testid="aim-smoothness-label">
-              {aimSmoothnessLabel(props.snapshot.aimSmoothness)} ({smoothnessPct()}%)
+              {abcurves().enabled
+                ? "ABCurves активен"
+                : `${aimSmoothnessLabel(props.snapshot.aimSmoothness)} (${smoothnessPct()}%)`}
             </span>
           </div>
           <input
@@ -580,7 +607,7 @@ export const CombatTab: Component<CombatTabProps> = (props) => {
             min="0"
             max="100"
             step="5"
-            disabled={!props.connected}
+            disabled={!props.connected || abcurves().enabled}
             data-testid="slider-aim-smoothness"
             value={smoothnessPct()}
             onInput={(e) =>
@@ -744,6 +771,200 @@ export const CombatTab: Component<CombatTabProps> = (props) => {
             class="wf-checkbox h-3.5 w-3.5"
           />
         </label>
+      </section>
+
+      <section class="wf-surface-card rounded-lg p-3 space-y-2.5" data-testid="combat-abcurves-section">
+        <label
+          class="flex items-center justify-between gap-2 rounded-md px-1 py-0.5"
+          classList={{
+            "cursor-pointer hover:bg-[var(--wf-surface-hi)]": props.connected,
+            "cursor-not-allowed opacity-60": !props.connected,
+          }}
+        >
+          <div>
+            <h2 class="text-xs font-semibold text-[var(--wf-ink)]">
+              ABCurves — человеческое наведение
+            </h2>
+            <p class="mt-0.5 text-[11px] text-[var(--wf-muted)]">
+              Нейросетевой Continuous Planner (ProDMP) + C99 Renderer 1 кГц вместо S-кривой
+            </p>
+          </div>
+          <input
+            type="checkbox"
+            disabled={!props.connected}
+            data-testid="toggle-abcurves-aim"
+            checked={abcurves().enabled}
+            onChange={(e) => props.onCtrl({ abcurves_aim: e.currentTarget.checked })}
+            class="wf-checkbox h-4 w-4 shrink-0"
+          />
+        </label>
+
+        <Show when={abcurves().enabled}>
+          <div class="space-y-2.5 border-t border-[var(--wf-border)] pt-2.5">
+            <label
+              class="flex items-center justify-between rounded-md px-2 py-1.5 text-xs"
+              classList={{
+                "cursor-pointer hover:bg-[var(--wf-surface-hi)]": props.connected,
+                "cursor-not-allowed opacity-60": !props.connected,
+              }}
+            >
+              <span>C99 Renderer (микро-текстура мыши Global H80)</span>
+              <input
+                type="checkbox"
+                disabled={!props.connected}
+                data-testid="toggle-abcurves-renderer"
+                checked={abcurves().renderer}
+                onChange={(e) => props.onCtrl({ abcurves_renderer: e.currentTarget.checked })}
+                class="wf-checkbox h-3.5 w-3.5"
+              />
+            </label>
+
+            <label
+              class="flex items-center justify-between rounded-md px-2 py-1.5 text-xs"
+              classList={{
+                "cursor-pointer hover:bg-[var(--wf-surface-hi)]": props.connected,
+                "cursor-not-allowed opacity-60": !props.connected,
+              }}
+            >
+              <span>Human Start (продолжение движения камеры, фильтр W5)</span>
+              <input
+                type="checkbox"
+                disabled={!props.connected}
+                data-testid="toggle-abcurves-human-start"
+                checked={abcurves().human_start}
+                onChange={(e) => props.onCtrl({ abcurves_human_start: e.currentTarget.checked })}
+                class="wf-checkbox h-3.5 w-3.5"
+              />
+            </label>
+
+            <div class="rounded-md px-2 py-1.5 space-y-1">
+              <div class="flex items-center justify-between text-[11px]">
+                <span>Скорость потока ABCurves (1 кГц)</span>
+                <span class="wf-mono text-[var(--wf-accent)]" data-testid="abcurves-time-scale-label">
+                  {abTimeScale().toFixed(2)}×
+                </span>
+              </div>
+              <input
+                type="range"
+                min="0.25"
+                max="3"
+                step="0.05"
+                disabled={!props.connected}
+                data-testid="slider-abcurves-time-scale"
+                value={abTimeScale()}
+                onInput={(e) =>
+                  props.onCtrl({
+                    abcurves_time_scale: Number(e.currentTarget.value),
+                  })
+                }
+                class="w-full accent-[var(--wf-accent)]"
+              />
+              <div class="flex justify-between text-[10px] text-[var(--wf-muted)]">
+                <span>0.25× (медленнее)</span>
+                <span>1.0× (человек)</span>
+                <span>3.0× (быстрее)</span>
+              </div>
+            </div>
+
+            <div class="rounded-md px-2 py-1.5 space-y-1">
+              <div class="flex items-center justify-between text-[11px]">
+                <span>Сброс потока при паузе цели</span>
+                <span class="wf-mono text-[var(--wf-accent)]" data-testid="abcurves-reanchor-label">
+                  {abReanchorMs()} мс
+                </span>
+              </div>
+              <input
+                type="range"
+                min="50"
+                max="2000"
+                step="25"
+                disabled={!props.connected}
+                data-testid="slider-abcurves-reanchor-ms"
+                value={abReanchorMs()}
+                onInput={(e) =>
+                  props.onCtrl({
+                    abcurves_reanchor_ms: Number(e.currentTarget.value),
+                  })
+                }
+                class="w-full accent-[var(--wf-accent)]"
+              />
+              <div class="flex justify-between text-[10px] text-[var(--wf-muted)]">
+                <span>50 мс</span>
+                <span>250 мс</span>
+                <span>2000 мс</span>
+              </div>
+            </div>
+
+            <div class="rounded-md px-2 py-1.5 space-y-1">
+              <div class="flex items-center justify-between text-[11px]">
+                <span>Чувствительность CountTransform (rad/count)</span>
+                <span class="wf-mono text-[var(--wf-accent)]">
+                  {abcurves().rad_per_count > 0
+                    ? abcurves().rad_per_count.toFixed(5)
+                    : "Авто (калибратор)"}
+                </span>
+              </div>
+              <div class="flex items-center gap-2">
+                <input
+                  type="number"
+                  min="0"
+                  max="0.02"
+                  step="0.0001"
+                  disabled={!props.connected}
+                  data-testid="input-abcurves-rad-per-count"
+                  value={abcurves().rad_per_count}
+                  onChange={(e) => commitAbRadPerCount(e.currentTarget.value)}
+                  class="wf-input wf-mono flex-1 px-2 py-1 text-xs"
+                />
+                <button
+                  type="button"
+                  disabled={!props.connected || abcurves().rad_per_count === 0}
+                  onClick={() => props.onCtrl({ abcurves_rad_per_count: 0 })}
+                  class="wf-btn px-2 py-1 text-[11px]"
+                >
+                  Авто
+                </button>
+              </div>
+            </div>
+
+            <div class="grid grid-cols-2 gap-2 px-2">
+              <label class="space-y-1 text-[11px]">
+                <span class="block text-[var(--wf-muted)]">Seed планировщика</span>
+                <input
+                  type="number"
+                  min="0"
+                  step="1"
+                  disabled={!props.connected}
+                  data-testid="input-abcurves-seed"
+                  value={abcurves().seed}
+                  onChange={(e) =>
+                    commitAbSeed("abcurves_seed", e.currentTarget.value, abcurves().seed)
+                  }
+                  class="wf-input wf-mono w-full px-2 py-1 text-xs"
+                />
+              </label>
+              <label class="space-y-1 text-[11px]" classList={{ "opacity-50": !abcurves().renderer }}>
+                <span class="block text-[var(--wf-muted)]">Seed рендерера</span>
+                <input
+                  type="number"
+                  min="0"
+                  step="1"
+                  disabled={!props.connected || !abcurves().renderer}
+                  data-testid="input-abcurves-renderer-seed"
+                  value={abcurves().renderer_seed}
+                  onChange={(e) =>
+                    commitAbSeed(
+                      "abcurves_renderer_seed",
+                      e.currentTarget.value,
+                      abcurves().renderer_seed,
+                    )
+                  }
+                  class="wf-input wf-mono w-full px-2 py-1 text-xs"
+                />
+              </label>
+            </div>
+          </div>
+        </Show>
       </section>
 
       <section class="wf-surface-card rounded-lg p-3 space-y-2.5">

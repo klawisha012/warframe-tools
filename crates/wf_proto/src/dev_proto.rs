@@ -238,6 +238,34 @@ pub struct LocomotionStateDto {
     pub active_family: String,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AbCurvesConfigDto {
+    pub enabled: bool,
+    pub renderer: bool,
+    pub human_start: bool,
+    pub time_scale: f32,
+    pub rad_per_count: f32,
+    pub seed: u64,
+    pub renderer_seed: u64,
+    pub reanchor_ms: u32,
+}
+
+impl Default for AbCurvesConfigDto {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            renderer: true,
+            human_start: true,
+            time_scale: 1.0,
+            rad_per_count: 0.0,
+            seed: 2026,
+            renderer_seed: 101,
+            reanchor_ms: 250,
+        }
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct StateResponse {
     pub attached: bool,
@@ -274,6 +302,8 @@ pub struct StateResponse {
     pub autofire_on: bool,
     #[serde(default)]
     pub loadout: LoadoutPolicyDto,
+    #[serde(default)]
+    pub abcurves: AbCurvesConfigDto,
     pub scenario: ScenarioInfo,
     pub walk: WalkInfo,
     pub route: RouteSummary,
@@ -556,6 +586,22 @@ pub struct CtrlRequest {
     pub allow_secondary: Option<bool>,
     #[serde(default)]
     pub allow_melee: Option<bool>,
+    #[serde(default)]
+    pub abcurves_aim: Option<bool>,
+    #[serde(default)]
+    pub abcurves_renderer: Option<bool>,
+    #[serde(default)]
+    pub abcurves_human_start: Option<bool>,
+    #[serde(default)]
+    pub abcurves_time_scale: Option<f32>,
+    #[serde(default)]
+    pub abcurves_rad_per_count: Option<f32>,
+    #[serde(default)]
+    pub abcurves_seed: Option<u64>,
+    #[serde(default)]
+    pub abcurves_renderer_seed: Option<u64>,
+    #[serde(default)]
+    pub abcurves_reanchor_ms: Option<u32>,
     pub radar: Option<bool>,
     pub scenario: Option<String>,
     #[serde(default)]
@@ -825,6 +871,22 @@ pub struct RunRequest {
     pub allow_secondary: Option<bool>,
     #[serde(default)]
     pub allow_melee: Option<bool>,
+    #[serde(default)]
+    pub abcurves_aim: Option<bool>,
+    #[serde(default)]
+    pub abcurves_renderer: Option<bool>,
+    #[serde(default)]
+    pub abcurves_human_start: Option<bool>,
+    #[serde(default)]
+    pub abcurves_time_scale: Option<f32>,
+    #[serde(default)]
+    pub abcurves_rad_per_count: Option<f32>,
+    #[serde(default)]
+    pub abcurves_seed: Option<u64>,
+    #[serde(default)]
+    pub abcurves_renderer_seed: Option<u64>,
+    #[serde(default)]
+    pub abcurves_reanchor_ms: Option<u32>,
     pub scenario: Option<String>,
     #[serde(default)]
     pub profile: Option<String>,
@@ -1002,6 +1064,7 @@ mod tests {
             auto_ads: false,
             autofire_on: false,
             loadout: LoadoutPolicyDto::default(),
+            abcurves: AbCurvesConfigDto::default(),
             scenario: ScenarioInfo {
                 mode: "MissionDirector".into(),
                 active: Some("capture".into()),
@@ -1105,6 +1168,7 @@ mod tests {
             auto_ads: false,
             autofire_on: false,
             loadout: LoadoutPolicyDto::default(),
+            abcurves: AbCurvesConfigDto::default(),
             scenario: ScenarioInfo {
                 mode: "MissionDirector".into(),
                 active: None,

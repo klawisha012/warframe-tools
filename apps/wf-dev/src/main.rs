@@ -642,6 +642,7 @@ mod tests {
             auto_ads: false,
             autofire_on: true,
             loadout: LoadoutPolicyDto::default(),
+            abcurves: Default::default(),
             scenario: ScenarioInfo {
                 mode: "auto".into(),
                 active: Some("capture".into()),

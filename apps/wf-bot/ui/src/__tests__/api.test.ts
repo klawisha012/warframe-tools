@@ -51,6 +51,13 @@ describe("api client", () => {
     expect(snap.autoIncarnon).toBe(true);
     expect(snap.autoAds).toBe(false);
     expect(snap.autofireOn).toBe(false);
+    expect(snap.abcurves.enabled).toBe(false);
+    expect(snap.abcurves.renderer).toBe(true);
+    expect(snap.abcurves.human_start).toBe(true);
+    expect(snap.abcurves.time_scale).toBe(1.0);
+    expect(snap.abcurves.seed).toBe(2026);
+    expect(snap.abcurves.renderer_seed).toBe(101);
+    expect(snap.abcurves.reanchor_ms).toBe(250);
     const custom = normalizeStateResponse({
       attached: true,
       speed: 0,
@@ -63,6 +70,16 @@ describe("api client", () => {
       auto_incarnon: false,
       auto_ads: true,
       autofire_on: false,
+      abcurves: {
+        enabled: true,
+        renderer: false,
+        human_start: false,
+        time_scale: 1.5,
+        rad_per_count: 0.001,
+        seed: 7,
+        renderer_seed: 99,
+        reanchor_ms: 400,
+      },
       scenario: { mode: "auto", active: null, switched_from: null, phase: "Idle" },
       walk: { on: false, status: "", action: "idle" },
     });
@@ -73,6 +90,14 @@ describe("api client", () => {
     expect(custom.combatRangeM).toBe(350);
     expect(custom.autoIncarnon).toBe(false);
     expect(custom.autoAds).toBe(true);
+    expect(custom.abcurves.enabled).toBe(true);
+    expect(custom.abcurves.renderer).toBe(false);
+    expect(custom.abcurves.human_start).toBe(false);
+    expect(custom.abcurves.time_scale).toBe(1.5);
+    expect(custom.abcurves.rad_per_count).toBe(0.001);
+    expect(custom.abcurves.seed).toBe(7);
+    expect(custom.abcurves.renderer_seed).toBe(99);
+    expect(custom.abcurves.reanchor_ms).toBe(400);
     expect(snap.phase).toBe("Extract");
     expect(snap.locomotion.policy.allow_operator).toBe(false);
     expect(snap.locomotion.policy.allow_archwing).toBe(true);

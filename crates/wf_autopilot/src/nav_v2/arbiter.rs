@@ -5,6 +5,7 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::abcurves::{AbCurvesAimController, AbCurvesConfig};
 use crate::arbiter_scurve::{
     CursorModeStepOutput, SCurveCameraArbiter, SCurveConfig, SCurveStepOutput,
     DEFAULT_PRE_ALIGN_CONE_RAD, HARD_MAX_ACCEL_RAD_S2,
@@ -100,6 +101,7 @@ pub struct PredictiveArbiterOutput {
 #[derive(Clone, Debug)]
 pub struct PredictiveInputArbiter {
     scurve: SCurveCameraArbiter,
+    abcurves: AbCurvesAimController,
     sequencer: KeySequencer,
     calibrator: PxPerRadCalibrator,
     active_owner: Option<FlatInputOwner>,
@@ -133,6 +135,7 @@ impl PredictiveInputArbiter {
         };
         Self {
             scurve: SCurveCameraArbiter::new(cfg),
+            abcurves: AbCurvesAimController::default(),
             sequencer: KeySequencer::default(),
             calibrator: PxPerRadCalibrator::default(),
             active_owner: None,
@@ -166,6 +169,15 @@ impl PredictiveInputArbiter {
         } else {
             0.25
         };
+    }
+
+    /// Configures ABCurves Continuous Planner + C99 Renderer for combat aiming.
+    pub fn set_abcurves_config(&mut self, cfg: AbCurvesConfig) {
+        self.abcurves.set_config(cfg);
+    }
+
+    pub fn abcurves_config(&self) -> AbCurvesConfig {
+        self.abcurves.config()
     }
 
     pub fn reset(&mut self) {
@@ -288,7 +300,17 @@ impl PredictiveInputArbiter {
                     let (ey, ep) = angular_error_to_dir(&b, aim);
                     camera_err_rad = ey.hypot(ep);
                     if can_send_mouse {
-                        if self.combat_aim_smoothness <= 0.01 {
+                        if self.abcurves.config().enabled {
+                            camera_step = self.abcurves_camera(
+                                &mut frame,
+                                b,
+                                ey,
+                                ep,
+                                inp.now_ms,
+                                inp.matrix_seq,
+                                0.003,
+                            );
+                        } else if self.combat_aim_smoothness <= 0.01 {
                             camera_step = self.snap_camera(
                                 &mut frame,
                                 b,
@@ -721,6 +743,13 @@ impl PredictiveInputArbiter {
             deadzone,
         );
         let out = self.scurve.step_error(err_yaw, err_pitch, dt);
+        if self.abcurves.config().enabled && self.abcurves.config().human_start {
+            self.abcurves.observe_camera_motion(
+                out.dyaw_rad,
+                out.dpitch_rad,
+                (dt * 1000.0).round().max(1.0) as u64,
+            );
+        }
         frame.mouse_dx = out.mouse_dx;
         frame.mouse_dy = out.mouse_dy;
         if out.mouse_dx != 0 || out.mouse_dy != 0 {
@@ -734,6 +763,49 @@ impl PredictiveInputArbiter {
             self.pending_dy = self.pending_dy.saturating_add(out.mouse_dy);
         }
         out
+    }
+
+    /// ABCurves Continuous Planner (+ optional C99 Renderer) combat aim step.
+    #[allow(clippy::too_many_arguments)]
+    fn abcurves_camera(
+        &mut self,
+        frame: &mut TasInputFrame,
+        basis: CameraBasis,
+        err_yaw: f32,
+        err_pitch: f32,
+        now_ms: u64,
+        matrix_seq: u64,
+        deadzone: f32,
+    ) -> SCurveStepOutput {
+        self.last_slew_ms = Some(now_ms);
+        self.scurve.reset_3d_state();
+        let out = self.abcurves.step_aim(
+            err_yaw,
+            err_pitch,
+            self.calibrator.px_per_rad_x,
+            self.calibrator.px_per_rad_y,
+            now_ms,
+            deadzone,
+        );
+        frame.mouse_dx = out.mouse_dx;
+        frame.mouse_dy = out.mouse_dy;
+        if out.mouse_dx != 0 || out.mouse_dy != 0 {
+            self.last_mouse_seq = Some(matrix_seq);
+            self.last_mouse_ms = Some(now_ms);
+            if self.pending_base_basis.is_none() {
+                self.pending_base_basis = Some(basis);
+                self.pending_sent_ms = now_ms;
+            }
+            self.pending_dx = self.pending_dx.saturating_add(out.mouse_dx);
+            self.pending_dy = self.pending_dy.saturating_add(out.mouse_dy);
+        }
+        SCurveStepOutput {
+            dyaw_rad: out.dyaw_rad,
+            dpitch_rad: out.dpitch_rad,
+            mouse_dx: out.mouse_dx,
+            mouse_dy: out.mouse_dy,
+            ..SCurveStepOutput::default()
+        }
     }
 
     /// Direct 1-tick snap for `combat_aim_smoothness == 0.0` (instant aiming).
@@ -813,6 +885,7 @@ impl PredictiveInputArbiter {
     fn flush_all(&mut self) {
         self.sequencer.clear();
         self.scurve.reset_3d_state();
+        self.abcurves.reset_stream();
         self.last_slew_ms = None;
         self.last_mouse_seq = None;
         self.last_mouse_ms = None;

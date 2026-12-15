@@ -206,6 +206,9 @@ _Avoid_: Автобой (устаревший главный переключа�
 Режим **Combat System**, при котором прицеливание и огонь ведутся строго по видимым уязвимым точкам врага (`Weakpoint` из живых `HitProxy`-подсущностей и анимированной кости головы скелета / `Avatar.headPosition`) с максимальным множителем урона без фолбэка на торс/тело.
 _Avoid_: headshot-only (у части врагов и боссов максимальный множитель не на голове)
 
+**ABCurves** (`abcurves_aim`, `wf_autopilot::abcurves`):
+Опциональный режим человеческого боевого наведения в **PredictiveInputArbiter**, заменяющий `SCurveCameraArbiter` в слоте `CombatAim` на нативную реализацию **ABCurves** (`Continuous Planner` B2-23 на 16-головом ProDMP/GRU с когерентным селектором, stop/resume hazard и C2-торможением + статически слинкованный C99 `Global H80 Renderer` 1 кГц с микро-текстурой аппаратной мыши и опциональным W5 `Human Start`).
+
 **Avatar Form**:
 Активная игровая форма персонажа (`Warframe`, `Archwing`, `Necramech`, `Operator`), определяющая текущий набор доступных **Ability Slot**.
 _Avoid_: форма транспорта, класс персонажа

@@ -906,6 +906,7 @@ pub fn handle_live_cmd(port: u16, json_mode: bool, args: &[String]) -> Result<()
                 auto_dump: true,
                 require_mission_success: true,
                 mission: Some(name.clone()),
+                ..RunRequest::default()
             };
             let mut i = 1;
             while i < rest.len() {

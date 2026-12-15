@@ -6082,6 +6082,7 @@ dependencies = [
 name = "wf_autopilot"
 version = "0.2.0"
 dependencies = [
+ "cc",
  "rayon",
  "serde",
  "wf_proto",

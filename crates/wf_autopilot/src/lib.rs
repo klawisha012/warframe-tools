@@ -15,6 +15,7 @@
 //! - Mission & Safety (`director`, `guards`, `minigames`): 8-atom `MissionDirector`,
 //!   `GuardOrchestrator`, and console hack minigame solvers.
 
+pub mod abcurves;
 pub mod abilities;
 pub mod ability_controller;
 pub mod arbiter_scurve;
@@ -30,6 +31,7 @@ pub mod state;
 pub mod tas_arbiter;
 pub mod tas_combat;
 
+pub use abcurves::AbCurvesConfig;
 pub use physics::{seg_aabb_hit, RespawnPit, StepResult, TasPhysics, TasWorldRef};
 pub use state::{AgentState, MoveMode, MovementProfile, SpeedCalibrator, TasAction};
 pub use tas_arbiter::{

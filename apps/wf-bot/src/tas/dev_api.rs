@@ -886,6 +886,34 @@ fn apply_ctrl(req: &CtrlRequest) {
         if let Some(m) = req.allow_melee {
             cfg.loadout.allow_melee = m;
         }
+        if let Some(v) = req.abcurves_aim {
+            cfg.abcurves.enabled = v;
+        }
+        if let Some(v) = req.abcurves_renderer {
+            cfg.abcurves.renderer = v;
+        }
+        if let Some(v) = req.abcurves_human_start {
+            cfg.abcurves.human_start = v;
+        }
+        if let Some(v) = req.abcurves_time_scale {
+            if v.is_finite() {
+                cfg.abcurves.time_scale = v.clamp(0.25, 3.0);
+            }
+        }
+        if let Some(v) = req.abcurves_rad_per_count {
+            if v.is_finite() {
+                cfg.abcurves.rad_per_count = if v > 0.0 { v.clamp(0.00005, 0.02) } else { 0.0 };
+            }
+        }
+        if let Some(v) = req.abcurves_seed {
+            cfg.abcurves.seed = v;
+        }
+        if let Some(v) = req.abcurves_renderer_seed {
+            cfg.abcurves.renderer_seed = v;
+        }
+        if let Some(v) = req.abcurves_reanchor_ms {
+            cfg.abcurves.reanchor_ms = v.clamp(50, 2000);
+        }
         if let Some(ref prof) = req.profile {
             if let Some(parsed) = engine::parse_profile(prof) {
                 cfg.profile = parsed;
@@ -970,6 +998,16 @@ fn build_state(shared: &RwLock<Shared>) -> StateResponse {
             primary: cfg.loadout.allow_primary,
             secondary: cfg.loadout.allow_secondary,
             melee: cfg.loadout.allow_melee,
+        },
+        abcurves: AbCurvesConfigDto {
+            enabled: cfg.abcurves.enabled,
+            renderer: cfg.abcurves.renderer,
+            human_start: cfg.abcurves.human_start,
+            time_scale: cfg.abcurves.time_scale,
+            rad_per_count: cfg.abcurves.rad_per_count,
+            seed: cfg.abcurves.seed,
+            renderer_seed: cfg.abcurves.renderer_seed,
+            reanchor_ms: cfg.abcurves.reanchor_ms,
         },
         scenario: ScenarioInfo {
             mode: if cfg.director_enabled {
@@ -1242,6 +1280,14 @@ fn execute_run(shared: &RwLock<Shared>, req: &RunRequest) -> RunResponse {
         allow_primary: req.allow_primary,
         allow_secondary: req.allow_secondary,
         allow_melee: req.allow_melee,
+        abcurves_aim: req.abcurves_aim,
+        abcurves_renderer: req.abcurves_renderer,
+        abcurves_human_start: req.abcurves_human_start,
+        abcurves_time_scale: req.abcurves_time_scale,
+        abcurves_rad_per_count: req.abcurves_rad_per_count,
+        abcurves_seed: req.abcurves_seed,
+        abcurves_renderer_seed: req.abcurves_renderer_seed,
+        abcurves_reanchor_ms: req.abcurves_reanchor_ms,
         scenario: req.scenario.clone(),
         profile: req.profile.clone(),
         ..CtrlRequest::default()
@@ -2247,6 +2293,7 @@ struct SavedCtrlConfig {
     allow_primary: bool,
     allow_secondary: bool,
     allow_melee: bool,
+    abcurves: AbCurvesConfigDto,
     director_enabled: bool,
 }
 
@@ -2266,6 +2313,7 @@ impl Default for SavedCtrlConfig {
             allow_primary: d.loadout.allow_primary,
             allow_secondary: d.loadout.allow_secondary,
             allow_melee: d.loadout.allow_melee,
+            abcurves: AbCurvesConfigDto::default(),
             director_enabled: d.director_enabled,
         }
     }
@@ -2487,6 +2535,16 @@ fn save_preset_in(dir: &Path, raw_name: &str) -> Result<PresetsListResponse, Str
             allow_primary: cfg.loadout.allow_primary,
             allow_secondary: cfg.loadout.allow_secondary,
             allow_melee: cfg.loadout.allow_melee,
+            abcurves: AbCurvesConfigDto {
+                enabled: cfg.abcurves.enabled,
+                renderer: cfg.abcurves.renderer,
+                human_start: cfg.abcurves.human_start,
+                time_scale: cfg.abcurves.time_scale,
+                rad_per_count: cfg.abcurves.rad_per_count,
+                seed: cfg.abcurves.seed,
+                renderer_seed: cfg.abcurves.renderer_seed,
+                reanchor_ms: cfg.abcurves.reanchor_ms,
+            },
             director_enabled: cfg.director_enabled,
         };
         let tune = match cfg.to_tune_json() {
@@ -2551,6 +2609,17 @@ fn load_preset_in(dir: &Path, raw_name: &str) -> Result<PresetsListResponse, Str
         cfg.loadout.allow_primary = file.ctrl.allow_primary;
         cfg.loadout.allow_secondary = file.ctrl.allow_secondary;
         cfg.loadout.allow_melee = file.ctrl.allow_melee;
+        cfg.abcurves = wf_autopilot::AbCurvesConfig {
+            enabled: file.ctrl.abcurves.enabled,
+            renderer: file.ctrl.abcurves.renderer,
+            human_start: file.ctrl.abcurves.human_start,
+            time_scale: file.ctrl.abcurves.time_scale,
+            rad_per_count: file.ctrl.abcurves.rad_per_count,
+            seed: file.ctrl.abcurves.seed,
+            renderer_seed: file.ctrl.abcurves.renderer_seed,
+            reanchor_ms: file.ctrl.abcurves.reanchor_ms,
+        }
+        .sanitized();
         cfg.director_enabled = file.ctrl.director_enabled;
         cfg.apply_tune_json(&file.tune);
     }

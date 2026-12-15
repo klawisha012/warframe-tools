@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use serde_json::{Map, Value};
 use wf_autopilot::abilities::AbilityBuildParams;
 use wf_autopilot::director::DirectorConfig;
-use wf_autopilot::{FireMode, LoadoutPolicy, MovementProfile, WeaponSpec};
+use wf_autopilot::{AbCurvesConfig, FireMode, LoadoutPolicy, MovementProfile, WeaponSpec};
 use wf_proto::{HackMode, LocomotionPolicy};
 
 use crate::tas::engine::{default_director_cfg, parse_hack_mode, parse_profile, parse_vk_code};
@@ -48,6 +48,7 @@ pub struct UnifiedTasConfig {
     pub auto_incarnon: bool,
     pub auto_ads: bool,
     pub autofire: bool,
+    pub abcurves: AbCurvesConfig,
     pub loadout: LoadoutPolicy,
     pub record_replay: bool,
     pub director_enabled: bool,
@@ -75,6 +76,7 @@ impl UnifiedTasConfig {
             auto_incarnon: true,
             auto_ads: false,
             autofire: true,
+            abcurves: AbCurvesConfig::default_const(),
             loadout: LoadoutPolicy {
                 allow_primary: true,
                 allow_secondary: true,
@@ -223,6 +225,14 @@ impl UnifiedTasConfig {
             ("auto_incarnon", self.auto_incarnon.to_string()),
             ("auto_ads", self.auto_ads.to_string()),
             ("autofire", self.autofire.to_string()),
+            ("abcurves_aim", self.abcurves.enabled.to_string()),
+            ("abcurves_renderer", self.abcurves.renderer.to_string()),
+            ("abcurves_human_start", self.abcurves.human_start.to_string()),
+            ("abcurves_time_scale", self.abcurves.time_scale.to_string()),
+            ("abcurves_rad_per_count", self.abcurves.rad_per_count.to_string()),
+            ("abcurves_seed", self.abcurves.seed.to_string()),
+            ("abcurves_renderer_seed", self.abcurves.renderer_seed.to_string()),
+            ("abcurves_reanchor_ms", self.abcurves.reanchor_ms.to_string()),
             ("allow_primary", self.loadout.allow_primary.to_string()),
             ("allow_secondary", self.loadout.allow_secondary.to_string()),
             ("allow_melee", self.loadout.allow_melee.to_string()),
@@ -421,6 +431,38 @@ impl UnifiedTasConfig {
             "autofire" => {
                 let Some(b) = val.as_bool() else { return false };
                 self.autofire = b;
+            }
+            "abcurves_aim" => {
+                let Some(b) = val.as_bool() else { return false };
+                self.abcurves.enabled = b;
+            }
+            "abcurves_renderer" => {
+                let Some(b) = val.as_bool() else { return false };
+                self.abcurves.renderer = b;
+            }
+            "abcurves_human_start" => {
+                let Some(b) = val.as_bool() else { return false };
+                self.abcurves.human_start = b;
+            }
+            "abcurves_time_scale" => {
+                let Some(f) = val.as_f32() else { return false };
+                self.abcurves.time_scale = f.clamp(0.25, 3.0);
+            }
+            "abcurves_rad_per_count" => {
+                let Some(f) = val.as_f32() else { return false };
+                self.abcurves.rad_per_count = if f > 0.0 { f.clamp(0.00005, 0.02) } else { 0.0 };
+            }
+            "abcurves_seed" => {
+                let Some(n) = val.as_u64_lenient() else { return false };
+                self.abcurves.seed = n;
+            }
+            "abcurves_renderer_seed" => {
+                let Some(n) = val.as_u64_lenient() else { return false };
+                self.abcurves.renderer_seed = n;
+            }
+            "abcurves_reanchor_ms" => {
+                let Some(n) = val.as_u64_lenient() else { return false };
+                self.abcurves.reanchor_ms = (n.min(u32::MAX as u64) as u32).clamp(50, 2000);
             }
             "allow_primary" => {
                 let Some(b) = val.as_bool() else { return false };
@@ -914,6 +956,16 @@ mod tests {
         cfg.auto_incarnon = false;
         cfg.auto_ads = true;
         cfg.autofire = false;
+        cfg.abcurves = AbCurvesConfig {
+            enabled: true,
+            renderer: false,
+            human_start: false,
+            time_scale: 1.75,
+            rad_per_count: 0.0012,
+            seed: 9999,
+            renderer_seed: 777,
+            reanchor_ms: 420,
+        };
         cfg.loadout.allow_primary = false;
         cfg.loadout.allow_secondary = true;
         cfg.loadout.allow_melee = true;
@@ -957,9 +1009,19 @@ mod tests {
         assert!(!reloaded.auto_incarnon);
         assert!(reloaded.auto_ads);
         assert!(!reloaded.autofire);
+        assert!(reloaded.abcurves.enabled);
+        assert!(!reloaded.abcurves.renderer);
+        assert!(!reloaded.abcurves.human_start);
+        assert!((reloaded.abcurves.time_scale - 1.75).abs() < 1e-6);
+        assert!((reloaded.abcurves.rad_per_count - 0.0012).abs() < 1e-6);
+        assert_eq!(reloaded.abcurves.seed, 9999);
+        assert_eq!(reloaded.abcurves.renderer_seed, 777);
+        assert_eq!(reloaded.abcurves.reanchor_ms, 420);
         assert!(!reloaded.loadout.allow_primary);
         assert!(reloaded.loadout.allow_secondary);
         assert!(reloaded.loadout.allow_melee);
+        assert_eq!(reloaded.director_cfg.endless_vote_mode, wf_proto::EndlessVoteMode::Extract);
+        assert_eq!(reloaded.director_cfg.endless_min_waves, 15);
         assert!(!reloaded.record_replay);
         assert!(!reloaded.director_enabled);
         assert_eq!(reloaded.director_cfg.target_rotations, 5);

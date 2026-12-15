@@ -37,5 +37,6 @@ tools/dumper/__init__.py
 tools/dumper/layout_samples.json
 generated/offsets/
 crates/wf_spatial/vendor/
+crates/wf_autopilot/vendor/
 *.toml
 *.excalidraw

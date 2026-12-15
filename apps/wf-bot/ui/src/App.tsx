@@ -159,6 +159,30 @@ export const App: Component<AppProps> = (props) => {
     if (payload.allow_melee !== undefined) {
       setSnapshot("loadout", "melee", payload.allow_melee);
     }
+    if (payload.abcurves_aim !== undefined) {
+      setSnapshot("abcurves", "enabled", payload.abcurves_aim);
+    }
+    if (payload.abcurves_renderer !== undefined) {
+      setSnapshot("abcurves", "renderer", payload.abcurves_renderer);
+    }
+    if (payload.abcurves_human_start !== undefined) {
+      setSnapshot("abcurves", "human_start", payload.abcurves_human_start);
+    }
+    if (payload.abcurves_time_scale !== undefined) {
+      setSnapshot("abcurves", "time_scale", payload.abcurves_time_scale);
+    }
+    if (payload.abcurves_rad_per_count !== undefined) {
+      setSnapshot("abcurves", "rad_per_count", payload.abcurves_rad_per_count);
+    }
+    if (payload.abcurves_seed !== undefined) {
+      setSnapshot("abcurves", "seed", payload.abcurves_seed);
+    }
+    if (payload.abcurves_renderer_seed !== undefined) {
+      setSnapshot("abcurves", "renderer_seed", payload.abcurves_renderer_seed);
+    }
+    if (payload.abcurves_reanchor_ms !== undefined) {
+      setSnapshot("abcurves", "reanchor_ms", payload.abcurves_reanchor_ms);
+    }
     if (payload.scenario !== undefined) {
       setSnapshot("directorEnabled", payload.scenario !== "off");
     }
