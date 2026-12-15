@@ -45,6 +45,7 @@ describe("api client", () => {
     expect(snap.aimOn).toBe(true);
     expect(snap.weakpointOnly).toBe(false);
     expect(snap.visibleOnly).toBe(true);
+    expect(snap.losFromCamera).toBe(false);
     expect(snap.aimSmoothness).toBe(0.25);
     expect(snap.aimFovDeg).toBe(100);
     expect(snap.combatRangeM).toBe(45);
@@ -57,6 +58,7 @@ describe("api client", () => {
       aim_on: true,
       weakpoint_only: true,
       visible_only: false,
+      los_from_camera: true,
       aim_smoothness: 0.0,
       aim_fov_deg: 360,
       combat_range_m: 350,
@@ -68,6 +70,7 @@ describe("api client", () => {
     });
     expect(custom.weakpointOnly).toBe(true);
     expect(custom.visibleOnly).toBe(false);
+    expect(custom.losFromCamera).toBe(true);
     expect(custom.aimSmoothness).toBe(0);
     expect(custom.aimFovDeg).toBe(360);
     expect(custom.combatRangeM).toBe(350);

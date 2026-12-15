@@ -5,6 +5,7 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::aim_human::{AimHumanConfig, AimHumanParams, HumanAimState};
 use crate::arbiter_scurve::{
     CursorModeStepOutput, SCurveCameraArbiter, SCurveConfig, SCurveStepOutput,
     DEFAULT_PRE_ALIGN_CONE_RAD, HARD_MAX_ACCEL_RAD_S2,
@@ -107,6 +108,12 @@ pub struct PredictiveInputArbiter {
     had_held_input: bool,
     allow_operator: bool,
     combat_aim_smoothness: f32,
+    /// Clamped, unit-converted copy of the `aim_*` tune keys (rad, s); keeps `enabled` + seed.
+    aim_human: AimHumanParams,
+    /// Phase machine + RNG + noise of the opt-in human-like camera.
+    human: HumanAimState,
+    /// Delta the human path emitted last tick (rad); its feed-forward credits what was sent.
+    human_applied: (f32, f32),
     min_mouse_interval_ms: u64,
     last_slew_ms: Option<u64>,
     last_mouse_seq: Option<u64>,
@@ -140,6 +147,9 @@ impl PredictiveInputArbiter {
             had_held_input: false,
             allow_operator: false,
             combat_aim_smoothness: 0.25,
+            aim_human: AimHumanParams::from_config(AimHumanConfig::default_const()),
+            human: HumanAimState::new(),
+            human_applied: (0.0, 0.0),
             min_mouse_interval_ms: 0,
             last_slew_ms: None,
             last_mouse_seq: None,
@@ -166,6 +176,19 @@ impl PredictiveInputArbiter {
         } else {
             0.25
         };
+    }
+
+    /// Delivers the human-like aiming mode (`CombatAim` only). Disabled by default; toggling it
+    /// resets the phase machine, a changed seed reseeds the draws.
+    pub fn set_aim_human(&mut self, cfg: AimHumanConfig) {
+        let cfg = cfg.clamped();
+        if cfg.enabled != self.aim_human.enabled {
+            self.human.reset();
+        }
+        if cfg.seed != self.aim_human.seed {
+            self.human.reseed(cfg.seed);
+        }
+        self.aim_human = AimHumanParams::from_config(cfg);
     }
 
     pub fn reset(&mut self) {
@@ -288,7 +311,16 @@ impl PredictiveInputArbiter {
                     let (ey, ep) = angular_error_to_dir(&b, aim);
                     camera_err_rad = ey.hypot(ep);
                     if can_send_mouse {
-                        if self.combat_aim_smoothness <= 0.01 {
+                        if self.aim_human.enabled {
+                            camera_step = self.human_camera(
+                                &mut frame,
+                                b,
+                                ey,
+                                ep,
+                                inp.now_ms,
+                                inp.matrix_seq,
+                            );
+                        } else if self.combat_aim_smoothness <= 0.01 {
                             camera_step = self.snap_camera(
                                 &mut frame,
                                 b,
@@ -723,17 +755,85 @@ impl PredictiveInputArbiter {
         let out = self.scurve.step_error(err_yaw, err_pitch, dt);
         frame.mouse_dx = out.mouse_dx;
         frame.mouse_dy = out.mouse_dy;
-        if out.mouse_dx != 0 || out.mouse_dy != 0 {
+        self.record_mouse_output(basis, now_ms, matrix_seq, out.mouse_dx, out.mouse_dy);
+        out
+    }
+
+    /// Human-like camera: reaction delay → ballistic pulse → corrective sub-movements → noisy
+    /// Track servo (`aim_human.rs`). Mirrors `slew_camera`'s bookkeeping, but never resets the
+    /// S-curve remainder per tick (it must carry the sub-pixel tremor).
+    #[allow(clippy::too_many_arguments)]
+    fn human_camera(
+        &mut self,
+        frame: &mut TasInputFrame,
+        basis: CameraBasis,
+        err_yaw: f32,
+        err_pitch: f32,
+        now_ms: u64,
+        matrix_seq: u64,
+    ) -> SCurveStepOutput {
+        let elapsed_ms = self.last_slew_ms.map(|prev| now_ms.saturating_sub(prev));
+        if elapsed_ms.is_some_and(|ms| ms >= 60) {
+            self.scurve.reset_3d_state();
+            self.human.reset();
+        }
+        let dt = elapsed_ms.map_or(0.004, |ms| (ms as f32 / 1000.0).clamp(0.002, 0.018));
+        self.last_slew_ms = Some(now_ms);
+        self.scurve
+            .set_px_per_rad(self.calibrator.px_per_rad_x, self.calibrator.px_per_rad_y);
+        let (dyaw, dpitch, omega, alpha) = self.human.step(
+            err_yaw,
+            err_pitch,
+            now_ms,
+            dt,
+            &self.aim_human,
+            URGENT_CAM_VEL_RAD_S,
+            URGENT_CAM_ACCEL_RAD_S2,
+            self.calibrator.px_per_rad_x,
+            self.calibrator.px_per_rad_y,
+            self.human_applied,
+        );
+        let (dx, dy) = self.scurve.quantize_subpixel(dyaw, dpitch);
+        self.human_applied = (
+            dx as f32 / self.calibrator.px_per_rad_x,
+            -(dy as f32) / self.calibrator.px_per_rad_y,
+        );
+        frame.mouse_dx = dx;
+        frame.mouse_dy = dy;
+        self.record_mouse_output(basis, now_ms, matrix_seq, dx, dy);
+        SCurveStepOutput {
+            dyaw_rad: dyaw,
+            dpitch_rad: dpitch,
+            omega_yaw: omega.0,
+            omega_pitch: omega.1,
+            alpha_yaw: alpha.0,
+            alpha_pitch: alpha.1,
+            omega_mag: omega.0.hypot(omega.1),
+            alpha_mag: alpha.0.hypot(alpha.1),
+            mouse_dx: dx,
+            mouse_dy: dy,
+        }
+    }
+
+    /// Shared bookkeeping of every non-zero mouse emission (rate gate + px/rad self-calibration).
+    fn record_mouse_output(
+        &mut self,
+        basis: CameraBasis,
+        now_ms: u64,
+        matrix_seq: u64,
+        dx: i32,
+        dy: i32,
+    ) {
+        if dx != 0 || dy != 0 {
             self.last_mouse_seq = Some(matrix_seq);
             self.last_mouse_ms = Some(now_ms);
             if self.pending_base_basis.is_none() {
                 self.pending_base_basis = Some(basis);
                 self.pending_sent_ms = now_ms;
             }
-            self.pending_dx = self.pending_dx.saturating_add(out.mouse_dx);
-            self.pending_dy = self.pending_dy.saturating_add(out.mouse_dy);
+            self.pending_dx = self.pending_dx.saturating_add(dx);
+            self.pending_dy = self.pending_dy.saturating_add(dy);
         }
-        out
     }
 
     /// Direct 1-tick snap for `combat_aim_smoothness == 0.0` (instant aiming).
@@ -761,16 +861,7 @@ impl PredictiveInputArbiter {
             .clamp(-1800.0, 1800.0) as i32;
         frame.mouse_dx = dx;
         frame.mouse_dy = dy;
-        if dx != 0 || dy != 0 {
-            self.last_mouse_seq = Some(matrix_seq);
-            self.last_mouse_ms = Some(now_ms);
-            if self.pending_base_basis.is_none() {
-                self.pending_base_basis = Some(basis);
-                self.pending_sent_ms = now_ms;
-            }
-            self.pending_dx = self.pending_dx.saturating_add(dx);
-            self.pending_dy = self.pending_dy.saturating_add(dy);
-        }
+        self.record_mouse_output(basis, now_ms, matrix_seq, dx, dy);
         SCurveStepOutput {
             dyaw_rad: err_yaw,
             dpitch_rad: err_pitch,

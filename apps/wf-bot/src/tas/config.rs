@@ -7,6 +7,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde_json::{Map, Value};
 use wf_autopilot::abilities::AbilityBuildParams;
+use wf_autopilot::aim_human::{AimHumanConfig, AimVal};
 use wf_autopilot::director::DirectorConfig;
 use wf_autopilot::{FireMode, LoadoutPolicy, MovementProfile, WeaponSpec};
 use wf_proto::{HackMode, LocomotionPolicy};
@@ -42,8 +43,10 @@ pub struct UnifiedTasConfig {
     pub auto_aim: bool,
     pub weakpoint_only: bool,
     pub visible_only: bool,
+    pub los_from_camera: bool,
     pub aim_smoothness: f32,
     pub aim_fov_deg: f32,
+    pub aim_human: AimHumanConfig,
     pub combat_range_m: f32,
     pub auto_incarnon: bool,
     pub auto_ads: bool,
@@ -69,8 +72,10 @@ impl UnifiedTasConfig {
             auto_aim: true,
             weakpoint_only: false,
             visible_only: true,
+            los_from_camera: false,
             aim_smoothness: 0.25,
             aim_fov_deg: 100.0,
+            aim_human: AimHumanConfig::default_const(),
             combat_range_m: 45.0,
             auto_incarnon: true,
             auto_ads: false,
@@ -141,7 +146,7 @@ impl UnifiedTasConfig {
             HackMode::CipherOnly => "cipher",
             HackMode::ManualSolverOnly => "manual",
         };
-        serde_json::json!({
+        let mut tune = serde_json::json!({
             "allow_operator": l.allow_operator,
             "allow_archwing": l.allow_archwing,
             "allow_kdrive": l.allow_kdrive,
@@ -164,7 +169,17 @@ impl UnifiedTasConfig {
             "auto_accept_hub_bounty": d.auto_accept_hub_bounty,
             "bounty_repeat": d.bounty_repeat,
             "auto_capabilities": self.auto_capabilities,
-        })
+        });
+        let obj = tune.as_object_mut().expect("tune projection is a JSON object");
+        for key in AimHumanConfig::keys() {
+            let v = match self.aim_human.get(key).expect("key from AimHumanConfig::keys()") {
+                AimVal::Bool(b) => Value::Bool(b),
+                AimVal::U32(n) => Value::from(n),
+                AimVal::F32(f) => Value::from(f),
+            };
+            obj.insert(key.to_string(), v);
+        }
+        tune
     }
 
     /// Returns the 11 `LocomotionPolicy` TOML key-value pairs.
@@ -217,6 +232,7 @@ impl UnifiedTasConfig {
             ("auto_aim", self.auto_aim.to_string()),
             ("weakpoint_only", self.weakpoint_only.to_string()),
             ("visible_only", self.visible_only.to_string()),
+            ("los_from_camera", self.los_from_camera.to_string()),
             ("aim_smoothness", self.aim_smoothness.to_string()),
             ("aim_fov_deg", self.aim_fov_deg.to_string()),
             ("combat_range_m", self.combat_range_m.to_string()),
@@ -228,6 +244,7 @@ impl UnifiedTasConfig {
             ("allow_melee", self.loadout.allow_melee.to_string()),
             ("record_replay", self.record_replay.to_string()),
         ]);
+        out.extend(self.aim_human.toml_entries());
         if let Some(e) = esp {
             out.extend([
                 ("esp_enabled", e.enabled.to_string()),
@@ -395,6 +412,10 @@ impl UnifiedTasConfig {
                 let Some(b) = val.as_bool() else { return false };
                 self.visible_only = b;
             }
+            "los_from_camera" => {
+                let Some(b) = val.as_bool() else { return false };
+                self.los_from_camera = b;
+            }
             "aim_smoothness" => {
                 let Some(f) = val.as_f32() else { return false };
                 self.aim_smoothness = f.clamp(0.0, 1.0);
@@ -445,6 +466,18 @@ impl UnifiedTasConfig {
             "auto_capabilities" => {
                 let Some(b) = val.as_bool() else { return false };
                 self.auto_capabilities = b;
+            }
+
+            // Human-like aim: keys, types, bounds and defaults live in `AimHumanConfig`.
+            // Typed by the stored variant: TOML `0` / `1` are lenient bools in `as_bool`.
+            k if AimHumanConfig::is_key(k) => {
+                let typed = match self.aim_human.get(k) {
+                    Some(AimVal::Bool(_)) => val.as_bool().map(AimVal::Bool),
+                    _ => val.as_f32().map(AimVal::F32),
+                };
+                if !typed.is_some_and(|v| self.aim_human.apply(k, v)) {
+                    return false;
+                }
             }
 
             _ => return false,
@@ -698,6 +731,7 @@ mod tests {
             speed_duration_s = 0.0
             target_rotations = 0
             bounty_tier = 0
+            aim_peak_warp = 0.1
             "#,
         );
 
@@ -710,6 +744,7 @@ mod tests {
             "speed_duration_s": 0.0,
             "target_rotations": 0,
             "bounty_tier": 0,
+            "aim_peak_warp": 0.1,
         })));
 
         assert_eq!(lo_toml.to_tune_json(), lo_json.to_tune_json());
@@ -720,6 +755,8 @@ mod tests {
         assert!((lo_toml.abilities.speed_duration_s - 1.0).abs() < 1e-6);
         assert_eq!(lo_toml.director_cfg.target_rotations, 1);
         assert_eq!(lo_toml.director_cfg.bounty_tier, 1);
+        assert!((lo_toml.aim_human.peak_warp - 0.5).abs() < 1e-6);
+        assert_eq!(lo_toml.aim_human, lo_json.aim_human);
 
         let mut hi_toml = UnifiedTasConfig::default();
         hi_toml.apply_toml_str(
@@ -731,6 +768,8 @@ mod tests {
             speed_duration_s = 999.0
             target_rotations = 999
             bounty_tier = 999
+            aim_react_mu_ms = 5000
+            aim_peak_warp = 9
             "#,
         );
 
@@ -743,6 +782,8 @@ mod tests {
             "speed_duration_s": 999.0,
             "target_rotations": "999",
             "bounty_tier": "999",
+            "aim_react_mu_ms": 5000,
+            "aim_peak_warp": 9,
         })));
 
         assert_eq!(hi_toml.to_tune_json(), hi_json.to_tune_json());
@@ -753,6 +794,32 @@ mod tests {
         assert!((hi_toml.abilities.speed_duration_s - 60.0).abs() < 1e-6);
         assert_eq!(hi_toml.director_cfg.target_rotations, 20);
         assert_eq!(hi_toml.director_cfg.bounty_tier, 5);
+        assert!((hi_toml.aim_human.react_mu_ms - 1000.0).abs() < 1e-6);
+        assert!((hi_toml.aim_human.peak_warp - 1.0).abs() < 1e-6);
+        assert_eq!(hi_toml.aim_human, hi_json.aim_human);
+
+        let mut cfg = UnifiedTasConfig::default();
+        assert!(!cfg.apply_field("aim_seed", ConfigVal::Toml("-5")));
+        assert!(!cfg.apply_field("aim_seed", ConfigVal::Json(&serde_json::json!(-5))));
+        assert_eq!(cfg.aim_human.seed, 0);
+        assert!(cfg.apply_field("aim_seed", ConfigVal::Toml("7")));
+        assert!(cfg.apply_field("aim_seed", ConfigVal::Json(&serde_json::json!(7))));
+        assert_eq!(cfg.aim_human.seed, 7);
+    }
+
+    #[test]
+    fn to_tune_json_contains_all_aim_keys() {
+        // §4 of the handoff lists 26 keys; its "28" is a miscount.
+        assert_eq!(AimHumanConfig::keys().len(), 26);
+        let tune = UnifiedTasConfig::default().to_tune_json();
+        let obj = tune.as_object().expect("expected JSON object");
+        for key in AimHumanConfig::keys() {
+            let (v, is_bool) = (obj.get(*key).expect("aim key"), *key == "aim_human");
+            assert!(v.is_boolean() || v.is_number(), "{key}");
+            assert_eq!(v.is_boolean(), is_bool, "{key}");
+        }
+        assert_eq!(obj["aim_human"], Value::Bool(false));
+        assert_eq!(obj["aim_seed"].as_u64(), Some(0));
     }
 
     #[test]
@@ -906,6 +973,7 @@ mod tests {
         cfg.auto_aim = false;
         cfg.weakpoint_only = true;
         cfg.visible_only = false;
+        cfg.los_from_camera = true;
         cfg.aim_smoothness = 0.0;
         cfg.aim_fov_deg = 360.0;
         cfg.combat_range_m = 255.0;
@@ -926,6 +994,10 @@ mod tests {
         cfg.director_cfg.bounty_repeat = false;
         cfg.abilities.titania_energy_min = 90.0;
         cfg.auto_capabilities = false;
+        // Persisted as the bare `true` / `0` / `1`, the number format of `locomotion_entries()`.
+        cfg.aim_human.enabled = true;
+        cfg.aim_human.react_sigma_ms = 0.0;
+        cfg.aim_human.seed = 1;
 
         let esp = wf_proto::EspConfigDto {
             enabled: true,
@@ -950,6 +1022,7 @@ mod tests {
         assert!(!reloaded.auto_aim);
         assert!(reloaded.weakpoint_only);
         assert!(!reloaded.visible_only);
+        assert!(reloaded.los_from_camera);
         assert!((reloaded.aim_smoothness - 0.0).abs() < 1e-6);
         assert!((reloaded.aim_fov_deg - 360.0).abs() < 1e-6);
         assert!((reloaded.combat_range_m - 255.0).abs() < 1e-6);
@@ -970,6 +1043,18 @@ mod tests {
         assert!((reloaded.abilities.titania_energy_min - 90.0).abs() < 1e-6);
         assert!(!reloaded.auto_capabilities);
         assert_eq!(reloaded_esp, esp);
+        assert_eq!(reloaded.aim_human, cfg.aim_human);
+
+        // `POST /tune` persists only the applied keys, upserted into the existing file.
+        cfg.aim_human.react_mu_ms = 333.0;
+        cfg.save_selected_keys_atomic(&path, &["aim_react_mu_ms".to_owned()])
+            .expect("save_selected_keys_atomic succeeds");
+        let saved = std::fs::read_to_string(&path).unwrap();
+        assert_eq!(saved.lines().filter(|l| l.starts_with("aim_react_mu_ms =")).count(), 1);
+        assert!(saved.lines().any(|l| l == "aim_react_mu_ms = 333"), "{saved}");
+        assert!(saved.lines().any(|l| l == "aim_human = true"), "{saved}");
+        reloaded.apply_toml_str(&saved);
+        assert_eq!(reloaded.aim_human, cfg.aim_human);
 
         let _ = std::fs::remove_dir_all(&dir);
     }

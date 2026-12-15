@@ -193,6 +193,7 @@ fn combat_priority_and_non_weapon_mode_suppression() {
         in_wukong_cloud: false,
         sight_geom: Some(&sight),
         coll_geom: None,
+        los_origin: None,
         weapon: weapon_ok,
         candidates: &[moving_enemy, capture, grate],
         allow_idle_reload: false,
@@ -215,6 +216,7 @@ fn combat_priority_and_non_weapon_mode_suppression() {
         in_wukong_cloud: false,
         sight_geom: Some(&sight),
         coll_geom: None,
+        los_origin: None,
         weapon: weapon_ok,
         candidates: &[moving_enemy, capture],
         allow_idle_reload: false,
@@ -237,6 +239,7 @@ fn combat_priority_and_non_weapon_mode_suppression() {
         in_wukong_cloud: false,
         sight_geom: Some(&sight),
         coll_geom: None,
+        los_origin: None,
         weapon: weapon_ok,
         candidates: &[hidden_enemy, moving_enemy],
         allow_idle_reload: false,
@@ -262,6 +265,7 @@ fn combat_priority_and_non_weapon_mode_suppression() {
         in_wukong_cloud: false,
         sight_geom: Some(&sight),
         coll_geom: None,
+        los_origin: None,
         weapon: weapon_ok,
         candidates: &[moving_enemy],
         allow_idle_reload: false,
@@ -278,6 +282,7 @@ fn combat_priority_and_non_weapon_mode_suppression() {
         in_wukong_cloud: true,
         sight_geom: Some(&sight),
         coll_geom: None,
+        los_origin: None,
         weapon: weapon_ok,
         candidates: &[moving_enemy, capture],
         allow_idle_reload: false,
@@ -300,6 +305,7 @@ fn combat_priority_and_non_weapon_mode_suppression() {
         in_wukong_cloud: false,
         sight_geom: None,
         coll_geom: None,
+        los_origin: None,
         weapon: WeaponState {
             active_slot: WeaponSlot::Primary,
             ammo_in_clip: 0,
@@ -321,6 +327,7 @@ fn combat_priority_and_non_weapon_mode_suppression() {
         in_wukong_cloud: false,
         sight_geom: None,
         coll_geom: None,
+        los_origin: None,
         weapon: WeaponState {
             active_slot: WeaponSlot::Melee,
             ammo_in_clip: 0,
@@ -346,6 +353,7 @@ fn combat_priority_and_non_weapon_mode_suppression() {
         in_wukong_cloud: false,
         sight_geom: None,
         coll_geom: None,
+        los_origin: None,
         weapon: WeaponState {
             active_slot: WeaponSlot::Primary,
             ammo_in_clip: 0,
@@ -389,6 +397,7 @@ fn combat_does_not_shoot_through_balcony_fence_in_coll_geom() {
         in_wukong_cloud: false,
         sight_geom: None,
         coll_geom: Some(&railing_coll),
+        los_origin: None,
         weapon: weapon_ok,
         candidates: &[capture],
         allow_idle_reload: false,
@@ -415,6 +424,7 @@ fn combat_does_not_shoot_through_balcony_fence_in_coll_geom() {
         in_wukong_cloud: false,
         sight_geom: None,
         coll_geom: Some(&grate_coll),
+        los_origin: None,
         weapon: weapon_ok,
         candidates: &[grate],
         allow_idle_reload: false,
@@ -428,6 +438,53 @@ fn combat_does_not_shoot_through_balcony_fence_in_coll_geom() {
             ..
         }
     ));
+}
+
+#[test]
+fn combat_los_origin_from_camera_sees_over_low_cover() {
+    // Wall topping out at 1.6 m, 5 m ahead of the player.
+    let wall = Geometry::from_tris(box_tris([-2.0, 0.0, 4.8], [2.0, 1.6, 5.2]));
+    let combat = TasCombat::new(LoadoutPolicy::default());
+    let weapon_ok = WeaponState {
+        active_slot: WeaponSlot::Primary,
+        ammo_in_clip: 20,
+        clip_size: 30,
+        reserve_ammo: 100,
+    };
+    let capture = CombatCandidate {
+        id: 99,
+        kind: TargetKind::CaptureTarget,
+        pos: [0.0, 0.0, 10.0],
+        head: Some([0.0, 1.55, 10.0]),
+        torso: None,
+        vel: [0.0; 3],
+        weakpoints: [None; 4],
+        alive: true,
+    };
+    let mut inp = CombatEvalInput {
+        player_pos: [0.0; 3],
+        player_vel: [0.0; 3],
+        move_dir: [0.0, 0.0, 1.0],
+        mode: MoveMode::ParkourGround,
+        in_wukong_cloud: false,
+        sight_geom: Some(&wall),
+        coll_geom: Some(&wall),
+        los_origin: None,
+        weapon: weapon_ok,
+        candidates: &[capture],
+        allow_idle_reload: false,
+        weakpoint_only: false,
+    };
+
+    // Eye (1.45 m) ray and both body fallbacks cross the wall below its 1.6 m top.
+    let d_eye = combat.evaluate(&inp);
+    assert_eq!(d_eye.action, CombatAction::None);
+
+    // Camera at 3.0 m looks over the wall: the head at 1.55 m becomes visible even though the
+    // body-based muzzle (1.0 m) ray still hits it.
+    inp.los_origin = Some([0.0, 3.0, 0.0]);
+    let d_cam = combat.evaluate(&inp);
+    assert!(matches!(d_cam.action, CombatAction::Shoot { target_id: 99, .. }));
 }
 
 #[test]
@@ -467,6 +524,7 @@ fn weakpoint_only_aims_at_max_multiplier_and_never_falls_back_to_body() {
         in_wukong_cloud: false,
         sight_geom: None,
         coll_geom: None,
+        los_origin: None,
         weapon: weapon_ok,
         candidates: &[boss],
         allow_idle_reload: false,
@@ -489,6 +547,7 @@ fn weakpoint_only_aims_at_max_multiplier_and_never_falls_back_to_body() {
         in_wukong_cloud: false,
         sight_geom: Some(&high_cover),
         coll_geom: None,
+        los_origin: None,
         weapon: weapon_ok,
         candidates: &[boss],
         allow_idle_reload: false,
@@ -520,6 +579,7 @@ fn weakpoint_only_aims_at_max_multiplier_and_never_falls_back_to_body() {
         in_wukong_cloud: false,
         sight_geom: Some(&high_cover),
         coll_geom: None,
+        los_origin: None,
         weapon: weapon_ok,
         candidates: &[head_hidden],
         allow_idle_reload: false,
@@ -535,6 +595,7 @@ fn weakpoint_only_aims_at_max_multiplier_and_never_falls_back_to_body() {
         in_wukong_cloud: false,
         sight_geom: Some(&high_cover),
         coll_geom: None,
+        los_origin: None,
         weapon: weapon_ok,
         candidates: &[head_hidden],
         allow_idle_reload: false,
@@ -603,6 +664,7 @@ fn destructible_loot_targets_bypass_weakpoint_only_and_compete_by_distance_with_
         in_wukong_cloud: false,
         sight_geom: None,
         coll_geom: None,
+        los_origin: None,
         weapon: weapon_ok,
         candidates: &[far_enemy, loot_near],
         allow_idle_reload: false,
@@ -627,6 +689,7 @@ fn destructible_loot_targets_bypass_weakpoint_only_and_compete_by_distance_with_
         in_wukong_cloud: false,
         sight_geom: None,
         coll_geom: None,
+        los_origin: None,
         weapon: weapon_ok,
         candidates: &[loot_near, priority_enemy],
         allow_idle_reload: false,
@@ -643,6 +706,7 @@ fn destructible_loot_targets_bypass_weakpoint_only_and_compete_by_distance_with_
         in_wukong_cloud: false,
         sight_geom: None,
         coll_geom: None,
+        los_origin: None,
         weapon: weapon_ok,
         candidates: &[loot_near],
         allow_idle_reload: false,
@@ -681,6 +745,7 @@ fn crawling_enemy_occluded_head_falls_back_to_animated_torso_not_standing_height
         in_wukong_cloud: false,
         sight_geom: Some(&post),
         coll_geom: None,
+        los_origin: None,
         weapon: weapon_ok,
         candidates: &[crawler],
         allow_idle_reload: false,

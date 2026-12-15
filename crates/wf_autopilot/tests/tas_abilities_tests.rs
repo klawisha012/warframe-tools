@@ -177,6 +177,7 @@ fn wukong_cloud_walker_ghost_flight_and_combat_filtering() {
         in_wukong_cloud: true,
         sight_geom: None,
         coll_geom: None,
+        los_origin: None,
         weapon: WeaponState {
             active_slot: WeaponSlot::Primary,
             ammo_in_clip: 30,
@@ -208,6 +209,7 @@ fn wukong_cloud_walker_ghost_flight_and_combat_filtering() {
         in_wukong_cloud: true,
         sight_geom: None,
         coll_geom: None,
+        los_origin: None,
         weapon: WeaponState {
             active_slot: WeaponSlot::Primary,
             ammo_in_clip: 30,

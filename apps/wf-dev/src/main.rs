@@ -635,6 +635,7 @@ mod tests {
             auto_aim_on: false,
             weakpoint_only: false,
             visible_only: true,
+            los_from_camera: false,
             aim_smoothness: 0.25,
             aim_fov_deg: 100.0,
             combat_range_m: 45.0,

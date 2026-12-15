@@ -260,6 +260,8 @@ pub struct StateResponse {
     pub weakpoint_only: bool,
     #[serde(default = "default_true")]
     pub visible_only: bool,
+    #[serde(default)]
+    pub los_from_camera: bool,
     #[serde(default = "default_aim_smoothness")]
     pub aim_smoothness: f32,
     #[serde(default = "default_aim_fov_deg")]
@@ -540,6 +542,8 @@ pub struct CtrlRequest {
     #[serde(default)]
     pub visible_only: Option<bool>,
     #[serde(default)]
+    pub los_from_camera: Option<bool>,
+    #[serde(default)]
     pub aim_smoothness: Option<f32>,
     #[serde(default)]
     pub aim_fov_deg: Option<f32>,
@@ -809,6 +813,8 @@ pub struct RunRequest {
     #[serde(default)]
     pub visible_only: Option<bool>,
     #[serde(default)]
+    pub los_from_camera: Option<bool>,
+    #[serde(default)]
     pub aim_smoothness: Option<f32>,
     #[serde(default)]
     pub aim_fov_deg: Option<f32>,
@@ -995,6 +1001,7 @@ mod tests {
             auto_aim_on: true,
             weakpoint_only: false,
             visible_only: true,
+            los_from_camera: false,
             aim_smoothness: 0.25,
             aim_fov_deg: 100.0,
             combat_range_m: 45.0,
@@ -1098,6 +1105,7 @@ mod tests {
             auto_aim_on: true,
             weakpoint_only: false,
             visible_only: true,
+            los_from_camera: false,
             aim_smoothness: 0.25,
             aim_fov_deg: 100.0,
             combat_range_m: 45.0,

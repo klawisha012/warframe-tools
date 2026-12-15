@@ -1833,6 +1833,7 @@ fn build_standalone_combat_directive_with(
         in_wukong_cloud: false,
         sight_geom: if cfg.visible_only { sight_geom } else { None },
         coll_geom: if cfg.visible_only { coll_geom } else { None },
+        los_origin: cfg.los_from_camera.then_some(cam_origin),
         weapon,
         candidates: &candidates,
         allow_idle_reload: false,
@@ -2091,6 +2092,7 @@ fn start_arbiter_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
         .name("tas-arbiter".to_owned())
         .spawn(move || {
         let mut arbiter = PredictiveInputArbiter::new();
+        arbiter.set_aim_human(CONFIG.lock().unwrap().aim_human);
         // Match Warframe's ~25 ms mouse transport lag so 144-240 FPS reads never stack deltas.
         arbiter.set_min_mouse_interval_ms(14);
         let mut last_matrix_bits: Option<[u32; 16]> = None;
@@ -2210,6 +2212,7 @@ fn start_arbiter_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
             let in_operator = snap.in_operator && allow_operator;
             arbiter.set_allow_operator(allow_operator);
             arbiter.set_combat_aim_smoothness(dir.aim_smoothness);
+            arbiter.set_aim_human(CONFIG.lock().unwrap().aim_human);
 
             if dir.tap_id != 0 && dir.tap_id != last_tap_id {
                 last_tap_id = dir.tap_id;
@@ -3849,6 +3852,7 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
                     in_wukong_cloud,
                     sight_geom: if cfg.visible_only { sight.as_deref() } else { None },
                     coll_geom: if cfg.visible_only { coll.as_deref() } else { None },
+                    los_origin: cfg.los_from_camera.then_some(cam_origin),
                     weapon: weapon_state,
                     candidates: &candidates,
                     allow_idle_reload: !prev_action_needs_impulse,
@@ -5007,6 +5011,48 @@ mod tests {
             snap_out.frame.mouse_dx,
             smooth_out.frame.mouse_dx
         );
+    }
+
+    #[test]
+    fn human_aim_holds_its_reaction_while_snap_moves_on_the_first_tick() {
+        use wf_autopilot::aim_human::AimHumanConfig;
+        // Noise off and σ = τ = 0: the reaction is exactly μ = 220 ms whatever the seed.
+        let mut human_cfg = AimHumanConfig::default_const();
+        human_cfg.enabled = true;
+        human_cfg.react_sigma_ms = 0.0;
+        human_cfg.react_tau_ms = 0.0;
+        human_cfg.tremor_amp_px_min = 0.0;
+        human_cfg.tremor_amp_px_max = 0.0;
+        human_cfg.drift_sigma_px = 0.0;
+        human_cfg.sdn_k = 0.0;
+
+        // A 30° yaw error on an eligible camera frame.
+        let tick = |now_ms: u64, matrix_seq: u64| PredictiveArbiterInput {
+            now_ms,
+            matrix_seq,
+            camera_matrix: wf_autopilot::tas_arbiter::matrix_from_yaw_pitch(0.0, 0.0),
+            focused: true,
+            owner: FlatInputOwner::CombatAim,
+            combat_aim_dir: Some([30.0f32.to_radians().tan(), 0.0, 1.0]),
+            ..PredictiveArbiterInput::default()
+        };
+
+        // One frame every 14 ms: the default S-curve would be moving well before the reaction ends.
+        let mut human_arb = PredictiveInputArbiter::new();
+        human_arb.set_aim_human(human_cfg);
+        for (k, now_ms) in (100..212).step_by(14).enumerate() {
+            let out = human_arb.step(&tick(now_ms, k as u64 + 1));
+            assert_eq!(
+                (out.frame.mouse_dx, out.frame.mouse_dy),
+                (0, 0),
+                "human mode moved at {now_ms} ms, before its reaction"
+            );
+        }
+
+        let mut snap_arb = PredictiveInputArbiter::new();
+        snap_arb.set_combat_aim_smoothness(0.0);
+        let snap_out = snap_arb.step(&tick(100, 1));
+        assert!(snap_out.frame.mouse_dx > 0, "snap must move on the first tick");
     }
 
     static LIVE_TRACK_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());

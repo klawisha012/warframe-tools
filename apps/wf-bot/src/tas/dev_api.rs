@@ -751,6 +751,9 @@ fn apply_ctrl(req: &CtrlRequest) {
         if let Some(vo) = req.visible_only {
             cfg.visible_only = vo;
         }
+        if let Some(lfc) = req.los_from_camera {
+            cfg.los_from_camera = lfc;
+        }
         if let Some(sm) = req.aim_smoothness {
             if sm.is_finite() {
                 cfg.aim_smoothness = sm.clamp(0.0, 1.0);
@@ -861,6 +864,7 @@ fn build_state(shared: &RwLock<Shared>) -> StateResponse {
         auto_aim_on: cfg.auto_aim,
         weakpoint_only: cfg.weakpoint_only,
         visible_only: cfg.visible_only,
+        los_from_camera: cfg.los_from_camera,
         aim_smoothness: cfg.aim_smoothness,
         aim_fov_deg: cfg.aim_fov_deg,
         combat_range_m: cfg.combat_range_m,
@@ -1056,6 +1060,8 @@ fn reload_script(
         String::new()
     };
     let headless_arg = if headless { " --headless" } else { "" };
+    // Relaunch from the repo root: `config/*` paths are cwd-relative, and a manual launch starts there.
+    let run_dir = if workdir.is_empty() { exe_dir } else { workdir };
     // shortcut: `kill -0` still sees a zombie PID (parent that never reaps), read
     // /proc/<pid>/stat for state Z if the daemon is ever launched by such a parent.
     format!(
@@ -1064,7 +1070,7 @@ fn reload_script(
         "state() {{ sed -E 's/^.*\\) ([A-Z]) .*/\\1/' /proc/{pid}/stat 2>/dev/null; }}; while [ \"$(state)\" != Z ] && [ -d /proc/{pid} ]; do sleep 0.05; done; sleep 0.15;\n\
          {build_step}\
          cd {} && exec {}{port_arg}{headless_arg} >> {} 2>&1 < /dev/null\n",
-        q(exe_dir),
+        q(run_dir),
         q(exe),
         q(&log)
     )
@@ -1132,6 +1138,7 @@ fn execute_run(shared: &RwLock<Shared>, req: &RunRequest) -> RunResponse {
         auto_aim: req.auto_aim,
         weakpoint_only: req.weakpoint_only,
         visible_only: req.visible_only,
+        los_from_camera: req.los_from_camera,
         aim_smoothness: req.aim_smoothness,
         aim_fov_deg: req.aim_fov_deg,
         combat_range_m: req.combat_range_m,
@@ -2137,6 +2144,7 @@ struct SavedCtrlConfig {
     auto_aim: bool,
     weakpoint_only: bool,
     visible_only: bool,
+    los_from_camera: bool,
     aim_smoothness: f32,
     aim_fov_deg: f32,
     combat_range_m: f32,
@@ -2156,6 +2164,7 @@ impl Default for SavedCtrlConfig {
             auto_aim: d.auto_aim,
             weakpoint_only: d.weakpoint_only,
             visible_only: d.visible_only,
+            los_from_camera: d.los_from_camera,
             aim_smoothness: d.aim_smoothness,
             aim_fov_deg: d.aim_fov_deg,
             combat_range_m: d.combat_range_m,
@@ -2377,6 +2386,7 @@ fn save_preset_in(dir: &Path, raw_name: &str) -> Result<PresetsListResponse, Str
             auto_aim: cfg.auto_aim,
             weakpoint_only: cfg.weakpoint_only,
             visible_only: cfg.visible_only,
+            los_from_camera: cfg.los_from_camera,
             aim_smoothness: cfg.aim_smoothness,
             aim_fov_deg: cfg.aim_fov_deg,
             combat_range_m: cfg.combat_range_m,
@@ -2432,6 +2442,7 @@ fn load_preset_in(dir: &Path, raw_name: &str) -> Result<PresetsListResponse, Str
         cfg.auto_aim = file.ctrl.auto_aim;
         cfg.weakpoint_only = file.ctrl.weakpoint_only;
         cfg.visible_only = file.ctrl.visible_only;
+        cfg.los_from_camera = file.ctrl.los_from_camera;
         if file.ctrl.aim_smoothness.is_finite() {
             cfg.aim_smoothness = file.ctrl.aim_smoothness.clamp(0.0, 1.0);
         }
@@ -3659,7 +3670,7 @@ pub(crate) mod tests {
             "POST",
             "/ctrl",
             "",
-            r#"{"auto_aim":false,"weakpoint_only":true,"visible_only":false,"aim_fov_deg":360,"combat_range_m":185,"autofire":false,"allow_melee":true}"#,
+            r#"{"auto_aim":false,"weakpoint_only":true,"visible_only":false,"los_from_camera":true,"aim_fov_deg":360,"combat_range_m":185,"autofire":false,"allow_melee":true}"#,
             &shared,
             DEFAULT_TAS_PORT,
         );
@@ -3705,6 +3716,7 @@ pub(crate) mod tests {
         assert!(!reloaded.auto_aim);
         assert!(reloaded.weakpoint_only);
         assert!(!reloaded.visible_only);
+        assert!(reloaded.los_from_camera);
         assert!((reloaded.aim_fov_deg - 360.0).abs() < 1e-3);
         assert!((reloaded.combat_range_m - 185.0).abs() < 1e-3);
         assert!(!reloaded.autofire);
@@ -4068,16 +4080,16 @@ pub(crate) mod tests {
     #[cfg(target_os = "linux")]
     fn reload_script_without_build_and_default_port_is_exact() {
         let (exe, exe_dir, workdir) = ("/w/out/wf-bot", "/w/out", "/w");
-        let script = "state() { sed -E 's/^.*\\) ([A-Z]) .*/\\1/' /proc/4242/stat 2>/dev/null; }; while [ \"$(state)\" != Z ] && [ -d /proc/4242 ]; do sleep 0.05; done; sleep 0.15;\n\
-                      cd '/w/out' && exec '/w/out/wf-bot' >> '/w/out/wf-bot.log' 2>&1 < /dev/null\n";
+        let head = "state() { sed -E 's/^.*\\) ([A-Z]) .*/\\1/' /proc/4242/stat 2>/dev/null; }; while [ \"$(state)\" != Z ] && [ -d /proc/4242 ]; do sleep 0.05; done; sleep 0.15;\n";
+        // Repo root known: relaunch there so cwd-relative `config/*` resolve as after a manual launch.
         assert_eq!(
             reload_script(4242, exe, exe_dir, workdir, false, DEFAULT_TAS_PORT, false),
-            script
+            format!("{head}cd '/w' && exec '/w/out/wf-bot' >> '/w/out/wf-bot.log' 2>&1 < /dev/null\n")
         );
-        // No repo root (empty workdir): a requested build is skipped, exactly as on Windows.
+        // No repo root (empty workdir): a requested build is skipped and the relaunch stays in the exe dir.
         assert_eq!(
             reload_script(4242, exe, exe_dir, "", true, DEFAULT_TAS_PORT, false),
-            script
+            format!("{head}cd '/w/out' && exec '/w/out/wf-bot' >> '/w/out/wf-bot.log' 2>&1 < /dev/null\n")
         );
     }
 
@@ -4088,7 +4100,7 @@ pub(crate) mod tests {
             reload_script(4242, "/w/out/wf-bot", "/w/out", "/w", true, 17999, true),
             "state() { sed -E 's/^.*\\) ([A-Z]) .*/\\1/' /proc/4242/stat 2>/dev/null; }; while [ \"$(state)\" != Z ] && [ -d /proc/4242 ]; do sleep 0.05; done; sleep 0.15;\n\
              cd '/w' && cargo build --release --bin wf-bot >> '/w/out/wf-bot.log' 2>&1;\n\
-             cd '/w/out' && exec '/w/out/wf-bot' --port '17999' --headless >> \
+             cd '/w' && exec '/w/out/wf-bot' --port '17999' --headless >> \
              '/w/out/wf-bot.log' 2>&1 < /dev/null\n"
         );
     }
@@ -4136,7 +4148,7 @@ pub(crate) mod tests {
     #[cfg(target_os = "linux")]
     fn reload_script_always_waits_for_the_old_pid_before_the_exec_line() {
         let (exe, exe_dir, workdir) = ("/w/out/wf-bot", "/w/out", "/w");
-        let exec_line = "cd '/w/out' && exec '/w/out/wf-bot'";
+        let exec_line = "cd '/w' && exec '/w/out/wf-bot'";
         for build in [false, true] {
             for port in [DEFAULT_TAS_PORT, 17999] {
                 let script = reload_script(4242, exe, exe_dir, workdir, build, port, false);

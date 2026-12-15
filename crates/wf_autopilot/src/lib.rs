@@ -17,6 +17,7 @@
 
 pub mod abilities;
 pub mod ability_controller;
+pub mod aim_human;
 pub mod arbiter_scurve;
 pub mod director;
 pub mod goal_router;
@@ -30,6 +31,7 @@ pub mod state;
 pub mod tas_arbiter;
 pub mod tas_combat;
 
+pub use aim_human::{AimHumanConfig, AimHumanParams, AimVal, HumanAimState};
 pub use physics::{seg_aabb_hit, RespawnPit, StepResult, TasPhysics, TasWorldRef};
 pub use state::{AgentState, MoveMode, MovementProfile, SpeedCalibrator, TasAction};
 pub use tas_arbiter::{

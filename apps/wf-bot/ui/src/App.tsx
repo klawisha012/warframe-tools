@@ -138,6 +138,7 @@ export const App: Component<AppProps> = (props) => {
     if (payload.auto_aim !== undefined) setSnapshot("autoAimOn", payload.auto_aim);
     if (payload.weakpoint_only !== undefined) setSnapshot("weakpointOnly", payload.weakpoint_only);
     if (payload.visible_only !== undefined) setSnapshot("visibleOnly", payload.visible_only);
+    if (payload.los_from_camera !== undefined) setSnapshot("losFromCamera", payload.los_from_camera);
     if (payload.aim_smoothness !== undefined) setSnapshot("aimSmoothness", payload.aim_smoothness);
     if (payload.aim_fov_deg !== undefined) setSnapshot("aimFovDeg", payload.aim_fov_deg);
     if (payload.combat_range_m !== undefined) setSnapshot("combatRangeM", payload.combat_range_m);

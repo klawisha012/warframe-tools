@@ -48,6 +48,8 @@ import {
   type StateResponse,
   type TunePatch,
   type TuneState,
+  AIM_NUMERIC_DEFAULTS,
+  type AimNumericKey,
   defaultAbilityProfile,
   defaultAbilitySlotRule,
   defaultAbilitySlotState,
@@ -88,6 +90,18 @@ function resolveBaseUrl(baseUrlOrPort: string | number): string {
 function finiteNumber(value: unknown, fallback = 0): number {
   return typeof value === "number" && Number.isFinite(value) ? value : fallback;
 }
+
+/** The daemon stores f32 and `GET /tune` widens it (`0.18` → `0.18000000715255737`); back to the short decimal. */
+function f32Shortest(value: number): number {
+  const f32 = Math.fround(value);
+  for (let digits = 1; digits <= 9; digits++) {
+    const candidate = Number(value.toPrecision(digits));
+    if (Math.fround(candidate) === f32) return candidate;
+  }
+  return value;
+}
+
+const AIM_NUMERIC_KEYS = Object.keys(AIM_NUMERIC_DEFAULTS) as AimNumericKey[];
 
 function parseHackMode(value: unknown): HackMode {
   if (value === "cipher" || value === "manual" || value === "auto") {
@@ -288,6 +302,7 @@ export function normalizeStateResponse(raw: Partial<StateResponse>): OverlaySnap
     autoAimOn: raw.auto_aim_on ?? true,
     weakpointOnly: Boolean(raw.weakpoint_only),
     visibleOnly: raw.visible_only ?? true,
+    losFromCamera: raw.los_from_camera ?? false,
     aimSmoothness: finiteNumber(raw.aim_smoothness, 0.25),
     aimFovDeg: finiteNumber(raw.aim_fov_deg, 100),
     combatRangeM: finiteNumber(raw.combat_range_m, 45),
@@ -354,9 +369,17 @@ export function normalizeStateResponse(raw: Partial<StateResponse>): OverlaySnap
 
 export function normalizeTuneResponse(raw: Partial<TuneState>): TuneState {
   const defaults = defaultTuneState();
+  const aim = {} as Pick<TuneState, AimNumericKey>;
+  for (const key of AIM_NUMERIC_KEYS) {
+    const value = finiteNumber(raw[key], AIM_NUMERIC_DEFAULTS[key]);
+    // `aim_seed` is a u32: too large for f32, and the daemon already sends it exactly.
+    aim[key] = key === "aim_seed" ? value : f32Shortest(value);
+  }
   return {
     ...defaults,
     ...raw,
+    ...aim,
+    aim_human: Boolean(raw.aim_human),
     depth: finiteNumber(raw.depth, defaults.depth),
     step_dt: finiteNumber(raw.step_dt, defaults.step_dt),
     beam_width: finiteNumber(raw.beam_width, defaults.beam_width),

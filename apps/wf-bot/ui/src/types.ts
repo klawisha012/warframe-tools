@@ -682,6 +682,7 @@ export interface StateResponse {
   auto_aim_on?: boolean;
   weakpoint_only?: boolean;
   visible_only?: boolean;
+  los_from_camera?: boolean;
   aim_smoothness?: number;
   aim_fov_deg?: number;
   combat_range_m?: number;
@@ -714,6 +715,7 @@ export interface CtrlPayload {
   auto_aim?: boolean;
   weakpoint_only?: boolean;
   visible_only?: boolean;
+  los_from_camera?: boolean;
   aim_smoothness?: number;
   aim_fov_deg?: number;
   combat_range_m?: number;
@@ -759,6 +761,32 @@ export interface TuneState {
   auto_accept_hub_bounty: boolean;
   bounty_repeat: boolean;
   auto_capabilities: boolean;
+  aim_human: boolean;
+  aim_flick_deg: number;
+  aim_react_mu_ms: number;
+  aim_react_sigma_ms: number;
+  aim_react_tau_ms: number;
+  aim_fitts_a_ms: number;
+  aim_fitts_b_ms: number;
+  aim_peak_warp: number;
+  aim_pulse_depth_min: number;
+  aim_pulse_depth_max: number;
+  aim_overshoot_min_deg: number;
+  aim_overshoot_prob: number;
+  aim_overshoot_mag_min: number;
+  aim_overshoot_mag_max: number;
+  aim_correction_frac: number;
+  aim_tremor_hz_min: number;
+  aim_tremor_hz_max: number;
+  aim_tremor_amp_px_min: number;
+  aim_tremor_amp_px_max: number;
+  aim_speed_gate_px_s: number;
+  aim_sdn_k: number;
+  aim_drift_sigma_px: number;
+  aim_drift_theta_ms: number;
+  aim_spring_omega: number;
+  aim_spring_zeta: number;
+  aim_seed: number;
 }
 
 export type TunePatch = Partial<TuneState>;
@@ -868,6 +896,7 @@ export interface OverlaySnapshot {
   autoAimOn: boolean;
   weakpointOnly: boolean;
   visibleOnly: boolean;
+  losFromCamera: boolean;
   aimSmoothness: number;
   aimFovDeg: number;
   combatRangeM: number;
@@ -1024,8 +1053,47 @@ export function defaultWorldCounts(): WorldCounts {
   };
 }
 
+/**
+ * Numeric human-aim defaults in the order of the parameter table
+ * (docs/handoff-human-like-aim.md §4). Posted as-is by the aim section reset.
+ * Bounds and steps are mirrored in `AIM_FIELDS` (TabViews.tsx) and in Rust.
+ */
+export const AIM_NUMERIC_DEFAULTS = {
+  aim_flick_deg: 5.0,
+  aim_react_mu_ms: 220,
+  aim_react_sigma_ms: 50,
+  aim_react_tau_ms: 150,
+  aim_fitts_a_ms: 13,
+  aim_fitts_b_ms: 108,
+  aim_peak_warp: 0.75,
+  aim_pulse_depth_min: 0.92,
+  aim_pulse_depth_max: 0.97,
+  aim_overshoot_min_deg: 15,
+  aim_overshoot_prob: 0.18,
+  aim_overshoot_mag_min: 1.02,
+  aim_overshoot_mag_max: 1.08,
+  aim_correction_frac: 0.1,
+  aim_tremor_hz_min: 8,
+  aim_tremor_hz_max: 12,
+  aim_tremor_amp_px_min: 0.15,
+  aim_tremor_amp_px_max: 0.55,
+  aim_speed_gate_px_s: 300,
+  aim_sdn_k: 0.04,
+  aim_drift_sigma_px: 0.5,
+  aim_drift_theta_ms: 2800,
+  aim_spring_omega: 14,
+  aim_spring_zeta: 1.0,
+  aim_seed: 0,
+} as const;
+
+export type AimNumericKey = keyof typeof AIM_NUMERIC_DEFAULTS;
+
+/** `AIM_NUMERIC_DEFAULTS` plus the `aim_human` switch (off by default). */
+export const AIM_DEFAULTS = { ...AIM_NUMERIC_DEFAULTS, aim_human: false } as const;
+
 export function defaultTuneState(): TuneState {
   return {
+    ...AIM_DEFAULTS,
     depth: 2,
     step_dt: 0.35,
     beam_width: 8,
@@ -1075,6 +1143,7 @@ export function defaultOverlaySnapshot(): OverlaySnapshot {
     autoAimOn: true,
     weakpointOnly: false,
     visibleOnly: true,
+    losFromCamera: false,
     aimSmoothness: 0.25,
     aimFovDeg: 100,
     combatRangeM: 45,

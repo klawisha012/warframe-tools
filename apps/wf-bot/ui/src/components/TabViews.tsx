@@ -12,6 +12,7 @@ import {
   type SupportedFrame,
   type TunePatch,
   type TuneState,
+  AIM_NUMERIC_DEFAULTS,
   frameToToggleField,
   frameToTuneKey,
   resolveFrameSource,
@@ -497,6 +498,158 @@ export const AutorunTab: Component<AutorunTabProps> = (props) => {
   );
 };
 
+interface NumericTuneField {
+  key: keyof TuneState;
+  label: string;
+  min: number;
+  max: number;
+  step: number;
+  unit?: string;
+}
+
+/** Clamps to the field bounds and posts the single-key tune patch. */
+function commitField(
+  field: NumericTuneField,
+  input: HTMLInputElement,
+  tune: TuneState,
+  onTune: (patch: TunePatch) => void,
+) {
+  const parsed = Number.parseFloat(input.value);
+  if (!Number.isFinite(parsed)) {
+    input.value = String(tune[field.key]);
+    return;
+  }
+  const clamped = Math.max(field.min, Math.min(field.max, parsed));
+  const value = field.step >= 1 ? Math.round(clamped) : Number(clamped.toFixed(3));
+  input.value = String(value);
+  onTune({ [field.key]: value } as TunePatch);
+}
+
+/**
+ * Built-in aim profiles (docs/handoff-human-like-aim.md §3.10): 12 keys each. `slow` is the owner's
+ * tuned setup; `normal` = ×0.75 and `fast` = ×0.5 of it per key, snapped to the field step.
+ */
+const AIM_PROFILES: ReadonlyArray<{ id: string; label: string; patch: TunePatch }> = [
+  {
+    id: "slow",
+    label: "Медленный",
+    patch: {
+      aim_react_mu_ms: 80,
+      aim_react_sigma_ms: 20,
+      aim_react_tau_ms: 60,
+      aim_fitts_b_ms: 85,
+      aim_overshoot_prob: 0.08,
+      aim_overshoot_mag_min: 1.01,
+      aim_overshoot_mag_max: 1.04,
+      aim_tremor_amp_px_min: 0,
+      aim_tremor_amp_px_max: 0.05,
+      aim_drift_sigma_px: 0.25,
+      aim_drift_theta_ms: 500,
+      aim_correction_frac: 0.06,
+    },
+  },
+  {
+    id: "normal",
+    label: "Обычный",
+    patch: {
+      aim_react_mu_ms: 60,
+      aim_react_sigma_ms: 15,
+      aim_react_tau_ms: 45,
+      aim_fitts_b_ms: 64,
+      aim_overshoot_prob: 0.06,
+      aim_overshoot_mag_min: 1.01,
+      aim_overshoot_mag_max: 1.03,
+      aim_tremor_amp_px_min: 0,
+      aim_tremor_amp_px_max: 0.05,
+      aim_drift_sigma_px: 0.2,
+      aim_drift_theta_ms: 400,
+      aim_correction_frac: 0.05,
+    },
+  },
+  {
+    id: "fast",
+    label: "Быстрый",
+    patch: {
+      aim_react_mu_ms: 40,
+      aim_react_sigma_ms: 10,
+      aim_react_tau_ms: 30,
+      aim_fitts_b_ms: 43,
+      aim_overshoot_prob: 0.04,
+      aim_overshoot_mag_min: 1.01,
+      aim_overshoot_mag_max: 1.02,
+      aim_tremor_amp_px_min: 0,
+      aim_tremor_amp_px_max: 0.05,
+      aim_drift_sigma_px: 0.15,
+      aim_drift_theta_ms: 250,
+      aim_correction_frac: 0.03,
+    },
+  },
+];
+
+/** A profile is "pressed" while the tune still carries all of its values. */
+function isAimProfileActive(tune: TuneState, patch: TunePatch): boolean {
+  return Object.entries(patch).every(([key, value]) => tune[key as keyof TuneState] === value);
+}
+
+/** Human-aim groups in table order; bounds mirror `AimHumanConfig` (handoff §4), keep them identical. */
+const AIM_FIELDS: ReadonlyArray<{ title: string; fields: readonly NumericTuneField[] }> = [
+  {
+    title: "Реакция",
+    fields: [
+      { key: "aim_react_mu_ms", label: "Средняя задержка", min: 20, max: 1000, step: 5, unit: "мс" },
+      { key: "aim_react_sigma_ms", label: "Разброс задержки", min: 0, max: 300, step: 1, unit: "мс" },
+      { key: "aim_react_tau_ms", label: "Редкие длинные паузы", min: 0, max: 500, step: 5, unit: "мс" },
+    ],
+  },
+  {
+    title: "Баллистика",
+    fields: [
+      { key: "aim_fitts_a_ms", label: "Длительность рывка: база", min: 0, max: 200, step: 1, unit: "мс" },
+      { key: "aim_fitts_b_ms", label: "Длительность рывка: наклон", min: 10, max: 500, step: 1, unit: "мс" },
+      { key: "aim_peak_warp", label: "Пик скорости (меньше — раньше)", min: 0.5, max: 1.0, step: 0.01 },
+      { key: "aim_pulse_depth_min", label: "Рывок: доля пути, мин", min: 0.5, max: 1.0, step: 0.01 },
+      { key: "aim_pulse_depth_max", label: "Рывок: доля пути, макс", min: 0.5, max: 1.0, step: 0.01 },
+    ],
+  },
+  {
+    title: "Перелёт и коррекция",
+    fields: [
+      { key: "aim_overshoot_min_deg", label: "Перелёт: начиная с угла", min: 0, max: 180, step: 1, unit: "°" },
+      { key: "aim_overshoot_prob", label: "Перелёт: вероятность", min: 0, max: 1, step: 0.01 },
+      { key: "aim_overshoot_mag_min", label: "Перелёт: величина, мин", min: 1.0, max: 1.3, step: 0.01, unit: "×" },
+      { key: "aim_overshoot_mag_max", label: "Перелёт: величина, макс", min: 1.0, max: 1.3, step: 0.01, unit: "×" },
+      { key: "aim_correction_frac", label: "Коррекция: порог остатка", min: 0.01, max: 1, step: 0.01 },
+    ],
+  },
+  {
+    title: "Шум",
+    fields: [
+      { key: "aim_tremor_hz_min", label: "Тремор: частота, мин", min: 0, max: 30, step: 0.5, unit: "Гц" },
+      { key: "aim_tremor_hz_max", label: "Тремор: частота, макс", min: 0, max: 30, step: 0.5, unit: "Гц" },
+      { key: "aim_tremor_amp_px_min", label: "Тремор: амплитуда, мин", min: 0, max: 5, step: 0.05, unit: "px" },
+      { key: "aim_tremor_amp_px_max", label: "Тремор: амплитуда, макс", min: 0, max: 5, step: 0.05, unit: "px" },
+      { key: "aim_speed_gate_px_s", label: "Тремор: порог скорости", min: 0, max: 5000, step: 10, unit: "px/с" },
+      { key: "aim_sdn_k", label: "Шум скорости: коэффициент", min: 0, max: 1, step: 0.01 },
+      { key: "aim_drift_sigma_px", label: "Дрейф: размах", min: 0, max: 10, step: 0.05, unit: "px" },
+      { key: "aim_drift_theta_ms", label: "Дрейф: время возврата", min: 50, max: 5000, step: 50, unit: "мс" },
+    ],
+  },
+  {
+    title: "Сопровождение",
+    fields: [
+      { key: "aim_spring_omega", label: "Жёсткость", min: 2, max: 60, step: 1, unit: "рад/с" },
+      { key: "aim_spring_zeta", label: "Демпфирование", min: 0.3, max: 1.5, step: 0.05 },
+    ],
+  },
+  {
+    title: "Прочее",
+    fields: [
+      { key: "aim_flick_deg", label: "Порог нового рывка", min: 1, max: 60, step: 1, unit: "°" },
+      { key: "aim_seed", label: "Seed (0 = случайный)", min: 0, max: 4294967295, step: 1 },
+    ],
+  },
+];
+
 export interface CombatTabProps {
   connected: boolean;
   snapshot: OverlaySnapshot;
@@ -571,7 +724,14 @@ export const CombatTab: Component<CombatTabProps> = (props) => {
         <div class="rounded-md px-2 py-1.5 space-y-1">
           <div class="flex items-center justify-between text-[11px]">
             <span>Плавность наводки</span>
-            <span class="wf-mono text-[var(--wf-accent)]" data-testid="aim-smoothness-label">
+            <span
+              class="wf-mono"
+              classList={{
+                "text-[var(--wf-accent)]": !props.tune.aim_human,
+                "text-[var(--wf-muted)]": props.tune.aim_human,
+              }}
+              data-testid="aim-smoothness-label"
+            >
               {aimSmoothnessLabel(props.snapshot.aimSmoothness)} ({smoothnessPct()}%)
             </span>
           </div>
@@ -580,7 +740,7 @@ export const CombatTab: Component<CombatTabProps> = (props) => {
             min="0"
             max="100"
             step="5"
-            disabled={!props.connected}
+            disabled={!props.connected || props.tune.aim_human}
             data-testid="slider-aim-smoothness"
             value={smoothnessPct()}
             onInput={(e) =>
@@ -589,12 +749,159 @@ export const CombatTab: Component<CombatTabProps> = (props) => {
               })
             }
             class="w-full accent-[var(--wf-accent)]"
+            classList={{ "cursor-not-allowed opacity-50": props.tune.aim_human }}
           />
-          <div class="flex justify-between text-[10px] text-[var(--wf-muted)]">
-            <span>Моментальная</span>
-            <span>Средняя</span>
-            <span>Очень плавная</span>
+          <Show
+            when={!props.tune.aim_human}
+            fallback={
+              <p class="text-[10px] text-[var(--wf-accent-text)]" data-testid="aim-smoothness-hint">
+                Пока включён человекоподобный режим, камеру ведёт он — плавность не используется
+              </p>
+            }
+          >
+            <div class="flex justify-between text-[10px] text-[var(--wf-muted)]">
+              <span>Моментальная</span>
+              <span>Средняя</span>
+              <span>Очень плавная</span>
+            </div>
+          </Show>
+        </div>
+
+        <div
+          class="space-y-2 rounded-lg border p-2.5 transition-colors duration-200"
+          classList={{
+            "wf-well border-[var(--wf-border)]": !props.tune.aim_human,
+            "border-[var(--wf-border-accent)] bg-[rgba(212,168,83,0.05)]": props.tune.aim_human,
+          }}
+        >
+          <div class="flex items-start justify-between gap-3">
+            <div class="min-w-0">
+              <h3
+                class="text-[11px] font-semibold"
+                classList={{
+                  "text-[var(--wf-ink)]": !props.tune.aim_human,
+                  "text-[var(--wf-accent-text)]": props.tune.aim_human,
+                }}
+              >
+                Человекоподобное прицеливание
+              </h3>
+              <p class="mt-0.5 text-[11px] text-[var(--wf-muted)]">
+                Камера ведёт себя как рука человека: пауза на реакцию, рывок к цели, доворот и
+                лёгкая дрожь. На повороты при движении не влияет.
+              </p>
+            </div>
+            <button
+              type="button"
+              data-testid="aim-human-toggle"
+              disabled={!props.connected}
+              aria-pressed={props.tune.aim_human}
+              aria-label={`Человекоподобное прицеливание: ${
+                props.tune.aim_human ? "Вкл" : "Выкл"
+              }`}
+              onClick={() => props.onTune({ aim_human: !props.tune.aim_human })}
+              class="wf-btn min-w-[4.5rem] shrink-0 px-3 py-1.5 text-xs font-medium"
+              classList={{ "wf-btn-accent": props.tune.aim_human }}
+            >
+              {props.tune.aim_human ? "Вкл" : "Выкл"}
+            </button>
           </div>
+
+          <div class="flex flex-wrap items-center gap-2">
+            <span id="aim-profile-label" class="text-[11px] text-[var(--wf-muted)]">
+              Профиль
+            </span>
+            <div
+              role="group"
+              aria-labelledby="aim-profile-label"
+              class="grid flex-1 grid-cols-3 gap-1 rounded-lg border border-[var(--wf-border)] bg-[var(--wf-panel)] p-0.5"
+            >
+              <For each={AIM_PROFILES}>
+                {(profile) => {
+                  const active = () => isAimProfileActive(props.tune, profile.patch);
+                  return (
+                    <button
+                      type="button"
+                      data-testid={`aim-profile-${profile.id}`}
+                      disabled={!props.connected}
+                      aria-pressed={active()}
+                      onClick={() => props.onTune({ ...profile.patch })}
+                      class="rounded-md px-2 py-1.5 text-[11px] font-medium transition-colors duration-150"
+                      classList={{
+                        "bg-[var(--wf-accent-soft)] text-[var(--wf-accent-text)]": active(),
+                        "text-[var(--wf-muted)] hover:bg-[var(--wf-surface-hi)] hover:text-[var(--wf-ink)]":
+                          !active() && props.connected,
+                        "cursor-not-allowed opacity-50": !props.connected,
+                      }}
+                    >
+                      {profile.label}
+                    </button>
+                  );
+                }}
+              </For>
+            </div>
+            <button
+              type="button"
+              data-testid="aim-reset-btn"
+              disabled={!props.connected}
+              onClick={() => props.onTune({ ...AIM_NUMERIC_DEFAULTS })}
+              class="wf-btn px-2.5 py-1 text-[11px] font-medium"
+            >
+              <RefreshIcon />
+              Сбросить параметры
+            </button>
+          </div>
+
+          <details class="group" data-testid="aim-details">
+            <summary class="flex cursor-pointer select-none list-none items-center gap-1.5 text-[11px] font-medium text-[var(--wf-muted)] transition-colors hover:text-[var(--wf-ink)] [&::-webkit-details-marker]:hidden">
+              <svg
+                viewBox="0 0 16 16"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="1.6"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+                aria-hidden="true"
+                class="h-3 w-3 shrink-0 transition-transform duration-150 group-open:rotate-90"
+              >
+                <path d="m6 4 4 4-4 4" />
+              </svg>
+              Подробная настройка
+            </summary>
+            <div class="mt-2 grid grid-cols-1 items-start gap-2 sm:grid-cols-2">
+              <For each={AIM_FIELDS}>
+                {(group) => (
+                  <fieldset class="min-w-0 rounded-md border border-[var(--wf-border)] bg-[var(--wf-surface)] px-2 pb-1.5">
+                    <legend class="px-1 text-[10px] font-semibold tracking-wider text-[var(--wf-subtle)] uppercase">
+                      {group.title}
+                    </legend>
+                    <div class="space-y-0.5">
+                      <For each={group.fields}>
+                        {(field) => (
+                          <label class="flex items-center gap-2 py-0.5 text-[11px] text-[var(--wf-muted)]">
+                            <span class="min-w-0 flex-1">{field.label}</span>
+                            <input
+                              type="number"
+                              min={field.min}
+                              max={field.max}
+                              step={field.step}
+                              disabled={!props.connected}
+                              data-testid={`aim-input-${field.key}`}
+                              value={Number(props.tune[field.key])}
+                              onChange={(e) =>
+                                commitField(field, e.currentTarget, props.tune, props.onTune)
+                              }
+                              class="wf-input wf-mono w-28 shrink-0 px-2 py-1 text-right text-xs text-[var(--wf-ink)]"
+                            />
+                            <span class="w-9 shrink-0 text-[var(--wf-subtle)]">{field.unit ?? ""}</span>
+                          </label>
+                        )}
+                      </For>
+                    </div>
+                  </fieldset>
+                )}
+              </For>
+            </div>
+          </details>
         </div>
 
         <div class="rounded-md px-2 py-1.5 space-y-1">
@@ -669,6 +976,24 @@ export const CombatTab: Component<CombatTabProps> = (props) => {
             data-testid="toggle-visible-only"
             checked={props.snapshot.visibleOnly}
             onChange={(e) => props.onCtrl({ visible_only: e.currentTarget.checked })}
+            class="wf-checkbox h-3.5 w-3.5"
+          />
+        </label>
+
+        <label
+          class="flex items-center justify-between rounded-md px-2 py-1.5"
+          classList={{
+            "cursor-pointer hover:bg-[var(--wf-surface-hi)]": props.connected,
+            "cursor-not-allowed opacity-60": !props.connected,
+          }}
+        >
+          <span>Проверять видимость от камеры (а не от позиции игрока)</span>
+          <input
+            type="checkbox"
+            disabled={!props.connected}
+            data-testid="toggle-los-from-camera"
+            checked={props.snapshot.losFromCamera}
+            onChange={(e) => props.onCtrl({ los_from_camera: e.currentTarget.checked })}
             class="wf-checkbox h-3.5 w-3.5"
           />
         </label>
@@ -1064,15 +1389,6 @@ export interface TuneTabProps {
   onDeletePreset: (name: string) => void;
 }
 
-interface NumericTuneField {
-  key: keyof TuneState;
-  label: string;
-  min: number;
-  max: number;
-  step: number;
-  unit?: string;
-}
-
 const ABILITY_FIELDS: readonly NumericTuneField[] = [
   { key: "titania_energy_min", label: "Titania min E", min: 0, max: 300, step: 5 },
   { key: "titania_capsule_radius", label: "Titania R", min: 0.15, max: 0.6, step: 0.01, unit: "м" },
@@ -1097,18 +1413,6 @@ export const TuneTab: Component<TuneTabProps> = (props) => {
     const trimmed = presetName().trim();
     if (!trimmed) return;
     props.onSavePreset(trimmed);
-  };
-
-  const commitField = (field: NumericTuneField, input: HTMLInputElement) => {
-    const parsed = Number.parseFloat(input.value);
-    if (!Number.isFinite(parsed)) {
-      input.value = String(props.tune[field.key]);
-      return;
-    }
-    const clamped = Math.max(field.min, Math.min(field.max, parsed));
-    const value = field.step >= 1 ? Math.round(clamped) : Number(clamped.toFixed(3));
-    input.value = String(value);
-    props.onTune({ [field.key]: value } as TunePatch);
   };
 
   return (
@@ -1264,7 +1568,7 @@ export const TuneTab: Component<TuneTabProps> = (props) => {
                   disabled={!props.connected}
                   data-testid={`tune-input-${field.key}`}
                   value={Number(props.tune[field.key])}
-                  onChange={(e) => commitField(field, e.currentTarget)}
+                  onChange={(e) => commitField(field, e.currentTarget, props.tune, props.onTune)}
                   class="wf-input wf-mono px-2 py-1.5 text-xs"
                 />
               </label>
@@ -1291,7 +1595,7 @@ export const TuneTab: Component<TuneTabProps> = (props) => {
                   disabled={!props.connected}
                   data-testid={`tune-input-${field.key}`}
                   value={Number(props.tune[field.key])}
-                  onChange={(e) => commitField(field, e.currentTarget)}
+                  onChange={(e) => commitField(field, e.currentTarget, props.tune, props.onTune)}
                   class="wf-input wf-mono px-2 py-1.5 text-xs"
                 />
               </label>
