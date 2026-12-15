@@ -1,5 +1,6 @@
-import { For, Show, createEffect, createSignal, type Component } from "solid-js";
-import type { ChatConfigPayload, ChatSendPayload, ChatState } from "../types";
+import { For, Show, createEffect, createMemo, createSignal, type Component } from "solid-js";
+import type { ChatConfigPayload, ChatFeed, ChatSendPayload, ChatState } from "../types";
+import { RefreshIcon } from "./Icons";
 
 const MAX_CHAT_LEN = 255;
 const MIN_INTERVAL_S = 5;
@@ -24,9 +25,11 @@ const OPEN_KEY_OPTIONS: readonly { id: string; label: string }[] = [
 export interface ChatTabProps {
   connected: boolean;
   chat: ChatState;
+  feed: ChatFeed;
   busy: boolean;
   onUpdateConfig: (payload: ChatConfigPayload) => void;
   onSendNow: (payload: ChatSendPayload) => void;
+  onRefreshFeed: () => void;
 }
 
 export const ChatTab: Component<ChatTabProps> = (props) => {
@@ -35,6 +38,35 @@ export const ChatTab: Component<ChatTabProps> = (props) => {
   const [draftOpenKey, setDraftOpenKey] = createSignal(props.chat.open_key);
   const [draftCloseAfter, setDraftCloseAfter] = createSignal(props.chat.close_after_send);
   const [dirty, setDirty] = createSignal(false);
+  const [selectedChannelId, setSelectedChannelId] = createSignal<string>("");
+  const [feedFilter, setFeedFilter] = createSignal<string>("");
+
+  const activeInGameChannel = createMemo(
+    () => props.feed.channels.find((ch) => ch.active) ?? null,
+  );
+
+  const selectedChannel = createMemo(() => {
+    const channels = props.feed.channels;
+    if (channels.length === 0) return null;
+    const chosen = selectedChannelId();
+    if (chosen) {
+      const exact = channels.find((ch) => ch.id === chosen);
+      if (exact) return exact;
+    }
+    return channels.find((ch) => ch.active) ?? channels[0];
+  });
+
+  const filteredMessages = createMemo(() => {
+    const ch = selectedChannel();
+    if (!ch) return [];
+    const q = feedFilter().trim().toLowerCase();
+    if (!q) return ch.messages;
+    return ch.messages.filter(
+      (m) =>
+        m.text.toLowerCase().includes(q) ||
+        (m.sender?.toLowerCase().includes(q) ?? false),
+    );
+  });
 
   createEffect(() => {
     const server = props.chat;
@@ -102,6 +134,13 @@ export const ChatTab: Component<ChatTabProps> = (props) => {
     const cur = draftMessage().trimStart();
     const stripped = cur.replace(/^\/\S+\s*/, "");
     setDraftMessage(`${prefix}${stripped}`);
+    setDirty(true);
+  };
+
+  const replyToSender = (sender: string) => {
+    const cur = draftMessage().trimStart();
+    const stripped = cur.replace(/^\/w\s+\S+\s*/i, "");
+    setDraftMessage(`/w ${sender} ${stripped}`);
     setDirty(true);
   };
 
@@ -351,6 +390,160 @@ export const ChatTab: Component<ChatTabProps> = (props) => {
           Кнопка «Отправить сейчас» сама переводит фокус на Warframe; автоотправка работает только
           когда окно игры в фокусе. Для Торговли/Рекрутинга используйте интервал от 120с.
         </p>
+      </section>
+
+      {/* Live In-Game Chat Feed (Read-Only Lua VM) */}
+      <section class="wf-surface-card rounded-lg p-3 space-y-2.5" data-testid="chat-feed-section">
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h3 class="text-xs font-semibold text-[var(--wf-ink)]">Игровой чат (Lua VM)</h3>
+            <p class="mt-0.5 text-[11px] text-[var(--wf-muted)]">
+              <Show
+                when={activeInGameChannel()}
+                fallback="Прямое read-only чтение вкладок и сообщений из ChatRedux.lua"
+              >
+                {(ch) => `Активная вкладка в игре: ${ch().name}`}
+              </Show>
+            </p>
+          </div>
+          <div class="flex items-center gap-1.5">
+            <span
+              data-testid="chat-feed-conn"
+              class="wf-mono inline-flex items-center rounded-full px-2 py-0.5 text-[10px] font-medium"
+              classList={{
+                "bg-[var(--wf-ok-soft)] text-[var(--wf-ok)]": props.feed.connected,
+                "bg-white/[0.08] text-[var(--wf-muted)]": !props.feed.connected,
+              }}
+            >
+              {props.feed.connected ? "IRC ON" : "IRC OFF"}
+            </span>
+            <button
+              type="button"
+              data-testid="chat-feed-refresh-btn"
+              disabled={!props.connected}
+              onClick={() => props.onRefreshFeed()}
+              class="wf-btn px-2 py-1 text-[11px]"
+              title="Обновить сообщения из памяти игры"
+            >
+              <RefreshIcon class="h-3 w-3" />
+              Обновить
+            </button>
+          </div>
+        </div>
+
+        <Show when={props.feed.error}>
+          {(err) => (
+            <div class="rounded-md border border-[var(--wf-err-border)] bg-[var(--wf-err-soft)] px-2.5 py-1.5 text-[11px] text-[#fda4af]">
+              {err()}
+            </div>
+          )}
+        </Show>
+
+        <Show
+          when={props.feed.channels.length > 0}
+          fallback={
+            <div class="wf-well rounded-md px-2.5 py-3 text-center text-[11px] text-[var(--wf-subtle)]">
+              {props.feed.attached
+                ? "Открытые вкладки чата не найдены"
+                : "Ожидание подключения к процессу Warframe..."}
+            </div>
+          }
+        >
+          {/* Channel Tabs */}
+          <div class="flex flex-wrap items-center gap-1" role="tablist" aria-label="Вкладки чата">
+            <For each={props.feed.channels}>
+              {(ch) => {
+                const isSelected = () => selectedChannel()?.id === ch.id;
+                return (
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={isSelected()}
+                    data-testid={`chat-channel-btn-${ch.id}`}
+                    onClick={() => setSelectedChannelId(ch.id)}
+                    class="wf-btn px-2 py-1 text-[11px]"
+                    classList={{
+                      "wf-btn-accent": isSelected(),
+                    }}
+                  >
+                    <Show when={ch.active}>
+                      <span
+                        title="Активная вкладка в игре"
+                        class="h-1.5 w-1.5 rounded-full bg-[var(--wf-ok)]"
+                      />
+                    </Show>
+                    <span class="max-w-[140px] truncate">{ch.name}</span>
+                    <Show when={ch.messages.length > 0}>
+                      <span class="wf-mono text-[10px] text-[var(--wf-subtle)]">
+                        {ch.messages.length}
+                      </span>
+                    </Show>
+                  </button>
+                );
+              }}
+            </For>
+          </div>
+
+          {/* Search Filter */}
+          <input
+            type="text"
+            data-testid="chat-feed-filter"
+            placeholder="Фильтр по тексту или нику..."
+            value={feedFilter()}
+            onInput={(e) => setFeedFilter(e.currentTarget.value)}
+            class="w-full rounded-md border border-[var(--wf-border)] bg-[var(--wf-workspace)] px-2.5 py-1.5 text-xs text-[var(--wf-ink)] placeholder:text-[var(--wf-subtle)] focus:border-[var(--wf-accent-border)] focus:outline-none"
+          />
+
+          {/* Message List */}
+          <div
+            data-testid="chat-feed-messages"
+            class="wf-well max-h-72 space-y-1 overflow-y-auto rounded-md p-2 text-[11px]"
+          >
+            <Show
+              when={filteredMessages().length > 0}
+              fallback={
+                <div class="py-4 text-center text-[var(--wf-subtle)]">
+                  {feedFilter().trim() ? "Совпадений не найдено" : "В этой вкладке пока нет сообщений"}
+                </div>
+              }
+            >
+              <For each={filteredMessages()}>
+                {(msg) => (
+                  <div class="flex items-baseline gap-1.5 leading-snug break-words">
+                    <Show when={msg.timestamp}>
+                      <span class="wf-mono shrink-0 text-[10px] text-[var(--wf-subtle)]">
+                        {msg.timestamp}
+                      </span>
+                    </Show>
+                    <Show
+                      when={msg.sender}
+                      fallback={<span class="text-[var(--wf-muted)] italic">{msg.text}</span>}
+                    >
+                      {(who) => (
+                        <span class="min-w-0">
+                          <button
+                            type="button"
+                            title={`Ответить /w ${who()}`}
+                            onClick={() => replyToSender(who())}
+                            class="mr-1 font-semibold hover:underline"
+                            classList={{
+                              "text-[var(--wf-ok)]": msg.message_type === 12 || msg.message_type === 13,
+                              "text-[var(--wf-accent-text)]":
+                                msg.message_type !== 12 && msg.message_type !== 13,
+                            }}
+                          >
+                            {who()}:
+                          </button>
+                          <span class="text-[var(--wf-ink)]">{msg.text}</span>
+                        </span>
+                      )}
+                    </Show>
+                  </div>
+                )}
+              </For>
+            </Show>
+          </div>
+        </Show>
       </section>
     </div>
   );

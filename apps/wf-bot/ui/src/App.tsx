@@ -12,6 +12,7 @@ import {
   DEFAULT_DAEMON_PORT,
   POLL_INTERVAL_MS,
   deleteAbilityProfile,
+  fetchChatFeed,
   fetchChatState,
   fetchEspConfig,
   fetchMarketStatus,
@@ -53,6 +54,7 @@ import {
   type AbilityProfile,
   type AbilitySystemConfig,
   type ChatConfigPayload,
+  type ChatFeed,
   type ChatSendPayload,
   type ChatState,
   type CtrlPayload,
@@ -72,6 +74,7 @@ import {
   type TuneState,
   type WorkspaceSection,
   defaultAbilitySystemConfig,
+  defaultChatFeed,
   defaultChatState,
   defaultEspConfig,
   defaultMarketScanState,
@@ -131,6 +134,7 @@ export const App: Component<AppProps> = (props) => {
   const [miningState, setMiningState] = createSignal<MiningState>(defaultMiningState());
   const [miningBusy, setMiningBusy] = createSignal<boolean>(false);
   const [chatState, setChatState] = createSignal<ChatState>(defaultChatState());
+  const [chatFeed, setChatFeed] = createSignal<ChatFeed>(defaultChatFeed());
   const [chatBusy, setChatBusy] = createSignal<boolean>(false);
   const [marketState, setMarketState] = createSignal<MarketScanState>(defaultMarketScanState());
 
@@ -139,6 +143,7 @@ export const App: Component<AppProps> = (props) => {
   let portauController: AbortController | null = null;
   let miningController: AbortController | null = null;
   let chatController: AbortController | null = null;
+  let chatFeedController: AbortController | null = null;
 
   const reportError = (err: unknown) => {
     setLastError(err instanceof Error ? err.message : String(err));
@@ -425,6 +430,20 @@ export const App: Component<AppProps> = (props) => {
     }
   };
 
+  const loadChatFeed = async () => {
+    chatFeedController?.abort();
+    const controller = new AbortController();
+    chatFeedController = controller;
+    try {
+      const next = await fetchChatFeed(port(), controller.signal);
+      if (chatFeedController === controller) {
+        setChatFeed(next);
+      }
+    } catch {
+      // Non-fatal: older daemons or offline state keep defaults.
+    }
+  };
+
   const handleChatUpdateConfig = (payload: ChatConfigPayload) => {
     setChatBusy(true);
     void postChatConfig(port(), payload)
@@ -579,6 +598,7 @@ export const App: Component<AppProps> = (props) => {
   createEffect(() => {
     if (connected() && expanded() && activeTab() === "chat") {
       void loadChatState();
+      void loadChatFeed();
     }
   });
 
@@ -703,6 +723,9 @@ export const App: Component<AppProps> = (props) => {
           if (activeTab() === "objects") {
             void loadFilteredObjects();
           }
+          if (activeTab() === "chat") {
+            void loadChatFeed();
+          }
           if (activeSection() !== "trade" && marketState().running) {
             void fetchMarketStatus(currentPort)
               .then((st) => {
@@ -756,6 +779,7 @@ export const App: Component<AppProps> = (props) => {
       portauController?.abort();
       miningController?.abort();
       chatController?.abort();
+      chatFeedController?.abort();
       unlistenMode?.();
       window.removeEventListener("keydown", onBrowserKeyDown);
       delete document.body.dataset.runtime;
@@ -800,6 +824,7 @@ export const App: Component<AppProps> = (props) => {
         miningState={miningState()}
         miningBusy={miningBusy()}
         chatState={chatState()}
+        chatFeed={chatFeed()}
         chatBusy={chatBusy()}
         marketState={marketState()}
         activeSection={activeSection()}
@@ -831,6 +856,7 @@ export const App: Component<AppProps> = (props) => {
         onMiningSetEnabled={handleMiningSetEnabled}
         onChatUpdateConfig={handleChatUpdateConfig}
         onChatSendNow={handleChatSendNow}
+        onChatRefreshFeed={() => void loadChatFeed()}
         onMarketStateChange={setMarketState}
       />
     </Show>

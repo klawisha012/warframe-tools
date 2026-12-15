@@ -364,6 +364,10 @@ fn route_request(method: &str, path: &str, query_str: &str, body: &str, shared: 
             let st = crate::ui::chat_worker::ChatRuntime::global().current_state();
             (200, serde_json::to_string(&st).unwrap())
         }
+        ("GET", "/chat/feed") => {
+            let feed = crate::ui::chat_worker::ChatRuntime::global().read_feed(shared);
+            (200, serde_json::to_string(&feed).unwrap())
+        }
         ("POST", "/chat/config") => match serde_json::from_str::<ChatConfigRequest>(body) {
             Ok(req) => match crate::ui::chat_worker::ChatRuntime::global().update_config(req) {
                 Ok(st) => (200, serde_json::to_string(&st).unwrap()),

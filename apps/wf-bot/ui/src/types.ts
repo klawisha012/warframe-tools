@@ -130,6 +130,30 @@ export interface ChatSendPayload {
   close_after_send?: boolean;
 }
 
+export interface ChatMessage {
+  sender: string | null;
+  timestamp: string;
+  text: string;
+  message_type: number;
+}
+
+export interface ChatChannel {
+  id: string;
+  name: string;
+  channel_type: number;
+  active: boolean;
+  messages: ChatMessage[];
+}
+
+export interface ChatFeed {
+  attached: boolean;
+  connected: boolean;
+  user: string;
+  active_channel: string;
+  channels: ChatChannel[];
+  error: string | null;
+}
+
 export type MarketPlatform = "pc" | "ps4" | "xbox" | "switch" | "mobile";
 export type MarketSort =
   | "sell_desc"
@@ -737,6 +761,17 @@ export function defaultChatState(): ChatState {
     next_send_in_s: null,
     last_sent_ms: null,
     last_error: null,
+  };
+}
+
+export function defaultChatFeed(): ChatFeed {
+  return {
+    attached: false,
+    connected: false,
+    user: "",
+    active_channel: "",
+    channels: [],
+    error: null,
   };
 }
 

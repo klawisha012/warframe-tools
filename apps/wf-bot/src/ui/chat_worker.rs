@@ -10,7 +10,9 @@
 use std::sync::{Arc, Condvar, Mutex, OnceLock, RwLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use wf_proto::{ChatConfigRequest, ChatSendRequest, ChatStateDto};
+use wf_proto::{
+    ChatChannelDto, ChatConfigRequest, ChatFeedDto, ChatMessageDto, ChatSendRequest, ChatStateDto,
+};
 
 use crate::aim;
 use crate::runtime::input_lease::{
@@ -287,6 +289,57 @@ impl ChatRuntime {
     pub fn current_state(&self) -> ChatStateDto {
         let g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         g.snapshot_dto(Instant::now())
+    }
+
+    pub fn read_feed(&self, shared: &RwLock<Shared>) -> ChatFeedDto {
+        let pid = {
+            let s = shared.read().unwrap_or_else(|e| e.into_inner());
+            s.snapshot.as_ref().map(|snap| snap.pid)
+        };
+        let Some(pid) = pid else {
+            return ChatFeedDto::default();
+        };
+        match wf_mem::chat_reader::read_live_chat(pid) {
+            Ok(Some(snap)) => ChatFeedDto {
+                attached: true,
+                connected: snap.connected,
+                user: snap.user,
+                active_channel: snap.active_channel,
+                channels: snap
+                    .channels
+                    .into_iter()
+                    .map(|ch| ChatChannelDto {
+                        id: ch.id,
+                        name: ch.name,
+                        channel_type: ch.channel_type,
+                        active: ch.active,
+                        messages: ch
+                            .messages
+                            .into_iter()
+                            .map(|m| ChatMessageDto {
+                                sender: m.sender,
+                                timestamp: m.timestamp,
+                                text: m.text,
+                                message_type: m.message_type,
+                            })
+                            .collect(),
+                    })
+                    .collect(),
+                error: None,
+            },
+            Ok(None) => ChatFeedDto {
+                attached: true,
+                connected: false,
+                error: Some("ChatRedux.lua не загружен (войдите в игру)".into()),
+                ..Default::default()
+            },
+            Err(err) => ChatFeedDto {
+                attached: true,
+                connected: false,
+                error: Some(err),
+                ..Default::default()
+            },
+        }
     }
 
     pub fn update_config(&self, req: ChatConfigRequest) -> Result<ChatStateDto, String> {

@@ -2,6 +2,7 @@
 
 pub mod ability_reader;
 pub mod capability_reader;
+pub mod chat_reader;
 pub mod hud_waypoint;
 pub mod mining_reader;
 pub mod names;

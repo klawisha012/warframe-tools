@@ -596,6 +596,35 @@ pub struct ChatSendRequest {
     pub close_after_send: Option<bool>,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChatMessageDto {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sender: Option<String>,
+    pub timestamp: String,
+    pub text: String,
+    pub message_type: i32,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChatChannelDto {
+    pub id: String,
+    pub name: String,
+    pub channel_type: i32,
+    pub active: bool,
+    pub messages: Vec<ChatMessageDto>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChatFeedDto {
+    pub attached: bool,
+    pub connected: bool,
+    pub user: String,
+    pub active_channel: String,
+    pub channels: Vec<ChatChannelDto>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct RaycastRequest {
     pub from: [f32; 3],

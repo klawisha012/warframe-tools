@@ -1330,6 +1330,37 @@ describe("App overlay UI", () => {
           headers: { "Content-Type": "application/json" },
         });
       }
+      if (url.endsWith("/chat/feed")) {
+        return new Response(
+          JSON.stringify({
+            attached: true,
+            connected: true,
+            user: "zwarder",
+            active_channel: "T_RU",
+            channels: [
+              {
+                id: "R_RU",
+                name: "Рекрутинг",
+                channel_type: 7,
+                active: false,
+                messages: [
+                  { sender: "SetSing", timestamp: "[14:19]", text: "+1 элитка", message_type: 10 },
+                ],
+              },
+              {
+                id: "T_RU",
+                name: "Торговля",
+                channel_type: 8,
+                active: true,
+                messages: [
+                  { sender: "Tenno", timestamp: "[14:20]", text: "Куплю прайм хлам", message_type: 3 },
+                ],
+              },
+            ],
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } },
+        );
+      }
       if (url.endsWith("/chat/send")) {
         chatState = {
           ...chatState,
@@ -1362,6 +1393,10 @@ describe("App overlay UI", () => {
     await waitFor(() => expect(getByTestId("tab-btn-chat")).toBeTruthy());
     fireEvent.click(getByTestId("tab-btn-chat"));
     await waitFor(() => expect(getByTestId("tab-panel-chat")).toBeTruthy());
+
+    await waitFor(() => expect(getByTestId("chat-feed-messages").textContent).toContain("Куплю прайм хлам"));
+    fireEvent.click(getByTestId("chat-channel-btn-R_RU"));
+    await waitFor(() => expect(getByTestId("chat-feed-messages").textContent).toContain("+1 элитка"));
 
     const input = getByTestId("chat-message-input") as HTMLTextAreaElement;
     await waitFor(() => expect(input.disabled).toBe(false));

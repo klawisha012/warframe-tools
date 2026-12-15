@@ -12,6 +12,7 @@ import type {
   AbilityProfile,
   AbilitySystemConfig,
   ChatConfigPayload,
+  ChatFeed,
   ChatSendPayload,
   ChatState,
   CtrlPayload,
@@ -85,6 +86,7 @@ export interface ControlPanelProps {
   miningState: MiningState;
   miningBusy: boolean;
   chatState: ChatState;
+  chatFeed: ChatFeed;
   chatBusy: boolean;
   marketState: MarketScanState;
   activeSection: WorkspaceSection;
@@ -116,6 +118,7 @@ export interface ControlPanelProps {
   onMiningSetEnabled: (enabled: boolean) => void;
   onChatUpdateConfig: (payload: ChatConfigPayload) => void;
   onChatSendNow: (payload: ChatSendPayload) => void;
+  onChatRefreshFeed: () => void;
   onMarketStateChange: (next: MarketScanState) => void;
 }
 
@@ -375,9 +378,11 @@ export const ControlPanel: Component<ControlPanelProps> = (props) => {
         <ChatTab
           connected={props.connected}
           chat={props.chatState}
+          feed={props.chatFeed}
           busy={props.chatBusy}
           onUpdateConfig={props.onChatUpdateConfig}
           onSendNow={props.onChatSendNow}
+          onRefreshFeed={props.onChatRefreshFeed}
         />
       </Match>
       <Match when={props.activeTab === "objects"}>

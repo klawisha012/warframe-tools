@@ -11,7 +11,10 @@ import {
   type AbilitySystemStateDto,
   type AvatarForm,
   type CastGesture,
+  type ChatChannel,
   type ChatConfigPayload,
+  type ChatFeed,
+  type ChatMessage,
   type ChatSendPayload,
   type ChatState,
   type CtrlPayload,
@@ -66,6 +69,7 @@ import {
   defaultAbilitySystemConfig,
   defaultInventoryResponse,
   defaultAbilitySystemState,
+  defaultChatFeed,
   defaultChatState,
   defaultEspConfig,
   defaultFrameAbilityToggles,
@@ -955,6 +959,53 @@ export async function postChatSend(port: number, payload: ChatSendPayload = {}):
     throw new Error(body.error || `POST /chat/send failed with HTTP ${response.status}`);
   }
   return normalizeChatState(body);
+}
+
+function normalizeChatFeed(raw: Partial<ChatFeed> | null | undefined): ChatFeed {
+  const base = defaultChatFeed();
+  if (!raw || typeof raw !== "object") return base;
+  const channels: ChatChannel[] = Array.isArray(raw.channels)
+    ? raw.channels.map((ch) => ({
+        id: typeof ch?.id === "string" ? ch.id : "",
+        name: typeof ch?.name === "string" && ch.name.length > 0 ? ch.name : String(ch?.id ?? ""),
+        channel_type:
+          typeof ch?.channel_type === "number" && Number.isFinite(ch.channel_type)
+            ? ch.channel_type
+            : 99,
+        active: Boolean(ch?.active),
+        messages: Array.isArray(ch?.messages)
+          ? ch.messages.map((m): ChatMessage => ({
+              sender: typeof m?.sender === "string" && m.sender.length > 0 ? m.sender : null,
+              timestamp: typeof m?.timestamp === "string" ? m.timestamp : "",
+              text: typeof m?.text === "string" ? m.text : "",
+              message_type:
+                typeof m?.message_type === "number" && Number.isFinite(m.message_type)
+                  ? m.message_type
+                  : -1,
+            }))
+          : [],
+      }))
+    : [];
+  return {
+    attached: Boolean(raw.attached),
+    connected: Boolean(raw.connected),
+    user: typeof raw.user === "string" ? raw.user : "",
+    active_channel: typeof raw.active_channel === "string" ? raw.active_channel : "",
+    channels,
+    error: typeof raw.error === "string" ? raw.error : null,
+  };
+}
+
+export async function fetchChatFeed(port: number, signal?: AbortSignal): Promise<ChatFeed> {
+  const response = await fetch(`${buildDaemonBaseUrl(port)}/chat/feed`, {
+    method: "GET",
+    headers: { Accept: "application/json" },
+    signal,
+  });
+  if (!response.ok) {
+    throw new Error(`GET /chat/feed failed with HTTP ${response.status}`);
+  }
+  return normalizeChatFeed((await response.json()) as Partial<ChatFeed>);
 }
 
 const VALID_MARKET_PLATFORMS: ReadonlySet<MarketPlatform> = new Set([

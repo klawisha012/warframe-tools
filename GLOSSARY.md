@@ -232,7 +232,7 @@ _Avoid_: автоскиллы, модуль скиллов
 _Avoid_: Web Overlay
 
 **ChatWorker**:
-Фоновый модуль автоматизации отправки сообщений в игровой чат Warframe (`apps/wf-bot/src/ui/chat_worker.rs`, раздел **Чат** / `ChatTab` в **WF Overlay**, HTTP-эндпоинты `GET /chat`, `POST /chat/config`, `POST /chat/send`): выполняет разовую отправку (с фокусировкой окна игры на Windows) и периодическую автоотправку по таймеру (только при фокусе окна игры) через **Input Lease** (`InputLeaseOwner::DevApiOrLauncher`) с аппаратным открытием чата (`open_key`), раскладко-независимым Unicode-вводом (`KEYEVENTF_UNICODE`), `Enter` и опциональным `Esc`.
+Фоновый модуль автоматизации игрового чата Warframe (`apps/wf-bot/src/ui/chat_worker.rs` + read-only Lua VM ридер `crates/wf_mem/src/chat_reader.rs` для `ChatRedux.lua`, раздел **Чат** / `ChatTab` в **WF Overlay**, HTTP-эндпоинты `GET /chat`, `GET /chat/feed`, `POST /chat/config`, `POST /chat/send`): читает открытые вкладки и историю сообщений (`mPanelList[panel].mLineLog`) напрямую из Lua VM без хардкод-оффсетов, а также выполняет разовую отправку (с фокусировкой окна игры на Windows) и периодическую автоотправку по таймеру (только при фокусе окна игры) через **Input Lease** (`InputLeaseOwner::DevApiOrLauncher`) с аппаратным открытием чата (`open_key`), раскладко-независимым Unicode-вводом (`KEYEVENTF_UNICODE`), `Enter` и опциональным `Esc`.
 _Avoid_: Chat Bot, Chat Spam Worker
 
 **MarketWorker**:
