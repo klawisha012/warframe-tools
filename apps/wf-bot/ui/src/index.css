@@ -1,4 +1,5 @@
 @import "tailwindcss";
+@import "./aleca.css";
 
 :root {
   --wf-bg: #09090b;

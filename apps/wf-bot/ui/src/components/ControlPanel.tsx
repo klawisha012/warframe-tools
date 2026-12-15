@@ -728,7 +728,13 @@ export const ControlPanel: Component<ControlPanelProps> = (props) => {
           </header>
 
           {/* Workspace Scrollable Frame */}
-          <div class="flex flex-1 flex-col gap-4 overflow-y-auto p-4 md:p-6">
+          <div
+            class="flex flex-1 flex-col gap-4 overflow-y-auto"
+            classList={{
+              "p-4 md:p-6": props.activeSection === "bot",
+              "p-0": props.activeSection === "trade",
+            }}
+          >
             {/* Error Banner */}
             <Show when={props.lastError || (props.connected && props.snapshot.error)}>
               <div

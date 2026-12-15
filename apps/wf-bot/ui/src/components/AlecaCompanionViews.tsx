@@ -39,6 +39,31 @@ const CATEGORY_RU: Record<string, string> = {
   companions: "Компаньоны",
 };
 
+const CATEGORY_ICON: Record<string, string> = {
+  warframes: "/aleca/warframe.png",
+  primary: "/aleca/primary.png",
+  secondary: "/aleca/pistol.png",
+  melee: "/aleca/melee.png",
+  archwing: "/aleca/arch.png",
+  companions: "/aleca/companion.png",
+};
+
+const RELIC_TIER_ICON: Record<string, string> = {
+  lith: "/aleca/lith.png",
+  meso: "/aleca/meso.png",
+  neo: "/aleca/neo.png",
+  axi: "/aleca/axi.png",
+  requiem: "/aleca/requiem.png",
+};
+
+const CYCLE_ICON: Record<string, string> = {
+  cetus: "/aleca/earth.png",
+  vallis: "/aleca/venus.png",
+  cambion: "/aleca/deimos.png",
+  duviri: "/aleca/duviriCircuit.png",
+  zariman: "/aleca/world.png",
+};
+
 function rarityClass(rarity: string): string {
   const r = rarity.toLowerCase();
   if (r === "rare") return "text-[#fcd34d]";
@@ -108,10 +133,13 @@ export const RelicPlannerView: Component<CompanionViewProps> = (props) => {
               <button
                 type="button"
                 onClick={() => setTier(t)}
-                class="wf-btn px-2.5 py-1 text-[11px] font-medium uppercase"
+                class="wf-btn flex items-center gap-1.5 px-2.5 py-1 text-[11px] font-medium uppercase"
                 classList={{ "wf-btn-accent": tier() === t }}
               >
-                {t === "all" ? "Все" : t}
+                <Show when={RELIC_TIER_ICON[t]}>
+                  {(src) => <img src={src()} alt="" class="af-icon-xs" />}
+                </Show>
+                <span>{t === "all" ? "Все" : t}</span>
               </button>
             ))}
           </div>
@@ -187,6 +215,9 @@ export const RelicPlannerView: Component<CompanionViewProps> = (props) => {
               >
                 <div class="flex flex-wrap items-center justify-between gap-2">
                   <div class="flex items-center gap-2">
+                    <Show when={RELIC_TIER_ICON[rel.tier]}>
+                      {(src) => <img src={src()} alt="" class="af-icon-md" />}
+                    </Show>
                     <strong class="text-xs text-[var(--wf-ink)]">{rel.name}</strong>
                     <span class="rounded bg-white/[0.06] px-1.5 py-0.5 text-[10px] capitalize text-[var(--wf-muted)]">
                       {rel.refinement}
@@ -341,10 +372,13 @@ export const FoundryView: Component<CompanionViewProps> = (props) => {
               <button
                 type="button"
                 onClick={() => setCategory(c)}
-                class="wf-btn px-2 py-1 text-[11px]"
+                class="wf-btn flex items-center gap-1.5 px-2 py-1 text-[11px]"
                 classList={{ "wf-btn-accent": category() === c }}
               >
-                {CATEGORY_RU[c] ?? c}
+                <Show when={CATEGORY_ICON[c]}>
+                  {(src) => <img src={src()} alt="" class="af-icon-xs" />}
+                </Show>
+                <span>{CATEGORY_RU[c] ?? c}</span>
               </button>
             ),
           )}
@@ -411,8 +445,9 @@ export const FoundryView: Component<CompanionViewProps> = (props) => {
                         </span>
                       </Show>
                       <Show when={item.mastered}>
-                        <span class="rounded bg-[var(--wf-accent-soft)] px-1.5 py-0.5 text-[var(--wf-accent-text)]">
-                          MR ✓
+                        <span class="inline-flex items-center gap-1 rounded bg-[var(--wf-accent-soft)] px-1.5 py-0.5 text-[var(--wf-accent-text)]">
+                          <img src="/aleca/mastered_laurel.png" alt="" class="h-3 w-3 object-contain" />
+                          MR
                         </span>
                       </Show>
                     </div>
@@ -556,11 +591,14 @@ export const RivenExplorerView: Component<CompanionViewProps> = (props) => {
             {(rv) => (
               <article class="wf-surface-card space-y-2 rounded-lg p-3">
                 <div class="flex items-start justify-between gap-2">
-                  <div>
-                    <div class="text-xs font-semibold text-purple-300">{rv.weapon_name}</div>
-                    <div class="wf-mono text-[10px] text-[var(--wf-subtle)]">
-                      {rv.riven_type} · {rv.polarity}
-                      {rv.mastery_req > 0 ? ` · MR ${rv.mastery_req}` : ""}
+                  <div class="flex items-start gap-2">
+                    <img src="/aleca/rivenIcon.png" alt="" class="af-icon-md mt-0.5" />
+                    <div>
+                      <div class="text-xs font-semibold text-purple-300">{rv.weapon_name}</div>
+                      <div class="wf-mono text-[10px] text-[var(--wf-subtle)]">
+                        {rv.riven_type} · {rv.polarity}
+                        {rv.mastery_req > 0 ? ` · MR ${rv.mastery_req}` : ""}
+                      </div>
                     </div>
                   </div>
                   <div class="wf-mono flex shrink-0 items-center gap-1 text-[10px]">
@@ -840,28 +878,38 @@ export const WorldTimersView: Component<{ connected: boolean; port: number }> = 
             <div class="grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-6">
               <For each={d().cycles}>
                 {(c) => (
-                  <div class="wf-surface-card rounded-lg p-2.5">
-                    <div class="truncate text-[10px] text-[var(--wf-subtle)]">{c.name}</div>
-                    <div class="mt-0.5 text-xs font-semibold capitalize text-[var(--wf-ink)]">
-                      {c.state}
+                  <div class="wf-surface-card flex items-center gap-2.5 rounded-lg p-2.5">
+                    <img
+                      src={CYCLE_ICON[c.id] ?? "/aleca/world.png"}
+                      alt=""
+                      class="h-7 w-7 shrink-0 rounded object-contain"
+                    />
+                    <div class="min-w-0">
+                      <div class="truncate text-[10px] text-[var(--wf-subtle)]">{c.name}</div>
+                      <div class="mt-0.5 text-xs font-semibold capitalize text-[var(--wf-ink)]">
+                        {c.state}
+                      </div>
+                      <div class="wf-mono text-[10px] text-[var(--wf-muted)]">{c.time_left}</div>
                     </div>
-                    <div class="wf-mono text-[10px] text-[var(--wf-muted)]">{c.time_left}</div>
                   </div>
                 )}
               </For>
-              <div class="wf-surface-card rounded-lg p-2.5">
-                <div class="text-[10px] text-[var(--wf-subtle)]">Баро Ки'Тиир</div>
-                <div
-                  class="mt-0.5 text-xs font-semibold"
-                  classList={{
-                    "text-[var(--wf-ok)]": d().baro.active,
-                    "text-[var(--wf-ink)]": !d().baro.active,
-                  }}
-                >
-                  {d().baro.active ? "В Реле!" : "В пути"}
-                </div>
-                <div class="wf-mono truncate text-[10px] text-[var(--wf-muted)]" title={d().baro.location}>
-                  {d().baro.time_left}
+              <div class="wf-surface-card flex items-center gap-2.5 rounded-lg p-2.5">
+                <img src="/aleca/ducats.png" alt="" class="h-7 w-7 shrink-0 object-contain" />
+                <div class="min-w-0">
+                  <div class="text-[10px] text-[var(--wf-subtle)]">Баро Ки'Тиир</div>
+                  <div
+                    class="mt-0.5 text-xs font-semibold"
+                    classList={{
+                      "text-[var(--wf-ok)]": d().baro.active,
+                      "text-[var(--wf-ink)]": !d().baro.active,
+                    }}
+                  >
+                    {d().baro.active ? "В Реле!" : "В пути"}
+                  </div>
+                  <div class="wf-mono truncate text-[10px] text-[var(--wf-muted)]" title={d().baro.location}>
+                    {d().baro.time_left}
+                  </div>
                 </div>
               </div>
             </div>

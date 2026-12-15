@@ -22,13 +22,13 @@ export interface InventoryViewProps {
   onOpenQuotes: (slug: string, mode: "sell" | "buy", quantity?: number) => void;
 }
 
-const INV_CATEGORIES: readonly { id: InventoryCategory; label: string }[] = [
-  { id: "parts", label: "Части" },
-  { id: "relics", label: "Реликвии" },
-  { id: "mods", label: "Моды" },
-  { id: "arcanes", label: "Мистики" },
-  { id: "sets", label: "Сеты" },
-  { id: "misc", label: "Прочее" },
+const INV_CATEGORIES: readonly { id: InventoryCategory; label: string; icon: string }[] = [
+  { id: "parts", label: "Части", icon: "/aleca/prime.png" },
+  { id: "relics", label: "Реликвии", icon: "/aleca/axi.png" },
+  { id: "mods", label: "Моды", icon: "/aleca/mods.png" },
+  { id: "arcanes", label: "Мистики", icon: "/aleca/arcane.png" },
+  { id: "sets", label: "Сеты", icon: "/aleca/set.png" },
+  { id: "misc", label: "Прочее", icon: "/aleca/misc.png" },
 ];
 
 const INV_SORTS: readonly { id: InventorySort; label: string; cats?: InventoryCategory[] }[] = [
@@ -169,40 +169,57 @@ export const InventoryView: Component<InventoryViewProps> = (props) => {
           <div>
             <div class="text-xs font-semibold text-[var(--wf-ink)]">Инвентарь Warframe</div>
             <Show when={summary().available}>
-              <div class="wf-mono mt-0.5 flex flex-wrap items-center gap-2 text-[10px] text-[var(--wf-subtle)]">
-                <span>MR {summary().player_level}</span>
-                <span>·</span>
-                <span class="text-[var(--wf-ok)]">{summary().platinum}p</span>
-                <span>·</span>
-                <span>{formatCompact(summary().credits)} кр.</span>
-                <span>·</span>
-                <span>{formatCompact(summary().endo)} эндо</span>
-                <span>·</span>
-                <span>обменов: {summary().trades_remaining}</span>
+              <div class="wf-mono mt-1 flex flex-wrap items-center gap-3 text-[11px] text-[var(--wf-muted)]">
+                <span class="inline-flex items-center gap-1">
+                  <img src="/aleca/mastery.png" alt="" class="af-icon-xs" />
+                  MR {summary().player_level}
+                </span>
+                <span class="inline-flex items-center gap-1 text-[var(--wf-ok)]">
+                  <img src="/aleca/platinum.png" alt="" class="af-icon-xs" />
+                  {summary().platinum}
+                </span>
+                <span class="inline-flex items-center gap-1">
+                  <img src="/aleca/credits.png" alt="" class="af-icon-xs" />
+                  {formatCompact(summary().credits)}
+                </span>
+                <span class="inline-flex items-center gap-1">
+                  <img src="/aleca/endo.png" alt="" class="af-icon-xs" />
+                  {formatCompact(summary().endo)}
+                </span>
+                <span class="inline-flex items-center gap-1">
+                  <img src="/aleca/trade.png" alt="" class="af-icon-xs" />
+                  {summary().trades_remaining}
+                </span>
               </div>
             </Show>
           </div>
         </div>
 
         <div class="flex flex-wrap items-center gap-3">
-          <div class="flex items-center gap-3 text-xs">
-            <div>
-              <div class="text-[10px] text-[var(--wf-subtle)]">Оценка (фильтр)</div>
-              <div
-                data-testid="inventory-total-plat"
-                class="wf-mono font-semibold text-[var(--wf-ok)]"
-              >
-                {data().filtered_sell_plat.toLocaleString()}p
+          <div class="flex items-center gap-4 text-xs">
+            <div class="flex items-center gap-1.5">
+              <img src="/aleca/platinum.png" alt="" class="af-icon-md" />
+              <div>
+                <div class="text-[10px] text-[var(--wf-subtle)]">Оценка (фильтр)</div>
+                <div
+                  data-testid="inventory-total-plat"
+                  class="wf-mono font-semibold text-[var(--wf-ok)]"
+                >
+                  {data().filtered_sell_plat.toLocaleString()}p
+                </div>
               </div>
             </div>
             <Show when={category() === "parts" && data().filtered_ducats > 0}>
-              <div>
-                <div class="text-[10px] text-[var(--wf-subtle)]">Дукаты</div>
-                <div
-                  data-testid="inventory-total-ducats"
-                  class="wf-mono font-semibold text-[#fcd34d]"
-                >
-                  {data().filtered_ducats.toLocaleString()}d
+              <div class="flex items-center gap-1.5">
+                <img src="/aleca/ducats.png" alt="" class="af-icon-md" />
+                <div>
+                  <div class="text-[10px] text-[var(--wf-subtle)]">Дукаты</div>
+                  <div
+                    data-testid="inventory-total-ducats"
+                    class="wf-mono font-semibold text-[#fcd34d]"
+                  >
+                    {data().filtered_ducats.toLocaleString()}d
+                  </div>
                 </div>
               </div>
             </Show>
@@ -232,12 +249,13 @@ export const InventoryView: Component<InventoryViewProps> = (props) => {
                   type="button"
                   data-testid={`inventory-cat-${cat.id}`}
                   onClick={() => handleSelectCategory(cat.id)}
-                  class="wf-btn px-2.5 py-1 text-[11px] font-medium"
+                  class="wf-btn flex items-center gap-1.5 px-2.5 py-1 text-[11px] font-medium"
                   classList={{
                     "wf-btn-accent": category() === cat.id,
                   }}
                 >
-                  {cat.label}
+                  <img src={cat.icon} alt="" class="af-icon-xs" />
+                  <span>{cat.label}</span>
                 </button>
               )}
             </For>
@@ -387,7 +405,8 @@ export const InventoryView: Component<InventoryViewProps> = (props) => {
 
                     <div class="flex flex-wrap items-center gap-1 text-[10px]">
                       <Show when={item.vaulted}>
-                        <span class="rounded bg-amber-500/15 px-1.5 py-0.5 font-medium text-[#fcd34d]">
+                        <span class="inline-flex items-center gap-1 rounded bg-amber-500/15 px-1.5 py-0.5 font-medium text-[#fcd34d]">
+                          <img src="/aleca/vaulted.png" alt="" class="h-3 w-3 object-contain" />
                           Vaulted
                         </span>
                       </Show>

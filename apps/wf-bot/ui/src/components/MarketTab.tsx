@@ -758,194 +758,233 @@ export const MarketTab: Component<MarketTabProps> = (props) => {
     Math.max(1, ...analytics().categories.flatMap((c) => [c.received, c.spent])),
   );
 
+  const AF_NAV_GROUPS: readonly {
+    heading: string;
+    items: readonly { id: MarketSubView; label: string; icon: string }[];
+  }[] = [
+    {
+      heading: "Collection",
+      items: [
+        { id: "foundry", label: "Кузница", icon: "/aleca/wrench.png" },
+        { id: "mastery", label: "Мастерство", icon: "/aleca/mastery.png" },
+      ],
+    },
+    {
+      heading: "Inventory",
+      items: [
+        { id: "inventory", label: "Инвентарь", icon: "/aleca/sugar-cubes.png" },
+        { id: "relics", label: "Реликвии", icon: "/aleca/axi.png" },
+      ],
+    },
+    {
+      heading: "Trading",
+      items: [
+        { id: "rivens", label: "Разломы", icon: "/aleca/rivenIcon.png" },
+        { id: "quotes", label: "Котировки WFM", icon: "/aleca/market.png" },
+        { id: "orders", label: "Мои ордера", icon: "/aleca/wfMarketIcon.png" },
+        { id: "analytics", label: "Аналитика", icon: "/aleca/analytics.png" },
+        { id: "live", label: "Лента WS", icon: "/aleca/trade.png" },
+      ],
+    },
+    {
+      heading: "Overview",
+      items: [{ id: "world", label: "Мир и Стат.", icon: "/aleca/world.png" }],
+    },
+  ];
+
+  const activeNavMeta = createMemo(() => {
+    for (const g of AF_NAV_GROUPS) {
+      const hit = g.items.find((i) => i.id === subView());
+      if (hit) return hit;
+    }
+    return { id: "quotes" as MarketSubView, label: "Котировки WFM", icon: "/aleca/market.png" };
+  });
+
+  const navBadge = (id: MarketSubView): string | null => {
+    if (id === "orders" && account().logged_in && myOrders().orders.length > 0) {
+      return String(myOrders().orders.length);
+    }
+    if (id === "analytics" && analytics().total_trades > 0) {
+      return String(analytics().total_trades);
+    }
+    if (id === "live" && liveEvents().length > 0) {
+      return String(liveEvents().length);
+    }
+    return null;
+  };
+
   return (
     <div
       id="panel-market"
       role="tabpanel"
       aria-labelledby="tab-market"
-      class="flex flex-col gap-3"
+      class="af-shell flex min-h-0 flex-1 flex-col md:flex-row"
       data-testid="tab-panel-market"
     >
-      {/* AlecaFrame-style Trading & Companion Sub-Navigation */}
-      <section class="wf-surface-card flex flex-wrap items-center justify-between gap-2 rounded-lg p-2.5">
-        <div class="wf-well flex flex-wrap items-center gap-1 rounded-md p-0.5">
-          <button
-            type="button"
-            data-testid="market-subtab-quotes"
-            aria-pressed={subView() === "quotes"}
-            onClick={() => setSubView("quotes")}
-            class="wf-btn px-2.5 py-1 text-xs font-medium"
-            classList={{
-              "wf-btn-accent": subView() === "quotes",
-              "border-transparent bg-transparent": subView() !== "quotes",
-            }}
-          >
-            Котировки и Цены
-          </button>
-          <button
-            type="button"
-            data-testid="market-subtab-orders"
-            aria-pressed={subView() === "orders"}
-            onClick={() => setSubView("orders")}
-            class="wf-btn px-2.5 py-1 text-xs font-medium"
-            classList={{
-              "wf-btn-accent": subView() === "orders",
-              "border-transparent bg-transparent": subView() !== "orders",
-            }}
-          >
-            Мои ордера
-            <Show when={account().logged_in && myOrders().orders.length > 0}>
-              <span class="wf-mono ml-1 text-[10px] opacity-80">
-                ({myOrders().orders.length})
-              </span>
-            </Show>
-          </button>
-          <button
-            type="button"
-            data-testid="market-subtab-inventory"
-            aria-pressed={subView() === "inventory"}
-            onClick={() => setSubView("inventory")}
-            class="wf-btn px-2.5 py-1 text-xs font-medium"
-            classList={{
-              "wf-btn-accent": subView() === "inventory",
-              "border-transparent bg-transparent": subView() !== "inventory",
-            }}
-          >
-            Инвентарь
-          </button>
-          {(
-            [
-              ["relics", "Реликвии"],
-              ["foundry", "Кузница"],
-              ["rivens", "Разломы"],
-              ["mastery", "Мастерство"],
-              ["world", "Мир и Стат."],
-            ] as const
-          ).map(([id, label]) => (
-            <button
-              type="button"
-              data-testid={`market-subtab-${id}`}
-              aria-pressed={subView() === id}
-              onClick={() => setSubView(id)}
-              class="wf-btn px-2.5 py-1 text-xs font-medium"
-              classList={{
-                "wf-btn-accent": subView() === id,
-                "border-transparent bg-transparent": subView() !== id,
-              }}
-            >
-              {label}
-            </button>
-          ))}
-          <button
-            type="button"
-            data-testid="market-subtab-analytics"
-            aria-pressed={subView() === "analytics"}
-            onClick={() => setSubView("analytics")}
-            class="wf-btn px-2.5 py-1 text-xs font-medium"
-            classList={{
-              "wf-btn-accent": subView() === "analytics",
-              "border-transparent bg-transparent": subView() !== "analytics",
-            }}
-          >
-            Аналитика
-            <Show when={analytics().total_trades > 0}>
-              <span class="wf-mono ml-1 text-[10px] opacity-80">
-                ({analytics().total_trades})
-              </span>
-            </Show>
-          </button>
-          <button
-            type="button"
-            data-testid="market-subtab-live"
-            aria-pressed={subView() === "live"}
-            onClick={() => setSubView("live")}
-            class="wf-btn px-2.5 py-1 text-xs font-medium"
-            classList={{
-              "wf-btn-accent": subView() === "live",
-              "border-transparent bg-transparent": subView() !== "live",
-            }}
-          >
-            Лента WS
-            <Show when={liveEvents().length > 0}>
-              <span class="wf-mono ml-1 text-[10px] opacity-80">({liveEvents().length})</span>
-            </Show>
-          </button>
+      {/* Authentic AlecaFrame Left Sidebar Navigation (main.html nav.expandableMenu) */}
+      <aside
+        data-testid="aleca-sidebar"
+        class="af-sidebar flex shrink-0 flex-col md:w-[216px]"
+      >
+        <div class="flex items-center gap-2.5 border-b border-white/[0.07] px-3.5 py-3">
+          <img
+            src="/aleca/AlecaFrame.svg"
+            alt="AlecaFrame"
+            class="h-6 w-6 shrink-0 object-contain"
+          />
+          <div class="min-w-0">
+            <div class="truncate text-[13px] font-semibold tracking-wide text-white">
+              AlecaFrame
+            </div>
+            <div class="truncate text-[10px] text-[#8a8c95]">Warframe Companion</div>
+          </div>
         </div>
 
-        <div class="flex flex-wrap items-center gap-2">
-          <div
-            data-testid="market-ws-badge"
-            title={wsState().last_error || wsState().status}
-            class="flex items-center gap-1.5 rounded-md border border-[var(--wf-border)] bg-[var(--wf-workspace)] px-2 py-1 text-[11px]"
-          >
-            <span
-              class="h-1.5 w-1.5 rounded-full"
-              classList={{
-                "bg-[var(--wf-ok)] wf-status-pulse": wsState().subscribed_orders,
-                "bg-[var(--wf-info)]": wsState().connected && !wsState().subscribed_orders,
-                "bg-[var(--wf-warn)]": !wsState().connected,
-              }}
-            />
-            <span class="wf-mono font-medium text-[var(--wf-ink)]">
-              {wsState().subscribed_orders ? "WS LIVE" : wsState().connected ? "WS" : "WS OFF"}
-            </span>
-            <Show when={wsState().online_connections > 0}>
-              <span class="wf-mono text-[10px] text-[var(--wf-subtle)]">
-                {Math.round(wsState().online_connections / 1000)}k
-              </span>
-            </Show>
-            <Show when={wsState().events_received > 0}>
-              <span class="wf-mono text-[10px] text-[var(--wf-ok)]">
-                +{wsState().events_received}
-              </span>
-            </Show>
-            <button
-              type="button"
-              disabled={!props.connected || wsBusy()}
-              onClick={() => {
-                setWsBusy(true);
-                void postMarketWsReconnect(props.port)
-                  .then((next) => setWsState(next))
-                  .finally(() => setWsBusy(false));
-              }}
-              class="ml-0.5 text-[10px] text-[var(--wf-subtle)] hover:text-[var(--wf-ink)]"
-              title="Переподключить WebSocket"
-            >
-              ↻
-            </button>
+        <nav
+          aria-label="Навигация AlecaFrame"
+          class="flex flex-row gap-1 overflow-x-auto p-2 md:flex-1 md:flex-col md:overflow-y-auto"
+        >
+          <For each={AF_NAV_GROUPS}>
+            {(group) => (
+              <div class="flex shrink-0 flex-row items-center gap-1 md:flex-col md:items-stretch md:gap-0.5">
+                <div class="af-menu-section hidden md:block">{group.heading}</div>
+                <For each={group.items}>
+                  {(item) => {
+                    const active = () => subView() === item.id;
+                    const badge = () => navBadge(item.id);
+                    return (
+                      <button
+                        type="button"
+                        data-testid={`market-subtab-${item.id}`}
+                        aria-pressed={active()}
+                        onClick={() => setSubView(item.id)}
+                        class="af-menu-item shrink-0 whitespace-nowrap"
+                        classList={{ selected: active() }}
+                      >
+                        <img src={item.icon} alt="" class="af-menu-icon" />
+                        <span class="flex-1 truncate">{item.label}</span>
+                        <Show when={badge()}>
+                          {(b) => (
+                            <span class="wf-mono rounded-full bg-white/10 px-1.5 py-0.5 text-[10px] text-white/90">
+                              {b()}
+                            </span>
+                          )}
+                        </Show>
+                      </button>
+                    );
+                  }}
+                </For>
+              </div>
+            )}
+          </For>
+        </nav>
+      </aside>
+
+      {/* Right Main Area: AlecaFrame Top Bar + Canvas */}
+      <div class="af-canvas flex min-w-0 flex-1 flex-col">
+        <header class="af-topbar flex flex-wrap items-center justify-between gap-2 px-4 py-2.5">
+          <div class="flex items-center gap-2">
+            <img src={activeNavMeta().icon} alt="" class="af-icon-md" />
+            <h2 class="text-sm font-semibold text-white">{activeNavMeta().label}</h2>
           </div>
 
-          <Show when={account().logged_in}>
-            <select
-              aria-label="Статус в Warframe Market (WebSocket)"
-              data-testid="market-ws-presence-select"
-              disabled={!props.connected || wsBusy()}
-              value={wsState().user_status === "offline" ? "invisible" : wsState().user_status}
-              onChange={(e) => {
-                const next = e.currentTarget.value as "ingame" | "online" | "invisible";
-                setWsBusy(true);
-                void postMarketWsStatus(props.port, next)
-                  .then((st) => {
-                    setWsState(st);
-                    flashNotice(`Статус WFM (WS): ${next}`);
-                  })
-                  .catch((err: unknown) =>
-                    setLocalError(err instanceof Error ? err.message : String(err)),
-                  )
-                  .finally(() => setWsBusy(false));
-              }}
-              class="wf-input px-2 py-1 text-[11px]"
+          <div class="flex flex-wrap items-center gap-2">
+            <div
+              data-testid="market-ws-badge"
+              title={wsState().last_error || wsState().status}
+              class="flex items-center gap-1.5 rounded-md border border-white/10 bg-[#171e30] px-2 py-1 text-[11px]"
             >
-              <option value="ingame">В игре (WS)</option>
-              <option value="online">Онлайн (WS)</option>
-              <option value="invisible">Невидимый</option>
-            </select>
-            <span class="text-[11px] font-medium text-[var(--wf-ink)]">
-              {account().ingame_name}
-            </span>
-          </Show>
-        </div>
-      </section>
+              <span
+                class="h-1.5 w-1.5 rounded-full"
+                classList={{
+                  "bg-[#11a64f] wf-status-pulse": wsState().subscribed_orders,
+                  "bg-[#b59dff]": wsState().connected && !wsState().subscribed_orders,
+                  "bg-amber-400": !wsState().connected,
+                }}
+              />
+              <span class="wf-mono font-medium text-white">
+                {wsState().subscribed_orders ? "WS LIVE" : wsState().connected ? "WS" : "WS OFF"}
+              </span>
+              <Show when={wsState().online_connections > 0}>
+                <span class="wf-mono text-[10px] text-[#8a8c95]">
+                  {Math.round(wsState().online_connections / 1000)}k
+                </span>
+              </Show>
+              <Show when={wsState().events_received > 0}>
+                <span class="wf-mono text-[10px] text-[#2dd48f]">
+                  +{wsState().events_received}
+                </span>
+              </Show>
+              <button
+                type="button"
+                disabled={!props.connected || wsBusy()}
+                onClick={() => {
+                  setWsBusy(true);
+                  void postMarketWsReconnect(props.port)
+                    .then((next) => setWsState(next))
+                    .finally(() => setWsBusy(false));
+                }}
+                class="ml-0.5 text-[10px] text-[#8a8c95] hover:text-white"
+                title="Переподключить WebSocket"
+              >
+                ↻
+              </button>
+            </div>
+
+            <Show
+              when={account().logged_in}
+              fallback={
+                <button
+                  type="button"
+                  onClick={() => setSubView("orders")}
+                  class="wf-btn flex items-center gap-1.5 px-2.5 py-1 text-[11px]"
+                >
+                  <img src="/aleca/wfMarketIcon.png" alt="" class="af-icon-xs" />
+                  <span>Войти в WFM</span>
+                </button>
+              }
+            >
+              <div class="flex items-center gap-1.5 rounded-md border border-white/10 bg-[#171e30] px-2 py-0.5">
+                <img src="/aleca/wfMarketIcon.png" alt="" class="af-icon-xs" />
+                <select
+                  aria-label="Статус в Warframe Market (WebSocket)"
+                  data-testid="market-ws-presence-select"
+                  disabled={!props.connected || wsBusy()}
+                  value={wsState().user_status === "offline" ? "invisible" : wsState().user_status}
+                  onChange={(e) => {
+                    const next = e.currentTarget.value as "ingame" | "online" | "invisible";
+                    setWsBusy(true);
+                    void postMarketWsStatus(props.port, next)
+                      .then((st) => {
+                        setWsState(st);
+                        flashNotice(`Статус WFM (WS): ${next}`);
+                      })
+                      .catch((err: unknown) =>
+                        setLocalError(err instanceof Error ? err.message : String(err)),
+                      )
+                      .finally(() => setWsBusy(false));
+                  }}
+                  class="bg-transparent py-0.5 text-[11px] font-medium text-white outline-none"
+                >
+                  <option value="ingame" class="bg-[#101623]">
+                    В игре
+                  </option>
+                  <option value="online" class="bg-[#101623]">
+                    Онлайн
+                  </option>
+                  <option value="invisible" class="bg-[#101623]">
+                    Невидимый
+                  </option>
+                </select>
+                <span class="border-l border-white/10 pl-1.5 text-[11px] font-medium text-[#b59dff]">
+                  {account().ingame_name}
+                </span>
+              </div>
+            </Show>
+          </div>
+        </header>
+
+        <div class="flex flex-1 flex-col gap-3 overflow-y-auto p-3 md:p-4">
 
       <Show when={notice()}>
         <div class="rounded-md border border-[var(--wf-ok)]/30 bg-[var(--wf-ok-soft)] px-2.5 py-1.5 text-[11px] text-[var(--wf-ok)]">
@@ -2849,6 +2888,8 @@ export const MarketTab: Component<MarketTabProps> = (props) => {
           </section>
         </Match>
       </Switch>
+        </div>
+      </div>
     </div>
   );
 };

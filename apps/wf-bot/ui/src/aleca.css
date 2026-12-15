@@ -1,0 +1,212 @@
+/* AlecaFrame 3.0.7 authentic visual language (extracted from web/assets/css/color.css + base.css)
+ * Scoped strictly to .af-shell so the Bot workspace keeps its native styling. */
+
+.af-shell {
+  --af-bg-1: #101623;
+  --af-bg-2: #171e30;
+  --af-bg-3: #20283e;
+  --af-card: #20283e;
+  --af-card-hover: #272f47;
+  --af-card-active: #313a58;
+  --af-tab: #432289;
+  --af-tab-hover: #5e44af;
+  --af-tab-active: #5923cb;
+  --af-tab-lighter: #b59dff;
+  --af-buy: #1c4d46;
+  --af-buy-hover: #24675d;
+  --af-buy-active: #11a64f;
+  --af-sell: #512939;
+  --af-sell-hover: #75314c;
+  --af-sell-active: #af2d2d;
+  --af-nav: #8a8c95;
+  --af-nav-hover: #ccccce;
+  --af-nav-active: #ffffff;
+
+  /* Remap wf-bot tokens inside AlecaFrame workspace */
+  --wf-bg: var(--af-bg-1);
+  --wf-panel: var(--af-bg-1);
+  --wf-sidebar: var(--af-bg-1);
+  --wf-workspace: var(--af-bg-2);
+  --wf-surface: var(--af-card);
+  --wf-surface-hi: var(--af-card-hover);
+  --wf-border: rgba(255, 255, 255, 0.08);
+  --wf-border-strong: rgba(181, 157, 255, 0.25);
+  --wf-border-accent: rgba(181, 157, 255, 0.55);
+  --wf-accent: var(--af-tab-active);
+  --wf-accent-soft: rgba(89, 35, 203, 0.35);
+  --wf-accent-hover: rgba(94, 68, 175, 0.48);
+  --wf-accent-text: var(--af-tab-lighter);
+  --wf-ink: #ffffff;
+  --wf-muted: #c2c6d6;
+  --wf-subtle: #8a8c95;
+  --wf-ok: #2dd48f;
+  --wf-ok-soft: rgba(17, 166, 79, 0.22);
+
+  background-color: var(--af-bg-1);
+  color: #ffffff;
+  font-family: "Roboto", system-ui, -apple-system, sans-serif;
+}
+
+.af-shell .wf-surface-card {
+  background-color: var(--af-card);
+  border: 1px solid rgba(255, 255, 255, 0.06);
+  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.22);
+  transition: background-color 0.14s ease, border-color 0.14s ease;
+}
+
+.af-shell .wf-surface-card:hover {
+  border-color: rgba(181, 157, 255, 0.16);
+}
+
+.af-shell .wf-well {
+  background-color: var(--af-bg-2);
+  border: 1px solid rgba(255, 255, 255, 0.05);
+}
+
+.af-shell .wf-input {
+  background-color: var(--af-bg-1);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  color: #ffffff;
+  border-radius: 7px;
+}
+
+.af-shell .wf-input:focus {
+  border-color: var(--af-tab-lighter);
+}
+
+.af-shell .wf-btn {
+  background-color: var(--af-card-hover);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  color: #e4e6f0;
+  border-radius: 7px;
+  transition: background-color 0.12s linear, border-color 0.12s linear, color 0.12s linear;
+}
+
+.af-shell .wf-btn:hover:not(:disabled) {
+  background-color: var(--af-card-active);
+  color: #ffffff;
+}
+
+.af-shell .wf-btn-accent {
+  background-color: var(--af-tab-active) !important;
+  border-color: rgba(181, 157, 255, 0.45) !important;
+  color: #ffffff !important;
+}
+
+.af-shell .wf-btn-accent:hover:not(:disabled) {
+  background-color: var(--af-tab-hover) !important;
+}
+
+.af-shell .wf-btn-ok {
+  background-color: var(--af-buy) !important;
+  border-color: rgba(17, 166, 79, 0.45) !important;
+  color: #d7ffeb !important;
+}
+
+.af-shell .wf-btn-ok:hover:not(:disabled) {
+  background-color: var(--af-buy-hover) !important;
+}
+
+.af-shell .wf-btn-err {
+  background-color: var(--af-sell) !important;
+  border-color: rgba(175, 45, 45, 0.45) !important;
+  color: #ffd5de !important;
+}
+
+.af-shell .wf-btn-err:hover:not(:disabled) {
+  background-color: var(--af-sell-hover) !important;
+}
+
+/* AlecaFrame Left Sidebar Navigation (main.html nav.expandableMenu) */
+.af-sidebar {
+  background-color: var(--af-bg-1);
+  border-right: 1px solid rgba(255, 255, 255, 0.07);
+}
+
+.af-menu-section {
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--af-nav);
+  padding: 10px 12px 4px;
+  opacity: 0.78;
+}
+
+.af-menu-item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  padding: 8px 12px;
+  border-radius: 7px;
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--af-nav);
+  background: transparent;
+  border: 1px solid transparent;
+  cursor: pointer;
+  transition: background-color 0.14s ease, color 0.14s ease;
+  text-align: left;
+}
+
+.af-menu-item:hover {
+  background-color: rgba(255, 255, 255, 0.05);
+  color: var(--af-nav-hover);
+}
+
+.af-menu-item.selected {
+  background-color: var(--af-tab-active);
+  color: var(--af-nav-active);
+  box-shadow: 0 2px 10px rgba(89, 35, 203, 0.35);
+}
+
+.af-menu-icon {
+  width: 18px;
+  height: 18px;
+  object-fit: contain;
+  flex-shrink: 0;
+  opacity: 0.85;
+  transition: opacity 0.14s ease, filter 0.14s ease;
+}
+
+.af-menu-item:hover .af-menu-icon,
+.af-menu-item.selected .af-menu-icon {
+  opacity: 1;
+}
+
+.af-icon-xs {
+  width: 14px;
+  height: 14px;
+  object-fit: contain;
+  display: inline-block;
+  vertical-align: middle;
+  flex-shrink: 0;
+}
+
+.af-icon-sm {
+  width: 16px;
+  height: 16px;
+  object-fit: contain;
+  display: inline-block;
+  vertical-align: middle;
+  flex-shrink: 0;
+}
+
+.af-icon-md {
+  width: 20px;
+  height: 20px;
+  object-fit: contain;
+  display: inline-block;
+  vertical-align: middle;
+  flex-shrink: 0;
+}
+
+.af-canvas {
+  background-color: var(--af-bg-2);
+}
+
+.af-topbar {
+  background-color: var(--af-bg-1);
+  border-bottom: 1px solid rgba(255, 255, 255, 0.07);
+}
