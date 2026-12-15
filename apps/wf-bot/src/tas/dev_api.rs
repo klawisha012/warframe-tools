@@ -67,6 +67,24 @@ pub(crate) fn set_esp_config(cfg: EspConfigDto) {
     *esp_config().write().unwrap_or_else(|e| e.into_inner()) = cfg;
 }
 
+pub(crate) fn toggle_esp_enabled() -> bool {
+    let next = {
+        let mut g = esp_config().write().unwrap_or_else(|e| e.into_inner());
+        g.enabled = !g.enabled;
+        g.enabled
+    };
+    crate::tas::persist_all_settings();
+    next
+}
+
+pub(crate) fn cancel_all() {
+    CANCEL_RUN.store(true, Ordering::Release);
+    engine::set_enabled(false);
+    crate::ui::portau_worker::PortauRuntime::global().cancel_if_running();
+    crate::ui::mining_worker::MiningRuntime::global().cancel_if_running();
+    crate::ui::chat_worker::ChatRuntime::global().cancel_if_running();
+}
+
 fn active_preset() -> &'static RwLock<Option<String>> {
     ACTIVE_PRESET.get_or_init(|| RwLock::new(None))
 }
@@ -744,12 +762,32 @@ fn route_request(method: &str, path: &str, query_str: &str, body: &str, shared: 
             },
             Err(e) => (400, format!(r#"{{"error":"invalid input json: {e}"}}"#)),
         },
+        ("GET", "/keybinds") => {
+            let kb = engine::current_keybinds();
+            (200, serde_json::to_string(&kb).unwrap())
+        }
+        ("POST", "/keybinds") => match serde_json::from_str::<serde_json::Value>(body) {
+            Ok(serde_json::Value::Object(map)) => match engine::apply_keybinds_patch(&map) {
+                Ok(kb) => (200, serde_json::to_string(&kb).unwrap()),
+                Err(e) => (400, serde_json::json!({ "error": e }).to_string()),
+            },
+            Ok(_) => (400, r#"{"error":"keybinds patch must be a JSON object"}"#.to_owned()),
+            Err(e) => (400, serde_json::json!({ "error": format!("invalid keybinds json: {e}") }).to_string()),
+        },
+        ("POST", "/keybinds/reset") => match engine::reset_keybinds() {
+            Ok(kb) => (200, serde_json::to_string(&kb).unwrap()),
+            Err(e) => (500, serde_json::json!({ "error": e }).to_string()),
+        },
+        ("POST", "/keybinds/capture") => match serde_json::from_str::<serde_json::Value>(body) {
+            Ok(v) => {
+                let active = v.get("active").and_then(|b| b.as_bool()).unwrap_or(false);
+                engine::set_hotkey_capture_active(active);
+                (200, serde_json::json!({ "ok": true, "active": active }).to_string())
+            }
+            Err(e) => (400, serde_json::json!({ "error": format!("invalid capture json: {e}") }).to_string()),
+        },
         ("POST", "/cancel") | ("POST", "/run/cancel") => {
-            CANCEL_RUN.store(true, Ordering::Release);
-            engine::set_enabled(false);
-            crate::ui::portau_worker::PortauRuntime::global().cancel_if_running();
-            crate::ui::mining_worker::MiningRuntime::global().cancel_if_running();
-            crate::ui::chat_worker::ChatRuntime::global().cancel_if_running();
+            cancel_all();
             (200, r#"{"ok":true,"detail":"cancelled"}"#.to_owned())
         }
         ("POST", "/trace/start") => {
@@ -1142,7 +1180,8 @@ fn build_state(shared: &RwLock<Shared>) -> StateResponse {
         transition_state: tel.transition_state,
         abilities: crate::tas::abilities_store::latest_state(),
         completed_waves: crate::runtime::eelog::latest_state().completed_waves,
-        endless_prompt_open: crate::runtime::eelog::latest_state().endless_prompt_open,
+        endless_prompt_open: engine::LIVE_ENDLESS_PROMPT_OPEN.load(Ordering::Relaxed)
+            || crate::runtime::eelog::latest_state().endless_prompt_open,
     }
 }
 
@@ -4407,5 +4446,84 @@ pub(crate) mod tests {
         assert!(finishes_fast(&script(zpid)), "helper must not wait for a zombie");
         zombie.wait().unwrap();
         assert!(finishes_fast(&script(u32::MAX)), "helper must not wait for a missing pid");
+    }
+
+    #[test]
+    fn keybinds_http_get_post_capture_and_reset_roundtrip() {
+        let dir = std::env::temp_dir().join(format!(
+            "wf_dev_api_keybinds_{}",
+            std::process::id()
+        ));
+        let kb_path = dir.join("keybinds.toml");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(&kb_path, "# custom header\ntoggle_autopilot = \"F8\"\n").unwrap();
+
+        engine::set_keybinds_toml_path_override(Some(kb_path.clone()));
+        let shared = RwLock::new(Shared {
+            snapshot: None,
+            error: String::new(),
+        });
+
+        // 1. Capture toggle pauses and resumes global hotkey polling
+        let (st, _) = route_request(
+            "POST",
+            "/keybinds/capture",
+            "",
+            r#"{"active":true}"#,
+            &shared,
+            DEFAULT_TAS_PORT,
+        );
+        assert_eq!(st, 200);
+        assert!(engine::is_hotkey_capture_active());
+
+        // 2. Valid POST /keybinds updates memory, clears capture mode, and persists preserving comments
+        let (st, body) = route_request(
+            "POST",
+            "/keybinds",
+            "",
+            r#"{"toggle_autopilot":"f6","toggle_abilities":"g","toggle_esp":"Insert","cipher_hotkey":"z","toggle_combat":null}"#,
+            &shared,
+            DEFAULT_TAS_PORT,
+        );
+        assert_eq!(st, 200, "body: {body}");
+        assert!(!engine::is_hotkey_capture_active());
+        let updated: wf_proto::KeybindsConfig = serde_json::from_str(&body).unwrap();
+        assert_eq!(updated.toggle_autopilot, "F6");
+        assert_eq!(updated.toggle_abilities.as_deref(), Some("G"));
+        assert_eq!(updated.toggle_esp.as_deref(), Some("Insert"));
+        assert_eq!(updated.cipher_hotkey, "Z");
+        assert_eq!(updated.toggle_combat, None);
+
+        let saved_toml = std::fs::read_to_string(&kb_path).unwrap();
+        assert!(saved_toml.contains("# custom header"));
+        assert!(saved_toml.contains("toggle_autopilot = \"F6\""));
+        assert!(saved_toml.contains("toggle_abilities = \"G\""));
+
+        // 3. Invalid key rejected with 400
+        let (st, _) = route_request(
+            "POST",
+            "/keybinds",
+            "",
+            r#"{"cipher_hotkey":"Insert"}"#,
+            &shared,
+            DEFAULT_TAS_PORT,
+        );
+        assert_eq!(st, 400);
+
+        // 4. GET /keybinds matches persisted state
+        let (st, body) = route_request("GET", "/keybinds", "", "", &shared, DEFAULT_TAS_PORT);
+        assert_eq!(st, 200);
+        let fetched: wf_proto::KeybindsConfig = serde_json::from_str(&body).unwrap();
+        assert_eq!(fetched, updated);
+
+        // 5. POST /keybinds/reset restores defaults
+        let (st, body) = route_request("POST", "/keybinds/reset", "", "{}", &shared, DEFAULT_TAS_PORT);
+        assert_eq!(st, 200);
+        let reset: wf_proto::KeybindsConfig = serde_json::from_str(&body).unwrap();
+        assert_eq!(reset, wf_proto::KeybindsConfig::default());
+
+        engine::set_keybinds_toml_path_override(None);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

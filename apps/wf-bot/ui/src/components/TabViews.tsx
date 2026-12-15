@@ -1,13 +1,23 @@
-import { For, Show, createMemo, createSignal, type Component } from "solid-js";
+import {
+  For,
+  Show,
+  createEffect,
+  createMemo,
+  createSignal,
+  onCleanup,
+  type Component,
+} from "solid-js";
 import {
   SUPPORTED_FRAMES,
   type CtrlPayload,
+  type EndlessVoteMode,
   type EspConfig,
   type EspConfigPatch,
   type FrameSourceTuneValue,
+  type KeybindsConfig,
+  type KeybindsPatch,
   type ObjectsResponse,
   type OverlaySnapshot,
-  type PresetsListResponse,
   type RouteResponse,
   type SupportedFrame,
   type TunePatch,
@@ -17,9 +27,11 @@ import {
   resolveFrameSource,
 } from "../types";
 import {
+  CloseIcon,
   CrosshairIcon,
   FlameIcon,
-  RadioIcon,
+  PauseIcon,
+  PlayIcon,
   RefreshIcon,
   SearchIcon,
   StopIcon,
@@ -280,10 +292,17 @@ export const LocomotionTab: Component<LocomotionTabProps> = (props) => {
   );
 };
 
+const ENDLESS_VOTE_MODES: readonly { id: EndlessVoteMode; label: string }[] = [
+  { id: "off", label: "Выкл" },
+  { id: "continue", label: "Битва" },
+  { id: "extract", label: "Эвакуация" },
+];
+
 export interface AutorunTabProps {
   connected: boolean;
   snapshot: OverlaySnapshot;
   tune: TuneState;
+  autopilotHotkey?: string;
   routeAudit: RouteResponse | null;
   auditingRoute: boolean;
   onCtrl: (payload: CtrlPayload) => void;
@@ -293,6 +312,12 @@ export interface AutorunTabProps {
 }
 
 export const AutorunTab: Component<AutorunTabProps> = (props) => {
+  const walkLabel = () => {
+    const base = props.snapshot.walkOn ? "Пауза" : "Старт";
+    const key = props.autopilotHotkey?.trim();
+    return key ? `${base} (${key})` : base;
+  };
+
   return (
     <div
       id="panel-autorun"
@@ -302,6 +327,24 @@ export const AutorunTab: Component<AutorunTabProps> = (props) => {
       data-testid="tab-panel-autorun"
     >
       <section class="wf-surface-card rounded-lg p-3 space-y-2.5">
+        <button
+          type="button"
+          data-testid="autorun-walk-btn"
+          disabled={!props.connected}
+          aria-pressed={props.snapshot.walkOn}
+          onClick={() => props.onCtrl({ walk: !props.snapshot.walkOn })}
+          class="wf-btn w-full px-3 py-2 text-xs font-semibold"
+          classList={{
+            "wf-btn-ok": props.snapshot.walkOn,
+            "text-[var(--wf-ink)]": !props.snapshot.walkOn,
+          }}
+        >
+          <Show when={props.snapshot.walkOn} fallback={<PlayIcon />}>
+            <PauseIcon />
+          </Show>
+          {walkLabel()}
+        </button>
+
         <div class="flex items-center justify-between gap-2">
           <div>
             <h2 class="text-xs font-semibold text-[var(--wf-ink)]">MissionDirector</h2>
@@ -414,6 +457,90 @@ export const AutorunTab: Component<AutorunTabProps> = (props) => {
             />
           </label>
         </div>
+      </section>
+
+      <section
+        class="wf-surface-card rounded-lg p-3 space-y-2.5"
+        data-testid="endless-vote-section"
+      >
+        <div class="flex items-center justify-between gap-2">
+          <div>
+            <h2 class="text-xs font-semibold text-[var(--wf-ink)]">
+              Автовыбор: Эвакуация / Битва
+            </h2>
+            <p class="mt-0.5 text-[11px] text-[var(--wf-muted)]">
+              Работает на экране «Сделайте выбор» в т.ч. без автохода
+            </p>
+          </div>
+          <span
+            data-testid="endless-wave-badge"
+            class="wf-well wf-mono rounded px-2 py-0.5 text-[10px]"
+            classList={{
+              "text-[var(--wf-ok-text)]": props.snapshot.endlessPromptOpen,
+              "text-[var(--wf-subtle)]": !props.snapshot.endlessPromptOpen,
+            }}
+          >
+            {props.snapshot.endlessPromptOpen
+              ? `Выбор · волна ${props.snapshot.completedWaves}`
+              : `Волна ${props.snapshot.completedWaves}`}
+          </span>
+        </div>
+
+        <div class="wf-well grid grid-cols-3 gap-1 rounded-lg p-1">
+          <For each={ENDLESS_VOTE_MODES}>
+            {(m) => (
+              <button
+                type="button"
+                data-testid={`endless-vote-mode-${m.id}`}
+                disabled={!props.connected}
+                aria-pressed={props.tune.endless_vote_mode === m.id}
+                onClick={() => props.onTune({ endless_vote_mode: m.id })}
+                class="wf-btn py-1.5 text-xs font-medium"
+                classList={{
+                  "wf-btn-ok": props.tune.endless_vote_mode === m.id && m.id === "continue",
+                  "wf-btn-accent": props.tune.endless_vote_mode === m.id && m.id !== "continue",
+                  "border-transparent bg-transparent": props.tune.endless_vote_mode !== m.id,
+                }}
+              >
+                {m.label}
+              </button>
+            )}
+          </For>
+        </div>
+
+        <Show when={props.tune.endless_vote_mode === "extract"}>
+          <label class="flex flex-col gap-1 text-[11px] text-[var(--wf-muted)]">
+            <span>Минимум волн до эвакуации (1–200)</span>
+            <input
+              type="number"
+              min="1"
+              max="200"
+              disabled={!props.connected}
+              data-testid="input-endless-min-waves"
+              value={props.tune.endless_min_waves}
+              onChange={(e) => {
+                const n = Number.parseInt(e.currentTarget.value, 10);
+                const next = Number.isFinite(n)
+                  ? Math.max(1, Math.min(200, n))
+                  : props.tune.endless_min_waves;
+                e.currentTarget.value = String(next);
+                if (Number.isFinite(n)) {
+                  props.onTune({ endless_min_waves: next });
+                }
+              }}
+              class="wf-input wf-mono px-2.5 py-1.5 text-xs"
+            />
+          </label>
+          <p class="text-[11px] leading-relaxed text-[var(--wf-muted)]">
+            Пока волн меньше {props.tune.endless_min_waves} — выбирает «Битва», затем
+            автоматически нажимает «Эвакуироваться».
+          </p>
+        </Show>
+        <Show when={props.tune.endless_vote_mode === "continue"}>
+          <p class="text-[11px] leading-relaxed text-[var(--wf-muted)]">
+            На каждом экране выбора автоматически нажимает «Битва» для дальнейшего прохождения.
+          </p>
+        </Show>
       </section>
 
       <section class="wf-surface-card rounded-lg p-3 space-y-2.5">
@@ -1271,254 +1398,436 @@ export const ObjectsTab: Component<ObjectsTabProps> = (props) => {
   );
 };
 
-export interface TuneTabProps {
-  connected: boolean;
-  snapshot: OverlaySnapshot;
-  tune: TuneState;
-  presets: PresetsListResponse;
-  presetBusy: boolean;
-  onTune: (patch: TunePatch) => void;
-  onTuneReset: () => void;
-  onToggleTrace: () => void;
-  onSavePreset: (name: string) => void;
-  onLoadPreset: (name: string) => void;
-  onDeletePreset: (name: string) => void;
-}
+export type KeybindField = keyof KeybindsConfig;
 
-interface NumericTuneField {
-  key: keyof TuneState;
+interface KeybindRowDef {
+  key: KeybindField;
   label: string;
-  min: number;
-  max: number;
-  step: number;
-  unit?: string;
+  desc: string;
+  clearable: boolean;
+  allowExtended: boolean;
 }
 
-const ABILITY_FIELDS: readonly NumericTuneField[] = [
-  { key: "titania_energy_min", label: "Titania min E", min: 0, max: 300, step: 5 },
-  { key: "titania_capsule_radius", label: "Titania R", min: 0.15, max: 0.6, step: 0.01, unit: "м" },
-  { key: "cloud_duration_s", label: "Cloud Walker", min: 0.5, max: 15, step: 0.2, unit: "с" },
-  { key: "cloud_energy_cost", label: "Cloud E", min: 1, max: 100, step: 1 },
-  { key: "speed_duration_s", label: "Volt Speed", min: 1, max: 60, step: 0.5, unit: "с" },
+const BOT_HOTKEY_ROWS: readonly KeybindRowDef[] = [
+  {
+    key: "toggle_autopilot",
+    label: "Автоход (Старт / Пауза)",
+    desc: "Запуск и пауза автоматического прохождения маршрута",
+    clearable: true,
+    allowExtended: true,
+  },
+  {
+    key: "toggle_combat",
+    label: "Бой (Наведение + Стрельба)",
+    desc: "Одновременное переключение автонаведения и автострельбы",
+    clearable: true,
+    allowExtended: true,
+  },
+  {
+    key: "toggle_auto_aim",
+    label: "Автонаведение",
+    desc: "Независимое переключение автонаведения",
+    clearable: true,
+    allowExtended: true,
+  },
+  {
+    key: "toggle_autofire",
+    label: "Автострельба",
+    desc: "Независимое переключение автострельбы",
+    clearable: true,
+    allowExtended: true,
+  },
+  {
+    key: "toggle_abilities",
+    label: "Способности (Автокаст)",
+    desc: "Включение и выключение автономного каста способностей",
+    clearable: true,
+    allowExtended: true,
+  },
+  {
+    key: "toggle_esp",
+    label: "ESP (Отрисовка объектов)",
+    desc: "Показать или скрыть ESP-оверлей в игре",
+    clearable: true,
+    allowExtended: true,
+  },
+  {
+    key: "cancel_hotkey",
+    label: "Экстренная остановка",
+    desc: "Мгновенная остановка автохода и миниигр (/cancel)",
+    clearable: true,
+    allowExtended: true,
+  },
+  {
+    key: "toggle_overlay",
+    label: "Оверлей (Показать / скрыть)",
+    desc: "Открыть или свернуть панель управления WF Overlay",
+    clearable: true,
+    allowExtended: true,
+  },
+  {
+    key: "shutdown_hotkey",
+    label: "Завершение wf-bot",
+    desc: "Безопасное закрытие демона с сохранением настроек",
+    clearable: true,
+    allowExtended: true,
+  },
 ];
 
-const MPC_FIELDS: readonly NumericTuneField[] = [
-  { key: "depth", label: "MPC depth", min: 1, max: 4, step: 1 },
-  { key: "beam_width", label: "Beam width", min: 4, max: 32, step: 1 },
-  { key: "step_dt", label: "Step dt", min: 0.15, max: 1.0, step: 0.05, unit: "с" },
-  { key: "r_comfort", label: "r_comfort", min: 0.25, max: 1.5, step: 0.05, unit: "м" },
-  { key: "w_clear", label: "w_clear", min: 0, max: 5, step: 0.1 },
-  { key: "w_switch", label: "w_switch", min: 0, max: 2, step: 0.05 },
+const INGAME_KEYBIND_ROWS: readonly KeybindRowDef[] = [
+  {
+    key: "interact_key",
+    label: "Взаимодействие",
+    desc: "Активация консолей, дверей и игровых объектов",
+    clearable: false,
+    allowExtended: false,
+  },
+  {
+    key: "cipher_hotkey",
+    label: "Дешифратор",
+    desc: "Клавиша мгновенного применения дешифратора при взломе",
+    clearable: false,
+    allowExtended: false,
+  },
+  {
+    key: "transference_key",
+    label: "Перенос (Оператор)",
+    desc: "Переключение между Варфреймом и Оператором",
+    clearable: false,
+    allowExtended: false,
+  },
+  {
+    key: "archwing_launcher",
+    label: "Арчвинг (снаряжение)",
+    desc: "Слот колеса снаряжения для призыва Арчвинга",
+    clearable: false,
+    allowExtended: false,
+  },
+  {
+    key: "kdrive_launcher",
+    label: "K-Drive (снаряжение)",
+    desc: "Слот колеса снаряжения для призыва K-Drive",
+    clearable: false,
+    allowExtended: false,
+  },
+  {
+    key: "ability_1",
+    label: "Способность 1",
+    desc: "Игровая клавиша 1-го слота способностей",
+    clearable: false,
+    allowExtended: false,
+  },
+  {
+    key: "ability_2",
+    label: "Способность 2",
+    desc: "Игровая клавиша 2-го слота способностей",
+    clearable: false,
+    allowExtended: false,
+  },
+  {
+    key: "ability_3",
+    label: "Способность 3",
+    desc: "Игровая клавиша 3-го слота способностей",
+    clearable: false,
+    allowExtended: false,
+  },
+  {
+    key: "ability_4",
+    label: "Способность 4",
+    desc: "Игровая клавиша 4-го слота способностей",
+    clearable: false,
+    allowExtended: false,
+  },
 ];
 
-export const TuneTab: Component<TuneTabProps> = (props) => {
-  const [presetName, setPresetName] = createSignal<string>("");
+const CODE_TO_KEY_EXTENDED: Record<string, string> = {
+  Insert: "Insert",
+  Delete: "Delete",
+  Home: "Home",
+  End: "End",
+  PageUp: "PageUp",
+  PageDown: "PageDown",
+  Pause: "Pause",
+  CapsLock: "CapsLock",
+  ArrowLeft: "Left",
+  ArrowRight: "Right",
+  ArrowUp: "Up",
+  ArrowDown: "Down",
+};
 
-  const submitSavePreset = () => {
-    const trimmed = presetName().trim();
-    if (!trimmed) return;
-    props.onSavePreset(trimmed);
+const CODE_TO_KEY_BASE: Record<string, string> = {
+  Tab: "Tab",
+  Space: "Space",
+  Backspace: "Backspace",
+  Enter: "Enter",
+  Minus: "-",
+  Equal: "=",
+  BracketLeft: "[",
+  BracketRight: "]",
+  Backslash: "\\",
+  Semicolon: ";",
+  Quote: "'",
+  Backquote: "`",
+  Comma: ",",
+  Period: ".",
+  Slash: "/",
+};
+
+export function keyboardEventToKeyName(
+  event: KeyboardEvent,
+  allowExtended: boolean,
+): string | null {
+  const code = event.code || "";
+  if (/^Key[A-Z]$/.test(code)) return code.slice(3);
+  if (/^Digit[0-9]$/.test(code)) return code.slice(5);
+  if (/^F([1-9]|1[0-2])$/.test(code)) return code;
+  if (allowExtended && /^Numpad[0-9]$/.test(code)) return code;
+  if (code in CODE_TO_KEY_BASE) return CODE_TO_KEY_BASE[code];
+  if (allowExtended && code in CODE_TO_KEY_EXTENDED) return CODE_TO_KEY_EXTENDED[code];
+
+  // Fallback for synthetic events without `code` (e.g. unit tests / virtual keyboards).
+  const k = (event.key || "").trim();
+  const up = k.toUpperCase();
+  if (/^[A-Z0-9]$/.test(up)) return up;
+  if (/^F([1-9]|1[0-2])$/.test(up)) return up;
+  if (up === " " || up === "SPACE" || up === "SPACEBAR") return "Space";
+  if (up === "TAB") return "Tab";
+  if (up === "BACKSPACE") return "Backspace";
+  if (up === "ENTER") return "Enter";
+  if ("-=[]\\;'`,./".includes(k) && k.length === 1) return k;
+  if (allowExtended) {
+    if (up === "INSERT") return "Insert";
+    if (up === "DELETE") return "Delete";
+    if (up === "HOME") return "Home";
+    if (up === "END") return "End";
+    if (up === "PAGEUP") return "PageUp";
+    if (up === "PAGEDOWN") return "PageDown";
+    if (up === "PAUSE") return "Pause";
+    if (up === "CAPSLOCK") return "CapsLock";
+    if (up === "ARROWLEFT" || up === "LEFT") return "Left";
+    if (up === "ARROWRIGHT" || up === "RIGHT") return "Right";
+    if (up === "ARROWUP" || up === "UP") return "Up";
+    if (up === "ARROWDOWN" || up === "DOWN") return "Down";
+    if (/^NUMPAD[0-9]$/.test(up)) return `Numpad${up.slice(6)}`;
+  }
+  return null;
+}
+
+export interface ControlsTabProps {
+  connected: boolean;
+  keybinds: KeybindsConfig;
+  busy: boolean;
+  onUpdateKeybinds: (patch: KeybindsPatch) => void;
+  onResetKeybinds: () => void;
+  onCaptureChange: (active: boolean) => void;
+}
+
+export const ControlsTab: Component<ControlsTabProps> = (props) => {
+  const [recording, setRecording] = createSignal<KeybindRowDef | null>(null);
+  const [hintError, setHintError] = createSignal<string | null>(null);
+
+  const stopRecording = () => {
+    if (recording() !== null) {
+      setRecording(null);
+      props.onCaptureChange(false);
+    }
   };
 
-  const commitField = (field: NumericTuneField, input: HTMLInputElement) => {
-    const parsed = Number.parseFloat(input.value);
-    if (!Number.isFinite(parsed)) {
-      input.value = String(props.tune[field.key]);
+  const startRecording = (row: KeybindRowDef) => {
+    if (!props.connected || props.busy) return;
+    if (recording()?.key === row.key) {
+      stopRecording();
       return;
     }
-    const clamped = Math.max(field.min, Math.min(field.max, parsed));
-    const value = field.step >= 1 ? Math.round(clamped) : Number(clamped.toFixed(3));
-    input.value = String(value);
-    props.onTune({ [field.key]: value } as TunePatch);
+    setHintError(null);
+    setRecording(row);
+    props.onCaptureChange(true);
   };
+
+  createEffect(() => {
+    const active = recording();
+    if (!active) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      event.preventDefault();
+      event.stopPropagation();
+      if (event.key === "Escape") {
+        setHintError(null);
+        stopRecording();
+        return;
+      }
+      if (
+        event.key === "Shift" ||
+        event.key === "Control" ||
+        event.key === "Alt" ||
+        event.key === "Meta"
+      ) {
+        return;
+      }
+      const mapped = keyboardEventToKeyName(event, active.allowExtended);
+      if (!mapped) {
+        setHintError(
+          active.allowExtended
+            ? `Клавиша «${event.key || event.code}» не поддерживается.`
+            : `Клавиша «${event.key || event.code}» недоступна для игровой привязки (используйте A–Z, 0–9, F1–F12, Tab, Space).`,
+        );
+        return;
+      }
+      setHintError(null);
+      setRecording(null);
+      props.onCaptureChange(false);
+      props.onUpdateKeybinds({ [active.key]: mapped });
+    };
+    window.addEventListener("keydown", onKeyDown, true);
+    onCleanup(() => {
+      window.removeEventListener("keydown", onKeyDown, true);
+    });
+  });
+
+  onCleanup(() => {
+    if (recording() !== null) {
+      props.onCaptureChange(false);
+    }
+  });
+
+  const duplicateBotKeys = createMemo(() => {
+    const counts = new Map<string, number>();
+    for (const row of BOT_HOTKEY_ROWS) {
+      const val = (props.keybinds[row.key] ?? "").trim().toUpperCase();
+      if (!val) continue;
+      counts.set(val, (counts.get(val) ?? 0) + 1);
+    }
+    const dups = new Set<string>();
+    for (const [k, n] of counts) {
+      if (n > 1) dups.add(k);
+    }
+    return dups;
+  });
+
+  const renderRows = (rows: readonly KeybindRowDef[], checkDups: boolean) => (
+    <div class="divide-y divide-[var(--wf-border)]">
+      <For each={rows}>
+        {(row) => {
+          const isRec = () => recording()?.key === row.key;
+          const rawVal = () => (props.keybinds[row.key] ?? "").trim();
+          const hasConflict = () =>
+            checkDups && rawVal().length > 0 && duplicateBotKeys().has(rawVal().toUpperCase());
+
+          return (
+            <div class="flex items-center justify-between gap-3 py-2 first:pt-0 last:pb-0">
+              <div class="min-w-0">
+                <div class="flex items-center gap-1.5">
+                  <span class="truncate text-xs font-medium text-[var(--wf-ink)]">
+                    {row.label}
+                  </span>
+                  <Show when={hasConflict()}>
+                    <span class="rounded bg-[var(--wf-err-soft)] px-1.5 py-0.5 text-[10px] font-medium text-[#fda4af]">
+                      Конфликт
+                    </span>
+                  </Show>
+                </div>
+                <p class="mt-0.5 truncate text-[11px] text-[var(--wf-muted)]">{row.desc}</p>
+              </div>
+
+              <div class="flex shrink-0 items-center gap-1.5">
+                <button
+                  type="button"
+                  data-testid={`keybind-btn-${row.key}`}
+                  disabled={!props.connected || props.busy}
+                  aria-pressed={isRec()}
+                  onClick={() => startRecording(row)}
+                  class="wf-btn wf-mono min-w-[92px] justify-center px-2.5 py-1.5 text-[11px] font-medium"
+                  classList={{
+                    "wf-btn-accent": isRec(),
+                    "wf-btn-err": !isRec() && hasConflict(),
+                    "text-[var(--wf-subtle)]": !isRec() && !rawVal(),
+                  }}
+                >
+                  {isRec() ? "Нажмите..." : rawVal() || "Не задано"}
+                </button>
+                <Show when={row.clearable && rawVal().length > 0}>
+                  <button
+                    type="button"
+                    data-testid={`keybind-clear-${row.key}`}
+                    disabled={!props.connected || props.busy}
+                    aria-label={`Очистить клавишу: ${row.label}`}
+                    title="Снять назначение"
+                    onClick={() => {
+                      if (isRec()) stopRecording();
+                      props.onUpdateKeybinds({
+                        [row.key]: row.key === "toggle_autopilot" ? "" : null,
+                      });
+                    }}
+                    class="wf-btn h-7 w-7 justify-center p-0 text-[var(--wf-subtle)] hover:text-[var(--wf-ink)]"
+                  >
+                    <CloseIcon class="h-3 w-3" />
+                  </button>
+                </Show>
+              </div>
+            </div>
+          );
+        }}
+      </For>
+    </div>
+  );
 
   return (
     <div
-      id="panel-tune"
+      id="panel-controls"
       role="tabpanel"
-      aria-labelledby="tab-tune"
+      aria-labelledby="tab-controls"
       class="flex flex-col gap-3"
-      data-testid="tab-panel-tune"
+      data-testid="tab-panel-controls"
     >
       <section class="wf-surface-card rounded-lg p-3 space-y-2.5">
-        <div class="flex items-center justify-between gap-2">
-          <h2 class="text-xs font-semibold text-[var(--wf-ink)]">Конфигурации настроек</h2>
-          <Show when={props.presets.active}>
-            {(active) => (
-              <span class="wf-mono text-[10px] text-[var(--wf-accent-text)]">
-                активна: {active()}
-              </span>
-            )}
-          </Show>
-        </div>
-
-        <div class="flex items-center gap-2">
-          <input
-            type="text"
-            data-testid="preset-name-input"
-            aria-label="Имя конфигурации"
-            placeholder="Имя конфигурации (напр. Duviri)..."
-            disabled={!props.connected || props.presetBusy}
-            value={presetName()}
-            onInput={(e) => setPresetName(e.currentTarget.value)}
-            onKeyDown={(e) => {
-              if (e.key === "Enter") submitSavePreset();
-            }}
-            class="wf-input flex-1 px-2.5 py-1.5 text-xs"
-          />
-          <button
-            type="button"
-            data-testid="preset-save-btn"
-            disabled={!props.connected || props.presetBusy || !presetName().trim()}
-            onClick={submitSavePreset}
-            class="wf-btn wf-btn-accent px-3 py-1.5 text-xs font-medium"
-          >
-            Сохранить
-          </button>
-        </div>
-
-        <Show
-          when={props.presets.presets.length > 0}
-          fallback={
-            <p class="text-[11px] text-[var(--wf-muted)]">
-              Сохранённых конфигураций нет. Сохраняются бой, локомоция, тюнинг и ESP.
-            </p>
-          }
-        >
-          <div class="wf-well max-h-40 divide-y divide-[var(--wf-border)] overflow-y-auto rounded-md">
-            <For each={props.presets.presets}>
-              {(name) => {
-                const isActive = () => props.presets.active === name;
-                return (
-                  <div class="flex items-center justify-between gap-2 px-2.5 py-1.5 text-xs">
-                    <span
-                      class="truncate font-medium"
-                      classList={{
-                        "text-[var(--wf-accent-text)]": isActive(),
-                        "text-[var(--wf-ink)]": !isActive(),
-                      }}
-                    >
-                      {name}
-                    </span>
-                    <div class="flex shrink-0 items-center gap-1.5">
-                      <button
-                        type="button"
-                        data-testid={`preset-load-${name}`}
-                        disabled={!props.connected || props.presetBusy}
-                        onClick={() => {
-                          setPresetName(name);
-                          props.onLoadPreset(name);
-                        }}
-                        class="wf-btn px-2 py-1 text-[11px]"
-                        classList={{ "wf-btn-ok": isActive() }}
-                      >
-                        Загрузить
-                      </button>
-                      <button
-                        type="button"
-                        data-testid={`preset-delete-${name}`}
-                        disabled={!props.connected || props.presetBusy}
-                        onClick={() => props.onDeletePreset(name)}
-                        class="wf-btn wf-btn-err px-2 py-1 text-[11px]"
-                      >
-                        Удалить
-                      </button>
-                    </div>
-                  </div>
-                );
-              }}
-            </For>
-          </div>
-        </Show>
-      </section>
-
-      <section class="wf-surface-card rounded-lg p-3 space-y-2">
-        <div class="flex items-center justify-between gap-2">
+        <div class="flex flex-wrap items-center justify-between gap-2">
           <div>
-            <h2 class="text-xs font-semibold text-[var(--wf-ink)]">Запись трейса</h2>
-            <p class="mt-0.5 wf-mono text-[11px] text-[var(--wf-muted)]">
-              событий: {props.snapshot.traceEvents}
+            <h2 class="text-xs font-semibold text-[var(--wf-ink)]">
+              Глобальные хоткеи управления ботом
+            </h2>
+            <p class="mt-0.5 text-[11px] text-[var(--wf-muted)]">
+              Кликните по клавише и нажмите нужную на клавиатуре (Esc — отмена). Сохраняется в
+              config/keybinds.toml.
             </p>
           </div>
           <button
             type="button"
-            data-testid="trace-toggle-btn"
-            disabled={!props.connected}
-            aria-pressed={props.snapshot.traceRecording}
-            onClick={() => props.onToggleTrace()}
-            class="wf-btn px-3 py-1.5 text-xs font-medium"
-            classList={{ "wf-btn-err": props.snapshot.traceRecording }}
+            data-testid="keybinds-reset-btn"
+            disabled={!props.connected || props.busy}
+            onClick={() => {
+              stopRecording();
+              setHintError(null);
+              props.onResetKeybinds();
+            }}
+            class="wf-btn wf-btn-err px-2.5 py-1.5 text-[11px] font-medium"
           >
-            <RadioIcon />
-            {props.snapshot.traceRecording ? "Стоп трейс" : "Начать трейс"}
-          </button>
-        </div>
-      </section>
-
-      <section class="wf-surface-card rounded-lg p-3 space-y-2.5">
-        <div class="flex items-center justify-between">
-          <h2 class="text-xs font-semibold text-[var(--wf-ink)]">Параметры способностей</h2>
-          <button
-            type="button"
-            data-testid="tune-reset-btn"
-            disabled={!props.connected}
-            onClick={() => props.onTuneReset()}
-            class="wf-btn wf-btn-err px-2 py-1 text-[11px] font-medium"
-          >
-            Сбросить всё
+            Сбросить по умолчанию
           </button>
         </div>
 
-        <div class="grid grid-cols-2 gap-2">
-          <For each={ABILITY_FIELDS}>
-            {(field) => (
-              <label class="flex flex-col gap-1 text-[11px] text-[var(--wf-muted)]">
-                <span>
-                  {field.label}
-                  {field.unit ? `, ${field.unit}` : ""}
-                </span>
-                <input
-                  type="number"
-                  min={field.min}
-                  max={field.max}
-                  step={field.step}
-                  disabled={!props.connected}
-                  data-testid={`tune-input-${field.key}`}
-                  value={Number(props.tune[field.key])}
-                  onChange={(e) => commitField(field, e.currentTarget)}
-                  class="wf-input wf-mono px-2 py-1.5 text-xs"
-                />
-              </label>
-            )}
-          </For>
-        </div>
+        <Show when={hintError()}>
+          {(msg) => (
+            <div
+              role="status"
+              data-testid="keybind-hint-error"
+              class="rounded-md border border-[var(--wf-err-border)] bg-[var(--wf-err-soft)] px-2.5 py-1.5 text-[11px] text-[#fda4af]"
+            >
+              {msg()}
+            </div>
+          )}
+        </Show>
+
+        {renderRows(BOT_HOTKEY_ROWS, true)}
       </section>
 
       <section class="wf-surface-card rounded-lg p-3 space-y-2.5">
-        <h2 class="text-xs font-semibold text-[var(--wf-ink)]">Параметры MPC</h2>
-        <div class="grid grid-cols-2 gap-2">
-          <For each={MPC_FIELDS}>
-            {(field) => (
-              <label class="flex flex-col gap-1 text-[11px] text-[var(--wf-muted)]">
-                <span>
-                  {field.label}
-                  {field.unit ? `, ${field.unit}` : ""}
-                </span>
-                <input
-                  type="number"
-                  min={field.min}
-                  max={field.max}
-                  step={field.step}
-                  disabled={!props.connected}
-                  data-testid={`tune-input-${field.key}`}
-                  value={Number(props.tune[field.key])}
-                  onChange={(e) => commitField(field, e.currentTarget)}
-                  class="wf-input wf-mono px-2 py-1.5 text-xs"
-                />
-              </label>
-            )}
-          </For>
+        <div>
+          <h2 class="text-xs font-semibold text-[var(--wf-ink)]">Игровые привязки Warframe</h2>
+          <p class="mt-0.5 text-[11px] text-[var(--wf-muted)]">
+            Должны совпадать с назначенными клавишами в настройках Warframe — бот отправляет их в
+            игру
+          </p>
         </div>
+        {renderRows(INGAME_KEYBIND_ROWS, false)}
       </section>
     </div>
   );

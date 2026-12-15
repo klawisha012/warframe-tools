@@ -18,6 +18,8 @@ import type {
   CtrlPayload,
   EspConfig,
   EspConfigPatch,
+  KeybindsConfig,
+  KeybindsPatch,
   MarketScanState,
   MiningState,
   ObjectsResponse,
@@ -26,7 +28,6 @@ import type {
   PortauMode,
   PortauOverridePayload,
   PortauState,
-  PresetsListResponse,
   RouteResponse,
   TunePatch,
   TuneState,
@@ -39,17 +40,13 @@ import {
   ChatIcon,
   CloseIcon,
   CompassIcon,
-  CrosshairIcon,
-  FlameIcon,
+  KeyboardIcon,
   MarketIcon,
   PanelLeftCloseIcon,
   PanelLeftOpenIcon,
-  PauseIcon,
-  PlayIcon,
   RadarIcon,
   RadioIcon,
   ShieldIcon,
-  SlidersIcon,
   SparkIcon,
   TerminalIcon,
   ZapIcon,
@@ -59,9 +56,9 @@ import { MarketTab } from "./MarketTab";
 import {
   AutorunTab,
   CombatTab,
+  ControlsTab,
   LocomotionTab,
   ObjectsTab,
-  TuneTab,
 } from "./TabViews";
 
 export interface ControlPanelProps {
@@ -70,6 +67,8 @@ export interface ControlPanelProps {
   connected: boolean;
   snapshot: OverlaySnapshot;
   tune: TuneState;
+  keybinds: KeybindsConfig;
+  keybindsBusy: boolean;
   objects: ObjectsResponse;
   objectFilter: string;
   objectCategory: string;
@@ -77,8 +76,6 @@ export interface ControlPanelProps {
   routeAudit: RouteResponse | null;
   auditingRoute: boolean;
   espConfig: EspConfig;
-  presets: PresetsListResponse;
-  presetBusy: boolean;
   abilitiesConfig: AbilitySystemConfig;
   abilitiesBusy: boolean;
   portauState: PortauState;
@@ -98,7 +95,9 @@ export interface ControlPanelProps {
   onCollapse: () => void;
   onCtrl: (payload: CtrlPayload) => void;
   onTune: (patch: TunePatch) => void;
-  onTuneReset: () => void;
+  onUpdateKeybinds: (patch: KeybindsPatch) => void;
+  onResetKeybinds: () => void;
+  onKeybindsCaptureChange: (active: boolean) => void;
   onToggleTrace: () => void;
   onCancel: () => void;
   onObjectFilterChange: (value: string) => void;
@@ -106,9 +105,6 @@ export interface ControlPanelProps {
   onRefreshObjects: () => void;
   onAuditRoute: () => void;
   onEspPatch: (patch: EspConfigPatch) => void;
-  onSavePreset: (name: string) => void;
-  onLoadPreset: (name: string) => void;
-  onDeletePreset: (name: string) => void;
   onUpdateAbilityProfile: (profileKey: string, profile: AbilityProfile) => void;
   onResetAbilityProfile: (profileKey: string) => void;
   onPortauSetMode: (mode: PortauMode) => void;
@@ -156,7 +152,7 @@ const NAV_GROUPS: readonly NavGroupDef[] = [
   },
   {
     heading: "Система",
-    items: [{ id: "tune", label: "Тюнинг", icon: () => <SlidersIcon /> }],
+    items: [{ id: "controls", label: "Управление", icon: () => <KeyboardIcon /> }],
   },
 ];
 
@@ -212,9 +208,6 @@ export const ControlPanel: Component<ControlPanelProps> = (props) => {
     if (id === "chat" && props.chatState.enabled) {
       return { text: "AUTO", tone: "ok" };
     }
-    if (id === "tune" && props.snapshot.traceRecording) {
-      return { text: "REC", tone: "err" };
-    }
     return null;
   };
 
@@ -249,67 +242,6 @@ export const ControlPanel: Component<ControlPanelProps> = (props) => {
     document.getElementById(`tab-${targetTab.id}`)?.focus();
   };
 
-  const renderPrimaryActions = () => (
-    <section class="flex flex-wrap items-center gap-2">
-      <button
-        type="button"
-        data-testid="ctrl-walk-btn"
-        disabled={!props.connected}
-        aria-pressed={props.snapshot.walkOn}
-        onClick={() => props.onCtrl({ walk: !props.snapshot.walkOn })}
-        class="wf-btn flex-1 px-3 py-2 text-xs font-semibold"
-        classList={{
-          "wf-btn-ok": props.snapshot.walkOn,
-          "text-[var(--wf-ink)]": !props.snapshot.walkOn,
-        }}
-      >
-        <Show when={props.snapshot.walkOn} fallback={<PlayIcon />}>
-          <PauseIcon />
-        </Show>
-        {props.snapshot.walkOn ? "Пауза (F8)" : "Старт (F8)"}
-      </button>
-
-      <button
-        type="button"
-        data-testid="ctrl-aim-btn"
-        disabled={!props.connected}
-        aria-pressed={props.snapshot.autoAimOn}
-        onClick={() => props.onCtrl({ auto_aim: !props.snapshot.autoAimOn })}
-        class="wf-btn px-2.5 py-2 text-xs font-medium"
-        classList={{ "wf-btn-accent": props.snapshot.autoAimOn }}
-      >
-        <CrosshairIcon />
-        Автонаведение
-      </button>
-
-      <button
-        type="button"
-        data-testid="ctrl-autofire-btn"
-        disabled={!props.connected}
-        aria-pressed={props.snapshot.autofireOn}
-        onClick={() => props.onCtrl({ autofire: !props.snapshot.autofireOn })}
-        class="wf-btn px-2.5 py-2 text-xs font-medium"
-        classList={{ "wf-btn-warn": props.snapshot.autofireOn }}
-      >
-        <FlameIcon />
-        Автострельба
-      </button>
-
-      <button
-        type="button"
-        data-testid="ctrl-abilities-btn"
-        disabled={!props.connected}
-        aria-pressed={props.snapshot.abilities.enabled}
-        onClick={() => props.onCtrl({ abilities: !props.snapshot.abilities.enabled })}
-        class="wf-btn px-2.5 py-2 text-xs font-medium"
-        classList={{ "wf-btn-ok": props.snapshot.abilities.enabled }}
-      >
-        <SparkIcon />
-        Способности
-      </button>
-    </section>
-  );
-
   const renderActiveTab = () => (
     <Switch>
       <Match when={props.activeTab === "locomotion"}>
@@ -325,6 +257,7 @@ export const ControlPanel: Component<ControlPanelProps> = (props) => {
           connected={props.connected}
           snapshot={props.snapshot}
           tune={props.tune}
+          autopilotHotkey={props.keybinds.toggle_autopilot}
           routeAudit={props.routeAudit}
           auditingRoute={props.auditingRoute}
           onCtrl={props.onCtrl}
@@ -400,19 +333,14 @@ export const ControlPanel: Component<ControlPanelProps> = (props) => {
           onEspPatch={props.onEspPatch}
         />
       </Match>
-      <Match when={props.activeTab === "tune"}>
-        <TuneTab
+      <Match when={props.activeTab === "controls"}>
+        <ControlsTab
           connected={props.connected}
-          snapshot={props.snapshot}
-          tune={props.tune}
-          presets={props.presets}
-          presetBusy={props.presetBusy}
-          onTune={props.onTune}
-          onTuneReset={props.onTuneReset}
-          onToggleTrace={props.onToggleTrace}
-          onSavePreset={props.onSavePreset}
-          onLoadPreset={props.onLoadPreset}
-          onDeletePreset={props.onDeletePreset}
+          keybinds={props.keybinds}
+          busy={props.keybindsBusy}
+          onUpdateKeybinds={props.onUpdateKeybinds}
+          onResetKeybinds={props.onResetKeybinds}
+          onCaptureChange={props.onKeybindsCaptureChange}
         />
       </Match>
     </Switch>
@@ -706,22 +634,32 @@ export const ControlPanel: Component<ControlPanelProps> = (props) => {
                 </label>
               </Show>
 
-              <Show when={!isWeb()}>
+              <Show when={!isWeb() && props.keybinds.toggle_overlay}>
                 <kbd class="wf-mono rounded border border-[var(--wf-border)] bg-[var(--wf-workspace)] px-1.5 py-0.5 text-[10px] text-[var(--wf-subtle)]">
-                  Insert
+                  {props.keybinds.toggle_overlay}
                 </kbd>
               </Show>
 
               <button
                 type="button"
                 aria-label={isWeb() ? undefined : "Скрыть панель"}
-                title={isWeb() ? "Переключиться на компактный HUD-бейдж" : "Скрыть панель (Insert)"}
+                title={
+                  isWeb()
+                    ? "Переключиться на компактный HUD-бейдж"
+                    : props.keybinds.toggle_overlay
+                      ? `Скрыть панель (${props.keybinds.toggle_overlay})`
+                      : "Скрыть панель"
+                }
                 data-testid="collapse-panel-btn"
                 onClick={() => props.onCollapse()}
                 class="wf-btn px-2 py-1 text-xs"
               >
                 <Show when={isWeb()} fallback={<CloseIcon />}>
-                  <span>HUD (Insert)</span>
+                  <span>
+                    {props.keybinds.toggle_overlay
+                      ? `HUD (${props.keybinds.toggle_overlay})`
+                      : "HUD"}
+                  </span>
                 </Show>
               </button>
             </div>
@@ -760,7 +698,7 @@ export const ControlPanel: Component<ControlPanelProps> = (props) => {
               </section>
             </Show>
 
-            {/* Primary Actions + Active View (Bot) OR Dedicated Full-Width Trade Section */}
+            {/* Active View (Bot) OR Dedicated Full-Width Trade Section */}
             <Show
               when={props.activeSection === "bot"}
               fallback={
@@ -774,10 +712,7 @@ export const ControlPanel: Component<ControlPanelProps> = (props) => {
                 </div>
               }
             >
-              <div class="flex flex-col gap-3">
-                {renderPrimaryActions()}
-                {renderActiveTab()}
-              </div>
+              <div class="flex flex-col gap-3">{renderActiveTab()}</div>
             </Show>
           </div>
         </div>

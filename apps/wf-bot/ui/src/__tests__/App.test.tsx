@@ -66,7 +66,7 @@ describe("App overlay UI", () => {
     expect(await findByText(/Ожидание wf-bot/i)).toBeTruthy();
   });
 
-  it("omits shared telemetry cards and LiveInspector, and sends POST /ctrl for Start/Pause, Combat, and Autofire", async () => {
+  it("omits shared primary actions bar, Tuning tab, telemetry cards and LiveInspector, and toggles Walk/Combat/Abilities inside their own tabs", async () => {
     const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
       const url = String(input);
       if (url.endsWith("/state")) {
@@ -83,18 +83,29 @@ describe("App overlay UI", () => {
     ));
 
     await waitFor(() => {
-      expect((getByTestId("ctrl-walk-btn") as HTMLButtonElement).disabled).toBe(false);
+      expect(queryByTestId("waiting-indicator")).toBeNull();
     });
-    expect(queryByTestId("waiting-indicator")).toBeNull();
+    // Shared primary actions bar and Tuning tab are removed from GUI
+    expect(queryByTestId("ctrl-walk-btn")).toBeNull();
+    expect(queryByTestId("ctrl-aim-btn")).toBeNull();
+    expect(queryByTestId("ctrl-autofire-btn")).toBeNull();
+    expect(queryByTestId("ctrl-abilities-btn")).toBeNull();
+    expect(queryByTestId("tab-btn-tune")).toBeNull();
+    expect(queryByTestId("tab-panel-tune")).toBeNull();
     expect(queryByTestId("telemetry-phase")).toBeNull();
     expect(queryByTestId("telemetry-speed")).toBeNull();
     expect(queryByTestId("telemetry-frame")).toBeNull();
     expect(queryByTestId("telemetry-vehicle")).toBeNull();
     expect(queryByTestId("live-inspector")).toBeNull();
 
-    fireEvent.click(getByTestId("ctrl-walk-btn"));
-    fireEvent.click(getByTestId("ctrl-aim-btn"));
-    fireEvent.click(getByTestId("ctrl-autofire-btn"));
+    // Start/Pause walk now lives in AutorunTab
+    fireEvent.click(getByTestId("tab-btn-autorun"));
+    fireEvent.click(getByTestId("autorun-walk-btn"));
+
+    // Combat toggles live in CombatTab
+    fireEvent.click(getByTestId("tab-btn-combat"));
+    fireEvent.click(getByTestId("combat-autoaim-toggle"));
+    fireEvent.click(getByTestId("combat-autofire-toggle"));
 
     const ctrlBodies = fetchMock.mock.calls
       .filter(([url]) => String(url).endsWith("/ctrl"))
@@ -115,12 +126,12 @@ describe("App overlay UI", () => {
       return new Response("{}", { status: 200 });
     });
 
-    const { getByTestId } = render(() => (
+    const { getByTestId, queryByTestId } = render(() => (
       <App initialExpanded={true} pollIntervalMs={60_000} />
     ));
 
     await waitFor(() => {
-      expect((getByTestId("ctrl-walk-btn") as HTMLButtonElement).disabled).toBe(false);
+      expect(queryByTestId("waiting-indicator")).toBeNull();
     });
 
     const parkour = getByTestId("toggle-warframe-parkour") as HTMLInputElement;
@@ -247,7 +258,7 @@ describe("App overlay UI", () => {
     ));
 
     await waitFor(() => {
-      expect((getByTestId("ctrl-walk-btn") as HTMLButtonElement).disabled).toBe(false);
+      expect((getByTestId("web-trace-btn") as HTMLButtonElement).disabled).toBe(false);
     });
 
     // Autorun tab: MissionDirector toggle, route audit, emergency cancel
@@ -273,10 +284,8 @@ describe("App overlay UI", () => {
     expect((await findAllByText("CaptureTarget")).length).toBeGreaterThanOrEqual(1);
     fireEvent.click(getByTestId("objects-cat-enemies"));
 
-    // Tune tab: trace toggle and tune reset
-    fireEvent.click(getByTestId("tab-btn-tune"));
-    fireEvent.click(getByTestId("trace-toggle-btn"));
-    fireEvent.click(getByTestId("tune-reset-btn"));
+    // Sidebar trace toggle
+    fireEvent.click(getByTestId("web-trace-btn"));
 
     const calls = fetchMock.mock.calls.map(([u, init]) => ({
       url: String(u),
@@ -314,11 +323,6 @@ describe("App overlay UI", () => {
       method: "POST",
       body: {},
     });
-    expect(calls).toContainEqual({
-      url: "http://127.0.0.1:17845/tune/reset",
-      method: "POST",
-      body: {},
-    });
   });
 
   it("toggles collapsible dashboard sidebar and updates top breadcrumb on navigation", async () => {
@@ -346,8 +350,28 @@ describe("App overlay UI", () => {
     expect(toggleBtn.getAttribute("aria-expanded")).toBe("true");
   });
 
-  it("toggles ESP settings in ObjectsTab and saves/loads presets in TuneTab", async () => {
+  it("toggles ESP settings in ObjectsTab and binds/clears/resets hotkeys in ControlsTab", async () => {
     const calls: { url: string; method: string; body?: unknown }[] = [];
+    let currentKeybinds = {
+      toggle_autopilot: "F8",
+      toggle_combat: "F7",
+      toggle_auto_aim: null as string | null,
+      toggle_autofire: null as string | null,
+      toggle_abilities: null as string | null,
+      toggle_esp: null as string | null,
+      cancel_hotkey: null as string | null,
+      shutdown_hotkey: "End",
+      toggle_overlay: "Insert",
+      archwing_launcher: "F9",
+      kdrive_launcher: "F10",
+      cipher_hotkey: "Y",
+      transference_key: "5",
+      interact_key: "X",
+      ability_1: "1",
+      ability_2: "2",
+      ability_3: "3",
+      ability_4: "4",
+    };
     vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
       const url = String(input);
       const method = init?.method ?? "GET";
@@ -369,18 +393,16 @@ describe("App overlay UI", () => {
           { status: 200 },
         );
       }
-      if (url.endsWith("/presets/save")) {
-        return new Response(JSON.stringify({ active: "Duviri", presets: ["Duviri"] }), {
-          status: 200,
-        });
+      if (url.endsWith("/keybinds") && method === "GET") {
+        return new Response(JSON.stringify(currentKeybinds), { status: 200 });
       }
-      if (url.endsWith("/presets/load")) {
-        return new Response(JSON.stringify({ active: "Duviri", presets: ["Duviri"] }), {
-          status: 200,
-        });
+      if (url.endsWith("/keybinds") && method === "POST") {
+        currentKeybinds = { ...currentKeybinds, ...body };
+        return new Response(JSON.stringify(currentKeybinds), { status: 200 });
       }
-      if (url.endsWith("/presets")) {
-        return new Response(JSON.stringify({ active: null, presets: [] }), { status: 200 });
+      if (url.endsWith("/keybinds/reset") && method === "POST") {
+        currentKeybinds = { ...currentKeybinds, toggle_autopilot: "F8", toggle_abilities: null };
+        return new Response(JSON.stringify(currentKeybinds), { status: 200 });
       }
       if (url.includes("/objects")) {
         return new Response(
@@ -402,12 +424,12 @@ describe("App overlay UI", () => {
       return new Response("{}", { status: 200 });
     });
 
-    const { getByTestId, findByTestId } = render(() => (
+    const { getByTestId } = render(() => (
       <App initialExpanded={true} pollIntervalMs={60_000} />
     ));
 
     await waitFor(() => {
-      expect((getByTestId("ctrl-walk-btn") as HTMLButtonElement).disabled).toBe(false);
+      expect((getByTestId("web-trace-btn") as HTMLButtonElement).disabled).toBe(false);
     });
 
     fireEvent.click(getByTestId("tab-btn-objects"));
@@ -442,30 +464,60 @@ describe("App overlay UI", () => {
     });
     expect(calls.some((c) => c.url.includes("/objects?category=reputation"))).toBe(true);
 
-    fireEvent.click(getByTestId("tab-btn-tune"));
-    const input = getByTestId("preset-name-input") as HTMLInputElement;
-    fireEvent.input(input, { target: { value: "Duviri" } });
-    fireEvent.click(getByTestId("preset-save-btn"));
+    // Open Управление tab and rebind toggle_abilities using Cyrillic key with physical KeyG code
+    fireEvent.click(getByTestId("tab-btn-controls"));
+    expect(getByTestId("tab-panel-controls")).toBeTruthy();
+    expect(getByTestId("active-breadcrumb").textContent).toContain("Управление");
 
-    const loadBtn = (await findByTestId("preset-load-Duviri")) as HTMLButtonElement;
+    fireEvent.click(getByTestId("keybind-btn-toggle_abilities"));
+    expect(getByTestId("keybind-btn-toggle_abilities").textContent).toContain("Нажмите");
+    fireEvent.keyDown(window, { key: "п", code: "KeyG" });
+
     await waitFor(() => {
-      expect(loadBtn.disabled).toBe(false);
+      expect(getByTestId("keybind-btn-toggle_abilities").textContent).toBe("G");
     });
-    fireEvent.click(loadBtn);
+    expect(calls).toContainEqual({
+      url: "http://127.0.0.1:17845/keybinds/capture",
+      method: "POST",
+      body: { active: true },
+    });
+    expect(calls).toContainEqual({
+      url: "http://127.0.0.1:17845/keybinds",
+      method: "POST",
+      body: { toggle_abilities: "G" },
+    });
 
-    expect(calls).toContainEqual({
-      url: "http://127.0.0.1:17845/presets/save",
-      method: "POST",
-      body: { name: "Duviri" },
+    // Clear bound optional hotkey
+    await waitFor(() => {
+      expect((getByTestId("keybind-clear-toggle_abilities") as HTMLButtonElement).disabled).toBe(
+        false,
+      );
+    });
+    fireEvent.click(getByTestId("keybind-clear-toggle_abilities"));
+    await waitFor(() => {
+      expect(getByTestId("keybind-btn-toggle_abilities").textContent).toBe("Не задано");
     });
     expect(calls).toContainEqual({
-      url: "http://127.0.0.1:17845/presets/load",
+      url: "http://127.0.0.1:17845/keybinds",
       method: "POST",
-      body: { name: "Duviri" },
+      body: { toggle_abilities: null },
+    });
+
+    // Reset all hotkeys to defaults
+    await waitFor(() => {
+      expect((getByTestId("keybinds-reset-btn") as HTMLButtonElement).disabled).toBe(false);
+    });
+    fireEvent.click(getByTestId("keybinds-reset-btn"));
+    await waitFor(() => {
+      expect(calls).toContainEqual({
+        url: "http://127.0.0.1:17845/keybinds/reset",
+        method: "POST",
+        body: {},
+      });
     });
   });
 
-  it("toggles abilities from header button, opens Способности tab, edits slot rule, and resets profile", async () => {
+  it("opens Способности tab, toggles abilities, edits slot rule, and resets profile", async () => {
     const calls: { url: string; method: string; body?: unknown }[] = [];
     const abilitiesState: AbilitySystemStateDto = {
       enabled: false,
@@ -585,22 +637,21 @@ describe("App overlay UI", () => {
     ));
 
     await waitFor(() => {
-      expect((getByTestId("ctrl-walk-btn") as HTMLButtonElement).disabled).toBe(false);
+      expect((getByTestId("web-trace-btn") as HTMLButtonElement).disabled).toBe(false);
     });
 
-    // Quick master toggle in top primary actions bar
-    fireEvent.click(getByTestId("ctrl-abilities-btn"));
+    // Navigate to Abilities tab and toggle master switch
+    fireEvent.click(getByTestId("tab-btn-abilities"));
+    expect(getByTestId("active-breadcrumb").textContent).toContain("Способности");
+    expect(getByTestId("abilities-profile-key").textContent).toBe("warframe:saryn");
+    expect(getByTestId("ability-slot-1-timer").textContent).toBe("3.2 с");
+
+    fireEvent.click(getByTestId("abilities-master-toggle"));
     expect(calls).toContainEqual({
       url: "http://127.0.0.1:17845/ctrl",
       method: "POST",
       body: { abilities: true },
     });
-
-    // Navigate to Abilities tab
-    fireEvent.click(getByTestId("tab-btn-abilities"));
-    expect(getByTestId("active-breadcrumb").textContent).toContain("Способности");
-    expect(getByTestId("abilities-profile-key").textContent).toBe("warframe:saryn");
-    expect(getByTestId("ability-slot-1-timer").textContent).toBe("3.2 с");
 
     // Change slot 1 mode to upkeep -> POST /abilities
     fireEvent.change(getByTestId("ability-slot-1-mode"), { target: { value: "upkeep" } });
@@ -715,7 +766,7 @@ describe("App overlay UI", () => {
     ));
 
     await waitFor(() => {
-      expect((getByTestId("ctrl-walk-btn") as HTMLButtonElement).disabled).toBe(false);
+      expect((getByTestId("web-trace-btn") as HTMLButtonElement).disabled).toBe(false);
     });
 
     fireEvent.click(getByTestId("tab-btn-abilities"));
@@ -842,7 +893,7 @@ describe("App overlay UI", () => {
     ));
 
     await waitFor(() => {
-      expect((getByTestId("ctrl-walk-btn") as HTMLButtonElement).disabled).toBe(false);
+      expect((getByTestId("web-trace-btn") as HTMLButtonElement).disabled).toBe(false);
     });
 
     fireEvent.click(getByTestId("tab-btn-minigames"));
@@ -1253,7 +1304,7 @@ describe("App overlay UI", () => {
     fireEvent.click(getByTestId("section-btn-bot"));
     await waitFor(() => {
       expect(getByTestId("dashboard-sidebar")).toBeTruthy();
-      expect(getByTestId("ctrl-walk-btn")).toBeTruthy();
+      expect(getByTestId("tab-panel-locomotion")).toBeTruthy();
     });
   });
 

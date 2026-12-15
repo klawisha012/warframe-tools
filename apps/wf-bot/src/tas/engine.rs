@@ -4,8 +4,8 @@
 //! - 250 Hz arbiter thread: tracks `LIVE` matrix sequence counter, steps `PredictiveInputArbiter`, and
 //!   dispatches minimal AT Set 1 scan codes + mouse deltas via Win32 `SendInput`.
 
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, RwLock};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, OnceLock, RwLock};
 use std::time::{Duration, Instant};
 
 use wf_spatial::d3;
@@ -96,6 +96,66 @@ pub const fn default_director_cfg() -> DirectorConfig {
         bounty_tier: 1,
         auto_accept_hub_bounty: true,
         bounty_repeat: true,
+        endless_vote_mode: wf_proto::EndlessVoteMode::Off,
+        endless_min_waves: 5,
+    }
+}
+
+const ENDLESS_VOTE_SETTLE_MS: u64 = 120;
+const ENDLESS_VOTE_CLICK_WINDOW_MS: u64 = 300;
+const ENDLESS_VOTE_MEM_POLL_MS: u64 = 80;
+
+pub static LIVE_ENDLESS_PROMPT_OPEN: AtomicBool = AtomicBool::new(false);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum EndlessVoteStep {
+    Idle,
+    Waiting,
+    Click { extract: bool },
+}
+
+/// One-shot per-prompt state machine so standalone endless voting waits for `DefenseReward.swf`
+/// fade-in, clicks the target button once, and releases the cursor during multiplayer countdowns.
+#[derive(Default)]
+struct EndlessVoteTracker {
+    active_seq: u32,
+    opened_at: Option<Instant>,
+    voted_seq: Option<u32>,
+}
+
+impl EndlessVoteTracker {
+    fn step(
+        &mut self,
+        prompt_open: bool,
+        prompt_seq: u32,
+        choice: Option<bool>,
+        now: Instant,
+    ) -> EndlessVoteStep {
+        if !prompt_open {
+            self.opened_at = None;
+            return EndlessVoteStep::Idle;
+        }
+        let Some(extract) = choice else {
+            return EndlessVoteStep::Idle;
+        };
+        if self.voted_seq == Some(prompt_seq) {
+            return EndlessVoteStep::Idle;
+        }
+        if self.opened_at.is_none() || self.active_seq != prompt_seq {
+            self.active_seq = prompt_seq;
+            self.opened_at = Some(now);
+        }
+        let elapsed_ms = now
+            .saturating_duration_since(self.opened_at.unwrap_or(now))
+            .as_millis() as u64;
+        if elapsed_ms < ENDLESS_VOTE_SETTLE_MS {
+            EndlessVoteStep::Waiting
+        } else if elapsed_ms < ENDLESS_VOTE_SETTLE_MS + ENDLESS_VOTE_CLICK_WINDOW_MS {
+            EndlessVoteStep::Click { extract }
+        } else {
+            self.voted_seq = Some(prompt_seq);
+            EndlessVoteStep::Idle
+        }
     }
 }
 
@@ -117,14 +177,42 @@ pub fn parse_vk_code(name: &str) -> Option<u32> {
             }
         }
     }
+    if let Some(rest) = s.strip_prefix("NUMPAD").or_else(|| s.strip_prefix("NUM")) {
+        if let Ok(n) = rest.parse::<u32>() {
+            if n <= 9 {
+                return Some(0x60 + n);
+            }
+        }
+    }
     match s.as_str() {
+        "BACKSPACE" | "BACK" => Some(0x08),
+        "TAB" => Some(0x09),
+        "ENTER" | "RETURN" => Some(0x0D),
+        "PAUSE" => Some(0x13),
+        "CAPSLOCK" | "CAPS" => Some(0x14),
+        "ESC" | "ESCAPE" => Some(0x1B),
+        "SPACE" => Some(0x20),
+        "PAGEUP" | "PGUP" => Some(0x21),
+        "PAGEDOWN" | "PGDN" => Some(0x22),
         "END" => Some(0x23),
         "HOME" => Some(0x24),
-        "INSERT" => Some(0x2D),
+        "LEFT" => Some(0x25),
+        "UP" => Some(0x26),
+        "RIGHT" => Some(0x27),
+        "DOWN" => Some(0x28),
+        "INSERT" | "INS" => Some(0x2D),
         "DELETE" | "DEL" => Some(0x2E),
-        "SPACE" => Some(0x20),
-        "TAB" => Some(0x09),
-        "ESC" | "ESCAPE" => Some(0x1B),
+        ";" => Some(0xBA),
+        "=" => Some(0xBB),
+        "," => Some(0xBC),
+        "-" => Some(0xBD),
+        "." => Some(0xBE),
+        "/" => Some(0xBF),
+        "`" => Some(0xC0),
+        "[" => Some(0xDB),
+        "\\" => Some(0xDC),
+        "]" => Some(0xDD),
+        "'" => Some(0xDE),
         _ => {
             let b = s.as_bytes();
             if b.len() == 1 && (b[0].is_ascii_uppercase() || b[0].is_ascii_digit()) {
@@ -134,6 +222,53 @@ pub fn parse_vk_code(name: &str) -> Option<u32> {
             }
         }
     }
+}
+
+/// Normalizes a valid key name into its canonical display/TOML form.
+pub fn normalize_key_name(name: &str) -> Option<String> {
+    let s = name.trim().to_ascii_uppercase();
+    if let Some(rest) = s.strip_prefix('F') {
+        if let Ok(n) = rest.parse::<u32>() {
+            if (1..=12).contains(&n) {
+                return Some(format!("F{n}"));
+            }
+        }
+    }
+    if let Some(rest) = s.strip_prefix("NUMPAD").or_else(|| s.strip_prefix("NUM")) {
+        if let Ok(n) = rest.parse::<u32>() {
+            if n <= 9 {
+                return Some(format!("Numpad{n}"));
+            }
+        }
+    }
+    let canon = match s.as_str() {
+        "BACKSPACE" | "BACK" => "Backspace",
+        "TAB" => "Tab",
+        "ENTER" | "RETURN" => "Enter",
+        "PAUSE" => "Pause",
+        "CAPSLOCK" | "CAPS" => "CapsLock",
+        "ESC" | "ESCAPE" => "Escape",
+        "SPACE" => "Space",
+        "PAGEUP" | "PGUP" => "PageUp",
+        "PAGEDOWN" | "PGDN" => "PageDown",
+        "END" => "End",
+        "HOME" => "Home",
+        "LEFT" => "Left",
+        "UP" => "Up",
+        "RIGHT" => "Right",
+        "DOWN" => "Down",
+        "INSERT" | "INS" => "Insert",
+        "DELETE" | "DEL" => "Delete",
+        ";" | "=" | "," | "-" | "." | "/" | "`" | "[" | "\\" | "]" | "'" => return Some(s),
+        _ => {
+            let b = s.as_bytes();
+            if b.len() == 1 && (b[0].is_ascii_uppercase() || b[0].is_ascii_digit()) {
+                return Some(s);
+            }
+            return None;
+        }
+    };
+    Some(canon.to_owned())
 }
 
 static TAS_TOML_OVERRIDE: Mutex<Option<std::path::PathBuf>> = Mutex::new(None);
@@ -200,17 +335,172 @@ pub fn save_selected_default_tas_toml(keys: &[String]) -> Result<(), String> {
         .map_err(|e| format!("save {}: {e}", path.display()))
 }
 
+static KEYBINDS: OnceLock<RwLock<wf_proto::KeybindsConfig>> = OnceLock::new();
+static KEYBINDS_GEN: AtomicU64 = AtomicU64::new(0);
+static HOTKEY_CAPTURE_UNTIL_MS: AtomicU64 = AtomicU64::new(0);
+static KEYBINDS_TOML_OVERRIDE: Mutex<Option<std::path::PathBuf>> = Mutex::new(None);
+
+fn keybinds_lock() -> &'static RwLock<wf_proto::KeybindsConfig> {
+    KEYBINDS.get_or_init(|| RwLock::new(wf_proto::KeybindsConfig::default()))
+}
+
+#[cfg(test)]
+pub(crate) fn set_keybinds_toml_path_override(path: Option<std::path::PathBuf>) {
+    *KEYBINDS_TOML_OVERRIDE.lock().unwrap_or_else(|e| e.into_inner()) = path;
+}
+
+pub fn keybinds_toml_path() -> std::path::PathBuf {
+    if let Some(p) = KEYBINDS_TOML_OVERRIDE
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone()
+    {
+        return p;
+    }
+    if let Some(p) = std::env::var_os("WF_KEYBINDS_CONFIG") {
+        return std::path::PathBuf::from(p);
+    }
+    #[cfg(test)]
+    {
+        return std::env::temp_dir()
+            .join(format!("warframe_keybinds_test_{}.toml", std::process::id()));
+    }
+    #[cfg(not(test))]
+    std::path::PathBuf::from("config/keybinds.toml")
+}
+
+pub fn current_keybinds() -> wf_proto::KeybindsConfig {
+    keybinds_lock().read().unwrap_or_else(|e| e.into_inner()).clone()
+}
+
+pub fn keybinds_generation() -> u64 {
+    KEYBINDS_GEN.load(Ordering::Acquire)
+}
+
+/// Temporarily suppresses global hotkey firing while the GUI records a key press (15 s TTL).
+pub fn set_hotkey_capture_active(active: bool) {
+    let until = if active {
+        replay::now_unix_ms().saturating_add(15_000)
+    } else {
+        0
+    };
+    HOTKEY_CAPTURE_UNTIL_MS.store(until, Ordering::Release);
+}
+
+pub fn is_hotkey_capture_active() -> bool {
+    let until = HOTKEY_CAPTURE_UNTIL_MS.load(Ordering::Acquire);
+    until != 0 && replay::now_unix_ms() < until
+}
+
+fn parse_optional_hotkey_value(
+    field: &str,
+    val: &serde_json::Value,
+    overlay_shortcut: bool,
+) -> Result<Option<String>, String> {
+    if val.is_null() {
+        return Ok(None);
+    }
+    let Some(raw) = val.as_str() else {
+        return Err(format!("{field} must be a string or null"));
+    };
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Ok(None);
+    }
+    let canon = normalize_key_name(trimmed)
+        .ok_or_else(|| format!("unsupported key '{trimmed}' for {field}"))?;
+    if overlay_shortcut && crate::overlay::parse_shortcut_code(&canon).is_none() {
+        return Err(format!("unsupported overlay shortcut key '{trimmed}'"));
+    }
+    Ok(Some(canon))
+}
+
+fn parse_ingame_key_value(field: &str, val: &serde_json::Value) -> Result<String, String> {
+    let Some(raw) = val.as_str() else {
+        return Err(format!("{field} must be a string"));
+    };
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err(format!("{field} cannot be empty"));
+    }
+    if wf_autopilot::minigames::scancode_for_key_name(trimmed).is_none() {
+        return Err(format!("unsupported in-game key '{trimmed}' for {field}"));
+    }
+    Ok(normalize_key_name(trimmed).unwrap_or_else(|| trimmed.to_ascii_uppercase()))
+}
+
+fn commit_keybinds(next: wf_proto::KeybindsConfig) -> Result<wf_proto::KeybindsConfig, String> {
+    let entries = next.toml_entries();
+    let path = keybinds_toml_path();
+    crate::tas::config::save_toml_entries_atomic(&path, &entries)
+        .map_err(|e| format!("save {}: {e}", path.display()))?;
+
+    {
+        let mut kb = keybinds_lock().write().unwrap_or_else(|e| e.into_inner());
+        *kb = next.clone();
+    }
+    {
+        let mut cfg = CONFIG.lock().unwrap();
+        cfg.apply_keybinds(&next);
+    }
+    HOTKEY_CAPTURE_UNTIL_MS.store(0, Ordering::Release);
+    KEYBINDS_GEN.fetch_add(1, Ordering::AcqRel);
+    if let Err(e) = crate::overlay::update_toggle_shortcut(next.toggle_overlay.as_deref()) {
+        eprintln!("[wf-bot] overlay shortcut update warning: {e}");
+    }
+    Ok(next)
+}
+
+/// Validates, applies live, and persists a partial JSON patch to `KeybindsConfig`.
+pub fn apply_keybinds_patch(
+    patch: &serde_json::Map<String, serde_json::Value>,
+) -> Result<wf_proto::KeybindsConfig, String> {
+    let mut next = current_keybinds();
+    for (k, v) in patch {
+        match k.as_str() {
+            "toggle_autopilot" => {
+                next.toggle_autopilot = parse_optional_hotkey_value(k, v, false)?.unwrap_or_default();
+            }
+            "toggle_combat" => next.toggle_combat = parse_optional_hotkey_value(k, v, false)?,
+            "toggle_auto_aim" => next.toggle_auto_aim = parse_optional_hotkey_value(k, v, false)?,
+            "toggle_autofire" => next.toggle_autofire = parse_optional_hotkey_value(k, v, false)?,
+            "toggle_abilities" => next.toggle_abilities = parse_optional_hotkey_value(k, v, false)?,
+            "toggle_esp" => next.toggle_esp = parse_optional_hotkey_value(k, v, false)?,
+            "cancel_hotkey" => next.cancel_hotkey = parse_optional_hotkey_value(k, v, false)?,
+            "shutdown_hotkey" => next.shutdown_hotkey = parse_optional_hotkey_value(k, v, false)?,
+            "toggle_overlay" => next.toggle_overlay = parse_optional_hotkey_value(k, v, true)?,
+            "archwing_launcher" => next.archwing_launcher = parse_ingame_key_value(k, v)?,
+            "kdrive_launcher" => next.kdrive_launcher = parse_ingame_key_value(k, v)?,
+            "cipher_hotkey" => next.cipher_hotkey = parse_ingame_key_value(k, v)?,
+            "transference_key" => next.transference_key = parse_ingame_key_value(k, v)?,
+            "interact_key" => next.interact_key = parse_ingame_key_value(k, v)?,
+            "ability_1" => next.ability_1 = parse_ingame_key_value(k, v)?,
+            "ability_2" => next.ability_2 = parse_ingame_key_value(k, v)?,
+            "ability_3" => next.ability_3 = parse_ingame_key_value(k, v)?,
+            "ability_4" => next.ability_4 = parse_ingame_key_value(k, v)?,
+            other => return Err(format!("unknown keybind field '{other}'")),
+        }
+    }
+    commit_keybinds(next)
+}
+
+/// Resets `KeybindsConfig` to defaults, applies live, and saves `config/keybinds.toml`.
+pub fn reset_keybinds() -> Result<wf_proto::KeybindsConfig, String> {
+    commit_keybinds(wf_proto::KeybindsConfig::default())
+}
+
 /// Loads `config/keybinds.toml`, optional `tas_toml_path()`, and optional `--config <path>` into `CONFIG` and ESP.
 pub fn load_config_toml(extra_path: Option<&str>) {
     let mut cfg = CONFIG.lock().unwrap();
     let mut esp = wf_proto::EspConfigDto::default();
-    if let Ok(src) = std::fs::read_to_string("config/keybinds.toml") {
+    let mut kb = wf_proto::KeybindsConfig::default();
+    if let Ok(src) = std::fs::read_to_string(keybinds_toml_path()) {
+        kb = wf_proto::KeybindsConfig::parse_toml_subset(&src);
         cfg.apply_toml_str(&src);
+        cfg.apply_keybinds(&kb);
         crate::tas::config::parse_esp_toml_str(&src, &mut esp);
-        let keybinds = wf_proto::KeybindsConfig::parse_toml_subset(&src);
-        if let Some(vk) = crate::tas::config::parse_toggle_abilities_hotkey(&keybinds) {
-            cfg.abilities_hotkey = Some(vk);
-        }
+    } else {
+        cfg.apply_keybinds(&kb);
     }
     if let Ok(src) = std::fs::read_to_string(tas_toml_path()) {
         cfg.apply_toml_str(&src);
@@ -223,6 +513,8 @@ pub fn load_config_toml(extra_path: Option<&str>) {
         }
     }
     drop(cfg);
+    *keybinds_lock().write().unwrap_or_else(|e| e.into_inner()) = kb;
+    KEYBINDS_GEN.fetch_add(1, Ordering::AcqRel);
     crate::tas::dev_api::set_esp_config(esp);
 }
 
@@ -517,6 +809,30 @@ pub fn toggle_combat() -> bool {
         (next, g.on)
     };
     if !enabled && !walk_on {
+        release_all();
+    }
+    enabled
+}
+
+pub fn toggle_auto_aim() -> bool {
+    let (enabled, walk_on, fire_on) = {
+        let mut g = CONFIG.lock().unwrap();
+        g.auto_aim = !g.auto_aim;
+        (g.auto_aim, g.on, g.autofire)
+    };
+    if !enabled && !fire_on && !walk_on {
+        release_all();
+    }
+    enabled
+}
+
+pub fn toggle_autofire() -> bool {
+    let (enabled, walk_on, aim_on) = {
+        let mut g = CONFIG.lock().unwrap();
+        g.autofire = !g.autofire;
+        (g.autofire, g.on, g.auto_aim)
+    };
+    if !enabled && !aim_on && !walk_on {
         release_all();
     }
     enabled
@@ -2782,6 +3098,11 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
         let mut ability_ctrl = wf_autopilot::ability_controller::AbilityController::new();
         let guards = GuardOrchestrator::with_default_guards();
         let mut modal_worker = ModalVisionWorker::start_live(DEFAULT_POLL_HZ);
+        let mut endless_vote_tracker = EndlessVoteTracker::default();
+        let mut last_defense_mem_poll: Option<Instant> = None;
+        let mut mem_defense_open: Option<bool> = None;
+        let mut live_prompt_open = false;
+        let mut live_prompt_seq: u32 = 0;
 
         // Always-on background `IndoorNavMesh` builder (Stage 1 <=40 m -> Stage 2 -> Stage 3 Pass-2 links).
         let navmesh_tile_size_m = crate::runtime::IndoorNavMeshDriver::default().tile_size_m();
@@ -2790,15 +3111,14 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
         let mut last_navmesh_geom_ptr: usize = 0;
 
         let mut modal_incident_logged = false;
-        let keybinds = std::fs::read_to_string("config/keybinds.toml")
-            .map(|s| wf_proto::KeybindsConfig::parse_toml_subset(&s))
-            .unwrap_or_default();
-        let interact_scan = wf_autopilot::minigames::scancode_for_key_name(&keybinds.interact_key);
-        let archwing_scan = wf_autopilot::minigames::scancode_for_key_name(&keybinds.archwing_launcher)
+        let mut keybinds = current_keybinds();
+        let mut last_keybinds_gen = keybinds_generation();
+        let mut interact_scan = wf_autopilot::minigames::scancode_for_key_name(&keybinds.interact_key);
+        let mut archwing_scan = wf_autopilot::minigames::scancode_for_key_name(&keybinds.archwing_launcher)
             .unwrap_or(SCAN_ARCHWING_LAUNCHER);
-        let kdrive_scan = wf_autopilot::minigames::scancode_for_key_name(&keybinds.kdrive_launcher)
+        let mut kdrive_scan = wf_autopilot::minigames::scancode_for_key_name(&keybinds.kdrive_launcher)
             .unwrap_or(SCAN_KDRIVE_LAUNCHER);
-        let ability_scans = resolve_ability_scancodes(&keybinds);
+        let mut ability_scans = resolve_ability_scancodes(&keybinds);
 
         let mut prev_recovery_active = false;
         let mut prev_console_gate = false;
@@ -2897,6 +3217,17 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
         let mut next_tick_at = Instant::now();
 
         loop {
+            let cur_kb_gen = keybinds_generation();
+            if cur_kb_gen != last_keybinds_gen {
+                keybinds = current_keybinds();
+                interact_scan = wf_autopilot::minigames::scancode_for_key_name(&keybinds.interact_key);
+                archwing_scan = wf_autopilot::minigames::scancode_for_key_name(&keybinds.archwing_launcher)
+                    .unwrap_or(SCAN_ARCHWING_LAUNCHER);
+                kdrive_scan = wf_autopilot::minigames::scancode_for_key_name(&keybinds.kdrive_launcher)
+                    .unwrap_or(SCAN_KDRIVE_LAUNCHER);
+                ability_scans = resolve_ability_scancodes(&keybinds);
+                last_keybinds_gen = cur_kb_gen;
+            }
             if SHUTDOWN.load(Ordering::Acquire) {
                 if let Some((id, path_str)) = active_run_id.take() {
                     let mission = RUN_MISSION.lock().unwrap().clone();
@@ -3179,6 +3510,24 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
             }
             let topology = cached_topology;
             let ee_state = crate::runtime::eelog::latest_state();
+            let want_endless_vote = cfg.director_cfg.endless_vote_mode
+                != wf_proto::EndlessVoteMode::Off
+                || (cfg.on && cfg.director_enabled);
+            if want_endless_vote
+                && last_defense_mem_poll
+                    .is_none_or(|t| now.saturating_duration_since(t) >= Duration::from_millis(ENDLESS_VOTE_MEM_POLL_MS))
+            {
+                last_defense_mem_poll = Some(now);
+                mem_defense_open = wf_mem::mining_reader::is_defense_reward_open(snap.pid).ok();
+            } else if !want_endless_vote {
+                mem_defense_open = None;
+            }
+            let effective_prompt_open = mem_defense_open.unwrap_or(ee_state.endless_prompt_open);
+            if effective_prompt_open && !live_prompt_open {
+                live_prompt_seq = live_prompt_seq.wrapping_add(1);
+            }
+            live_prompt_open = effective_prompt_open;
+            LIVE_ENDLESS_PROMPT_OPEN.store(effective_prompt_open, Ordering::Relaxed);
             let modal_latched = modal_interact_until.is_some_and(|until| now < until);
             let eval = evaluate_live_mission(
                 &snap,
@@ -3198,7 +3547,14 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
             let eval_flags = eval.flags;
             let interact_gate = eval.interact_gate;
             let dir_cursor_mode = eval.cursor_mode;
-            let ui_modal = eval.ui_modal;
+            let ui_modal = if effective_prompt_open && eval.ui_modal == wf_proto::UiModalState::None
+            {
+                wf_proto::UiModalState::EndlessVote {
+                    completed_rotations: ee_state.completed_rotations,
+                }
+            } else {
+                eval.ui_modal
+            };
             let dir_interact_stop = eval.interact_stop;
             let interact_radius_m = eval.interact_radius_m.unwrap_or(2.2);
 
@@ -3235,8 +3591,83 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
                     was_active = false;
                 }
                 hack_ctrl.reset();
-                modal_worker.set_modal(wf_proto::UiModalState::None, 0);
                 modal_interact_until = None;
+                let standalone_vote_choice = wf_autopilot::director::resolve_endless_vote_choice(
+                    cfg.director_cfg.endless_vote_mode,
+                    cfg.director_cfg.endless_min_waves,
+                    ee_state.completed_waves,
+                );
+                let vote_step = endless_vote_tracker.step(
+                    effective_prompt_open,
+                    live_prompt_seq,
+                    standalone_vote_choice,
+                    now,
+                );
+                if vote_step != EndlessVoteStep::Idle && !snap.hidden && aim::game_focused(snap.pid)
+                {
+                    #[cfg(windows)]
+                    let hwnd = unsafe { GetForegroundWindow() };
+                    #[cfg(target_os = "linux")]
+                    let hwnd = wf_mem::active_window().map_or(0, |window| window as isize);
+                    let vote_modal = wf_proto::UiModalState::EndlessVote {
+                        completed_rotations: ee_state.completed_rotations,
+                    };
+                    modal_worker.set_modal(vote_modal, hwnd);
+                    let latest_vis = modal_worker.latest();
+                    let (cursor_mode, vote_status) = match vote_step {
+                        EndlessVoteStep::Click { extract } => {
+                            let target = match latest_vis.as_ref().map(|s| &s.result) {
+                                Some(crate::ui_vision::ModalVisionResult::EndlessVote(btns)) => {
+                                    if extract {
+                                        btns.extract_norm
+                                    } else {
+                                        btns.continue_norm
+                                    }
+                                }
+                                _ => {
+                                    if extract {
+                                        [0.314, 0.52]
+                                    } else {
+                                        [0.686, 0.52]
+                                    }
+                                }
+                            };
+                            (
+                                wf_proto::CursorMode::AbsoluteUiCursor {
+                                    norm_x: target[0],
+                                    norm_y: target[1],
+                                    click_left: true,
+                                    click_right: false,
+                                },
+                                if extract {
+                                    format!(
+                                        "автовыбор: эвакуация (волна {})",
+                                        ee_state.completed_waves
+                                    )
+                                } else {
+                                    format!("автовыбор: битва (волна {})", ee_state.completed_waves)
+                                },
+                            )
+                        }
+                        EndlessVoteStep::Waiting => (
+                            wf_proto::CursorMode::Relative3DCamera,
+                            "автовыбор: ожидание экрана".to_owned(),
+                        ),
+                        EndlessVoteStep::Idle => unreachable!(),
+                    };
+                    directive_slot().store(PlannerDirective {
+                        active: cursor_mode != wf_proto::CursorMode::Relative3DCamera,
+                        cursor_mode,
+                        ..PlannerDirective::default()
+                    });
+                    if let Ok(mut t) = TELEMETRY.write() {
+                        t.status = vote_status;
+                        t.completed_rotations = ee_state.completed_rotations;
+                        t.active_worker = Some(WorkerId::ModalEndlessVote);
+                    }
+                    continue;
+                }
+                modal_worker.set_modal(wf_proto::UiModalState::None, 0);
                 if let Some((id, path_str)) = active_run_id.take() {
                     let mission = RUN_MISSION.lock().unwrap().clone();
                     let phase_refs: Vec<&str> = seen_phases.iter().map(|s| s.as_str()).collect();
@@ -3397,9 +3828,15 @@ fn start_planner_thread(shared: Arc<RwLock<Shared>>) -> std::thread::JoinHandle<
                     }
                     wf_proto::UiModalState::EndlessVote { completed_rotations } => {
                         hack_ctrl.reset();
+                        let should_extract = wf_autopilot::director::resolve_endless_vote_choice(
+                            cfg.director_cfg.endless_vote_mode,
+                            cfg.director_cfg.endless_min_waves,
+                            ee_state.completed_waves,
+                        )
+                        .unwrap_or(completed_rotations >= cfg.director_cfg.target_rotations);
                         let cursor = match latest_vis.as_ref().map(|s| &s.result) {
                             Some(crate::ui_vision::ModalVisionResult::EndlessVote(btns)) => {
-                                let target = if completed_rotations >= cfg.director_cfg.target_rotations {
+                                let target = if should_extract {
                                     btns.extract_norm
                                 } else {
                                     btns.continue_norm
@@ -6017,5 +6454,49 @@ mod tests {
         assert_eq!(dir.ability_cast_id, 7);
         assert_eq!(dir.ability_cast_scan, Some(0x12));
         assert_eq!(dir.ability_cast_hold_ms, 500);
+    }
+
+    #[test]
+    fn endless_vote_tracker_waits_clicks_once_per_prompt_and_respects_min_waves() {
+        use wf_autopilot::director::resolve_endless_vote_choice;
+        use wf_proto::EndlessVoteMode;
+
+        assert_eq!(resolve_endless_vote_choice(EndlessVoteMode::Off, 15, 20), None);
+        assert_eq!(resolve_endless_vote_choice(EndlessVoteMode::Continue, 5, 20), Some(false));
+        assert_eq!(resolve_endless_vote_choice(EndlessVoteMode::Extract, 15, 12), Some(false));
+        assert_eq!(resolve_endless_vote_choice(EndlessVoteMode::Extract, 15, 15), Some(true));
+        assert_eq!(resolve_endless_vote_choice(EndlessVoteMode::Extract, 0, 1), Some(true));
+
+        let mut tracker = EndlessVoteTracker::default();
+        let t0 = Instant::now();
+        // Settle window
+        assert_eq!(tracker.step(true, 1, Some(false), t0), EndlessVoteStep::Waiting);
+        assert_eq!(
+            tracker.step(true, 1, Some(false), t0 + Duration::from_millis(ENDLESS_VOTE_SETTLE_MS - 1)),
+            EndlessVoteStep::Waiting
+        );
+        // Click window
+        assert_eq!(
+            tracker.step(true, 1, Some(false), t0 + Duration::from_millis(ENDLESS_VOTE_SETTLE_MS)),
+            EndlessVoteStep::Click { extract: false }
+        );
+        // After click window expires, releases cursor for the rest of prompt 1
+        assert_eq!(
+            tracker.step(
+                true,
+                1,
+                Some(false),
+                t0 + Duration::from_millis(ENDLESS_VOTE_SETTLE_MS + ENDLESS_VOTE_CLICK_WINDOW_MS),
+            ),
+            EndlessVoteStep::Idle
+        );
+        // Prompt closes and next prompt (seq=2) opens with wave >= min_waves -> clicks Extract
+        assert_eq!(tracker.step(false, 1, Some(true), t0 + Duration::from_secs(2)), EndlessVoteStep::Idle);
+        let t2 = t0 + Duration::from_secs(30);
+        assert_eq!(tracker.step(true, 2, Some(true), t2), EndlessVoteStep::Waiting);
+        assert_eq!(
+            tracker.step(true, 2, Some(true), t2 + Duration::from_millis(ENDLESS_VOTE_SETTLE_MS)),
+            EndlessVoteStep::Click { extract: true }
+        );
     }
 }

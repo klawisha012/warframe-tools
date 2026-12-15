@@ -341,3 +341,19 @@ export const ChatIcon: Component<IconProps> = (props) => (
     <path d="M5.5 5.5h5M5.5 8h3.5" />
   </svg>
 );
+
+export const KeyboardIcon: Component<IconProps> = (props) => (
+  <svg
+    viewBox="0 0 16 16"
+    fill="none"
+    stroke="currentColor"
+    stroke-width="1.5"
+    stroke-linecap="round"
+    stroke-linejoin="round"
+    aria-hidden="true"
+    class={props.class ?? DEFAULT_ICON_CLASS}
+  >
+    <rect x="1.5" y="3.5" width="13" height="9" rx="1.8" />
+    <path d="M4.2 6.5h.01M6.7 6.5h.01M9.3 6.5h.01M11.8 6.5h.01M5 9.5h6" />
+  </svg>
+);

@@ -15,11 +15,11 @@ import {
   fetchChatFeed,
   fetchChatState,
   fetchEspConfig,
+  fetchKeybinds,
   fetchMarketStatus,
   fetchMiningState,
   fetchObjects,
   fetchPortauState,
-  fetchPresets,
   fetchRouteAudit,
   fetchState,
   fetchTune,
@@ -29,21 +29,21 @@ import {
   postChatSend,
   postCtrl,
   postEspConfig,
+  postKeybinds,
+  postKeybindsCapture,
+  postKeybindsReset,
   postMiningEnabled,
   postPortauDebugFrame,
   postPortauMode,
   postPortauOverride,
   postPortauRescan,
-  postPresetDelete,
-  postPresetLoad,
-  postPresetSave,
   postTrace,
   postTune,
-  postTuneReset,
   updateAbilities,
 } from "./api";
 import { ControlPanel } from "./components/ControlPanel";
 import { HudBadge } from "./components/HudBadge";
+import { keyboardEventToKeyName } from "./components/TabViews";
 import {
   getDaemonPort,
   isTauriRuntime,
@@ -60,6 +60,8 @@ import {
   type CtrlPayload,
   type EspConfig,
   type EspConfigPatch,
+  type KeybindsConfig,
+  type KeybindsPatch,
   type MarketScanState,
   type MiningState,
   type ObjectsResponse,
@@ -68,7 +70,6 @@ import {
   type PortauMode,
   type PortauOverridePayload,
   type PortauState,
-  type PresetsListResponse,
   type RouteResponse,
   type TunePatch,
   type TuneState,
@@ -77,6 +78,7 @@ import {
   defaultChatFeed,
   defaultChatState,
   defaultEspConfig,
+  defaultKeybindsConfig,
   defaultMarketScanState,
   defaultMiningState,
   defaultOverlaySnapshot,
@@ -123,8 +125,9 @@ export const App: Component<AppProps> = (props) => {
   const [routeAudit, setRouteAudit] = createSignal<RouteResponse | null>(null);
   const [auditingRoute, setAuditingRoute] = createSignal<boolean>(false);
   const [espConfig, setEspConfig] = createSignal<EspConfig>(defaultEspConfig());
-  const [presets, setPresets] = createSignal<PresetsListResponse>({ active: null, presets: [] });
-  const [presetBusy, setPresetBusy] = createSignal<boolean>(false);
+  const [keybinds, setKeybinds] = createSignal<KeybindsConfig>(defaultKeybindsConfig());
+  const [keybindsBusy, setKeybindsBusy] = createSignal<boolean>(false);
+  const [capturingKeybind, setCapturingKeybind] = createSignal<boolean>(false);
   const [abilitiesConfig, setAbilitiesConfig] = createSignal<AbilitySystemConfig>(
     defaultAbilitySystemConfig(),
   );
@@ -144,6 +147,7 @@ export const App: Component<AppProps> = (props) => {
   let miningController: AbortController | null = null;
   let chatController: AbortController | null = null;
   let chatFeedController: AbortController | null = null;
+  let keybindsUserEdited = false;
 
   const reportError = (err: unknown) => {
     setLastError(err instanceof Error ? err.message : String(err));
@@ -247,15 +251,53 @@ export const App: Component<AppProps> = (props) => {
     void postTune(port(), patch).catch(reportError);
   };
 
-  const handleTuneReset = () => {
-    void postTuneReset(port())
-      .then((nextTune) => {
+  const handleUpdateKeybinds = (patch: KeybindsPatch) => {
+    keybindsUserEdited = true;
+    setKeybinds((prev) => ({ ...prev, ...patch }));
+    setKeybindsBusy(true);
+    void postKeybinds(port(), patch)
+      .then((next) => {
         batch(() => {
-          setTune(reconcile(nextTune));
+          setKeybinds(next);
           setLastError(null);
+          setKeybindsBusy(false);
         });
       })
-      .catch(reportError);
+      .catch((err) => {
+        batch(() => {
+          reportError(err);
+          setKeybindsBusy(false);
+        });
+        void fetchKeybinds(port())
+          .then((fresh) => setKeybinds(fresh))
+          .catch(() => {});
+      });
+  };
+
+  const handleResetKeybinds = () => {
+    keybindsUserEdited = true;
+    setKeybindsBusy(true);
+    void postKeybindsReset(port())
+      .then((next) => {
+        batch(() => {
+          setKeybinds(next);
+          setLastError(null);
+          setKeybindsBusy(false);
+        });
+      })
+      .catch((err) => {
+        batch(() => {
+          reportError(err);
+          setKeybindsBusy(false);
+        });
+      });
+  };
+
+  const handleKeybindsCaptureChange = (active: boolean) => {
+    setCapturingKeybind(active);
+    if (connected()) {
+      void postKeybindsCapture(port(), active);
+    }
   };
 
   const handleToggleTrace = () => {
@@ -289,52 +331,6 @@ export const App: Component<AppProps> = (props) => {
         setLastError(null);
       })
       .catch(reportError);
-  };
-
-  const handleSavePreset = (name: string) => {
-    setPresetBusy(true);
-    void postPresetSave(port(), name)
-      .then((res) => {
-        setPresets(res);
-        setLastError(null);
-      })
-      .catch(reportError)
-      .finally(() => setPresetBusy(false));
-  };
-
-  const handleLoadPreset = (name: string) => {
-    const targetPort = port();
-    setPresetBusy(true);
-    void postPresetLoad(targetPort, name)
-      .then(async (res) => {
-        const [nextState, nextTune, nextEsp, nextAbilities] = await Promise.all([
-          fetchState(targetPort),
-          fetchTune(targetPort),
-          fetchEspConfig(targetPort),
-          getAbilities(targetPort).catch(() => null),
-        ]);
-        batch(() => {
-          setPresets(res);
-          setSnapshot(reconcile(nextState));
-          setTune(reconcile(nextTune));
-          setEspConfig(nextEsp);
-          if (nextAbilities) setAbilitiesConfig(nextAbilities.config);
-          setLastError(null);
-        });
-      })
-      .catch(reportError)
-      .finally(() => setPresetBusy(false));
-  };
-
-  const handleDeletePreset = (name: string) => {
-    setPresetBusy(true);
-    void postPresetDelete(port(), name)
-      .then((res) => {
-        setPresets(res);
-        setLastError(null);
-      })
-      .catch(reportError)
-      .finally(() => setPresetBusy(false));
   };
 
   const handleUpdateAbilityProfile = (profileKey: string, profile: AbilityProfile) => {
@@ -653,11 +649,11 @@ export const App: Component<AppProps> = (props) => {
 
     const syncTune = async (targetPort: number) => {
       try {
-        const [nextTune, nextEsp, nextPresets, nextAbilities, nextMarket, nextChat] =
+        const [nextTune, nextEsp, nextKeybinds, nextAbilities, nextMarket, nextChat] =
           await Promise.all([
             fetchTune(targetPort),
             fetchEspConfig(targetPort).catch(() => null),
-            fetchPresets(targetPort).catch(() => null),
+            fetchKeybinds(targetPort).catch(() => null),
             getAbilities(targetPort).catch(() => null),
             fetchMarketStatus(targetPort).catch(() => null),
             fetchChatState(targetPort).catch(() => null),
@@ -666,7 +662,7 @@ export const App: Component<AppProps> = (props) => {
           batch(() => {
             setTune(reconcile(nextTune));
             if (nextEsp) setEspConfig(nextEsp);
-            if (nextPresets) setPresets(nextPresets);
+            if (nextKeybinds && !keybindsUserEdited) setKeybinds(nextKeybinds);
             if (nextAbilities) setAbilitiesConfig(nextAbilities.config);
             if (nextMarket) setMarketState(nextMarket);
             if (nextChat) setChatState(nextChat);
@@ -764,7 +760,21 @@ export const App: Component<AppProps> = (props) => {
     });
 
     const onBrowserKeyDown = (event: KeyboardEvent) => {
-      if (!tauri && event.key === "Insert") {
+      if (tauri || capturingKeybind()) return;
+      const target = event.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === "INPUT" ||
+          target.tagName === "TEXTAREA" ||
+          target.tagName === "SELECT" ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
+      const bound = (keybinds().toggle_overlay ?? "").trim();
+      if (!bound) return;
+      const pressed = keyboardEventToKeyName(event, true);
+      if (pressed && pressed.toUpperCase() === bound.toUpperCase()) {
         setExpanded((prev) => !prev);
       }
     };
@@ -795,6 +805,7 @@ export const App: Component<AppProps> = (props) => {
             <HudBadge
               connected={connected()}
               snapshot={snapshot}
+              overlayHotkey={keybinds().toggle_overlay}
               interactive={true}
               onExpand={handleExpand}
             />
@@ -808,6 +819,8 @@ export const App: Component<AppProps> = (props) => {
         connected={connected()}
         snapshot={snapshot}
         tune={tune}
+        keybinds={keybinds()}
+        keybindsBusy={keybindsBusy()}
         objects={objects()}
         objectFilter={objectFilter()}
         objectCategory={objectCategory()}
@@ -815,8 +828,6 @@ export const App: Component<AppProps> = (props) => {
         routeAudit={routeAudit()}
         auditingRoute={auditingRoute()}
         espConfig={espConfig()}
-        presets={presets()}
-        presetBusy={presetBusy()}
         abilitiesConfig={abilitiesConfig()}
         abilitiesBusy={abilitiesBusy()}
         portauState={portauState()}
@@ -836,7 +847,9 @@ export const App: Component<AppProps> = (props) => {
         onCollapse={handleCollapse}
         onCtrl={handleCtrl}
         onTune={handleTune}
-        onTuneReset={handleTuneReset}
+        onUpdateKeybinds={handleUpdateKeybinds}
+        onResetKeybinds={handleResetKeybinds}
+        onKeybindsCaptureChange={handleKeybindsCaptureChange}
         onToggleTrace={handleToggleTrace}
         onCancel={handleCancel}
         onObjectFilterChange={setObjectFilter}
@@ -844,9 +857,6 @@ export const App: Component<AppProps> = (props) => {
         onRefreshObjects={() => void loadFilteredObjects()}
         onAuditRoute={handleAuditRoute}
         onEspPatch={handleEspPatch}
-        onSavePreset={handleSavePreset}
-        onLoadPreset={handleLoadPreset}
-        onDeletePreset={handleDeletePreset}
         onUpdateAbilityProfile={handleUpdateAbilityProfile}
         onResetAbilityProfile={handleResetAbilityProfile}
         onPortauSetMode={handlePortauSetMode}

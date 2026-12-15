@@ -4,6 +4,7 @@ import type { OverlaySnapshot } from "../types";
 export interface HudBadgeProps {
   connected: boolean;
   snapshot: OverlaySnapshot;
+  overlayHotkey?: string | null;
   interactive?: boolean;
   onExpand?: () => void;
 }
@@ -74,7 +75,7 @@ export const HudBadge: Component<HudBadgeProps> = (props) => {
         when={props.interactive && props.onExpand}
         fallback={
           <kbd class="wf-mono shrink-0 rounded-md border border-[var(--wf-border-strong)] bg-[var(--wf-surface)] px-1.5 py-0.5 text-[10px] text-[var(--wf-muted)]">
-            Insert
+            {props.overlayHotkey || "Insert"}
           </kbd>
         }
       >

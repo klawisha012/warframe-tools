@@ -34,7 +34,13 @@ pub struct UnifiedTasConfig {
     pub on: bool,
     pub hotkey: u32,
     pub combat_hotkey: u32,
+    pub auto_aim_hotkey: Option<u32>,
+    pub autofire_hotkey: Option<u32>,
     pub abilities_hotkey: Option<u32>,
+    pub esp_hotkey: Option<u32>,
+    pub cancel_hotkey: Option<u32>,
+    pub shutdown_hotkey: Option<u32>,
+    pub overlay_hotkey: Option<u32>,
     pub profile: MovementProfile,
     pub abilities: AbilityBuildParams,
     pub locomotion: LocomotionPolicy,
@@ -60,9 +66,15 @@ impl UnifiedTasConfig {
     pub const fn default_const() -> Self {
         Self {
             on: false,
-            hotkey: 0x75, // F6
+            hotkey: 0x77, // F8
             combat_hotkey: 0x76, // F7
+            auto_aim_hotkey: None,
+            autofire_hotkey: None,
             abilities_hotkey: None,
+            esp_hotkey: None,
+            cancel_hotkey: None,
+            shutdown_hotkey: Some(0x23), // End
+            overlay_hotkey: Some(0x2D),  // Insert
             profile: MovementProfile::UniversalParkour,
             abilities: AbilityBuildParams::default_const(),
             locomotion: LocomotionPolicy::default_const(),
@@ -165,6 +177,8 @@ impl UnifiedTasConfig {
             "bounty_tier": d.bounty_tier,
             "auto_accept_hub_bounty": d.auto_accept_hub_bounty,
             "bounty_repeat": d.bounty_repeat,
+            "endless_vote_mode": d.endless_vote_mode.as_str(),
+            "endless_min_waves": d.endless_min_waves,
             "auto_capabilities": self.auto_capabilities,
         })
     }
@@ -212,6 +226,8 @@ impl UnifiedTasConfig {
             ("bounty_tier", self.director_cfg.bounty_tier.to_string()),
             ("auto_accept_hub_bounty", self.director_cfg.auto_accept_hub_bounty.to_string()),
             ("bounty_repeat", self.director_cfg.bounty_repeat.to_string()),
+            ("endless_vote_mode", format!("\"{}\"", self.director_cfg.endless_vote_mode.as_str())),
+            ("endless_min_waves", self.director_cfg.endless_min_waves.to_string()),
             ("director_enabled", self.director_enabled.to_string()),
             ("auto_capabilities", self.auto_capabilities.to_string()),
             ("profile", format!("\"{}\"", crate::tas::engine::profile_label(self.profile))),
@@ -263,6 +279,29 @@ impl UnifiedTasConfig {
         esp: Option<&wf_proto::EspConfigDto>,
     ) -> io::Result<()> {
         save_toml_entries_atomic(path, &self.full_persisted_entries(esp))
+    }
+
+    /// Syncs all global hotkey virtual-key codes from `KeybindsConfig`.
+    pub fn apply_keybinds(&mut self, kb: &wf_proto::KeybindsConfig) {
+        let opt_vk = |s: &Option<String>| {
+            s.as_deref()
+                .map(str::trim)
+                .filter(|v| !v.is_empty())
+                .and_then(parse_vk_code)
+        };
+        self.hotkey = if kb.toggle_autopilot.trim().is_empty() {
+            0
+        } else {
+            parse_vk_code(&kb.toggle_autopilot).unwrap_or(0)
+        };
+        self.combat_hotkey = opt_vk(&kb.toggle_combat).unwrap_or(0);
+        self.auto_aim_hotkey = opt_vk(&kb.toggle_auto_aim);
+        self.autofire_hotkey = opt_vk(&kb.toggle_autofire);
+        self.abilities_hotkey = opt_vk(&kb.toggle_abilities);
+        self.esp_hotkey = opt_vk(&kb.toggle_esp);
+        self.cancel_hotkey = opt_vk(&kb.cancel_hotkey);
+        self.shutdown_hotkey = opt_vk(&kb.shutdown_hotkey);
+        self.overlay_hotkey = opt_vk(&kb.toggle_overlay);
     }
 
     /// Atomically persists only the keys listed in `keys` from the current config state.
@@ -371,6 +410,16 @@ impl UnifiedTasConfig {
                 let Some(b) = val.as_bool() else { return false };
                 self.director_cfg.bounty_repeat = b;
             }
+            "endless_vote_mode" => {
+                let Some(m) = val.as_str().and_then(wf_proto::EndlessVoteMode::parse) else {
+                    return false;
+                };
+                self.director_cfg.endless_vote_mode = m;
+            }
+            "endless_min_waves" => {
+                let Some(n) = val.as_u64_lenient() else { return false };
+                self.director_cfg.endless_min_waves = (n.min(u32::MAX as u64) as u32).clamp(1, 200);
+            }
 
             // Runtime & keybinds
             "toggle_autopilot" | "hotkey" => {
@@ -381,9 +430,33 @@ impl UnifiedTasConfig {
                 let Some(vk) = val.as_str().and_then(parse_vk_code) else { return false };
                 self.combat_hotkey = vk;
             }
+            "toggle_auto_aim" => {
+                let Some(vk) = val.as_str().and_then(parse_vk_code) else { return false };
+                self.auto_aim_hotkey = Some(vk);
+            }
+            "toggle_autofire" => {
+                let Some(vk) = val.as_str().and_then(parse_vk_code) else { return false };
+                self.autofire_hotkey = Some(vk);
+            }
             "toggle_abilities" | "abilities_hotkey" => {
                 let Some(vk) = val.as_str().and_then(parse_vk_code) else { return false };
                 self.abilities_hotkey = Some(vk);
+            }
+            "toggle_esp" => {
+                let Some(vk) = val.as_str().and_then(parse_vk_code) else { return false };
+                self.esp_hotkey = Some(vk);
+            }
+            "cancel_hotkey" => {
+                let Some(vk) = val.as_str().and_then(parse_vk_code) else { return false };
+                self.cancel_hotkey = Some(vk);
+            }
+            "shutdown_hotkey" => {
+                let Some(vk) = val.as_str().and_then(parse_vk_code) else { return false };
+                self.shutdown_hotkey = Some(vk);
+            }
+            "toggle_overlay" => {
+                let Some(vk) = val.as_str().and_then(parse_vk_code) else { return false };
+                self.overlay_hotkey = Some(vk);
             }
             "profile" => {
                 let Some(p) = val.as_str().and_then(parse_profile) else { return false };
@@ -502,7 +575,7 @@ impl Default for UnifiedTasConfig {
 }
 
 /// Atomically upserts flat `key = value` entries into a TOML file, preserving unrelated keys and comments.
-fn save_toml_entries_atomic(path: &Path, entries: &[(&str, String)]) -> io::Result<()> {
+pub(crate) fn save_toml_entries_atomic(path: &Path, entries: &[(&str, String)]) -> io::Result<()> {
     let existing = match std::fs::read_to_string(path) {
         Ok(s) => s,
         Err(e) if e.kind() == io::ErrorKind::NotFound => String::new(),
@@ -976,6 +1049,8 @@ mod tests {
         cfg.director_cfg.bounty_tier = 4;
         cfg.director_cfg.auto_accept_hub_bounty = false;
         cfg.director_cfg.bounty_repeat = false;
+        cfg.director_cfg.endless_vote_mode = wf_proto::EndlessVoteMode::Extract;
+        cfg.director_cfg.endless_min_waves = 15;
         cfg.abilities.titania_energy_min = 90.0;
         cfg.auto_capabilities = false;
 

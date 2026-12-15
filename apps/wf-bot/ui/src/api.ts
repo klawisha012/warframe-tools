@@ -24,6 +24,8 @@ import {
   type EspFrameResponse,
   type FoundryResponse,
   type HackMode,
+  type KeybindsConfig,
+  type KeybindsPatch,
   type InventoryCategory,
   type InventoryResponse,
   type InventorySort,
@@ -72,6 +74,7 @@ import {
   defaultChatFeed,
   defaultChatState,
   defaultEspConfig,
+  defaultKeybindsConfig,
   defaultFrameAbilityToggles,
   defaultLocomotionPolicy,
   defaultMarketAccount,
@@ -557,6 +560,101 @@ export async function postCancel(port: number): Promise<void> {
   if (!response.ok) {
     throw new Error(`POST /cancel failed with HTTP ${response.status}`);
   }
+}
+
+function normOptKey(val: unknown, fallback: string | null): string | null {
+  if (val === null) return null;
+  if (typeof val !== "string") return fallback;
+  const trimmed = val.trim();
+  return trimmed.length > 0 ? trimmed : null;
+}
+
+function normReqKey(val: unknown, fallback: string): string {
+  if (typeof val !== "string") return fallback;
+  const trimmed = val.trim();
+  return trimmed.length > 0 ? trimmed : fallback;
+}
+
+export function normalizeKeybindsConfig(raw: Partial<KeybindsConfig>): KeybindsConfig {
+  const d = defaultKeybindsConfig();
+  return {
+    toggle_autopilot:
+      typeof raw.toggle_autopilot === "string" ? raw.toggle_autopilot.trim() : d.toggle_autopilot,
+    toggle_combat: normOptKey(raw.toggle_combat, d.toggle_combat),
+    toggle_auto_aim: normOptKey(raw.toggle_auto_aim, d.toggle_auto_aim),
+    toggle_autofire: normOptKey(raw.toggle_autofire, d.toggle_autofire),
+    toggle_abilities: normOptKey(raw.toggle_abilities, d.toggle_abilities),
+    toggle_esp: normOptKey(raw.toggle_esp, d.toggle_esp),
+    cancel_hotkey: normOptKey(raw.cancel_hotkey, d.cancel_hotkey),
+    shutdown_hotkey: normOptKey(raw.shutdown_hotkey, d.shutdown_hotkey),
+    toggle_overlay: normOptKey(raw.toggle_overlay, d.toggle_overlay),
+    archwing_launcher: normReqKey(raw.archwing_launcher, d.archwing_launcher),
+    kdrive_launcher: normReqKey(raw.kdrive_launcher, d.kdrive_launcher),
+    cipher_hotkey: normReqKey(raw.cipher_hotkey, d.cipher_hotkey),
+    transference_key: normReqKey(raw.transference_key, d.transference_key),
+    interact_key: normReqKey(raw.interact_key, d.interact_key),
+    ability_1: normReqKey(raw.ability_1, d.ability_1),
+    ability_2: normReqKey(raw.ability_2, d.ability_2),
+    ability_3: normReqKey(raw.ability_3, d.ability_3),
+    ability_4: normReqKey(raw.ability_4, d.ability_4),
+  };
+}
+
+export async function fetchKeybinds(
+  port: number,
+  signal?: AbortSignal,
+): Promise<KeybindsConfig> {
+  const response = await fetch(`${buildDaemonBaseUrl(port)}/keybinds`, {
+    method: "GET",
+    headers: { Accept: "application/json" },
+    signal,
+  });
+  if (!response.ok) {
+    throw new Error(`GET /keybinds failed with HTTP ${response.status}`);
+  }
+  const payload = (await response.json()) as Partial<KeybindsConfig>;
+  return normalizeKeybindsConfig(payload);
+}
+
+export async function postKeybinds(
+  port: number,
+  patch: KeybindsPatch,
+): Promise<KeybindsConfig> {
+  const response = await fetch(`${buildDaemonBaseUrl(port)}/keybinds`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(patch),
+  });
+  const payload = (await response.json().catch(() => ({}))) as Partial<KeybindsConfig> & {
+    error?: string;
+  };
+  if (!response.ok) {
+    throw new Error(payload.error || `POST /keybinds failed with HTTP ${response.status}`);
+  }
+  return normalizeKeybindsConfig(payload);
+}
+
+export async function postKeybindsReset(port: number): Promise<KeybindsConfig> {
+  const response = await fetch(`${buildDaemonBaseUrl(port)}/keybinds/reset`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: "{}",
+  });
+  const payload = (await response.json().catch(() => ({}))) as Partial<KeybindsConfig> & {
+    error?: string;
+  };
+  if (!response.ok) {
+    throw new Error(payload.error || `POST /keybinds/reset failed with HTTP ${response.status}`);
+  }
+  return normalizeKeybindsConfig(payload);
+}
+
+export async function postKeybindsCapture(port: number, active: boolean): Promise<void> {
+  await fetch(`${buildDaemonBaseUrl(port)}/keybinds/capture`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ active }),
+  }).catch(() => {});
 }
 
 export function normalizeEspConfig(raw: Partial<EspConfig>): EspConfig {

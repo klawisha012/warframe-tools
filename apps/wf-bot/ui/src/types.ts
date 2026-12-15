@@ -21,7 +21,30 @@ export type OverlayTab =
   | "hacking"
   | "chat"
   | "objects"
-  | "tune";
+  | "controls";
+
+export interface KeybindsConfig {
+  toggle_autopilot: string;
+  toggle_combat: string | null;
+  toggle_auto_aim: string | null;
+  toggle_autofire: string | null;
+  toggle_abilities: string | null;
+  toggle_esp: string | null;
+  cancel_hotkey: string | null;
+  shutdown_hotkey: string | null;
+  toggle_overlay: string | null;
+  archwing_launcher: string;
+  kdrive_launcher: string;
+  cipher_hotkey: string;
+  transference_key: string;
+  interact_key: string;
+  ability_1: string;
+  ability_2: string;
+  ability_3: string;
+  ability_4: string;
+}
+
+export type KeybindsPatch = Partial<KeybindsConfig>;
 
 export type PortauMode = "off" | "advisor" | "autoplay";
 export type PortauSlot = "empty" | "normal" | "joker";
@@ -1499,6 +1522,29 @@ export function defaultOverlaySnapshot(): OverlaySnapshot {
     abilities: defaultAbilitySystemState(),
     completedWaves: 0,
     endlessPromptOpen: false,
+  };
+}
+
+export function defaultKeybindsConfig(): KeybindsConfig {
+  return {
+    toggle_autopilot: "F8",
+    toggle_combat: "F7",
+    toggle_auto_aim: null,
+    toggle_autofire: null,
+    toggle_abilities: null,
+    toggle_esp: null,
+    cancel_hotkey: null,
+    shutdown_hotkey: "End",
+    toggle_overlay: "Insert",
+    archwing_launcher: "F9",
+    kdrive_launcher: "F10",
+    cipher_hotkey: "Y",
+    transference_key: "5",
+    interact_key: "X",
+    ability_1: "1",
+    ability_2: "2",
+    ability_3: "3",
+    ability_4: "4",
   };
 }
 

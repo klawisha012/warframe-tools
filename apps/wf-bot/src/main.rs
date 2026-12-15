@@ -29,10 +29,6 @@ pub mod walk {
     }
 }
 
-const VK_F7: i32 = 0x76;
-const VK_F8: i32 = 0x77;
-const VK_END: i32 = 0x23;
-
 #[cfg(windows)]
 #[link(name = "winmm")]
 extern "system" {
@@ -171,72 +167,63 @@ pub(crate) fn key_down(vk: i32) -> bool {
 
 fn spawn_hotkeys() {
     std::thread::spawn(|| {
-        let (
-            mut f8_prev,
-            mut cfg_prev,
-            mut f7_prev,
-            mut combat_cfg_prev,
-            mut abilities_prev,
-            mut end_prev,
-        ) = (false, false, false, false, false, false);
+        let mut prev = [false; 8];
+        let mut last_gen = tas::engine::keybinds_generation();
+        let mut was_capturing = false;
         while !tas::engine::shutdown_requested() {
             std::thread::sleep(Duration::from_millis(30));
 
-            let end = key_down(VK_END);
-            let end_press = end && !end_prev;
-            end_prev = end;
-            if end_press {
-                eprintln!("[wf-bot] End pressed — shutting down cleanly");
+            let vks: [i32; 8] = {
+                let g = tas::engine::CONFIG.lock().unwrap();
+                [
+                    g.shutdown_hotkey.unwrap_or(0) as i32,
+                    g.hotkey as i32,
+                    g.combat_hotkey as i32,
+                    g.auto_aim_hotkey.unwrap_or(0) as i32,
+                    g.autofire_hotkey.unwrap_or(0) as i32,
+                    g.abilities_hotkey.unwrap_or(0) as i32,
+                    g.esp_hotkey.unwrap_or(0) as i32,
+                    g.cancel_hotkey.unwrap_or(0) as i32,
+                ]
+            };
+
+            let cur_gen = tas::engine::keybinds_generation();
+            let capturing = tas::engine::is_hotkey_capture_active();
+            if capturing || cur_gen != last_gen || was_capturing {
+                // Sync held state without firing so keybind recording / updates never fire immediately.
+                for (i, &vk) in vks.iter().enumerate() {
+                    prev[i] = vk != 0 && key_down(vk);
+                }
+                last_gen = cur_gen;
+                was_capturing = capturing;
+                continue;
+            }
+
+            let mut pressed = [false; 8];
+            for (i, &vk) in vks.iter().enumerate() {
+                if vk != 0 {
+                    let down = key_down(vk);
+                    pressed[i] = down && !prev[i];
+                    prev[i] = down;
+                } else {
+                    prev[i] = false;
+                }
+            }
+
+            if pressed[0] {
+                eprintln!("[wf-bot] shutdown hotkey pressed — shutting down cleanly");
                 tas::persist_all_settings();
                 tas::engine::request_shutdown();
                 break;
             }
-
-            let f8 = key_down(VK_F8);
-            let f8_press = f8 && !f8_prev;
-            f8_prev = f8;
-
-            let (cfg_vk, combat_vk, abilities_vk) = {
-                let g = tas::engine::CONFIG.lock().unwrap();
-                (
-                    g.hotkey as i32,
-                    g.combat_hotkey as i32,
-                    g.abilities_hotkey.unwrap_or(0) as i32,
-                )
-            };
-            let cfg_press = if cfg_vk != 0 && cfg_vk != VK_F8 {
-                let down = key_down(cfg_vk);
-                let press = down && !cfg_prev;
-                cfg_prev = down;
-                press
-            } else {
-                cfg_prev = false;
-                false
-            };
-
-            if f8_press || cfg_press {
+            if pressed[1] {
                 let active = tas::engine::toggle_active();
                 eprintln!(
                     "[wf-bot] autopilot {}",
                     if active { "ACTIVE" } else { "PAUSED" }
                 );
             }
-
-            let f7 = key_down(VK_F7);
-            let f7_press = f7 && !f7_prev;
-            f7_prev = f7;
-
-            let combat_cfg_press = if combat_vk != 0 && combat_vk != VK_F7 {
-                let down = key_down(combat_vk);
-                let press = down && !combat_cfg_prev;
-                combat_cfg_prev = down;
-                press
-            } else {
-                combat_cfg_prev = false;
-                false
-            };
-
-            if f7_press || combat_cfg_press {
+            if pressed[2] {
                 let combat_on = tas::engine::toggle_combat();
                 tas::persist_all_settings();
                 eprintln!(
@@ -244,25 +231,29 @@ fn spawn_hotkeys() {
                     if combat_on { "ON" } else { "OFF" }
                 );
             }
-
-            let abilities_press = if abilities_vk != 0 {
-                let down = key_down(abilities_vk);
-                let press = down && !abilities_prev;
-                abilities_prev = down;
-                press
-            } else {
-                abilities_prev = false;
-                false
-            };
-
-            if abilities_press {
+            if pressed[3] {
+                let on = tas::engine::toggle_auto_aim();
+                tas::persist_all_settings();
+                eprintln!("[wf-bot] auto_aim {}", if on { "ON" } else { "OFF" });
+            }
+            if pressed[4] {
+                let on = tas::engine::toggle_autofire();
+                tas::persist_all_settings();
+                eprintln!("[wf-bot] autofire {}", if on { "ON" } else { "OFF" });
+            }
+            if pressed[5] {
                 let cur = tas::abilities_store::current_config();
                 let next = !cur.enabled;
                 let _ = tas::abilities_store::set_enabled(next);
-                eprintln!(
-                    "[wf-bot] abilities {}",
-                    if next { "ON" } else { "OFF" }
-                );
+                eprintln!("[wf-bot] abilities {}", if next { "ON" } else { "OFF" });
+            }
+            if pressed[6] {
+                let on = tas::dev_api::toggle_esp_enabled();
+                eprintln!("[wf-bot] esp {}", if on { "ON" } else { "OFF" });
+            }
+            if pressed[7] {
+                tas::dev_api::cancel_all();
+                eprintln!("[wf-bot] cancel hotkey pressed");
             }
         }
     });

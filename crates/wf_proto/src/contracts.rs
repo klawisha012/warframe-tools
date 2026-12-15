@@ -262,6 +262,35 @@ pub enum UiModalState {
     ConsoleHack { faction: HackFaction, ciphers_blocked: bool },
 }
 
+/// Automated choice policy for endless mission Stay/Extract vote screens (`DefenseReward.swf`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EndlessVoteMode {
+    #[default]
+    Off,
+    Continue,
+    Extract,
+}
+
+impl EndlessVoteMode {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::Continue => "continue",
+            Self::Extract => "extract",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "off" | "disabled" | "none" => Some(Self::Off),
+            "continue" | "battle" | "stay" => Some(Self::Continue),
+            "extract" | "leave" => Some(Self::Extract),
+            _ => None,
+        }
+    }
+}
+
 /// Prioritized universal mission objective atoms (`P0..P7`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum TaskAtomKind {
@@ -325,7 +354,18 @@ pub enum CursorMode {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct KeybindsConfig {
+    // Global bot control hotkeys (empty/`None` = unbound).
     pub toggle_autopilot: String,
+    pub toggle_combat: Option<String>,
+    pub toggle_auto_aim: Option<String>,
+    pub toggle_autofire: Option<String>,
+    pub toggle_abilities: Option<String>,
+    pub toggle_esp: Option<String>,
+    pub cancel_hotkey: Option<String>,
+    pub shutdown_hotkey: Option<String>,
+    pub toggle_overlay: Option<String>,
+
+    // In-game Warframe keybinds (sent via hardware scan codes).
     pub archwing_launcher: String,
     pub kdrive_launcher: String,
     pub cipher_hotkey: String,
@@ -335,13 +375,20 @@ pub struct KeybindsConfig {
     pub ability_2: String,
     pub ability_3: String,
     pub ability_4: String,
-    pub toggle_abilities: Option<String>,
 }
 
 impl Default for KeybindsConfig {
     fn default() -> Self {
         Self {
-            toggle_autopilot: "F6".into(),
+            toggle_autopilot: "F8".into(),
+            toggle_combat: Some("F7".into()),
+            toggle_auto_aim: None,
+            toggle_autofire: None,
+            toggle_abilities: None,
+            toggle_esp: None,
+            cancel_hotkey: None,
+            shutdown_hotkey: Some("End".into()),
+            toggle_overlay: Some("Insert".into()),
             archwing_launcher: "F9".into(),
             kdrive_launcher: "F10".into(),
             cipher_hotkey: "Y".into(),
@@ -351,7 +398,6 @@ impl Default for KeybindsConfig {
             ability_2: "2".into(),
             ability_3: "3".into(),
             ability_4: "4".into(),
-            toggle_abilities: None,
         }
     }
 }
@@ -363,15 +409,32 @@ impl KeybindsConfig {
             let line = raw.split('#').next().unwrap_or("").trim();
             let Some((k, v)) = line.split_once('=') else { continue };
             let key = k.trim();
-            let val = v.trim().trim_matches('"').trim_matches('\'').to_owned();
+            let val = v.trim().trim_matches('"').trim_matches('\'').trim().to_owned();
             if val.is_empty() {
-                if key == "toggle_abilities" {
-                    cfg.toggle_abilities = None;
+                match key {
+                    "toggle_autopilot" | "hotkey" => cfg.toggle_autopilot.clear(),
+                    "toggle_combat" | "combat_hotkey" => cfg.toggle_combat = None,
+                    "toggle_auto_aim" => cfg.toggle_auto_aim = None,
+                    "toggle_autofire" => cfg.toggle_autofire = None,
+                    "toggle_abilities" | "abilities_hotkey" => cfg.toggle_abilities = None,
+                    "toggle_esp" => cfg.toggle_esp = None,
+                    "cancel_hotkey" => cfg.cancel_hotkey = None,
+                    "shutdown_hotkey" => cfg.shutdown_hotkey = None,
+                    "toggle_overlay" => cfg.toggle_overlay = None,
+                    _ => {}
                 }
                 continue;
             }
             match key {
-                "toggle_autopilot" => cfg.toggle_autopilot = val,
+                "toggle_autopilot" | "hotkey" => cfg.toggle_autopilot = val,
+                "toggle_combat" | "combat_hotkey" => cfg.toggle_combat = Some(val),
+                "toggle_auto_aim" => cfg.toggle_auto_aim = Some(val),
+                "toggle_autofire" => cfg.toggle_autofire = Some(val),
+                "toggle_abilities" | "abilities_hotkey" => cfg.toggle_abilities = Some(val),
+                "toggle_esp" => cfg.toggle_esp = Some(val),
+                "cancel_hotkey" => cfg.cancel_hotkey = Some(val),
+                "shutdown_hotkey" => cfg.shutdown_hotkey = Some(val),
+                "toggle_overlay" => cfg.toggle_overlay = Some(val),
                 "archwing_launcher" => cfg.archwing_launcher = val,
                 "kdrive_launcher" => cfg.kdrive_launcher = val,
                 "cipher_hotkey" => cfg.cipher_hotkey = val,
@@ -381,11 +444,35 @@ impl KeybindsConfig {
                 "ability_2" => cfg.ability_2 = val,
                 "ability_3" => cfg.ability_3 = val,
                 "ability_4" => cfg.ability_4 = val,
-                "toggle_abilities" => cfg.toggle_abilities = Some(val),
                 _ => {}
             }
         }
         cfg
+    }
+
+    /// Flat TOML entries for atomic `config/keybinds.toml` persistence.
+    pub fn toml_entries(&self) -> Vec<(&'static str, String)> {
+        let opt = |v: &Option<String>| format!("\"{}\"", v.as_deref().unwrap_or(""));
+        vec![
+            ("toggle_autopilot", format!("\"{}\"", self.toggle_autopilot)),
+            ("toggle_combat", opt(&self.toggle_combat)),
+            ("toggle_auto_aim", opt(&self.toggle_auto_aim)),
+            ("toggle_autofire", opt(&self.toggle_autofire)),
+            ("toggle_abilities", opt(&self.toggle_abilities)),
+            ("toggle_esp", opt(&self.toggle_esp)),
+            ("cancel_hotkey", opt(&self.cancel_hotkey)),
+            ("shutdown_hotkey", opt(&self.shutdown_hotkey)),
+            ("toggle_overlay", opt(&self.toggle_overlay)),
+            ("archwing_launcher", format!("\"{}\"", self.archwing_launcher)),
+            ("kdrive_launcher", format!("\"{}\"", self.kdrive_launcher)),
+            ("cipher_hotkey", format!("\"{}\"", self.cipher_hotkey)),
+            ("transference_key", format!("\"{}\"", self.transference_key)),
+            ("interact_key", format!("\"{}\"", self.interact_key)),
+            ("ability_1", format!("\"{}\"", self.ability_1)),
+            ("ability_2", format!("\"{}\"", self.ability_2)),
+            ("ability_3", format!("\"{}\"", self.ability_3)),
+            ("ability_4", format!("\"{}\"", self.ability_4)),
+        ]
     }
 }
 
