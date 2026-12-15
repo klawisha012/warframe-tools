@@ -337,6 +337,10 @@ pub struct StateResponse {
     pub transition_state: crate::workers::TransitionPhase,
     #[serde(default)]
     pub abilities: AbilitySystemStateDto,
+    #[serde(default)]
+    pub completed_waves: u32,
+    #[serde(default)]
+    pub endless_prompt_open: bool,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -1191,6 +1195,8 @@ mod tests {
             guard_verdict: None,
             transition_state: crate::workers::TransitionPhase::Idle,
             abilities: AbilitySystemStateDto::default(),
+            completed_waves: 0,
+            endless_prompt_open: false,
         };
         let state_val = serde_json::to_value(&state).unwrap();
         assert!(!state_val["walk"].as_object().unwrap().contains_key("avoid_zones"));
@@ -1324,6 +1330,8 @@ mod tests {
             guard_verdict: None,
             transition_state: crate::workers::TransitionPhase::Idle,
             abilities: AbilitySystemStateDto::default(),
+            completed_waves: 0,
+            endless_prompt_open: false,
         })
         .unwrap();
 

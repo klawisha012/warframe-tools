@@ -46,6 +46,7 @@ pub struct EeLogState {
     pub completed_waves: u32,
     pub completed_rotations: u32,
     pub endless_prompt_open: bool,
+    pub endless_prompt_seq: u32,
     pub bounty_stage: u32,
     pub bounty_total_stages: Option<u32>,
     pub bounty_stage_label: String,
@@ -335,6 +336,25 @@ impl EeLogParser {
 
         // Endless wave / round completion & Stay/Extract rotation prompts.
         let lower = msg.to_ascii_lowercase();
+        if msg.contains("WaveDefend.lua:") {
+            if let Some((w, _)) = parse_u32_after_ci(msg, "defense wave:")
+                .or_else(|| parse_u32_after_ci(msg, "starting wave "))
+            {
+                if w != self.state.completed_waves {
+                    self.state.completed_waves = w;
+                    if w > 0 && w % 3 == 0 {
+                        self.state.completed_rotations = self.state.completed_rotations.max(w / 3);
+                    }
+                    self.state.seq = self.state.seq.wrapping_add(1);
+                    events.push(EeLogEvent::WaveOrRoundCompleted {
+                        wave_or_round: w,
+                        completed_rotations: self.state.completed_rotations,
+                    });
+                }
+                return events;
+            }
+        }
+
         if (msg.contains("Defense.lua") || lower.contains("defensewave"))
             && (lower.contains("complete") || lower.contains("endofwave"))
         {
@@ -373,24 +393,38 @@ impl EeLogParser {
             return events;
         }
 
-        if msg.contains("TieredRewardChoice.lua")
+        let is_continue_close = msg.contains("Received request to close continue mission screen")
+            || msg.contains("DefenseReward::TransitionOut");
+        let is_continue_open = msg.contains("Received request to open continue mission screen")
+            || msg.contains("Created /Lotus/Interface/DefenseReward.swf")
+            || msg.contains("Subscribing for /Lotus/Interface/DefenseReward.swf");
+        let is_legacy_endless_prompt = msg.contains("TieredRewardChoice.lua")
             || lower.contains("endlessextractvote")
             || lower.contains("continueorextract")
-            || lower.contains("promptextract")
-        {
-            if lower.contains("close") || lower.contains("shutdown") {
-                self.state.endless_prompt_open = false;
-                self.state.seq = self.state.seq.wrapping_add(1);
+            || lower.contains("promptextract");
+
+        if is_continue_close || is_continue_open || is_legacy_endless_prompt {
+            let closing = is_continue_close
+                || (is_legacy_endless_prompt
+                    && (lower.contains("close") || lower.contains("shutdown")));
+            if closing {
+                if self.state.endless_prompt_open {
+                    self.state.endless_prompt_open = false;
+                    self.state.seq = self.state.seq.wrapping_add(1);
+                }
             } else {
                 if self.state.completed_rotations == 0 {
                     self.state.completed_rotations = 1;
                 }
-                self.state.endless_prompt_open = true;
-                self.state.seq = self.state.seq.wrapping_add(1);
-                events.push(EeLogEvent::EndlessRotationPrompt {
-                    completed_rotations: self.state.completed_rotations,
-                    wave_or_round: self.state.completed_waves.max(self.state.completed_rotations),
-                });
+                if !self.state.endless_prompt_open {
+                    self.state.endless_prompt_open = true;
+                    self.state.endless_prompt_seq = self.state.endless_prompt_seq.wrapping_add(1);
+                    self.state.seq = self.state.seq.wrapping_add(1);
+                    events.push(EeLogEvent::EndlessRotationPrompt {
+                        completed_rotations: self.state.completed_rotations,
+                        wave_or_round: self.state.completed_waves.max(self.state.completed_rotations),
+                    });
+                }
             }
             return events;
         }
@@ -1197,6 +1231,58 @@ mod tests {
         );
         drop(old_file);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn parses_live_wave_defend_and_defense_reward_prompt_lifecycle() {
+        let mut p = EeLogParser::default();
+        let ev1 = p.observe("7323.052 Script [Info]: WaveDefend.lua: Defense wave: 12");
+        assert_eq!(
+            ev1,
+            vec![EeLogEvent::WaveOrRoundCompleted {
+                wave_or_round: 12,
+                completed_rotations: 4,
+            }]
+        );
+        // Duplicate "Starting wave 12" line must not emit a second event.
+        assert!(p
+            .observe("7323.053 Script [Info]: WaveDefend.lua: Starting wave 12, spawning a total of 30 tier-5 enemies")
+            .is_empty());
+        assert_eq!(p.state().completed_waves, 12);
+        assert_eq!(p.state().completed_rotations, 4);
+
+        // Multiple lines fire when DefenseReward opens; prompt_seq must increment once.
+        let open_ev = p.observe("7339.134 Sys [Info]: Created /Lotus/Interface/DefenseReward.swf");
+        assert_eq!(
+            open_ev,
+            vec![EeLogEvent::EndlessRotationPrompt {
+                completed_rotations: 4,
+                wave_or_round: 12,
+            }]
+        );
+        assert!(p.state().endless_prompt_open);
+        assert_eq!(p.state().endless_prompt_seq, 1);
+
+        assert!(p
+            .observe("7339.134 Game [Info]: Received request to open continue mission screen.")
+            .is_empty());
+        assert!(p
+            .observe("7339.138 Input [Info]: Subscribing for /Lotus/Interface/DefenseReward.swf with input filter /Lotus/Interface/PvpTeamSelectInputFilter")
+            .is_empty());
+        assert_eq!(p.state().endless_prompt_seq, 1);
+
+        // Closing resets endless_prompt_open cleanly.
+        p.observe("7341.250 Game [Info]: Received request to close continue mission screen.");
+        assert!(!p.state().endless_prompt_open);
+
+        // Next rotation opens prompt_seq = 2.
+        p.observe("7400.000 Script [Info]: WaveDefend.lua: Defense wave: 15");
+        assert_eq!(p.state().completed_waves, 15);
+        p.observe("7415.000 Game [Info]: Received request to open continue mission screen.");
+        assert!(p.state().endless_prompt_open);
+        assert_eq!(p.state().endless_prompt_seq, 2);
+        p.observe("7417.000 Script [Info]: DefenseReward.lua: DefenseReward::TransitionOut");
+        assert!(!p.state().endless_prompt_open);
     }
 
     #[cfg(target_os = "linux")]

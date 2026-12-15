@@ -195,7 +195,7 @@ _Avoid_: TasInputArbiter
 _Avoid_: scenario, сценарий
 
 **Endless Vote Policy** (`endless_vote_mode`, `endless_min_waves`):
-Политика автовыбора на экране голосования бесконечных миссий (`DefenseReward.swf` — «Эвакуироваться / Битва»): `off` (отключено), `continue` (всегда «Битва») или `extract` («Битва», пока `completed_waves < endless_min_waves`, затем «Эвакуироваться»); работает и с автоходом, и в ручном режиме по событиям `EE.log` и **ModalVisionWorker**.
+Политика автовыбора на экране голосования бесконечных миссий (`DefenseReward.swf` — «Эвакуироваться / Битва»): `off` (отключено), `continue` (всегда «Битва») или `extract` («Битва», пока `completed_waves < endless_min_waves`, затем «Эвакуироваться»); работает и с автоходом, и в ручном режиме по прямому чтению Lua VM (`DefenseReward.lua`), событиям `EE.log` и **ModalVisionWorker**.
 _Avoid_: автовыход (смешивается с физической зоной эвакуации)
 
 **Combat System**:

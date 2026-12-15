@@ -711,6 +711,8 @@ mod tests {
             guard_verdict: None,
             transition_state: wf_proto::workers::TransitionPhase::Idle,
             abilities: Default::default(),
+            completed_waves: 0,
+            endless_prompt_open: false,
         };
         let state_txt = format_state(&state);
         for expected in [

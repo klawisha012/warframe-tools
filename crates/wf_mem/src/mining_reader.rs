@@ -64,6 +64,7 @@ struct CachedMiningLua {
     pid: u32,
     registry_table: u64,
     env_slot_hint: Option<usize>,
+    defense_slot_hint: Option<usize>,
 }
 
 static CACHE: OnceLock<Mutex<Option<CachedMiningLua>>> = OnceLock::new();
@@ -295,7 +296,7 @@ fn collect_nodes_from_table(
     }
 }
 
-fn closure_source_is_mining_reticle(mem: &dyn Memory, fn_addr: u64) -> bool {
+fn closure_source_contains(mem: &dyn Memory, fn_addr: u64, needle: &str) -> bool {
     if !is_heap_ptr(fn_addr) {
         return false;
     }
@@ -312,7 +313,72 @@ fn closure_source_is_mining_reticle(mem: &dyn Memory, fn_addr: u64) -> bool {
         return false;
     }
     let src_ptr = u64::from_le_bytes(pbuf[0x58..0x60].try_into().unwrap());
-    read_tstring(mem, src_ptr).is_some_and(|s| s.contains("MiningLaserReticle"))
+    read_tstring(mem, src_ptr).is_some_and(|s| s.contains(needle))
+}
+
+fn closure_source_is_mining_reticle(mem: &dyn Memory, fn_addr: u64) -> bool {
+    closure_source_contains(mem, fn_addr, "MiningLaserReticle")
+}
+
+fn table_has_lua_script(mem: &dyn Memory, table_addr: u64, needle: &str) -> bool {
+    let Some(hdr) = read_table_header(mem, table_addr) else {
+        return false;
+    };
+    if hdr.lsizenode > 8 || !is_heap_ptr(hdr.node_ptr) {
+        return false;
+    }
+    let n = (1usize << hdr.lsizenode).min(128);
+    let mut nbuf = vec![0u8; n * 32];
+    if !mem.read(hdr.node_ptr, &mut nbuf) {
+        return false;
+    }
+    let mut checked = 0usize;
+    for i in 0..n {
+        let off = i * 32;
+        let vm = u64::from_le_bytes(nbuf[off + 8..off + 16].try_into().unwrap());
+        if tv_type_low(vm) != LUA_TFUNC {
+            continue;
+        }
+        let vq = u64::from_le_bytes(nbuf[off..off + 8].try_into().unwrap());
+        if closure_source_contains(mem, vq, needle) {
+            return true;
+        }
+        checked += 1;
+        if checked >= 4 {
+            break;
+        }
+    }
+    false
+}
+
+/// Checks whether a live Lua UI script env table whose Proto `source` contains `needle`
+/// (e.g. `"DefenseReward"`) is currently mounted in the Lua VM registry.
+pub fn has_lua_script_in_registry(
+    mem: &dyn Memory,
+    registry_table: u64,
+    slot_hint: Option<usize>,
+    needle: &str,
+) -> (bool, Option<usize>) {
+    let arr = read_array_tvalues(mem, registry_table, 8192);
+    if arr.is_empty() {
+        return (false, None);
+    }
+    if let Some(idx) = slot_hint {
+        if let Some(&(vq, vm)) = arr.get(idx) {
+            if tv_type_low(vm) == LUA_TTABLE && table_has_lua_script(mem, vq, needle) {
+                return (true, Some(idx));
+            }
+        }
+    }
+    for (i, &(vq, vm)) in arr.iter().enumerate() {
+        if Some(i) == slot_hint || tv_type_low(vm) != LUA_TTABLE {
+            continue;
+        }
+        if table_has_lua_script(mem, vq, needle) {
+            return (true, Some(i));
+        }
+    }
+    (false, None)
 }
 
 fn read_mining_from_env(mem: &dyn Memory, env_table: u64) -> Option<MiningMemSnapshot> {
@@ -403,36 +469,37 @@ pub fn read_mining_from_registry(
     (None, None)
 }
 
+fn cached_registry_for_pid(proc: &Process, pid: u32) -> Result<CachedMiningLua, String> {
+    let cache_lock = CACHE.get_or_init(|| Mutex::new(None));
+    if let Some(c) = cache_lock
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .filter(|c| c.pid == pid)
+    {
+        return Ok(c);
+    }
+    let (mod_base, _) = proc.module_info(pid, "Warframe.x64.exe")?;
+    let reg = discover_lua_registry(proc, mod_base)
+        .ok_or_else(|| "Lua VM registry not found in Warframe.x64.exe".to_owned())?;
+    let entry = CachedMiningLua {
+        pid,
+        registry_table: reg,
+        env_slot_hint: None,
+        defense_slot_hint: None,
+    };
+    *cache_lock.lock().unwrap_or_else(|e| e.into_inner()) = Some(entry);
+    Ok(entry)
+}
+
 /// Reads the live mining laser reticle state directly from `Warframe.x64.exe` Lua VM memory.
 ///
 /// Returns `Ok(None)` when the mining laser reticle (`MiningLaserReticle.lua`) is not equipped.
 pub fn read_live_mining(pid: u32) -> Result<Option<MiningMemSnapshot>, String> {
     let proc = Process::open(pid)?;
-    let cache_lock = CACHE.get_or_init(|| Mutex::new(None));
-    let mut cached = {
-        let g = cache_lock.lock().unwrap_or_else(|e| e.into_inner());
-        g.filter(|c| c.pid == pid)
-    };
-
-    if cached.is_none() {
-        let (mod_base, _) = proc.module_info(pid, "Warframe.x64.exe")?;
-        if let Some(reg) = discover_lua_registry(&proc, mod_base) {
-            let entry = CachedMiningLua {
-                pid,
-                registry_table: reg,
-                env_slot_hint: None,
-            };
-            *cache_lock.lock().unwrap_or_else(|e| e.into_inner()) = Some(entry);
-            cached = Some(entry);
-        } else {
-            return Err("Lua VM registry not found in Warframe.x64.exe".to_owned());
-        }
-    }
-
-    let c = cached.unwrap();
+    let c = cached_registry_for_pid(&proc, pid)?;
     let (snap, new_hint) = read_mining_from_registry(&proc, c.registry_table, c.env_slot_hint);
     if new_hint != c.env_slot_hint {
-        let mut g = cache_lock.lock().unwrap_or_else(|e| e.into_inner());
+        let mut g = CACHE.get_or_init(|| Mutex::new(None)).lock().unwrap_or_else(|e| e.into_inner());
         if let Some(ref mut cur) = *g {
             if cur.pid == pid {
                 cur.env_slot_hint = new_hint;
@@ -440,6 +507,28 @@ pub fn read_live_mining(pid: u32) -> Result<Option<MiningMemSnapshot>, String> {
         }
     }
     Ok(snap)
+}
+
+/// Returns `Ok(true)` immediately while `/Lotus/Interface/DefenseReward.swf` (`DefenseReward.lua`)
+/// is mounted in Warframe's live Lua VM — bypassing `EE.log`'s multi-second stdio buffer flush delay.
+pub fn is_defense_reward_open(pid: u32) -> Result<bool, String> {
+    let proc = Process::open(pid)?;
+    let c = cached_registry_for_pid(&proc, pid)?;
+    let (open, new_hint) = has_lua_script_in_registry(
+        &proc,
+        c.registry_table,
+        c.defense_slot_hint,
+        "DefenseReward",
+    );
+    if new_hint != c.defense_slot_hint {
+        let mut g = CACHE.get_or_init(|| Mutex::new(None)).lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(ref mut cur) = *g {
+            if cur.pid == pid {
+                cur.defense_slot_hint = new_hint;
+            }
+        }
+    }
+    Ok(open)
 }
 
 #[cfg(test)]
@@ -622,5 +711,24 @@ mod tests {
         assert!(!active.completed);
         assert_eq!(active.sweet_spot, Some(MiningSpot { start: 0.35, end: 0.55 }));
         assert_eq!(active.gem_spot, Some(MiningSpot { start: 0.72, end: 0.76 }));
+
+        // Also verify generic script presence detection for DefenseReward.lua.
+        assert_eq!(
+            has_lua_script_in_registry(&mem, reg_tbl, None, "MiningLaserReticle"),
+            (true, Some(0))
+        );
+        assert_eq!(
+            has_lua_script_in_registry(&mem, reg_tbl, Some(0), "DefenseReward"),
+            (false, None)
+        );
+        let s_def = base + 0x2100;
+        mem.alloc_tstring(s_def, "/Lotus/Interface/DefenseReward.lua");
+        let mut pbuf2 = [0u8; 0x60];
+        pbuf2[0x58..0x60].copy_from_slice(&s_def.to_le_bytes());
+        mem.write(proto, &pbuf2);
+        assert_eq!(
+            has_lua_script_in_registry(&mem, reg_tbl, None, "DefenseReward"),
+            (true, Some(0))
+        );
     }
 }

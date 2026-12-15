@@ -148,6 +148,14 @@ pub struct DirectorConfig {
     pub bounty_tier: u8,
     pub auto_accept_hub_bounty: bool,
     pub bounty_repeat: bool,
+    #[serde(default)]
+    pub endless_vote_mode: wf_proto::EndlessVoteMode,
+    #[serde(default = "default_endless_min_waves")]
+    pub endless_min_waves: u32,
+}
+
+const fn default_endless_min_waves() -> u32 {
+    5
 }
 
 impl Default for DirectorConfig {
@@ -158,7 +166,23 @@ impl Default for DirectorConfig {
             bounty_tier: 1,
             auto_accept_hub_bounty: true,
             bounty_repeat: true,
+            endless_vote_mode: wf_proto::EndlessVoteMode::Off,
+            endless_min_waves: default_endless_min_waves(),
         }
+    }
+}
+
+/// Decides whether to vote `Extract` (`Some(true)`), `Continue/Battle` (`Some(false)`),
+/// or leave the prompt untouched (`None`) based on `EndlessVoteMode` and completed waves.
+pub fn resolve_endless_vote_choice(
+    mode: wf_proto::EndlessVoteMode,
+    min_waves: u32,
+    completed_waves: u32,
+) -> Option<bool> {
+    match mode {
+        wf_proto::EndlessVoteMode::Off => None,
+        wf_proto::EndlessVoteMode::Continue => Some(false),
+        wf_proto::EndlessVoteMode::Extract => Some(completed_waves >= min_waves.max(1)),
     }
 }
 
