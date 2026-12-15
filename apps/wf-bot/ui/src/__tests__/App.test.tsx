@@ -1300,4 +1300,97 @@ describe("App overlay UI", () => {
       delete win.__TAURI_EVENT_PLUGIN_INTERNALS__;
     }
   });
+
+  it("opens dedicated Chat tab and sends one-shot (/chat/send) and auto-repeat (/chat/config)", async () => {
+    let chatState = {
+      enabled: false,
+      message: "",
+      interval_s: 120,
+      open_key: "t",
+      close_after_send: true,
+      status: "Выключено",
+      sent_count: 0,
+      next_send_in_s: null as number | null,
+      last_sent_ms: null as number | null,
+      last_error: null as string | null,
+    };
+
+    const fetchMock = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const url = String(input);
+      const body = init?.body ? JSON.parse(String(init.body)) : undefined;
+      if (url.endsWith("/state")) {
+        return new Response(JSON.stringify(makeLiveState()), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      if (url.endsWith("/chat")) {
+        return new Response(JSON.stringify(chatState), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      if (url.endsWith("/chat/send")) {
+        chatState = {
+          ...chatState,
+          ...body,
+          sent_count: chatState.sent_count + 1,
+          status: "Сообщение отправлено",
+        };
+        return new Response(JSON.stringify(chatState), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      if (url.endsWith("/chat/config")) {
+        chatState = {
+          ...chatState,
+          ...body,
+          status: body?.enabled ? "Автоотправка активна" : "Выключено",
+          next_send_in_s: body?.enabled ? 120 : null,
+        };
+        return new Response(JSON.stringify(chatState), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      return new Response("{}", { status: 200 });
+    });
+
+    const { getByTestId } = render(() => <App initialExpanded={true} pollIntervalMs={60_000} />);
+
+    await waitFor(() => expect(getByTestId("tab-btn-chat")).toBeTruthy());
+    fireEvent.click(getByTestId("tab-btn-chat"));
+    await waitFor(() => expect(getByTestId("tab-panel-chat")).toBeTruthy());
+
+    const input = getByTestId("chat-message-input") as HTMLTextAreaElement;
+    await waitFor(() => expect(input.disabled).toBe(false));
+    fireEvent.input(input, { target: { value: "Продам [Прайм] 40пл" } });
+
+    fireEvent.click(getByTestId("chat-send-now-btn"));
+    await waitFor(() => expect(getByTestId("chat-status").textContent).toContain("Сообщение отправлено"));
+
+    fireEvent.click(getByTestId("chat-auto-toggle-btn"));
+    await waitFor(() => expect(getByTestId("chat-status").textContent).toContain("Автоотправка активна"));
+
+    const sendBodies = fetchMock.mock.calls
+      .filter(([url]) => String(url).endsWith("/chat/send"))
+      .map(([, init]) => JSON.parse(String(init?.body)));
+    expect(sendBodies).toEqual([
+      { message: "Продам [Прайм] 40пл", open_key: "t", close_after_send: true },
+    ]);
+
+    const cfgBodies = fetchMock.mock.calls
+      .filter(([url]) => String(url).endsWith("/chat/config"))
+      .map(([, init]) => JSON.parse(String(init?.body)));
+    expect(cfgBodies).toEqual([
+      {
+        enabled: true,
+        message: "Продам [Прайм] 40пл",
+        interval_s: 120,
+        open_key: "t",
+        close_after_send: true,
+      },
+    ]);
+  });
 });

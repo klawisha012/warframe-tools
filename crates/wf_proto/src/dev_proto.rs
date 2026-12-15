@@ -538,6 +538,64 @@ pub struct MiningToggleRequest {
     pub enabled: bool,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChatStateDto {
+    pub enabled: bool,
+    pub message: String,
+    pub interval_s: u32,
+    pub open_key: String,
+    pub close_after_send: bool,
+    pub status: String,
+    pub sent_count: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_send_in_s: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_sent_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_error: Option<String>,
+}
+
+impl Default for ChatStateDto {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            message: String::new(),
+            interval_s: 120,
+            open_key: "t".to_owned(),
+            close_after_send: true,
+            status: "Выключено".to_owned(),
+            sent_count: 0,
+            next_send_in_s: None,
+            last_sent_ms: None,
+            last_error: None,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct ChatConfigRequest {
+    #[serde(default)]
+    pub enabled: Option<bool>,
+    #[serde(default)]
+    pub message: Option<String>,
+    #[serde(default)]
+    pub interval_s: Option<u32>,
+    #[serde(default)]
+    pub open_key: Option<String>,
+    #[serde(default)]
+    pub close_after_send: Option<bool>,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct ChatSendRequest {
+    #[serde(default)]
+    pub message: Option<String>,
+    #[serde(default)]
+    pub open_key: Option<String>,
+    #[serde(default)]
+    pub close_after_send: Option<bool>,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct RaycastRequest {
     pub from: [f32; 3],
@@ -1407,6 +1465,28 @@ mod tests {
         let wire = r#"{"kind":"move_rel","dx":12,"dy":-7,"count":250,"interval_ms":4}"#;
         let req: InputRequest = serde_json::from_str(wire).unwrap();
         assert_eq!(serde_json::to_string(&req).unwrap(), wire);
+    }
+
+    #[test]
+    fn chat_state_and_requests_roundtrip() {
+        let mut st = ChatStateDto::default();
+        st.enabled = true;
+        st.message = "WTB Prime Junk 10p".into();
+        st.interval_s = 120;
+        st.sent_count = 3;
+        st.next_send_in_s = Some(45);
+        let decoded: ChatStateDto =
+            serde_json::from_str(&serde_json::to_string(&st).unwrap()).unwrap();
+        assert_eq!(decoded, st);
+
+        let cfg: ChatConfigRequest =
+            serde_json::from_str(r#"{"enabled":true,"interval_s":60}"#).unwrap();
+        assert_eq!(cfg.enabled, Some(true));
+        assert_eq!(cfg.interval_s, Some(60));
+        assert!(cfg.message.is_none());
+
+        let send: ChatSendRequest = serde_json::from_str(r#"{"message":"/w Tenno hi"}"#).unwrap();
+        assert_eq!(send.message.as_deref(), Some("/w Tenno hi"));
     }
 }
 

@@ -11,6 +11,9 @@ import {
   type AbilitySystemStateDto,
   type AvatarForm,
   type CastGesture,
+  type ChatConfigPayload,
+  type ChatSendPayload,
+  type ChatState,
   type CtrlPayload,
   type EndlessVoteMode,
   type EspConfig,
@@ -63,6 +66,7 @@ import {
   defaultAbilitySystemConfig,
   defaultInventoryResponse,
   defaultAbilitySystemState,
+  defaultChatState,
   defaultEspConfig,
   defaultFrameAbilityToggles,
   defaultLocomotionPolicy,
@@ -884,6 +888,73 @@ export async function postMiningEnabled(port: number, enabled: boolean): Promise
     throw new Error(`POST /mining/enabled failed with HTTP ${response.status}`);
   }
   return normalizeMiningState((await response.json()) as Partial<MiningState>);
+}
+
+function normalizeChatState(raw: Partial<ChatState> | null | undefined): ChatState {
+  const base = defaultChatState();
+  if (!raw || typeof raw !== "object") return base;
+  return {
+    enabled: Boolean(raw.enabled),
+    message: typeof raw.message === "string" ? raw.message : base.message,
+    interval_s:
+      typeof raw.interval_s === "number" && Number.isFinite(raw.interval_s)
+        ? raw.interval_s
+        : base.interval_s,
+    open_key:
+      typeof raw.open_key === "string" && raw.open_key.length > 0 ? raw.open_key : base.open_key,
+    close_after_send:
+      typeof raw.close_after_send === "boolean" ? raw.close_after_send : base.close_after_send,
+    status: typeof raw.status === "string" && raw.status.length > 0 ? raw.status : base.status,
+    sent_count:
+      typeof raw.sent_count === "number" && Number.isFinite(raw.sent_count) ? raw.sent_count : 0,
+    next_send_in_s:
+      typeof raw.next_send_in_s === "number" && Number.isFinite(raw.next_send_in_s)
+        ? raw.next_send_in_s
+        : null,
+    last_sent_ms:
+      typeof raw.last_sent_ms === "number" && Number.isFinite(raw.last_sent_ms)
+        ? raw.last_sent_ms
+        : null,
+    last_error: typeof raw.last_error === "string" ? raw.last_error : null,
+  };
+}
+
+export async function fetchChatState(port: number, signal?: AbortSignal): Promise<ChatState> {
+  const response = await fetch(`${buildDaemonBaseUrl(port)}/chat`, {
+    method: "GET",
+    headers: { Accept: "application/json" },
+    signal,
+  });
+  if (!response.ok) {
+    throw new Error(`GET /chat failed with HTTP ${response.status}`);
+  }
+  return normalizeChatState((await response.json()) as Partial<ChatState>);
+}
+
+export async function postChatConfig(port: number, payload: ChatConfigPayload): Promise<ChatState> {
+  const response = await fetch(`${buildDaemonBaseUrl(port)}/chat/config`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+  const body = (await response.json().catch(() => ({}))) as Partial<ChatState> & { error?: string };
+  if (!response.ok) {
+    throw new Error(body.error || `POST /chat/config failed with HTTP ${response.status}`);
+  }
+  return normalizeChatState(body);
+}
+
+export async function postChatSend(port: number, payload: ChatSendPayload = {}): Promise<ChatState> {
+  const response = await fetch(`${buildDaemonBaseUrl(port)}/chat/send`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+  const body = (await response.json().catch(() => ({}))) as Partial<ChatState> & { error?: string };
+  if (!response.ok) {
+    throw new Error(body.error || `POST /chat/send failed with HTTP ${response.status}`);
+  }
+  return normalizeChatState(body);
 }
 
 const VALID_MARKET_PLATFORMS: ReadonlySet<MarketPlatform> = new Set([

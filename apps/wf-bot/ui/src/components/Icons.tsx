@@ -325,3 +325,19 @@ export const MarketIcon: Component<IconProps> = (props) => (
     <path d="M10.2 4.2h2.6v2.6" />
   </svg>
 );
+
+export const ChatIcon: Component<IconProps> = (props) => (
+  <svg
+    viewBox="0 0 16 16"
+    fill="none"
+    stroke="currentColor"
+    stroke-width="1.5"
+    stroke-linecap="round"
+    stroke-linejoin="round"
+    aria-hidden="true"
+    class={props.class ?? DEFAULT_ICON_CLASS}
+  >
+    <path d="M2.5 3.5A1.5 1.5 0 0 1 4 2h8a1.5 1.5 0 0 1 1.5 1.5v6A1.5 1.5 0 0 1 12 11H6.2L3 13.5V11h-.5A1.5 1.5 0 0 1 2.5 9.5v-6Z" />
+    <path d="M5.5 5.5h5M5.5 8h3.5" />
+  </svg>
+);

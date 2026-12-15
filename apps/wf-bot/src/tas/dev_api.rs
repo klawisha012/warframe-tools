@@ -96,6 +96,7 @@ pub fn start(shared: Arc<RwLock<Shared>>) {
     cinematics::start(shared.clone());
     crate::ui::portau_worker::PortauRuntime::global().start(shared.clone());
     crate::ui::mining_worker::MiningRuntime::global().start(shared.clone());
+    crate::ui::chat_worker::ChatRuntime::global().start(shared.clone());
     std::thread::spawn(|| {
         let m = crate::ui::market_worker::MarketRuntime::global();
         m.load_cache_from_disk();
@@ -359,6 +360,41 @@ fn route_request(method: &str, path: &str, query_str: &str, body: &str, shared: 
             }
             Err(e) => (400, format!(r#"{{"error":"invalid mining toggle json: {e}"}}"#)),
         },
+        ("GET", "/chat") => {
+            let st = crate::ui::chat_worker::ChatRuntime::global().current_state();
+            (200, serde_json::to_string(&st).unwrap())
+        }
+        ("POST", "/chat/config") => match serde_json::from_str::<ChatConfigRequest>(body) {
+            Ok(req) => match crate::ui::chat_worker::ChatRuntime::global().update_config(req) {
+                Ok(st) => (200, serde_json::to_string(&st).unwrap()),
+                Err(e) => (400, serde_json::json!({ "error": e }).to_string()),
+            },
+            Err(e) => (
+                400,
+                serde_json::json!({ "error": format!("invalid chat config json: {e}") })
+                    .to_string(),
+            ),
+        },
+        ("POST", "/chat/send") => {
+            let req = if body.trim().is_empty() {
+                ChatSendRequest::default()
+            } else {
+                match serde_json::from_str::<ChatSendRequest>(body) {
+                    Ok(r) => r,
+                    Err(e) => {
+                        return (
+                            400,
+                            serde_json::json!({ "error": format!("invalid chat send json: {e}") })
+                                .to_string(),
+                        );
+                    }
+                }
+            };
+            match crate::ui::chat_worker::ChatRuntime::global().send_now(shared, req) {
+                Ok(st) => (200, serde_json::to_string(&st).unwrap()),
+                Err(e) => (400, serde_json::json!({ "error": e }).to_string()),
+            }
+        }
         ("GET", "/market/status") => {
             let st = crate::ui::market_worker::MarketRuntime::global().current_state();
             (200, serde_json::to_string(&st).unwrap())
@@ -709,6 +745,7 @@ fn route_request(method: &str, path: &str, query_str: &str, body: &str, shared: 
             engine::set_enabled(false);
             crate::ui::portau_worker::PortauRuntime::global().cancel_if_running();
             crate::ui::mining_worker::MiningRuntime::global().cancel_if_running();
+            crate::ui::chat_worker::ChatRuntime::global().cancel_if_running();
             (200, r#"{"ok":true,"detail":"cancelled"}"#.to_owned())
         }
         ("POST", "/trace/start") => {

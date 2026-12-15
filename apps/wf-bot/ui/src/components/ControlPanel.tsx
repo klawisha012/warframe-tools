@@ -11,6 +11,9 @@ import {
 import type {
   AbilityProfile,
   AbilitySystemConfig,
+  ChatConfigPayload,
+  ChatSendPayload,
+  ChatState,
   CtrlPayload,
   EspConfig,
   EspConfigPatch,
@@ -29,8 +32,10 @@ import type {
   WorkspaceSection,
 } from "../types";
 import { AbilitiesTab } from "./AbilitiesTab";
+import { ChatTab } from "./ChatTab";
 import {
   CardsIcon,
+  ChatIcon,
   CloseIcon,
   CompassIcon,
   CrosshairIcon,
@@ -79,6 +84,8 @@ export interface ControlPanelProps {
   portauBusy: boolean;
   miningState: MiningState;
   miningBusy: boolean;
+  chatState: ChatState;
+  chatBusy: boolean;
   marketState: MarketScanState;
   activeSection: WorkspaceSection;
   activeTab: OverlayTab;
@@ -107,6 +114,8 @@ export interface ControlPanelProps {
   onPortauOverride: (payload: PortauOverridePayload) => void;
   onPortauDebugFrame: () => void;
   onMiningSetEnabled: (enabled: boolean) => void;
+  onChatUpdateConfig: (payload: ChatConfigPayload) => void;
+  onChatSendNow: (payload: ChatSendPayload) => void;
   onMarketStateChange: (next: MarketScanState) => void;
 }
 
@@ -135,6 +144,7 @@ const NAV_GROUPS: readonly NavGroupDef[] = [
     items: [
       { id: "minigames", label: "Миниигры", icon: () => <CardsIcon /> },
       { id: "hacking", label: "Взлом консолей", icon: () => <TerminalIcon /> },
+      { id: "chat", label: "Чат", icon: () => <ChatIcon /> },
     ],
   },
   {
@@ -195,6 +205,9 @@ export const ControlPanel: Component<ControlPanelProps> = (props) => {
     if (id === "hacking") {
       if (props.tune.hack_mode === "cipher") return { text: "ШИФР", tone: "accent" };
       if (props.tune.hack_mode === "manual") return { text: "РУЧН", tone: "neutral" };
+    }
+    if (id === "chat" && props.chatState.enabled) {
+      return { text: "AUTO", tone: "ok" };
     }
     if (id === "tune" && props.snapshot.traceRecording) {
       return { text: "REC", tone: "err" };
@@ -356,6 +369,15 @@ export const ControlPanel: Component<ControlPanelProps> = (props) => {
           connected={props.connected}
           tune={props.tune}
           onTune={props.onTune}
+        />
+      </Match>
+      <Match when={props.activeTab === "chat"}>
+        <ChatTab
+          connected={props.connected}
+          chat={props.chatState}
+          busy={props.chatBusy}
+          onUpdateConfig={props.onChatUpdateConfig}
+          onSendNow={props.onChatSendNow}
         />
       </Match>
       <Match when={props.activeTab === "objects"}>

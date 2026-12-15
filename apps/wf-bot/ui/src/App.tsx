@@ -12,6 +12,7 @@ import {
   DEFAULT_DAEMON_PORT,
   POLL_INTERVAL_MS,
   deleteAbilityProfile,
+  fetchChatState,
   fetchEspConfig,
   fetchMarketStatus,
   fetchMiningState,
@@ -23,6 +24,8 @@ import {
   fetchTune,
   getAbilities,
   postCancel,
+  postChatConfig,
+  postChatSend,
   postCtrl,
   postEspConfig,
   postMiningEnabled,
@@ -49,6 +52,9 @@ import {
 import {
   type AbilityProfile,
   type AbilitySystemConfig,
+  type ChatConfigPayload,
+  type ChatSendPayload,
+  type ChatState,
   type CtrlPayload,
   type EspConfig,
   type EspConfigPatch,
@@ -66,6 +72,7 @@ import {
   type TuneState,
   type WorkspaceSection,
   defaultAbilitySystemConfig,
+  defaultChatState,
   defaultEspConfig,
   defaultMarketScanState,
   defaultMiningState,
@@ -123,12 +130,15 @@ export const App: Component<AppProps> = (props) => {
   const [portauBusy, setPortauBusy] = createSignal<boolean>(false);
   const [miningState, setMiningState] = createSignal<MiningState>(defaultMiningState());
   const [miningBusy, setMiningBusy] = createSignal<boolean>(false);
+  const [chatState, setChatState] = createSignal<ChatState>(defaultChatState());
+  const [chatBusy, setChatBusy] = createSignal<boolean>(false);
   const [marketState, setMarketState] = createSignal<MarketScanState>(defaultMarketScanState());
 
   let objectsController: AbortController | null = null;
   let abilitiesController: AbortController | null = null;
   let portauController: AbortController | null = null;
   let miningController: AbortController | null = null;
+  let chatController: AbortController | null = null;
 
   const reportError = (err: unknown) => {
     setLastError(err instanceof Error ? err.message : String(err));
@@ -401,6 +411,56 @@ export const App: Component<AppProps> = (props) => {
       .finally(() => setMiningBusy(false));
   };
 
+  const loadChatState = async () => {
+    chatController?.abort();
+    const controller = new AbortController();
+    chatController = controller;
+    try {
+      const next = await fetchChatState(port(), controller.signal);
+      if (chatController === controller) {
+        setChatState(next);
+      }
+    } catch {
+      // Non-fatal: older daemons or offline state keep defaults.
+    }
+  };
+
+  const handleChatUpdateConfig = (payload: ChatConfigPayload) => {
+    setChatBusy(true);
+    void postChatConfig(port(), payload)
+      .then((next) => {
+        batch(() => {
+          setChatState(next);
+          setLastError(null);
+          setChatBusy(false);
+        });
+      })
+      .catch((err) => {
+        batch(() => {
+          reportError(err);
+          setChatBusy(false);
+        });
+      });
+  };
+
+  const handleChatSendNow = (payload: ChatSendPayload) => {
+    setChatBusy(true);
+    void postChatSend(port(), payload)
+      .then((next) => {
+        batch(() => {
+          setChatState(next);
+          setLastError(null);
+          setChatBusy(false);
+        });
+      })
+      .catch((err) => {
+        batch(() => {
+          reportError(err);
+          setChatBusy(false);
+        });
+      });
+  };
+
   const handlePortauSetMode = (mode: PortauMode) => {
     setPortauState((prev) => ({ ...prev, mode }));
     setPortauBusy(true);
@@ -517,6 +577,12 @@ export const App: Component<AppProps> = (props) => {
   });
 
   createEffect(() => {
+    if (connected() && expanded() && activeTab() === "chat") {
+      void loadChatState();
+    }
+  });
+
+  createEffect(() => {
     const raw = objectFilter();
     if (!raw) {
       setDebouncedFilter("");
@@ -567,13 +633,15 @@ export const App: Component<AppProps> = (props) => {
 
     const syncTune = async (targetPort: number) => {
       try {
-        const [nextTune, nextEsp, nextPresets, nextAbilities, nextMarket] = await Promise.all([
-          fetchTune(targetPort),
-          fetchEspConfig(targetPort).catch(() => null),
-          fetchPresets(targetPort).catch(() => null),
-          getAbilities(targetPort).catch(() => null),
-          fetchMarketStatus(targetPort).catch(() => null),
-        ]);
+        const [nextTune, nextEsp, nextPresets, nextAbilities, nextMarket, nextChat] =
+          await Promise.all([
+            fetchTune(targetPort),
+            fetchEspConfig(targetPort).catch(() => null),
+            fetchPresets(targetPort).catch(() => null),
+            getAbilities(targetPort).catch(() => null),
+            fetchMarketStatus(targetPort).catch(() => null),
+            fetchChatState(targetPort).catch(() => null),
+          ]);
         if (!disposed) {
           batch(() => {
             setTune(reconcile(nextTune));
@@ -581,6 +649,7 @@ export const App: Component<AppProps> = (props) => {
             if (nextPresets) setPresets(nextPresets);
             if (nextAbilities) setAbilitiesConfig(nextAbilities.config);
             if (nextMarket) setMarketState(nextMarket);
+            if (nextChat) setChatState(nextChat);
           });
           tuneLoadedForPort = targetPort;
         }
@@ -623,6 +692,11 @@ export const App: Component<AppProps> = (props) => {
         if (expanded() && (activeTab() === "minigames" || miningState().enabled)) {
           if (pollTick % 2 === 0) {
             void loadMiningState();
+          }
+        }
+        if (expanded() && (activeTab() === "chat" || chatState().enabled)) {
+          if (pollTick % 2 === 0) {
+            void loadChatState();
           }
         }
         if (pollTick % 4 === 0 && expanded()) {
@@ -681,6 +755,7 @@ export const App: Component<AppProps> = (props) => {
       abilitiesController?.abort();
       portauController?.abort();
       miningController?.abort();
+      chatController?.abort();
       unlistenMode?.();
       window.removeEventListener("keydown", onBrowserKeyDown);
       delete document.body.dataset.runtime;
@@ -724,6 +799,8 @@ export const App: Component<AppProps> = (props) => {
         portauBusy={portauBusy()}
         miningState={miningState()}
         miningBusy={miningBusy()}
+        chatState={chatState()}
+        chatBusy={chatBusy()}
         marketState={marketState()}
         activeSection={activeSection()}
         activeTab={activeTab()}
@@ -752,6 +829,8 @@ export const App: Component<AppProps> = (props) => {
         onPortauOverride={handlePortauOverride}
         onPortauDebugFrame={handlePortauDebugFrame}
         onMiningSetEnabled={handleMiningSetEnabled}
+        onChatUpdateConfig={handleChatUpdateConfig}
+        onChatSendNow={handleChatSendNow}
         onMarketStateChange={setMarketState}
       />
     </Show>

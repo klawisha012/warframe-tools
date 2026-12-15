@@ -19,6 +19,7 @@ export type OverlayTab =
   | "abilities"
   | "minigames"
   | "hacking"
+  | "chat"
   | "objects"
   | "tune";
 
@@ -100,6 +101,33 @@ export interface MiningState {
   last_target_kind: string | null;
   last_diff: number | null;
   last_error: string | null;
+}
+
+export interface ChatState {
+  enabled: boolean;
+  message: string;
+  interval_s: number;
+  open_key: string;
+  close_after_send: boolean;
+  status: string;
+  sent_count: number;
+  next_send_in_s: number | null;
+  last_sent_ms: number | null;
+  last_error: string | null;
+}
+
+export interface ChatConfigPayload {
+  enabled?: boolean;
+  message?: string;
+  interval_s?: number;
+  open_key?: string;
+  close_after_send?: boolean;
+}
+
+export interface ChatSendPayload {
+  message?: string;
+  open_key?: string;
+  close_after_send?: boolean;
 }
 
 export type MarketPlatform = "pc" | "ps4" | "xbox" | "switch" | "mobile";
@@ -693,6 +721,21 @@ export function defaultMiningState(): MiningState {
     releases: 0,
     last_target_kind: null,
     last_diff: null,
+    last_error: null,
+  };
+}
+
+export function defaultChatState(): ChatState {
+  return {
+    enabled: false,
+    message: "",
+    interval_s: 120,
+    open_key: "t",
+    close_after_send: true,
+    status: "Выключено",
+    sent_count: 0,
+    next_send_in_s: null,
+    last_sent_ms: null,
     last_error: null,
   };
 }
