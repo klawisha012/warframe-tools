@@ -1203,8 +1203,10 @@ impl MarketRuntime {
             "Crossplay",
             HeaderValue::from_static(if crossplay { "true" } else { "false" }),
         );
+        h.insert("auth_type", HeaderValue::from_static("header"));
         if let Some(tok) = auth_token {
-            let header_val = if tok.starts_with("Bearer ") || tok.starts_with("JWT ") {
+            let header_val = if tok == "JWT" || tok.starts_with("Bearer ") || tok.starts_with("JWT ")
+            {
                 tok.to_owned()
             } else {
                 format!("Bearer {tok}")
@@ -1627,7 +1629,7 @@ impl MarketRuntime {
             &format!("{WFM_API_V1}/auth/signin"),
             &platform,
             crossplay,
-            None,
+            Some("JWT"),
             Some(&payload),
             None,
         )?;
